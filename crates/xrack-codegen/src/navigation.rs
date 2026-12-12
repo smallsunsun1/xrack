@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn group_option_model(
@@ -54,7 +55,8 @@ impl<'a> Generator<'a> {
                 let value = option
                     .children()
                     .find(|binding| {
-                        binding.kind() == OperationKind::Bind && binding.attr("name") == Ok("value")
+                        binding.kind() == OperationKind::Bind
+                            && binding.property_id() == Some(Prop::VALUE)
                     })
                     .map(|binding| self.visual_value(binding, scope))
                     .transpose()?
@@ -106,7 +108,7 @@ impl<'a> Generator<'a> {
             let available = self.element_allows_editing(option, &projection)?;
             let property = if option
                 .children_of(OperationKind::Bind)
-                .any(|binding| binding.attr("name") == Ok("value"))
+                .any(|binding| binding.property_id() == Some(Prop::VALUE))
             {
                 "value"
             } else {
@@ -549,7 +551,7 @@ impl<'a> Generator<'a> {
             let optional = |value| quote!(::core::option::Option::Some(#value));
             let base = page
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attr("name") == Ok("closable"))
+                .find(|binding| binding.property_id() == Some(Prop::CLOSABLE))
                 .map(|binding| {
                     self.table_projection_value(binding, &projection)
                         .map(optional)

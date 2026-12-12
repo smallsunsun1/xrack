@@ -1,18 +1,13 @@
 //! Binding validation and ordered dispatch. A specialized binding consumes the declaration once.
 use super::super::{
     Diagnostic, ExprKind, ItemKind, LoweredMember, Member, Result, Scope, Type, anchor_reference,
-    ast, builtin_property, builtins, check_standard_column, check_table_display_field, coerce,
-    combo_popup_property, expression, expression_as, fail, flick_motion_property, focus_property,
-    geometry_property, hover_property, ir, is_record_projection, is_window, layout_item_property,
-    list_selection_property, lower_model_columns, media_object_read_type, named_binding,
-    non_exclusive_group, playback_property, range_position_property, record_field_type,
-    relative_size, scale_rotate_property, scroll_state_property, scroll_visual_property,
-    spatial_pose_property_for, stack_page_read_type, stack_read_type, swipe_property,
-    table_history_property, table_selection_property, table_sort_property, text_command_property,
-    text_selection_property, touch_area_property, validate_canvas_commands,
-    validate_canvas_snapshot_source, validate_scene_record_list_type,
-    validate_shader_texture_inputs, validate_shader_uniform_record, view_count_property,
-    viewport_offset_property, viewport_property, window_observed_property, window_status_property,
+    ast, builtin_property, builtin_read_only_property, builtins, check_standard_column,
+    check_table_display_field, coerce, expression, expression_as, fail, geometry_property, ir,
+    is_record_projection, is_window, layout_item_property, lower_model_columns, named_binding,
+    non_exclusive_group, record_field_type, relative_size, spatial_pose_property_for,
+    validate_canvas_commands, validate_canvas_snapshot_source, validate_scene_record_list_type,
+    validate_shader_texture_inputs, validate_shader_uniform_record, viewport_offset_property,
+    window_observed_property,
 };
 use super::{BindingTargets, MemberContext};
 impl<'a> MemberContext<'a, '_> {
@@ -76,64 +71,23 @@ impl<'a> MemberContext<'a, '_> {
             return fail(b.span, "StackView manages StackPage visibility");
         }
         let viewport_offset = viewport_offset_property(kind, &b.name);
-        if geometry_property(&b.name).is_some()
-            || kind == "GameClock" && b.name == "tick"
-            || builtins::area_2d_occupancy_property(kind, &b.name).is_some()
-            || spatial_pose_property_for(
-                ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
-                &b.name,
-            )
-            .is_some()
-            || scale_rotate_property(kind, &b.name).is_some()
-            || swipe_property(kind, &b.name).is_some()
-            || hover_property(kind, &b.name).is_some()
-            || touch_area_property(kind, &b.name).is_some()
-            || kind == "SplitView" && b.name == "resizing"
-            || flick_motion_property(kind, &b.name).is_some()
-            || focus_property(kind, &b.name)
-            || scroll_visual_property(kind, &b.name)
-            || scroll_state_property(kind, &b.name)
-            || range_position_property(kind, &b.name)
-            || text_selection_property(kind, &b.name).is_some()
-            || text_command_property(kind, &b.name)
-            || view_count_property(kind, &b.name)
-            || list_selection_property(kind, &b.name)
-            || builtins::navigation_group(kind) && b.name == "count"
-            || kind == "StackLayout" && b.name == "active-index"
-            || is_window(kind)
-                && (window_status_property(&b.name)
-                    || window_observed_property(&b.name).is_some()
-                        && !scope.owners[owner].properties.contains_key(b.name.as_str()))
-            || viewport_property(kind, &b.name) && !viewport_offset
+        // Root user properties may shadow a native window observation.
+        let shadowed = is_window(kind)
+            && window_observed_property(&b.name).is_some()
+            && scope.owners[owner].properties.contains_key(b.name.as_str());
+        if !shadowed
+            && (builtin_read_only_property(kind, &b.name).is_some()
+                || geometry_property(&b.name).is_some()
+                || spatial_pose_property_for(
+                    ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+                    &b.name,
+                )
+                .is_some())
         {
             return fail(b.span, format!("property `{kind}.{}` is read-only", b.name));
         }
         if viewport_offset {
             scope.require_static_viewport(owner, b.span)?;
-        }
-        if kind == "AnimatedImage" && playback_property(&b.name) {
-            return fail(
-                b.span,
-                format!("property `AnimatedImage.{}` is read-only", b.name),
-            );
-        }
-        if media_object_read_type(kind, &b.name).is_some()
-            || (builtins::text_submission_editor(kind)
-                && matches!(b.name.as_str(), "acceptable-input" | "input-validity"))
-            || combo_popup_property(kind, &b.name).is_some()
-        {
-            return fail(b.span, format!("property `{kind}.{}` is read-only", b.name));
-        }
-        if table_sort_property(kind, &b.name).is_some()
-            || table_selection_property(kind, &b.name).is_some()
-            || table_history_property(kind, &b.name).is_some()
-        {
-            return fail(b.span, format!("property `{kind}.{}` is read-only", b.name));
-        }
-        if kind == "StackView" && stack_read_type(&b.name).is_some()
-            || kind == "StackPage" && stack_page_read_type(&b.name).is_some()
-        {
-            return fail(b.span, format!("property `{kind}.{}` is read-only", b.name));
         }
         if b.name == "input-mask"
             && builtins::text_mask_editor(kind)

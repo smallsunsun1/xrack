@@ -50,24 +50,6 @@ pub fn item_table_history_property(kind: ItemKind, name: &str) -> Option<Type> {
     (item_table_view(kind) && matches!(name, "can-undo" | "can-redo")).then_some(Type::Bool)
 }
 
-pub(super) fn stack_read_type(name: &str) -> Option<Type> {
-    Some(match name {
-        "current-page" => Type::String,
-        "route-path" => Type::StringList,
-        "depth" => Type::Int,
-        "can-go-back" => Type::Bool,
-        _ => return None,
-    })
-}
-
-pub(super) fn stack_page_read_type(name: &str) -> Option<Type> {
-    match name {
-        "active" => Some(Type::Bool),
-        "stack-index" => Some(Type::Int),
-        _ => None,
-    }
-}
-
 pub(super) fn playback_property(name: &str) -> bool {
     matches!(name, "current-frame" | "frame-count")
 }
@@ -413,13 +395,7 @@ pub fn delegate_base(kind: &str) -> Option<&'static str> {
 }
 
 pub fn item_delegate_base(kind: ItemKind) -> Option<ItemKind> {
-    Some(match kind {
-        ItemKind::ItemDelegate => ItemKind::Button,
-        ItemKind::CheckDelegate => ItemKind::CheckBox,
-        ItemKind::RadioDelegate => ItemKind::RadioButton,
-        ItemKind::SwitchDelegate => ItemKind::Switch,
-        _ => return None,
-    })
+    kind.delegate_base()
 }
 
 pub fn is_builtin(kind: &str) -> bool {
@@ -482,6 +458,13 @@ pub(super) fn focus_target_kind(kind: &str) -> bool {
 
 fn item_focus_target_kind(kind: ItemKind) -> bool {
     let kind = item_delegate_base(kind).unwrap_or(kind);
+    if kind
+        .declaration()
+        .capabilities
+        .contains(&xrack_syntax::item_schema::Capability::Focusable)
+    {
+        return true;
+    }
     item_text_input(kind)
         || kind == ItemKind::StyledText
         || item_toggle(kind)
@@ -518,7 +501,6 @@ fn item_focus_target_kind(kind: ItemKind) -> bool {
                 | ItemKind::StandardTableView
                 | ItemKind::GroupBox
                 | ItemKind::Expander
-                | ItemKind::PageIndicator
                 | ItemKind::Tumbler
                 | ItemKind::PathView
         )
@@ -695,6 +677,7 @@ pub fn focus_property(kind: &str, property: &str) -> bool {
 }
 
 pub fn item_focus_property(kind: ItemKind, property: &str) -> bool {
+    let kind = kind.delegate_base().unwrap_or(kind);
     (property == "pressed"
         && matches!(
             kind,

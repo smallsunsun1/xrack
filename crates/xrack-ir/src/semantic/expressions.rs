@@ -732,13 +732,17 @@ pub(super) fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Resul
                         if matches!(
                             kind,
                             builtins::GeometryFunction::FindNavigationPath3D
+                                | builtins::GeometryFunction::PlanNavigationTraffic3D
                                 | builtins::GeometryFunction::NearestReachableWaypoint3D
                         ) {
-                            let method = if kind == builtins::GeometryFunction::FindNavigationPath3D
-                            {
-                                "Navigation3D.find-path"
-                            } else {
-                                "Navigation3D.nearest-reachable"
+                            let method = match kind {
+                                builtins::GeometryFunction::FindNavigationPath3D => {
+                                    "Navigation3D.find-path"
+                                }
+                                builtins::GeometryFunction::PlanNavigationTraffic3D => {
+                                    "Navigation3D.plan-traffic"
+                                }
+                                _ => "Navigation3D.nearest-reachable",
                             };
                             validate_scene_records(
                                 &args[0],

@@ -210,6 +210,7 @@ impl StackChange<'_> {
 pub struct StackState {
     snapshot: Property<Arc<StackSnapshot>>,
     notifying: Cell<bool>,
+    preview: crate::SwipePreviewHandle,
 }
 
 struct NavigationGuard<'a>(&'a Cell<bool>);
@@ -221,6 +222,12 @@ impl Drop for NavigationGuard<'_> {
 }
 
 impl StackState {
+    /// Only mounted stacks with a predecessor need to observe Back requests.
+    pub fn attach(&self, node: &mut crate::Node, snapshot: Arc<StackSnapshot>) {
+        node.set_swipe_preview_handle(snapshot.can_go_back().then(|| self.preview.clone()));
+        node.stack = Some(snapshot);
+    }
+
     pub fn snapshot(
         &self,
         pages: &[&'static str],

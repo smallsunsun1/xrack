@@ -1,6 +1,6 @@
 //! Video is presented against the audio device clock when a soundtrack exists.
 #[cfg(target_os = "android")]
-use crate::native::android_focus::AudioFocusLease;
+use crate::android_focus::AudioFocusLease;
 use crate::{
     MediaError, VideoDecoder, VideoFrame,
     audio_device::interruption_generation,

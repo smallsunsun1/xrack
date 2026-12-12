@@ -114,6 +114,10 @@ test('preview watches stop at changes, at the step limit and on view replacement
         paused: true, steps, clocks: [{ tick: String(steps), rate: 30, scale: 1 }],
         values: [['age', String(steps)], ['hits', hits]],
     });
+    simulation.show({ paused: true, steps: 0, clocks: [], values: [
+        ['phase', '0.7536231884057965'], ['pose', 'O(0, 0, 0) X(1, 0, 0) Y(0, 1, 0) Z(0, 0, 1)'],
+    ] });
+    assert.deepEqual(rows.children.map(row => row.dataset.wide), ['pair', 'full']);
     sample(0);
     const hits = rows.children[1];
     assert.equal(next.hidden, true);

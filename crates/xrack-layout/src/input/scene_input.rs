@@ -2,35 +2,71 @@ use super::*;
 
 impl Interaction {
     #[doc(hidden)]
-    pub fn set_system_back_offset(&mut self, offset: Option<(Vec<usize>, f32)>) -> bool {
-        if self.system_back_offset == offset {
+    pub fn finish_system_back(&mut self, commit: bool) -> bool {
+        self.system_back_commit = None;
+        let Some(motion) = self.system_back.take() else {
             return false;
+        };
+        if commit {
+            self.system_back_commit = Some((motion.path, motion.revision, motion.displacement));
         }
-        self.system_back_offset = offset;
         true
     }
 
     /// Move only the stack's painted contents while the system holds a Back gesture.
     #[doc(hidden)]
-    pub fn follow_system_back(&mut self, path: &[usize], displacement: f32) -> bool {
-        if !displacement.is_finite() || self.reduce_motion() {
-            return self.set_system_back_offset(None);
+    pub fn follow_system_back(&mut self, scene: &Node, path: &[usize], displacement: f32) -> bool {
+        if !displacement.is_finite() || displacement == 0.0 || self.reduce_motion() {
+            return self.finish_system_back(false);
         }
-        let offset = (displacement * 0.18).clamp(-28.0, 28.0);
-        self.set_system_back_offset((offset != 0.0).then(|| (path.to_vec(), offset)))
+        let Some((stack, handle)) = scene.interactive_at_path(path).and_then(|node| {
+            node.stack
+                .as_ref()
+                .filter(|s| s.can_go_back())
+                .zip(node.swipe_preview_handle())
+        }) else {
+            return self.finish_system_back(false);
+        };
+        let revision = stack.revision();
+        if let Some(motion) = self.system_back.as_mut()
+            && motion.path == path
+            && motion.revision == revision
+            && motion.lease.0 == handle
+        {
+            let changed = motion.displacement != displacement;
+            motion.displacement = displacement;
+            return changed;
+        }
+        self.finish_system_back(false);
+        handle.request_back(revision);
+        self.system_back = Some(SystemBackMotion {
+            path: path.to_vec(),
+            revision,
+            displacement,
+            lease: Rc::new(SwipePreviewLease(handle)),
+        });
+        true
+    }
+
+    pub(crate) fn system_back_release(&self, path: &[usize], old: &Node) -> Option<f32> {
+        let (stack, revision, displacement) = self.system_back_commit.as_ref()?;
+        (stack == path
+            && old.stack.as_ref()?.revision() == *revision
+            && old.swipe_preview.as_ref()?.page.is_some())
+        .then_some(*displacement)
     }
 
     #[doc(hidden)]
     pub fn system_back_offset(&self, path: &[usize]) -> Option<f32> {
-        self.system_back_offset
+        self.system_back
             .as_ref()
-            .filter(|(stack, _)| stack == path)
-            .map(|(_, x)| *x)
+            .filter(|motion| motion.path == path)
+            .map(|motion| motion.displacement)
     }
 
     #[doc(hidden)]
     pub fn has_system_back_offset(&self) -> bool {
-        self.system_back_offset.is_some()
+        self.system_back.is_some()
     }
 
     pub fn begin_pointer_sequence(

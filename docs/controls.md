@@ -299,6 +299,8 @@ After a commit, XRack sends the relevant `deactivated()`, `removed()`, and `acti
 
 XRack generates the active page's scene on demand and preserves each page's local component state. If keyboard focus is within the stack, XRack remembers the focused control for each page. Alt+Left and system Back use the stack revision from the displayed scene, so a delayed request cannot pop a newer page. Run `bazel run //examples/navigation:navigation -- --stack` to try it.
 
+During an interactive system Back gesture, `StackView` prepares the preceding route for painting. This follows the navigation path even when the pages were declared in a different order. The current page keeps input, keyboard focus and accessibility. The previous page can display updated bindings, but remains inactive. Canceling removes the preview without running a leave guard. Releasing to go back checks the target and the guard before changing pages. When `transition-duration` is set, the remaining slide starts from the release position. [System Back example](../examples/mobile-back/README.md)
+
 When a new page covers a `StackPage`, XRack remembers the horizontal and vertical scroll positions of its mounted views. Returning to the page restores them within the current content bounds. A replacement view starts with its own position. For lists that change while the page is covered, set `preserve-scroll-anchor: true;` to follow the same record. To restore after process recreation, save a writable property linked to `content-y` with the navigation path. [Reading position example](../examples/mobile-session/README.md)
 
 iOS exposes the active page to UIKit. VoiceOver Escape first handles menus and popups, then targets the focused stack. With focus outside the stack, Back navigates only when there is a single eligible visible stack. A popup that blocks Escape consumes the action. Page navigation respects `leave-requested`.
@@ -2484,6 +2486,49 @@ Use the sample's `from-clip`, `to-clip`, `from-time`, `to-time` and `weight` for
 
 In [Root Motion Relay](../examples/relay-outpost/animation-relay.xr), drag **Gait** between walk and run. The two clips have different durations and starting offsets. Try changing the mix while moving or while paused. Choose **Turn 90°** and step through the clip to see both actors follow their new heading toward the rail.
 
+#### AnimationBlendSpaceMotion3D
+
+Use `AnimationBlendSpaceMotion3D` when a two-axis animation blend should move a character. Bind `step` to `AnimationBlendSpace2D.last-step`. The component measures each contributing glTF clip between the same two normalized phases, includes complete cycles in either direction and then blends the displacements. Switching direction with zero elapsed time produces zero displacement, even if the clips start at different positions.
+
+```xr
+import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D } from "xrack/ui/animation_graph.xr";
+import { AnimationBlendSpaceMotion3D } from "xrack/ui/animation_blend3d.xr";
+
+export component Walker inherits Window {
+    in property <string> rig;
+    out property <vector3d> movement;
+    out property <vector2d> on-map;
+    gait := AnimationBlendSpace2D {}
+    drive := AnimationBlendSpaceMotion3D {
+        source <- root.rig;
+        step <- gait.last-step;
+    }
+    callback start() -> bool => {
+        gait.configure([
+            AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
+            AnimationBlendPoint2D { x: 1, y: 0, clip: "TravelRight", cycle-seconds: 1 },
+            AnimationBlendPoint2D { x: 0, y: 1, clip: "TravelForward", cycle-seconds: 0.8 },
+        ], [AnimationBlendTriangle2D { a: 0, b: 1, c: 2 }])
+    }
+    callback advance(x: float, z: float, seconds: float) -> bool => {
+        let ok = gait.advance(x, z, seconds) && drive.sample.valid;
+        if ok {
+            root.movement = drive.world-delta(Quaternion3D.identity(), 0.4);
+            root.on-map = drive.map-delta(Quaternion3D.identity(), 16px);
+        }
+        ok
+    }
+}
+```
+
+- Set `source` to a mesh URL or bind `asset` to a loaded mesh. The selected `node` must be a top-level glTF node and defaults to `"#0"`. A missing clip with positive weight invalidates the sample and clears the layers. A zero-weight clip is skipped.
+- Consume the displacement once after a successful advance. A failed advance leaves the previous step intact. `world-delta(facing: quaternion3d, scale: float) -> vector3d` applies actor scale and orientation. `map-delta(facing: quaternion3d, units: length) -> vector2d` maps X and Z to logical pixels. In this example 16 pixels per asset unit equals 40 pixels per world unit at scale 0.4.
+- When using `Tiles2D.move-box`, pass the projected delta directly. For `Physics3D.set-character-movement`, divide the world delta by the positive fixed tick duration. Always use the resulting position for drawing and hit testing. Discard any movement rejected by collision.
+- Bind `Model3D.animation-layers` to `drive.layers` and `animation-node-overrides` to `drive.overrides` to keep the visual root in place. With `horizontal-only` enabled, vertical motion stays in the pose. Disable it to extract all three translation axes.
+- With `extract-yaw: true`, use `pose-overrides` and compose `sample.rotation` into the character facing after applying the current displacement. The rotation uses the same ordered spherical interpolation as the visual layers. The in-place pose retains the remaining tilt and scale.
+
+Run `bazel run //examples/relay-outpost:play_stride_run` or open [Stride Run](../examples/relay-outpost/stride-run.xr) in Live Preview. Tap the next amber beacon on the deck or on the map. Both views steer one collision body. Tap the third beacon first to see two turns around the crates. The deck and map draw the same route. You can redirect the character mid-stride, and only the next amber beacon awards a point. WASD, arrow keys and the left stick take over from a tap. Use **Keep game** to preserve a route across edits.
+
 #### TwoBoneIK2D and TwoBoneIK3D
 
 Import `TwoBoneIK2D` and `TwoBoneIK3D` from `xrack/ui/two_bone_ik.xr`. Bind the chain's `anchor`, desired `target`, `upper-length` and `lower-length`. The reactive `pose` provides the `joint` and `end` positions and flags `valid` and `reached`. A target outside the chain's reachable range moves the end to the closest reachable point and preserves both bone lengths. Invalid coordinates or bone lengths produce an invalid pose.
@@ -2538,13 +2583,72 @@ Recalculation `route` is done by changing the connection while running. If the a
 
 #### Generate a navigation grid from a 3D collision scene
 
-Import from `xrack/ui/game3d.xr` `NavigationGrid3D`. Tie `world` and specify `origin` the starting angle of the XZ grid and the beginning height of the downward detection. `columns`, `rows` supports 1 to 64, `cell-size` and `probe-depth` use world units. Call `bake()` to generate `points` and `links` that bind directly to `NavigationAgent3D`. `node-at(x, z)` returns the road point index of the cell when it was successfully baked, the space or range returns `-1`.
+Import `NavigationGrid3D` and `NavigationPoint3D` from `xrack/ui/game3d.xr`. Bind the physics `world` and set `origin` to the minimum X and Z of the grid at the height where downward probes should start. Set `columns` and `rows` between 1 and 64. The grid measures `cell-size` and `probe-depth` in world units. Call `bake() -> bool` after creating the floor and obstacles. A successful bake replaces the grid. An invalid configuration leaves the previous snapshot intact.
 
-`ground-mask` Specifies the collision layer used to find the ground, `obstacle-mask` designates the collision layer involved in clean and sweep detection. Each column of samples sifts the steep surface from the top layer of the lifeline, sifts `max-slope` and uses `radius`, `segment-height` and `clearance` to check that the capsule is clean. The mid-point ground and `max-rise` are also checked between the neighbours, and then the predator capsules are cleared along the line of the agent ' s actual walk. The narrow terrain should be sampled in sufficient detail. The induction area is not involved in these inquiries.
+Use `node-at(x: float, z: float) -> int` to look up a cell in the snapshot. Empty and out-of-bounds cells return `-1`. Bind `points` and `links` to `NavigationAgent3D` for node-based steering. For click-to-move, call `plan(from: point3d, to: point3d) -> [NavigationPoint3D]` after baking. The grid projects the two XZ positions onto the ground and computes capsule center heights. The returned list excludes the starting point, includes any required turns and ends at the exact target XZ. An unobstructed route returns one destination, even for a zero-length move. An empty list means the request failed. Keep the previous route if the player taps an obstacle.
 
-The door or barrier can be called again after change `bake()`. Replaces the grid as a whole when success and retains the last result when the parameter is invalid. After the grid has been added or removed, the position agent and destination `node-at` is reused. Layer-based routes or multi-gauge-crossing organs can still be expressed as visible road points.
+```xr
+import { NavigationGrid3D, NavigationPoint3D } from "xrack/ui/game3d.xr";
 
-Run `bazel run //examples/relay-outpost:play_grid_courier`, or open an example in VS Code. After closing the thin door between the two sampling points, the capsule sweep removes the connection through the door. The express delivery vehicle bypasses the wall along the regenerated route and reaches the delivery point. [Grid Courier Example](../examples/relay-outpost/grid-courier.xr)
+export component DeckRoute inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> character;
+    out property <[NavigationPoint3D]> route;
+    grid := NavigationGrid3D {
+        world <- root.world; ignore-body <- root.character;
+        origin: Point3D.new(0, 0.6, 0); columns: 8; rows: 5;
+        probe-depth: 1; radius: 0.22; segment-height: 0.36;
+    }
+    callback rebuild() -> bool => { grid.bake() }
+    callback target(from: point3d, to: point3d) -> bool => {
+        let path = grid.plan(from, to);
+        if !Model.is-empty(path) { root.route = path; }
+        !Model.is-empty(path)
+    }
+}
+```
+
+Set `ground-mask` for the supporting ground and `obstacle-mask` for capsule overlap and sweep tests. Match `radius` and `segment-height` to the character, and set `ignore-body` to its handle. The grid checks `max-slope`, `clearance`, the midpoint of each edge and `max-rise`. Sensors are ignored. Planning requires a connected path on the baked graph. A shortcut must also pass a capsule sweep against the live world and ground probes at every crossed cell boundary and at intervals of at most half a cell. Use a finer grid for narrow gaps. This is a single surface per XZ cell. Use explicit links for stacked floors.
+
+Rebake and request a new path when obstacles or grid settings change. [Grid Courier](../examples/relay-outpost/grid-courier.xr) shows a door interrupting a link between two cells. Run `bazel run //examples/relay-outpost:play_grid_courier` to try it. [Stride Run](../examples/relay-outpost/stride-run.xr) shows how to convert a 3D ray or a 2D map tap into a destination, draw the same path twice and consume one waypoint at a time after physics has resolved the movement.
+
+#### Live collision grids and crowd routes
+
+Use `DynamicNavigationGrid3D` from `xrack/ui/navigation_grid.xr` to share one ground grid across characters. It inherits the sampling and path settings of `NavigationGrid3D`. Assign the floor to group 0, doors and walls to group 1 and moving characters to group 2. The corresponding query masks are 1, 2 and 4. Keeping the characters outside the grid masks lets them pass each other without rebuilding the graph.
+
+```xr
+import { DynamicNavigationGrid3D } from "xrack/ui/navigation_grid.xr";
+import { NavigationNavigator3D } from "xrack/ui/navigation_navigator.xr";
+
+export component Delivery inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body;
+    grid := DynamicNavigationGrid3D {
+        world <- root.world;
+        origin: Point3D.new(0, 2, 0); columns: 12; rows: 7;
+        radius: 0.25; segment-height: 0.5; probe-depth: 2.5;
+        ground-mask: 1; obstacle-mask: 2;
+    }
+    pilot := NavigationNavigator3D {
+        world <- root.world; body <- root.body;
+        navigation-revision <- grid.revision; replan-interval: 0;
+        request-route(from, to, avoiding) => { grid.ground-route(from, to) }
+    }
+    callback send(to: point3d) -> bool => { grid.sync() && pilot.navigate(to) }
+    callback tick() => {
+        if grid.sync() {
+            pilot.drive-prepare();
+            if Physics3D.step(root.world) { pilot.drive-observe(); }
+        }
+    }
+}
+```
+
+- Call `sync() -> bool` after creating the deck and before preparing each group of agents. It queries the grid volume for ground and obstacle bodies. A changed handle, position, orientation, layer membership or grid setting triggers a new bake. Sensors and `ignore-body` are excluded. The first successful bake sets `revision: int` to 1. Unchanged syncs reuse the graph. Update `geometry-revision: int` when changing a collider's shape in place without changing its handle or pose. Check `ready: bool` and skip steering on a failed sync.
+- `ground-route(from: point3d, to: point3d) -> NavigationRoute3D` supplies the current feet position and ground-projected waypoints to `NavigationNavigator3D`. Bind `navigation-revision` to the shared grid. When a route is blocked, continue syncing so the navigator can retry on the next revision. `next-waypoint: int` on `NavigationCharacter3D` and its subclasses indexes the accepted route including the start at index 0. It returns `-1` while inactive.
+- For multiple characters call `drive-prepare-crowd()` on each one, pass all preferred velocities to a single `CrowdSteering3D.plan` call, then apply the returned velocities before stepping physics once. Use `grid.allows-step(from: point3d, velocity: vector3d, seconds: float) -> bool` inside the steering component's `allows-motion` callback. This checks candidate moves against the walkable grid, including ground support. Finish the step with `drive-observe()` for every character.
+
+Run `bazel run //examples/relay-outpost:play_lane_shift` or open [Lane Shift](../examples/relay-outpost/lane-shift.xr) in Live Preview. Launch both couriers and close the express lane before they reach the gates. Close the bypass to make them wait and reopen either gate to resume. A gate refuses to close on an overlapping courier. The map shows remaining global routes while the dots track each physical pose during local avoidance.
 
 #### Straight from Scene3D collisions.
 

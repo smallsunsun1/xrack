@@ -29,31 +29,32 @@ def verify_game_starter(package: Path, directory: Path, suffix: str) -> None:
                 path
                 for path in archive.namelist()
                 if path.startswith(
-                    ("extension/templates/switchyard/", "extension/share/xrack/ui/")
+                    ("extension/templates/", "extension/share/xrack/ui/")
                 )
             ),
         )
     root = directory / "extension"
     compiler = root / "server" / f"xrackc{suffix}"
-    scenario = root / "templates/switchyard/switchyard.xrtest"
-    env = os.environ.copy()
-    env.pop("XRACK_IMPORT_PATH", None)
-    result = subprocess.run(
-        (compiler, "--emit", "ui-test", scenario),
-        cwd=directory,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if result.returncode != 0:
-        raise ValueError(
-            f"{package}: Switchyard playthrough failed: {result.stdout}\n{result.stderr}"
+    for game in ("switchyard", "lane-shift", "switchline"):
+        scenario = root / "templates" / game / f"{game}.xrtest"
+        env = os.environ.copy()
+        env.pop("XRACK_IMPORT_PATH", None)
+        result = subprocess.run(
+            (compiler, "--emit", "ui-test", scenario),
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
-    report = json.loads(result.stdout)
-    steps = json.loads(scenario.read_text(encoding="utf-8"))["steps"]
-    if report["failure"] is not None or report["completed_steps"] != len(steps):
-        raise ValueError(f"{package}: incomplete Switchyard playthrough: {report}")
+        if result.returncode != 0:
+            raise ValueError(
+                f"{package}: {game} playthrough failed: {result.stdout}\n{result.stderr}"
+            )
+        report = json.loads(result.stdout)
+        steps = json.loads(scenario.read_text(encoding="utf-8"))["steps"]
+        if report["failure"] is not None or report["completed_steps"] != len(steps):
+            raise ValueError(f"{package}: incomplete {game} playthrough: {report}")
 
 
 def main() -> None:
@@ -67,6 +68,15 @@ def main() -> None:
     package = runfile(files, args.package)
     with zipfile.ZipFile(package) as archive:
         extension = json.loads(archive.read("extension/package.json"))
+        grammar = json.loads(archive.read("extension/syntaxes/xrack.tmLanguage.json"))
+        generated = {
+            rule["comment"]: rule["match"]
+            for rule in grammar["repository"]["references"]["patterns"]
+            if rule.get("comment", "").startswith("XRack generated ")
+        }
+        for item in ("PageIndicator", "ItemDelegate", "GameClock", "SceneView3D"):
+            assert item in generated["XRack generated items"]
+        assert "renderstats3d" in generated["XRack generated types"]
         for path in (
             "node_modules/balanced-match/LICENSE.md",
             "node_modules/vscode-languageclient/node.js",
@@ -125,6 +135,11 @@ def main() -> None:
             "share/xrack/ui/behavior_tree.xr",
             "share/xrack/ui/state_machine.xr",
             "share/xrack/ui/navigation_mesh.xr",
+            "share/xrack/ui/navigation_grid.xr",
+            "templates/lane-shift/lane-shift.xr",
+            "templates/lane-shift/lane-shift.xrtest",
+            "templates/switchline/switchline.xr",
+            "templates/switchline/switchline.xrtest",
             "share/xrack/ui/navigation_jump.xr",
             "share/xrack/ui/navigation_character.xr",
             "share/xrack/ui/navigation_navigator.xr",
@@ -181,6 +196,7 @@ def main() -> None:
             "share/xrack/ui/tile_stage.xr",
             "share/xrack/ui/tile_world3d.xr",
             "syntaxes/xrack-stage.tmLanguage.json",
+            "syntaxes/xrack.tmLanguage.json",
             "share/xrack/ui/trigger_events.xr",
             "share/xrack/ui/trigger_zone.xr",
             "share/xrack/ui/breakable.xr",
@@ -197,6 +213,7 @@ def main() -> None:
             "share/xrack/ui/grid_traffic.xr",
             "share/xrack/ui/cooperative_grid.xr",
             "share/xrack/ui/cooperative_motion.xr",
+            "share/xrack/ui/cooperative_navigation.xr",
             "share/xrack/ui/game_history.xr",
             "share/xrack/ui/game_turns.xr",
             "share/xrack/ui/grid_route.xr",

@@ -29,6 +29,8 @@ public enum XRackVoicePlaybackWrite: Sendable {
     }
 
     /// Offer a 48 kHz mono frame from the transport task. A full buffer drops its oldest samples.
+    /// While opening, the frame is skipped. An audio interruption or output disconnect
+    /// discards queued audio. After `.stopped`, start a new player with fresh frames.
     public nonisolated func enqueue(_ frame: XRackVoiceFrame) throws -> XRackVoicePlaybackWrite {
         try native.enqueue(frame)
     }

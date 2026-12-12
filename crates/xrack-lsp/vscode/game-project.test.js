@@ -24,3 +24,29 @@ test('creates a complete game tree and preserves existing projects', async () =>
         await fs.rm(parent, { recursive: true, force: true });
     }
 });
+
+for (const [id, component, moduleName] of [
+    ['lane-shift', 'LaneShift', 'navigation_grid'],
+    ['switchline', 'Switchline', 'cooperative_navigation'],
+]) {
+    test(component + ' creates a portable preview with its matching playthrough', async () => {
+        const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'xrack-preview-template-'));
+        try {
+            const file = await createGameProject(parent, 'Dispatch', id);
+            const project = path.join(parent, 'Dispatch');
+            assert.equal(file, path.join(project, id + '.xr'));
+            assert.deepEqual((await fs.readdir(project)).sort(), [id + '.xr', id + '.xrtest']);
+            const source = await fs.readFile(file, 'utf8');
+            assert(source.includes('from "xrack/ui/' + moduleName + '.xr"'));
+            assert.doesNotMatch(source, /\.\.\//);
+            const scenario = JSON.parse(await fs.readFile(path.join(project, id + '.xrtest'), 'utf8'));
+            assert.equal(scenario.source, path.basename(file));
+            assert.equal(scenario.component, component);
+            await assert.rejects(createGameProject(parent, 'Dispatch', id), { code: 'EEXIST' });
+            await assert.rejects(createGameProject(parent, 'Broken', '../outside'), /Unknown game template/);
+            assert.deepEqual(await fs.readdir(parent), ['Dispatch']);
+        } finally {
+            await fs.rm(parent, { recursive: true, force: true });
+        }
+    });
+}

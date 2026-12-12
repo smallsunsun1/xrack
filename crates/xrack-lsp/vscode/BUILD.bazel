@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("@xrack_vscode_npm//:defs.bzl", "npm_link_all_packages")
 
 exports_files([
@@ -32,6 +34,36 @@ js_library(
     deps = [":node_modules/vscode-languageclient"],
 )
 
+rust_binary(
+    name = "grammar_generator",
+    srcs = ["grammar_generator.rs"],
+    compile_data = ["syntaxes/xrack.tmLanguage.json"],
+    edition = "2024",
+    deps = [
+        "//crates/xrack-syntax:xrack_syntax",
+        "@crates//:serde_json",
+    ],
+)
+
+genrule(
+    name = "xrack_grammar",
+    outs = ["generated/syntaxes/xrack.tmLanguage.json"],
+    cmd = "$(location :grammar_generator) > $@",
+    tools = [":grammar_generator"],
+)
+
+# Package the same sources exercised by the native playthroughs.
+[
+    expand_template(
+        name = game.replace("-", "_") + "_" + ext,
+        out = "templates/{0}/{0}.{1}".format(game, ext),
+        substitutions = {"../../crates/xrack/ui/": "xrack/ui/"},
+        template = "//examples/relay-outpost:{}.{}".format(game, ext),
+    )
+    for game in ["lane-shift", "switchline"]
+    for ext in ["xr", "xrtest"]
+]
+
 filegroup(
     name = "vscode_sources",
     srcs = glob(
@@ -43,10 +75,15 @@ filegroup(
             "syntaxes/**",
             "templates/**",
         ],
-        exclude = ["*.test.js"],
+        exclude = ["*.test.js", "syntaxes/xrack.tmLanguage.json"],
     ) + [
         "README.md",
         "preview-host.rs",
+        ":xrack_grammar",
+        ":lane_shift_xr",
+        ":lane_shift_xrtest",
+        ":switchline_xr",
+        ":switchline_xrtest",
     ],
     visibility = ["//tools:__pkg__"],
 )

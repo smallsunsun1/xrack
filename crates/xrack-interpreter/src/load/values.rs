@@ -7,6 +7,7 @@ use crate::{
     BTreeMap, Binding, Control, ImageAsset, LiteralProperties, Rc, RecordList, RecordSchemas,
     RecordValue, Result, Value, ValueType, Visual,
 };
+use xrack_syntax::property::PropertyId as Prop;
 
 pub(super) fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
     Ok(match ty {
@@ -142,41 +143,45 @@ pub(super) fn prepare_literal_properties(
         .filter_map(|(index, binding)| {
             if binding.vector_path.is_some()
                 || !matches!(
-                    binding.name,
-                    "x" | "y"
-                        | "z"
-                        | "width"
-                        | "height"
-                        | "min-width"
-                        | "max-width"
-                        | "min-height"
-                        | "max-height"
-                        | "background"
-                        | "border-color"
-                        | "border-width"
-                        | "border-radius"
-                        | "opacity"
-                        | "clip"
-                        | "visible"
-                        | "color"
-                        | "text"
-                        | "font-size"
-                        | "font-family"
-                        | "font-weight"
-                        | "horizontal-alignment"
-                        | "vertical-alignment"
-                        | "wrap"
-                        | "spacing"
+                    binding.id,
+                    Prop::X
+                        | Prop::Y
+                        | Prop::Z
+                        | Prop::WIDTH
+                        | Prop::HEIGHT
+                        | Prop::MIN_WIDTH
+                        | Prop::MAX_WIDTH
+                        | Prop::MIN_HEIGHT
+                        | Prop::MAX_HEIGHT
+                        | Prop::BACKGROUND
+                        | Prop::BORDER_COLOR
+                        | Prop::BORDER_WIDTH
+                        | Prop::BORDER_RADIUS
+                        | Prop::OPACITY
+                        | Prop::CLIP
+                        | Prop::VISIBLE
+                        | Prop::COLOR
+                        | Prop::TEXT
+                        | Prop::FONT_SIZE
+                        | Prop::FONT_FAMILY
+                        | Prop::FONT_WEIGHT
+                        | Prop::HORIZONTAL_ALIGNMENT
+                        | Prop::VERTICAL_ALIGNMENT
+                        | Prop::WRAP
+                        | Prop::SPACING
                 )
                 || bindings
                     .iter()
                     .enumerate()
-                    .any(|(other, candidate)| other != index && candidate.name == binding.name)
+                    .any(|(other, candidate)| other != index && candidate.id == binding.id)
             {
                 return None;
             }
             let value = binding.expression.fixed_literal()?;
-            Some((binding.name, crate::evaluate::scene_value(value.clone())))
+            Some((
+                binding.id.name(),
+                crate::evaluate::scene_value(value.clone()),
+            ))
         })
         .collect();
     if values.len() < 2 {
@@ -185,10 +190,10 @@ pub(super) fn prepare_literal_properties(
     // Keep the original bindings available for property reads and inspection.
     let mut paint_only = Vec::new();
     for binding in bindings {
-        if values.contains_key(binding.name) {
+        if values.contains_key(binding.id.name()) {
             binding.prepared_literal = true;
             if binding.paint_only {
-                paint_only.push(binding.name);
+                paint_only.push(binding.id.name());
             }
         }
     }

@@ -38,8 +38,8 @@ mod validation;
 
 use animation::lower_animation;
 pub use animation::{
-    animation_target_error, control_binding_conflict, item_animation_target_error,
-    item_control_binding_conflict, item_relative_size, relative_size,
+    animation_target_error, conflicts_with_binding, control_binding_conflict,
+    item_animation_target_error, item_control_binding_conflict, item_relative_size, relative_size,
 };
 pub use callbacks::control_alias_type;
 use callbacks::{
@@ -57,8 +57,7 @@ use controls::{
     item_row_height_view, item_row_visibility_view, item_scroll_control, item_table_view,
     item_text_input, item_time_picker, item_toggle, item_viewport_property, keyed_row_view,
     picker_popup, playback_property, row_height_view, row_visibility_view, scroll_control,
-    stack_page_read_type, stack_read_type, table_view, text_input, viewport_property,
-    window_observed_property,
+    table_view, text_input, viewport_property, window_observed_property,
 };
 pub use controls::{
     button_checked_property, combo_popup_property, combo_state_property, content_viewport,
@@ -108,8 +107,8 @@ use geometry::{
 };
 use placement::{inherit, register_placed_scopes, specialize_filled_rows};
 pub use properties::{
-    BuiltinProperty, builtin_property, builtin_property_info, builtin_read_only_property,
-    item_builtin_property,
+    BindingTarget, BuiltinProperty, binding_target, builtin_property, builtin_property_info,
+    builtin_read_only_property, item_builtin_property, two_way_type,
 };
 use records::{record_field_type, validate_records};
 use scene_records::{

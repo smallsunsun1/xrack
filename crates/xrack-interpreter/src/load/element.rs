@@ -3,7 +3,7 @@ use super::{
     AnimationRef, ItemKind, Loader, Op, OperationKind, Parameter, RecordComboRef, RepeatRef,
     StandardTableRef, StateCaseRef, TableClipboardRef, TablePasteRef, TreeViewRef, Type, ValueRef,
     attribute, controlled_properties, invalid, load_control, operand, prepare_literal_properties,
-    property_name, reference, repeat_scope, runtime, static_cache, table_history_item,
+    property_id, reference, repeat_scope, runtime, static_cache, table_history_item,
     table_option_configured, trace_location, unsupported, value_kind, viewport,
 };
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
     RowSceneCache, StandardList, StateCase, StateTimingSpec, Value, ValueType, Visual, action,
     group, split, table, table_edit, tree,
 };
+use xrack_syntax::property::PropertyId as Prop;
 
 struct ViewFields {
     record_combo: Option<RecordCombo>,
@@ -333,7 +334,9 @@ impl<'m> Loader<'m> {
             ));
         }
         if table.is_some()
-            && (bindings.iter().any(|binding| binding.name == "edit-on-tab")
+            && (bindings
+                .iter()
+                .any(|binding| binding.id == Prop::EDIT_ON_TAB)
                 || state_bindings.contains_key("edit-on-tab"))
         {
             self.viewport_targets.insert(key.into());
@@ -376,8 +379,14 @@ impl<'m> Loader<'m> {
             && controls.is_empty()
             && bindings.iter().all(|binding| {
                 matches!(
-                    binding.name,
-                    "x" | "y" | "width" | "height" | "z" | "visible" | "opacity"
+                    binding.id,
+                    Prop::X
+                        | Prop::Y
+                        | Prop::WIDTH
+                        | Prop::HEIGHT
+                        | Prop::Z
+                        | Prop::VISIBLE
+                        | Prop::OPACITY
                 ) && binding.expression.fixed_literal().is_some()
             });
         let static_subtree = self.use_visual_plan && op.is_static_subtree();
@@ -635,15 +644,15 @@ impl<'m> Loader<'m> {
         if op.children().any(|child| {
             child.kind() == OperationKind::Bind
                 && matches!(
-                    child.attribute("name"),
-                    Some("persistent-selection" | "game-actions")
+                    child.property_id(),
+                    Some(Prop::PERSISTENT_SELECTION | Prop::GAME_ACTIONS)
                 )
         }) {
             self.focus_targets.insert(key.into());
         }
         if op.children().any(|child| {
             child.kind() == OperationKind::Bind
-                && child.attribute("name") == Some("pull-to-refresh")
+                && child.property_id() == Some(Prop::PULL_TO_REFRESH)
         }) {
             self.viewport_targets.insert(key.into());
         }
@@ -765,7 +774,7 @@ impl<'m> Loader<'m> {
                 }
                 OperationKind::SplitFill => {}
                 OperationKind::Bind | OperationKind::InstanceLink if is_instance => {}
-                OperationKind::Bind if child.attribute("name") == Some("clipboard-text") => {}
+                OperationKind::Bind if child.property_id() == Some(Prop::CLIPBOARD_TEXT) => {}
                 OperationKind::StateSelect => {
                     if self
                         .analysis
@@ -779,7 +788,7 @@ impl<'m> Loader<'m> {
                     }
                 }
                 OperationKind::StateSet => {
-                    let name = property_name(child)?;
+                    let name = property_id(child)?.name();
                     read_only_bindings.insert(name);
                     state_bindings
                         .entry(name)
@@ -812,27 +821,27 @@ impl<'m> Loader<'m> {
                     self.viewport_targets.insert(key.into());
                     offsets.push((axis, offset));
                 }
-                OperationKind::Bind if child.attribute("name") == Some("row-key-field") => {}
+                OperationKind::Bind if child.property_id() == Some(Prop::ROW_KEY_FIELD) => {}
                 OperationKind::Bind
-                    if child.attribute("name") == Some("row-visible-field")
+                    if child.property_id() == Some(Prop::ROW_VISIBLE_FIELD)
                         && view.visible_field.is_some() => {}
                 OperationKind::Bind
-                    if child.attribute("name") == Some("row-height-field")
+                    if child.property_id() == Some(Prop::ROW_HEIGHT_FIELD)
                         && view.height_field.is_some() => {}
-                OperationKind::Bind if child.attribute("name") == Some("section-field") => {}
-                OperationKind::Bind if child.attribute("name") == Some("typeahead-field") => {}
+                OperationKind::Bind if child.property_id() == Some(Prop::SECTION_FIELD) => {}
+                OperationKind::Bind if child.property_id() == Some(Prop::TYPEAHEAD_FIELD) => {}
                 OperationKind::Bind
                     if view.table.is_some()
                         && matches!(
-                            child.attribute("name"),
-                            Some("model" | "row-header-field")
+                            child.property_id(),
+                            Some(Prop::MODEL | Prop::ROW_HEADER_FIELD)
                         ) => {}
                 OperationKind::Bind
                     if op.item_kind() == Some(ItemKind::TableColumn)
-                        && child.attribute("name") == Some("field") => {}
+                        && child.property_id() == Some(Prop::FIELD) => {}
                 OperationKind::Bind | OperationKind::LayoutBind => {
-                    let name = property_name(child)?;
-                    if name == "exclusive"
+                    let id = property_id(child)?;
+                    if id == Prop::EXCLUSIVE
                         && matches!(
                             op.item_kind(),
                             Some(ItemKind::ActionGroup | ItemKind::ButtonGroup)
@@ -846,12 +855,16 @@ impl<'m> Loader<'m> {
                                         && literal.attribute("value") == Some("false")
                                 });
                     }
-                    if name == "bounds-behavior" && op.item_kind() == Some(ItemKind::Flickable) {
+                    if id == Prop::BOUNDS_BEHAVIOR && op.item_kind() == Some(ItemKind::Flickable) {
                         self.viewport_targets.insert(key.into());
                     }
                     if (view.record_combo.is_some()
-                        && matches!(name, "model" | "text-role" | "value-role" | "enabled-role"))
-                        || view.standard_list.is_some() && matches!(name, "model" | "text-role")
+                        && matches!(
+                            id,
+                            Prop::MODEL | Prop::TEXT_ROLE | Prop::VALUE_ROLE | Prop::ENABLED_ROLE
+                        ))
+                        || view.standard_list.is_some()
+                            && matches!(id, Prop::MODEL | Prop::TEXT_ROLE)
                     {
                         continue;
                     }
@@ -865,10 +878,10 @@ impl<'m> Loader<'m> {
                         _ => None,
                     };
                     if child.attribute("initial") != Some("true") {
-                        read_only_bindings.insert(name);
+                        read_only_bindings.insert(id.name());
                     }
                     bindings.push(Binding {
-                        name,
+                        id,
                         expression,
                         prepared_literal: false,
                         paint_only: self.use_visual_plan
@@ -877,21 +890,21 @@ impl<'m> Loader<'m> {
                     });
                 }
                 OperationKind::ControlLink => {
-                    let name = property_name(child)?;
+                    let name = property_id(child)?.name();
                     links.insert(name, reference(child, operand(child, 0)?)?);
                 }
                 OperationKind::RowLink => {
-                    let name = property_name(child)?;
+                    let name = property_id(child)?.name();
                     row_links.insert(name, self.row_field(child, operand(child, 0)?)?);
                 }
                 OperationKind::Animate => {
-                    animations.push((property_name(child)?, self.animation(child)?));
+                    animations.push((property_id(child)?.name(), self.animation(child)?));
                 }
                 OperationKind::StateTiming => {
                     let case = StateCaseRef::from_operation(child)
                         .map_err(|error| invalid(child, error))?;
                     state_timings
-                        .entry(property_name(child)?)
+                        .entry(property_id(child)?.name())
                         .or_default()
                         .push(StateTimingSpec {
                             selector: self.state_selector(child, case.selector)?,
@@ -950,7 +963,7 @@ impl<'m> Loader<'m> {
         let model = op
             .children()
             .find(|child| {
-                child.kind() == OperationKind::Bind && child.attribute("name") == Some("model")
+                child.kind() == OperationKind::Bind && child.property_id() == Some(Prop::MODEL)
             })
             .map(|binding| self.visual_binding(binding))
             .transpose()?;

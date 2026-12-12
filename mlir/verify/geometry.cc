@@ -486,6 +486,18 @@ LogicalResult GeometryFunctionOp::verify() {
     if (getInputs().size() >= 9)
       inputs.push_back(list);
     output = BoolType::get(getContext());
+  } else if (operation == "plan-navigation-traffic-3d") {
+    if ((getInputs().size() != 6 && getInputs().size() != 7) ||
+        !isa<RecordListType>(getInputs()[0].getType()) ||
+        !isa<RecordListType>(getInputs()[1].getType()))
+      return emitOpError("traffic query requires point and link lists, starts, goals, horizon and spacing");
+    auto list = IntListType::get(getContext());
+    auto integer = IntType::get(getContext());
+    inputs = {getInputs()[0].getType(), getInputs()[1].getType(),
+              list, list, integer, FloatType::get(getContext())};
+    if (getInputs().size() == 7)
+      inputs.push_back(integer);
+    output = list;
   } else if (operation == "find-navigation-path-3d" ||
              operation == "nearest-reachable-waypoint-3d") {
     bool nearest = operation == "nearest-reachable-waypoint-3d";

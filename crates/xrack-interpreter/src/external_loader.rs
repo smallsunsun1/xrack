@@ -190,7 +190,7 @@ fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFac
     Ok(Box::new(move || {
         let module = module.open()?;
         let (program, _) =
-            Program::load_resolved_resources(&module, &filename, translations, assets, None)
+            Program::load_resolved_resources(&module, &filename, translations, assets, None, None)
                 .map_err(|error| error.to_string())?;
         let instance = program
             .create(&selected)

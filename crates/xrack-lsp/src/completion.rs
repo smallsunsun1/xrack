@@ -1,3 +1,4 @@
+mod builtin;
 mod imports;
 mod index_cache;
 mod stack_routes;
@@ -18,12 +19,8 @@ use std::{
     path::PathBuf,
 };
 use xrack_ir::semantic::{
-    builtin_event, builtin_property, builtin_property_info, builtin_read_only_property,
-    content_viewport, control_alias_type, focus_property, geometry_owner, hover_property,
-    is_builtin, layout_item_property, linked_action_owns_handler, linked_action_owns_property,
-    nonvisual_element, scale_rotate_property, state_property, supports_linked_action,
-    swipe_property, text_command_property, text_selection_property, touch_area_property,
-    view_count_property, viewport_kind, viewport_offset_property,
+    content_viewport, control_alias_type, is_builtin, layout_item_property, nonvisual_element,
+    state_property, supports_linked_action,
 };
 use xrack_parser::{ast::Type, builtins};
 
@@ -135,6 +132,8 @@ struct Index<'a> {
     combo_models: BTreeMap<usize, ComboModelHint<'a>>,
     value_navigation: BTreeSet<usize>,
     action_links: BTreeSet<usize>,
+    bound: BTreeMap<usize, BTreeMap<&'a str, usize>>,
+    handled: BTreeMap<usize, BTreeMap<&'a str, usize>>,
     choice_roles: BTreeMap<(usize, &'a str), String>,
     imported_members: BTreeMap<String, Vec<Member>>,
     imported_bases: BTreeMap<String, builtins::ItemKind>,
@@ -170,8 +169,29 @@ impl<'a> Index<'a> {
         let mut combo_models = BTreeMap::new();
         let mut value_navigation = BTreeSet::new();
         let mut action_links = BTreeSet::new();
+        let mut bound = BTreeMap::<usize, BTreeMap<&str, usize>>::new();
+        let mut handled = BTreeMap::<usize, BTreeMap<&str, usize>>::new();
         let mut current = 0;
         for (i, token) in tokens.iter().enumerate() {
+            if matches!(
+                scopes[current].role,
+                Role::Element { .. } | Role::Component { .. }
+            ) && tokens
+                .get(i + 1)
+                .is_some_and(|next| matches!(next.text, ":" | "<-" | "<->"))
+                && name(token.text)
+                && (scopes[current].statement == i
+                    || source.is_some_and(|(text, _)| {
+                        i > 0
+                            && text[tokens[i - 1].range.end..token.range.start]
+                                .contains(['\n', '\r'])
+                    }))
+            {
+                bound
+                    .entry(current)
+                    .or_default()
+                    .insert(token.text, token.range.start);
+            }
             match token.text {
                 "[" if matches!(&tokens[scopes[current].statement..i], [name] if name.text == "states") =>
                 {
@@ -232,6 +252,14 @@ impl<'a> Index<'a> {
                         }
                         _ => role(head, current == 0),
                     };
+                    if matches!(role, Role::Handler)
+                        && let Some(event) = head.first()
+                    {
+                        handled
+                            .entry(current)
+                            .or_default()
+                            .insert(event.text, event.range.start);
+                    }
                     let members = locals(head, role);
                     let header = (i - head.len())..i;
                     scopes.push(Scope {
@@ -429,6 +457,8 @@ impl<'a> Index<'a> {
             combo_models,
             value_navigation,
             action_links,
+            bound,
+            handled,
             choice_roles: BTreeMap::new(),
             imported_members: BTreeMap::new(),
             imported_bases: BTreeMap::new(),
@@ -571,19 +601,6 @@ impl<'a> Index<'a> {
         Some(ty)
     }
 
-    fn button_methods(
-        &self,
-        owner: usize,
-        kind: &str,
-    ) -> impl Iterator<Item = &'static catalog::BuiltinFunction> {
-        let in_row = self
-            .ancestors(owner)
-            .any(|scope| !self.scopes[scope].repeat_model.is_empty());
-        catalog::button_methods(kind)
-            .iter()
-            .filter(move |method| !in_row || method.name == "toggle")
-    }
-
     fn component(&self, scope: usize) -> Option<usize> {
         self.ancestors(scope)
             .find(|&i| matches!(self.scopes[i].role, Role::Component { .. }))
@@ -710,14 +727,12 @@ impl<'a> Index<'a> {
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => return None,
         };
-        if kind == "MeshLoader3D"
-            && let Some((_, ty)) = builtins::MESH_LOADER_OUTPUTS
-                .iter()
-                .find(|(field, _)| *field == name)
-        {
-            return Some((ty.clone(), None));
-        }
-        builtin_property(kind, name)
+        xrack_ir::builtin_schema::named(kind)
+            .and_then(|spec| spec.property(name))
+            .and_then(|p| match p.type_rule {
+                xrack_ir::builtin_schema::PropertyType::ValueRole => self.choice_value_type(scope),
+                _ => Some(p.ty.clone()),
+            })
             .or_else(|| self.spatial_pose_property(kind, name))
             .map(|ty| (ty, None))
     }
@@ -838,11 +853,6 @@ impl<'a> Index<'a> {
         None
     }
 
-    fn has_spatial_pose(&self, kind: &'a str) -> bool {
-        self.builtin_base(kind)
-            .is_some_and(builtins::scene_node_pose_owner)
-    }
-
     fn spatial_pose_property(&self, kind: &'a str, name: &str) -> Option<Type> {
         builtins::scene_node_pose_property_for(self.builtin_base(kind)?, name)
     }
@@ -866,28 +876,9 @@ impl<'a> Index<'a> {
                     Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
                     _ => return None,
                 };
-                if !builtin_event(kind, name) {
-                    return None;
-                }
-                if kind == "Area2D" && name == "area-crossed" {
-                    return Some((builtins::AREA_2D_CROSSING_PARAMETERS.to_vec(), None));
-                }
-                if kind == "Repeater3D" {
-                    return self
-                        .scene_repeater_event_types(scope.parent)
-                        .map(|types| (types.to_vec(), None));
-                }
-                let value_type = (name == "value-selected")
-                    .then(|| self.choice_value_type(scope.parent))
-                    .flatten();
-                xrack_ir::semantic::event_parameters(
-                    kind,
-                    name,
-                    value_type.as_ref(),
-                    Default::default(),
-                )
-                .ok()
-                .map(|types| (types.to_vec(), None))
+                let event = xrack_ir::builtin_schema::named(kind)?.event(name)?;
+                self.event_types(scope.parent, event)
+                    .map(|types| (types, None))
             });
             if let Some((types, file)) = signature {
                 for (parameter, ty) in self.scopes[i].members.iter_mut().zip(types) {
@@ -1190,6 +1181,7 @@ struct Items<'a> {
     prefix: &'a str,
     range: Value,
     seen: BTreeSet<String>,
+    seen_handlers: BTreeSet<String>,
     values: Vec<Value>,
     import_kind: Option<u32>,
     member_body: bool,
@@ -1206,9 +1198,20 @@ impl<'a> Items<'a> {
     }
 
     fn add_ranked(&mut self, label: &str, kind: u32, detail: &str, rank: u8) {
+        self.insert(label, kind, detail, rank, false);
+    }
+
+    fn insert(&mut self, label: &str, kind: u32, detail: &str, rank: u8, handler: bool) {
+        // Events and ordinary members have different insertion syntax even
+        // when they share the same spelling.
+        let seen = if handler {
+            &mut self.seen_handlers
+        } else {
+            &mut self.seen
+        };
         let direct = prefix_matches(label, self.prefix, matches!(kind, CLASS | STRUCT | ENUM));
         let matches = direct || abbreviated_match(label, self.prefix, kind);
-        if matches && self.seen.insert(label.into()) {
+        if matches && seen.insert(label.into()) {
             let mut item = json!({
                 "label": label, "kind": kind, "detail": detail,
                 "textEdit": { "range": self.range, "newText": label },
@@ -1275,7 +1278,7 @@ impl<'a> Items<'a> {
         result: Option<&Type>,
     ) {
         let count = self.values.len();
-        self.add(label, FUNCTION, detail);
+        self.insert(label, FUNCTION, detail, 1, true);
         if self.handler_snippet
             && let Some(parameters) = parameters
             && let Some(item) = self.values.get_mut(count)
@@ -1378,22 +1381,25 @@ impl<'a> Items<'a> {
 
     fn elements(&mut self, index: &Index<'a>, allowed: impl Fn(&str) -> bool) {
         let prefix = self.prefix;
-        for kind in catalog::ELEMENTS.split_ascii_whitespace().filter(|kind| {
-            (prefix_matches(kind, prefix, true) || abbreviated_match(kind, prefix, CLASS))
-                && is_builtin(kind)
-                && xrack_ir::semantic::control_part_parents(kind).is_empty()
-                && builtins::spatial_physics_parents(kind).is_empty()
-                && !builtins::ItemKind::from_name(kind)
-                    .is_some_and(builtins::ItemKind::is_particle_system_member)
-                && allowed(kind)
-        }) {
+        for kind in builtins::ItemKind::language_items()
+            .map(builtins::ItemKind::name)
+            .filter(|kind| {
+                (prefix_matches(kind, prefix, true) || abbreviated_match(kind, prefix, CLASS))
+                    && !matches!(*kind, "SoundEffect" | "SplitHandle")
+                    && xrack_ir::semantic::control_part_parents(kind).is_empty()
+                    && builtins::spatial_physics_parents(kind).is_empty()
+                    && !builtins::ItemKind::from_name(kind)
+                        .is_some_and(builtins::ItemKind::is_particle_system_member)
+                    && allowed(kind)
+            })
+        {
             self.add(kind, CLASS, "built-in element");
         }
         self.components(index);
     }
 
     fn spatial_child_items(&mut self, parent: &str) {
-        for kind in catalog::ELEMENTS.split_ascii_whitespace() {
+        for kind in builtins::ItemKind::language_items().map(builtins::ItemKind::name) {
             if builtins::spatial_physics_parents(kind).contains(&parent) {
                 self.add(kind, CLASS, "declarative physics item");
             } else if parent == "ParticleSystem3D"
@@ -1421,7 +1427,9 @@ impl<'a> Items<'a> {
 
     fn types(&mut self, index: &Index<'a>) {
         self.import_kind = Some(STRUCT);
-        self.words(catalog::TYPES, CLASS, "XRack type");
+        for &name in Type::SOURCE_NAMES {
+            self.add(name, CLASS, "XRack type");
+        }
         let dynamic = index.scopes.iter().any(|scope| {
             matches!(
                 scope.role,
@@ -1919,6 +1927,7 @@ pub(crate) fn complete_with_imports(
         prefix: &text[start..cursor],
         range: source.range(start, end),
         seen: BTreeSet::new(),
+        seen_handlers: BTreeSet::new(),
         values: vec![],
         import_kind: None,
         member_body: false,
@@ -1930,6 +1939,12 @@ pub(crate) fn complete_with_imports(
     };
     let mut index = Index::build(&code, text.len(), Some((text, &tokens)));
     let scope = index.scope_at(cursor);
+    // Replacing a declaration may keep the same name. Other declarations still conflict.
+    for occupied in [&mut index.bound, &mut index.handled] {
+        if let Some(entries) = occupied.get_mut(&scope) {
+            entries.retain(|_, position| *position != start);
+        }
+    }
     if matches!(index.scopes[scope].role, Role::Import)
         && let Some(symbols) =
             workspace.and_then(|workspace| workspace.import_symbols(&tokens, cursor))
@@ -2854,7 +2869,6 @@ fn suggest<'a>(
         if animation && matches!(kind, "Loader3D" | "Repeater3D" | "MeshLoader3D") {
             return;
         }
-        let has_action = index.action_links.contains(&scope);
         let mesh_attachment_allowed = matches!(role, Role::Element { .. })
             && index
                 .element(index.scopes[scope].parent)
@@ -2870,77 +2884,42 @@ fn suggest<'a>(
                         }
                     )
                 });
-        let prefix = items.prefix;
-        for property in catalog::property_names().filter(|property| {
-            property.starts_with(prefix) || abbreviated_match(property, prefix, PROPERTY)
-        }) {
-            if !anchor_completion_allowed(index, scope, property)
-                || property == "parent-node"
-                    && !mesh_attachment_allowed
-                    && builtins::ItemKind::from_name(kind)
-                        .is_some_and(builtins::ItemKind::is_spatial_visual)
-                || has_action && linked_action_owns_property(property)
-                || (animation && builtins::text_submission_rule(kind, property))
-                || animation && matches!(property, "content-x" | "content-y")
-                || property == "current-index" && index.value_navigation.contains(&scope)
-            {
-                continue;
-            }
-            let ty = if is_builtin(kind) {
-                builtin_property_info(kind, property)
-                    .filter(|info| info.writable)
-                    .map(|info| info.ty)
-            } else {
-                layout_item_property(property)
-            };
-            if let Some(ty) = ty
-                && (!animation || builtins::animation_value_type(&ty))
-            {
-                let detail = match (kind, property) {
-                    (_, "action") => "Action id".into(),
-                    ("Tumbler" | "PathView" | "ComboBox", "current-value") => {
-                        index.choice_value_type(scope).map_or_else(
-                            || "type determined by value-role".into(),
-                            |ty| ty.name().into_owned(),
-                        )
-                    }
-                    ("Tumbler" | "PathView", "model") => "[string] or [Record]".into(),
-                    _ => completion_type_name(&ty).into_owned(),
-                };
-                items.add(property, PROPERTY, &detail);
+        let spec = xrack_ir::builtin_schema::named(kind);
+        if let Some(spec) = spec {
+            builtin::bindings(
+                index,
+                scope,
+                items,
+                spec,
+                animation,
+                mesh_attachment_allowed,
+            );
+        } else {
+            for name in xrack_ir::semantic::layout_item_property_names() {
+                if let Some(ty) = layout_item_property(name)
+                    && anchor_completion_allowed(index, scope, name)
+                    && (!animation || builtins::animation_value_type(&ty))
+                    && (animation
+                        || !index
+                            .bound
+                            .get(&scope)
+                            .is_some_and(|set| set.contains_key(name)))
+                {
+                    items.add(name, PROPERTY, &completion_type_name(&ty));
+                }
             }
         }
         if matches!(kind, "Loader" | "Loader3D") && !animation {
-            items.handler("loaded", "event handler", Some(&[]), &[], None);
+            builtin::handlers(index, scope, items, spec);
             items.components(index);
             return;
         }
         if matches!(kind, "SoundEffect" | "ComboPopup") {
             return;
         }
-        if matches!(kind, "Timer" | "FrameAnimation" | "GameClock") {
+        if spec.is_some_and(|spec| spec.kind.is_timer()) {
             if !animation {
-                let (event, signature, labels) = match kind {
-                    "GameClock" => (
-                        "step",
-                        "step(delta: float, elapsed: float, tick: int)",
-                        vec![
-                            "delta: float".into(),
-                            "elapsed: float".into(),
-                            "tick: int".into(),
-                        ],
-                    ),
-                    "FrameAnimation" => (
-                        "triggered",
-                        "triggered(frame-time: float, elapsed-time: float, current-frame: int)",
-                        Vec::new(),
-                    ),
-                    _ => ("triggered", "event handler", Vec::new()),
-                };
-                let parameters =
-                    xrack_ir::semantic::event_parameters(kind, event, None, Default::default())
-                        .ok();
-                items.handler(event, signature, parameters, &labels, None);
+                builtin::handlers(index, scope, items, spec);
             }
             return;
         }
@@ -2977,26 +2956,7 @@ fn suggest<'a>(
                     "(string) → { accepted, value }",
                 );
             }
-            if supports_linked_action(kind) || kind == "ItemDelegate" {
-                items.add("action", PROPERTY, "Action id");
-            }
-            if kind == "Action" {
-                if !matches!(
-                    index.scopes[index.scopes[scope].parent].role,
-                    Role::Element {
-                        kind: "ActionGroup",
-                        ..
-                    }
-                ) {
-                    items.add("group", PROPERTY, "ActionGroup id");
-                }
-                items.add("value", PROPERTY, "unique string in the ActionGroup");
-            }
-            if matches!(kind, "ScrollBar" | "ScrollIndicator") {
-                items.add("target", PROPERTY, "Viewport id");
-            }
             if kind == "SplitView" {
-                items.add("fill-pane", PROPERTY, "direct pane id");
                 items.add("SplitHandle", CLASS, "split handle template");
             }
             for member in index.members(scope, false) {
@@ -3020,7 +2980,7 @@ fn suggest<'a>(
                 items.elements(index, |kind| !nonvisual_element(kind));
                 return;
             }
-            for part in catalog::ELEMENTS.split_ascii_whitespace() {
+            for part in builtins::ItemKind::language_items().map(builtins::ItemKind::name) {
                 if xrack_ir::semantic::control_part_parents(part)
                     .contains(&xrack_ir::semantic::delegate_base(kind).unwrap_or(kind))
                 {
@@ -3063,137 +3023,7 @@ fn suggest<'a>(
                 KEYWORD,
                 "component function with no side effects",
             );
-            for event in catalog::EVENTS.split_ascii_whitespace().filter(|event| {
-                builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
-            }) {
-                if event == builtins::GAMEPAD_CHANGED {
-                    let types = builtins::GAMEPAD_PARAMETER_TYPES;
-                    let labels = builtins::GAMEPAD_PARAMETER_NAMES
-                        .iter()
-                        .zip(types)
-                        .map(|(name, ty)| format!("{name}: {}", ty.name()))
-                        .collect::<Vec<_>>();
-                    items.handler(
-                        event,
-                        &format!("{event}({})", labels.join(", ")),
-                        Some(types),
-                        &labels,
-                        None,
-                    );
-                    continue;
-                }
-                if builtins::AREA_2D_EVENTS.contains(&event) {
-                    if event == "area-crossed" {
-                        let labels = [
-                            "other: string".into(),
-                            "handle: int".into(),
-                            "fraction: float".into(),
-                        ];
-                        items.handler(
-                            event,
-                            "area-crossed(other: string, handle: int, fraction?: float)",
-                            Some(builtins::AREA_2D_CROSSING_PARAMETERS),
-                            &labels,
-                            None,
-                        );
-                        continue;
-                    }
-                    let labels = ["other: string".to_owned(), "handle: int".to_owned()];
-                    items.handler(
-                        event,
-                        &format!("{event}(other: string, handle: int)"),
-                        Some(&[Type::String, Type::Int]),
-                        &labels,
-                        None,
-                    );
-                    continue;
-                }
-                if builtins::PHYSICS_TRANSITION_EVENTS.contains(&event) {
-                    if event == "shape-hit" {
-                        let labels = [
-                            "body: int",
-                            "position: point3d",
-                            "impulse: vector3d",
-                            "normal: vector3d",
-                        ]
-                        .map(str::to_owned);
-                        items.handler(
-                            event,
-                            "shape-hit(body: int, position: point3d, impulse: vector3d, normal: vector3d)",
-                            Some(&[Type::Int, Type::Point3D, Type::Vector3D, Type::Vector3D]),
-                            &labels,
-                            None,
-                        );
-                    } else if event == "body-contact" {
-                        let labels = [
-                            "body: int".to_owned(),
-                            "contacts: [physicscontact3d]".to_owned(),
-                        ];
-                        items.handler(
-                            event,
-                            "body-contact(body: int, contacts: [physicscontact3d])",
-                            Some(&[Type::Int, Type::PhysicsContact3DList]),
-                            &labels,
-                            None,
-                        );
-                    } else {
-                        let labels = ["body: int".to_owned()];
-                        items.handler(
-                            event,
-                            &format!("{event}(body: int)"),
-                            Some(&[Type::Int]),
-                            &labels,
-                            None,
-                        );
-                    }
-                    continue;
-                }
-                if kind == "Repeater3D" {
-                    if let Some(types) = index.scene_repeater_event_types(scope) {
-                        let labels = [
-                            "index: int".to_owned(),
-                            format!("item: {}", types[1].name()),
-                        ];
-                        let detail = format!("{event}({})", labels.join(", "));
-                        items.handler(event, &detail, Some(&types), &labels, None);
-                    } else {
-                        items.add(event, FUNCTION, "event handler (index, item)");
-                    }
-                    continue;
-                }
-                let value_type = if event == "value-selected" {
-                    index.choice_value_type(scope)
-                } else {
-                    None
-                };
-                let parameters = xrack_ir::semantic::event_parameters(
-                    kind,
-                    event,
-                    value_type.as_ref(),
-                    Default::default(),
-                )
-                .ok();
-                let result = xrack_ir::semantic::event_return_type(kind, event);
-                let mut detail = if event == "value-selected" {
-                    value_type.as_ref().map_or_else(
-                        || "event handler · value-role".into(),
-                        |ty| format!("event handler ({})", ty.name()),
-                    )
-                } else if let Some(parameters) = parameters.filter(|types| !types.is_empty()) {
-                    let types = parameters
-                        .iter()
-                        .map(completion_type_name)
-                        .collect::<Vec<_>>();
-                    format!("event handler ({})", types.join(", "))
-                } else {
-                    "event handler".into()
-                };
-                if let Some(ty) = &result {
-                    detail.push_str(" -> ");
-                    detail.push_str(&completion_type_name(ty));
-                }
-                items.handler(event, &detail, parameters, &[], result.as_ref());
-            }
+            builtin::handlers(index, scope, items, spec);
             if radio_group {
                 items.add("RadioButton", CLASS, "RadioGroup option");
             } else {
@@ -3230,10 +3060,9 @@ fn expected_type(index: &Index<'_>, scope: usize, head: &[&Token<'_>], kind: &st
         Role::RecordValue(record) => index.record(record).iter().collect(),
         _ => index.members(scope, false),
     };
-    (name == "current-value")
-        .then(|| index.choice_value_type(scope))
-        .flatten()
-        .or_else(|| builtin_property(kind, name))
+    xrack_ir::builtin_schema::named(kind)
+        .and_then(|spec| spec.property(name))
+        .and_then(|prop| index.property_type(scope, prop))
         .or_else(|| members.into_iter().find(|m| m.name == name)?.ty.clone())
 }
 
@@ -3331,7 +3160,15 @@ fn add_state_properties(index: &Index<'_>, owner: usize, timing: bool, items: &m
         _ => return,
     };
     let instance = matches!(role, Role::Element { .. }) && !is_builtin(kind);
-    for property in catalog::property_names() {
+    let properties = xrack_ir::builtin_schema::named(kind)
+        .into_iter()
+        .flat_map(|spec| &spec.properties)
+        .map(|prop| prop.name());
+    let layout = instance
+        .then(xrack_ir::semantic::layout_item_property_names)
+        .into_iter()
+        .flatten();
+    for property in properties.chain(layout) {
         if !anchor_completion_allowed(index, owner, property) {
             continue;
         }
@@ -3479,11 +3316,10 @@ fn qualified<'a>(
             _ => "",
         };
         if !index.action_links.contains(&owner) {
-            for event in catalog::EVENTS
-                .split_ascii_whitespace()
-                .filter(|event| builtin_event(kind, event))
-            {
-                items.add(event, FUNCTION, "event");
+            if let Some(spec) = xrack_ir::builtin_schema::named(kind) {
+                for event in &spec.events {
+                    items.add(event.name, FUNCTION, "event");
+                }
             }
         }
         for member in index.members(owner, false) {
@@ -3502,7 +3338,11 @@ fn qualified<'a>(
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => "",
         };
-        for property in catalog::property_names() {
+        for property in xrack_ir::builtin_schema::named(kind)
+            .into_iter()
+            .flat_map(|spec| &spec.properties)
+        {
+            let property = property.name();
             if let Some(ty) = control_alias_type(kind, property) {
                 items.add(property, PROPERTY, &ty.name());
             }
@@ -3515,477 +3355,7 @@ fn qualified<'a>(
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => "",
         };
-        for (property, ty) in builtins::loader_outputs(kind) {
-            items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-        }
-        if builtins::navigation_group(kind) {
-            items.add(
-                "count",
-                PROPERTY,
-                "read-only int · number of navigation items",
-            );
-        }
-        if kind == "StackLayout" {
-            items.add("active-index", PROPERTY, "read-only int");
-        }
-        if index.value_navigation.contains(&owner) {
-            items.add(
-                "current-index",
-                PROPERTY,
-                "read-only int · index of current-value",
-            );
-        }
-        for property in [
-            "dragging",
-            "flicking",
-            "moving",
-            "rebounding",
-            "horizontal-overshoot",
-            "vertical-overshoot",
-        ] {
-            if let Some(ty) = xrack_ir::semantic::flick_motion_property(kind, property) {
-                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        for property in ["has-focus", "focus-within", "pressed"] {
-            if focus_property(kind, property) {
-                items.add(property, PROPERTY, "read-only bool");
-            }
-        }
-        for property in ["popup-open", "highlighted-index"] {
-            if let Some(ty) = xrack_ir::semantic::combo_popup_property(kind, property) {
-                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        if xrack_ir::semantic::button_checked_property(kind, "checked")
-            || xrack_ir::semantic::radio_checked_property(kind, "checked")
-            || xrack_ir::semantic::navigation_active_property(kind, "checked")
-        {
-            items.add("checked", PROPERTY, "effective bool · selected state");
-        }
-        if xrack_ir::semantic::navigation_active_property(kind, "active") {
-            items.add("active", PROPERTY, "read-only bool · active page");
-        }
-        for property in ["checked", "check-state"] {
-            if let Some(ty) = xrack_ir::semantic::toggle_state_property(kind, property) {
-                items.add(property, PROPERTY, &format!("effective {}", ty.name()));
-            }
-        }
-        for property in ["value", "lower-value", "upper-value"] {
-            if let Some(ty) = xrack_ir::semantic::numeric_control_property(kind, property) {
-                items.add(property, PROPERTY, &format!("committed {}", ty.name()));
-            }
-        }
-        for property in [
-            "count",
-            "current-index",
-            "current-text",
-            "current-value",
-            "edit-text",
-        ] {
-            if let Some(ty) = xrack_ir::semantic::combo_state_property(kind, property) {
-                let detail = if property == "current-value" {
-                    index.choice_value_type(owner).map_or_else(
-                        || "effective value · model value-role".into(),
-                        |ty| format!("effective {} · model value-role", ty.name()),
-                    )
-                } else {
-                    format!("effective {}", ty.name())
-                };
-                items.add(property, PROPERTY, &detail);
-            }
-        }
-        for property in ["active", "pressed", "hovered"] {
-            if xrack_ir::semantic::scroll_state_property(kind, property) {
-                items.add(property, PROPERTY, "read-only bool · scroll interaction");
-            }
-        }
-        for property in ["visual-position", "visual-size"] {
-            if xrack_ir::semantic::scroll_visual_property(kind, property) {
-                items.add(
-                    property,
-                    PROPERTY,
-                    "read-only float · normalized thumb geometry",
-                );
-            }
-        }
-        for property in [
-            "position",
-            "visual-position",
-            "lower-position",
-            "upper-position",
-            "lower-visual-position",
-            "upper-visual-position",
-        ] {
-            if xrack_ir::semantic::range_position_property(kind, property) {
-                items.add(property, PROPERTY, "read-only float · normalized position");
-            }
-        }
-        for method in catalog::dynamic_methods(kind) {
-            if matches!(
-                method.name,
-                "get" | "status" | "is-mounted" | "object-at" | "item"
-            ) || in_handler
-            {
-                items.add(method.name, FUNCTION, &method.signature());
-            }
-        }
-        if in_handler {
-            for method in catalog::focus_methods(kind)
-                .iter()
-                .chain(catalog::text_editor_methods(kind))
-                .chain(index.button_methods(owner, kind))
-                .chain(catalog::timer_methods(kind))
-                .chain(catalog::stack_methods(kind))
-                .chain(catalog::window_methods(kind))
-                .chain(catalog::scroll_bar_methods(kind))
-            {
-                items.add(method.name, FUNCTION, &method.signature());
-            }
-        }
-        for method in catalog::game_action_methods(kind) {
-            items.add(method.name, FUNCTION, &method.signature());
-        }
-        if xrack_ir::semantic::list_selection_property(kind, "selected-view-index") {
-            items.add(
-                "selected-view-index",
-                PROPERTY,
-                "read-only int · displayed selection position",
-            );
-        }
-        for property in builtins::VIEW_COUNT_PROPERTIES {
-            if view_count_property(kind, property) {
-                items.add(property, PROPERTY, "read-only int");
-            }
-        }
-        for property in builtins::TEXT_COMMAND_PROPERTIES {
-            if text_command_property(kind, property) {
-                items.add(property, PROPERTY, "read-only bool");
-            }
-        }
-        for property in builtins::TEXT_SELECTION_PROPERTIES {
-            if let Some(ty) = text_selection_property(kind, property) {
-                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        if xrack_ir::semantic::is_window(kind) {
-            items.words(
-                "window-active minimized minimized-known maximized full-screen",
-                PROPERTY,
-                "read-only bool",
-            );
-        }
-        if kind == "ButtonGroup" {
-            items.add("check-state", PROPERTY, "CheckState · non-exclusive groups");
-            if in_handler {
-                items.add("set-check-state", FUNCTION, "(CheckState)");
-            }
-        }
-        if kind == "ActionGroup" {
-            items.add(
-                "current-value",
-                PROPERTY,
-                "read-only string · exclusive groups",
-            );
-        }
-        if kind == "MeshLoader3D" {
-            for (name, ty) in xrack_parser::builtins::MESH_LOADER_OUTPUTS {
-                items.add(name, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        for property in ["pending", "selected-file", "selected-files"] {
-            if let Some(ty) = xrack_ir::semantic::native_dialog_property(kind, property) {
-                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        if geometry_owner(kind)
-            && (is_builtin(kind)
-                || index.declared_component(kind).is_some()
-                || index.imported_members.contains_key(kind))
-        {
-            items.words(
-                "layout-x layout-y layout-width layout-height window-bounds-x window-bounds-y window-bounds-width window-bounds-height",
-                PROPERTY, "read-only length",
-            );
-            items.add("layout-ready", PROPERTY, "read-only bool");
-            if let Some(base) = index.builtin_base(kind) {
-                if base == builtins::ItemKind::Camera2D {
-                    items.add("screen-center", PROPERTY, "read-only point2d");
-                }
-                for (property, _) in builtins::SCENE_NODE_POSE_PROPERTIES
-                    .iter()
-                    .chain(builtins::CHARACTER_STATE_PROPERTIES)
-                    .chain(builtins::TRIGGER_OCCUPANCY_PROPERTIES)
-                {
-                    if let Some(ty) = builtins::scene_node_pose_property_for(base, property) {
-                        items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-                    }
-                }
-            }
-            if kind == "SceneView3D" {
-                for property in builtins::SCENE_TEXTURE_SIZE_PROPERTIES {
-                    items.add(
-                        property,
-                        PROPERTY,
-                        "read-only int · offscreen texture pixels",
-                    );
-                }
-            }
-            if matches!(kind, "Pane" | "ControlFrame" | "ApplicationWindow") {
-                items.words(
-                    "available-width available-height",
-                    PROPERTY,
-                    "read-only length",
-                );
-            }
-        }
-    }
-    if receiver.is_empty()
-        && let Some(owner) = owner
-    {
-        let kind = match index.scopes[owner].role {
-            Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
-            _ => "",
-        };
-        if builtins::text_submission_editor(kind) {
-            items.add(
-                "acceptable-input",
-                PROPERTY,
-                "read-only bool · valid for submission",
-            );
-            items.add("input-validity", PROPERTY, "read-only InputValidity");
-        }
-        for method in catalog::scene_view_methods(kind)
-            .chain(catalog::spatial_pose_methods(index.has_spatial_pose(kind)))
-            .chain(catalog::camera_2d_methods(
-                index.builtin_base(kind) == Some(builtins::ItemKind::Camera2D),
-            ))
-            .chain(catalog::camera_viewport_methods(
-                index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
-            ))
-        {
-            items.add(method.name, FUNCTION, &method.signature());
-        }
-        let media_methods = catalog::media_methods(kind);
-        if !media_methods.is_empty() {
-            for property in [
-                "position",
-                "duration",
-                "playing",
-                "ready",
-                "ended",
-                "error",
-                "status",
-                "seekable",
-                "live",
-                "seek-start",
-                "seek-end",
-                "at-live-edge",
-                "has-audio",
-                "has-video",
-                "audio-tracks",
-                "subtitle-tracks",
-                "media-title",
-                "subtitle",
-                "audio-error",
-                "subtitle-error",
-                "buffer-progress",
-                "bitrate",
-                "loops-remaining",
-            ] {
-                if let Some(ty) = xrack_ir::semantic::media_object_read_type(kind, property) {
-                    items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-                }
-            }
-            for method in media_methods {
-                items.add(method.name, FUNCTION, &method.signature());
-            }
-        }
-        for (property, ty) in builtins::loader_outputs(kind) {
-            items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-        }
-        if matches!(kind, "ScrollBar" | "ScrollIndicator") {
-            items.words(
-                "position size",
-                PROPERTY,
-                "effective float · normalized range",
-            );
-        }
-        for metric in ["active", "scale", "rotation", "center-x", "center-y"] {
-            if let Some(ty) = scale_rotate_property(kind, metric) {
-                items.add(metric, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        for metric in ["hovered", "hover-x", "hover-y"] {
-            if let Some(ty) = hover_property(kind, metric) {
-                items.add(metric, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        for metric in [
-            "pressed",
-            "contains-press",
-            "has-hover",
-            "active-touch-count",
-            "touch-points",
-            "mouse-x",
-            "mouse-y",
-            "pressed-x",
-            "pressed-y",
-        ] {
-            if let Some(ty) = touch_area_property(kind, metric) {
-                items.add(metric, PROPERTY, &format!("read-only {}", ty.name()));
-            } else if metric == "pressed" && focus_property(kind, metric) {
-                items.add(metric, PROPERTY, "read-only bool");
-            }
-        }
-        for metric in [
-            "swiping",
-            "pressed-x",
-            "pressed-y",
-            "current-x",
-            "current-y",
-        ] {
-            if let Some(ty) = swipe_property(kind, metric) {
-                items.add(metric, PROPERTY, &format!("read-only {}", ty.name()));
-            }
-        }
-        if kind == "SwipeGestureHandler" && in_handler {
-            items.add("cancel", FUNCTION, "()");
-        }
-        if kind == "StandardTableView" {
-            items.add("column-index-for-field", FUNCTION, "(field: string) -> int");
-        }
-        if matches!(kind, "TableView" | "StandardTableView") {
-            items.add("current-column", PROPERTY, "read-only int");
-            items.add("selection-count", PROPERTY, "read-only int");
-            items.add("has-selection", PROPERTY, "read-only bool");
-            items.add("current-sort-column", PROPERTY, "read-only int");
-            items.add("current-sort-descending", PROPERTY, "read-only bool");
-            items.words("can-undo can-redo", PROPERTY, "read-only bool");
-            if in_handler {
-                items.words(
-                    "select-cell set-current-cell toggle-cell",
-                    FUNCTION,
-                    "(int, int)",
-                );
-                items.words("select-row select-column", FUNCTION, "(int)");
-                items.add("select-range", FUNCTION, "(int, int, int, int)");
-                items.words("select-all clear-selection", FUNCTION, "()");
-                items.add("sort-by", FUNCTION, "(int, bool)");
-                items.add("clear-sort", FUNCTION, "()");
-                items.add("edit-cell", FUNCTION, "(row: int, column: int)");
-                items.add("cancel-edit", FUNCTION, "()");
-                items.words("undo redo", FUNCTION, "()");
-            }
-        }
-        for property in ["selection-active", "selection-dragging"] {
-            if xrack_ir::semantic::table_selection_property(kind, property).is_some() {
-                items.add(property, PROPERTY, "read-only bool");
-            }
-        }
-        if xrack_ir::semantic::row_selection_view(kind) {
-            items.add("selection-count", PROPERTY, "read-only int");
-            items.add("has-selection", PROPERTY, "read-only bool");
-            for method in catalog::row_selection_methods(kind)
-                .iter()
-                .chain(catalog::tree_selection_methods(kind))
-            {
-                if method.result.is_some() || in_handler {
-                    items.add(method.name, FUNCTION, &method.signature());
-                }
-            }
-        }
-        if in_handler {
-            for method in catalog::navigation_move_methods(kind) {
-                items.add(method.name, FUNCTION, &method.signature());
-            }
-        }
-        if kind == "SplitView" {
-            items.add("resizing", PROPERTY, "read-only bool");
-            items.add("save-state", FUNCTION, "() -> string");
-            if in_handler {
-                items.add("restore-state", FUNCTION, "(string)");
-            }
-        }
-        if kind == "TreeView" {
-            items.add("is-expanded", FUNCTION, "(int) -> bool");
-            items.add("depth", FUNCTION, "(int) -> int");
-            items.add("row-for-key", FUNCTION, "(int) -> int");
-            if in_handler {
-                items.words(
-                    "expand collapse toggle-expanded expand-to",
-                    FUNCTION,
-                    "(int)",
-                );
-                items.add("expand-recursively", FUNCTION, "(key = -1, depth = -1)");
-                items.add("collapse-recursively", FUNCTION, "(key = -1)");
-            }
-        }
-        if viewport_kind(kind) {
-            items.words("visible-width visible-height", PROPERTY, "read-only length");
-            if kind == "ScrollView" {
-                items.words(
-                    "effective-scroll-bar-width effective-scroll-bar-height",
-                    PROPERTY,
-                    "read-only length",
-                );
-            }
-            let batch = catalog::batch_selection_methods(kind);
-            if !batch.is_empty() {
-                items.add("selected-keys", PROPERTY, "read-only [int]");
-            }
-            for method in catalog::row_key_methods(kind).iter().chain(batch) {
-                if method.result.is_some() || in_handler {
-                    items.add(method.name, FUNCTION, &method.signature());
-                }
-            }
-            if !content_viewport(kind) {
-                items.add("view-index-for-source", FUNCTION, "(source: int) -> int");
-                items.add("source-index-for-view", FUNCTION, "(index: int) -> int");
-            }
-            for property in ["content-x", "content-y"] {
-                let description = if viewport_offset_property(kind, property) {
-                    "effective length · supports two-way binding"
-                } else {
-                    "read-only length"
-                };
-                items.add(property, PROPERTY, description);
-            }
-            if in_handler {
-                for method in catalog::viewport_move_methods(kind)
-                    .iter()
-                    .chain(catalog::child_position_methods(kind))
-                {
-                    items.add(method.name, FUNCTION, &method.signature());
-                }
-                if !content_viewport(kind) {
-                    items.add("select-source-index", FUNCTION, "(source: int)");
-                    items.add("position-view-at-index", FUNCTION, "(int, ScrollAlignment)");
-                    items.add(
-                        "position-view-at-source-index",
-                        FUNCTION,
-                        "(source: int, alignment: ScrollAlignment)",
-                    );
-                }
-                if kind == "Flickable" {
-                    items.add("cancel-flick", FUNCTION, "()");
-                    items.add("return-to-bounds", FUNCTION, "()");
-                }
-                if matches!(kind, "TableView" | "StandardTableView") {
-                    items.add("select-source-cell", FUNCTION, "(source: int, column: int)");
-                    items.words(
-                        "position-view-at-row position-view-at-column",
-                        FUNCTION,
-                        "(int, ScrollAlignment)",
-                    );
-                    items.add("position-view-at-cell", FUNCTION, "(row: int, column: int, horizontal: ScrollAlignment, vertical: ScrollAlignment)");
-                    items.add("position-view-at-source-cell", FUNCTION, "(source: int, column: int, horizontal: ScrollAlignment, vertical: ScrollAlignment)");
-                    items.add("move-column", FUNCTION, "(int, int)");
-                    items.add("move-row", FUNCTION, "(int, int)");
-                    items.add("set-row-height", FUNCTION, "(int, length)");
-                }
-            }
-        }
+        builtin::receiver(index, owner, kind, in_handler, items);
     }
     let mut fields = receiver.into_iter().rev().peekable();
     let receiver_type = if let Some(owner) = owner {
@@ -4000,16 +3370,8 @@ fn qualified<'a>(
                 }
                 _ => return,
             };
-            if is_builtin(kind) {
-                let prefix = items.prefix;
-                for name in catalog::property_names().filter(|name| {
-                    name.starts_with(prefix) || abbreviated_match(name, prefix, PROPERTY)
-                }) {
-                    if let Some(ty) = builtin_read_only_property(kind, name) {
-                        let detail = format!("read-only {}", completion_type_name(&ty));
-                        items.add(name, PROPERTY, &detail);
-                    }
-                }
+            if matches!(index.scopes[owner].role, Role::Component { .. }) {
+                builtin::receiver(index, owner, kind, in_handler, items);
             }
             if matches!(kind, "Loader3D" | "Repeater3D" | "MeshLoader3D") {
                 for (name, ty) in builtins::SCENE_MOUNT_PROPERTIES {

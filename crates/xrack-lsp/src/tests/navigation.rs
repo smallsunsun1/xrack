@@ -405,6 +405,13 @@ fn reselecting_tabs_offers_an_index_and_window_scroll_command() {
 }
 
 #[test]
+fn declared_window_callback_shadows_scroll_command_in_signature_help() {
+    let line = "component App inherits Window { callback scroll-to-top(id: int); b := Button { clicked => { root.scroll-to-top(";
+    let help = completion::signature_help(line, (0, line.len()), None);
+    assert_eq!(help["signatures"][0]["label"], "scroll-to-top(id: int)");
+}
+
+#[test]
 fn tab_reordering_completion_and_diagnostics_use_compiler_types() {
     let widget_property = complete_at("component App inherits Window { TabWidget { reorder| } }");
     assert!(

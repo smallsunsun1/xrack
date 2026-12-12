@@ -104,7 +104,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     )
     external fun autofillText(token: Long, ids: IntArray, values: Array<String>)
     external fun windowInsets(token: Long, imeTop: Int, left: Int, top: Int, right: Int, bottom: Int)
-    private external fun systemBackGesture(token: Long, phase: Int)
+    private external fun systemBackGesture(token: Long, phase: Int, progress: Float)
     private external fun systemAppearance(
         token: Long, textScale: Float, fontSizes: FloatArray?, dark: Boolean, rightToLeft: Boolean,
         increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean,
@@ -523,8 +523,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             lastAppearance = null
             publishAppearance()
             if (Build.VERSION.SDK_INT >= 33 && applicationInfo.targetSdkVersion >= 33 && systemBack == null) {
-                systemBack = XRackSystemBack(this, { null }) { phase ->
-                    systemBackGesture(systemToken, phase)
+                systemBack = XRackSystemBack(this) { phase, progress ->
+                    systemBackGesture(systemToken, phase, progress)
                 }
             }
         }

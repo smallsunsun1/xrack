@@ -9,8 +9,23 @@ pub fn control_binding_conflict(kind: &str, has: impl Fn(&str) -> bool) -> Optio
 }
 
 pub fn item_control_binding_conflict(kind: ItemKind, has: impl Fn(&str) -> bool) -> Option<String> {
-    Some(match kind {
-        ItemKind::Shortcut if has("sequence") && has("sequences") => {
+    item_binding_conflict(kind, has, None)
+}
+
+/// Only suppress the candidate involved in a conflict. An unrelated error
+/// elsewhere in the same incomplete buffer must not hide other properties.
+pub fn conflicts_with_binding(kind: ItemKind, candidate: &str, has: impl Fn(&str) -> bool) -> bool {
+    item_binding_conflict(kind, |key| key == candidate || has(key), Some(candidate)).is_some()
+}
+
+fn item_binding_conflict(
+    kind: ItemKind,
+    has: impl Fn(&str) -> bool,
+    candidate: Option<&str>,
+) -> Option<String> {
+    let both = |a: &str, b: &str| candidate.is_none_or(|c| c == a || c == b) && has(a) && has(b);
+    Some(match kind.delegate_base().unwrap_or(kind) {
+        ItemKind::Shortcut if both("sequence", "sequences") => {
             "Shortcut requires sequence or sequences".into()
         }
         ItemKind::ComboBox
@@ -18,22 +33,22 @@ pub fn item_control_binding_conflict(kind: ItemKind, has: impl Fn(&str) -> bool)
         | ItemKind::PathView
         | ItemKind::RadioGroup
         | ItemKind::ButtonGroup
-            if has("current-index") && has("current-value") =>
+            if both("current-index", "current-value") =>
         {
             format!("{kind} selection accepts either current-index or current-value")
         }
-        kind if kind.is_navigation_group() && has("current-index") && has("current-value") => {
+        kind if kind.is_navigation_group() && both("current-index", "current-value") => {
             format!("{kind} selection accepts either current-index or current-value")
         }
-        kind if item_selection_list(kind) && has("row-key-field") && has("current-index") => {
+        kind if item_selection_list(kind) && both("row-key-field", "current-index") => {
             format!(
                 "{kind} accepts current-key instead of current-index when row-key-field is present"
             )
         }
-        ItemKind::CheckBox if has("checked") && (has("check-state") || has("tristate")) => {
+        ItemKind::CheckBox if both("checked", "check-state") || both("checked", "tristate") => {
             "CheckBox accepts checked or check-state/tristate".into()
         }
-        ItemKind::Tumbler | ItemKind::PathView if has("model") && has("count") => {
+        ItemKind::Tumbler | ItemKind::PathView if both("model", "count") => {
             format!("{kind} accepts either model or count")
         }
         _ => return None,

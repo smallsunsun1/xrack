@@ -1,6 +1,8 @@
 # System back gestures
 
-The Rust app and the Android SDK consumer load the same `BackConsumer`. Choose **Open details**, then drag from the screen edge to see the content follow your gesture. Drag back to cancel or finish the gesture to invoke the navigation guard. Select **Allow leaving** to return to the root page.
+The Rust app and the Kotlin and Swift SDK consumers load the same `BackConsumer`. Choose **Open details**, then drag from the screen edge. The sand-colored details page moves to reveal the blue home page. The button and leave counter above the stack stay in place. Drag back to cancel or finish the gesture to invoke the navigation guard. Select **Allow leaving** to return to the root page.
+
+Run `bazel test //bindings/mobile/consumer:embedded_parity_test --test_arg=native_back` for Rust AOT and MLIR interpreter coverage. The second fixture, `TabbedBackConsumer`, has independent stacks for two tabs. It changes the inbox color during the gesture, checks that canceling keeps the draft editor focused, then switches tabs before releasing.
 
 The default Android template enables predictive back. In a custom manifest, set `android:enableOnBackInvokedCallback="true"` on `XRackActivity`.
 
@@ -14,6 +16,6 @@ bazel run --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   --serial=emulator-5570 --apk="$apk" --embedded-apk="$embedded_apk"
 ```
 
-The device test uses a dedicated Android 14 or later emulator. It injects a drag gesture through the emulator console and restores navigation mode afterward.
+The device test uses a dedicated Android 14 or later emulator. It injects a drag gesture through the emulator console and restores navigation mode afterward. When using `bazel test`, pass `--test_env=HOME` so the emulator console can authenticate its local ADB client. The test saves screenshots of the two hosts in the Bazel test outputs.
 
 On the iPhone 16 Pro simulator, pass the built `//examples/mobile-back:ios_app` to the [iOS HID test driver](../ios/guide.zh-CN.md#测试). Use `--stack-edge-feedback` to verify pixels during the drag, cancellation, and the navigation guard.

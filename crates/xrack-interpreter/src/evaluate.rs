@@ -15,6 +15,7 @@ use xrack_runtime::{
     EventResult, FocusEvent, GradientStop, ImagePlaybackSlot, InputProperty, InputRoute, Length,
     ListModel, Property, RangeAction, RoutedEvent, StateTiming,
 };
+use xrack_syntax::property::PropertyId as Prop;
 
 use xrack_syntax::ast::PropertyMode;
 use xrack_syntax::builtins::GAMEPAD_CHANGED;
@@ -807,7 +808,7 @@ impl Element {
             || self
                 .bindings
                 .iter()
-                .any(|binding| binding.name == "current-value")
+                .any(|binding| binding.id == Prop::CURRENT_VALUE)
         {
             "current-value"
         } else {
@@ -821,7 +822,7 @@ impl Element {
             || self
                 .bindings
                 .iter()
-                .any(|binding| matches!(binding.name, "check-state" | "tristate"))
+                .any(|binding| matches!(binding.id, Prop::CHECK_STATE | Prop::TRISTATE))
     }
 
     fn control(&self, name: &str) -> Option<&Control> {

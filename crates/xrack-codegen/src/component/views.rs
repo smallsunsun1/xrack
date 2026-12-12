@@ -21,6 +21,7 @@ use crate::{
     tree_snapshot_method, tree_state_field, view_count_method, view_index_method,
     visible_list_model,
 };
+use xrack_syntax::property::PropertyId as Prop;
 impl<'a> Generator<'a> {
     pub(super) fn declare_tables(&self, parts: &mut ComponentParts) -> Result<(), String> {
         let ComponentParts {
@@ -242,7 +243,7 @@ impl<'a> Generator<'a> {
             let auto_sort = table.require_item_kind() == Ok(ItemKind::StandardTableView)
                 && table
                     .children_of(OperationKind::Bind)
-                    .any(|bind| bind.attr("name") == Ok("auto-sort"));
+                    .any(|bind| bind.property_id() == Some(Prop::AUTO_SORT));
             let auto_sort_enabled = self.binding_value_or(table, "auto-sort", quote!(false))?;
             let filter_field = self.record_field_binding(table, "filter-field")?;
             let visible_field = self.record_field_binding(table, "row-visible-field")?;
@@ -662,7 +663,7 @@ impl<'a> Generator<'a> {
             }
             let initial = view
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attr("name") == Ok("initial-page"))
+                .find(|binding| binding.property_id() == Some(Prop::INITIAL_PAGE))
                 .map(|binding| self.visual_value(binding, &self.visuals))
                 .transpose()?
                 .unwrap_or_else(|| quote!(::std::string::String::new()));

@@ -109,10 +109,12 @@ uint32_t xr_audio_interruption_generation(void) {
     return atomic_load_explicit(&audio_interruptions, memory_order_acquire);
 }
 
+#ifndef MA_APPLE_MOBILE
 static void output_notification(const ma_device_notification *notification) {
     if (notification->type == ma_device_notification_type_interruption_began)
         atomic_fetch_add_explicit(&audio_interruptions, 1, memory_order_release);
 }
+#endif
 #endif
 
 static void output(ma_device *device, void *buffer, const void *input, ma_uint32 frames) {
@@ -127,6 +129,7 @@ static void output(ma_device *device, void *buffer, const void *input, ma_uint32
 static pthread_mutex_t route_observer_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned route_observer_users;
 static id route_observer;
+static id interruption_observer;
 
 static bool output_was_removed(AVAudioSession *session, NSNotification *notification) {
     NSNumber *reason = notification.userInfo[AVAudioSessionRouteChangeReasonKey];
@@ -150,6 +153,15 @@ static void watch_output_route(void) {
         pthread_mutex_lock(&route_observer_lock);
         if (route_observer_users++ == 0) {
             AVAudioSession *session = [AVAudioSession sharedInstance];
+            // A single session may serve several outputs. Count each interruption
+            // once and invalidate queued samples even if Core Audio stops pulling.
+            interruption_observer = [[NSNotificationCenter defaultCenter]
+                addObserverForName:AVAudioSessionInterruptionNotification object:session queue:nil
+                usingBlock:^(NSNotification *notification) {
+                    NSNumber *type = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+                    if (type && type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan)
+                        atomic_fetch_add_explicit(&audio_interruptions, 1, memory_order_release);
+                }];
             route_observer = [[NSNotificationCenter defaultCenter]
                 addObserverForName:AVAudioSessionRouteChangeNotification object:session queue:nil
                 usingBlock:^(NSNotification *notification) {
@@ -167,7 +179,9 @@ static void unwatch_output_route(void) {
     pthread_mutex_lock(&route_observer_lock);
     if (--route_observer_users == 0) {
         [[NSNotificationCenter defaultCenter] removeObserver:route_observer];
+        [[NSNotificationCenter defaultCenter] removeObserver:interruption_observer];
         route_observer = nil;
+        interruption_observer = nil;
     }
     pthread_mutex_unlock(&route_observer_lock);
 }
@@ -213,7 +227,7 @@ static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool eff
     config.sampleRate = 48000;
     config.periodSizeInMilliseconds = 10;
     config.dataCallback = output;
-#ifdef XRACK_MOBILE_VOICE
+#if defined(XRACK_MOBILE_VOICE) && !defined(MA_APPLE_MOBILE)
     config.notificationCallback = output_notification;
 #endif
     config.pUserData = audio;

@@ -4,6 +4,7 @@ struct GridFloorShape { shape: string, position: point3d, size: vector3d }
 
 export component NavigationGridProbe inherits Window {
     in property <float> cell-size: 1;
+    in property <int> rows: 1;
     out property <int> points <- Model.count(grid.points);
     out property <int> edges <- Model.count(grid.links);
     out property <int> left <- grid.node-at(-1.5, 0);
@@ -19,7 +20,7 @@ export component NavigationGridProbe inherits Window {
 
     grid := NavigationGrid3D {
         world <- root.world;
-        origin: Point3D.new(-2, 3, -0.5); columns: 4; rows: 1;
+        origin: Point3D.new(-2, 3, -0.5); columns: 4; rows <- root.rows;
         cell-size <- root.cell-size; radius: 0.22; segment-height: 0.62; max-rise: 0.6;
         ground-mask: 1; obstacle-mask <- root.obstacle-mask;
     }
@@ -29,6 +30,10 @@ export component NavigationGridProbe inherits Window {
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(-1, -0.1, 0), Vector3D.new(1.94, 0.2, 1.2), 0, 0.4, 0);
         Physics3D.add-box(root.world, Point3D.new(1, -0.1, 0), Vector3D.new(1.94, 0.2, 1.2), 0, 0.4, 0);
+    }
+
+    callback add-bypass() => {
+        Physics3D.add-box(root.world, Point3D.new(0, -0.1, 1.1), Vector3D.new(4.1, 0.2, 1), 0, 0.4, 0);
     }
 
     callback make-roof() => {
@@ -55,6 +60,11 @@ export component NavigationGridProbe inherits Window {
         Physics3D.add-box(root.world, Point3D.new(1.1, 0.16, 0), Vector3D.new(1.7, 0.32, 1.2), 0, 0.4, 0);
         let lintel = Physics3D.add-box(root.world, Point3D.new(0, 1.38, 0), Vector3D.new(0.11, 0.1, 0.75), 0, 0.4, 0);
         Physics3D.set-collision-filter(root.world, lintel, 1, 0);
+    }
+
+    callback plan(x: float, goal: float) -> int => {
+        let turns = grid.plan(Point3D.new(x, 0, 0), Point3D.new(goal, 0, 0));
+        Model.count(turns)
     }
 
     callback bake() -> bool => { grid.bake() }

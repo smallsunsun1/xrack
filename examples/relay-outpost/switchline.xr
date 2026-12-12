@@ -1,0 +1,350 @@
+import { NavigationPoint3D, NavigationLink3D } from "../../crates/xrack/ui/game3d.xr";
+import { DynamicNavigationGrid3D } from "../../crates/xrack/ui/navigation_grid.xr";
+import { GridPlanStatus, GridTrafficRequest } from "../../crates/xrack/ui/cooperative_grid.xr";
+import { GridTrafficGoal } from "../../crates/xrack/ui/cooperative_motion.xr";
+import { CooperativeNavigation3D } from "../../crates/xrack/ui/cooperative_navigation.xr";
+
+struct RailLight { unlit: bool }
+struct RailPod { name: string, location: point3d, tint: color, yaw: float }
+
+export component Switchline inherits Window {
+    title: "XRack · Switchline"; width: 988px; height: 556px; background: #0d1623;
+    in property <bool> realtime: true;
+    in property <int> search-budget: 200000;
+    out property <bool> ready <- !Model.is-empty(traffic.actors);
+    out property <bool> raised: false;
+    out property <bool> closed <- root.gate > 0;
+    out property <bool> reserved <- traffic.reserved(root.bay);
+    out property <bool> running: false;
+    out property <bool> returning: false;
+    out property <bool> pending <- traffic.pending;
+    out property <bool> arrived <- traffic.arrived && !root.pending;
+    out property <bool> moving <- traffic.moving;
+    out property <int> slot <- traffic.completed-slots;
+    out property <float> progress <- traffic.progress;
+    out property <int> waits <- traffic.waits;
+    out property <int> revision <- grid.revision;
+    out property <int> frames;
+    out property <int> commits;
+    out property <bool> exhausted <- traffic.status == GridPlanStatus::BudgetExceeded;
+    out property <bool> passable <- traffic.status == GridPlanStatus::Ready;
+    out property <bool> blocked <- traffic.status == GridPlanStatus::NoRoute;
+    out property <point3d> blue <- traffic.position("blue");
+    out property <point3d> gold <- traffic.position("gold");
+    out property <point3d> coral <- traffic.position("coral");
+    out property <float> nearest: 10;
+    out property <int> nodes <- Model.count(grid.points);
+    out property <int> links <- Model.count(grid.links);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 30);
+    private property <int> gate;
+    private property <int> bay <- grid.node-at(3.5, 0.5);
+    private property <int> west <- grid.node-at(0.5, 1.5);
+    private property <int> east <- grid.node-at(6.5, 1.5);
+    private property <float> lift <- root.raised ? 0.95 : 0;
+    private property <[NavigationPoint3D]> points;
+    private property <[NavigationLink3D]> roads;
+    private property <RailLight> glow: RailLight { unlit: true };
+    private property <[RailPod]> pods <- [
+        RailPod { name: "blue", location: root.blue, tint: #52dafa, yaw: 0 },
+        RailPod { name: "gold", location: root.gold, tint: #ffc361, yaw: 180 },
+        RailPod { name: "coral", location: root.coral, tint: #ff859b, yaw: -90 },
+    ];
+
+    // Grid points remain stable. Only the thin door between them changes.
+    grid := DynamicNavigationGrid3D {
+        world <- root.world; columns: 7; rows: 2; origin: Point3D.new(0, 2, 0);
+        radius: 0.2; segment-height: 0.12; clearance: 0.02; ground-mask: 1; obstacle-mask: 2;
+    }
+    traffic := CooperativeNavigation3D {
+        points <- root.points; links <- root.roads; revision <- grid.revision;
+        horizon: 12; ticks-per-slot: 15; spacing: 0.46; budget <- root.search-budget;
+        slot-committed(slot) => { root.commits += 1; }
+    }
+
+    callback scan() -> bool => {
+        let ok = grid.sync() && root.nodes == 8 && root.west >= 0 && root.east >= 0 && root.bay >= 0;
+        if ok {
+            root.points = [];
+            root.roads = [];
+            for node in grid.points { Model.append(root.points, node); }
+            for link in grid.links { Model.append(root.roads, link); }
+            // The cross-track shares no vertex with the main line. At grade
+            // the solver must reserve the crossing between two nodes.
+            for end in 2 {
+                Model.append(root.points, NavigationPoint3D {
+                    position: Point3D.new(1, 0.28 + root.lift, end * 3),
+                });
+            }
+            Model.append(root.roads, NavigationLink3D { from-node: 8, to-node: 9, enabled: true, two-way: true, penalty: 0 });
+        }
+        ok
+    }
+    callback place() -> bool => {
+        let ok = root.scan() && traffic.place([
+            GridTrafficRequest { id: "blue", start: root.west, goal: root.east },
+            GridTrafficRequest { id: "gold", start: root.east, goal: root.west },
+            GridTrafficRequest { id: "coral", start: 8, goal: 9 },
+        ]);
+        if ok {
+            root.frames = 0; root.commits = 0; root.nearest = 10;
+            root.running = false; root.returning = false;
+        }
+        ok
+    }
+    callback retry() -> bool => { traffic.replan() }
+    callback reset() -> bool => {
+        let cleared = traffic.clear();
+        if cleared {
+            root.gate = 0;
+            Physics3D.clear(root.world);
+            Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 1.5), Vector3D.new(7, 0.2, 1.02), 0, 0.5, 0);
+            Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 0.5), Vector3D.new(1, 0.2, 1.02), 0, 0.5, 0);
+        }
+        cleared && root.place()
+    }
+    callback toggle() -> bool => {
+        let ok = root.ready && !root.reserved;
+        if ok {
+            if root.closed {
+                Physics3D.remove(root.world, root.gate);
+                root.gate = 0;
+            } else {
+                root.gate = Physics3D.add-box(root.world, Point3D.new(3.5, 0.32, 1), Vector3D.new(0.76, 0.64, 0.12), 0, 0.5, 0);
+                Physics3D.set-collision-filter(root.world, root.gate, 1, 0);
+            }
+            if root.scan() && !traffic.replan() { root.running = false; }
+        }
+        ok
+    }
+    callback change-height() -> bool => {
+        let ok = root.ready && !root.moving && root.slot == 0;
+        if ok { root.raised = !root.raised; root.place(); }
+        ok
+    }
+    callback reverse() -> bool => {
+        let back = !root.returning;
+        let ok = traffic.reroute([
+            GridTrafficGoal { id: "gold", goal: back ? root.east : root.west },
+            GridTrafficGoal { id: "coral", goal: back ? 8 : 9 },
+            GridTrafficGoal { id: "blue", goal: back ? root.west : root.east },
+        ]);
+        if ok { root.returning = back; }
+        ok
+    }
+    pure function separation(a: point3d, b: point3d) -> float {
+        Math.hypot(Math.hypot(a.x - b.x, a.z - b.z), a.y - b.y)
+    }
+    callback advance() -> bool => {
+        let moved = traffic.step();
+        if moved {
+            root.frames += 1;
+            root.nearest = Math.min(root.nearest, Math.min(root.separation(root.blue, root.gold),
+                Math.min(root.separation(root.blue, root.coral), root.separation(root.gold, root.coral))));
+        }
+        if !moved || root.arrived { root.running = false; }
+        moved
+    }
+    callback next-slot() => {
+        root.running = false;
+        let before = root.slot;
+        for _ in traffic.ticks-per-slot {
+            if root.slot == before && (root.pending || root.passable && !root.arrived) { root.advance(); }
+        }
+    }
+    clock := GameClock {
+        steps-per-second: 30;
+        running <- !root.ready || root.realtime && root.running;
+        step(delta, elapsed, tick) => {
+            if !root.ready { root.reset(); } else { root.advance(); }
+        }
+    }
+
+    private property <color> mint: #63edc1;
+    private property <color> stop-color: #ff796c;
+    private property <color> gate-color <- root.closed ? root.stop-color : root.reserved ? #ffd68a : root.mint;
+    private property <string> headline <- root.pending ? "Change queued" : root.blocked ? "Open the siding"
+        : traffic.status == GridPlanStatus::BudgetExceeded ? "Search limit" : !root.passable ? "Checking tracks"
+        : root.arrived ? "All clear" : root.reserved ? "Passing at bay"
+        : root.running ? "In transit" : root.frames > 0 ? "Paused" : "Ready to roll";
+    private property <string> hint <- root.pending ? "Applies at the next signal."
+        : root.blocked ? "No room to pass on one line." : root.reserved ? "Siding reserved until both pass."
+        : root.arrived ? "Send the three trains back." : root.raised ? "Both lines can move together."
+        : "At grade, one train must yield.";
+
+    callback play() => {
+        if root.arrived { root.reverse(); }
+        if root.passable || root.pending { root.running = !root.running; }
+    }
+    callback tap-deck(p: point2d) => {
+        let hit = Scene3D.plane-hit(deck.screen-ray(p), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
+        if hit.valid && Math.abs(hit.position.x - 3.5) < 0.65 && hit.position.z < 1.4 {
+            root.toggle();
+        } else if hit.valid && Math.abs(hit.position.x - 1) < 0.63 { root.change-height(); }
+    }
+
+    // The overhead line can cross the through track without sharing any node.
+    for slash in 3 : Rectangle {
+        x <- 26px + slash * 10px; y: 24px; width: 6px; height: 27px; border-radius: 3px;
+        transform <- Transform2D.rotation(19);
+        background <- slash == 0 ? #52dafa : slash == 1 ? #ffc361 : #ff859b;
+    }
+    Text { x: 71px; y: 14px; font-size: 32px; font-weight: 740; color: #f1f8ff; text: "Switchline"; }
+    Text { x: 270px; y: 28px; font-size: 15px; color: #a7bbd2; text: "Swap the two locals and clear the crossing."; }
+    Text { x: 737px; y: 26px; width: 225px; horizontal-alignment: right; color <- root.gate-color;
+        font-size: 16px; font-weight: 690; text <- root.raised ? "BRIDGE    /    +0.95 m" : "CROSSING    /    LEVEL"; }
+
+    deck := SceneView3D {
+        x: 20px; y: 72px; width: 646px; height: 396px; scene-background: #141f31;
+        camera: "eye"; ambient-intensity: 0.84; scene-tone-map: none; multisampling: true;
+        eye := Camera3D { position: Point3D.new(5.0, 6.7, 7.2);
+            look-at-point: Point3D.new(3.5, 0.32, 1.5); orthographic-height: 5.32; }
+        Light3D { kind: "directional"; intensity: 1.65;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.43, -0.86, -0.45)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(3.5, -0.32, 1.5);
+            scale: Vector3D.new(7.23, 0.32, 3.74); color: #0a1120; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(3.5, -0.166, 1.5);
+            scale: Vector3D.new(7.23, 0.065, 3.74); color: #4c6c83; }
+        for tile in 21 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(tile % 7 + 0.5, -0.105, (tile / 7 - 1) * 1.18 + 1.5);
+            scale: Vector3D.new(0.989, 0.11, 1.165);
+            color <- (tile % 7 + tile / 7) % 2 == 1 ? #273952 : #25354c;
+        }
+        // Rails, sleepers and stop markers.
+        Model3D { mesh: "primitive:box"; position: Point3D.new(3.5, -0.018, 1.5);
+            scale: Vector3D.new(6.52, 0.09, 0.58); color: #111e30; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(3.5, -0.015, 0.91);
+            scale: Vector3D.new(0.59, 0.09, 1.32); color: #111e30; }
+        for tie in 32 : Model3D { mesh: "primitive:box"; position <- Point3D.new(0.4 + tie * 0.2, 0.03, 1.5);
+            scale: Vector3D.new(0.063, 0.034, 0.45); color: #577087; }
+        for tie in 5 : Model3D { mesh: "primitive:box"; position <- Point3D.new(3.5, 0.03, 0.41 + tie * 0.18);
+            scale: Vector3D.new(0.45, 0.032, 0.06); color: #577087; }
+        for side in 2 : Node3D {
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(3.5, 0.064, 1.37 + side * 0.26);
+                scale: Vector3D.new(6.39, 0.041, 0.038); color: #bdd9ef; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(3.37 + side * 0.26, 0.063, 0.89);
+                scale: Vector3D.new(0.038, 0.038, 1.2); color <- root.gate-color; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(0.23 + side * 6.54, 0.107, 1.5);
+                scale: Vector3D.new(0.11, 0.31, 0.66); color: #112035; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(0.23 + side * 6.54, 0.27, 1.5);
+                scale: Vector3D.new(0.12, 0.04, 0.68); color <- side == 0 ? #ffc361 : #52dafa; material <- root.glow; }
+            for mark in 5 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(3.13 + side * 0.74, 0.014, 0.43 + mark * 0.18);
+                scale: Vector3D.new(0.105, 0.04, 0.058); color <- root.gate-color; material <- root.glow;
+            }
+        }
+        for light in 7 : Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(0.14, 0.04, 0.047);
+            position <- Point3D.new(0.5 + light, 0.013, 2.03); color: #83b7c8; material <- root.glow;
+        }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.78, 0.55, 0.1);
+            position: Point3D.new(3.5, 0.27, 1); color: #8a3543; visible <- root.closed; }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.8, 0.05, 0.115);
+            position: Point3D.new(3.5, 0.56, 1); color <- root.stop-color; visible <- root.closed; material <- root.glow; }
+        // Toggle the overpass independently of the siding gate.
+        for end in 2 : Node3D {
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(1, root.lift / 2, 0.26 + end * 2.48);
+                scale <- Vector3D.new(0.49, 0.14 + root.lift, 0.26); color: #4f6881; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(1, root.lift + 0.03, end * 3);
+                scale: Vector3D.new(0.68, 0.09, 0.54); color: #763d57; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(0.87 + end * 0.26, 0.072 + root.lift, 1.5);
+                scale: Vector3D.new(0.04, 0.038, 3.1); color: #ffa2b5; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(0.68 + end * 0.64, 0.088 + root.lift, 1.5);
+                scale: Vector3D.new(0.042, 0.076, 3.1); color: #ff849f; visible <- root.raised; material <- root.glow; }
+        }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(1, root.lift - 0.057, 1.5);
+            scale: Vector3D.new(0.71, 0.19, 3.14); color: #334866; visible <- root.raised; }
+        for tie in 16 : Model3D { mesh: "primitive:box"; position <- Point3D.new(1, root.lift + 0.044, tie * 0.2);
+            scale: Vector3D.new(0.49, 0.024, 0.052); color: #91556b; }
+        for pod in root.pods : Node3D {
+            position <- pod.location;
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), pod.yaw);
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.115, 0);
+                scale: Vector3D.new(0.38, 0.13, 0.256); color: #0a1724; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.012, 0);
+                scale: Vector3D.new(0.398, 0.19, 0.268); color <- pod.tint; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(-0.032, 0.132, 0);
+                scale: Vector3D.new(0.29, 0.119, 0.24); color: #19314a; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(-0.032, 0.2, 0);
+                scale: Vector3D.new(0.286, 0.038, 0.23); color <- pod.tint; material <- root.glow; }
+            for lamp in 2 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(0.202, 0.045, lamp * 0.14 - 0.07);
+                scale: Vector3D.new(0.018, 0.055, 0.065); color: #fbffff; material <- root.glow;
+            }
+        }
+    }
+    Text { x: 38px; y: 87px; text: "JUNCTION   03"; font-size: 12px; font-weight: 690; color: #a4bfd5; }
+    deck-input := TouchArea {
+        x: 20px; y: 72px; width: 646px; height: 396px; cursor-shape: crosshair;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside { root.tap-deck(Point2D.new(event.x, event.y)); }
+        }
+    }
+    Rectangle {
+        x: 681px; y: 72px; width: 287px; height: 396px; border-radius: 15px; background: #1b283d;
+        Text { x: 21px; y: 16px; text: "TRACK PLAN"; font-size: 12px; font-weight: 720; color: #b0c4da; }
+        Text { x: 144px; y: 15px; width: 121px; horizontal-alignment: right; color <- root.gate-color;
+            font-size: 13px; text <- root.closed ? "Bay closed" : root.reserved ? "In use" : "Bay open"; }
+        Rectangle {
+            x: 21px; y: 46px; width: 245px; height: 140px; border-radius: 10px;
+            background: #101d2f; clip: true;
+            for column in 7 : Rectangle {
+                x <- 17px + column * 35px; y: 12px; width: 1px; height: 116px; background: #203149;
+            }
+            Rectangle { x: 17px; y: 68px; height: 4px; width: 211px; background: #96c7dc; }
+            Rectangle { x: 120px; y: 35px; height: 36px; width: 5px; background <- root.gate-color; }
+            Rectangle { x: 114px; y: 26px; width: 17px; height: 17px; border-radius: 6px;
+                border-color <- root.gate-color; border-width: 2px; background: #142337; }
+            Rectangle { x: 110px; y: 49px; width: 25px; height: 6px; background <- root.stop-color;
+                border-radius: 2px; visible <- root.closed; }
+            for node in 7 : Rectangle { x <- 13px + node * 35px; y: 65px;
+                width: 10px; height: 10px; border-radius: 5px; background: #142738; border-color: #b4d6e8; border-width: 2px; }
+            Rectangle { x: 29px; y: 12px; width: 12px; height: 116px; visible <- root.raised; background: #101d2f; }
+            Rectangle { x: 33px; y: 18px; width: 4px; height: 105px; background: #d9748c; }
+            for pod in root.pods : Rectangle {
+                x <- pod.location.x * 35px - (pod.name == "coral" && root.raised ? 5px : 8px);
+                y <- pod.location.z * 35px + (pod.name == "coral" && root.raised ? 12.5px : 9.5px);
+                width <- pod.name == "coral" && root.raised ? 10px : 16px;
+                height <- pod.name == "coral" && root.raised ? 10px : 16px;
+                border-radius: 6px; background <- pod.tint;
+                border-width: 2px; border-color: #122232;
+            }
+            map-input := TouchArea { width: 100%; height: 100%; cursor-shape: pointer;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside {
+                        if event.x < 69px { root.change-height(); }
+                        else if event.x >= 87px && event.x <= 159px { root.toggle(); }
+                    }
+                }
+            }
+        }
+        Text { x: 21px; y: 202px; color <- root.gate-color; font-size: 22px; font-weight: 680; text <- root.headline; }
+        Text { x: 21px; y: 237px; color: #bbd0e3; font-size: 13px; text <- root.hint; }
+        gate-button := Button { x: 21px; y: 276px; width: 245px; height: 42px;
+            enabled <- !root.reserved; background <- root.closed ? #833d48 : #236163;
+            text <- root.closed ? "Open siding" : root.reserved ? "Siding in use" : "Close siding";
+            clicked => { root.toggle(); } }
+        lift-button := Button { x: 21px; y: 333px; width: 245px; height: 42px; background: #455174;
+            enabled <- !root.moving && root.slot == 0;
+            text <- root.raised ? "Lower bridge" : "Raise bridge"; clicked => { root.change-height(); } }
+    }
+    run-button := Button {
+        x: 20px; y: 488px; width: 147px; height: 46px; background: #1b6897;
+        text <- root.running ? "Pause" : root.arrived ? "Send back" : root.frames == 0 ? "Dispatch" : "Resume";
+        enabled <- root.passable || root.pending; clicked => { root.play(); }
+    }
+    step-button := Button {
+        x: 178px; y: 488px; width: 140px; height: 46px; background: #344965; text: "Next slot";
+        enabled <- (root.passable || root.pending) && !root.arrived; clicked => { root.next-slot(); }
+    }
+    reverse-button := Button {
+        x: 329px; y: 488px; width: 130px; height: 46px; background: #344965;
+        text <- root.returning ? "Outbound" : "Reverse"; clicked => { root.reverse(); }
+    }
+    reset-button := Button {
+        x: 470px; y: 488px; width: 104px; height: 46px; background: #344965; text: "Reset";
+        clicked => { root.reset(); }
+    }
+    Text { x: 586px; width: 376px; y: 501px; font-size: 15px; color: #b4cbe0; horizontal-alignment: right;
+        text <- Strings.format("Slot  {}      Waits  {}      Closest  {}",
+            root.slot, root.waits, root.frames == 0 ? "—" : I18n.format-number(root.nearest, 2) + " m"); }
+}

@@ -782,6 +782,18 @@ impl<T> VecModel<T> {
         self.0.rows.borrow().len()
     }
 
+    /// A DSL expression may hand us the only owner of a sampled list. Its
+    /// source was observed when the snapshot was made. Subscribing to this
+    /// temporary would dirty the current binding when the list is dropped.
+    #[doc(hidden)]
+    pub fn into_len(self) -> usize {
+        if self.is_shared() {
+            self.len()
+        } else {
+            self.0.rows.borrow().len()
+        }
+    }
+
     /// Inspect a bounded page without recording reactive dependencies.
     #[doc(hidden)]
     pub fn inspect_rows<R>(
@@ -1287,6 +1299,17 @@ impl<T: Clone> VecModel<T> {
         self.row(usize::try_from(index).ok()?)
     }
 
+    /// Consume an expression result, preserving positional (or missing-row)
+    /// dependencies only when another owner can still edit this model.
+    #[doc(hidden)]
+    pub fn into_row_at(self, index: i64) -> Option<T> {
+        if self.is_shared() {
+            self.row_at(index)
+        } else {
+            self.project_row_untracked(usize::try_from(index).ok()?, T::clone)
+        }
+    }
+
     /// Read and sum a numeric projection of the rows before an exclusive index.
     #[doc(hidden)]
     pub fn sum_prefix(&self, end: i64, sign: i64, field: impl Fn(&T) -> f64) -> f64 {
@@ -1682,6 +1705,38 @@ mod tests {
     use super::*;
     use crate::Property;
     use std::cell::Cell;
+
+    #[test]
+    fn consuming_dsl_queries_observe_the_source_and_skip_temporary_rows() {
+        let source = VecModel::from(vec![2, 5]);
+        let selected = Property::default();
+        let missing = Property::default();
+        let count = Property::default();
+        let sampled = Property::default();
+        assert_eq!(selected.get(|| source.clone().into_row_at(0)), Some(2));
+        assert_eq!(missing.get(|| source.clone().into_row_at(2)), None);
+        assert_eq!(count.get(|| source.clone().into_len()), 2);
+        let query = || {
+            let data = source.clone().into_snapshot();
+            (
+                VecModel::from(data.clone()).into_len(),
+                VecModel::from(data.clone()).into_row_at(1),
+                VecModel::from(data).into_row_at(3),
+            )
+        };
+        assert_eq!(sampled.get(query), (2, Some(5), None));
+        assert!(!sampled.is_dirty());
+        assert!(source.set_row(1, 8));
+        assert!(!selected.is_dirty() && !count.is_dirty() && !missing.is_dirty());
+        assert!(sampled.is_dirty());
+        assert_eq!(sampled.get(query), (2, Some(8), None));
+        assert!(!sampled.is_dirty());
+        source.push(9);
+        assert!(count.is_dirty() && missing.is_dirty());
+        assert_eq!(missing.get(|| source.clone().into_row_at(2)), Some(9));
+        assert!(source.set_row(0, 11));
+        assert!(selected.is_dirty());
+    }
 
     #[test]
     fn read_only_handles_reject_all_edits_and_keep_tracking_the_owner() {

@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn bind_button_groups(
@@ -217,7 +218,7 @@ impl<'a> Generator<'a> {
             let mounted = self.button_group_candidate_mounted(root, path, &projection)?;
             let property = if candidate
                 .children_of(OperationKind::Bind)
-                .any(|binding| binding.attr("name") == Ok("value"))
+                .any(|binding| binding.property_id() == Some(Prop::VALUE))
             {
                 "value"
             } else {
@@ -425,7 +426,7 @@ impl<'a> Generator<'a> {
         } else {
             let checkable = element
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attr("name") == Ok("checkable"))
+                .find(|binding| binding.property_id() == Some(Prop::CHECKABLE))
                 .map(|binding| self.visual_value(binding, scope))
                 .transpose()?
                 .unwrap_or_else(|| quote!(false));
@@ -466,7 +467,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let checkable = element
             .children_of(OperationKind::Bind)
-            .find(|binding| binding.attr("name") == Ok("checkable"))
+            .find(|binding| binding.property_id() == Some(Prop::CHECKABLE))
             .map(|binding| self.visual_value(binding, scope))
             .transpose()?
             .unwrap_or_else(|| quote!(false));

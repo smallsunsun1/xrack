@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl Instance {
     pub(super) fn select_view_key(&self, target: &str, key: i64) -> Result<()> {
@@ -15,7 +16,7 @@ impl Instance {
         if view
             .bindings
             .iter()
-            .any(|binding| binding.name == "multi-select")
+            .any(|binding| binding.id == Prop::MULTI_SELECT)
         {
             return owner
                 .programmatic_list_selection(view, xrack_runtime::ListSelectionCommand::Key(key));
@@ -50,7 +51,7 @@ impl Instance {
         if view
             .bindings
             .iter()
-            .any(|binding| binding.name == "multi-select")
+            .any(|binding| binding.id == Prop::MULTI_SELECT)
         {
             return owner.programmatic_list_selection(
                 view,

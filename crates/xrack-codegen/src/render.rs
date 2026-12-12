@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn render_element(
@@ -471,23 +472,24 @@ impl<'a> Generator<'a> {
         }
         let record_combo = self.record_combos.get(key);
         for binding in element.children_of(binding_op) {
-            let key = binding.attr("name")?;
+            let id = binding.require_property_id()?;
+            let key = id.name();
             if binding_op == OperationKind::Bind
                 && matches!(
-                    key,
-                    "content-x"
-                        | "content-y"
-                        | "row-height-field"
-                        | "section-field"
-                        | "typeahead-field"
-                        | "row-key-field"
-                        | "row-visible-field"
-                        | "row-header-field"
-                        | "clipboard-text"
-                        | "canvas-commands"
-                        | "canvas-request-commands"
-                        | "canvas-request-sources"
-                        | "canvas-image-requests"
+                    id,
+                    Prop::CONTENT_X
+                        | Prop::CONTENT_Y
+                        | Prop::ROW_HEIGHT_FIELD
+                        | Prop::SECTION_FIELD
+                        | Prop::TYPEAHEAD_FIELD
+                        | Prop::ROW_KEY_FIELD
+                        | Prop::ROW_VISIBLE_FIELD
+                        | Prop::ROW_HEADER_FIELD
+                        | Prop::CLIPBOARD_TEXT
+                        | Prop::CANVAS_COMMANDS
+                        | Prop::CANVAS_REQUEST_COMMANDS
+                        | Prop::CANVAS_REQUEST_SOURCES
+                        | Prop::CANVAS_IMAGE_REQUESTS
                 )
             {
                 continue;
@@ -502,17 +504,20 @@ impl<'a> Generator<'a> {
                 continue;
             }
             if record_combo.is_some()
-                && matches!(key, "model" | "text-role" | "value-role" | "enabled-role")
+                && matches!(
+                    id,
+                    Prop::MODEL | Prop::TEXT_ROLE | Prop::VALUE_ROLE | Prop::ENABLED_ROLE
+                )
             {
                 continue;
             }
             if element.require_item_kind() == Ok(ItemKind::StandardListView)
-                && matches!(key, "model" | "text-role")
+                && matches!(id, Prop::MODEL | Prop::TEXT_ROLE)
             {
                 continue;
             }
-            if (element.require_item_kind() == Ok(ItemKind::StandardTableView) && key == "model")
-                || (element.require_item_kind() == Ok(ItemKind::TableColumn) && key == "field")
+            if (element.require_item_kind() == Ok(ItemKind::StandardTableView) && id == Prop::MODEL)
+                || (element.require_item_kind() == Ok(ItemKind::TableColumn) && id == Prop::FIELD)
             {
                 continue;
             }
@@ -520,7 +525,7 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let value = self.visual_value(binding, scope)?;
-            if key == "model"
+            if id == Prop::MODEL
                 && matches!(
                     element.require_item_kind(),
                     Ok(ItemKind::Tumbler | ItemKind::PathView)
@@ -531,18 +536,18 @@ impl<'a> Generator<'a> {
                 });
                 continue;
             }
-            if key == "model" && element.require_item_kind() == Ok(ItemKind::ComboBox) {
+            if id == Prop::MODEL && element.require_item_kind() == Ok(ItemKind::ComboBox) {
                 out.extend(quote!(#name.set_string_combo_model(#value);));
                 continue;
             }
-            let value = match (element.require_item_kind(), key) {
-                (Ok(ItemKind::FocusScope), "game-actions") => {
+            let value = match (element.require_item_kind(), id) {
+                (Ok(ItemKind::FocusScope), Prop::GAME_ACTIONS) => {
                     let handle = focus_handle(element_key(element)?);
                     quote!(::xrack_runtime::Value::RecordList(
                         self.__state.#handle.project_game_actions(&(#value), |row| (&row.action, &row.key))
                     ))
                 }
-                (Ok(ItemKind::Model3D), "geometry") => {
+                (Ok(ItemKind::Model3D), Prop::GEOMETRY) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing Model3D geometry record".into());
                     };
@@ -562,29 +567,29 @@ impl<'a> Generator<'a> {
                 }
                 (
                     Ok(ItemKind::Model3D),
-                    "animation-layers"
-                    | "animation-node-overrides"
-                    | "skin-joints"
-                    | "imported-camera-overrides"
-                    | "imported-light-overrides",
+                    Prop::ANIMATION_LAYERS
+                    | Prop::ANIMATION_NODE_OVERRIDES
+                    | Prop::SKIN_JOINTS
+                    | Prop::IMPORTED_CAMERA_OVERRIDES
+                    | Prop::IMPORTED_LIGHT_OVERRIDES,
                 ) => {
                     let ty = operand_type(binding)
                         .ok_or_else(|| format!("missing {key} record list"))?;
                     let schema = self.scene_record_fields(&ty);
-                    let (variant, prepared) = match key {
-                        "animation-layers" => (
+                    let (variant, prepared) = match id {
+                        Prop::ANIMATION_LAYERS => (
                             quote!(SpatialAnimationLayers),
                             project_animation_layers(&value, schema),
                         ),
-                        "animation-node-overrides" => (
+                        Prop::ANIMATION_NODE_OVERRIDES => (
                             quote!(SpatialAnimationOverrides),
                             project_animation_node_overrides(&value, schema),
                         ),
-                        "imported-camera-overrides" => {
+                        Prop::IMPORTED_CAMERA_OVERRIDES => {
                             let rows = project_imported_camera_overrides(&value, schema);
                             (quote!(SpatialImportedCameras), quote!((#rows).into()))
                         }
-                        "imported-light-overrides" => {
+                        Prop::IMPORTED_LIGHT_OVERRIDES => {
                             let rows = project_imported_light_overrides(&value, schema);
                             (quote!(SpatialImportedLights), quote!((#rows).into()))
                         }
@@ -598,7 +603,7 @@ impl<'a> Generator<'a> {
                         ::xrack_runtime::Value::#variant(#prepared)
                     })
                 }
-                (Ok(ItemKind::Model3D), "random-instances") => {
+                (Ok(ItemKind::Model3D), Prop::RANDOM_INSTANCES) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing Model3D random instance settings".into());
                     };
@@ -611,13 +616,13 @@ impl<'a> Generator<'a> {
                         ::xrack_runtime::InstanceTable3D::from_random(#random)
                     ))
                 }
-                (Ok(ItemKind::Model3D), "morph-weights" | "instance-data")
-                | (Ok(ItemKind::SceneView3D), "environment-settings")
-                | (Ok(ItemKind::Camera3D), "camera-projection")
-                | (Ok(ItemKind::RigidBody3D), "inertia-matrix")
+                (Ok(ItemKind::Model3D), Prop::MORPH_WEIGHTS | Prop::INSTANCE_DATA)
+                | (Ok(ItemKind::SceneView3D), Prop::ENVIRONMENT_SETTINGS)
+                | (Ok(ItemKind::Camera3D), Prop::CAMERA_PROJECTION)
+                | (Ok(ItemKind::RigidBody3D), Prop::INERTIA_MATRIX)
                 | (
                     Ok(ItemKind::RigidBody3D | ItemKind::CharacterController3D),
-                    "physics-material",
+                    Prop::PHYSICS_MATERIAL,
                 ) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err(format!("missing {key} record"));
@@ -626,15 +631,15 @@ impl<'a> Generator<'a> {
                         .records
                         .get(record.as_ref())
                         .ok_or_else(|| format!("unknown {key} record"))?;
-                    let included_fields: Option<&[&str]> = match key {
-                        "camera-projection" => {
+                    let included_fields: Option<&[&str]> = match id {
+                        Prop::CAMERA_PROJECTION => {
                             Some(xrack_runtime::scene3d::CAMERA_MATRIX_FIELDS.as_flattened())
                         }
-                        "inertia-matrix" => Some(&["column-x", "column-y", "column-z"]),
-                        "physics-material" => {
+                        Prop::INERTIA_MATRIX => Some(&["column-x", "column-y", "column-z"]),
+                        Prop::PHYSICS_MATERIAL => {
                             Some(&["static-friction", "dynamic-friction", "restitution"])
                         }
-                        "instance-data" => {
+                        Prop::INSTANCE_DATA => {
                             Some(&xrack_syntax::builtins::SCENE_INSTANCE_DATA_FIELDS)
                         }
                         _ => None,
@@ -654,10 +659,10 @@ impl<'a> Generator<'a> {
                         ))
                     })
                 }
-                (Ok(ItemKind::Model3D), "material" | "material-slots")
-                | (Ok(ItemKind::Path3D | ItemKind::Decal3D), "material") => {
+                (Ok(ItemKind::Model3D), Prop::MATERIAL | Prop::MATERIAL_SLOTS)
+                | (Ok(ItemKind::Path3D | ItemKind::Decal3D), Prop::MATERIAL) => {
                     let ty = operand_type(binding).ok_or("missing 3D material binding type")?;
-                    if key == "material" {
+                    if id == Prop::MATERIAL {
                         let style =
                             project_scene_material_value(quote!(&(#value)), &ty, self.records)
                                 .ok_or("invalid 3D material binding type")?;
@@ -679,7 +684,7 @@ impl<'a> Generator<'a> {
                         })
                     }
                 }
-                (Ok(ItemKind::SceneView3D), "model") => {
+                (Ok(ItemKind::SceneView3D), Prop::MODEL) => {
                     let ty = operand_type(binding).ok_or("missing 3D model type")?;
                     if ty == Type::SceneModel3D {
                         quote!(::xrack_runtime::Value::SceneObjects(#value))
@@ -698,19 +703,19 @@ impl<'a> Generator<'a> {
                 }
                 (
                     Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
-                    "preload-model",
+                    Prop::PRELOAD_MODEL,
                 ) => {
                     quote!(::xrack_runtime::Value::SceneObjects(#value))
                 }
                 (
                     Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
-                    "preload-meshes",
+                    Prop::PRELOAD_MESHES,
                 ) => quote!(::xrack_runtime::Value::ScenePreloadMeshes(
                     __XR_SCENE_PROJECTIONS.with(|cache| cache.preload_meshes(&(#value), __xr_scene_mesh))
                 )),
                 (
                     Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
-                    "preload-textures",
+                    Prop::PRELOAD_TEXTURES,
                 ) => {
                     let ty = operand_type(binding).ok_or("missing texture preload record type")?;
                     let inputs = project_texture_inputs(
@@ -724,15 +729,18 @@ impl<'a> Generator<'a> {
                         ::xrack_runtime::scene_effect::PreloadTextures::new(#inputs)
                     ))
                 }
-                (Ok(ItemKind::SceneView3D), "environment" | "skybox-source") => {
+                (Ok(ItemKind::SceneView3D), Prop::ENVIRONMENT | Prop::SKYBOX_SOURCE) => {
                     quote!(::xrack_runtime::Value::SceneEnvironment(__xr_environment(&(#value))))
                 }
-                (Ok(ItemKind::SceneView3D), "skybox-texture") => {
+                (Ok(ItemKind::SceneView3D), Prop::SKYBOX_TEXTURE) => {
                     quote!(::xrack_runtime::Value::SceneCubemap(
                         __xr_texture(&(#value)).and_then(::xrack_runtime::scene3d::TextureAsset3D::into_cubemap)
                     ))
                 }
-                (Ok(ItemKind::SceneView3D), "environment-sky" | "skybox-sky" | "scissor-rect") => {
+                (
+                    Ok(ItemKind::SceneView3D),
+                    Prop::ENVIRONMENT_SKY | Prop::SKYBOX_SKY | Prop::SCISSOR_RECT,
+                ) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err(format!("missing SceneView3D {key} record type"));
                     };
@@ -740,7 +748,7 @@ impl<'a> Generator<'a> {
                         .records
                         .get(record.as_ref())
                         .ok_or_else(|| format!("unknown SceneView3D {key} record type"))?;
-                    let mut fields: Vec<_> = if key == "scissor-rect" {
+                    let mut fields: Vec<_> = if id == Prop::SCISSOR_RECT {
                         xrack_syntax::builtins::SCENE_SCISSOR_FIELDS
                     } else {
                         xrack_syntax::builtins::SCENE_SKY_FIELDS
@@ -751,7 +759,7 @@ impl<'a> Generator<'a> {
                             let member = ident(name);
                             quote!((::std::string::String::from(#name), ::xrack_runtime::Value::from(__settings.#member)))
                         }).collect();
-                    if key != "scissor-rect"
+                    if id != Prop::SCISSOR_RECT
                         && let Some(uniforms) =
                             schema.iter().find(|field| field.name == "shader-uniforms")
                         && let Type::Record(uniform) = &uniforms.ty
@@ -774,7 +782,7 @@ impl<'a> Generator<'a> {
                         )));
                     }
                     let record = record.as_ref();
-                    let prepare = if key == "scissor-rect" {
+                    let prepare = if id == Prop::SCISSOR_RECT {
                         quote!(::xrack_runtime::Value::Record(__record))
                     } else {
                         let textures = schema
@@ -806,18 +814,21 @@ impl<'a> Generator<'a> {
                         #prepare
                     })
                 }
-                (Ok(ItemKind::SceneView3D), "lights") => {
+                (Ok(ItemKind::SceneView3D), Prop::LIGHTS) => {
                     let ty = operand_type(binding).ok_or("missing 3D light type")?;
                     let lights = project_scene_lights(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneLights(#lights))
                 }
-                (Ok(ItemKind::SceneView3D | ItemKind::ParticleSystem3D), "particle-emitters") => {
+                (
+                    Ok(ItemKind::SceneView3D | ItemKind::ParticleSystem3D),
+                    Prop::PARTICLE_EMITTERS,
+                ) => {
                     let ty = operand_type(binding).ok_or("missing particle emitter model type")?;
                     let emitters =
                         project_particles(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneParticleEmitters(#emitters))
                 }
-                (Ok(ItemKind::SceneView3D), "particle-instance-models") => quote!({
+                (Ok(ItemKind::SceneView3D), Prop::PARTICLE_INSTANCE_MODELS) => quote!({
                     ::xrack_runtime::Value::SceneParticleInstanceModels(
                         __XR_SCENE_PROJECTIONS.with(|cache| cache.particle_instance_models(
                             &(#value),
@@ -825,20 +836,23 @@ impl<'a> Generator<'a> {
                         )),
                     )
                 }),
-                (Ok(ItemKind::SceneView3D | ItemKind::ParticleSystem3D), "particle-affectors") => {
+                (
+                    Ok(ItemKind::SceneView3D | ItemKind::ParticleSystem3D),
+                    Prop::PARTICLE_AFFECTORS,
+                ) => {
                     let ty = operand_type(binding).ok_or("missing particle affector model type")?;
                     let affectors =
                         project_particle_affectors(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneParticleAffectors(#affectors))
                 }
-                (Ok(ItemKind::Path3D), "path-points") => quote!(
+                (Ok(ItemKind::Path3D), Prop::PATH_POINTS) => quote!(
                     ::xrack_runtime::Value::ScenePathPoints(
                         ::xrack_runtime::scene3d::ScenePathPoints::from_model(
                             &(#value), |row| ::core::option::Option::Some(row.position),
                         ),
                     )
                 ),
-                (Ok(ItemKind::SceneView3D), "section-planes") => {
+                (Ok(ItemKind::SceneView3D), Prop::SECTION_PLANES) => {
                     let ty = operand_type(binding).ok_or("missing section plane list type")?;
                     let color = if self
                         .scene_record_fields(&ty)
@@ -858,19 +872,19 @@ impl<'a> Generator<'a> {
                         )
                     })
                 }
-                (Ok(ItemKind::SceneView3D), "fog-volumes") => {
+                (Ok(ItemKind::SceneView3D), Prop::FOG_VOLUMES) => {
                     let ty = operand_type(binding).ok_or("missing fog volume model type")?;
                     let volumes = project_fog_volumes(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneFogVolumes(#volumes))
                 }
-                (Ok(ItemKind::SceneView3D), "scene-captures") => {
+                (Ok(ItemKind::SceneView3D), Prop::SCENE_CAPTURES) => {
                     let ty = operand_type(binding).ok_or("missing scene capture list type")?;
                     let captures =
                         project_scene_captures(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneCaptures(#captures))
                 }
-                (Ok(ItemKind::CustomRender), "shader-uniforms")
-                | (Ok(ItemKind::SceneView3D), "scene-effect-uniforms") => {
+                (Ok(ItemKind::CustomRender), Prop::SHADER_UNIFORMS)
+                | (Ok(ItemKind::SceneView3D), Prop::SCENE_EFFECT_UNIFORMS) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing shader uniform record type".into());
                     };
@@ -881,7 +895,7 @@ impl<'a> Generator<'a> {
                     let uniforms = project_shader_uniform_record(&record, fields, &value);
                     quote!(::xrack_runtime::Value::Record(#uniforms))
                 }
-                (Ok(ItemKind::SceneView3D), "render-models") => {
+                (Ok(ItemKind::SceneView3D), Prop::RENDER_MODELS) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing viewport model selection record type".to_owned());
                     };
@@ -892,13 +906,13 @@ impl<'a> Generator<'a> {
                     let selection = project_model_selection(fields, &value, quote!(1.0));
                     quote!(::xrack_runtime::Value::SceneRenderModels(#selection))
                 }
-                (Ok(ItemKind::SceneView3D), "scene-effects") => {
+                (Ok(ItemKind::SceneView3D), Prop::SCENE_EFFECTS) => {
                     let ty = operand_type(binding).ok_or("missing 3D effect pass list type")?;
                     let effects =
                         project_scene_effects(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneEffects(#effects))
                 }
-                (Ok(ItemKind::SceneView3D), "reflection-probes") => {
+                (Ok(ItemKind::SceneView3D), Prop::REFLECTION_PROBES) => {
                     let ty = operand_type(binding).ok_or("missing reflection probe model type")?;
                     let probes = project_reflections(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneReflections(#probes))
@@ -925,18 +939,18 @@ impl<'a> Generator<'a> {
         let follow_authored_model = element.require_item_kind() == Ok(ItemKind::SceneView3D)
             && element.children_of(OperationKind::Bind).any(|binding| {
                 matches!(
-                    binding.attribute("name"),
+                    binding.property_id(),
                     Some(
-                        "physics-world"
-                            | "particle-emitters"
-                            | "particle-instance-models"
-                            | "particle-affectors"
+                        Prop::PHYSICS_WORLD
+                            | Prop::PARTICLE_EMITTERS
+                            | Prop::PARTICLE_INSTANCE_MODELS
+                            | Prop::PARTICLE_AFFECTORS
                     )
                 )
             })
             && element
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("model"))
+                .find(|binding| binding.property_id() == Some(Prop::MODEL))
                 .and_then(operand_type)
                 .is_some_and(|ty| matches!(ty, Type::RecordList(_)));
         if let Some(link) = element.children_of(OperationKind::RowLink).next() {
@@ -1036,7 +1050,7 @@ impl<'a> Generator<'a> {
             });
             if let Some(binding) = element
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("canvas-image-requests"))
+                .find(|binding| binding.property_id() == Some(Prop::CANVAS_IMAGE_REQUESTS))
             {
                 let requests = self.visual_value(binding, scope)?;
                 out.extend(quote! {
@@ -1051,7 +1065,7 @@ impl<'a> Generator<'a> {
             }
             if let Some(binding) = element
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("canvas-request-commands"))
+                .find(|binding| binding.property_id() == Some(Prop::CANVAS_REQUEST_COMMANDS))
             {
                 let commands = self.visual_value(binding, scope)?;
                 let read = self.canvas_command_reader(binding)?;
@@ -1065,7 +1079,7 @@ impl<'a> Generator<'a> {
             }
             if let Some(binding) = element
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("canvas-request-sources"))
+                .find(|binding| binding.property_id() == Some(Prop::CANVAS_REQUEST_SOURCES))
             {
                 let Some(Type::RecordList(sources)) = operand_type(binding) else {
                     return Err("invalid Canvas snapshot sources".into());
@@ -1133,7 +1147,7 @@ impl<'a> Generator<'a> {
             let muted = self.binding_value_or(effect, "muted", quote!(false))?;
             let cutoff = effect
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("low-pass-cutoff"))
+                .find(|binding| binding.property_id() == Some(Prop::LOW_PASS_CUTOFF))
                 .map(|binding| {
                     let value = self.visual_value(binding, &self.visuals)?;
                     Ok::<_, String>(quote!(.with_sound_low_pass(#value)))
@@ -1141,7 +1155,7 @@ impl<'a> Generator<'a> {
                 .transpose()?;
             let loops = effect
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("loops"))
+                .find(|binding| binding.property_id() == Some(Prop::LOOPS))
                 .map(|binding| {
                     let value = self.visual_value(binding, &self.visuals)?;
                     Ok::<_, String>(quote!(.with_sound_loops(#value)))
@@ -1149,7 +1163,7 @@ impl<'a> Generator<'a> {
                 .transpose()?;
             let spatial = effect
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("spatial"))
+                .find(|binding| binding.property_id() == Some(Prop::SPATIAL))
                 .map(|binding| {
                     let enabled = self.visual_value(binding, &self.visuals)?;
                     let mut fields = Vec::new();
@@ -1420,9 +1434,9 @@ impl<'a> Generator<'a> {
         }
         if kind == Some(ItemKind::StackView) {
             let snapshot = stack_snapshot_method(element_key(element)?);
+            let state = stack_field(element_key(element)?);
             content.extend(quote! {
-                let __xr_stack = self.#snapshot();
-                #name.stack = Some(__xr_stack.clone());
+                self.__state.#state.attach(&mut #name, self.#snapshot());
             });
         }
         let radio_blocks = kind == Some(ItemKind::RadioGroup)
@@ -1499,7 +1513,7 @@ impl<'a> Generator<'a> {
                     next,
                     RenderContent::Active(active),
                 )?
-            } else if kind == Some(ItemKind::SwipeView) {
+            } else if matches!(kind, Some(ItemKind::SwipeView | ItemKind::StackView)) {
                 let mount = format_ident!("{name}_mount_{index}");
                 swipe_mounts.extend(quote!(#index => #mount(page),));
                 self.render_element(
@@ -1508,16 +1522,6 @@ impl<'a> Generator<'a> {
                     &mut content,
                     next,
                     RenderContent::Deferred(mount),
-                )?
-            } else if kind == Some(ItemKind::StackView) {
-                let route = child.attr("id")?;
-                let active = quote!(#name.is_visible() && __xr_stack.current() == Some(#route));
-                self.render_element(
-                    child,
-                    scope,
-                    &mut content,
-                    next,
-                    RenderContent::Active(active),
                 )?
             } else if child.item_kind() == Some(ItemKind::ComboContent) {
                 let mut display = TokenStream::new();
@@ -1585,7 +1589,7 @@ impl<'a> Generator<'a> {
         if kind == Some(ItemKind::Loader)
             && let Some(source) = element
                 .children_of(OperationKind::Bind)
-                .find(|bind| bind.attribute("name") == Some("source-url"))
+                .find(|bind| bind.property_id() == Some(Prop::SOURCE_URL))
         {
             let source = self.visual_value(source, scope)?;
             let slot = external_loader_slot(element_key(element)?);
@@ -1619,7 +1623,7 @@ impl<'a> Generator<'a> {
         if kind == Some(ItemKind::Rectangle)
             && let Some(binding) = element
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attribute("name") == Some("canvas-commands"))
+                .find(|binding| binding.property_id() == Some(Prop::CANVAS_COMMANDS))
         {
             let source = self.visual_value(binding, scope)?;
             let read = self.canvas_command_reader(binding)?;

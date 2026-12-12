@@ -200,13 +200,17 @@ impl<C: Component> Application<C> {
                             AccessibilityEscape::Control {
                                 target,
                                 action: ControlAction::StackBack { .. },
-                            } => self.input.follow_system_back(&target.path, displacement),
+                            } => self.input.follow_system_back(
+                                self.frame.scene(),
+                                &target.path,
+                                displacement,
+                            ),
                             _ => false,
                         }
                     }
-                    ios::back::Gesture::Move { .. } => self.input.set_system_back_offset(None),
+                    ios::back::Gesture::Move { .. } => self.input.finish_system_back(false),
                     ios::back::Gesture::End(request) => {
-                        let changed = self.input.set_system_back_offset(None);
+                        let changed = self.input.finish_system_back(request.is_some());
                         if self.ios_application_active
                             && let Some(request) = request
                         {
@@ -713,7 +717,11 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(target_os = "android")]
-            UserEvent::AndroidBack { token, phase } => {
+            UserEvent::AndroidBack {
+                token,
+                phase,
+                progress,
+            } => {
                 let current = self.state.as_ref().is_some_and(|state| {
                     state
                         .android_text
@@ -725,11 +733,12 @@ impl<C: Component> Application<C> {
                 }
                 match phase {
                     0 => {
-                        self.clear_android_back_gesture();
+                        self.finish_android_back_gesture(false);
                         self.android_back_gesture =
                             self.android_back_target().map(|target| AndroidBackGesture {
                                 target,
                                 contact: None,
+                                system_progress: false,
                             });
                         if self.android_back_gesture.is_some() {
                             self.cancel_drag();
@@ -739,13 +748,13 @@ impl<C: Component> Application<C> {
                         }
                     }
                     1 => {
-                        self.clear_android_back_gesture();
+                        self.finish_android_back_gesture(false);
                     }
                     2 => {
-                        if let Some(gesture) = self.clear_android_back_gesture()
-                            && self.android_back_target().as_ref() == Some(&gesture.target)
+                        if let Some(target) = self.finish_android_back_gesture(true)
+                            && self.android_back_target().as_ref() == Some(&target)
                         {
-                            self.perform_android_back(gesture.target);
+                            self.perform_android_back(target);
                         }
                     }
                     3 => {
@@ -760,6 +769,7 @@ impl<C: Component> Application<C> {
                             eprintln!("XRack Android back: {error}");
                         }
                     }
+                    4 => self.android_back_progress(progress),
                     _ => {}
                 }
                 false

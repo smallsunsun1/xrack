@@ -1,0 +1,112 @@
+import { NavigationGrid3D, NavigationPoint3D } from "game3d.xr";
+import { NavigationRoute3D } from "navigation_mesh.xr";
+
+struct GridQueryBox3D { shape: string, size: vector3d }
+struct GridBodyPose3D { handle: int, position: point3d, orientation: quaternion3d }
+struct GridSettings3D {
+    world: physicsworld3d, origin: point3d, columns: int, rows: int, cell-size: float,
+    probe-depth: float, radius: float, segment-height: float, clearance: float,
+    max-slope: float, max-rise: float, ground-mask: int, obstacle-mask: int, ignore-body: int,
+    geometry-revision: int,
+}
+
+// One shared map for all the characters on a deck. Keep moving characters on
+// a separate collision layer so that steering does not invalidate the graph.
+export component DynamicNavigationGrid3D inherits NavigationGrid3D {
+    in property <int> geometry-revision: 0;
+    out property <int> revision: 0;
+    out property <bool> ready <- root.published && root.settings == root.baked-settings;
+    private property <bool> published: false;
+    private property <GridSettings3D> settings <- GridSettings3D {
+        world: root.world, origin: root.origin, columns: root.columns, rows: root.rows,
+        cell-size: root.cell-size, probe-depth: root.probe-depth, radius: root.radius,
+        segment-height: root.segment-height, clearance: root.clearance, max-slope: root.max-slope,
+        max-rise: root.max-rise, ground-mask: root.ground-mask, obstacle-mask: root.obstacle-mask,
+        ignore-body: root.ignore-body, geometry-revision: root.geometry-revision,
+    };
+    private property <GridSettings3D> baked-settings;
+    private property <[GridBodyPose3D]> ground;
+    private property <[GridBodyPose3D]> obstacles;
+    private property <[GridBodyPose3D]> samples;
+    private property <[NavigationPoint3D]> feet;
+    private property <float> headroom <- root.segment-height + root.clearance + root.radius
+        + root.radius / Math.cos(Math.to-radians(root.max-slope));
+    private property <point3d> volume-center <- Point3D.new(root.origin.x + root.columns * root.cell-size / 2,
+        root.origin.y + (root.headroom - root.probe-depth) / 2, root.origin.z + root.rows * root.cell-size / 2);
+    private property <[GridQueryBox3D]> volume <- [
+        GridQueryBox3D { shape: "box", size: Vector3D.new(root.columns * root.cell-size + 2 * root.radius,
+            root.probe-depth + root.headroom, root.rows * root.cell-size + 2 * root.radius) },
+    ];
+
+    callback scan-bodies(mask: int) -> [GridBodyPose3D] => {
+        root.samples = [];
+        // shape-overlap is sorted by handle. Identical poses on two different
+        // bodies must remain distinguishable, including after a filter change.
+        let handles = Physics3D.shape-overlap(root.world, root.volume-center, Vector3D.new(0, 0, 0),
+            root.volume, mask, root.ignore-body, false);
+        for handle in handles {
+            Model.append(root.samples, GridBodyPose3D { handle: handle, position: Physics3D.position(root.world, handle),
+                orientation: Physics3D.orientation(root.world, handle) });
+        }
+        let result = root.samples;
+        root.samples = [];
+        result
+    }
+
+    // Call once before preparing the crowd, even when all agents are waiting.
+    callback sync() -> bool => {
+        if root.configured() && Physics3D.timestep(root.world) > 0 && Math.is-finite(root.headroom + root.probe-depth) {
+            let floor = root.scan-bodies(root.ground-mask);
+            let walls = root.ground-mask == root.obstacle-mask ? floor : root.scan-bodies(root.obstacle-mask);
+            if !root.ready || root.ground != floor || root.obstacles != walls {
+                root.published = root.bake();
+                if root.published {
+                    root.ground = floor;
+                    root.obstacles = walls;
+                    root.baked-settings = root.settings;
+                    root.revision = root.revision == 9223372036854775807 ? 1 : root.revision + 1;
+                }
+            }
+        } else { root.published = false; }
+        root.ready
+    }
+
+    // The grid emits capsule centers. NavigationNavigator3D follows feet and
+    // expects the actual starting pose as the first point of the route.
+    callback ground-route(from: point3d, to: point3d) -> NavigationRoute3D => {
+        let empty: [NavigationPoint3D] = [];
+        let turns = root.ready && Math.is-finite(from.y) ? root.plan(from, to) : empty;
+        root.feet = [];
+        if !Model.is-empty(turns) {
+            Model.append(root.feet, NavigationPoint3D { position: from });
+            for turn in turns {
+                let p = turn.position;
+                let floor = Physics3D.ray-cast(root.world, Point3D.new(p.x, root.origin.y, p.z), Vector3D.new(0, -1, 0),
+                    root.probe-depth, root.ground-mask, root.ignore-body, false);
+                if floor.body > 0 {
+                    Model.append(root.feet, NavigationPoint3D { position: Point3D.new(p.x, floor.position.y, p.z) });
+                }
+            }
+        }
+        let ok = Model.count(root.feet) == Model.count(turns) + 1;
+        let points = ok ? root.feet : empty;
+        root.feet = [];
+        NavigationRoute3D { found: ok, points: points, faces: [], transfers: [] }
+    }
+
+    // A local avoidance turn may stray off the global path. Test its landing
+    // and ground support as well as the horizontal capsule sweep.
+    callback allows-step(from: point3d, velocity: vector3d, seconds: float) -> bool => {
+        let x = from.x + velocity.x * seconds;
+        let z = from.z + velocity.z * seconds;
+        let valid = root.ready && seconds > 0 && Math.is-finite(seconds) && velocity.y == 0
+            && root.node-at(from.x, from.z) >= 0 && root.node-at(x, z) >= 0;
+        valid && root.supported-step(from, x, z)
+    }
+    callback supported-step(from: point3d, x: float, z: float) -> bool => {
+        let a = root.sample(from.x, from.z);
+        let b = root.sample(x, z);
+        a.valid && b.valid && Math.abs(a.position.y - b.position.y) <= root.max-rise
+            && root.traversable(a.position, b.position)
+    }
+}

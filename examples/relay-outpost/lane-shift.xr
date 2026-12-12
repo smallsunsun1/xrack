@@ -1,0 +1,452 @@
+import { DynamicNavigationGrid3D } from "../../crates/xrack/ui/navigation_grid.xr";
+import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
+import { CrowdActor3D, CrowdMove3D, CrowdSteering3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct YardBox { shape: string, size: vector3d }
+struct LaneLight { unlit: bool }
+struct LaneBot { center: point3d, color: color, facing: float }
+struct LaneDoor { center: point3d, size: vector3d, closed: bool }
+
+component LaneSegment inherits Rectangle {
+    in property <point3d> start;
+    in property <point3d> finish;
+    in property <color> tint;
+    private property <float> dx <- root.finish.x - root.start.x;
+    private property <float> dz <- root.finish.z - root.start.z;
+
+    width <- Math.hypot(root.dx, root.dz) * 20px;
+    height: 2px; background <- root.tint;
+    transform <- Transform2D.around(Transform2D.rotation(Math.to-degrees(Math.atan2(root.dz, root.dx))),
+        Point2D.new(0px, 1px));
+}
+
+export component LaneShift inherits Window {
+    title: "XRack · Lane Shift"; width: 984px; height: 552px; background: #101522;
+    in property <bool> realtime: true;
+    out property <bool> ready <- root.azure > 0 && root.amber > 0 && grid.ready;
+    out property <bool> launched: false;
+    out property <bool> paused: false;
+    out property <int> steps: 0;
+    out property <int> diversions: 0;
+    out property <float> closest: 9;
+    out property <bool> occupied: false;
+    out property <bool> express-closed <- root.express > 0;
+    out property <bool> bypass-closed <- root.bypass > 0;
+    out property <point3d> blue-position <- root.azure > 0 ? Physics3D.position(root.world, root.azure) : root.west;
+    out property <point3d> gold-position <- root.amber > 0 ? Physics3D.position(root.world, root.amber) : root.east;
+    out property <int> revision <- grid.revision;
+    out property <int> plans <- root.launched ? blue.plan-attempts + gold.plan-attempts : 0;
+    out property <int> replans <- root.launched ? root.saved-replans + blue.replans + gold.replans : 0;
+    private property <int> saved-replans;
+    private property <int> seed;
+    out property <int> waiting <- (blue.request-state == NavigationRequestState3D::Unreachable ? 1 : 0)
+        + (gold.request-state == NavigationRequestState3D::Unreachable ? 1 : 0);
+    out property <int> arrived <- (blue.request-state == NavigationRequestState3D::Arrived ? 1 : 0)
+        + (gold.request-state == NavigationRequestState3D::Arrived ? 1 : 0);
+    out property <bool> complete <- root.arrived == 2;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 30);
+    private property <int> azure;
+    private property <int> amber;
+    private property <int> bypass;
+    private property <int> express;
+    private property <point3d> west: Point3D.new(1.5, 0.51, 4.5);
+    private property <point3d> east: Point3D.new(10.5, 0.51, 4.5);
+    private property <float> radius: 0.25;
+    private property <float> segment: 0.5;
+    private property <CrowdMove3D> missing;
+    private property <[NavigationPoint3D]> blue-path;
+    private property <[NavigationPoint3D]> gold-path;
+    private property <NavigationPoint3D> no-point;
+    private property <int> guard-ticks;
+    private property <color> cyan: #55e4fa;
+    private property <color> honey: #ffb458;
+    private property <color> mint: #68eac0;
+    private property <color> alarm: #ff746f;
+    private property <LaneLight> glow: LaneLight { unlit: true };
+    private property <string> status <- root.complete ? "Delivered" : root.occupied ? "Gate occupied"
+        : root.paused ? "Paused" : !root.launched ? "Ready to launch" : root.waiting > 0 ? "Waiting for a lane"
+        : root.arrived == 1 ? "One docked" : root.express-closed ? "On the bypass" : "In transit";
+    private property <color> signal <- root.occupied || root.waiting > 0 ? root.alarm : root.mint;
+    private property <[LaneDoor]> doors <- [
+        LaneDoor { center: Point3D.new(6, 0.55, 1.35), size: Vector3D.new(0.26, 1.1, 2.1), closed: root.bypass-closed },
+        LaneDoor { center: Point3D.new(6, 0.55, 4.7), size: Vector3D.new(0.26, 1.1, 3.0), closed: root.express-closed },
+    ];
+    private property <LaneDoor> no-door;
+    private property <[LaneBot]> couriers <- [
+        LaneBot { center: root.blue-position, color: #54e4ff, facing: 1 },
+        LaneBot { center: root.gold-position, color: #ffb658, facing: -1 },
+    ];
+
+    grid := DynamicNavigationGrid3D {
+        world <- root.world; origin: Point3D.new(0, 2, 0); columns: 12; rows: 7;
+        probe-depth: 2.5; radius <- root.radius; segment-height <- root.segment;
+        ground-mask: 1; obstacle-mask: 2;
+    }
+    blue := NavigationNavigator3D {
+        world <- root.world; body <- root.azure; speed: 2.4; reach-radius: 0.06;
+        navigation-revision <- grid.revision; replan-interval: 0;
+        request-route(from, to, avoiding) => {
+            let route = grid.ground-route(from, to);
+            root.blue-path = route.points;
+            route
+        }
+    }
+    gold := NavigationNavigator3D {
+        world <- root.world; body <- root.amber; speed: 2.4; reach-radius: 0.06;
+        navigation-revision <- grid.revision; replan-interval: 0;
+        request-route(from, to, avoiding) => {
+            let route = grid.ground-route(from, to);
+            root.gold-path = route.points;
+            route
+        }
+    }
+    traffic := CrowdSteering3D {
+        world <- root.world; obstacle-mask: 2; lookahead: 0.52; margin: 0.09;
+        allows-motion(actor, velocity, seconds) => { grid.allows-step(actor.position, velocity, seconds) }
+    }
+
+    callback barrier(center: point3d, size: vector3d) -> int => {
+        let handle = Physics3D.add-box(root.world, center, size, 0, 0.5, 0);
+        Physics3D.set-collision-filter(root.world, handle, 1, 0);
+        handle
+    }
+    callback reset() -> bool => {
+        blue.cancel(); gold.cancel();
+        root.launched = false; root.paused = false; root.occupied = false;
+        root.express = 0; root.bypass = 0;
+        root.blue-path = []; root.gold-path = []; root.guard-ticks = 0;
+        root.steps = 0; root.diversions = 0; root.closest = 9; root.saved-replans = 0; root.seed = 0;
+        Physics3D.clear(root.world);
+        Physics3D.add-box(root.world, Point3D.new(6, -0.1, 3.5), Vector3D.new(12, 0.2, 7), 0, 0.5, 0);
+        root.barrier(Point3D.new(6, 0.55, 0.15), Vector3D.new(0.45, 1.1, 0.3));
+        root.barrier(Point3D.new(6, 0.55, 2.8), Vector3D.new(0.45, 1.1, 0.8));
+        root.barrier(Point3D.new(6, 0.55, 6.6), Vector3D.new(0.45, 1.1, 0.8));
+        root.azure = Physics3D.add-character(root.world, root.west, root.radius, root.segment);
+        root.amber = Physics3D.add-character(root.world, root.east, root.radius, root.segment);
+        Physics3D.set-collision-filter(root.world, root.azure, 2, 0);
+        Physics3D.set-collision-filter(root.world, root.amber, 2, 0);
+        root.azure > 0 && root.amber > 0 && Physics3D.step(root.world) && grid.sync()
+    }
+    callback launch() -> bool => {
+        let accepted = !root.launched && (root.ready || root.reset());
+        if accepted {
+            root.launched = true;
+            blue.navigate(root.east);
+            gold.navigate(root.west);
+        }
+        accepted
+    }
+    callback toggle(index: int) -> bool => {
+        let door = Model.at(root.doors, index, root.no-door);
+        let valid = root.ready && !root.complete && index >= 0 && index < 2;
+        if valid {
+            let handle = index == 0 ? root.bypass : root.express;
+            root.occupied = !door.closed && !Model.is-empty(Physics3D.shape-overlap(root.world, door.center,
+                Vector3D.new(0, 0, 0), [YardBox { shape: "box", size: door.size }], 4, 0, false));
+            root.guard-ticks = root.occupied ? 18 : 0;
+            if !root.occupied {
+                if door.closed { Physics3D.remove(root.world, handle); }
+                let next = door.closed ? 0 : root.barrier(door.center, door.size);
+                if index == 0 { root.bypass = next; } else { root.express = next; }
+                if grid.sync() && root.launched {
+                    blue.drive-prepare-crowd();
+                    gold.drive-prepare-crowd();
+                }
+            }
+        }
+        valid && !root.occupied
+    }
+
+    callback advance() -> bool => {
+        let active = root.launched && !root.paused && !root.complete && grid.sync();
+        if active {
+            blue.drive-prepare-crowd();
+            gold.drive-prepare-crowd();
+            let moves = traffic.plan([
+                CrowdActor3D { id: "blue", position: root.blue-position, preferred: blue.preferred-ground-motion,
+                    radius: root.radius, segment-height: root.segment },
+                CrowdActor3D { id: "gold", position: root.gold-position, preferred: gold.preferred-ground-motion,
+                    radius: root.radius, segment-height: root.segment },
+            ], Physics3D.timestep(root.world));
+            let a = Model.at(moves, 0, root.missing);
+            let b = Model.at(moves, 1, root.missing);
+            blue.apply-ground-motion(a.velocity);
+            gold.apply-ground-motion(b.velocity);
+            if a.diverted || b.diverted { root.diversions += 1; }
+        }
+        let moved = active && Physics3D.step(root.world);
+        if moved {
+            blue.drive-observe(); gold.drive-observe();
+            root.steps += 1;
+            if root.guard-ticks > 0 {
+                root.guard-ticks -= 1;
+                if root.guard-ticks == 0 { root.occupied = false; }
+            }
+            root.closest = Math.min(root.closest, Math.hypot(root.blue-position.x - root.gold-position.x,
+                root.blue-position.z - root.gold-position.z));
+        }
+        moved
+    }
+    // Preserve the two poses and switches. Derive routes again from the current
+    // deck on restore, so an edit cannot reinstate a stale turn through a gate.
+    callback export-save() -> [string] => {
+        let empty: [string] = [];
+        root.ready ? [
+            "lane-shift/1", root.launched ? (root.paused ? "paused" : "playing") : "ready",
+            root.bypass-closed ? "closed" : "open", root.express-closed ? "closed" : "open",
+            Strings.format("{}", root.blue-position.x), Strings.format("{}", root.blue-position.z),
+            Strings.format("{}", root.gold-position.x), Strings.format("{}", root.gold-position.z),
+            Strings.format("{}", root.steps), Strings.format("{}", root.diversions),
+            Strings.format("{}", root.closest), Strings.format("{}", root.replans),
+        ] : empty
+    }
+    pure function clears-box(p: point3d, center: float, half-width: float, half-depth: float) -> bool {
+        let x = Math.max(0, Math.abs(p.x - 6) - half-width);
+        let z = Math.max(0, Math.abs(p.z - center) - half-depth);
+        Math.hypot(x, z) >= root.radius - 0.0001
+    }
+    pure function on-deck(p: point3d, upper: bool, lower: bool) -> bool {
+        p.x >= 0 && p.x < 12 && p.z >= 0 && p.z < 7
+            && root.clears-box(p, 0.15, 0.225, 0.15) && root.clears-box(p, 2.8, 0.225, 0.4)
+            && root.clears-box(p, 6.6, 0.225, 0.4)
+            && (!upper || root.clears-box(p, 1.35, 0.13, 1.05))
+            && (!lower || root.clears-box(p, 4.7, 0.13, 1.5))
+    }
+    callback import-save(tokens: [string]) -> bool => {
+        let state = Model.at(tokens, 1, "");
+        let upper = Model.at(tokens, 2, "");
+        let lower = Model.at(tokens, 3, "");
+        let a = Point3D.new(Strings.to-float(Model.at(tokens, 4, ""), -1), 0.51,
+            Strings.to-float(Model.at(tokens, 5, ""), -1));
+        let b = Point3D.new(Strings.to-float(Model.at(tokens, 6, ""), -1), 0.51,
+            Strings.to-float(Model.at(tokens, 7, ""), -1));
+        let steps = Strings.to-int(Model.at(tokens, 8, ""), -1);
+        let avoided = Strings.to-int(Model.at(tokens, 9, ""), -1);
+        let closest = Strings.to-float(Model.at(tokens, 10, ""), -1);
+        let replans = Strings.to-int(Model.at(tokens, 11, ""), -1);
+        let valid = Model.count(tokens) == 12 && Model.at(tokens, 0, "") == "lane-shift/1"
+            && (state == "playing" || state == "paused" || (state == "ready" && a == root.west && b == root.east && steps == 0))
+            && (upper == "open" || upper == "closed") && (lower == "open" || lower == "closed")
+            && root.on-deck(a, upper == "closed", lower == "closed") && root.on-deck(b, upper == "closed", lower == "closed")
+            && closest >= 0.4999 && closest <= 9 && Math.hypot(a.x - b.x, a.z - b.z) >= closest - 0.0001
+            && steps >= 0 && steps < 9223372036854775807 && avoided >= 0 && avoided <= steps
+            && replans >= 0 && replans < 9223372036854775807;
+        let ok = valid && root.reset() && (upper == "open" || root.toggle(0)) && (lower == "open" || root.toggle(1))
+            && Physics3D.teleport-character(root.world, root.azure, a)
+            && Physics3D.teleport-character(root.world, root.amber, b) && Physics3D.step(root.world);
+        if ok {
+            root.steps = steps; root.diversions = avoided; root.closest = closest; root.saved-replans = replans;
+            if state != "ready" {
+                root.launch();
+                // Observe already docked couriers without spending a simulation step.
+                blue.drive-observe(); gold.drive-observe();
+            }
+            root.paused = state == "paused";
+            root.seed = steps; clock.restart();
+        }
+        ok
+    }
+
+    clock := GameClock {
+        initial-tick <- root.seed;
+        steps-per-second: 30;
+        running <- !root.ready || root.realtime && root.launched && !root.complete && !root.paused;
+        step(delta, elapsed, tick) => {
+            if !root.ready { root.reset(); } else { root.advance(); }
+        }
+    }
+
+    pure function start-of(points: [NavigationPoint3D], current: int, index: int, actual: point3d) -> point3d {
+        let prev = Model.at(points, index - 1, root.no-point);
+        index == current ? actual : prev.position
+    }
+    callback deck-tap(point: point2d) => {
+        let hit = Scene3D.plane-hit(deck.screen-ray(point), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
+        if hit.valid && Math.abs(hit.position.x - 6) <= 1.15 && hit.position.z >= -0.65 && hit.position.z < 6.3 {
+            root.toggle(hit.position.z < 2.65 ? 0 : 1);
+        }
+    }
+    callback play() => {
+        if root.complete { root.reset(); }
+        if !root.launched { root.launch(); }
+        else { root.paused = !root.paused; }
+    }
+
+    // The deck and the dispatch map share the two physical poses and doors.
+    Rectangle { x: 25px; y: 26px; width: 7px; height: 30px; border-radius: 3px; background <- root.cyan; }
+    Rectangle { x: 36px; y: 26px; width: 7px; height: 30px; border-radius: 3px; background <- root.honey; }
+    Text { x: 56px; y: 17px; text: "Lane Shift"; font-size: 32px; font-weight: 760; color: #eef8ff; }
+    Text { x: 253px; y: 29px; text: "Swap the two couriers. Keep a lane open."; font-size: 15px; color: #a2b7d1; }
+    Text { x: 720px; width: 237px; y: 27px; horizontal-alignment: right; color <- root.signal;
+        font-size: 17px; font-weight: 690; text <- Strings.format("{}  /  2     DOCKED", root.arrived); }
+
+    deck := SceneView3D {
+        x: 20px; y: 81px; width: 636px; height: 388px; scene-background: #161e30;
+        camera: "eye"; scene-tone-map: none; ambient-intensity: 0.84; multisampling: true;
+        eye := Camera3D { position: Point3D.new(7.9, 10, 11.3);
+            look-at-point: Point3D.new(6, 0.24, 3.5); orthographic-height: 8.8; }
+        Light3D { kind: "directional"; intensity: 1.8;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.5, -0.85, -0.47)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(6, -0.33, 3.5);
+            scale: Vector3D.new(12.32, 0.44, 7.32); color: #0d1524; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(6, -0.12, 3.5);
+            scale: Vector3D.new(12.18, 0.19, 7.18); color: #476281; }
+        for tile in 84 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(tile % 12 + 0.5, -0.045, tile / 12 + 0.5);
+            scale: Vector3D.new(0.986, 0.09, 0.986);
+            color <- tile / 12 == 1 || tile / 12 == 4 ? #385570 : (tile / 12 + tile % 12) % 2 == 0 ? #293957 : #2b3d5a;
+        }
+        for lane in 2 : Node3D {
+            position <- Point3D.new(0, 0.012, 1.5 + lane * 3);
+            for dash in 23 : Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.24, 0.008, 0.042);
+                position <- Point3D.new(0.5 + dash * 0.5, 0, 0); color: #7393af; material <- root.glow; }
+        }
+        for side in 2 : Node3D {
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(6, 0.036, side * 7);
+                scale: Vector3D.new(12.1, 0.058, 0.048); color: #577d99; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(side * 12, 0.036, 3.5);
+                scale: Vector3D.new(0.048, 0.058, 7.1); color <- side == 0 ? root.honey : root.cyan; material <- root.glow; }
+            for stripe in 8 : Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.14, 0.025, 0.34);
+                orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 26);
+                position <- Point3D.new(0.5 + side * 11, 0.02, 0.72 + stripe * 0.79);
+                color <- side == 0 ? #d29352 : #52abbf; material <- root.glow; }
+        }
+        for dock in 2 : Node3D {
+            position <- Point3D.new(1.5 + dock * 9, 0, 4.5);
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.029, 0);
+                scale: Vector3D.new(1.65, 0.045, 1.65); color: #17243a; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.057, 0);
+                scale: Vector3D.new(1.38, 0.025, 1.38); color <- dock == 0 ? root.honey : root.cyan; material <- root.glow; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.084, 0);
+                scale: Vector3D.new(1.23, 0.04, 1.23); color: #1c2c45; }
+        }
+        for pole in 3 : Node3D {
+            position <- Point3D.new(6, 0, pole == 0 ? 0.15 : pole == 1 ? 2.8 : 6.6);
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.44, 1.12, 0.52);
+                position: Point3D.new(0, 0.56, 0); color: #182337; }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.49, 0.19, 0.56);
+                position: Point3D.new(0, 1.15, 0); color: #99adc2; }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.51, 0.073, 0.58);
+                position: Point3D.new(0, 1.02, 0); color: #baefff; material <- root.glow; }
+        }
+        for door in root.doors : Node3D {
+            position <- Point3D.new(6, 0, door.center.z);
+            Model3D { mesh: "primitive:box"; scale <- Vector3D.new(0.22, 0.035, door.size.z);
+                position: Point3D.new(0, 0.042, 0); color <- door.closed ? root.alarm : root.mint; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.53, 0); visible <- door.closed;
+                scale <- door.size; color: #9e374e; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 1.1, 0); visible <- door.closed;
+                scale <- Vector3D.new(0.29, 0.06, door.size.z); color <- root.alarm; material <- root.glow; }
+            for pair in 2 : Node3D {
+                position <- Point3D.new(pair * 1.56 - 0.78, 0.023, 0);
+                for bar in 2 : Model3D {
+                    mesh: "primitive:box"; position <- Point3D.new(0, 0, door.closed ? 0 : bar * 0.26 - 0.13);
+                    scale: Vector3D.new(0.087, 0.012, 0.44); material <- root.glow;
+                    color <- door.closed ? root.alarm : root.mint;
+                    orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0),
+                        (bar * 2 - 1) * (pair * 2 - 1) * (door.closed ? 45 : 39));
+                }
+            }
+        }
+        for bot in root.couriers : Node3D {
+            position <- Point3D.new(bot.center.x, 0, bot.center.z);
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.119, 0);
+                scale: Vector3D.new(0.72, 0.018, 0.56); color: #101a2b; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.25, 0);
+                scale: Vector3D.new(0.45, 0.19, 0.45); color <- bot.color; material <- root.glow; }
+            Model3D { mesh: "primitive:sphere"; position: Point3D.new(0, 0.54, 0);
+                scale: Vector3D.new(0.324, 0.32, 0.324); color <- bot.color; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.59, 0);
+                scale: Vector3D.new(0.7, 0.23, 0.7); color: #0e1b2d; }
+            for eye in 2 : Model3D { mesh: "primitive:box";
+                position <- Point3D.new(0.09 * bot.facing + eye * 0.135 - 0.0675, 0.60, 0.333);
+                scale: Vector3D.new(0.063, 0.123, 0.069); color: #f6feff; material <- root.glow; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.875, 0);
+                scale: Vector3D.new(0.24, 0.077, 0.24); color <- bot.color; material <- root.glow; }
+        }
+    }
+    Text { x: 40px; y: 98px; color: #9bb3cc; font-size: 12px; font-weight: 640; text: "TRANSFER DECK   /   07"; }
+    deck-input := TouchArea {
+        x: 20px; y: 81px; width: 636px; height: 388px; cursor-shape: crosshair;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside { root.deck-tap(Point2D.new(event.x, event.y)); }
+        }
+    }
+    Rectangle {
+        x: 672px; y: 81px; width: 292px; height: 388px; background: #1b2438; border-radius: 16px;
+        Text { x: 26px; y: 17px; text: "LANE CONTROL"; font-size: 12px; font-weight: 700; color: #a1b7d4; }
+        Text { x: 146px; y: 16px; width: 120px; horizontal-alignment: right;
+            text <- Strings.format("Map {}   ·   {} plans", root.revision, root.plans); color: #92a9c8; font-size: 13px; }
+        Rectangle {
+            x: 26px; y: 44px; width: 240px; height: 140px; border-radius: 9px; background: #111a2b; clip: true;
+            for col in 11 : Rectangle { x <- (col + 1) * 20px; width: 1px; height: 140px; background: #202f45; }
+            for row in 6 : Rectangle { y <- (row + 1) * 20px; width: 240px; height: 1px; background: #202f45; }
+            for lane in 2 : Rectangle {
+                x: 8px; y <- lane * 60px + 27px; width: 224px; height: 6px; background: #34465f; border-radius: 3px;
+            }
+            for turn[i] in root.blue-path : LaneSegment {
+                visible <- blue.next-waypoint > 0 && i >= blue.next-waypoint;
+                start <- root.start-of(root.blue-path, blue.next-waypoint, i, root.blue-position);
+                finish <- turn.position; tint <- root.cyan;
+                x <- self.start.x * 20px; y <- self.start.z * 20px - 2px;
+            }
+            for turn[i] in root.gold-path : LaneSegment {
+                visible <- gold.next-waypoint > 0 && i >= gold.next-waypoint;
+                start <- root.start-of(root.gold-path, gold.next-waypoint, i, root.gold-position);
+                finish <- turn.position; tint <- root.honey;
+                x <- self.start.x * 20px; y <- self.start.z * 20px;
+            }
+            for dock in 2 : Rectangle {
+                x <- 16px + dock * 180px; y: 76px; width: 28px; height: 28px;
+                border-color <- dock == 0 ? root.honey : root.cyan; border-width: 2px; border-radius: 14px;
+            }
+            Rectangle { x: 116px; y: 0px; width: 8px; height: 140px; background: #516981; }
+            for door in root.doors : Rectangle {
+                x: 115px; width: 10px; height <- door.size.z * 20px; y <- (door.center.z - door.size.z / 2) * 20px;
+                background <- door.closed ? root.alarm : #32635e;
+                Rectangle { x: 3px; y: 3px; width: 4px; height <- door.size.z * 20px - 6px;
+                    background <- door.closed ? #b14f58 : root.mint; }
+            }
+            for bot in root.couriers : Rectangle {
+                x <- bot.center.x * 20px - 7px; y <- bot.center.z * 20px - 7px;
+                width: 14px; height: 14px; background <- bot.color; border-radius: 7px;
+                border-width: 2px; border-color: #182336;
+            }
+            map-input := TouchArea {
+                width: 100%; height: 100%; cursor-shape: pointer;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside { root.toggle(event.y < 57px ? 0 : 1); }
+                }
+            }
+        }
+        Text { x: 26px; y: 198px; font-size: 22px; font-weight: 670; color <- root.signal; text <- root.status; }
+        Text { x: 26px; y: 233px; color: #aabdd6; font-size: 13px;
+            text <- root.complete ? Strings.format("Crossing time   {} s", I18n.format-number(root.steps / 30.0, 2))
+                : root.occupied ? "Wait for the courier to pass."
+                : root.waiting > 0 ? "Open a gate to resume."
+                : root.paused ? "Change a lane or resume."
+                : "Tap a lane to switch its gate."; }
+        bypass-button := Button {
+            x: 26px; y: 274px; width: 240px; height: 41px; enabled <- !root.complete;
+            background <- root.bypass-closed ? #753849 : #21575c;
+            text <- root.bypass-closed ? "Open bypass" : "Close bypass";
+            clicked => { root.toggle(0); }
+        }
+        express-button := Button {
+            x: 26px; y: 326px; width: 240px; height: 41px; enabled <- !root.complete;
+            background <- root.express-closed ? #753849 : #21575c;
+            text <- root.express-closed ? "Open express" : "Close express";
+            clicked => { root.toggle(1); }
+        }
+    }
+    Text { x: 25px; y: 496px; color: #acc3dd; font-size: 15px;
+        text <- Strings.format("Replans   {}       Avoidance steps   {}       Closest   {} m", root.replans,
+            root.diversions, I18n.format-number(root.closest, 2)); }
+    launch-button := Button {
+        x: 672px; y: 486px; width: 171px; height: 46px; background: #256599;
+        text <- root.complete ? "Run again" : !root.launched ? "Launch" : root.paused ? "Resume" : "Pause";
+        clicked => { root.play(); }
+    }
+    reset-button := Button { x: 855px; y: 486px; width: 109px; height: 46px; background: #364966;
+        text: "Reset"; clicked => { root.reset(); } }
+}

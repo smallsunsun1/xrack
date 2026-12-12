@@ -113,6 +113,7 @@ impl<'a> Generator<'a> {
             | TileFlowField
             | TilePlanTraffic
             | TileReachCosts
+            | PlanNavigationTraffic3D
             | FindNavigationPath3D
             | NearestReachableWaypoint3D
             | TileMoveBox

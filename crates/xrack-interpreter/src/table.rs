@@ -12,6 +12,7 @@ use xrack_runtime::{
     TableSelectionChange, TableSelectionCommand, TableSelectionMethod, TableSelectionOptions,
     TableSelectionSnapshot, TableSort, VecModel,
 };
+use xrack_syntax::property::PropertyId as Prop;
 
 pub(crate) struct Definition {
     pub(crate) model: Option<Expr>,
@@ -87,7 +88,7 @@ impl Element {
             column
                 .bindings
                 .iter()
-                .any(|binding| binding.name == "__column-rank")
+                .any(|binding| binding.id == Prop::COLUMN_RANK)
         })
     }
 

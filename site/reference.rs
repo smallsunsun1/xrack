@@ -1,20 +1,12 @@
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, html};
-use std::{collections::BTreeSet, fmt::Write};
-use xrack_ir::builtin_properties::builtin_property_names;
-use xrack_ir::semantic::{
-    builtin_event, builtin_property_info, event_parameters, event_return_type,
-    visual_template_inputs,
+use std::fmt::Write;
+use xrack_ir::{
+    builtin_schema::{self, EventParameters, PropertyType},
+    semantic::visual_template_inputs,
 };
-use xrack_syntax::ast::{Span, Type};
-use xrack_syntax::builtins::{
-    ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, camera_2d_methods,
-    camera_viewport_methods, game_action_methods, media_methods, navigation_move_methods,
-    scene_view_methods, scroll_bar_methods, spatial_pose_methods, text_editor_methods,
-    timer_methods,
-};
+use xrack_syntax::ast::Type;
 
 const TEMPLATE: &str = include_str!("reference-template.html");
-const CATALOG: &str = include_str!("../crates/xrack-lsp/src/catalog.rs");
 const GUIDES: [(&str, &str, &str); 6] = [
     ("scene3d", "3D scenes", include_str!("../docs/scene3d.md")),
     (
@@ -44,22 +36,6 @@ const GUIDES: [(&str, &str, &str); 6] = [
     ),
 ];
 
-fn candidates(name: &str) -> Result<BTreeSet<&'static str>, String> {
-    let declaration = format!(r#"const {name}: &str = ""#);
-    CATALOG
-        .split_once(&declaration)
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(words, _)| words.split_whitespace().collect())
-        .ok_or_else(|| format!("cannot read {name} from the completion catalog"))
-}
-
-fn elements() -> Result<BTreeSet<&'static str>, String> {
-    let mut entries = candidates("ELEMENTS")?;
-    entries.extend(ItemKind::BUILTINS.iter().copied().map(ItemKind::name));
-    entries.retain(|kind| xrack_ir::semantic::is_builtin(kind));
-    Ok(entries)
-}
-
 fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -69,9 +45,11 @@ fn escape(value: &str) -> String {
 }
 
 fn controls() -> Result<String, Box<dyn std::error::Error>> {
-    let events = candidates("EVENTS")?;
+    let mut items: Vec<_> = builtin_schema::all().collect();
+    items.sort_by_key(|spec| spec.kind.name());
     let mut rendered = String::from("<div class=\"control-list\">\n");
-    for kind in elements()? {
+    for spec in items {
+        let kind = spec.kind.name();
         let name = escape(kind);
         writeln!(
             rendered,
@@ -84,30 +62,28 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             rendered
                 .push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
         }
-        let mut fields = builtin_property_names()
-            .filter_map(|property| {
-                builtin_property_info(kind, property).map(|info| (property, info))
-            })
-            .peekable();
-        if fields.peek().is_some() {
+        if !spec.properties.is_empty() {
             rendered.push_str("<h3>Properties</h3><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th></tr></thead><tbody>");
-            for (property, info) in fields {
-                let ty = info.ty;
+            for info in &spec.properties {
+                let property = info.name();
+                let ty = &info.ty;
                 writeln!(
                     rendered,
                     "<tr><td><code>{}</code>{}</td><td><code>{}</code></td></tr>",
                     escape(property),
-                    if info.writable { "" } else { " (read-only)" },
-                    if property == "action" {
-                        "Action reference".into()
-                    } else if matches!(kind, "ComboBox" | "Tumbler" | "PathView")
-                        && property == "current-value"
-                    {
-                        "determined by value-role".into()
-                    } else if matches!(kind, "Tumbler" | "PathView") && property == "model" {
+                    if info.access.bindable {
+                        ""
+                    } else {
+                        " (read-only)"
+                    },
+                    if matches!(info.type_rule, PropertyType::Target(_)) {
+                        info.type_label(None)
+                    } else if info.type_rule == PropertyType::ChoiceModel {
                         "[string] or a record list".into()
-                    } else if kind == "SceneView3D" && property == "model" {
-                        "scene record list or scenemodel3d".into()
+                    } else if info.type_rule == PropertyType::ValueRole {
+                        "determined by value-role".into()
+                    } else if info.type_rule == PropertyType::SceneModel {
+                        info.type_label(None)
                     } else if kind == "SceneView3D" && matches!(ty, Type::RecordList(_)) {
                         "record list matching the required fields".into()
                     } else if kind == "SceneView3D" && matches!(ty, Type::Record(_)) {
@@ -118,7 +94,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                         "physics material record".into()
                     } else if property == "game-actions" {
                         "record list with string fields action and key".into()
-                    } else if ty == Type::StringList {
+                    } else if *ty == Type::StringList {
                         "[string]".into()
                     } else {
                         escape(&ty.name())
@@ -144,75 +120,30 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             }
             rendered.push_str("</ul>");
         }
-        let mut callbacks = events
-            .iter()
-            .filter(|event| builtin_event(kind, event))
-            .peekable();
-        if callbacks.peek().is_some() {
+        if !spec.events.is_empty() {
             rendered.push_str("<h3>Callbacks</h3><ul>");
-            for event in callbacks {
-                let args = if kind == "Repeater3D" {
-                    "index: int, item: delegate component handle".into()
-                } else if kind == "Area2D" {
-                    "other: string, handle: int".into()
-                } else if kind == "GameClock" && *event == "step" {
-                    "delta: float, elapsed: float, tick: int".into()
-                } else {
-                    event_parameters(kind, event, None, Span::default())
-                        .map(|args| {
-                            args.iter()
-                                .map(|ty| match ty {
-                                    Type::PhysicsContact3DList => "[physicscontact3d]".into(),
-                                    _ => ty.name(),
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        })
-                        .unwrap_or_else(|_| "determined by the model field types".into())
+            for event in &spec.events {
+                let signature = match event.parameters {
+                    EventParameters::Fixed(types) => event.signature(types),
+                    EventParameters::ChoiceValue => {
+                        format!("{}(value: determined by value-role)", event.name)
+                    }
+                    EventParameters::SceneDelegate => format!(
+                        "{}(index: int, item: delegate component handle)",
+                        event.name
+                    ),
                 };
-                let result = event_return_type(kind, event)
-                    .map(|ty| format!(" → {}", ty.name()))
-                    .unwrap_or_default();
-                writeln!(
-                    rendered,
-                    "<li><code>{}({}){}</code></li>",
-                    escape(event),
-                    escape(&args),
-                    escape(&result)
-                )?;
+                writeln!(rendered, "<li><code>{}</code></li>", escape(&signature))?;
             }
             rendered.push_str("</ul>");
         }
-        let viewport_methods = if xrack_ir::semantic::viewport_kind(kind) {
-            VIEWPORT_MOVE_METHODS
-        } else {
-            &[]
-        };
-        let mut methods = media_methods(kind)
-            .iter()
-            .chain(scroll_bar_methods(kind))
-            .chain(text_editor_methods(kind))
-            .chain(timer_methods(kind))
-            .chain(game_action_methods(kind))
-            .chain(viewport_methods)
-            .chain(navigation_move_methods(kind))
-            .chain(scene_view_methods(kind))
-            .chain(spatial_pose_methods(
-                ItemKind::from_name(kind)
-                    .is_some_and(xrack_syntax::builtins::scene_node_pose_owner),
-            ))
-            .chain(camera_2d_methods(kind == "Camera2D"))
-            .chain(camera_viewport_methods(kind == "Camera3D"))
-            .chain(xrack_syntax::builtins::dynamic_component_methods(kind))
-            .chain(xrack_ir::semantic::content_viewport(kind).then_some(&POSITION_CHILD_METHOD))
-            .peekable();
-        if methods.peek().is_some() {
+        if !spec.methods.is_empty() {
             rendered.push_str("<h3>Methods</h3><ul>");
-            for method in methods {
+            for method in &spec.methods {
                 writeln!(
                     rendered,
                     "<li><code>{}</code></li>",
-                    escape(&method.signature())
+                    escape(&method.signature.signature())
                 )?;
             }
             rendered.push_str("</ul>");

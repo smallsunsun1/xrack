@@ -2043,6 +2043,7 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
       }
     } else if (auto geometry = dyn_cast<GeometryFunctionOp>(op);
                geometry && (geometry.getValue() == "find-navigation-path-3d" ||
+                            geometry.getValue() == "plan-navigation-traffic-3d" ||
                             geometry.getValue() == "nearest-reachable-waypoint-3d")) {
       auto points = cast<RecordListType>(op->getOperand(0).getType()).getName();
       auto links = cast<RecordListType>(op->getOperand(1).getType()).getName();

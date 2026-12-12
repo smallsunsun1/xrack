@@ -6,7 +6,7 @@ use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Color, Date, Length, LocaleContext, RecordList, RecordValue, Time, Value};
 
 type Result<T> = std::result::Result<T, String>;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +14,7 @@ struct Snapshot {
     version: u32,
     component: String,
     properties: BTreeMap<String, SavedValue>,
+    schema: serde_json::Value,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,14 +125,11 @@ impl SavedValue {
 
 /// Save only the named public writable properties. Lists are captured by value.
 pub fn save(component: &Instance, properties: &[&str]) -> Result<String> {
+    let schema = component
+        .host_interface()
+        .state_schema(component.component_name(), properties.iter().copied())?;
     let mut values = BTreeMap::new();
     for &name in properties {
-        if !component
-            .properties()
-            .any(|(property, _, writable)| property == name && writable)
-        {
-            return Err(format!("XRack property {name} is missing or read-only"));
-        }
         if values.contains_key(name) {
             return Err(format!("XRack property {name} was selected twice"));
         }
@@ -145,6 +143,7 @@ pub fn save(component: &Instance, properties: &[&str]) -> Result<String> {
         );
     }
     serde_json::to_string(&Snapshot {
+        schema,
         version: VERSION,
         component: component.component_name().into(),
         properties: values,
@@ -152,8 +151,7 @@ pub fn save(component: &Instance, properties: &[&str]) -> Result<String> {
     .map_err(|error| error.to_string())
 }
 
-/// Decode saved properties for a component of the expected type.
-pub fn decode(component: &str, saved: &[u8]) -> Result<BTreeMap<String, Value>> {
+fn parse_snapshot(component: &str, saved: &[u8]) -> Result<Snapshot> {
     let state: Snapshot = serde_json::from_slice(saved)
         .map_err(|error| format!("invalid XRack saved state: {error}"))?;
     if state.version != VERSION {
@@ -168,11 +166,104 @@ pub fn decode(component: &str, saved: &[u8]) -> Result<BTreeMap<String, Value>> 
             state.component
         ));
     }
+    Ok(state)
+}
+
+fn decode_for(component: &str, saved: &[u8], target: &Program) -> Result<BTreeMap<String, Value>> {
+    let mut state = parse_snapshot(component, saved)?;
+    let schema = target
+        .host_interface()
+        .state_schema(component, state.properties.keys().map(String::as_str))?;
+    let remap = enum_remap(&mut state.schema, &schema)?;
+    for (name, property) in &mut state.properties {
+        property
+            .remap(&remap)
+            .map_err(|err| format!("XRack property {name}: {err}"))?;
+    }
+    decode_values(state)
+}
+
+fn decode_values(state: Snapshot) -> Result<BTreeMap<String, Value>> {
     state
         .properties
         .into_iter()
         .map(|(name, value)| Ok((name, value.into_value()?)))
         .collect()
+}
+
+type EnumMap = BTreeMap<String, Vec<i64>>;
+
+// Only a permutation of enum variants is compatible. Check all reachable
+// payload schemas even when a saved list is empty or a variant is inactive.
+fn enum_remap(saved: &mut serde_json::Value, current: &serde_json::Value) -> Result<EnumMap> {
+    let mut mapping = EnumMap::new();
+    let Some(records) = current["records"].as_object() else {
+        return Err("missing XRack record schemas".into());
+    };
+    for (record, schema) in records {
+        let Some(variants) = schema["variants"].as_array().filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        let old = saved
+            .get_mut("records")
+            .and_then(|r| r.get_mut(record))
+            .and_then(|r| r.get_mut("variants"))
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| format!("missing saved enum {record}"))?;
+        if variants.len() != old.len() {
+            return Err(format!("incompatible saved enum {record}"));
+        }
+        let mut by_name: BTreeMap<_, _> = variants
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| Some((value["name"].as_str()?, (index, value))))
+            .collect();
+        let mut by_ordinal = Vec::with_capacity(old.len());
+        for variant in old.iter() {
+            let (index, _) = variant["name"]
+                .as_str()
+                .and_then(|name| by_name.remove(name))
+                .filter(|(_, current)| *current == variant)
+                .ok_or_else(|| format!("incompatible or duplicate saved variant of {record}"))?;
+            by_ordinal.push(index as i64);
+        }
+        old.clone_from(variants);
+        mapping.insert(record.clone(), by_ordinal);
+    }
+    if saved != current {
+        return Err("XRack saved property or record schema changed".into());
+    }
+    Ok(mapping)
+}
+
+impl SavedRecord {
+    fn remap(&mut self, mapping: &EnumMap) -> Result<()> {
+        if let Some(indices) = mapping.get(&self.name) {
+            let Some(SavedValue::Int(tag)) = self.fields.get_mut(xrack_syntax::ast::ENUM_TAG_FIELD)
+            else {
+                return Err(format!("missing saved enum tag for {}", self.name));
+            };
+            *tag = usize::try_from(*tag)
+                .ok()
+                .and_then(|i| indices.get(i))
+                .copied()
+                .ok_or_else(|| format!("invalid saved enum tag for {}", self.name))?;
+        }
+        for field in self.fields.values_mut() {
+            field.remap(mapping)?;
+        }
+        Ok(())
+    }
+}
+
+impl SavedValue {
+    fn remap(&mut self, mapping: &EnumMap) -> Result<()> {
+        match self {
+            Self::Record(record) => record.remap(mapping),
+            Self::RecordList { rows, .. } => rows.iter_mut().try_for_each(|row| row.remap(mapping)),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Restore before the instance is attached or made available to the native host.
@@ -187,11 +278,13 @@ pub fn open_with_locale(
     saved: Option<&[u8]>,
     locale: LocaleContext,
 ) -> Result<Instance> {
-    let saved = saved.map(|bytes| decode(component, bytes)).transpose()?;
+    let values = saved
+        .map(|bytes| decode_for(component, bytes, program))
+        .transpose()?;
     let instance = program
         .create_with_locale(component, locale)
         .map_err(|error| error.to_string())?;
-    if let Some(values) = saved {
+    if let Some(values) = values {
         for (name, value) in values {
             instance
                 .set(&name, value)
@@ -212,6 +305,7 @@ mod tests {
         let snapshot = Snapshot {
             version: VERSION,
             component: "Schedule".into(),
+            schema: serde_json::json!({"properties":{"day":"date","time":"time"},"records":{}}),
             properties: BTreeMap::from([
                 (
                     "day".into(),
@@ -224,23 +318,27 @@ mod tests {
             ]),
         };
         let bytes = serde_json::to_vec(&snapshot).unwrap();
-        let restored = decode("Schedule", &bytes).unwrap();
+        let restored = parse_snapshot("Schedule", &bytes)
+            .and_then(decode_values)
+            .unwrap();
         assert!(matches!(restored["day"], Value::Date(value) if value == date));
         assert!(matches!(restored["time"], Value::Time(value) if value == time));
     }
 
     #[test]
     fn invalid_calendar_fields_are_rejected_when_decoding() {
-        let date =
-            br#"{"version":1,"component":"Schedule","properties":{"day":{"date":[2027,2,29]}}}"#;
-        let time =
-            br#"{"version":1,"component":"Schedule","properties":{"time":{"time":[24,0,0]}}}"#;
+        let date=br#"{"version":2,"component":"Schedule","schema":{"properties":{"day":"date"},"records":{}},"properties":{"day":{"date":[2027,2,29]}}}"#;
+        let time=br#"{"version":2,"component":"Schedule","schema":{"properties":{"time":"time"},"records":{}},"properties":{"time":{"time":[24,0,0]}}}"#;
         assert_eq!(
-            decode("Schedule", date).unwrap_err(),
+            parse_snapshot("Schedule", date)
+                .and_then(decode_values)
+                .unwrap_err(),
             "invalid XRack saved date"
         );
         assert_eq!(
-            decode("Schedule", time).unwrap_err(),
+            parse_snapshot("Schedule", time)
+                .and_then(decode_values)
+                .unwrap_err(),
             "invalid XRack saved time"
         );
     }

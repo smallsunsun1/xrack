@@ -1,3 +1,4 @@
+import base64
 import runpy
 import struct
 import sys
@@ -679,6 +680,63 @@ class BindingTest(unittest.TestCase):
             self.assertTrue(ui.invoke("move", 2.0, 0.0, 0.0))
             self.assertEqual(ui.get("sprite"), "Right")
             self.assertAlmostEqual(ui.get("progress"), 0.25)
+
+    def test_packaged_directional_root_motion_reads_loaded_mesh_tracks(self) -> None:
+        source: str = """
+            import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D } from "xrack/ui/animation_graph.xr";
+            import { AnimationBlendSpaceMotion3D } from "xrack/ui/animation_blend3d.xr";
+            export component Pilot inherits Window {
+                in property <meshasset3d> rig;
+                gait := AnimationBlendSpace2D {}
+                motion := AnimationBlendSpaceMotion3D { step <- gait.last-step; asset <- root.rig; }
+                out property <vector3d> delta <- motion.sample.displacement;
+                callback begin() -> bool => {
+                    gait.configure([
+                        AnimationBlendPoint2D { x: 0, y: 0, clip: "Still", cycle-seconds: 1 },
+                        AnimationBlendPoint2D { x: 1, y: 0, clip: "East", cycle-seconds: 1 },
+                        AnimationBlendPoint2D { x: 0, y: 1, clip: "North", cycle-seconds: 1 },
+                    ], [AnimationBlendTriangle2D { a: 0, b: 1, c: 2 }])
+                }
+                callback move(seconds: float) -> bool => { gait.advance(0.25, 0.5, seconds) && motion.sample.valid }
+            }
+        """
+        # Three linear clips share the same two timestamps. Their starting
+        # positions differ so that blending absolute positions would be visible.
+        values: bytes = struct.pack(
+            "<20f", 0, 1, 0, 0, 0, 0, 0, 0, 4, 0, 0, 6, 0, 0, 0, 0, 8, 0, 0, 4
+        )
+        mesh: str = """
+            {
+                "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+                "nodes":[{"name":"Root","camera":0}],
+                "cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],
+                "buffers":[{"byteLength":80,"uri":"data:application/octet-stream;base64,DATA"}],
+                "bufferViews":[{"buffer":0,"byteLength":80}],
+                "accessors":[
+                    {"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+                    {"bufferView":0,"byteOffset":8,"componentType":5126,"count":2,"type":"VEC3"},
+                    {"bufferView":0,"byteOffset":32,"componentType":5126,"count":2,"type":"VEC3"},
+                    {"bufferView":0,"byteOffset":56,"componentType":5126,"count":2,"type":"VEC3"}
+                ],
+                "animations":[
+                    {"name":"Still","samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},
+                    {"name":"East","samplers":[{"input":0,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},
+                    {"name":"North","samplers":[{"input":0,"output":3}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}
+                ]
+            }
+        """.replace("DATA", base64.b64encode(values).decode("ascii"))
+        with tempfile.TemporaryDirectory() as directory:
+            root: Path = Path(directory)
+            scene: Path = root / "scene.xr"
+            scene.write_text(source, encoding="utf-8")
+            asset: Path = root / "rig.gltf"
+            asset.write_text(mesh, encoding="utf-8")
+            ui: xrack.Component = xrack.load_file(scene).create("Pilot")
+            ui.set("rig", xrack.load_mesh_file(asset))
+            self.assertTrue(ui.invoke("begin"))
+            for seconds in [0.75, 0.5, -2.0]:
+                self.assertTrue(ui.invoke("move", seconds))
+                self.assertEqual(ui.get("delta"), xrack.Vector3D(0.5 * seconds, 0, -2 * seconds))
 
     def test_packaged_blended_root_motion_imports_its_timeline(self) -> None:
         source = """

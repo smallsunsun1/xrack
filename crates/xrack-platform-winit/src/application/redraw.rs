@@ -57,6 +57,7 @@ impl<C: Component> Application<C> {
             || !self.focus_requests.is_empty()
             || !self.scroll_requests.is_empty()
             || self.input.has_pending_swipe_events()
+            || self.input.has_system_back_offset()
             || self.transition.running(Duration::ZERO)
             || self.stack_transitions.is_active()
             || self.input.scroll_motion_deadline().is_some()

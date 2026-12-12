@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn scene_loader_registrations(
@@ -14,7 +15,7 @@ impl<'a> Generator<'a> {
             let registration = format_ident!("__xr_loader3d_registration_{index}");
             if let Some(source) = element
                 .children_of(OperationKind::Bind)
-                .find(|bind| bind.attribute("name") == Some("source-url"))
+                .find(|bind| bind.property_id() == Some(Prop::SOURCE_URL))
             {
                 let source = self.visual_value(source, &self.visuals)?;
                 let slot = external_loader_slot(owner);

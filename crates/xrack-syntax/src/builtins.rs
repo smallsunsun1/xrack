@@ -19,7 +19,8 @@ pub fn item_button_group_member(kind: ItemKind) -> bool {
 // Used by the compiler, interpreter, and runtime. Internal scene nodes
 // are intentionally excluded from the language's built-in vocabulary.
 macro_rules! item_kinds {
-    (builtins [$($builtin:ident = $id:literal),+ $(,)?], internal [$($internal:ident),+ $(,)?] $(,)?) => {
+    (@delegate $internal:ident $base:ident) => {Self::$internal};
+    (builtins [$($builtin:ident = $id:literal $(=> $decl:ident)?),+ $(,)?], internal [$($internal:ident $(=> $base:ident)?),+ $(,)?] $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum ItemKind {
             $($builtin,)+
@@ -30,6 +31,26 @@ macro_rules! item_kinds {
 
         impl ItemKind {
             pub const BUILTINS: &'static [Self] = &[$(Self::$builtin,)+];
+
+            pub const DELEGATES: &'static [Self] = &[$($(item_kinds!(@delegate $internal $base),)?)+];
+
+            pub fn language_items() -> impl Iterator<Item=Self> {
+                Self::BUILTINS.iter().chain(Self::DELEGATES).copied()
+            }
+
+            pub const fn delegate_base(self) -> Option<Self> {
+                match self {
+                    $($(Self::$internal => Some(Self::$base),)?)+
+                    _ => None,
+                }
+            }
+
+            pub const fn declaration(self) -> &'static crate::item_schema::Declaration {
+                match self {
+                    $($(Self::$builtin => &crate::item_schema::$decl,)?)+
+                    _ => &crate::item_schema::DEFAULT,
+                }
+            }
 
             /// Stable ID used by the XR dialect. New built-ins get a new ID.
             pub const fn builtin_id(self) -> Option<u32> {
@@ -137,7 +158,7 @@ item_kinds! {
         Page = 62,
         PageFooter = 63,
         PageHeader = 64,
-        PageIndicator = 65,
+        PageIndicator = 65 => PAGE_INDICATOR,
         Pane = 66,
         Path = 67,
         PathView = 68,
@@ -165,7 +186,7 @@ item_kinds! {
         SelectionStartHandle = 90,
         SecondaryWindow = 91,
         SectionHeader = 92,
-        Shortcut = 93,
+        Shortcut = 93 => SHORTCUT,
         Slider = 94,
         SliderHandle = 95,
         SpinBox = 96,
@@ -176,8 +197,8 @@ item_kinds! {
         SplitView = 101,
         StackItem = 102,
         StackLayout = 103,
-        StackPage = 104,
-        StackView = 105,
+        StackPage = 104 => STACK_PAGE,
+        StackView = 105 => STACK_VIEW,
         StandardButton = 106,
         StandardListView = 107,
         StandardTableView = 108,
@@ -206,8 +227,8 @@ item_kinds! {
         TextInput = 131,
         TimePicker = 132,
         TimePickerPopup = 133,
-        Timer = 134,
-        FrameAnimation = 135,
+        Timer = 134 => TIMER,
+        FrameAnimation = 135 => FRAME_ANIMATION,
         ToggleIndicator = 136,
         ToolBar = 137,
         ToolButton = 138,
@@ -249,7 +270,7 @@ item_kinds! {
         PathFollower3D = 174,
         Decal3D = 175,
         PlanarReflection3D = 176,
-        GameClock = 177,
+        GameClock = 177 => GAME_CLOCK,
         Sprite2D = 178,
         TileMap2D = 179,
         Camera2D = 180,
@@ -258,10 +279,10 @@ item_kinds! {
     internal [
         CalendarCells,
         Column,
-        ItemDelegate,
-        CheckDelegate,
-        RadioDelegate,
-        SwitchDelegate,
+        ItemDelegate => Button,
+        CheckDelegate => CheckBox,
+        RadioDelegate => RadioButton,
+        SwitchDelegate => Switch,
         ScrollBarTrack,
         ScrollBarThumb,
         ColorPlane,
@@ -286,7 +307,14 @@ pub const SPRITE_FRAME_PROPERTIES: &[(&str, Type)] = &[
 
 impl ItemKind {
     pub const fn is_timer(self) -> bool {
-        matches!(self, Self::Timer | Self::FrameAnimation | Self::GameClock)
+        let mut capabilities = self.declaration().capabilities;
+        while let [cap, rest @ ..] = capabilities {
+            if matches!(cap, crate::item_schema::Capability::Clock) {
+                return true;
+            }
+            capabilities = rest;
+        }
+        false
     }
 
     pub const fn is_frame_clock(self) -> bool {
@@ -2155,6 +2183,7 @@ operations!(GeometryFunction {
     TilePlanTraffic => "tile-plan-traffic",
     TileReachCosts => "tile-reach-costs",
     FindNavigationPath3D => "find-navigation-path-3d",
+    PlanNavigationTraffic3D => "plan-navigation-traffic-3d",
     NearestReachableWaypoint3D => "nearest-reachable-waypoint-3d",
     TileMoveBox => "tile-move-box",
     TileContactCell => "tile-contact-cell",
@@ -2306,6 +2335,7 @@ impl GeometryFunction {
             | Self::TilePlanTraffic
             | Self::TileReachCosts
             | Self::TileVisibleCells
+            | Self::PlanNavigationTraffic3D
             | Self::FindNavigationPath3D => Type::IntList,
             Self::MeshMaterialSlots3D
             | Self::MaterialMapNames3D
@@ -5860,6 +5890,7 @@ const fn geometry(
         GeometryFunction::TilePlanTraffic => ("Tiles2D", "plan-traffic", "[int]"),
         GeometryFunction::TileReachCosts => ("Tiles2D", "reach-costs", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
+        GeometryFunction::PlanNavigationTraffic3D => ("Navigation3D", "plan-traffic", "[int]"),
         GeometryFunction::NearestReachableWaypoint3D => {
             ("Navigation3D", "nearest-reachable", "int")
         }
@@ -8298,6 +8329,19 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::optional("rise-left?: [int]", &Type::IntList),
         ],
         "Sweeps an axis-aligned box in local tile coordinates and returns its new center. One-way tiles stop descent from above. With slope IDs supplied, the box can walk along triangle surfaces. The slope rises to the right or left in Y-down coordinates. Blocking IDs remain solid on every face.",
+    ),
+    geometry(
+        GeometryFunction::PlanNavigationTraffic3D,
+        &[
+            Parameter::new("points: [record]"),
+            Parameter::new("links: [record]"),
+            Parameter::with_type("starts: [int]", &Type::IntList),
+            Parameter::with_type("goals: [int]", &Type::IntList),
+            Parameter::with_type("horizon: int", &Type::Int),
+            Parameter::with_type("spacing: float", &Type::Float),
+            Parameter::optional("budget?: int", &Type::Int),
+        ],
+        "Plan simultaneous moves for up to 16 actors on 3D links. Each wait or traversal takes one slot. Linear motion must maintain positive center spacing. Returns 1 and one row of horizon + 1 nodes per actor, 0 if unreachable, -1 on search exhaustion or -2 for invalid input.",
     ),
     geometry(
         GeometryFunction::FindNavigationPath3D,

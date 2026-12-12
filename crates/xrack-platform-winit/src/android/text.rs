@@ -122,7 +122,7 @@ impl TextInput {
             let back = unsafe {
                 NativeMethod::from_raw_parts(
                     jni_str!("systemBackGesture"),
-                    jni_str!("(JI)V"),
+                    jni_str!("(JIF)V"),
                     system_back as *mut std::ffi::c_void,
                 )
             };
@@ -503,13 +503,18 @@ extern "system" fn system_back<'local>(
     _activity: JObject<'local>,
     token: i64,
     phase: i32,
+    progress: f32,
 ) {
     let events = EDITORS
         .lock()
         .ok()
         .and_then(|editors| editors.get(&token).cloned());
     if let Some(events) = events {
-        events.post(UserEvent::AndroidBack { token, phase });
+        events.post(UserEvent::AndroidBack {
+            token,
+            phase,
+            progress,
+        });
     }
 }
 

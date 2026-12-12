@@ -1,14 +1,14 @@
-import { CooperativeGridPlan, GridPlanStatus, GridTrafficRequest } from "cooperative_grid.xr";
+import { CooperativePlan, GridPlanStatus, GridTrafficRequest } from "cooperative_grid.xr";
 import { GridRoutePose } from "grid_route.xr";
-import { GridMove, GridMoveIntent, GridMoveStatus, GridTraffic } from "grid_traffic.xr";
+import { GridMoveIntent, GridTraffic } from "grid_traffic.xr";
 
 export struct GridTrafficGoal { id: string, goal: int }
 export struct GridTrafficActor { id: string, cell: int, goal: int }
 
-export component CooperativeGridMotion inherits Rectangle {
-    in property <[int]> tiles;
-    in property <[int]> blocking: [1];
-    in property <int> columns: 1;
+// Tile and spatial actors commit a slot atomically. A request made during
+// interpolation becomes visible only after all actors reach the next nodes.
+export component CooperativeMotion inherits Rectangle {
+    in property <int> revision: 0;
     in property <int> horizon: 12;
     in property <int> budget: 200000;
     in property <int> ticks-per-slot: 12;
@@ -16,7 +16,11 @@ export component CooperativeGridMotion inherits Rectangle {
     out property <[GridTrafficActor]> actors;
     out property <GridPlanStatus> status <- root.rejected ? GridPlanStatus::Invalid : planner.status;
     out property <bool> moving;
-    out property <bool> pending;
+    out property <bool> pending <- root.queued-plan
+        || (!Model.is-empty(root.actors) && root.revision != root.planned-revision);
+    private property <bool> queued-plan;
+    private property <int> planned-revision;
+    private property <bool> placing;
     out property <bool> arrived;
     out property <int> completed-slots;
     out property <int> waits;
@@ -27,10 +31,10 @@ export component CooperativeGridMotion inherits Rectangle {
     private property <[GridTrafficGoal]> queued;
     private property <[GridTrafficRequest]> requests;
     private property <[GridMoveIntent]> intents;
-    private property <[GridMove]> reserved-moves;
+    private property <[GridMoveIntent]> reserved-moves;
     private property <GridTrafficActor> absent: GridTrafficActor { id: "", cell: -1, goal: -1 };
     private property <GridTrafficGoal> absent-goal: GridTrafficGoal { id: "", goal: -1 };
-    private property <GridMove> absent-move: GridMove { id: "", from: -1, requested: -1, cell: -1, status: GridMoveStatus::Stayed };
+    private property <GridMoveIntent> absent-move: GridMoveIntent { id: "", from: -1, to: -1, priority: 0 };
     private property <int> plan-slot;
     private property <int> slot-tick;
     private property <int> duration;
@@ -41,44 +45,41 @@ export component CooperativeGridMotion inherits Rectangle {
 
     visible: false;
 
-    planner := CooperativeGridPlan {
-        tiles <- root.tiles; blocking <- root.blocking; columns <- root.columns;
+    planner := CooperativePlan {
         horizon <- root.horizon; budget <- root.budget;
-    }
-    traffic := GridTraffic {
-        columns <- root.columns; cell-count <- Model.count(root.tiles); allow-rotation: true;
-        can-enter(intent, cell) => { root.walkable(cell) }
+        request-paths(starts, goals) => { root.request-paths(starts, goals, root.placing) }
     }
 
+    callback request-paths(starts: [int], goals: [int], placing: bool) -> [int];
+    pure callback walkable(cell: int) -> bool;
+    callback allows-slot(intents: [GridMoveIntent]) -> bool;
     callback slot-committed(slot: int);
 
     pure function actor(id: string) -> GridTrafficActor {
         Model.at(root.actors, Model.index-of(root.actors, "id", id), root.absent)
     }
 
-    pure function walkable(cell: int) -> bool {
-        let available = root.columns > 0 && cell >= 0 && Model.at(root.tiles, cell, -1) >= 0;
-        available && Tiles2D.box-clear(root.tiles, root.columns, 1px, 1px,
-            Point2D.new((cell % root.columns + 0.5) * 1px, (cell / root.columns + 0.5) * 1px),
-            Vector2D.new(0.25px, 0.25px), root.blocking)
+    pure function node-at(id: string, offset: int) -> int {
+        let available = planner.planned-horizon - root.plan-slot;
+        offset >= 0 && offset <= available ? planner.cell-at(id, root.plan-slot + offset) : -1
     }
 
     pure function pose(id: string) -> GridRoutePose {
         let actor = root.actor(id);
         let row = root.moving ? Model.index-of(root.reserved-moves, "id", id) : -1;
         let movement = Model.at(root.reserved-moves, row, root.absent-move);
-        GridRoutePose { from: actor.cell, to: row >= 0 ? movement.cell : actor.cell,
+        GridRoutePose { from: actor.cell, to: row >= 0 ? movement.to : actor.cell,
             progress: row >= 0 ? root.progress : 0 }
     }
 
     pure function reserved(cell: int) -> bool {
         let actor = Model.at(root.actors, Model.nearest-index(root.actors, "cell", cell), root.absent);
-        let move = Model.at(root.reserved-moves, Model.nearest-index(root.reserved-moves, "cell", cell), root.absent-move);
-        cell >= 0 && (actor.cell == cell || root.moving && move.cell == cell)
+        let move = Model.at(root.reserved-moves, Model.nearest-index(root.reserved-moves, "to", cell), root.absent-move);
+        cell >= 0 && (actor.cell == cell || root.moving && move.to == cell)
     }
 
     callback update-arrival() => {
-        root.arrived = !Model.is-empty(root.actors);
+        root.arrived = root.status == GridPlanStatus::Ready && !Model.is-empty(root.actors);
         for actor in root.actors { root.arrived = root.arrived && actor.cell == actor.goal; }
     }
 
@@ -95,15 +96,28 @@ export component CooperativeGridMotion inherits Rectangle {
                     id: actor.id, start: actor.cell, goal: replace ? goal.goal : actor.goal,
                 });
             }
+            root.planned-revision = root.revision;
             planner.plan(root.requests);
             root.requests = [];
             root.queued = [];
-            root.pending = false;
+            root.queued-plan = false;
             root.rejected = false;
             root.plan-slot = 0;
             root.update-arrival();
         }
         ready && planner.status == GridPlanStatus::Ready
+    }
+
+    // Explicit reset drops the entire group, including a partially traversed slot.
+    callback clear() -> bool => {
+        let ok = !root.stepping && !root.notifying;
+        if ok {
+            root.actors = []; root.reserved-moves = []; root.queued = [];
+            root.rejected = false; root.queued-plan = false; root.arrived = false; root.moving = false;
+            root.completed-slots = 0; root.waits = 0; root.plan-slot = 0; root.slot-tick = 0;
+            planner.clear();
+        }
+        ok
     }
 
     callback place(requests: [GridTrafficRequest]) -> bool => {
@@ -132,7 +146,9 @@ export component CooperativeGridMotion inherits Rectangle {
                 root.queued = [];
                 root.completed-slots = 0;
                 root.waits = 0;
+                root.placing = true;
                 root.refresh-plan();
+                root.placing = false;
             }
             root.staged = [];
         }
@@ -141,7 +157,7 @@ export component CooperativeGridMotion inherits Rectangle {
 
     callback replan() -> bool => {
         let ready = !Model.is-empty(root.actors);
-        if ready && (root.moving || root.stepping) { root.pending = true; }
+        if ready && (root.moving || root.stepping) { root.queued-plan = true; }
         let immediate = ready && !root.moving && !root.stepping;
         ready && (!immediate || root.refresh-plan())
     }
@@ -179,12 +195,9 @@ export component CooperativeGridMotion inherits Rectangle {
                 root.valid = root.valid && root.walkable(actor.cell) && cell >= 0;
                 Model.append(root.intents, GridMoveIntent { id: actor.id, from: actor.cell, to: cell, priority: 0 });
             }
-            root.valid = root.valid && traffic.resolve(root.intents);
+            root.valid = root.valid && root.allows-slot(root.intents);
             if root.valid {
-                for move in traffic.moves { root.valid = root.valid && move.cell == move.requested; }
-            }
-            if root.valid {
-                root.reserved-moves = traffic.moves;
+                root.reserved-moves = root.intents;
                 root.slot-tick = 0;
                 root.duration = root.ticks-per-slot;
                 root.moving = true;
@@ -198,9 +211,9 @@ export component CooperativeGridMotion inherits Rectangle {
         if root.stepping && root.moving && root.slot-tick == root.duration {
             for actor[index] in root.actors {
                 let move = Model.at(root.reserved-moves, index, root.absent-move);
-                if move.cell != actor.cell {
-                    Model.set(root.actors, index, GridTrafficActor { cell: move.cell, ..actor });
-                } else if move.cell != actor.goal && root.waits < 9223372036854775807 { root.waits += 1; }
+                if move.to != actor.cell {
+                    Model.set(root.actors, index, GridTrafficActor { cell: move.to, ..actor });
+                } else if move.to != actor.goal && root.waits < 9223372036854775807 { root.waits += 1; }
             }
             root.plan-slot += 1;
             root.completed-slots += 1;
@@ -234,5 +247,36 @@ export component CooperativeGridMotion inherits Rectangle {
             root.stepping = false;
         }
         ready && (root.moving || root.completed-slots > before)
+    }
+}
+
+export component CooperativeGridMotion inherits CooperativeMotion {
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> columns: 1;
+    private property <bool> approved;
+
+    traffic := GridTraffic {
+        columns <- root.columns; cell-count <- Model.count(root.tiles); allow-rotation: true;
+        can-enter(intent, cell) => { root.walkable(cell) }
+    }
+
+    request-paths(starts, goals, placing) => {
+        Tiles2D.plan-traffic(root.tiles, root.columns, starts, goals, root.blocking, root.horizon, root.budget)
+    }
+
+    walkable(cell) => {
+        let available = root.columns > 0 && cell >= 0 && Model.at(root.tiles, cell, -1) >= 0;
+        available && Tiles2D.box-clear(root.tiles, root.columns, 1px, 1px,
+            Point2D.new((cell % root.columns + 0.5) * 1px, (cell / root.columns + 0.5) * 1px),
+            Vector2D.new(0.25px, 0.25px), root.blocking)
+    }
+
+    allows-slot(intents) => {
+        root.approved = traffic.resolve(intents);
+        if root.approved {
+            for move in traffic.moves { root.approved = root.approved && move.cell == move.requested; }
+        }
+        root.approved
     }
 }

@@ -1,6 +1,7 @@
 //! Rust token generation from the typed UI operations exported from MLIR.
 
 use xrack_mlir::OperationKind;
+use xrack_syntax::property::PropertyId as Prop;
 mod assets;
 mod button_groups;
 mod captures;
@@ -267,6 +268,7 @@ struct ExpressionContext<'a> {
     repeat_parameters: bool,
     hoist_repeat_subexpressions: bool,
     row_toggle_owner: Option<&'a str>,
+    row_delegates: Option<&'a BTreeMap<&'a str, usize>>,
     row_context: bool,
     combo_option: bool,
 }
@@ -278,6 +280,7 @@ impl<'a> ExpressionContext<'a> {
             repeat_parameters: false,
             hoist_repeat_subexpressions: false,
             row_toggle_owner: None,
+            row_delegates: None,
             row_context: false,
             combo_option: false,
         }
@@ -644,7 +647,7 @@ fn uses_system_appearance(op: OperationRef<'_>) -> bool {
                     || kind.is_component_loader()
                         && op
                             .children_of(OperationKind::Bind)
-                            .any(|bind| bind.attribute("name") == Some("source-url"))
+                            .any(|bind| bind.property_id() == Some(Prop::SOURCE_URL))
             })
         || op.children().any(uses_system_appearance)
 }
@@ -717,7 +720,7 @@ fn generate_with_resources(
     let with_appearance = module.operations().any(uses_system_appearance);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 118,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 119,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

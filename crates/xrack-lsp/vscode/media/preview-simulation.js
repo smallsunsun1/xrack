@@ -113,7 +113,7 @@ function createSimulationControls(document, send, currentView) {
             const changed = previousValues.has(name) && previousValues.get(name) !== value;
             entry.className = changed ? 'changed' : '';
             if (!sameKeys || changed) {
-                entry.dataset.wide = String(value.length > 24);
+                entry.dataset.wide = value.length > 24 ? 'full' : name.length + value.length > 19 ? 'pair' : 'single';
                 entry.lastElementChild.textContent = value;
             }
         });

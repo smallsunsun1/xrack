@@ -963,6 +963,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeBackGestur
     _: JObject<'_>,
     token: i64,
     phase: i32,
+    progress: f32,
 ) {
     env.with_env(|env| {
         jni_result(
@@ -974,6 +975,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeBackGestur
                         0 => input.begin_back_gesture(),
                         1 => input.cancel_back_gesture(),
                         2 => input.commit_back_gesture(),
+                        4 => {
+                            input.update_back_progress(progress);
+                        }
                         _ => {}
                     }
                 }

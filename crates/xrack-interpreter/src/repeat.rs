@@ -6,6 +6,7 @@ use xrack_runtime::{
     ListSectionProjection, Property, RecordValue, Repeater, RowContext, RowHeightProjection,
     RowKey, RowLifetime, TableColumnWindow, TableRowOrder, TableRowPositions, TableRows, VecModel,
 };
+use xrack_syntax::property::PropertyId as Prop;
 
 #[derive(Clone)]
 pub(crate) enum Model {
@@ -941,7 +942,7 @@ impl Instance {
         } else if view
             .bindings
             .iter()
-            .any(|binding| binding.name == "multi-select")
+            .any(|binding| binding.id == Prop::MULTI_SELECT)
             && let Some(rows) = model.selection_rows()
         {
             state.list_selection.populate_list_scene(node, &rows);

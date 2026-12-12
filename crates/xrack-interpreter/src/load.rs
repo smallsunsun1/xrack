@@ -35,7 +35,7 @@ mod records;
 mod statements;
 mod values;
 
-use properties::property_name;
+use properties::property_id;
 pub(super) use values::default_value;
 use values::{kind, literal, load_control, prepare_literal_properties};
 /// Load XR dialect text without consulting the filesystem.
@@ -48,6 +48,7 @@ pub fn load_mlir(source: &str) -> Result<Program> {
 }
 
 pub(crate) struct SourceContext<'a> {
+    pub interface: Option<xrack_mlir::HostInterface>,
     pub filename: &'a str,
     pub debugger: Option<Rc<debugger::Debugger>>,
 }
@@ -169,7 +170,10 @@ pub(crate) fn program(
             .any(|op| op.kind() == OperationKind::Bind && op.attribute("initial") == Some("true"))
         });
     Ok(Program {
-        interface: Rc::new(xrack_mlir::HostInterface::from_module(module).map_err(Error::Invalid)?),
+        interface: Rc::new(match source.interface {
+            Some(interface) => interface,
+            None => xrack_mlir::HostInterface::from_module(module).map_err(Error::Invalid)?,
+        }),
         debugger: source.debugger,
         initialize_once,
         #[cfg(all(feature = "live-reload", unix))]

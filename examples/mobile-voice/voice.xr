@@ -15,6 +15,7 @@ export component VoiceDemo inherits Window {
     in property <bool> loopback: false;
     in property <string> playback-status: "Playback idle";
     callback start-loopback;
+    callback stop-loopback;
     in property <bool> note-active: false;
     in property <bool> note-exporting: false;
     in property <int> note-duration: 0;
@@ -51,10 +52,13 @@ export component VoiceDemo inherits Window {
             }
             output-value := Label { text <- root.playback-status; wrap <- word-wrap; }
             loopback-start := Button {
-                text <- "Start local loopback";
+                text <- root.loopback ? "Stop local loopback" : "Start local loopback";
                 min-height <- 44px;
-                enabled <- root.active && !root.loopback;
-                clicked => { root.start-loopback(); }
+                enabled <- root.active && root.packet-count > 0;
+                clicked => {
+                    if root.loopback { root.stop-loopback(); }
+                    else { root.start-loopback(); }
+                }
             }
             stop := Button {
                 text <- "Stop microphone";

@@ -1,10 +1,8 @@
 export struct GridTrafficRequest { id: string, start: int, goal: int }
 export enum GridPlanStatus { Idle, Ready, NoRoute, BudgetExceeded, Invalid }
 
-export component CooperativeGridPlan inherits Rectangle {
-    in property <[int]> tiles;
-    in property <[int]> blocking: [1];
-    in property <int> columns: 1;
+export component CooperativePlan inherits Rectangle {
+    callback request-paths(starts: [int], goals: [int]) -> [int];
     in property <int> horizon: 12;
     in property <int> budget: 200000;
 
@@ -27,6 +25,11 @@ export component CooperativeGridPlan inherits Rectangle {
             ? Model.at(root.routes, 1 + index * (root.planned-horizon + 1) + tick, -1) : -1
     }
 
+    callback clear() => {
+        root.order = []; root.routes = []; root.planned-horizon = 0;
+        root.status = GridPlanStatus::Idle;
+    }
+
     callback plan(requests: [GridTrafficRequest]) -> bool => {
         let count = Model.count(requests);
         root.valid-roster = count >= 1 && count <= 16;
@@ -42,8 +45,7 @@ export component CooperativeGridPlan inherits Rectangle {
                 }
             }
         }
-        root.routes = root.valid-roster ? Tiles2D.plan-traffic(root.tiles, root.columns,
-            root.starts, root.goals, root.blocking, root.horizon, root.budget) : [];
+        root.routes = root.valid-roster ? root.request-paths(root.starts, root.goals) : [];
         let result = Model.at(root.routes, 0, -2);
         root.status = result == 1 ? GridPlanStatus::Ready : result == 0 ? GridPlanStatus::NoRoute
             : result == -1 ? GridPlanStatus::BudgetExceeded : GridPlanStatus::Invalid;
@@ -54,5 +56,15 @@ export component CooperativeGridPlan inherits Rectangle {
         root.starts = [];
         root.goals = [];
         result == 1
+    }
+}
+
+export component CooperativeGridPlan inherits CooperativePlan {
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> columns: 1;
+
+    request-paths(starts, goals) => {
+        Tiles2D.plan-traffic(root.tiles, root.columns, starts, goals, root.blocking, root.horizon, root.budget)
     }
 }

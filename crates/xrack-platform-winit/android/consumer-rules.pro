@@ -71,6 +71,7 @@
 }
 -keep class dev.xrack.platform.XRackAudioFocus {
     static long acquire(android.content.Context);
+    static long acquireVoice(android.content.Context);
     static void release(long);
-    static native void lostAudioFocus();
+    static native void audioInterrupted();
 }

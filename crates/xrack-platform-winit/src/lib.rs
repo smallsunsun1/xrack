@@ -349,10 +349,9 @@ pub fn register_android_media_host(
     _context: &jni::objects::JObject<'_>,
 ) -> jni::errors::Result<()> {
     #[cfg(feature = "mobile_video")]
-    {
-        xrack_media::set_android_tls_vm(_env.get_java_vm()?);
-        xrack_media::register_android_focus(_env, _context)?;
-    }
+    xrack_media::set_android_tls_vm(_env.get_java_vm()?);
+    #[cfg(feature = "media")]
+    xrack_media::register_android_focus(_env, _context)?;
     Ok(())
 }
 
@@ -1054,6 +1053,7 @@ pub(crate) enum UserEvent {
     AndroidBack {
         token: i64,
         phase: i32,
+        progress: f32,
     },
     #[cfg(target_os = "android")]
     AndroidFileDrop(i64, android::file_drop::Event),
@@ -1140,6 +1140,7 @@ enum AndroidBackTarget {
 struct AndroidBackGesture {
     target: AndroidBackTarget,
     contact: Option<(u64, f32)>,
+    system_progress: bool,
 }
 
 #[cfg(any(target_os = "ios", test))]

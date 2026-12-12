@@ -38,6 +38,7 @@ def host_aar(
     camera_exported: bool = False,
     share_exported: bool = False,
     reminders_exported: bool = False,
+    missing_class: str | None = None,
 ) -> None:
     jar = BytesIO()
     with ZipFile(jar, "w") as classes:
@@ -87,6 +88,9 @@ def host_aar(
             "XRackMutableRecordModel",
             "XRackVoiceCapture",
             "XRackVoicePlayback",
+            "XRackVoiceRecorder",
+            "XRackVoiceNative",
+            "XRackAudioFocus",
             "XRackColor",
             "XRackLength",
             "XRackNativeColor",
@@ -94,7 +98,8 @@ def host_aar(
             "XRackNativeDate",
             "XRackNativeTime",
         ):
-            classes.writestr(f"dev/xrack/platform/{name}.class", b"class")
+            if name != missing_class:
+                classes.writestr(f"dev/xrack/platform/{name}.class", b"class")
     exported = str(authentication_exported).lower()
     with ZipFile(path, "w") as aar:
         aar.writestr(
@@ -206,6 +211,16 @@ class AndroidPackageTests(TestCase):
                 self.assertEqual(
                     aar.read(f"jni/x86_64/{NATIVE_LIBRARY}"), intel.read_bytes()
                 )
+
+    def test_voice_playback_needs_the_audio_focus_bridge(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, missing_class="XRackAudioFocus")
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(KeyError, "XRackAudioFocus.class"):
+                assemble_aar(host, [arm], root / "xrack.aar")
 
     def test_duplicate_abi_is_rejected_before_creating_aar(self) -> None:
         with TemporaryDirectory() as directory:

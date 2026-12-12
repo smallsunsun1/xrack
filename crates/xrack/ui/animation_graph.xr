@@ -379,7 +379,8 @@ export component AnimationBlendSpace2D inherits Rectangle {
             x: w.a * face.a.x + w.b * face.b.x + w.c * face.c.x,
             y: w.a * face.a.y + w.b * face.b.y + w.c * face.c.y,
             clip-a: face.a.clip, clip-b: face.b.clip, clip-c: face.c.clip,
-            weight-a: w.a, weight-b: w.b, weight-c: w.c, dominant-clip: dominant,
+            // Projection onto clockwise faces can produce signed zero at a seam.
+            weight-a: Math.abs(w.a), weight-b: Math.abs(w.b), weight-c: Math.abs(w.c), dominant-clip: dominant,
             phase: 0, cycle-seconds: duration,
         }
     }

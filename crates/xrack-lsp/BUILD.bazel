@@ -6,6 +6,7 @@ rust_binary(
         "src/analysis.rs",
         "src/catalog.rs",
         "src/completion.rs",
+        "src/completion/builtin.rs",
         "src/completion/imports.rs",
         "src/completion/index_cache.rs",
         "src/completion/stack_routes.rs",
@@ -95,6 +96,7 @@ rust_test(
         "//crates/xrack:ui/measure3d.xr",
         "//crates/xrack:ui/minimap3d.xr",
         "//crates/xrack:ui/navigation_mesh.xr",
+        "//crates/xrack:ui/navigation_grid.xr",
         "//crates/xrack:ui/navigation_jump.xr",
         "//crates/xrack:ui/navigation_character.xr",
         "//crates/xrack:ui/navigation_navigator.xr",
@@ -157,6 +159,7 @@ rust_test(
         "//crates/xrack:ui/grid_traffic.xr",
         "//crates/xrack:ui/cooperative_grid.xr",
         "//crates/xrack:ui/cooperative_motion.xr",
+        "//crates/xrack:ui/cooperative_navigation.xr",
         "//crates/xrack:ui/game_history.xr",
         "//crates/xrack:ui/game_turns.xr",
         "//crates/xrack:ui/grid_route.xr",
@@ -173,8 +176,6 @@ rust_test(
     ],
     crate = ":xrack-lsp",
 )
-
-exports_files(["src/catalog.rs"], visibility = ["//site:__pkg__"])
 
 alias(
     name = "vsix",

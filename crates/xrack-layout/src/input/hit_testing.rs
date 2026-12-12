@@ -538,6 +538,7 @@ impl Interaction {
 
     /// Synchronize the pointer gate with the presentation state before reconciling input.
     pub fn sync_stack_transitions(&mut self, transitions: &StackTransitions) -> bool {
+        self.system_back_commit = None;
         if self
             .transitioning_stacks
             .iter()

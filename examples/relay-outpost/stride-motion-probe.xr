@@ -1,0 +1,49 @@
+import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationBlendSpaceMotion3D } from "../../crates/xrack/ui/animation_blend3d.xr";
+
+export component StrideMotionProbe inherits Window {
+    in-out property <float> phase <-> gait.phase;
+    in property <string> node: "#0";
+    in property <float> heading: 0;
+    out property <bool> valid <- drive.sample.valid;
+    out property <vector3d> shift <- drive.sample.displacement;
+    out property <vector3d> residual <- drive.sample.pose-translation;
+    out property <quaternion3d> turn <- drive.sample.rotation;
+    out property <float> up-y <- root.visual-up.y;
+    out property <int> layer-count <- Model.count(drive.layers);
+    out property <int> pose-count <- Model.count(drive.pose-overrides);
+    out property <vector3d> movement <- drive.world-delta(root.facing, 0.4);
+    out property <vector2d> planar <- drive.map-delta(root.facing, 16px);
+    out property <point2d> tile-position: Point2D.new(30px, 30px);
+    private property <vector3d> visual-up <- Quaternion3D.rotate(drive.sample.pose-rotation, Vector3D.new(0, 1, 0));
+    private property <quaternion3d> facing <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.heading);
+    private property <bool> turning;
+    private property <string> bot: @mesh-url("assets/stride-bot.gltf");
+    private property <string> rig: @mesh-url("assets/motion-courier.gltf");
+
+    gait := AnimationBlendSpace2D {}
+    drive := AnimationBlendSpaceMotion3D {
+        source <- root.turning ? root.rig : root.bot;
+        node <- root.node; step <- gait.last-step; extract-yaw <- root.turning;
+    }
+    callback setup(turning: bool, invalid: bool) -> bool => {
+        root.turning = turning;
+        root.phase = 0;
+        gait.configure([
+            AnimationBlendPoint2D { x: 0, y: 0, clip: turning ? "Walk" : "Idle", cycle-seconds: 1 },
+            AnimationBlendPoint2D { x: 1, y: 0, clip: turning ? "Run" : "TravelRight", cycle-seconds: 1 },
+            AnimationBlendPoint2D { x: 0, y: 1, clip: invalid ? "Missing" : turning ? "Turn" : "TravelForward", cycle-seconds: 1 },
+        ], [AnimationBlendTriangle2D { a: 1, b: 2, c: 0 }])
+    }
+    callback sample(x: float, y: float, seconds: float) -> bool => {
+        gait.advance(x, y, seconds) && drive.sample.valid
+    }
+    callback tile-step(seconds: float) -> bool => {
+        let ok = root.sample(1, 0, seconds);
+        if ok {
+            root.tile-position = Tiles2D.move-box([0,0,1, 0,0,1, 0,0,1], 3, 20px, 20px,
+                root.tile-position, Vector2D.new(5px, 5px), root.planar, [1]);
+        }
+        ok
+    }
+}

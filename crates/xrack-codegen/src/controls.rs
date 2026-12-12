@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn input_selectors(
@@ -138,7 +139,7 @@ impl<'a> Generator<'a> {
             )?;
             let step = bar
                 .children_of(OperationKind::Bind)
-                .find(|binding| binding.attr("name") == Ok("step-size"))
+                .find(|binding| binding.property_id() == Some(Prop::STEP_SIZE))
                 .map(|binding| self.visual_value(binding, &self.visuals))
                 .transpose()?
                 .map_or_else(
@@ -208,7 +209,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         element
             .children_of(OperationKind::Bind)
-            .find(|binding| binding.attribute("name") == Some("disabled-weekdays"))
+            .find(|binding| binding.property_id() == Some(Prop::DISABLED_WEEKDAYS))
             .map(|binding| {
                 let model = self.visual_value(binding, &self.visuals)?;
                 Ok(quote!(::xrack_runtime::calendar_weekday_mask(&#model)))
@@ -222,7 +223,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         element
             .children_of(OperationKind::Bind)
-            .find(|binding| binding.attribute("name") == Some("disabled-dates"))
+            .find(|binding| binding.property_id() == Some(Prop::DISABLED_DATES))
             .map(|binding| {
                 let model = self.visual_value(binding, &self.visuals)?;
                 Ok(quote!((#model).into_snapshot()))

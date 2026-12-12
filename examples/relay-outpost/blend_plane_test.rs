@@ -80,6 +80,7 @@ fn normalized_weights_and_projection_match_on_the_seam_and_outside() -> TestResu
     for ((x, y), face, weights, dominant) in [
         ((0.0, 0.0), 0, [1.0, 0.0, 0.0], "Idle"),
         ((0.25, 0.5), 0, [0.25, 0.25, 0.5], "North"),
+        ((-0.0, 0.25), 0, [0.75, 0.0, 0.25], "Idle"),
         ((0.0, 0.5), 0, [0.5, 0.0, 0.5], "Idle"),
         ((-0.25, 0.5), 1, [0.25, 0.5, 0.25], "North"),
         ((0.8, 0.8), 0, [0.0, 0.5, 0.5], "East"),
@@ -92,6 +93,13 @@ fn normalized_weights_and_projection_match_on_the_seam_and_outside() -> TestResu
         assert_eq!(pair.aot.get_dominant(), dominant);
         let [a, b, c] = [pair.aot.get_a(), pair.aot.get_b(), pair.aot.get_c()];
         assert_eq!([a, b, c], weights);
+        for (name, weight) in [("a", a), ("b", b), ("c", c)] {
+            assert!(weight.is_sign_positive());
+            let HostValue::Float(live) = pair.live.get(name)? else {
+                panic!("{name}")
+            };
+            assert!(live.is_sign_positive());
+        }
         assert_eq!(pair.aot.get_projected_x(), if face == 0 { b } else { -c });
         assert_eq!(pair.aot.get_projected_y(), if face == 0 { c } else { b });
     }

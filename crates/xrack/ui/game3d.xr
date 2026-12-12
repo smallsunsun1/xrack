@@ -550,6 +550,97 @@ export component NavigationGrid3D inherits Rectangle {
             Model.at(grid.cells, Math.floor(row) * grid.columns + Math.floor(column), -1)
         } else { -1 }
     }
+
+    // Plan on a baked ground grid. Keep the caller's XZ endpoints, but use
+    // sampled capsule heights for all sweeps, including the first and last leg.
+    private property <bool> supported;
+    private property <bool> connected;
+    private property <point3d> anchor;
+    private property <point3d> pending;
+    private property <[NavigationPoint3D]> turns;
+
+    pure function supported-at(a: point3d, b: point3d, t: float) -> bool {
+        let floor = root.sample(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t);
+        floor.valid && Math.abs(floor.position.y - (a.y + (b.y - a.y) * t)) <= root.max-rise
+    }
+
+    // Uneven endpoints shift the uniform probes away from the grid seams.
+    // Check every crossed boundary explicitly, in either direction.
+    callback check-crossings(a: point3d, b: point3d, start: float, finish: float) => {
+        if root.supported && start != finish && Math.min(start, finish) >= 0 && Math.max(start, finish) <= 64 {
+            let low = Math.floor(Math.min(start, finish));
+            let high = Math.floor(Math.max(start, finish));
+            for i in high - low {
+                let t = (low + i + 1 - start) / (finish - start);
+                if root.supported && t > 0 && t < 1 { root.supported = root.supported-at(a, b, t); }
+            }
+        }
+    }
+
+    callback traversable(a: point3d, b: point3d) -> bool => {
+        let dx = b.x - a.x;
+        let dz = b.z - a.z;
+        let length = Math.hypot(dx, dz);
+        root.supported = root.configured() && Math.is-finite(length) && length / root.cell-size <= Math.hypot(root.columns, root.rows)
+            && (length == 0 ? a.y == b.y : root.clear-leg(a, b));
+        if root.supported && length > 0 {
+            // A clear sweep alone would also cross a hole in the floor.
+            root.check-crossings(a, b, (a.x - root.origin.x) / root.cell-size, (b.x - root.origin.x) / root.cell-size);
+            root.check-crossings(a, b, (a.z - root.origin.z) / root.cell-size, (b.z - root.origin.z) / root.cell-size);
+            let intervals = 2 * Math.max(1, Math.ceil(length / root.cell-size));
+            for i in intervals - 1 {
+                if root.supported { root.supported = root.supported-at(a, b, (i + 1.0) / intervals); }
+            }
+        }
+        root.supported
+    }
+
+    // Extend the last segment while it is safe. When a shortcut fails, keep
+    // the last visible node and check the next edge against the live world.
+    callback extend-path(point: point3d) => {
+        if root.connected {
+            if !root.traversable(root.anchor, point) {
+                root.connected = root.traversable(root.pending, point);
+                if root.connected {
+                    Model.append(root.turns, NavigationPoint3D { position: root.pending });
+                    root.anchor = root.pending;
+                }
+            }
+            root.pending = point;
+        }
+    }
+
+    callback plan(from: point3d, to: point3d) -> [NavigationPoint3D] => {
+        let grid = root.snapshot;
+        root.turns = [];
+        if root.configured() && grid.cell-size == root.cell-size && grid.rows == root.rows
+            && grid.columns == root.columns && grid.origin == root.origin {
+            let start = root.node-at(from.x, from.z);
+            let finish = root.node-at(to.x, to.z);
+            if start >= 0 && finish >= 0 {
+                let nodes = Navigation3D.find-path(grid.points, grid.links, start, finish);
+                let a = root.sample(from.x, from.z);
+                let b = root.sample(to.x, to.z);
+                if !Model.is-empty(nodes) && a.valid && b.valid {
+                    root.connected = true;
+                    root.anchor = a.position;
+                    root.pending = a.position;
+                    if !root.traversable(a.position, b.position) {
+                        for node in nodes {
+                            let waypoint = Model.at(grid.points, node, root.missing);
+                            root.extend-path(waypoint.position);
+                        }
+                        root.extend-path(b.position);
+                    }
+                    if root.connected { Model.append(root.turns, NavigationPoint3D { position: b.position }); }
+                    else { root.turns = []; }
+                }
+            }
+        }
+        let result = root.turns;
+        root.turns = [];
+        result
+    }
 }
 
 export component CapsulePathProbe3D inherits Rectangle {

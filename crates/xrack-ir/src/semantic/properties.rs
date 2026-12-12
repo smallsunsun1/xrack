@@ -1,6 +1,7 @@
 //! Built-in property types and binding access.
 
 use super::*;
+use xrack_syntax::item_schema::Access;
 
 pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
     item_builtin_property(
@@ -26,7 +27,10 @@ pub fn builtin_property_info(kind: &str, name: &str) -> Option<BuiltinProperty> 
             writable: false,
         });
     }
-    let ty = if name == "action" && (supports_linked_action(kind) || kind == "ItemDelegate") {
+    let ty = if ItemKind::from_name(kind)
+        .and_then(|item| binding_target(item, name))
+        .is_some()
+    {
         Some(Type::String)
     } else {
         builtin_property(kind, name)
@@ -34,15 +38,43 @@ pub fn builtin_property_info(kind: &str, name: &str) -> Option<BuiltinProperty> 
     ty.map(|ty| BuiltinProperty { ty, writable: true })
 }
 
+/// These bindings are consumed during reference resolution and never become
+/// ordinary string-valued visual bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingTarget {
+    Action,
+    ActionGroup,
+    GroupValue,
+    Viewport,
+    Pane,
+}
+
+pub fn binding_target(kind: ItemKind, name: &str) -> Option<BindingTarget> {
+    Some(match (kind, name) {
+        (ItemKind::Action, "group") => BindingTarget::ActionGroup,
+        (ItemKind::Action, "value") => BindingTarget::GroupValue,
+        (ItemKind::ScrollBar | ItemKind::ScrollIndicator, "target") => BindingTarget::Viewport,
+        (ItemKind::SplitView, "fill-pane") => BindingTarget::Pane,
+        (_, "action") if supports_linked_action(kind.name()) || kind == ItemKind::ItemDelegate => {
+            BindingTarget::Action
+        }
+        _ => return None,
+    })
+}
+
 /// Intrinsic state that can be read without declaring a property on the item.
 pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
+    if let Some(ty) =
+        ItemKind::from_name(kind).and_then(|item| item.declaration().read_only_type(name))
+    {
+        return Some(ty);
+    }
     if is_window(kind)
         && let Some(ty) = window_observed_property(name)
     {
         return Some(ty);
     }
     let ty = geometry_property_for(kind, name)
-        .or_else(|| (kind == "GameClock" && name == "tick").then_some(Type::Int))
         .or_else(|| builtins::area_2d_occupancy_property(kind, name))
         .or_else(|| media_object_read_type(kind, name))
         .or_else(|| builtins::loader_output_type(kind, name))
@@ -61,13 +93,9 @@ pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
     if ty.is_some() {
         return ty;
     }
-    if kind == "StackView" {
-        return stack_read_type(name);
-    }
-    if kind == "StackPage" {
-        return stack_page_read_type(name);
-    }
-    if viewport_property(kind, name) && !viewport_offset_property(kind, name) {
+    if scroll_view_bar_metric(kind, name)
+        || viewport_property(kind, name) && !viewport_offset_property(kind, name)
+    {
         return Some(Type::Length);
     }
     if view_count_property(kind, name)
@@ -78,7 +106,8 @@ pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
     {
         return Some(Type::Int);
     }
-    if focus_property(kind, name)
+    if radio_checked_property(kind, name)
+        || focus_property(kind, name)
         || scroll_state_property(kind, name)
         || text_command_property(kind, name)
         || is_window(kind) && window_status_property(name)
@@ -91,11 +120,11 @@ pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
         return Some(Type::Float);
     }
     if builtins::text_submission_editor(kind) {
-        return match name {
-            "acceptable-input" => Some(Type::Bool),
-            "input-validity" => Some(Type::InputValidity),
-            _ => None,
-        };
+        match name {
+            "acceptable-input" => return Some(Type::Bool),
+            "input-validity" => return Some(Type::InputValidity),
+            _ => {}
+        }
     }
     match (kind, name) {
         ("ComboBox", "count" | "current-text") | ("Tumbler" | "PathView", "current-text") => {
@@ -107,6 +136,9 @@ pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if let Some(property) = kind.declaration().property(name) {
+        return Some(property.ty.clone());
+    }
     if kind.is_spatial()
         && (kind != ItemKind::Item2D || builtins::spatial_property(kind, name).is_some())
     {
@@ -402,23 +434,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
                 .or_else(|| item_media_object_read_type(kind, name)),
         };
     }
-    if kind == ItemKind::GameClock {
-        return match name {
-            "running" => Some(Type::Bool),
-            "steps-per-second" | "max-steps-per-frame" | "initial-tick" | "tick" => Some(Type::Int),
-            "time-scale" => Some(Type::Float),
-            _ => None,
-        };
-    }
-    if kind == ItemKind::FrameAnimation {
-        return matches!(name, "running" | "canvas-offscreen").then_some(Type::Bool);
-    }
-    if kind == ItemKind::Timer {
-        return match name {
-            "interval" => Some(Type::Int),
-            "running" | "repeat" | "triggered-on-start" => Some(Type::Bool),
-            _ => None,
-        };
+    if kind.is_timer() {
+        return (kind == ItemKind::FrameAnimation && name == "canvas-offscreen")
+            .then_some(Type::Bool);
     }
     if kind == ItemKind::FileDialog {
         return match name {
@@ -439,12 +457,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         };
     }
     if kind == ItemKind::Shortcut {
-        return match name {
-            "sequence" => Some(Type::String),
-            "sequences" => Some(Type::StringList),
-            "enabled" | "visible" | "auto-repeat" | "focus-within" => Some(Type::Bool),
-            _ => None,
-        };
+        return None;
     }
     if matches!(name, "z" | "opacity" | "cache-rendering-hint")
         && matches!(
@@ -595,16 +608,6 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     }
     if let Some(ty) =
         item_hover_property(kind, name).or_else(|| item_touch_area_property(kind, name))
-    {
-        return Some(ty);
-    }
-    if kind == ItemKind::StackView
-        && let Some(ty) = stack_read_type(name)
-    {
-        return Some(ty);
-    }
-    if kind == ItemKind::StackPage
-        && let Some(ty) = stack_page_read_type(name)
     {
         return Some(ty);
     }
@@ -799,7 +802,6 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Color
         }
-        "current-color" if kind == ItemKind::PageIndicator => Type::Color,
         "font" if item_has_font(kind) => Type::Font,
         "font-size" if item_has_font(kind) => Type::Length,
         "font-family" if item_has_font(kind) => Type::String,
@@ -1134,12 +1136,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::Bool
         }
         "closable" if matches!(kind, ItemKind::Tab | ItemKind::TabButton) => Type::Bool,
-        "current-index" | "count"
-            if matches!(
-                kind,
-                ItemKind::PageIndicator | ItemKind::Tumbler | ItemKind::PathView
-            ) =>
-        {
+        "current-index" | "count" if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) => {
             Type::Int
         }
         "visible-item-count" if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) => Type::Int,
@@ -1212,16 +1209,10 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "show-alpha" | "show-color-plane" if kind == ItemKind::ColorPickerPopup => Type::Bool,
         "font" if kind == ItemKind::FontPickerPopup => Type::Font,
         "preview-text" if kind == ItemKind::FontPickerPopup => Type::String,
-        "interactive" if matches!(kind, ItemKind::SwipeView | ItemKind::PageIndicator) => {
-            Type::Bool
-        }
+        "interactive" if kind == ItemKind::SwipeView => Type::Bool,
         "open-side" if kind == ItemKind::SwipeDelegate => Type::SwipeSide,
         "full-swipe-left" | "full-swipe-right" if kind == ItemKind::SwipeDelegate => Type::Bool,
-        "initial-page" if kind == ItemKind::StackView => Type::String,
-        "transition-duration" if matches!(kind, ItemKind::StackView | ItemKind::SwipeView) => {
-            Type::Int
-        }
-        "dot-size" | "spacing" if kind == ItemKind::PageIndicator => Type::Length,
+        "transition-duration" if kind == ItemKind::SwipeView => Type::Int,
         "current-row" | "frozen-columns" if item_table_view(kind) => Type::Int,
         "current-key" if kind == ItemKind::TreeView || item_selection_list(kind) => Type::Int,
         "root-key" if kind == ItemKind::TreeView => Type::Int,
@@ -1900,6 +1891,60 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Float
         }
+        _ => return None,
+    })
+}
+
+/// Shared by the lowering pass and the editor's alias/binding queries.
+pub fn two_way_type(kind: &str, name: &str, choice: Option<&Type>) -> Option<Type> {
+    let kind = delegate_base(kind).unwrap_or(kind);
+    let viewport_offset = viewport_offset_property(kind, name);
+    if let Some(decl) = ItemKind::from_name(kind)?.declaration().property(name) {
+        return (decl.access == Access::TwoWay).then(|| decl.ty.clone());
+    }
+    Some(match (kind, name) {
+        _ if viewport_offset => Type::Length,
+        (kind, "text") if text_input(kind) => Type::String,
+        ("CheckBox" | "Switch", "checked") | ("Expander", "expanded") => Type::Bool,
+        ("CheckBox", "check-state") => Type::CheckState,
+        (kind, "checked")
+            if matches!(kind, "MenuItem" | "Action" | "DelayButton" | "GroupBox")
+                || builtins::push_button(kind) =>
+        {
+            Type::Bool
+        }
+        (kind, "open")
+            if matches!(kind, "Dialog" | "Drawer" | "PopupWindow") || picker_popup(kind) =>
+        {
+            Type::Bool
+        }
+        ("TableView" | "StandardTableView", "current-row") => Type::Int,
+        (kind, "current-key") if kind == "TreeView" || selection_list(kind) => Type::Int,
+        ("SwipeDelegate", "open-side") => Type::SwipeSide,
+        ("SecondaryWindow", "visible") => Type::Bool,
+        ("Tumbler" | "PathView", "current-index") => Type::Int,
+        ("Calendar" | "MonthGrid", "date" | "display-month") | ("DatePickerPopup", "date") => {
+            Type::Date
+        }
+        ("TimePicker" | "TimePickerPopup", "time") => Type::Time,
+        ("ColorPickerPopup", "color") => Type::Color,
+        ("FontPickerPopup", "font") => Type::Font,
+        ("Slider" | "Dial" | "DoubleSpinBox", "value") => Type::Float,
+        ("ScrollBar", "position") => Type::Float,
+        ("RangeSlider", "lower-value" | "upper-value") => Type::Float,
+        ("SpinBox", "value")
+        | (
+            "ComboBox" | "RadioGroup" | "ButtonGroup" | "TabWidget" | "TabBar" | "SwipeView"
+            | "StackLayout" | "ListView" | "GridView" | "StandardListView",
+            "current-index",
+        ) => Type::Int,
+        ("ComboBox" | "Tumbler" | "PathView", "current-value") => {
+            choice.cloned().unwrap_or(Type::String)
+        }
+        (kind, "current-value") if builtins::navigation_group(kind) => Type::String,
+        ("RadioGroup" | "ButtonGroup", "current-value") => Type::String,
+        ("ActionGroup", "current-value") => Type::String,
+        ("ComboBox", "edit-text") => Type::String,
         _ => return None,
     })
 }

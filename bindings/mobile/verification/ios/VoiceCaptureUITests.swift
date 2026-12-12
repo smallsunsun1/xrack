@@ -2,6 +2,61 @@ import XCTest
 
 final class VoiceCaptureUITests: XCTestCase {
     @MainActor
+    private func backgroundAndReturn(_ app: XCUIApplication) {
+        XCUIDevice.shared.press(.home)
+        // The Duo simulator can keep the test window in the foreground after Home.
+        if app.state == .runningForeground {
+            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+        }
+        let background = NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }
+        let reachedBackground = XCTNSPredicateExpectation(predicate: background, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reachedBackground], timeout: 10), .completed, app.debugDescription)
+        app.activate()
+    }
+
+    @MainActor
+    func testVoiceOutputStopsOnInterruptionAndDisconnectUntilExplicitRestart() {
+        continueAfterFailure = false
+        for trigger in ["--audio-interruption", "--audio-route"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--voice-capture", trigger]
+            app.launchEnvironment["XRACK_MEDIA_TEST_AUDIO"] = "1"
+            app.launch()
+            defer { app.terminate() }
+            let start = app.buttons["Start microphone"]
+            XCTAssertTrue(start.waitForExistence(timeout: 15), app.debugDescription)
+            start.tap()
+            XCTAssertTrue(app.staticTexts["Receiving PCM"].waitForExistence(timeout: 10))
+            let loopback = app.buttons["Start local loopback"]
+            loopback.tap()
+            XCTAssertTrue(app.staticTexts["Playing PCM"].waitForExistence(timeout: 10))
+            app.buttons["Stop local loopback"].tap()
+            XCTAssertTrue(app.staticTexts["Playback stopped"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Receiving PCM"].exists)
+            loopback.tap()
+            XCTAssertTrue(app.staticTexts["Playing PCM"].waitForExistence(timeout: 10))
+            if trigger == "--audio-route" {
+                app.buttons["Keep audio output"].tap()
+                XCTAssertFalse(app.staticTexts["Playback interrupted"].waitForExistence(timeout: 1))
+                XCTAssertTrue(app.staticTexts["Playing PCM"].exists)
+                app.buttons["Disconnect audio output"].tap()
+            } else {
+                app.buttons["Interrupt audio"].tap()
+            }
+            XCTAssertTrue(app.staticTexts["Playback interrupted"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["Playing PCM"].waitForExistence(timeout: 1))
+            XCTAssertTrue(app.staticTexts["Receiving PCM"].exists)
+            XCTAssertTrue(loopback.isEnabled)
+            loopback.tap()
+            XCTAssertTrue(app.staticTexts["Playing PCM"].waitForExistence(timeout: 10))
+            app.buttons["Stop microphone"].tap()
+            XCTAssertTrue(app.staticTexts["Playback stopped"].waitForExistence(timeout: 5))
+        }
+    }
+
+    @MainActor
     func testVoiceNoteFinalizesInTheBackgroundAndRemainsPlayable() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -15,12 +70,7 @@ final class VoiceCaptureUITests: XCTestCase {
         record.tap()
         XCTAssertTrue(app.staticTexts["Recording voice note"].waitForExistence(timeout: 12), app.debugDescription)
         Thread.sleep(forTimeInterval: 11)
-        XCUIDevice.shared.press(.home)
-        let background = NSPredicate { _, _ in
-            app.state == .runningBackground || app.state == .runningBackgroundSuspended
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: background, object: nil)], timeout: 10), .completed)
-        app.activate()
+        backgroundAndReturn(app)
         XCTAssertTrue(app.staticTexts["Recording ready"].waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(app.buttons["Play note"].isEnabled)
         app.buttons["Play note"].tap()
@@ -52,13 +102,7 @@ final class VoiceCaptureUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Receiving PCM"].waitForExistence(timeout: 12), app.debugDescription)
         app.buttons["Start local loopback"].tap()
         XCTAssertTrue(app.staticTexts["Playing PCM"].waitForExistence(timeout: 8), app.debugDescription)
-        XCUIDevice.shared.press(.home)
-        let background = NSPredicate { _, _ in
-            app.state == .runningBackground || app.state == .runningBackgroundSuspended
-        }
-        let reachedBackground = XCTNSPredicateExpectation(predicate: background, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [reachedBackground], timeout: 10), .completed)
-        app.activate()
+        backgroundAndReturn(app)
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: start)
         XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 10), .completed, app.debugDescription)
         XCTAssertTrue(app.staticTexts["Playback stopped"].exists, app.debugDescription)

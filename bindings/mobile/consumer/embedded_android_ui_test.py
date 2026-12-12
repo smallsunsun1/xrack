@@ -1170,11 +1170,25 @@ def verify_voice_capture(device: Device) -> None:
         "--ez",
         "xrack-virtual-audio",
         "true",
+        "--ez",
+        "xrack-test-output",
+        "true",
     )
     device.tap("Start microphone")
     device.find("Receiving PCM")
     device.tap("Start local loopback")
     device.find("Playing PCM")
+    device.tap("Stop local loopback")
+    device.find("Playback stopped")
+    device.find("Receiving PCM")
+    device.tap("Start local loopback")
+    device.find("Playing PCM")
+    for interruption in ("Simulate audio unplug", "Take audio focus"):
+        device.tap(interruption)
+        device.find("Playback interrupted")
+        device.find("Receiving PCM")
+        device.tap("Start local loopback", require_enabled=True)
+        device.find("Playing PCM")
     device.tap("Stop microphone")
     device.find("Stopped")
     device.find("Playback stopped")
@@ -1188,7 +1202,7 @@ def verify_voice_capture(device: Device) -> None:
     device.call(
         "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", target
     )
-    device.find("Start microphone")
+    device.find_label("Start microphone", require_enabled=True)
     device.find("Playback stopped")
 
 
@@ -2121,6 +2135,7 @@ def main() -> None:
     parser.add_argument("--image-clipboard", action="store_true")
     parser.add_argument("--application-lifecycle", action="store_true")
     parser.add_argument("--voice-capture", action="store_true")
+    parser.add_argument("--voice-pcm", action="store_true", help="Exercise PCM without the FFmpeg voice-note player")
     parser.add_argument("--voice-note-standalone-apk", type=Path)
     parser.add_argument("--web-view", action="store_true")
     parser.add_argument("--visual-values", action="store_true")
@@ -2180,7 +2195,7 @@ def main() -> None:
         finally:
             device.call("shell", "am", "force-stop", package)
             device.call("shell", "rm", "-f", device.dump)
-        if not args.voice_capture:
+        if not (args.voice_capture or args.voice_pcm):
             return
     if args.compose_list:
         device.call("install", "-r", str(args.apk.resolve()))
@@ -2346,10 +2361,11 @@ def main() -> None:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)
         return
-    if args.voice_capture:
+    if args.voice_capture or args.voice_pcm:
         try:
             verify_voice_capture(device)
-            verify_voice_note(device, PACKAGE, ".VoiceCaptureActivity", virtual=True)
+            if args.voice_capture:
+                verify_voice_note(device, PACKAGE, ".VoiceCaptureActivity", virtual=True)
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)

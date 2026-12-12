@@ -2995,6 +2995,7 @@ impl PreviewScene {
     }
 
     pub(crate) fn begin_back_gesture(&mut self) {
+        self.cancel_back_gesture();
         self.embedded_back_gesture = self.back_action();
     }
 
@@ -3017,23 +3018,48 @@ impl PreviewScene {
         Some(layout.layout_direction)
     }
 
+    pub(crate) fn update_back_progress(&mut self, progress: f32) -> bool {
+        let Some(EmbeddedBack::Control(target, _)) = self.embedded_back_gesture.as_ref() else {
+            return false;
+        };
+        let Some(item) = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.layout().at_path(&target.path))
+        else {
+            return self.input.finish_system_back(false);
+        };
+        self.update_back_gesture(item.bounds.width * progress)
+    }
+
     pub(crate) fn update_back_gesture(&mut self, displacement: f32) -> bool {
         if let Some(EmbeddedBack::Control(target, action)) = self.embedded_back_gesture.as_ref()
             && matches!(action.action, ControlAction::StackBack { .. })
             && self.back_action().as_ref() == self.embedded_back_gesture.as_ref()
+            && let Some(frame) = &self.frame
         {
-            return self.input.follow_system_back(&target.path, displacement);
+            return self
+                .input
+                .follow_system_back(frame.scene(), &target.path, displacement);
         }
-        self.input.set_system_back_offset(None)
+        self.input.finish_system_back(false)
     }
 
     pub(crate) fn cancel_back_gesture(&mut self) {
         self.embedded_back_gesture = None;
-        self.input.set_system_back_offset(None);
+        self.input.finish_system_back(false);
+    }
+
+    // Invalidate as soon as a different target is presented. Comparing only
+    // on release would let a gesture survive switching away and back.
+    fn reconcile_back_gesture(&mut self) {
+        if self.embedded_back_gesture.is_some() && self.back_action() != self.embedded_back_gesture
+        {
+            self.cancel_back_gesture();
+        }
     }
 
     pub(crate) fn commit_back_gesture(&mut self, renderer: &mut Renderer) {
-        self.input.set_system_back_offset(None);
         if let Some(target) = self.embedded_back_gesture.take() {
             self.perform_back(renderer, Some(target));
         }
@@ -3052,10 +3078,12 @@ impl PreviewScene {
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
         let action = self.back_action();
-        if let Some(gesture) = gesture
-            && action.as_ref() != Some(&gesture)
-        {
-            return true;
+        if let Some(gesture) = gesture {
+            let current = action.as_ref() == Some(&gesture);
+            self.input.finish_system_back(current);
+            if !current {
+                return true;
+            }
         }
         match action {
             Some(EmbeddedBack::NativeTextMenu(session)) => {
@@ -4483,6 +4511,7 @@ impl PreviewScene {
         }
         self.renderer_needs_redraw = false;
         self.frame = Some(prepared);
+        self.reconcile_back_gesture();
         let now = if animated {
             self.clock + self.sampled_at
         } else {
@@ -4558,6 +4587,7 @@ impl PreviewScene {
         let (scene, layout) = prepared.parts();
         self.update_stack_transitions(scene, layout, true);
         self.frame = Some(prepared);
+        self.reconcile_back_gesture();
     }
 
     fn update_stack_transitions(&mut self, scene: &Node, layout: &LayoutNode, animated: bool) {
@@ -4737,6 +4767,7 @@ impl PreviewScene {
         status.active = self.window_selected && status.minimized != Some(true);
         let deactivated = self.window_status.active && !status.active;
         if deactivated {
+            self.cancel_back_gesture();
             self.release_gamepads();
             self.clipboard_request = None;
             self.clipboard_edit = None;

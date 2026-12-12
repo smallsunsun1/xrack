@@ -16,6 +16,7 @@ use crate::{
     state_selector_name, swipe_handle, swipe_preview_handle, timer_member, toggle_state_method, ty,
     viewport_bindings, viewport_handle,
 };
+use xrack_syntax::property::PropertyId as Prop;
 impl<'a> Generator<'a> {
     pub(super) fn declare_templates(&self, parts: &mut ComponentParts) -> Result<(), String> {
         let ComponentParts {
@@ -119,7 +120,7 @@ impl<'a> Generator<'a> {
             } else if kind != ItemKind::ComboOption
                 && !self.elements[combo]
                     .children_of(OperationKind::Bind)
-                    .any(|binding| binding.attribute("name") == Some("model"))
+                    .any(|binding| binding.property_id() == Some(Prop::MODEL))
             {
                 quote!(let #option_data = || __xr_option.index;)
             } else {

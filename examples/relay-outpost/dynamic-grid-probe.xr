@@ -1,0 +1,41 @@
+import { DynamicNavigationGrid3D } from "../../crates/xrack/ui/navigation_grid.xr";
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component DynamicGridProbe inherits Window {
+    in property <float> spacing: 1;
+    in property <int> geometry: 0;
+    out property <int> revision <- grid.revision;
+    out property <bool> ready <- grid.ready;
+    out property <int> count;
+    out property <point3d> last;
+    out property <bool> allowed;
+    private property <int> wall;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 30);
+    private property <NavigationPoint3D> missing;
+    grid := DynamicNavigationGrid3D {
+        world <- root.world; origin: Point3D.new(0, 2, 0); columns: 6; rows: 3;
+        radius: 0.22; segment-height: 0.5; probe-depth: 3;
+        cell-size <- root.spacing; geometry-revision <- root.geometry;
+        ground-mask: 1; obstacle-mask: 2;
+    }
+
+    callback setup() => {
+        Physics3D.add-box(root.world, Point3D.new(3, -0.1, 1.5), Vector3D.new(6, 0.2, 3), 0, 0.5, 0);
+        root.wall = Physics3D.add-box(root.world, Point3D.new(3, 0.5, 6), Vector3D.new(0.2, 1, 2.8), 1, 0.5, 0);
+        Physics3D.set-collision-filter(root.world, root.wall, 1, 0);
+    }
+    callback place(z: float, angle: float) -> bool => {
+        Physics3D.reset-body(root.world, root.wall, Point3D.new(3, 0.5, z), Vector3D.new(0, angle, 0))
+    }
+    callback group(index: int) -> bool => { Physics3D.set-collision-filter(root.world, root.wall, index, 0) }
+    callback remove() => { Physics3D.remove(root.world, root.wall); }
+    callback sample() -> bool => {
+        let ok = grid.sync();
+        let route = grid.ground-route(Point3D.new(0.5, 0, 1.5), Point3D.new(5.6, 0, 1.5));
+        root.count = Model.count(route.points);
+        let last = Model.at(route.points, root.count - 1, root.missing);
+        root.last = last.position;
+        root.allowed = grid.allows-step(Point3D.new(2.5, 0.47, 1.5), Vector3D.new(1, 0, 0), 1);
+        ok
+    }
+}

@@ -15,7 +15,17 @@
       "options": {
         "env": { "CARGO_BAZEL_ISOLATED": "false" }
       },
-      "args": ["run", "//:rust_project", "--", "//...", "//tests:gpu_test", "//tests:scene3d_test"],
+      "args": [
+        "run", "//:rust_project", "--", "//...", "//tests:gpu_test", "//tests:scene3d_test",
+        "//examples/relay-outpost:grid_level_gpu_test",
+        "//examples/relay-outpost:outpost_play_test",
+        "//examples/relay-outpost:chain_drill_clock_test",
+        "//examples/relay-outpost:orbit_lock_gpu_test",
+        "//examples/relay-outpost:vector_stride_gpu_test",
+        "//examples/relay-outpost:stride_run_gpu_test",
+        "//examples/relay-outpost:lane_shift_gpu_test",
+        "//examples/relay-outpost:switchline_gpu_test"
+      ],
       "problemMatcher": []
     },
     {

@@ -203,9 +203,17 @@ impl StackTransitions {
                     && let Some(index) = change.from
                     && let Some(previous) = old.child_at(index).zip(old_layout.child_at(index))
                 {
-                    let offset =
-                        input.map_or(0.0, |input| input.swipe_commit_fraction(path, old, new));
-                    let progress = (offset * direction).max(0.0);
+                    let (direction, progress) = if new.kind == ItemKind::StackView
+                        && direction < 0.0
+                        && let Some(release) =
+                            input.and_then(|input| input.system_back_release(path, old))
+                    {
+                        (-release.signum(), (release.abs() / bounds.width).min(1.0))
+                    } else {
+                        let offset =
+                            input.map_or(0.0, |input| input.swipe_commit_fraction(path, old, new));
+                        (direction, (offset * direction).max(0.0))
+                    };
                     let duration = Duration::from_millis(duration).mul_f32(1.0 - progress);
                     if !duration.is_zero() {
                         self.slides.insert(

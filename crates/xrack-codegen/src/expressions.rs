@@ -415,17 +415,27 @@ impl<'a> Generator<'a> {
                 quote!((#fields).join((#separator).as_ref()))
             }
             OperationKind::StringFunction => self.emit_string_function(op, context, value)?,
-            OperationKind::ModelCount => {
+            OperationKind::ModelCount | OperationKind::ModelIsEmpty => {
                 let model = arg(0)?;
-                quote!(((#model).len() as ::core::primitive::i64))
-            }
-            OperationKind::ModelIsEmpty => {
-                let model = arg(0)?;
-                quote!((#model).is_empty())
+                let count = if value_type(self.operand(op, 0)?)? == Type::InstanceTable3D {
+                    quote!((#model).len())
+                } else {
+                    quote!((#model).into_len())
+                };
+                if op.kind() == OperationKind::ModelCount {
+                    quote!((#count as ::core::primitive::i64))
+                } else {
+                    quote!((#count == 0))
+                }
             }
             OperationKind::ModelAt => {
                 let (model, index, fallback) = (arg(0)?, arg(1)?, arg(2)?);
-                quote!((#model).row_at(#index).unwrap_or_else(|| #fallback))
+                let row = if value_type(self.operand(op, 0)?)? == Type::InstanceTable3D {
+                    quote!((#model).row_at(#index))
+                } else {
+                    quote!((#model).into_row_at(#index))
+                };
+                quote!(#row.unwrap_or_else(|| #fallback))
             }
             OperationKind::ModelSumPrefix
             | OperationKind::ModelNumericBound

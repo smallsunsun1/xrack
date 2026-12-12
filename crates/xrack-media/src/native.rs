@@ -10,8 +10,6 @@ pub(crate) use crate::audio_device::AudioDevice;
 pub use desktop::load;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use desktop::{api, hdr_to_srgb, voice_open};
-#[cfg(target_os = "android")]
-pub(crate) use mobile::android_focus;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use mobile::load;
 #[cfg(target_os = "android")]

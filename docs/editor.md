@@ -12,19 +12,25 @@ Python's `xrack.load_file()` and `xrack.stubgen` support the same import writing
 
 If the project needs to lock a C++ SDK version, point the workspace `xrack.server.path` to the `bin/xrack-lsp` of the SDK and use `xrack-lsp.exe` under Windows. Both compilers and LSP check the relative path of the source code, then the optional `XRACK_IMPORT_PATH` and finally the installed directory `share`. `XRACK_IMPORT_PATH` Use the system path list format to add search directories to other modules libraries.
 
+The editor tracks bindings and handlers within each item. After `Tumbler { model: ["a"]; }`, completion in that body omits `count`. Editing the name of an existing binding keeps that name available. On an `ItemDelegate`, `pressed` inserts an event handler inside the body and appears as a read-only property on a receiver. For a record-backed `ComboBox`, the selected value and `value-selected` handler follow the type of the value role.
+
 In `Button {` or other controls, you can see built-in properties and events of this type that can be bound, or you can enter an attribute prefix filter. Candidates are determined by the current control and the inherited built-in base category. Enter `x`, `y` or `anchor-r` the coordinates and anchors at the applicable layout position. When using the example of a custom component, the plenaries provide the publicly available input and applicable layout properties of the component. After binding `Action`, the activation logic of the button is written in `Action.activated` and the button can still complete interactive events `pressed`, `released`.
 
 Select the attribute to insert the binding template. Edit has been bound to complete the original value. Select `clicked` or the return of a custom component to insert a processor template. Template follows the parameter name in the statement and shows the type of return. `close-requested` The template has an editable Boolean return value. Enter `self.`, `root.` or control ID points in the expression to complete the readable properties of the object, including `frame-count`, `has-focus` and `layout-width` read-only run-time status. Press **Ctrl+Space** to reopen completion at any time.
 
 When the rear processor can be determined by `@shader-url`, the LSP will compare the WGSL `EffectUniforms` with the.xr parameter. The type does not match the diagnostic mark on the.xr binding value, and the binding in the imported component will jump to the component source file. The editor rechecks the affected document after saving the referenced `.wgsl` file. [3D Reprocessing Parameters](controls.md#sceneview3d)
 
-Opens the repository root directory and installs the recommended Rust Analyzer and CodeLDB extensions. Use **Terminal → Run Task → Bazel: Generate rust-project.json** to generate cost project charts, or to run at the end:
+Open the repository root and install the recommended Rust Analyzer and CodeLLDB extensions. Choose **Terminal → Run Task → Bazel: Generate rust-project.json** to generate the project graph. The task includes the manual Relay Outpost GPU tests because `//...` skips targets tagged `manual`. In a terminal the equivalent command is
 
 ```sh
-CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test
+CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test \
+    //examples/relay-outpost:grid_level_gpu_test //examples/relay-outpost:outpost_play_test \
+    //examples/relay-outpost:chain_drill_clock_test //examples/relay-outpost:orbit_lock_gpu_test \
+    //examples/relay-outpost:vector_stride_gpu_test //examples/relay-outpost:stride_run_gpu_test \
+    //examples/relay-outpost:lane_shift_gpu_test //examples/relay-outpost:switchline_gpu_test
 ```
 
-Rust Analyzer reads the Krate diagrams of Bazel, the standard repository code, the generated Rust files and process macros. The generator will activate another layer of Bazel, terminal command and VS Code task to use the Cargo isolation settings in the module locks for both layers through environmental variables. The project chart contains the current path, which is ignored by Git. Change `BUILD.bazel`, depend on or regenerate after the tool chain. Run **Rust Analyzer: Reload Workspace** if the editor still shows the old image.
+Rust Analyzer reads the source files, generated Rust code and procedural macros from this graph. The environment variable keeps the generator and its nested Bazel commands on the same Cargo isolation setting. The generated file contains local paths and is ignored by Git. Regenerate it after changing build rules, dependencies or toolchains. Use **Rust Analyzer: Reload Workspace** if the editor still shows the previous graph.
 
 C++ uses clangd. Run **Bazel: Generate compile_commands.json** or `python3 tools/compile_commands.py`, export parameters for the MLIR bridge and dialect source from the Bazel compilation action. Mr. Script will make the TableGen file and keep the base file path, macro, C+20 and MacOS SDK parameters for Bazel. Database contains the current path, ignored by Git.
 
@@ -233,6 +239,10 @@ In **Fade Relay**, charge the relay at the dock, enter the ridge station and ret
 
 In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `count`, `occupants` and `reported` to compare the declared trigger state with the physics query. Disable the sensor or remove a scout to watch the lists update. [Trigger Patrol](../examples/puzzle3d/trigger-patrol.xr)
 
+Open [Lane Shift](../examples/relay-outpost/lane-shift.xr) to test dynamic navigation. Press **Launch** and switch either gate on the deck or map. With **Pause clocks** enabled, select `diversions` and click **Next change** to stop on a local avoidance step. Watch `revision`, `plans` and `waiting` as you close both lanes and reopen one. **Keep game** preserves the courier positions, gates and trip statistics while recomputing the route from the edited deck. Use Go to Definition on `grid.ground-route` to inspect the shared map. [Navigation guide](controls.md#live-collision-grids-and-crowd-routes)
+
+Open [Stride Run](../examples/relay-outpost/stride-run.xr) to move the same character on a 3D deck and a 2D map. Enable **Keep game** and **Pause clocks**, then click the third beacon on the map. Select `waypoints` and press **Next change** to stop at the first turn around the crates. The count drops from three to two. Edit the title while paused. The remaining turns, phase, footfalls and score survive a compatible reload. Click the first beacon in the 3D view to redirect the character. An invalid tap during movement keeps the current route. A tap on a crate while idle sets `blocked`. The editor offers completion, signature help and definition navigation for `grid.plan`. Clip completion follows `AnimationBlendSpaceMotion3D.step` back to the matching blend space. [Root motion guide](controls.md#animationblendspacemotion3d)
+
 Open [Vector Stride](../examples/relay-outpost/vector-stride.xr) to test directional animation. Drag the pad or use WASD and watch the 2D atlas and 3D rig share one cycle. Enable **Keep game** to retain the chosen direction, phase, contact count and playback state across edits. **Pause clocks** and **Next change** on `contacts` stop at a footfall. In a blend point inside `gait.configure([...], ...)`, type a quote in `clip` to see the glTF clips from the pose adapter bound to `gait.sample`. The editor requires one unambiguous mesh path. It also understands imported aliases and the one-axis root motion adapter.
 
 Open [Animation Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and select **BlendSpaceRelay**. Drag **Speed** to blend between adjacent clips on the 3D model. The 2D sprite follows the dominant clip at the same phase. Choose **Pause** to scrub **Phase** and inspect both poses together. Use **Step 0.25 s** to cross a contact marker and observe the shared contact counter. [AnimationBlendSpace1D](controls.md#animationblendspace1d)
@@ -253,7 +263,7 @@ Open [Input Relay's contact replay](../examples/beacon-relay/input-relay.xrtest)
 
 ### Start a 2D/3D game project
 
-Run **XRack: Create 2D/3D Game Project…**, choose a parent folder and name the project. VS Code creates a Switchyard project and opens its playable preview. Collect the energy cells, reach the exit and continue to the next level. Use WASD, the arrow keys, or the on-screen buttons.
+Run **XRack: Create 2D/3D Game Project…**. Choose **Lane Shift** for a standalone preview and UI test with no Cargo setup. For the Cargo starter choose **Switchyard**, select a parent folder and name the project. VS Code creates a Switchyard project and opens its playable preview. Collect the energy cells, reach the exit and continue to the next level. Use WASD, the arrow keys, or the on-screen buttons.
 
 Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../crates/xrack-lsp/vscode/templates/switchyard) · [Declarative UI tests](testing.md#declarative-ui-tests)
 

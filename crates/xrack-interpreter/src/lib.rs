@@ -76,12 +76,25 @@ fn load_mlir_file_inner(path: &Path, expected: Option<&str>) -> Result<Program> 
         .map_err(|error| Error::Invalid(format!("{}: {error}", path.display())))?;
     let (module, translations) = xrack_resources::prepare_mlir(&source, path)
         .map_err(|error| Error::Invalid(error.to_string()))?;
+    // Reject mismatched bindings before resolving resources. Retain the
+    // checked interface for later state restoration and live reload.
+    let interface = xrack_mlir::HostInterface::from_module(&module).map_err(Error::Invalid)?;
     if let Some(expected) = expected {
-        xrack_mlir::check_host_interface(&module, expected)
+        interface
+            .check(expected)
             .map_err(|error| Error::Invalid(format!("{}: {error}", path.display())))?;
     }
-    Program::from_module_with_file_resources(&module, path, translations.catalog)
-        .map(|(program, _)| program)
+    let assets =
+        Program::resolve_file_resources(&module, path, translations.catalog.as_ref(), None)?;
+    Program::load_resolved_resources(
+        &module,
+        path,
+        translations.catalog,
+        assets,
+        None,
+        Some(interface),
+    )
+    .map(|(program, _)| program)
 }
 
 /// Load the interpreter artifact and the resources of a packaged XRack module.
@@ -151,6 +164,11 @@ pub struct Program {
 }
 
 impl Program {
+    #[doc(hidden)]
+    pub fn host_interface(&self) -> &xrack_mlir::HostInterface {
+        &self.interface
+    }
+
     fn material_style(&self, value: &Value) -> Option<xrack_runtime::scene3d::SceneMaterial> {
         xrack_runtime::scene3d::SceneMaterial::from_value(
             value,
@@ -247,6 +265,7 @@ impl Program {
             paths,
             xrack_resources::SceneAssets::default(),
             load::SourceContext {
+                interface: None,
                 filename: "",
                 debugger: None,
             },
@@ -299,7 +318,7 @@ impl Program {
     ) -> Result<(Self, BTreeSet<PathBuf>)> {
         let resources =
             Self::resolve_file_resources(module, filename, translations.as_ref(), assets)?;
-        Self::load_resolved_resources(module, filename, translations, resources, debugger)
+        Self::load_resolved_resources(module, filename, translations, resources, debugger, None)
     }
 
     fn resolve_file_resources(
@@ -328,6 +347,7 @@ impl Program {
         translations: Option<EmbeddedTranslations>,
         assets: xrack_resources::ResolvedAssets,
         debugger: Option<Rc<debugger::Debugger>>,
+        interface: Option<xrack_mlir::HostInterface>,
     ) -> Result<(Self, BTreeSet<PathBuf>)> {
         let translations = translations
             .map(|catalog| TranslationCatalog::from_owned(&catalog.default, catalog.locales))
@@ -347,6 +367,7 @@ impl Program {
             assets.paths,
             assets.scene,
             load::SourceContext {
+                interface,
                 filename: &filename.to_string_lossy(),
                 debugger,
             },
@@ -1056,7 +1077,7 @@ struct LiteralProperties {
 }
 
 struct Binding {
-    name: &'static str,
+    id: xrack_syntax::property::PropertyId,
     expression: Expr,
     paint_only: bool,
     prepared_literal: bool,
@@ -1211,6 +1232,11 @@ impl Instance {
                     function.result.clone(),
                 )
             })
+    }
+
+    #[doc(hidden)]
+    pub fn host_interface(&self) -> &xrack_mlir::HostInterface {
+        self.program().host_interface()
     }
 
     /// Verify a generated binding against the exact program backing this instance.

@@ -26,6 +26,71 @@ fn frame(scene: &Node) -> LayoutNode {
 }
 
 #[test]
+fn system_back_lazily_prepares_the_predecessor_and_resumes_from_either_edge() {
+    use std::time::{Duration, Instant};
+    let pages = ["detail", "unvisited", "home"];
+    for sign in [1.0, -1.0] {
+        let state = StackState::default();
+        let render = || {
+            let mut view = node("StackView", "history");
+            view.properties
+                .insert("transition-duration", 200_i64.into());
+            state.attach(&mut view, state.snapshot(&pages, || "home".into()));
+            view.children.extend(pages.map(|id| node("StackPage", id)));
+            view.mount_swipe_pages(|index, page| page.children.push(button(pages[index])));
+            view
+        };
+        assert!(state.navigate(
+            &pages,
+            || "home".into(),
+            None,
+            StackNavigation::Push("detail"),
+            |_| {}
+        ));
+        let mut input = Interaction::default();
+        let at_rest = render();
+        assert!(at_rest.swipe_preview.is_none());
+        input.set_reduce_motion(true);
+        assert!(!input.follow_system_back(&at_rest, &[], 160.0 * sign));
+        assert!(render().swipe_preview.is_none());
+        input.set_reduce_motion(false);
+        assert!(input.follow_system_back(&at_rest, &[], 160.0 * sign));
+        let dragging = render();
+        let (index, previous) = dragging
+            .swipe_preview
+            .as_ref()
+            .unwrap()
+            .page
+            .as_ref()
+            .unwrap();
+        assert_eq!(*index, 2);
+        assert_eq!(previous.children.len(), 1);
+        assert!(
+            dragging.children[1].children.is_empty() && dragging.children[2].children.is_empty()
+        );
+        let before = frame(&dragging);
+        assert!(
+            input
+                .accessibility_target(&dragging, &before, &[2, 0])
+                .is_none()
+        );
+        assert!(input.finish_system_back(true));
+        assert!(state.navigate(&pages, || "home".into(), None, StackNavigation::Pop, |_| {}));
+        let popped = render();
+        assert!(popped.swipe_preview.is_none());
+        let after = frame(&popped);
+        let mut transitions = StackTransitions::default();
+        let now = Instant::now();
+        transitions.update_with_input((&dragging, &before), (&popped, &after), now, Some(&input));
+        let slide = transitions.at(&[]).unwrap();
+        assert_eq!(slide.incoming_offset(), -0.75 * sign);
+        assert_eq!(slide.outgoing().next().unwrap().2, 0.25 * sign);
+        transitions.advance(now + Duration::from_millis(150));
+        assert!(!transitions.is_active());
+    }
+}
+
+#[test]
 fn stack_scroll_returns_to_the_same_viewport_and_drops_replaced_or_removed_pages() {
     use xrack_runtime::{ItemMounts, Orientation};
 

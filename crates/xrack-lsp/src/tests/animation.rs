@@ -561,6 +561,49 @@ fn planar_blend_space_completes_scoped_gltf_clips_and_sample_fields() {
     );
     assert!(options(&source.replace("gait.configure", "unknown.configure")).is_empty());
     assert!(options(&source.replace("flight.sample", "gait.sample")).is_empty());
+    let motion = source
+        .replace(
+            "AnimationBlendPose3D as Pose",
+            "AnimationBlendSpaceMotion3D as Pose",
+        )
+        .replace("sample <- gait.sample", "step <- gait.last-step")
+        .replace("sample <- flight.sample", "step <- flight.last-step");
+    assert_eq!(options(&motion), ["Run"]);
+    assert_eq!(
+        options(&motion.replace("gait.configure", "flight.configure")),
+        ["Rise"]
+    );
+    assert!(options(&motion.replace("gait.last-step", "gait.sample")).is_empty());
+    assert!(options(&motion.replace("flight.last-step", "gait.last-step")).is_empty());
+    let drive = r#"import { AnimationBlendSpaceMotion3D as Drive } from "animation_blend3d.xr"; component Demo inherits Window { drive := Drive {} "#;
+    for (expr, label) in [
+        (
+            "property <vector3d> delta <- drive.sample.dis|;",
+            "displacement",
+        ),
+        (
+            "property <quaternion3d> turn <- drive.sample.rot|;",
+            "rotation",
+        ),
+        (
+            "Model3D { animation-node-overrides <- drive.pose-ov|; }",
+            "pose-overrides",
+        ),
+        ("Model3D { animation-layers <- drive.la|; }", "layers"),
+    ] {
+        assert!(
+            options(&format!("{drive}{expr} }}"))
+                .iter()
+                .any(|s| s == label),
+            "{expr}"
+        );
+    }
+    let query = format!("{drive}callback tick() => {{ let d = drive.map-delta(");
+    let help = completion::signature_help(&query, (0, query.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "map-delta(facing: quaternion3d, units: length) -> vector2d"
+    );
     let draft = source.replace("R|", "");
     let at = draft.find("clip: \"\"").unwrap() + 7;
     let automatic = completion_items(

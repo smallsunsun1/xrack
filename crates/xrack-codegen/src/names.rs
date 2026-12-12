@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 pub(super) fn rust_key(key: &str) -> String {
     // Preserve the distinction between element IDs like left-side and left_side.
@@ -199,13 +200,13 @@ pub(super) fn row_local(index: usize) -> Ident {
 pub(super) fn model_binding(element: OperationRef<'_>) -> Option<OperationRef<'_>> {
     element
         .children_of(OperationKind::Bind)
-        .find(|binding| binding.attr("name") == Ok("model"))
+        .find(|binding| binding.property_id() == Some(Prop::MODEL))
 }
 
 pub(super) fn row_height_binding(element: OperationRef<'_>) -> Option<OperationRef<'_>> {
     element
         .children_of(OperationKind::Bind)
-        .find(|binding| binding.attr("name") == Ok("row-height-field"))
+        .find(|binding| binding.property_id() == Some(Prop::ROW_HEIGHT_FIELD))
 }
 
 pub(super) fn combo_items_field(key: &str) -> Ident {

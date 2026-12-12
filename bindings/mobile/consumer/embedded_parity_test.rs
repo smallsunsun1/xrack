@@ -1657,6 +1657,129 @@ fn embedded_contact_autofill_preserves_field_purposes_in_both_backends()
 }
 
 #[test]
+fn native_back_preview_is_live_and_cannot_cross_tab_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    use consumer_aot::TabbedBackConsumer;
+    use xrack_runtime::Color;
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let interpreted = program.create("TabbedBackConsumer")?;
+    let generated = TabbedBackConsumer::new();
+    let weak = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 300], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 300], 1.0)?,
+    ];
+    let mut generated = weak.upgrade().ok_or("missing generated tabs")?;
+    for (index, view) in views.iter_mut().enumerate() {
+        let tap = |view: &mut EmbeddedView| {
+            let point = EmbeddedPoint { x: 64.0, y: 34.0 };
+            assert!(view.touch(1, EmbeddedTouchPhase::Begin, point));
+            assert!(view.touch(1, EmbeddedTouchPhase::End, point));
+        };
+        view.snapshot()?;
+        tap(view);
+        view.snapshot()?;
+        assert!(view.can_handle_back());
+        tap(view);
+        view.snapshot()?;
+        let session = view.editor().ok_or("editor should be focused")?.session;
+        view.begin_back_gesture();
+        assert!(view.update_back_progress(0.5));
+        assert_eq!(
+            view.snapshot()?.pixel(40, 245),
+            Some([0xdb, 0xec, 0xff, 0xff])
+        );
+        let (frame, input, _) = view.frame_context().ok_or("missing preview frame")?;
+        let stack = input
+            .stack_back_in_window(frame.scene(), frame.layout())
+            .ok_or("missing current stack")?;
+        let active = frame
+            .scene()
+            .at_path(&stack.path)
+            .ok_or("missing active stack")?;
+        assert!(active.find("open-detail").is_none());
+        let (slot, preview) = active
+            .swipe_preview
+            .as_ref()
+            .and_then(|preview| preview.page.as_ref())
+            .ok_or("missing inbox preview")?;
+        assert_eq!(*slot, 1);
+        assert!(preview.find("open-detail").is_some());
+        let mut preview_button = stack.path;
+        preview_button.extend([1, 1]);
+        assert!(
+            input
+                .accessibility_target(frame.scene(), frame.layout(), &preview_button)
+                .is_none()
+        );
+        assert_eq!(
+            input
+                .focused
+                .as_ref()
+                .and_then(|target| target.element_id()),
+            Some("draft")
+        );
+        if index == 0 {
+            generated.set_tint(Color(0xedd4ffff));
+        } else {
+            interpreted.set("tint", Value::Color(Color(0xedd4ffff)))?;
+        }
+        assert_eq!(
+            view.snapshot()?.pixel(40, 245),
+            Some([0xed, 0xd4, 0xff, 0xff])
+        );
+        view.cancel_back_gesture();
+        view.snapshot()?;
+        assert_eq!(
+            view.editor().ok_or("lost editor on cancellation")?.session,
+            session
+        );
+        let mut select = |page| -> Result<(), Box<dyn std::error::Error>> {
+            if index == 0 {
+                generated.set_selected(page);
+            } else {
+                interpreted.set("selected", Value::Int(page))?;
+            }
+            Ok(())
+        };
+        view.begin_back_gesture();
+        assert!(view.update_back_progress(0.5));
+        view.snapshot()?;
+        select(1)?;
+        assert_eq!(
+            view.snapshot()?.pixel(40, 245),
+            Some([0xd1, 0xfa, 0xdd, 0xff])
+        );
+        assert!(!view.can_handle_back());
+        tap(view);
+        view.snapshot()?;
+        assert!(view.can_handle_back());
+        select(0)?;
+        view.snapshot()?;
+        // Even if the first tab is visible again, the old gesture is gone.
+        view.commit_back_gesture();
+        view.snapshot()?;
+        assert!(view.can_handle_back());
+        assert!(view.handle_back());
+        assert_eq!(
+            view.snapshot()?.pixel(40, 245),
+            Some([0xed, 0xd4, 0xff, 0xff])
+        );
+        assert!(!view.can_handle_back());
+        select(1)?;
+        view.snapshot()?;
+        assert!(view.can_handle_back());
+        assert!(view.handle_back());
+        assert_eq!(
+            view.snapshot()?.pixel(40, 245),
+            Some([0xd1, 0xfa, 0xdd, 0xff])
+        );
+    }
+    assert_eq!(interpreted.take_error(), None);
+    Ok(())
+}
+
+#[test]
 fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
@@ -1705,8 +1828,29 @@ fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
         view.begin_back_gesture();
         assert!(view.update_back_gesture(96.0));
         let moving = view.snapshot()?;
-        assert_eq!(at_rest.layout, moving.layout);
-        assert_ne!(at_rest.rgba, moving.rgba);
+        assert_eq!(
+            at_rest.layout.children[2].bounds,
+            moving.layout.children[2].bounds
+        );
+        assert!(at_rest.layout.children[2].swipe_preview.is_none());
+        assert!(moving.layout.children[2].swipe_preview.is_some());
+        let home = [0xdb, 0xec, 0xff, 0xff];
+        let details = [0xf5, 0xe5, 0xce, 0xff];
+        assert_eq!(at_rest.pixel(42, 244), Some(details));
+        assert_eq!(moving.pixel(42, 244), Some(home));
+        assert_eq!(moving.pixel(144, 244), Some(details));
+        assert_eq!(moving.pixel(340, 244), at_rest.pixel(340, 244));
+        assert_eq!(read(&generated, "page")?, Value::String("details".into()));
+        assert_eq!(read(&generated, "leave-attempts")?, Value::Int(0));
+        view.cancel_back_gesture();
+        let cancelled = view.snapshot()?;
+        assert!(cancelled.layout.children[2].swipe_preview.is_none());
+        assert_eq!(at_rest.rgba, cancelled.rgba);
+        view.begin_back_gesture();
+        assert!(view.update_back_gesture(-96.0));
+        let reversed = view.snapshot()?;
+        assert_eq!(reversed.pixel(296, 244), Some(home));
+        assert_eq!(reversed.pixel(144, 244), Some(details));
         view.cancel_back_gesture();
         assert_eq!(at_rest.rgba, view.snapshot()?.rgba);
         assert_eq!(read(&generated, "leave-attempts")?, Value::Int(0));
@@ -1795,6 +1939,25 @@ fn stack_back_preserves_a_partial_row_across_a_background_insert()
         cover(ui);
         let (covered, _) = prepare(ui, &mut input);
         assert!(covered.at_path(&path).is_none());
+        assert!(input.follow_system_back(&covered, &[0], 110.0));
+        let (drag, layout) = prepare(ui, &mut input);
+        assert!(drag.at_path(&path).is_none());
+        let (_, preview) = drag.children[0]
+            .swipe_preview
+            .as_ref()
+            .unwrap()
+            .page
+            .as_ref()
+            .unwrap();
+        let list = &preview.children[0];
+        assert_eq!(list.list.unwrap().first_row, 11);
+        assert_eq!(list.children[0].row_key, Some(row));
+        assert!(list.children.len() <= 6);
+        let prior = layout.children[0].swipe_preview.as_ref().unwrap();
+        assert_eq!(prior.children[0].scroll.unwrap().offset, 447.0);
+        assert!(input.finish_system_back(false));
+        let (cancelled, _) = prepare(ui, &mut input);
+        assert!(cancelled.children[0].swipe_preview.is_none());
         reveal(ui);
         let (scene, layout) = prepare(ui, &mut input);
         let list = scene.at_path(&path).unwrap();
@@ -1962,7 +2125,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     let unknown_property = saved.replace(r#""save-count":"#, r#""unknown-saved-property":"#);
     assert_ne!(incorrect_type, saved);
     assert_ne!(unknown_property, saved);
-    let unknown_version = saved.replace(r#""version":1"#, r#""version":999"#);
+    let unknown_version = saved.replace(r#""version":2"#, r#""version":999"#);
     assert_ne!(unknown_version, saved);
     for incompatible in [
         &saved[..saved.len() - 1],

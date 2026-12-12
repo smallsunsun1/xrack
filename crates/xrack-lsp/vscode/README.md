@@ -65,6 +65,10 @@ For static mesh references, **Reveal asset** locates the file in Explorer. **Rep
 
 Open `examples/relay-outpost/vector-stride.xr` to try a shared 2D sprite and 3D animation cycle. The editor completes clip names in inline `AnimationBlendPoint2D` records by following the corresponding `AnimationBlendPose3D.sample` binding to the glTF source. **Keep game** preserves the direction, contact count and animation phase while editing.
 
+Try `examples/relay-outpost/lane-shift.xr` for two-way traffic on a live navigation grid. Launch both couriers, close both lanes and reopen one. The preview shows `waiting`, `replans` and `diversions`. Turn on **Keep game** to restore poses and gate states after an edit. Type `grid.ground-` for route completion or jump to the implementation of `DynamicNavigationGrid3D`.
+
+Use `examples/relay-outpost/stride-run.xr` to try directional root motion with collisions. Type a quote in the `clip` field of a blend point to see the clips of the mesh connected through `AnimationBlendSpaceMotion3D.step`. Click beacon 3 in either view to see the same path around the crates on the deck and map. With **Pause clocks** enabled, select `waypoints` and press **Next change** to step to a turn. Enable **Keep game** to preserve the turns and gait across edits. Use Go to Definition on `grid.plan` to open the bundled navigation component. The included `stride-run.xrtest` plays the route with touch and mouse input and checks keyboard and gamepad controls.
+
 ### Game state machines
 
 With `GameStateMachine` imported from `xrack/ui/state_machine.xr`, type a quote in `start`, `active`, `ticks-in`, `send` or the event argument of `send-if` to complete the state or event names declared inline on that machine. Use **Go to Definition** to find the matching declarations. Open `examples/relay-outpost/orbit-lock.xr` and watch `phase` with **Next change** to see the 3D dial and 2D timer follow the same transitions.
@@ -81,7 +85,7 @@ Open `examples/beacon-relay/outpost-traverse.xr` to try **Save Game…** and **O
 
 ### Stage files
 
-Use **XRack: Create 2D/3D Game Project…** to open Switchyard as a new project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
+Use **XRack: Create 2D/3D Game Project…** and select **Lane Shift** for a portable preview and playthrough. Select **Switchyard** to create a Cargo project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
 
 Add `// xrack: play "./game.xr" GameLevel` to an `.xrstage` file to preview its draft through an exported game component. Follow the relative file link to edit the game. The component receives the draft as `stage-text` and implements `load-stage() -> bool` and `reload-stage(contents: string) -> bool`. Return `false` to keep the current run, with an optional `stage-error` string for feedback.
 

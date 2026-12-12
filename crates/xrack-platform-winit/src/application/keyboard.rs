@@ -367,42 +367,71 @@ impl<C: Component> Application<C> {
     }
 
     #[cfg(target_os = "android")]
-    pub(super) fn clear_android_back_gesture(&mut self) -> Option<AndroidBackGesture> {
-        if self.input.set_system_back_offset(None)
+    pub(super) fn finish_android_back_gesture(
+        &mut self,
+        commit: bool,
+    ) -> Option<AndroidBackTarget> {
+        if self.input.finish_system_back(commit)
             && let Some(state) = &self.state
         {
             state.window.request_redraw();
         }
-        self.android_back_gesture.take()
+        self.android_back_gesture
+            .take()
+            .map(|gesture| gesture.target)
     }
 
     #[cfg(target_os = "android")]
     pub(super) fn android_back_motion(&mut self, phase: TouchPhase, id: u64, x: f32) -> bool {
-        let Some(gesture) = &mut self.android_back_gesture else {
+        let Some(gesture) = self.android_back_gesture.as_mut() else {
             return false;
         };
-        // NativeActivity hands app-side gesture movement to its native input queue.
-        // Paint the live stack with that movement while the system owns commit/cancel.
-        if phase == TouchPhase::Moved
-            && !self.reduce_motion
-            && let AndroidBackTarget::Escape(AccessibilityEscape::Control {
-                target,
-                action: ControlAction::StackBack { .. },
-            }) = &gesture.target
-        {
-            let (contact, start) = *gesture.contact.get_or_insert((id, x));
+        // NativeActivity can receive the drag through the native input queue
+        // without an onBackProgressed callback. Never apply both streams.
+        if phase == TouchPhase::Moved && !gesture.system_progress && !self.reduce_motion {
+            let (contact, origin) = *gesture.contact.get_or_insert((id, x));
             if contact == id {
-                let offset = ((x - start) * 0.18).clamp(-28.0, 28.0);
-                if self
-                    .input
-                    .set_system_back_offset(Some((target.path.clone(), offset)))
-                    && let Some(state) = &self.state
-                {
-                    state.window.request_redraw();
-                }
+                self.update_android_back_motion(|_| x - origin);
             }
         }
         true
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn android_back_progress(&mut self, progress: f32) {
+        if let Some(gesture) = &mut self.android_back_gesture {
+            gesture.system_progress |= progress != 0.0;
+        }
+        self.update_android_back_motion(|width| progress * width);
+    }
+
+    #[cfg(target_os = "android")]
+    fn update_android_back_motion(&mut self, displacement: impl FnOnce(f32) -> f32) {
+        let captured = self
+            .android_back_gesture
+            .as_ref()
+            .map(|gesture| &gesture.target);
+        let changed = if let Some(AndroidBackTarget::Escape(AccessibilityEscape::Control {
+            target,
+            action: ControlAction::StackBack { .. },
+        })) = captured
+            && self.android_back_target().as_ref() == captured
+            && let Some(item) = self
+                .frame
+                .layout()
+                .and_then(|layout| layout.at_path(&target.path))
+        {
+            self.input.follow_system_back(
+                self.frame.scene(),
+                &target.path,
+                displacement(item.bounds.width),
+            )
+        } else {
+            self.input.finish_system_back(false)
+        };
+        if changed && let Some(state) = &self.state {
+            state.window.request_redraw();
+        }
     }
 
     fn navigation_key(&mut self, event: &KeyEvent) -> bool {

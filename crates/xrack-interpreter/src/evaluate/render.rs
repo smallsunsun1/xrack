@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl Instance {
     pub(crate) fn render_template(
@@ -364,14 +365,15 @@ impl Instance {
             if binding.prepared_literal {
                 continue;
             }
-            let name = binding.name;
+            let id = binding.id;
+            let name = id.name();
             if xrack_syntax::builtins::item_text_submission_rule(node.kind, name)
                 || element.state_bindings.contains_key(name)
                 || element.control(name).is_some()
             {
                 continue;
             }
-            if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) && name == "model" {
+            if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) && id == Prop::MODEL {
                 if let Some(items) = self.tumbler_items(element)? {
                     node.set_tumbler_items(items);
                 }
@@ -380,36 +382,36 @@ impl Instance {
             xrack_runtime::update_profile::visual_binding(&element.id, name);
             let value = self.evaluate(&binding.expression, &[])?;
             if matches!(
-                name,
-                "canvas-commands"
-                    | "canvas-request-commands"
-                    | "canvas-request-sources"
-                    | "canvas-image-requests"
+                id,
+                Prop::CANVAS_COMMANDS
+                    | Prop::CANVAS_REQUEST_COMMANDS
+                    | Prop::CANVAS_REQUEST_SOURCES
+                    | Prop::CANVAS_IMAGE_REQUESTS
             ) {
                 let Value::RecordList(commands) = value else {
                     return Err(evaluation("expected Canvas command model"));
                 };
-                match name {
-                    "canvas-commands" => canvas_commands = Some(commands),
-                    "canvas-request-commands" => canvas_request_commands = Some(commands),
-                    "canvas-request-sources" => canvas_request_sources = Some(commands),
+                match id {
+                    Prop::CANVAS_COMMANDS => canvas_commands = Some(commands),
+                    Prop::CANVAS_REQUEST_COMMANDS => canvas_request_commands = Some(commands),
+                    Prop::CANVAS_REQUEST_SOURCES => canvas_request_sources = Some(commands),
                     _ => canvas_image_requests = Some(commands),
                 }
             } else if is_instance {
                 node.set_instance_layout_property(name, scene_value(value));
-            } else if node.kind == ItemKind::ComboBox && name == "model" {
+            } else if node.kind == ItemKind::ComboBox && id == Prop::MODEL {
                 let Value::StringModel(model) = value else {
                     return Err(evaluation("expected a string ComboBox model"));
                 };
                 node.set_string_combo_model(model);
             } else if node.kind == ItemKind::Model3D
                 && matches!(
-                    name,
-                    "animation-layers"
-                        | "animation-node-overrides"
-                        | "skin-joints"
-                        | "imported-camera-overrides"
-                        | "imported-light-overrides"
+                    id,
+                    Prop::ANIMATION_LAYERS
+                        | Prop::ANIMATION_NODE_OVERRIDES
+                        | Prop::SKIN_JOINTS
+                        | Prop::IMPORTED_CAMERA_OVERRIDES
+                        | Prop::IMPORTED_LIGHT_OVERRIDES
                 )
             {
                 let Value::RecordList(records) = value else {
@@ -418,7 +420,7 @@ impl Instance {
                 let prepared = xrack_runtime::scene3d::prepare_spatial_model_list(name, &records)
                     .ok_or_else(|| evaluation("unknown Model3D record-list property"))?;
                 node.properties.insert(name, prepared);
-            } else if node.kind == ItemKind::Model3D && name == "random-instances" {
+            } else if node.kind == ItemKind::Model3D && id == Prop::RANDOM_INSTANCES {
                 let Value::Record(settings) = value else {
                     return Err(evaluation("expected Model3D random instance settings"));
                 };
@@ -426,7 +428,7 @@ impl Instance {
                     xrack_runtime::scene3d::SceneRandomInstances::from_record(&settings),
                 );
                 node.properties.insert(name, Value::InstanceTable3D(table));
-            } else if node.kind == ItemKind::Model3D && name == "geometry" {
+            } else if node.kind == ItemKind::Model3D && id == Prop::GEOMETRY {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected Model3D geometry record"));
                 };
@@ -444,10 +446,10 @@ impl Instance {
                 node.properties
                     .insert(name, Value::SpatialGeometry(geometry));
             } else if node.kind == ItemKind::Model3D
-                && matches!(name, "material" | "material-slots")
-                || matches!(node.kind, ItemKind::Path3D | ItemKind::Decal3D) && name == "material"
+                && matches!(id, Prop::MATERIAL | Prop::MATERIAL_SLOTS)
+                || matches!(node.kind, ItemKind::Path3D | ItemKind::Decal3D) && id == Prop::MATERIAL
             {
-                let style = if name == "material" {
+                let style = if id == Prop::MATERIAL {
                     Value::SpatialMaterial(self.program().material_style(&value).map(Arc::new))
                 } else {
                     let Value::Record(record) = value else {
@@ -465,7 +467,7 @@ impl Instance {
                     )
                 };
                 node.properties.insert(name, style);
-            } else if node.kind == ItemKind::SceneView3D && name == "model" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::MODEL {
                 let model = match value {
                     Value::RecordList(model) => {
                         follow_authored_model = true;
@@ -479,7 +481,7 @@ impl Instance {
                     }
                 };
                 node.properties.insert(name, Value::SceneObjects(model));
-            } else if node.kind == ItemKind::SceneView3D && name == "lights" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::LIGHTS {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene light record list"));
                 };
@@ -490,7 +492,7 @@ impl Instance {
             } else if matches!(
                 node.kind,
                 ItemKind::SceneView3D | ItemKind::ParticleSystem3D
-            ) && name == "particle-emitters"
+            ) && id == Prop::PARTICLE_EMITTERS
             {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle emitter record list"));
@@ -525,7 +527,7 @@ impl Instance {
                         },
                     )),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "particle-instance-models" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::PARTICLE_INSTANCE_MODELS {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle instance model record list"));
                 };
@@ -540,7 +542,7 @@ impl Instance {
             } else if matches!(
                 node.kind,
                 ItemKind::SceneView3D | ItemKind::ParticleSystem3D
-            ) && name == "particle-affectors"
+            ) && id == Prop::PARTICLE_AFFECTORS
             {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle affector record list"));
@@ -570,7 +572,7 @@ impl Instance {
                         ),
                     ),
                 );
-            } else if node.kind == ItemKind::Path3D && name == "path-points" {
+            } else if node.kind == ItemKind::Path3D && id == Prop::PATH_POINTS {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a path waypoint record list"));
                 };
@@ -580,7 +582,7 @@ impl Instance {
                         &model,
                     )),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "section-planes" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::SECTION_PLANES {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a section plane record list"));
                 };
@@ -590,7 +592,7 @@ impl Instance {
                         xrack_runtime::scene3d::SectionPlanes::from_records(&model),
                     )),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "fog-volumes" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::FOG_VOLUMES {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a fog volume record list"));
                 };
@@ -598,7 +600,7 @@ impl Instance {
                     name,
                     Value::SceneFogVolumes(xrack_runtime::scene3d::record_fog_volumes(&model)),
                 );
-            } else if name == "preload-meshes" {
+            } else if id == Prop::PRELOAD_MESHES {
                 let Value::StringModel(sources) = value else {
                     return Err(evaluation("expected a mesh source list"));
                 };
@@ -608,7 +610,7 @@ impl Instance {
                 });
                 node.properties
                     .insert(name, Value::ScenePreloadMeshes(meshes));
-            } else if name == "preload-textures" {
+            } else if id == Prop::PRELOAD_TEXTURES {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a texture preload record list"));
                 };
@@ -620,7 +622,7 @@ impl Instance {
                         }),
                     ),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "render-models" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::RENDER_MODELS {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected a viewport model selection record"));
                 };
@@ -630,7 +632,7 @@ impl Instance {
                         xrack_runtime::scene_effect::CaptureModels::from_view_record(&record),
                     ),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "scene-captures" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::SCENE_CAPTURES {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene capture record list"));
                 };
@@ -649,7 +651,7 @@ impl Instance {
                         |key| self.program().scene_assets.environments.get(key).cloned(),
                     )),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "scene-effects" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::SCENE_EFFECTS {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a 3D effect pass record list"));
                 };
@@ -660,7 +662,7 @@ impl Instance {
                         |key| self.program().scene_assets.textures.get(key).cloned(),
                     )),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "reflection-probes" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::REFLECTION_PROBES {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a reflection probe record list"));
                 };
@@ -673,7 +675,7 @@ impl Instance {
                 node.properties
                     .insert(name, Value::SceneReflections(probes));
             } else if node.kind == ItemKind::SceneView3D
-                && matches!(name, "environment-sky" | "skybox-sky")
+                && matches!(id, Prop::ENVIRONMENT_SKY | Prop::SKYBOX_SKY)
             {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected a sky record"));
@@ -695,14 +697,14 @@ impl Instance {
                 );
                 node.properties.insert(name, sky);
             } else if node.kind == ItemKind::SceneView3D
-                && matches!(name, "environment" | "skybox-source")
+                && matches!(id, Prop::ENVIRONMENT | Prop::SKYBOX_SOURCE)
             {
                 let Value::String(key) = value else {
                     return Err(evaluation("expected an environment key"));
                 };
                 let probe = self.program().scene_assets.environments.get(&key).cloned();
                 node.properties.insert(name, Value::SceneEnvironment(probe));
-            } else if node.kind == ItemKind::SceneView3D && name == "skybox-texture" {
+            } else if node.kind == ItemKind::SceneView3D && id == Prop::SKYBOX_TEXTURE {
                 let Value::String(key) = value else {
                     return Err(evaluation("expected a skybox texture key"));
                 };
@@ -1055,7 +1057,8 @@ impl Instance {
                 .insert("__stack-route", element.id.to_string().into());
         }
         if element.stack_routes.is_some() {
-            node.stack = Some(self.stack_snapshot_for(element)?);
+            self.stack_state(element)
+                .attach(&mut node, self.stack_snapshot_for(element)?);
         }
         let eligible_page = !matches!(
             node.kind,
@@ -1258,23 +1261,13 @@ impl Instance {
                 },
             );
         }
-        if node.kind == ItemKind::SwipeView {
+        if matches!(node.kind, ItemKind::SwipeView | ItemKind::StackView) {
             return self.render_swipe_pages(element, node);
         }
         let options = matches!(node.kind, ItemKind::RadioGroup | ItemKind::TabBar);
         let radio_blocks = node.kind == ItemKind::RadioGroup
             && element.children.iter().any(|child| child.repeat.is_some());
         let active = match node.kind {
-            ItemKind::StackView if node.is_visible() => node
-                .stack
-                .as_ref()
-                .and_then(|stack| stack.current())
-                .and_then(|route| {
-                    element
-                        .children
-                        .iter()
-                        .position(|page| page.id.as_ref() == route)
-                }),
             ItemKind::TabWidget if node.text("current-value").is_some() => {
                 self.navigation_choice(element)?
             }
@@ -1298,7 +1291,7 @@ impl Instance {
                 )?;
                 continue;
             }
-            let page = matches!(node.kind, ItemKind::TabWidget | ItemKind::StackView);
+            let page = node.kind == ItemKind::TabWidget;
             let child_node = if matches!(child.visual, Visual::Builtin(ItemKind::ComboContent))
                 && xrack_runtime::combo_editable(node)
             {

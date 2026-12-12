@@ -735,6 +735,11 @@ impl EmbeddedView {
         self.scene.update_back_gesture(displacement)
     }
 
+    /// Signed platform progress, relative to the active stack's width.
+    pub fn update_back_progress(&mut self, progress: f32) -> bool {
+        self.scene.update_back_progress(progress)
+    }
+
     /// Release the gesture without dispatching a Back action.
     pub fn cancel_back_gesture(&mut self) {
         self.scene.cancel_back_gesture();

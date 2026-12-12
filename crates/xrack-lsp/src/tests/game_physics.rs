@@ -615,6 +615,10 @@ fn game3d_module_completes_with_import_aliases() {
             "node-at",
         ),
         (
+            r#"import { NavigationGrid3D as Grid } from "game3d.xr"; component App inherits Window { mesh := Grid {} Button { clicked => { mesh.pla| } } }"#,
+            "plan",
+        ),
+        (
             r#"import { CrowdSteer| } from "game3d.xr"; component App inherits Window {}"#,
             "CrowdSteering3D",
         ),
@@ -765,6 +769,13 @@ fn game3d_module_completes_with_import_aliases() {
             "{source}: {items:?}"
         );
     }
+    let source = r#"import { NavigationGrid3D as Grid } from "game3d.xr"; component App inherits Window { grid := Grid {} Button { clicked => { let path = grid.plan(Point3D.new(0, 0, 0), "#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "plan(from: point3d, to: point3d) -> [NavigationPoint3D]"
+    );
+    assert_eq!(help["activeParameter"], 1);
     let complete_source = r#"import { SpringArm3D as Boom } from "game3d.xr"; component App inherits Window { arm := Boom { radius: 0.25; } property <point3d> eye <- arm.eye-position; }"#;
     let diagnostics = analysis::analyze(&uri, complete_source, Some(&workspace)).diagnostics;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

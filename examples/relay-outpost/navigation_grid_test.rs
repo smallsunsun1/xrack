@@ -51,6 +51,67 @@ fn bake(native: &mut NavigationGridProbe, live: &Instance, accepted: bool) -> Te
     )
 }
 
+fn check_plan(
+    native: &mut NavigationGridProbe,
+    live: &Instance,
+    x: f64,
+    goal: f64,
+    count: i64,
+) -> TestResult {
+    assert_eq!(native.invoke_plan(x, goal), count, "from {x} to {goal}");
+    assert_eq!(
+        live.invoke("plan", &[x.into(), goal.into()])?,
+        Some(count.into())
+    );
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn precise_routes_check_connectivity_ground_support_and_clearance() -> TestResult {
+    let (mut native, live) = probe()?;
+    check_plan(&mut native, &live, -1.4, 1.6, 0)?;
+    for setup in ["make-gap", "make-roof", "make-lintel"] {
+        match setup {
+            "make-gap" => native.invoke_make_gap(),
+            "make-roof" => native.invoke_make_roof(),
+            _ => native.invoke_make_lintel(),
+        }
+        live.invoke(setup, &[])?;
+        bake(&mut native, &live, true)?;
+        check_plan(&mut native, &live, -1.4, 1.6, 0)?;
+        check_plan(&mut native, &live, -1.4, -1.4, 1)?;
+        check_plan(&mut native, &live, -1.4, 2.0, 0)?;
+    }
+    native.invoke_make_ramp(24.0);
+    live.invoke("make-ramp", &[24.0.into()])?;
+    bake(&mut native, &live, true)?;
+    check_plan(&mut native, &live, -1.4, 1.6, 1)?;
+    native.set_cell_size(0.75);
+    live.set("cell-size", 0.75.into())?;
+    check_plan(&mut native, &live, -1.4, 1.6, 0)?;
+    Ok(())
+}
+
+#[test]
+fn smoothing_cannot_skip_a_narrow_missing_seam_when_a_bypass_exists() -> TestResult {
+    let (mut native, live) = probe()?;
+    native.invoke_make_gap();
+    live.invoke("make-gap", &[])?;
+    native.invoke_add_bypass();
+    live.invoke("add-bypass", &[])?;
+    native.set_rows(2);
+    live.set("rows", 2_i64.into())?;
+    bake(&mut native, &live, true)?;
+    assert_eq!(native.get_route(), 6);
+    // Neither the midpoint nor the evenly spaced samples land inside the
+    // 0.06-wide opening. The shortcut must still cross the X=0 seam on land.
+    check_plan(&mut native, &live, -1.25, 1.62, 2)?;
+    check_plan(&mut native, &live, 1.62, -1.25, 2)?;
+    check_plan(&mut native, &live, -1.25, -0.38, 1)?;
+    Ok(())
+}
+
 #[test]
 fn the_bake_rejects_a_gap_between_nodes_and_a_ceiling_over_a_walkable_cell() -> TestResult {
     let (mut native, live) = probe()?;

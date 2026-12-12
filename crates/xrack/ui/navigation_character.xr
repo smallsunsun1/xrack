@@ -40,6 +40,8 @@ export component NavigationCharacter3D inherits Rectangle {
     out property <bool> active <- root.state == NavigationCharacterState3D::Walking
         || root.state == NavigationCharacterState3D::Jumping || root.state == NavigationCharacterState3D::Climbing
         || root.state == NavigationCharacterState3D::Settling || root.state == NavigationCharacterState3D::CrossingPortal;
+    // Index in the accepted route, including its starting point at index zero.
+    out property <int> next-waypoint <- root.active ? walker.next : -1;
     out property <point3d> feet <- root.to-feet(Physics3D.position(root.world, root.body));
     out property <NavigationTraversal3D> traversal <- root.trip;
     out property <NavigationTraversal3D> failed-transfer;

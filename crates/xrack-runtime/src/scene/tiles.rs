@@ -6,12 +6,13 @@ mod navigation;
 mod slopes;
 mod traffic;
 mod visibility;
+pub use super::traffic::DEFAULT_TRAFFIC_BUDGET;
 pub use navigation::{
     check_stage_route, find_linked_tile_path, find_stage_route, find_tile_path,
     find_tile_path_with_costs, tile_cell_index, tile_flow_field, tile_reach_costs,
 };
 pub use slopes::{TileTerrain, move_tile_terrain_box, tile_box_clear, tile_terrain_contact_cell};
-pub use traffic::{DEFAULT_TRAFFIC_BUDGET, plan_tile_traffic};
+pub use traffic::plan_tile_traffic;
 pub use visibility::{
     tile_fog_texture, tile_line_of_sight, tile_visibility_path, tile_visible_cells,
 };

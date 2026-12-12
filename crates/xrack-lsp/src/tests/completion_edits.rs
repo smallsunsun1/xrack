@@ -520,12 +520,7 @@ fn control_bodies_complete_every_writable_builtin_property_in_context() {
     use xrack_ir::semantic::{anchor_placement_allowed, builtin_property_info, is_anchor_property};
     use xrack_parser::builtins::ItemKind;
 
-    for &kind in ItemKind::BUILTINS.iter().chain(&[
-        ItemKind::ItemDelegate,
-        ItemKind::CheckDelegate,
-        ItemKind::RadioDelegate,
-        ItemKind::SwitchDelegate,
-    ]) {
+    for kind in ItemKind::language_items() {
         let source = format!(
             "component App inherits Window {{ item := {} {{ | }} }}",
             kind.name()
@@ -1191,4 +1186,233 @@ fn callback_templates_use_named_parameters_and_valid_return_placeholders() {
         .find(|item| item["label"] == "reason")
         .unwrap();
     assert_eq!(reason["detail"], "focusreason");
+}
+
+#[test]
+fn builtin_members_respect_access_conflicts_and_the_edit_site() {
+    for (source, unavailable) in [
+        ("StackView { | }", "has-focus"),
+        (r#"ComboBox { model: ["a"]; | }"#, "current-value"),
+        (r#"ComboBox { model: ["a"]; | }"#, "value-selected"),
+        ("SplitView { fill-pane: area; | }", "fill-pane"),
+        ("ScrollBar { target: view; | }", "target"),
+        ("Action { group: group1; | }", "group"),
+        ("Tumbler { model: [\"a\"]; | }", "count"),
+        ("PathView { count: 3; | }", "model"),
+        ("Shortcut { sequence: \"Ctrl+B\"; | }", "sequences"),
+        (
+            "ComboBox { model: [\"a\"]; current-index: 0; | }",
+            "current-value",
+        ),
+        ("ComboBox { | current-value: \"a\"; }", "current-index"),
+        ("Button { text: \"x\"; | }", "text"),
+        ("CheckBox { checked: true; | }", "check-state"),
+        ("Button { clicked => {} | }", "clicked"),
+    ] {
+        let source = format!("component App inherits Window {{ item := {source} }}");
+        assert!(
+            !complete_at(&source)
+                .iter()
+                .any(|entry| entry["label"] == unavailable),
+            "{source}: {unavailable}"
+        );
+    }
+    let pressed = complete_at("component App inherits Window { item := ItemDelegate { pre| } }");
+    assert!(pressed.iter().any(|item| {
+        item["label"] == "pressed"
+            && item["textEdit"]["newText"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("pressed =>"))
+    }));
+    let edit = complete_at("component App inherits Window { Button { te|xt: \"ok\"; } }");
+    assert!(
+        edit.iter()
+            .any(|item| item["label"] == "text" && item["textEdit"]["newText"] == "text")
+    );
+    let read = complete_at(
+        "component App inherits Window { item := StackView {} Text { visible <- item.has-|; } }",
+    );
+    assert!(
+        read.iter()
+            .any(|item| item["label"] == "has-focus" && item["detail"] == "read-only bool")
+    );
+}
+
+#[test]
+fn record_models_keep_dependent_property_and_handler_types() {
+    let source = r#"export struct Entry { label: string, code: int }
+        component App inherits Window {
+            in property <[Entry]> rows;
+            item := ComboBox { model <- root.rows; text-role: "label"; value-role: "code"; | }
+        }"#;
+    let items = complete_at(source);
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "current-value" && item["detail"] == "int")
+    );
+    assert!(
+        items.iter().any(
+            |item| item["label"] == "value-selected" && item["detail"] == "event handler (int)"
+        )
+    );
+    let empty = complete_at("component App inherits Window { ComboBox { mo| } }");
+    assert!(
+        empty
+            .iter()
+            .any(|item| item["label"] == "model" && item["detail"] == "[string] or [Record]")
+    );
+}
+
+#[test]
+fn every_builtin_event_and_method_reaches_the_editor() {
+    for spec in xrack_ir::builtin_schema::all() {
+        let kind = spec.kind.name();
+        let body = complete_at(&format!(
+            "component App inherits Window {{ item := {kind} {{ | }} }}"
+        ));
+        for event in &spec.events {
+            assert!(
+                body.iter()
+                    .any(|entry| entry["label"] == event.name && entry["kind"] == 3),
+                "{kind}.{} event",
+                event.name
+            );
+        }
+        let receiver = complete_at(&format!(
+            "component App inherits Window {{ item := {kind} {{ }} Button {{ clicked => {{ item.| }} }} }}"
+        ));
+        for method in &spec.methods {
+            let name = method.signature.name;
+            assert!(
+                receiver
+                    .iter()
+                    .any(|entry| entry["label"] == name && entry["kind"] == 3),
+                "{kind}.{name} command"
+            );
+        }
+        for property in &spec.properties {
+            if property.access.readable.is_some() {
+                assert!(
+                    receiver
+                        .iter()
+                        .any(|entry| entry["label"] == property.name() && entry["kind"] == 10),
+                    "{kind}.{} read",
+                    property.name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inserted_bindings_pass_the_compiler_in_standalone_controls() {
+    fn analyze(source: &str) -> Result<(), String> {
+        let doc = xrack_parser::parse(source).map_err(|errors| format!("{errors:?}"))?;
+        xrack_ir::semantic::analyze(&doc)
+            .map(|_| ())
+            .map_err(|errors| format!("{errors:?}"))
+    }
+    let mut checked = 0;
+    for spec in xrack_ir::builtin_schema::all() {
+        let kind = spec.kind.name();
+        let extra = match kind {
+            "StackView" => "a := StackPage {}",
+            "ComboBox" | "Tumbler" => r#"model: ["only"];"#,
+            "PageIndicator" => "count: 3;",
+            _ => "",
+        };
+        let source = if matches!(kind, "Window" | "ApplicationWindow") {
+            format!("export component Probe inherits {kind} {{ | }}")
+        } else {
+            format!("export component Probe inherits Window {{ item := {kind} {{ {extra} | }} }}")
+        };
+        // Slots, delegates and parts that require a parent have their own context tests.
+        if analyze(&source.replace('|', "")).is_err() {
+            continue;
+        }
+        for item in complete_at(&source) {
+            let Some(name) = item["label"].as_str() else {
+                continue;
+            };
+            if !matches!(
+                name,
+                "pressed"
+                    | "has-focus"
+                    | "hovered"
+                    | "can-copy"
+                    | "checked"
+                    | "current-text"
+                    | "running"
+                    | "count"
+                    | "selected-text"
+                    | "current-index"
+                    | "resizing"
+                    | "logical-index"
+                    | "has-hover"
+                    | "available"
+                    | "status"
+                    | "text"
+                    | "is-open"
+                    | "focused"
+                    | "visible"
+                    | "enabled"
+                    | "progress"
+            ) {
+                continue;
+            }
+            let Some(snippet) = item["textEdit"]["newText"].as_str() else {
+                continue;
+            };
+            if snippet != format!("{name}: $0;") {
+                continue;
+            }
+            let value = match item["detail"].as_str() {
+                Some("int") => "0",
+                Some("float") => "0.5",
+                Some("bool") => "true",
+                Some("string") => "\"hello\"",
+                _ => continue,
+            };
+            let inserted = source.replace('|', &snippet.replace("$0", value));
+            if let Err(err) = analyze(&inserted) {
+                panic!("{inserted}: {err}");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 150, "only checked {checked} snippets");
+}
+
+#[test]
+fn unrelated_conflicts_do_not_hide_valid_properties() {
+    let items = complete_at(
+        "component App inherits Window { Tumbler { model: [\"a\"]; count: 2; current-index: 0; | } }",
+    );
+    assert!(items.iter().any(|x| x["label"] == "width"));
+    assert!(!items.iter().any(|x| x["label"] == "current-value"));
+}
+
+#[test]
+fn event_hover_uses_the_declared_signature_despite_property_collisions() {
+    for (source, expected) in [
+        ("item := ItemDelegate { pre|ssed => {} }", "pressed()"),
+        (
+            "item := GameClock { st|ep(delta, elapsed, tick) => {} }",
+            "step(delta: float, elapsed: float, tick: int)",
+        ),
+        (
+            "item := Area2D { area-cr|ossed(other, handle, fraction) => {} }",
+            "fraction?: float",
+        ),
+    ] {
+        let marker = format!("component App inherits Window {{ {source} }}");
+        let hover = request_at("textDocument/hover", URI, &marker, None);
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .is_some_and(|text| text.contains(expected)),
+            "{marker}: {hover}"
+        );
+    }
 }

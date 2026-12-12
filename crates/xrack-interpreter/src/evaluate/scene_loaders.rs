@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl Instance {
     pub(super) fn mesh_loader(&self, key: &str) -> xrack_runtime::MeshLoader3D {
@@ -54,7 +55,7 @@ impl Instance {
             if let Some(source) = loader
                 .bindings
                 .iter()
-                .find(|binding| binding.name == "source-url")
+                .find(|binding| binding.id == Prop::SOURCE_URL)
             {
                 let Value::String(source) = self.evaluate(&source.expression, &[])? else {
                     return Err(evaluation("expected Loader3D source URL"));

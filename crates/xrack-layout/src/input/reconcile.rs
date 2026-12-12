@@ -39,6 +39,18 @@ impl Interaction {
         native_editor: Option<&Target>,
         resolve: impl Fn(&Target) -> Option<Target>,
     ) {
+        if let Some(motion) = &self.system_back
+            && (self.menu_open()
+                || self.choice_open()
+                || self
+                    .overlay_layers(layout)
+                    .any(|path| self.allows_popup(layout, path))
+                || !matches!(self.window_stack_back(scene, layout),
+                    WindowStackBack::Pop(ControlInput {ref path, action: ControlAction::StackBack { revision } })
+                    if *path == motion.path && revision == motion.revision))
+        {
+            self.finish_system_back(false);
+        }
         if self
             .swipe_page_motion
             .as_ref()

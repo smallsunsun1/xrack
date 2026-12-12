@@ -15677,3 +15677,42 @@ fn native_window_geometry_preserves_declared_properties() {
     assert!(reads.iter().any(|line| line.contains("keyboard-visible")));
     assert!(!reads.iter().any(|line| line.contains("content-height")));
 }
+
+#[test]
+fn spatial_traffic_checks_both_record_shapes_and_the_optional_budget_in_mlir() {
+    let source = r#"
+        struct Mark { position: point3d }
+        struct Track { from-node: int, to-node: int, enabled: bool }
+        export component Yard inherits Window {
+            in property <[Mark]> points;
+            in property <[Track]> links;
+            out property <[int]> route <- Navigation3D.plan-traffic(root.points, root.links, [0], [1], 8, 0.5);
+        }
+    "#;
+    for spacing in ["0.5", "0.5, 1000"] {
+        let compiled = compile(&source.replace("0.5", spacing), "traffic.xr").unwrap();
+        assert!(
+            compiled
+                .rust
+                .to_string()
+                .contains("plan_navigation_traffic")
+        );
+        assert!(compiled.mlir.contains("plan-navigation-traffic-3d"));
+        let round_trip = mlir::Module::parse(&compiled.mlir).unwrap().to_mlir();
+        for invalid in [
+            round_trip.replace("from-node", "other-node"),
+            round_trip.replace("position", "location"),
+            round_trip.replace("plan-navigation-traffic-3d", "find-navigation-path-3d"),
+        ] {
+            assert!(mlir::Module::parse(&invalid).is_err(), "{invalid}");
+        }
+    }
+    for invalid in [
+        source.replace("0.5", "false"),
+        source.replace("[0]", "0"),
+        source.replace("enabled: bool", "enabled: string"),
+        source.replace("position: point3d", "position: point2d"),
+    ] {
+        assert!(analyze(&invalid).is_err(), "{invalid}");
+    }
+}

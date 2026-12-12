@@ -132,14 +132,14 @@ impl Program {
     }
 
     /// A model lookup depends on the selected row, including its shape.
-    pub(super) fn record_at(&self, list: &RecordList, index: i64) -> Result<Option<RecordValue>> {
-        let Some(row) = list.model().row_at(index) else {
+    pub(super) fn record_at(&self, list: RecordList, index: i64) -> Result<Option<RecordValue>> {
+        let (name, model) = list.into_model();
+        let Some(row) = model.into_row_at(index) else {
             return Ok(None);
         };
-        let name = list.name();
         validate_record(
             &self.records,
-            name,
+            &name,
             &row,
             &format_args!("model {name}[{index}]"),
         )?;

@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 pub(super) fn element_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'_>> {
     op.children()
@@ -25,7 +26,7 @@ pub(super) fn has_list_visibility(element: OperationRef<'_>) -> bool {
         Some(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
     ) && element
         .children_of(OperationKind::Bind)
-        .any(|binding| binding.attr("name") == Ok("row-visible-field"))
+        .any(|binding| binding.property_id() == Some(Prop::ROW_VISIBLE_FIELD))
 }
 
 pub(super) fn visible_list_model(key: &str) -> Ident {
@@ -62,7 +63,7 @@ pub(super) fn list_multi_selection(element: OperationRef<'_>) -> bool {
         Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
     ) && element
         .children_of(OperationKind::Bind)
-        .any(|binding| binding.attr("name") == Ok("multi-select"))
+        .any(|binding| binding.property_id() == Some(Prop::MULTI_SELECT))
 }
 
 pub(super) fn list_selection_field(key: &str) -> Ident {

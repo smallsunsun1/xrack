@@ -11,7 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
-/** Applications share one focus request across their playing MediaPlayer instances. */
+/** Share one focus grant across active media and PCM outputs in the process. */
 object XRackAudioFocus {
     private data class Grant(
         val id: Long,
@@ -29,8 +29,13 @@ object XRackAudioFocus {
     private external fun audioInterrupted()
 
     @JvmStatic
+    fun acquire(context: Context): Long = request(context, false)
+
+    @JvmStatic
+    fun acquireVoice(context: Context): Long = request(context, true)
+
     @Synchronized
-    fun acquire(context: Context): Long {
+    private fun request(context: Context, voice: Boolean): Long {
         current?.let { grant ->
             grant.users++
             return grant.id
@@ -39,8 +44,8 @@ object XRackAudioFocus {
         val audio = application.getSystemService(AudioManager::class.java) ?: return 0L
         val id = ++sequence
         val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .setUsage(if (voice) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
+            .setContentType(if (voice) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MOVIE)
             .build()
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attributes)

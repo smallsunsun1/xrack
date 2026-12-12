@@ -42,7 +42,10 @@ def _vscode_package_impl(ctx):
     sources = []
     extension_prefix = "crates/xrack-lsp/vscode/"
     for file in ctx.files.extension:
-        sources.append((file.short_path[len(extension_prefix):], file))
+        relative = file.short_path[len(extension_prefix):]
+        if relative.startswith("generated/"):
+            relative = relative[len("generated/"):]
+        sources.append((relative, file))
     for file in ctx.files.sdk:
         sources.append(("preview-sdk/" + file.short_path, file))
     for file in ctx.files.ui_modules:

@@ -10,6 +10,7 @@ import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackValue
 import dev.xrack.platform.XRackVoiceCapture
 import dev.xrack.platform.XRackVoicePlayback
+import dev.xrack.platform.XRackVoicePlaybackWrite
 import dev.xrack.platform.XRackVoiceRecorder
 import java.io.File
 import java.util.UUID
@@ -25,6 +26,7 @@ class VoiceCaptureActivity : Activity() {
     private lateinit var view: XRackSurfaceView
     private var capture: XRackVoiceCapture? = null
     private var playback: XRackVoicePlayback? = null
+    private var reportedPlayback = false
     private var recorder: XRackVoiceRecorder? = null
     private var voiceNote: File? = null
     private var virtualAudio = false
@@ -53,6 +55,10 @@ class VoiceCaptureActivity : Activity() {
             startLoopback()
             null
         }
+        view.on("stop-loopback") {
+            stopLoopback("Playback stopped")
+            null
+        }
         view.on("stop-input") {
             playback?.close()
             capture?.close()
@@ -61,7 +67,11 @@ class VoiceCaptureActivity : Activity() {
         view.on("start-note") { recordNote(); null }
         view.on("stop-note") { recorder?.stop(); null }
         view.on("export-note") { exportNote(); null }
-        setContentView(view)
+        if (virtualAudio && intent.getBooleanExtra("xrack-test-output", false)) {
+            showAudioRouteFixture(view, testFocus = true)
+        } else {
+            setContentView(view)
+        }
     }
 
     private fun recordNote() {
@@ -124,11 +134,19 @@ class VoiceCaptureActivity : Activity() {
         if (capture == null || playback != null) return
         try {
             playback = XRackVoicePlayback.start(this)
+            reportedPlayback = false
             view.setValue("loopback", XRackValue.Bool(true))
             view.setValue("playback-status", XRackValue.String("Opening playback"))
         } catch (error: IllegalStateException) {
             view.setValue("playback-status", XRackValue.String(error.message ?: "Playback failed"))
         }
+    }
+
+    private fun stopLoopback(status: String) {
+        playback?.close()
+        playback = null
+        view.setValue("loopback", XRackValue.Bool(false))
+        view.setValue("playback-status", XRackValue.String(status))
     }
 
     private fun startCapture() {
@@ -148,16 +166,20 @@ class VoiceCaptureActivity : Activity() {
             var status = "Stopped"
             try {
                 var count = 0L
-                var reportedPlayback = false
                 while (true) {
                     val frame = input.nextFrame() ?: break
                     check(frame.samples.size == XRackVoiceCapture.SAMPLES_PER_FRAME)
                     count += 1
                     playback?.let { output ->
-                        output.enqueue(frame)
-                        if (!reportedPlayback && output.playedSamples() > 0) {
-                            reportedPlayback = true
-                            view.setValue("playback-status", XRackValue.String("Playing PCM"))
+                        try {
+                            if (output.enqueue(frame) == XRackVoicePlaybackWrite.Stopped) {
+                                stopLoopback("Playback interrupted")
+                            } else if (!reportedPlayback && output.playedSamples() > 0) {
+                                reportedPlayback = true
+                                view.setValue("playback-status", XRackValue.String("Playing PCM"))
+                            }
+                        } catch (error: RuntimeException) {
+                            stopLoopback(error.message ?: "Playback failed")
                         }
                     }
                     if (count == 1L || (!virtualAudio && count % 10 == 0L)) {

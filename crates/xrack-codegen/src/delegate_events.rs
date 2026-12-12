@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn delegate_event_arms(
@@ -354,7 +355,7 @@ impl<'a> Generator<'a> {
                             let tristate = if check_state {
                                 let value = editor
                                     .children_of(OperationKind::Bind)
-                                    .find(|binding| binding.attr("name") == Ok("tristate"))
+                                    .find(|binding| binding.property_id() == Some(Prop::TRISTATE))
                                     .map(|binding| self.visual_value(binding, &repeat.row))
                                     .transpose()?
                                     .unwrap_or_else(|| quote!(false));
@@ -919,7 +920,7 @@ impl<'a> Generator<'a> {
                 let scope = &self.visuals.repeats[element_key(row)?].row;
                 let tristate = row
                     .children_of(OperationKind::Bind)
-                    .find(|binding| binding.attr("name") == Ok("tristate"))
+                    .find(|binding| binding.property_id() == Some(Prop::TRISTATE))
                     .map(|binding| self.visual_value(binding, scope))
                     .transpose()?
                     .unwrap_or_else(|| quote!(false));

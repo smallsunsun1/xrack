@@ -23,6 +23,9 @@ pub(super) fn control_event(kind: &str, event: &str) -> bool {
 
 fn item_control_event(kind: ItemKind, event: &str) -> bool {
     let kind = item_delegate_base(kind).unwrap_or(kind);
+    if kind.declaration().event(event).is_some() {
+        return true;
+    }
     if kind.is_push_button() {
         return matches!(
             event,
@@ -103,7 +106,6 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
             ItemKind::TabWidget
                 | ItemKind::TabBar
                 | ItemKind::SwipeView
-                | ItemKind::PageIndicator
                 | ItemKind::ListView
                 | ItemKind::GridView
                 | ItemKind::StandardListView
@@ -128,12 +130,6 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
             )
         || matches!(kind, ItemKind::Drawer | ItemKind::PopupWindow)
             && matches!(event, "opened" | "closed")
-        || kind == ItemKind::StackView && event == "changed"
-        || kind == ItemKind::StackPage
-            && matches!(
-                event,
-                "leave-requested" | "activated" | "deactivated" | "removed"
-            )
         || matches!(kind, ItemKind::Calendar | ItemKind::MonthGrid)
             && matches!(event, "changed" | "month-changed")
         || kind == ItemKind::MonthGrid && event == "activated"
@@ -145,8 +141,6 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || kind == ItemKind::StyledText && event == "link-activated"
         || kind == ItemKind::AnimatedImage && event == "finished"
         || kind == ItemKind::Rectangle && event == "canvas-frame-result"
-        || matches!(kind, ItemKind::Timer | ItemKind::FrameAnimation) && event == "triggered"
-        || kind == ItemKind::GameClock && event == "step"
         || kind == ItemKind::FileDialog
             && matches!(event, "accepted" | "exported" | "canceled" | "failed")
         || kind == ItemKind::MessageDialog
@@ -161,7 +155,6 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
             kind,
             ItemKind::MenuItem | ItemKind::Action | ItemKind::ActionGroup | ItemKind::DelayButton
         ) && event == "activated"
-        || kind == ItemKind::Shortcut && matches!(event, "activated" | "activated-ambiguously")
         || matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem)
             && (key_handler(event) || focus_handler(event))
         || kind == ItemKind::WheelHandler && event == "wheel"
@@ -250,6 +243,9 @@ pub fn item_event_parameters<'a>(
     span: Span,
 ) -> Result<&'a [Type]> {
     let kind = item_delegate_base(kind).unwrap_or(kind);
+    if let Some(event) = kind.declaration().event(event) {
+        return Ok(event.parameters);
+    }
     let scrolled = matches!(event, "scrolled" | "flicked" | "refresh-requested");
     let key_handler =
         matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event);
@@ -312,11 +308,8 @@ pub fn item_event_parameters<'a>(
         kind if item_native_dialog(kind) && event == "failed" => &[Type::String],
         ItemKind::GroupBox | ItemKind::Expander => &[Type::Bool],
         ItemKind::CheckBox if event == "check-state-changed" => &[Type::CheckState],
-        ItemKind::StackView => &[Type::String, Type::Int],
-        ItemKind::StackPage if event == "leave-requested" => &[Type::String, Type::Bool],
         ItemKind::SwipeDelegate if matches!(event, "changed" | "full-swiped") => &[Type::SwipeSide],
         ItemKind::StyledText => &[Type::String],
-        ItemKind::FrameAnimation | ItemKind::GameClock => &[Type::Float, Type::Float, Type::Int],
         ItemKind::DragArea if event == "drag-finished" => &[Type::DragAction],
         ItemKind::DropArea if matches!(event, "entered" | "dropped") => {
             &[Type::String, Type::DragAction]
@@ -330,7 +323,6 @@ pub fn item_event_parameters<'a>(
         | ItemKind::TabWidget
         | ItemKind::TabBar
         | ItemKind::SwipeView
-        | ItemKind::PageIndicator
         | ItemKind::ListView
         | ItemKind::GridView
         | ItemKind::StandardListView
@@ -367,13 +359,15 @@ pub fn event_return_type(kind: &str, event: &str) -> Option<Type> {
 }
 
 pub fn item_event_return_type(kind: ItemKind, event: &str) -> Option<Type> {
+    if let Some(event) = kind.declaration().event(event) {
+        return event.result.clone();
+    }
     if matches!(
         (kind, event),
         (
             ItemKind::Window | ItemKind::ApplicationWindow,
             "close-requested"
-        ) | (ItemKind::StackPage, "leave-requested")
-            | (ItemKind::TouchArea, "hit-test")
+        ) | (ItemKind::TouchArea, "hit-test")
     ) {
         Some(Type::Bool)
     } else if matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event)

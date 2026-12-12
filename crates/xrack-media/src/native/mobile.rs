@@ -6,8 +6,6 @@ use std::sync::OnceLock;
 mod android;
 #[cfg(target_os = "android")]
 pub use android::set_android_tls_vm;
-#[cfg(target_os = "android")]
-pub(crate) mod android_focus;
 
 fn table() -> Option<&'static XrackMediaApi> {
     static API: OnceLock<Option<&'static XrackMediaApi>> = OnceLock::new();

@@ -140,17 +140,30 @@ impl<'a> Generator<'a> {
                 ))
             }
             (
-                kind @ (FindNavigationPath3D | NearestReachableWaypoint3D),
+                kind
+                @ (FindNavigationPath3D | PlanNavigationTraffic3D | NearestReachableWaypoint3D),
                 [points, links, start, target @ ..],
             ) => {
                 let (function, argument) = match (kind, target) {
                     (FindNavigationPath3D, [goal]) => (
                         quote!(::xrack_runtime::scene3d::find_navigation_path),
-                        quote!(#goal),
+                        quote!(#start, #goal),
                     ),
+                    (PlanNavigationTraffic3D, [goals, horizon, spacing, optional @ ..])
+                        if optional.len() <= 1 =>
+                    {
+                        let budget = optional
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| quote!(::xrack_runtime::DEFAULT_TRAFFIC_BUDGET));
+                        (
+                            quote!(::xrack_runtime::scene3d::plan_navigation_traffic),
+                            quote!(&(#start).into_snapshot(), &(#goals).into_snapshot(), #spacing, [#horizon, #budget]),
+                        )
+                    }
                     (NearestReachableWaypoint3D, [position, distance]) => (
                         quote!(::xrack_runtime::scene3d::nearest_reachable_navigation_point),
-                        quote!(#position, #distance),
+                        quote!(#start, #position, #distance),
                     ),
                     _ => return Err("invalid navigation query arguments".into()),
                 };
@@ -163,7 +176,7 @@ impl<'a> Generator<'a> {
                     (#points).snapshot().into_iter().map(|point| ::core::option::Option::Some(point.position)),
                     (#links).snapshot().into_iter().map(|row| ::xrack_runtime::scene3d::NavigationEdge3D {
                         from: row.from_node, to: row.to_node, enabled: #enabled, two_way: #two_way, penalty: #penalty,
-                    }), #start, #argument,
+                    }), #argument,
                 ))
             }
             (

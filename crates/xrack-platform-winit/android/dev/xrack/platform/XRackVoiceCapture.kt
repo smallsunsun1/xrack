@@ -137,7 +137,7 @@ internal object XRackVoiceNative {
     @JvmStatic external fun recorderStatus(token: Long, samples: LongArray): Int
     @JvmStatic external fun stopRecorder(token: Long)
     @JvmStatic external fun closeRecorder(token: Long)
-    @JvmStatic external fun openPlayback(): Long
+    @JvmStatic external fun openPlayback(context: android.content.Context): Long
     @JvmStatic external fun pushPlayback(token: Long, sequence: Long, samples: FloatArray): Int
     @JvmStatic external fun playedSamples(token: Long): Long
     @JvmStatic external fun closePlayback(token: Long)

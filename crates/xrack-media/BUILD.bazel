@@ -347,7 +347,10 @@ rust_library(
         ":mobile_video_config": FFMPEG_SRCS + ["src/native/mobile.rs"],
         "//conditions:default": [],
     }) + select({
-        ":android_video_config": ["src/native/mobile/android.rs", "src/native/mobile/android_focus.rs"],
+        ":android_video_config": ["src/native/mobile/android.rs"],
+        "//conditions:default": [],
+    }) + select({
+        "@platforms//os:android": ["src/android_focus.rs"],
         "//conditions:default": [],
     }),
     crate_features = select({
@@ -392,7 +395,7 @@ rust_library(
         ":mobile_video_config": [":xrack_ffmpeg_sys"],
         "//conditions:default": [],
     }) + select({
-        ":android_video_config": ["@crates//:jni"],
+        "@platforms//os:android": ["@crates//:jni"],
         "//conditions:default": [],
     }),
 )

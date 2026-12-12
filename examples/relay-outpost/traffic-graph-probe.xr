@@ -1,0 +1,38 @@
+import { NavigationPoint3D, NavigationLink3D } from "../../crates/xrack/ui/game3d.xr";
+import { CooperativeNavigation3D } from "../../crates/xrack/ui/cooperative_navigation.xr";
+import { GridTrafficRequest, GridPlanStatus } from "../../crates/xrack/ui/cooperative_grid.xr";
+
+export component TrafficGraphProbe inherits Window {
+    in property <bool> open: true;
+    in property <float> end-x: 1;
+    in property <float> elevation: 0;
+    in property <int> revision: 0;
+    in property <int> horizon: 2;
+    in property <int> budget: 200000;
+    in property <float> spacing: 0.5;
+    private property <[NavigationPoint3D]> points <- [
+        NavigationPoint3D { position: Point3D.new(-1, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(root.end-x, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(0, root.elevation, -1) },
+        NavigationPoint3D { position: Point3D.new(0, root.elevation, 1) },
+    ];
+    private property <[NavigationLink3D]> links <- [
+        NavigationLink3D { from-node: 0, to-node: 1, enabled: root.open, two-way: false, penalty: 0 },
+        NavigationLink3D { from-node: 2, to-node: 3, enabled: true, two-way: true, penalty: 0 },
+    ];
+    out property <[int]> paths <- Navigation3D.plan-traffic(root.points, root.links, [0, 2], [1, 3], root.horizon, root.spacing);
+    out property <[int]> bounded <- Navigation3D.plan-traffic(root.points, root.links, [0, 2], [1, 3], root.horizon, root.spacing, root.budget);
+    out property <point3d> courier <- nav.position("courier");
+    out property <int> next <- nav.node-at("courier", 1);
+    out property <bool> pending <- nav.pending;
+    out property <bool> finished <- nav.arrived;
+    out property <bool> invalid <- nav.status == GridPlanStatus::Invalid;
+    out property <bool> needs-placement <- nav.needs-placement;
+
+    nav := CooperativeNavigation3D {
+        points <- root.points; links <- root.links; revision <- root.revision;
+        horizon: 2; ticks-per-slot: 4; spacing <- root.spacing;
+    }
+    callback start() -> bool => { nav.place([GridTrafficRequest { id: "courier", start: 0, goal: 1 }]) }
+    callback tick() -> bool => { nav.step() }
+}

@@ -801,11 +801,10 @@ pub(super) fn geometry_function(
             ))
         }
         (
-            kind @ (FindNavigationPath3D | NearestReachableWaypoint3D),
+            kind @ (FindNavigationPath3D | PlanNavigationTraffic3D | NearestReachableWaypoint3D),
             [
                 Value::RecordList(points),
                 Value::RecordList(links),
-                Value::Int(start),
                 target @ ..,
             ],
         ) => {
@@ -837,12 +836,40 @@ pub(super) fn geometry_function(
                 })
             });
             match (kind, target) {
-                (FindNavigationPath3D, [Value::Int(goal)]) => Value::IntModel(
+                (
+                    PlanNavigationTraffic3D,
+                    [
+                        starts,
+                        goals,
+                        Value::Int(horizon),
+                        Value::Float(spacing),
+                        optional @ ..,
+                    ],
+                ) => {
+                    let budget = match optional {
+                        [] => xrack_runtime::DEFAULT_TRAFFIC_BUDGET,
+                        [Value::Int(budget)] => *budget,
+                        _ => return Err(evaluation("expected an optional traffic search budget")),
+                    };
+                    Value::IntModel(scene3d::plan_navigation_traffic(
+                        points,
+                        links,
+                        &query_rows(starts)?,
+                        &query_rows(goals)?,
+                        *spacing,
+                        [*horizon, budget],
+                    ))
+                }
+                (FindNavigationPath3D, [Value::Int(start), Value::Int(goal)]) => Value::IntModel(
                     xrack_runtime::scene3d::find_navigation_path(points, links, *start, *goal),
                 ),
                 (
                     NearestReachableWaypoint3D,
-                    [Value::Point3D(position), Value::Float(distance)],
+                    [
+                        Value::Int(start),
+                        Value::Point3D(position),
+                        Value::Float(distance),
+                    ],
                 ) => Value::Int(xrack_runtime::scene3d::nearest_reachable_navigation_point(
                     points, links, *start, *position, *distance,
                 )),

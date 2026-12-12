@@ -792,17 +792,9 @@ impl<'a> Scope<'a> {
                 });
             }
             if owner == "root"
-                && is_window(&self.owners["root"].kind)
-                && matches!(
-                    method,
-                    "minimize"
-                        | "scroll-to-top"
-                        | "maximize"
-                        | "restore"
-                        | "toggle-maximized"
-                        | "set-full-screen"
-                        | "toggle-full-screen"
-                )
+                && crate::builtin_schema::methods::window_methods(&self.owners["root"].kind)
+                    .iter()
+                    .any(|command| command.name == method)
                 && !self.owners["root"].callbacks.contains_key(method)
             {
                 if !self.effects_allowed {
@@ -901,12 +893,10 @@ impl<'a> Scope<'a> {
                 }));
             }
             if self.owners.get(owner).is_some_and(|target| {
-                matches!(
-                    target.kind.as_str(),
-                    "Timer" | "FrameAnimation" | "GameClock"
-                )
-            }) && matches!(method, "start" | "stop" | "restart")
-            {
+                builtins::timer_methods(&target.kind)
+                    .iter()
+                    .any(|command| command.name == method)
+            }) {
                 if !self.effects_allowed {
                     return fail(
                         call.span,
@@ -925,22 +915,23 @@ impl<'a> Scope<'a> {
                     span: call.span,
                 }));
             }
-            if self
-                .owners
-                .get(owner)
-                .is_some_and(|target| target.kind == "StackView")
-                && matches!(
-                    method,
-                    "push" | "pop" | "replace" | "pop-to" | "reset" | "push-pages" | "reset-to"
-                )
-            {
+            if let Some(command) = self.owners.get(owner).and_then(|target| {
+                let kind = ItemKind::from_name(&target.kind)?;
+                if kind != ItemKind::StackView {
+                    return None;
+                }
+                kind.declaration()
+                    .methods
+                    .iter()
+                    .find(|command| command.name == method)
+            }) {
                 if !self.effects_allowed {
                     return fail(
                         call.span,
                         "stack navigation is not allowed in a pure callback",
                     );
                 }
-                let expected = usize::from(method != "pop");
+                let expected = command.parameters.len();
                 if call.arguments.len() != expected {
                     return fail(
                         call.span,

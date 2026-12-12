@@ -479,12 +479,12 @@ class XRackSurfaceView @JvmOverloads constructor(
         checkUiThread()
         if (Build.VERSION.SDK_INT < 33) return
         systemBack?.close()
-        systemBack = XRackSystemBack(activity, { this }) { phase ->
+        systemBack = XRackSystemBack(activity) { phase, progress ->
             if (phase == XRackSystemBack.PRESSED) {
                 if (!handleBack()) onUnhandled()
             } else if (handle != 0L) {
-                nativeBackGesture(handle, phase)
-                if (phase == XRackSystemBack.COMMITTED) scheduleFrame()
+                nativeBackGesture(handle, phase, progress)
+                if (phase != XRackSystemBack.STARTED) scheduleFrame()
             }
         }.also { it.update(backMode) }
     }
@@ -1194,7 +1194,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeTakeClipboard(handle: Long): XRackClipboardRequest?
     private external fun nativeFinishClipboard(handle: Long, id: Long, success: Boolean, text: String)
     private external fun nativeBackMode(handle: Long): Int
-    private external fun nativeBackGesture(handle: Long, phase: Int)
+    private external fun nativeBackGesture(handle: Long, phase: Int, progress: Float)
     private external fun nativeHandleBack(handle: Long): Boolean
     private external fun nativeFocus(handle: Long, focused: Boolean)
     private external fun nativeApplicationState(handle: Long, state: Int, notify: Boolean)

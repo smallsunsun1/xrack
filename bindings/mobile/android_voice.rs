@@ -2,7 +2,7 @@ use crate::android_view::jni_result;
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
-    objects::{JClass, JFloatArray, JLongArray, JString},
+    objects::{JClass, JFloatArray, JLongArray, JObject, JString},
     sys::{jint, jlong},
 };
 use std::{
@@ -158,8 +158,10 @@ pub extern "system" fn Java_dev_xrack_platform_XRackVoiceNative_close(
 pub extern "system" fn Java_dev_xrack_platform_XRackVoiceNative_openPlayback<'local>(
     mut env: EnvUnowned<'local>,
     _: JClass<'local>,
+    context: JObject<'local>,
 ) -> jlong {
     env.with_env(|env| -> jni::errors::Result<jlong> {
+        xrack_mobile_voice::register_android_focus(env, &context)?;
         let playback = jni_result(
             env,
             VoicePlaybackWorker::start().map_err(|error| error.to_string()),

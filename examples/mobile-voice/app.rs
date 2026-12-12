@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 use voice_ui::VoiceDemo;
 use xrack_platform_winit::{
     ApplicationState, Desktop, LocalTask, spawn_local,
-    voice::{VoiceCapture, VoicePlaybackWorker},
+    voice::{VoiceCapture, VoiceFrame, VoicePlaybackWorker, VoicePlaybackWrite},
 };
 
 mod note;
@@ -12,8 +12,34 @@ xrack_platform_winit::mobile_main!(setup);
 #[derive(Default)]
 struct Session {
     capture: Option<Rc<VoiceCapture>>,
-    playback: Option<VoicePlaybackWorker>,
+    playback: Option<Loopback>,
     task: Option<LocalTask<()>>,
+}
+
+struct Loopback {
+    worker: VoicePlaybackWorker,
+    playing: bool,
+}
+
+impl Loopback {
+    fn write(&mut self, frame: &VoiceFrame) -> Result<bool, String> {
+        if self.worker.push(frame).map_err(|error| error.to_string())?
+            == VoicePlaybackWrite::Stopped
+        {
+            return Err("Playback interrupted".into());
+        }
+        if !self.playing
+            && self
+                .worker
+                .played_samples()
+                .map_err(|error| error.to_string())?
+                > 0
+        {
+            self.playing = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 fn setup(desktop: &Desktop) -> Result<(), String> {
@@ -60,16 +86,29 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
             return;
         };
         let mut state = loopback_session.borrow_mut();
-        if state.task.is_none() || state.playback.is_some() {
+        if state.capture.is_none() || state.playback.is_some() {
             return;
         }
         match VoicePlaybackWorker::start() {
             Ok(playback) => {
-                state.playback = Some(playback);
+                state.playback = Some(Loopback {
+                    worker: playback,
+                    playing: false,
+                });
                 ui.set_loopback(true);
                 ui.set_playback_status("Opening playback".into());
             }
             Err(error) => ui.set_playback_status(error.to_string()),
+        }
+    });
+
+    let loopback_session = session.clone();
+    let loopback_ui = weak.clone();
+    ui.on_stop_loopback(move || {
+        loopback_session.borrow_mut().playback.take();
+        if let Some(mut ui) = loopback_ui.upgrade() {
+            ui.set_loopback(false);
+            ui.set_playback_status("Playback stopped".into());
         }
     });
 
@@ -92,26 +131,27 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                 running.borrow_mut().capture = Some(capture.clone());
                 let mut packets = 0_i64;
                 let mut peak = 0.0_f32;
-                let mut reported_playback = false;
                 while let Some(frame) = capture.recv().await.map_err(|error| error.to_string())? {
                     packets = packets.saturating_add(1);
-                    let consumed = {
-                        let session = running.borrow();
-                        if let Some(playback) = &session.playback {
-                            playback.push(&frame).map_err(|error| error.to_string())?;
-                            playback
-                                .played_samples()
-                                .map_err(|error| error.to_string())?
-                                > 0
-                        } else {
-                            false
+                    let output = running
+                        .borrow_mut()
+                        .playback
+                        .as_mut()
+                        .map(|playback| playback.write(&frame));
+                    match output {
+                        Some(Err(message)) => {
+                            running.borrow_mut().playback.take();
+                            if let Some(mut ui) = weak.upgrade() {
+                                ui.set_loopback(false);
+                                ui.set_playback_status(message);
+                            }
                         }
-                    };
-                    if consumed && !reported_playback {
-                        reported_playback = true;
-                        if let Some(mut ui) = weak.upgrade() {
-                            ui.set_playback_status("Playing PCM".into());
+                        Some(Ok(true)) => {
+                            if let Some(mut ui) = weak.upgrade() {
+                                ui.set_playback_status("Playing PCM".into());
+                            }
                         }
+                        _ => {}
                     }
                     for sample in frame.samples {
                         peak = peak.max(sample.abs());

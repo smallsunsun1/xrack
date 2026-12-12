@@ -56,7 +56,7 @@ void GeometryFunctionOp::getEffects(
       getValue() == "tile-flow-field" || getValue() == "tile-plan-traffic" ||
       getValue() == "tile-reach-costs" ||
       getValue() == "tile-visible-cells" ||
-      getValue() == "find-navigation-path-3d")
+      getValue() == "plan-navigation-traffic-3d" || getValue() == "find-navigation-path-3d")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   if (getValue() == "tile-visibility-path" || getValue() == "tile-visible-cells" ||
       getValue() == "tile-fog-texture" || getValue() == "tile-line-of-sight" ||

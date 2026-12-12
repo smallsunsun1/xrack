@@ -14,6 +14,7 @@ use xrack_ir::semantic::{
 };
 use xrack_syntax::ast::{Parameter, Type};
 use xrack_syntax::builtins::ItemKind;
+use xrack_syntax::property::PropertyId as Prop;
 
 /// Check element interfaces against the same rules used to lower XR source.
 pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
@@ -140,6 +141,14 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         record_combo: bool,
     ) -> Result<(), String> {
         let name = op.attr("name")?;
+        let invalid_property = || {
+            if op.kind() == OperationKind::StateSet {
+                at(op, &format!("state cannot override `{kind}.{name}`"))
+            } else {
+                at(op, &format!("unknown property `{kind}.{name}`"))
+            }
+        };
+        let id = Prop::parse(name).ok_or_else(invalid_property)?;
         // Native verification checks the direct TableRow scope.
         let expected = if op.kind() == OperationKind::StateSet {
             if !item_visual_state_target(source_kind) {
@@ -148,13 +157,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                     "state targets must be visual elements or component instances",
                 ));
             }
-            item_state_property(source_kind, name)
-                .ok_or_else(|| at(op, &format!("state cannot override `{kind}.{name}`")))?
-        } else if name == "clipboard-text" {
+            item_state_property(source_kind, name).ok_or_else(invalid_property)?
+        } else if id == Prop::CLIPBOARD_TEXT {
             Type::String
         } else {
-            item_builtin_property(source_kind, name)
-                .ok_or_else(|| at(op, &format!("unknown property `{kind}.{name}`")))?
+            item_builtin_property(source_kind, name).ok_or_else(invalid_property)?
         };
         let actual = op
             .operand(operand)
@@ -167,8 +174,8 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 kind,
                 ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
             ) && record_combo
-                && name == "current-value"
-                || name == "model"
+                && id == Prop::CURRENT_VALUE
+                || id == Prop::MODEL
                     && matches!(
                         kind,
                         ItemKind::ComboBox
@@ -181,91 +188,91 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::Rectangle
                     && matches!(
-                        name,
-                        "canvas-commands"
-                            | "canvas-request-commands"
-                            | "canvas-request-sources"
-                            | "canvas-image-requests"
+                        id,
+                        Prop::CANVAS_COMMANDS
+                            | Prop::CANVAS_REQUEST_COMMANDS
+                            | Prop::CANVAS_REQUEST_SOURCES
+                            | Prop::CANVAS_IMAGE_REQUESTS
                     )
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::FocusScope
-                    && name == "game-actions"
+                    && id == Prop::GAME_ACTIONS
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::CustomRender
-                    && name == "shader-uniforms"
+                    && id == Prop::SHADER_UNIFORMS
                     && matches!(actual, Type::Record(_))
                 || matches!(
                     kind,
                     ItemKind::Model3D | ItemKind::Path3D | ItemKind::Decal3D
-                ) && name == "material"
+                ) && id == Prop::MATERIAL
                     && actual == Type::MeshMaterial3D
                 || kind == ItemKind::Path3D
-                    && (name == "path-points" && matches!(actual, Type::RecordList(_))
-                        || name == "material" && matches!(actual, Type::Record(_)))
+                    && (id == Prop::PATH_POINTS && matches!(actual, Type::RecordList(_))
+                        || id == Prop::MATERIAL && matches!(actual, Type::Record(_)))
                 || kind == ItemKind::Decal3D
-                    && name == "material"
+                    && id == Prop::MATERIAL
                     && matches!(actual, Type::Record(_))
                 || matches!(
-                    (kind, name),
-                    (ItemKind::Camera3D, "camera-projection")
-                        | (ItemKind::RigidBody3D, "inertia-matrix")
+                    (kind, id),
+                    (ItemKind::Camera3D, Prop::CAMERA_PROJECTION)
+                        | (ItemKind::RigidBody3D, Prop::INERTIA_MATRIX)
                         | (
                             ItemKind::RigidBody3D | ItemKind::CharacterController3D,
-                            "physics-material"
+                            Prop::PHYSICS_MATERIAL
                         )
                 ) && matches!(actual, Type::Record(_))
                 || kind == ItemKind::Model3D
                     && matches!(
-                        name,
-                        "geometry"
-                            | "morph-weights"
-                            | "material"
-                            | "material-slots"
-                            | "instance-data"
-                            | "random-instances"
+                        id,
+                        Prop::GEOMETRY
+                            | Prop::MORPH_WEIGHTS
+                            | Prop::MATERIAL
+                            | Prop::MATERIAL_SLOTS
+                            | Prop::INSTANCE_DATA
+                            | Prop::RANDOM_INSTANCES
                     )
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::Model3D
                     && matches!(
-                        name,
-                        "animation-layers"
-                            | "animation-node-overrides"
-                            | "skin-joints"
-                            | "imported-camera-overrides"
-                            | "imported-light-overrides"
+                        id,
+                        Prop::ANIMATION_LAYERS
+                            | Prop::ANIMATION_NODE_OVERRIDES
+                            | Prop::SKIN_JOINTS
+                            | Prop::IMPORTED_CAMERA_OVERRIDES
+                            | Prop::IMPORTED_LIGHT_OVERRIDES
                     )
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::SceneView3D
-                    && name == "model"
+                    && id == Prop::MODEL
                     && actual == Type::SceneModel3D
                 || matches!(
                     kind,
                     ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D
-                ) && name == "preload-textures"
+                ) && id == Prop::PRELOAD_TEXTURES
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::SceneView3D
                     && matches!(
-                        name,
-                        "environment-settings"
-                            | "environment-sky"
-                            | "skybox-sky"
-                            | "scissor-rect"
-                            | "render-models"
-                            | "scene-effect-uniforms"
+                        id,
+                        Prop::ENVIRONMENT_SETTINGS
+                            | Prop::ENVIRONMENT_SKY
+                            | Prop::SKYBOX_SKY
+                            | Prop::SCISSOR_RECT
+                            | Prop::RENDER_MODELS
+                            | Prop::SCENE_EFFECT_UNIFORMS
                     )
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::SceneView3D
                     && matches!(
-                        name,
-                        "lights"
-                            | "reflection-probes"
-                            | "fog-volumes"
-                            | "scene-effects"
-                            | "scene-captures"
-                            | "section-planes"
-                            | "particle-emitters"
-                            | "particle-instance-models"
-                            | "particle-affectors"
+                        id,
+                        Prop::LIGHTS
+                            | Prop::REFLECTION_PROBES
+                            | Prop::FOG_VOLUMES
+                            | Prop::SCENE_EFFECTS
+                            | Prop::SCENE_CAPTURES
+                            | Prop::SECTION_PLANES
+                            | Prop::PARTICLE_EMITTERS
+                            | Prop::PARTICLE_INSTANCE_MODELS
+                            | Prop::PARTICLE_AFFECTORS
                     )
                     && matches!(actual, Type::RecordList(_)));
         if actual == expected

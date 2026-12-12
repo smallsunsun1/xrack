@@ -83,7 +83,12 @@ private func audioLifecycleFixture(component: XRackComponent, routeChanges: Bool
         }, for: .touchUpInside)
         controls = [interrupt]
     }
+    // XRackView fills the remaining space and has no intrinsic height.
+    // Size the native controls so they cannot expand to cover the surface.
     let layout = UIStackView(arrangedSubviews: controls)
+    for control in controls {
+        control.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    }
     layout.addArrangedSubview(XRackView(component: component))
     layout.axis = .vertical
     layout.translatesAutoresizingMaskIntoConstraints = false
@@ -458,6 +463,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var webUpdates: Task<Void, Never>?
     private var voiceCapture: XRackVoiceCapture?
     private var voicePlayback: XRackVoicePlayback?
+    private var reportedPlayback = false
     private var voiceTask: Task<Void, Never>?
     private var voiceRecorder: XRackVoiceRecorder?
     private var voiceNote: URL?
@@ -2271,7 +2277,13 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func showVoiceCapture(in window: UIWindow, module: URL, interface: URL) throws {
         let component = try XRackComponent(module: module, interface: interface, exportedName: "VoiceDemo")
-        let controller = XRackViewController(component: component)
+        let arguments = ProcessInfo.processInfo.arguments
+        let controller: UIViewController
+        if arguments.contains("--audio-interruption") || arguments.contains("--audio-route") {
+            controller = audioLifecycleFixture(component: component, routeChanges: arguments.contains("--audio-route"))
+        } else {
+            controller = XRackViewController(component: component)
+        }
         window.rootViewController = controller
         try attachVoiceNotes(component, window: window, controller: controller)
         try component.on("start-input") { [weak self, weak window] owner, _ in
@@ -2301,15 +2313,25 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     try owner?.set("packet-count", to: .int(0))
                     try owner?.set("playback-status", to: .string("Playback idle"))
                     var count: Int64 = 0
-                    var reportedPlayback = false
                     while let frame = try await capture.nextFrame() {
                         guard let owner else { return }
                         count += 1
                         if let playback = self?.voicePlayback {
-                            _ = try playback.enqueue(frame)
-                            if !reportedPlayback, try playback.playedSamples() > 0 {
-                                reportedPlayback = true
-                                try owner.set("playback-status", to: .string("Playing PCM"))
+                            do {
+                                if try playback.enqueue(frame) == .stopped {
+                                    playback.stop()
+                                    self?.voicePlayback = nil
+                                    try owner.set("loopback", to: .bool(false))
+                                    try owner.set("playback-status", to: .string("Playback interrupted"))
+                                } else if self?.reportedPlayback == false, try playback.playedSamples() > 0 {
+                                    self?.reportedPlayback = true
+                                    try owner.set("playback-status", to: .string("Playing PCM"))
+                                }
+                            } catch {
+                                playback.stop()
+                                self?.voicePlayback = nil
+                                try owner.set("loopback", to: .bool(false))
+                                try owner.set("playback-status", to: .string(error.localizedDescription))
                             }
                         }
                         if count == 1 || count.isMultiple(of: 10) {
@@ -2334,11 +2356,19 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             do {
                 self.voicePlayback = try XRackVoicePlayback.start(in: scene)
+                self.reportedPlayback = false
                 try owner.set("loopback", to: .bool(true))
                 try owner.set("playback-status", to: .string("Opening playback"))
             } catch {
                 try owner.set("playback-status", to: .string(error.localizedDescription))
             }
+            return nil
+        }
+        try component.on("stop-loopback") { [weak self] owner, _ in
+            self?.voicePlayback?.stop()
+            self?.voicePlayback = nil
+            try owner.set("loopback", to: .bool(false))
+            try owner.set("playback-status", to: .string("Playback stopped"))
             return nil
         }
         try component.on("stop-input") { [weak self] _, _ in

@@ -1,0 +1,476 @@
+import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D, AnimationPhaseMarker1D } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationBlendSpaceMotion3D } from "../../crates/xrack/ui/animation_blend3d.xr";
+import { AnimatedSprite2D, SpriteClip2D } from "../../crates/xrack/ui/game2d.xr";
+import { NavigationGrid3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { GamepadInputMapper, GamepadMovement } from "../../crates/xrack/ui/replay.xr";
+
+struct RunKey { action: string, key: string }
+struct RunLamp { unlit: bool }
+struct RunBeacon { x: float, z: float }
+
+export component StrideRun inherits Window {
+    title: "XRack · Stride Run"; width: 936px; height: 536px; background: #0b1624;
+    in property <bool> realtime: true;
+    in-out property <bool> paused: false;
+    out property <int> score: 0;
+    out property <bool> won <- root.score == 3;
+    out property <int> steps: 0;
+    out property <int> contacts: 0;
+    out property <bool> blocked: false;
+    out property <int> waypoints <- Model.count(root.route);
+    out property <bool> navigating <- root.waypoints > 0;
+    out property <point3d> waypoint <- root.next-turn.position;
+    private property <[NavigationPoint3D]> route;
+    private property <NavigationPoint3D> no-turn;
+    private property <NavigationPoint3D> next-turn <- Model.at(root.route, 0, root.no-turn);
+    out property <float> phase <- gait.sample.phase;
+    out property <string> clip <- gait.sample.dominant-clip;
+    out property <bool> ready <- root.body > 0 && drive.sample.valid;
+    out property <point3d> character-center <- root.body > 0 ? Physics3D.position(root.world, root.body) : root.spawn;
+    out property <float> world-x <- root.character-center.x;
+    out property <float> world-z <- root.character-center.z;
+    out property <point2d> map-position <- Point2D.new(root.world-x * 32px, root.world-z * 32px);
+    out property <int> frame-index <- bot.atlas-frame;
+    out property <meshnode3d> visual-root <- Scene3D.scene-node(stage.prepared-model(), "courier", "Courier");
+    out property <vector3d> attempted <- drive.world-delta(Quaternion3D.identity(), root.scale);
+    private property <float> scale: 0.4;
+    private property <float> dt: 1.0 / 30;
+    private property <int> body;
+    private property <int> seed;
+    private property <point3d> spawn: Point3D.new(1.25, 0.406, 3.75);
+    private property <point3d> goal;
+    private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, 0, 0), root.dt);
+    private property <string> rig: @mesh-url("assets/stride-bot.gltf");
+    private property <[RunBeacon]> beacons: [
+        RunBeacon { x: 1.25, z: 1.25 }, RunBeacon { x: 6.75, z: 1.25 }, RunBeacon { x: 6.75, z: 3.75 },
+    ];
+    private property <RunBeacon> missing;
+    private property <RunBeacon> next <- Model.at(root.beacons, root.score, root.missing);
+    private property <color> signal <- root.won ? #6be4c9 : root.blocked ? #ff996d : #ffcb79;
+    private property <string> message <- root.won ? "Route complete" : root.blocked ? "Path blocked"
+        : root.navigating ? "In transit" : "Choose a target";
+    private property <int> key-x <- keys.action-axis("left", "right");
+    private property <int> key-z <- keys.action-axis("up", "down");
+    private property <bool> manual <- root.key-x != 0 || root.key-z != 0
+        || controls.movement.x != 0 || controls.movement.y != 0;
+    private property <bool> moving <- root.navigating || root.manual;
+
+    grid := NavigationGrid3D {
+        world <- root.world; ignore-body <- root.body;
+        origin: Point3D.new(0, 0.6, 0); columns: 8; rows: 5; probe-depth: 1;
+        radius: 0.22; segment-height: 0.36; clearance: 0.025;
+    }
+    gait := AnimationBlendSpace2D {
+        markers: [AnimationPhaseMarker1D { name: "left", phase: 0.25 },
+                  AnimationPhaseMarker1D { name: "right", phase: 0.75 }];
+        marker-reached(mark, reverse) => {
+            if gait.sample.dominant-clip != "Idle" && root.contacts < 9223372036854775807 {
+                root.contacts += 1;
+            }
+        }
+    }
+    drive := AnimationBlendSpaceMotion3D { source <- root.rig; step <- gait.last-step; }
+    controls := GamepadInputMapper { movement-mode: GamepadMovement::XY; }
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        controls.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+    }
+
+    callback initialize() -> bool => {
+        let configured = gait.configure([
+            AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
+            AnimationBlendPoint2D { x: 0, y: -1, clip: "TravelBack", cycle-seconds: 1.2 },
+            AnimationBlendPoint2D { x: 1, y: 0, clip: "TravelRight", cycle-seconds: 1 },
+            AnimationBlendPoint2D { x: 0, y: 1, clip: "TravelForward", cycle-seconds: 0.8 },
+            AnimationBlendPoint2D { x: -1, y: 0, clip: "TravelLeft", cycle-seconds: 1 },
+        ], [
+            AnimationBlendTriangle2D { a: 0, b: 1, c: 2 }, AnimationBlendTriangle2D { a: 0, b: 2, c: 3 },
+            AnimationBlendTriangle2D { a: 0, b: 3, c: 4 }, AnimationBlendTriangle2D { a: 0, b: 4, c: 1 },
+        ]);
+        Physics3D.clear(root.world);
+        Physics3D.add-box(root.world, Point3D.new(4, -0.1, 2.5), Vector3D.new(8, 0.2, 5), 0, 0.5, 0);
+        Physics3D.add-box(root.world, Point3D.new(4, 0.5, 3), Vector3D.new(2, 1, 2), 0, 0.5, 0);
+        for side in 2 {
+            Physics3D.add-box(root.world, Point3D.new(-0.1 + side * 8.2, 0.5, 2.5), Vector3D.new(0.2, 1, 5), 0, 0.5, 0);
+            Physics3D.add-box(root.world, Point3D.new(4, 0.5, -0.1 + side * 5.2), Vector3D.new(8, 1, 0.2), 0, 0.5, 0);
+        }
+        root.body = Physics3D.add-character(root.world, root.spawn, 0.22, 0.36);
+        configured && root.body > 0 && Physics3D.step(root.world) && grid.bake() && gait.advance(0, 0, 0) && drive.sample.valid
+    }
+    callback restart() -> bool => {
+        let ok = root.initialize();
+        if ok {
+            root.score = 0; root.steps = 0; root.contacts = 0; root.route = []; root.blocked = false;
+            root.paused = false; root.seed = 0; gait.phase = 0; gait.advance(0, 0, 0); clock.restart();
+        }
+        ok
+    }
+    pure function on-board(x: float, z: float) -> bool { x >= 0 && z >= 0 && x <= 8 && z <= 5 }
+    callback target(x: float, z: float) -> bool => {
+        let valid = !root.won && root.on-board(x, z) && (root.body > 0 || root.initialize());
+        let destination = Point3D.new(x, 0, z);
+        let empty: [NavigationPoint3D] = [];
+        let path = valid ? grid.plan(root.character-center, destination) : empty;
+        if !Model.is-empty(path) {
+            root.goal = destination;
+            root.route = path;
+            root.blocked = false;
+        } else if valid && !root.navigating { root.blocked = true; }
+        !Model.is-empty(path)
+    }
+    pure function leg-start(index: int) -> point3d {
+        let previous = Model.at(root.route, index - 1, root.no-turn);
+        index == 0 ? root.character-center : previous.position
+    }
+    pure function leg-point(index: int, t: float) -> point3d {
+        let a = root.leg-start(index);
+        let b = Model.at(root.route, index, root.no-turn);
+        Point3D.new(a.x + (b.position.x - a.x) * t, 0.027, a.z + (b.position.z - a.z) * t)
+    }
+    pure function leg-length(index: int) -> float {
+        let a = root.leg-start(index);
+        let b = Model.at(root.route, index, root.no-turn);
+        Math.hypot(b.position.x - a.x, b.position.z - a.z)
+    }
+    pure function leg-angle(index: int) -> float {
+        let a = root.leg-start(index);
+        let b = Model.at(root.route, index, root.no-turn);
+        Math.to-degrees(Math.atan2(b.position.z - a.z, b.position.x - a.x))
+    }
+    callback target-scene(point: point2d) -> bool => {
+        let hit = Scene3D.plane-hit(stage.screen-ray(point), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
+        root.snap(point, false, hit.valid, hit.position.x, hit.position.z)
+    }
+    callback snap(point: point2d, map: bool, valid: bool, x: float, z: float) -> bool => {
+        let destination = root.nearest(point, map);
+        destination.x > 0 ? root.target(destination.x, destination.z) : valid && root.target(x, z)
+    }
+    private property <RunBeacon> selected;
+    callback nearest(point: point2d, map: bool) -> RunBeacon => {
+        root.selected = root.missing;
+        for beacon in root.beacons {
+            let p = stage.project(Point3D.new(beacon.x, 0.28, beacon.z));
+            let center = map ? Point2D.new(beacon.x * 32px, beacon.z * 32px) : p.point;
+            if Math.hypot((point.x - center.x) / 1px, (point.y - center.y) / 1px) <= (map ? 14 : 32) {
+                root.selected = beacon;
+            }
+        }
+        root.selected
+    }
+    pure function projected(x: float, z: float) -> point2d {
+        let p = stage.project(Point3D.new(x, 0, z));
+        p.point
+    }
+    callback stop() => {
+        root.route = [];
+        if root.body > 0 { gait.advance(0, 0, 0); }
+    }
+
+    // Feed only the current animation delta to the character. Never accumulate
+    // rejected movement while walking into a barrier.
+    callback move(x: float, z: float) -> bool => {
+        let norm = Math.max(1.0, Math.abs(x) + Math.abs(z));
+        let can-move = root.body > 0 && !root.won && Math.is-finite(norm) && Math.is-finite(x) && Math.is-finite(z)
+            && root.steps < 9223372036854775807;
+        let advanced = can-move && gait.advance(x / norm, z / norm, root.dt) && drive.sample.valid;
+        let delta = root.attempted;
+        let before = root.character-center;
+        let ok = advanced && Physics3D.set-character-movement(root.world, root.body,
+            Vector3D.new(delta.x / root.dt, 0, delta.z / root.dt)) && Physics3D.step(root.world);
+        if ok {
+            root.steps += 1;
+            let after = root.character-center;
+            let moved = Math.hypot(after.x - before.x, after.z - before.z);
+            root.blocked = Physics3D.character-hit-wall(root.world, root.body) && moved < 0.0001;
+            if Math.hypot(after.x - root.next.x, after.z - root.next.z) < 0.28 { root.score += 1; }
+            if root.blocked || root.won { root.stop(); }
+            else if root.navigating && Math.hypot(root.waypoint.x - after.x, root.waypoint.z - after.z) < 0.04 {
+                Model.remove(root.route, 0);
+                if !root.navigating { root.stop(); }
+            }
+        }
+        ok
+    }
+    callback advance() -> bool => {
+        let keyboard = root.key-x != 0 || root.key-z != 0;
+        if root.manual { root.route = []; }
+        else if root.navigating && Math.hypot(root.waypoint.x - root.world-x, root.waypoint.z - root.world-z) < 0.04 {
+            Model.remove(root.route, 0);
+            if !root.navigating { root.stop(); }
+        }
+        let x = root.waypoint.x - root.world-x;
+        let z = root.waypoint.z - root.world-z;
+        let span = Math.max(0.001, Math.abs(x) + Math.abs(z));
+        let dx = keyboard ? root.key-x : root.navigating ? x / span : controls.movement.x;
+        let dz = keyboard ? root.key-z : root.navigating ? z / span : controls.movement.y;
+        root.moving ? root.move(dx, dz) : false
+    }
+    clock := GameClock {
+        steps-per-second: 30;
+        initial-tick <- root.seed;
+        running <- root.body == 0 || (root.realtime && !root.paused && !root.won && (root.moving || root.clip != "Idle"));
+        step(delta, elapsed, tick) => {
+            if root.body == 0 { root.initialize(); }
+            else if root.moving { root.advance(); }
+            else { root.stop(); }
+        }
+    }
+
+    // Save only XZ corners. The final destination is already in the header.
+    private property <[string]> archive;
+    private property <[NavigationPoint3D]> restored;
+    callback export-save() -> [string] => {
+        let empty: [string] = [];
+        root.archive = root.ready ? [
+            "stride-run/2", Strings.format("{}", root.world-x), Strings.format("{}", root.world-z),
+            Strings.format("{}", root.phase), Strings.format("{}", root.score), Strings.format("{}", root.steps),
+            Strings.format("{}", root.contacts), root.paused ? "pause" : "play",
+            root.navigating ? "go" : root.blocked ? "blocked" : "idle",
+            Strings.format("{}", root.goal.x), Strings.format("{}", root.goal.z),
+            Strings.format("{}", gait.sample.x), Strings.format("{}", gait.sample.y),
+            Strings.format("{}", root.character-center.y),
+        ] : empty;
+        for turn[i] in root.route {
+            if root.ready && i + 1 < root.waypoints {
+                Model.append(root.archive, Strings.format("{}", turn.position.x));
+                Model.append(root.archive, Strings.format("{}", turn.position.z));
+            }
+        }
+        let result = root.archive;
+        root.archive = [];
+        result
+    }
+
+    // Re-sample heights and require a direct, supported sweep for every saved
+    // leg. Never teleport the actor or replace the old route on partial success.
+    callback restore-route(tokens: [string], origin: point3d, destination: point3d) -> [NavigationPoint3D] => {
+        root.restored = [];
+        let corners = (Model.count(tokens) - 14) / 2;
+        for i in corners + 1 {
+            if i == Model.count(root.restored) {
+                let previous = Model.at(root.restored, i - 1, root.no-turn);
+                let x = Strings.to-float(Model.at(tokens, 14 + i * 2, ""), -1);
+                let z = Strings.to-float(Model.at(tokens, 15 + i * 2, ""), -1);
+                let target = i == corners ? destination : Point3D.new(x, 0, z);
+                let start = i == 0 ? origin : previous.position;
+                let leg = grid.plan(start, target);
+                if Model.count(leg) == 1 { Model.append(root.restored, Model.at(leg, 0, root.no-turn)); }
+            }
+        }
+        let empty: [NavigationPoint3D] = [];
+        let result = Model.count(root.restored) == corners + 1 ? root.restored : empty;
+        root.restored = [];
+        result
+    }
+    pure function clear(x: float, z: float) -> bool {
+        let gap = Math.hypot(Math.max(0, Math.abs(x - 4) - 1), Math.max(0, Math.abs(z - 3) - 1));
+        x >= 0.2199 && z >= 0.2199 && x <= 7.7801 && z <= 4.7801 && gap >= 0.2199
+    }
+    callback import-save(tokens: [string]) -> bool => {
+        let x = Strings.to-float(Model.at(tokens, 1, ""), -1);
+        let z = Strings.to-float(Model.at(tokens, 2, ""), -1);
+        let phase = Strings.to-float(Model.at(tokens, 3, ""), -1);
+        let score = Strings.to-int(Model.at(tokens, 4, ""), -1);
+        let steps = Strings.to-int(Model.at(tokens, 5, ""), -1);
+        let contacts = Strings.to-int(Model.at(tokens, 6, ""), -1);
+        let mode = Model.at(tokens, 7, "");
+        let action = Model.at(tokens, 8, "");
+        let tx = Strings.to-float(Model.at(tokens, 9, ""), -1);
+        let tz = Strings.to-float(Model.at(tokens, 10, ""), -1);
+        let dx = Strings.to-float(Model.at(tokens, 11, ""), 2);
+        let dz = Strings.to-float(Model.at(tokens, 12, ""), 2);
+        let height = Strings.to-float(Model.at(tokens, 13, ""), -1);
+        let legacy = Model.at(tokens, 0, "") == "stride-run/1";
+        let size = Model.count(tokens);
+        let envelope = legacy ? size == 14 : Model.at(tokens, 0, "") == "stride-run/2"
+            && size >= 14 && size % 2 == 0 && size <= 14 + 2 * grid.rows * grid.columns
+            && (action == "go" || size == 14);
+        let valid = envelope
+            && root.clear(x, z) && phase >= 0 && phase < 1 && score >= 0 && score <= 3
+            && steps >= 0 && steps < 9223372036854775807 && contacts >= 0 && contacts <= steps
+            && height >= 0.39 && height <= 0.42
+            && (score != 3 || Math.hypot(x - 6.75, z - 3.75) < 0.28)
+            && (mode == "play" || mode == "pause") && (action == "idle" || score < 3 && (action == "go" || action == "blocked"))
+            && root.on-board(tx, tz) && Math.abs(dx) + Math.abs(dz) <= 1.00000001;
+        let prepared = valid && (root.body > 0 || root.initialize());
+        let origin = Point3D.new(x, height, z);
+        let destination = Point3D.new(tx, 0, tz);
+        let empty: [NavigationPoint3D] = [];
+        let path = prepared && action == "go"
+            ? (legacy ? grid.plan(origin, destination) : root.restore-route(tokens, origin, destination)) : empty;
+        let accepted = prepared && (action != "go" || !Model.is-empty(path))
+            && Physics3D.teleport-character(root.world, root.body, origin);
+        if accepted {
+            gait.phase = phase;
+            gait.advance(dx, dz, 0);
+            root.score = score; root.steps = steps; root.contacts = contacts;
+            root.goal = destination; root.route = path; root.blocked = action == "blocked";
+            root.paused = mode == "pause"; root.seed = steps; clock.restart();
+        }
+        accepted
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- pause-button;
+        game-enabled <- !root.won;
+        game-actions: [
+            RunKey { action: "left", key: "a" }, RunKey { action: "left", key: "ArrowLeft" },
+            RunKey { action: "right", key: "d" }, RunKey { action: "right", key: "ArrowRight" },
+            RunKey { action: "up", key: "w" }, RunKey { action: "up", key: "ArrowUp" },
+            RunKey { action: "down", key: "s" }, RunKey { action: "down", key: "ArrowDown" },
+        ];
+        Rectangle { x: 26px; y: 25px; width: 8px; height: 26px; border-radius: 4px; background: #6ae6cb; }
+        Text { x: 47px; y: 15px; text: "Stride Run"; font-size: 30px; color: #ecf5ff; font-weight: 720; }
+        Text { x: 231px; y: 27px; text: "Collect the amber beacons in order."; font-size: 15px; color: #a6bdd5; }
+        Text { x: 669px; y: 25px; width: 239px; horizontal-alignment: right; font-size: 16px;
+            font-weight: 650; text <- Strings.format("{}  /  3     BEACONS", root.score); color <- root.signal; }
+
+        stage := SceneView3D {
+            x: 20px; y: 73px; width: 588px; height: 392px; camera: "eye"; scene-background: #132438;
+            ambient-intensity: 0.82; scene-tone-map: none; multisampling: true;
+            eye := Camera3D { position: Point3D.new(4, 8.2, 9.3); look-at-point: Point3D.new(4, 0.43, 2.5); orthographic-height: 6.35; }
+            Light3D { kind: "directional"; intensity: 1.6;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(0.55, -0.9, -0.47)); }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(4, -0.21, 2.5); scale: Vector3D.new(8.3, 0.31, 5.3); color: #17283b; }
+            for tile in 40 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(0.5 + tile % 8, -0.067, 0.5 + tile / 8);
+                scale: Vector3D.new(0.987, 0.13, 0.987);
+                color <- (tile % 8 + tile / 8) % 2 == 1 ? #37566c : #304d66;
+            }
+            for side in 2 : Node3D {
+                Model3D { mesh: "primitive:box"; position <- Point3D.new(-0.06 + side * 8.12, 0.024, 2.5);
+                    scale: Vector3D.new(0.09, 0.06, 5.15); color: #75b8c6; }
+                Model3D { mesh: "primitive:box"; position <- Point3D.new(4, 0.024, -0.06 + side * 5.12);
+                    scale: Vector3D.new(8.24, 0.06, 0.09); color: #75b8c6; }
+            }
+            for box in 4 : Node3D {
+                position <- Point3D.new(3.5 + box % 2, 0, 2.5 + box / 2);
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.96, 0.8, 0.96);
+                    position: Point3D.new(0, 0.4, 0); color: #233349; }
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.9, 0.06, 0.9);
+                    position: Point3D.new(0, 0.82, 0); color: #637e98; }
+                for line in 3 : Model3D {
+                    mesh: "primitive:box"; scale: Vector3D.new(0.54, 0.016, 0.072);
+                    position <- Point3D.new(0, 0.854, line * 0.19 - 0.19); color: #283a4e;
+                }
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.5, 0.07, 0.021);
+                    position: Point3D.new(0, 0.49, 0.48); color <- root.blocked ? #ff9773 : #8da7c6;
+                    material: RunLamp { unlit: true }; }
+            }
+            for beacon[i] in root.beacons : Node3D {
+                position <- Point3D.new(beacon.x, 0, beacon.z);
+                Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.045, 0);
+                    scale: Vector3D.new(0.91, 0.09, 0.91); color: #182738; }
+                Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.102, 0);
+                    scale: Vector3D.new(0.82, 0.035, 0.82); material: RunLamp { unlit: true };
+                    color <- i < root.score ? #5ddab4 : i == root.score ? #ffca75 : #7997b4; }
+                Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.135, 0);
+                    scale: Vector3D.new(0.65, 0.035, 0.65); color: #22354a; }
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.49, 0);
+                    scale: Vector3D.new(0.34, 0.34, 0.34);
+                    orientation: Quaternion3D.from-axis-angle(Vector3D.new(0.5, 0, 1), 45);
+                    color <- i == root.score ? #ffb648 : #9db4cf; visible <- i >= root.score; }
+            }
+            for index in 12 : Node3D {
+                visible <- !root.won;
+                position <- Point3D.new(root.next.x, 0.012, root.next.z);
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), index * 30);
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.12, 0.012, 0.04);
+                    position: Point3D.new(0, 0, 0.56); color: #ffcb79; material: RunLamp { unlit: true }; }
+            }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.66, 0.009, 0.46);
+                position <- Point3D.new(root.world-x, 0.015, root.world-z); color: #162636; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.3, 0.014, 0.3); visible <- root.navigating;
+                position <- Point3D.new(root.goal.x, 0.02, root.goal.z); color: #82fae0; material: RunLamp { unlit: true }; }
+            for turn[i] in root.route : Model3D {
+                mesh: "primitive:box"; position <- root.leg-point(i, 0.5);
+                scale <- Vector3D.new(Math.max(0.001, root.leg-length(i)), 0.012, 0.04);
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), -root.leg-angle(i));
+                color: #79eddb; material: RunLamp { unlit: true };
+            }
+            for turn in root.route : Model3D {
+                mesh: "primitive:cylinder"; position <- Point3D.new(turn.position.x, 0.032, turn.position.z);
+                scale: Vector3D.new(0.14, 0.016, 0.14); color: #b7fff4; material: RunLamp { unlit: true };
+            }
+            courier := Model3D {
+                mesh <- root.rig; position <- Point3D.new(root.world-x, 0.025, root.world-z);
+                scale <- Vector3D.new(root.scale, root.scale, root.scale); color: #ffffff;
+                animation-layers <- drive.layers; animation-node-overrides <- drive.overrides;
+            }
+        }
+        Text { x: 41px; y: 91px; text: "CARGO DECK    /    03"; font-size: 12px; font-weight: 650; color: #a8c4d8; }
+        stage-input := TouchArea {
+            x: 20px; y: 73px; width: 588px; height: 392px; cursor-shape: crosshair;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.inside { root.target-scene(Point2D.new(event.x, event.y)); }
+            }
+        }
+
+        Rectangle {
+            x: 626px; y: 73px; width: 290px; height: 392px; border-radius: 15px; background: #132438;
+            Text { x: 17px; y: 14px; text: "ROUTE MAP"; color: #a8c4d8; font-weight: 650; font-size: 12px; }
+            Text { x: 136px; y: 13px; width: 137px; horizontal-alignment: right; color: #83e4ce; font-size: 13px;
+                text <- Strings.format("{}  /  {}", Math.round(root.world-x * 10) / 10.0, Math.round(root.world-z * 10) / 10.0); }
+            Rectangle {
+                x: 17px; y: 44px; width: 256px; height: 160px; background: #0d1d30; border-radius: 6px; clip: true;
+                for column in 7 : Rectangle { x <- (column + 1) * 32px; width: 1px; height: 160px; background: #203448; }
+                for row in 4 : Rectangle { y <- (row + 1) * 32px; width: 256px; height: 1px; background: #203448; }
+                Rectangle { x: 96px; y: 64px; width: 64px; height: 64px; border-radius: 5px; background: #47627e;
+                    for bar in 4 : Rectangle { x: 12px; y <- 11px + bar * 13px; width: 40px; height: 4px; background: #24394f; }
+                }
+                for turn[i] in root.route : Rectangle {
+                    x <- turn.position.x * 32px; y <- turn.position.z * 32px - 1px;
+                    width <- root.leg-length(i) * 32px; height: 2px; background: #79eddb;
+                    transform <- Transform2D.around(Transform2D.rotation(root.leg-angle(i) + 180), Point2D.new(0px, 1px));
+                }
+                for turn in root.route : Rectangle {
+                    x <- turn.position.x * 32px - 3px; y <- turn.position.z * 32px - 3px;
+                    width: 6px; height: 6px; border-radius: 3px; background: #b7fff4;
+                }
+                for beacon[i] in root.beacons : Rectangle {
+                    x <- beacon.x * 32px - 12px; y <- beacon.z * 32px - 12px;
+                    width: 24px; height: 24px; border-radius: 12px; background <- i < root.score ? #5ddab4 : i == root.score ? #ffca75 : #7997b4;
+                    Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                        font-size: 13px; font-weight: 700; color: #0f2234; text <- "" + (i + 1); }
+                }
+                Rectangle { x <- root.goal.x * 32px - 16px; y <- root.goal.z * 32px - 16px;
+                    width: 32px; height: 32px; border-radius: 16px; border-width: 2px; border-color: #ebfff9;
+                    visible <- root.navigating; }
+                bot := AnimatedSprite2D {
+                    x <- root.map-position.x - 16px; y <- root.map-position.y - 16px;
+                    width: 32px; height: 32px; atlas: @image-url("assets/stride-bot.png"); columns: 8; rows: 5;
+                    animation <- root.clip; sample-phase <- root.phase;
+                    clips: [
+                        SpriteClip2D { name: "Idle", frames: [0,1,2,3,4,5,6,7], fps: 4, looping: true },
+                        SpriteClip2D { name: "TravelForward", frames: [8,9,10,11,12,13,14,15], fps: 10, looping: true },
+                        SpriteClip2D { name: "TravelRight", frames: [16,17,18,19,20,21,22,23], fps: 8, looping: true },
+                        SpriteClip2D { name: "TravelBack", frames: [24,25,26,27,28,29,30,31], fps: 7, looping: true },
+                        SpriteClip2D { name: "TravelLeft", frames: [32,33,34,35,36,37,38,39], fps: 8, looping: true },
+                    ];
+                }
+                map-input := TouchArea {
+                    width: 100%; height: 100%; cursor-shape: crosshair;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.up && event.inside { root.snap(Point2D.new(event.x, event.y), true, true, event.x / 32px, event.y / 32px); }
+                    }
+                }
+            }
+            Text { x: 17px; y: 220px; text <- root.paused ? "Paused" : root.message;
+                font-size: 23px; font-weight: 680; color <- root.signal; }
+            Text { x: 17px; y: 261px; color: #c2d8e9; font-size: 13px;
+                text <- root.won ? Strings.format("All signals online in {} steps", root.steps)
+                    : root.blocked ? "Choose a clear spot on the deck."
+                    : root.waypoints == 1 ? "Direct route" : root.waypoints == 2 ? "Route   ·   1 turn left"
+                    : root.navigating ? Strings.format("Route   ·   {} turns left", root.waypoints - 1)
+                    : "Tap the deck or map to move."; }
+            Text { x: 17px; y: 294px; color: #8fadc4; font-size: 13px;
+                text <- Strings.format("{}  ·  Footfalls  {}", root.clip, root.contacts); }
+            pause-button := Button { x: 17px; y: 336px; width: 122px; height: 39px; background: #246f70;
+                text <- root.paused ? "Resume" : "Pause"; enabled <- !root.won; clicked => { root.paused = !root.paused; } }
+            restart-button := Button { x: 151px; y: 336px; width: 122px; height: 39px; background: #304e71;
+                text: "Restart"; clicked => { root.restart(); } }
+        }
+        Text { x: 26px; y: 486px; text: "WASD   /   Arrow keys   /   Left stick"; font-size: 14px; color: #95afc7; }
+        Text { x: 531px; y: 486px; width: 375px; horizontal-alignment: right; font-size: 14px; color: #9bbcd2;
+            text <- root.won ? "Delivery complete" : Strings.format("Next    {}    /    3", root.score + 1); }
+    }
+}

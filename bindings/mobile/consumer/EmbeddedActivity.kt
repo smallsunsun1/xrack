@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -60,6 +61,47 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun Activity.showAudioRouteFixture(view: XRackSurfaceView, testFocus: Boolean = false) {
+    val disconnect = Button(this).apply {
+        setAllCaps(false)
+        text = "Simulate audio unplug"
+        setOnClickListener {
+            // Call the SDK's actual in-process receiver. Android reserves this broadcast for the system.
+            val current = XRackAudioFocus::class.java.getDeclaredField("current").apply { isAccessible = true }
+            val grant = checkNotNull(current.get(null)) { "No active XRack audio focus grant" }
+            val noisy = grant.javaClass.getDeclaredField("noisy").apply { isAccessible = true }
+            val receiver = noisy.get(grant) as BroadcastReceiver
+            receiver.onReceive(this@showAudioRouteFixture, Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        }
+    }
+    setContentView(LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setOnApplyWindowInsetsListener { layout, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            }
+            insets
+        }
+        addView(disconnect)
+        if (testFocus) {
+            addView(Button(this@showAudioRouteFixture).apply {
+                setAllCaps(false)
+                text = "Take audio focus"
+                setOnClickListener {
+                    val manager = checkNotNull(context.getSystemService(AudioManager::class.java))
+                    val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                    check(manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                    manager.abandonAudioFocusRequest(request)
+                }
+            })
+        }
+        addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+    })
+}
 
 open class EmbeddedActivity : Activity() {
     private companion object {
@@ -803,33 +845,6 @@ open class EmbeddedActivity : Activity() {
             }
             addView(probe)
             addView(status)
-            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
-        })
-    }
-
-    private fun showAudioRouteFixture(view: XRackSurfaceView) {
-        val disconnect = Button(this).apply {
-            setAllCaps(false)
-            text = "Simulate audio unplug"
-            setOnClickListener {
-                // Call the SDK's actual in-process receiver. Android reserves this broadcast for the system.
-                val current = XRackAudioFocus::class.java.getDeclaredField("current").apply { isAccessible = true }
-                val grant = checkNotNull(current.get(null)) { "No active XRack audio focus grant" }
-                val noisy = grant.javaClass.getDeclaredField("noisy").apply { isAccessible = true }
-                val receiver = noisy.get(grant) as BroadcastReceiver
-                receiver.onReceive(this@EmbeddedActivity, Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
-            }
-        }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setOnApplyWindowInsetsListener { layout, insets ->
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                }
-                insets
-            }
-            addView(disconnect)
             addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         })
     }

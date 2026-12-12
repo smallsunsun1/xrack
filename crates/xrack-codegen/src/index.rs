@@ -1,6 +1,7 @@
 //! Index component members and visual bindings before emitting methods.
 
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn declared_callbacks(
@@ -73,7 +74,7 @@ impl<'a> Generator<'a> {
                 if op.require_item_kind() == Ok(ItemKind::Flickable)
                     && op
                         .children_of(OperationKind::Bind)
-                        .any(|bind| bind.attr("name") == Ok("bounds-behavior"))
+                        .any(|bind| bind.property_id() == Some(Prop::BOUNDS_BEHAVIOR))
                 {
                     self.viewport_targets.insert(key);
                 }
@@ -86,7 +87,7 @@ impl<'a> Generator<'a> {
                 }
                 if op
                     .children_of(OperationKind::Bind)
-                    .any(|binding| binding.attr("name") == Ok("section-field"))
+                    .any(|binding| binding.property_id() == Some(Prop::SECTION_FIELD))
                 {
                     self.sectioned_lists.insert(key);
                 }
@@ -126,7 +127,7 @@ impl<'a> Generator<'a> {
                 }
                 if op
                     .children_of(OperationKind::Bind)
-                    .any(|binding| binding.attribute("name") == Some("pull-to-refresh"))
+                    .any(|binding| binding.property_id() == Some(Prop::PULL_TO_REFRESH))
                     || op
                         .children_of(OperationKind::Handler)
                         .any(|handler| handler.attribute("name") == Some("refresh-requested"))
@@ -136,8 +137,8 @@ impl<'a> Generator<'a> {
                 if has_editing_finished(op)
                     || op.children_of(OperationKind::Bind).any(|bind| {
                         matches!(
-                            bind.attr("name"),
-                            Ok("persistent-selection" | "game-actions")
+                            bind.property_id(),
+                            Some(Prop::PERSISTENT_SELECTION | Prop::GAME_ACTIONS)
                         )
                     })
                     || op.children_of(OperationKind::Handler).any(|handler| {
@@ -587,7 +588,7 @@ impl<'a> Generator<'a> {
             scope.loaders.insert(owner);
             if element
                 .children_of(OperationKind::Bind)
-                .any(|bind| bind.attribute("name") == Some("source-url"))
+                .any(|bind| bind.property_id() == Some(Prop::SOURCE_URL))
             {
                 scope.external_loaders.insert(owner);
             }
@@ -694,6 +695,7 @@ impl<'a> Generator<'a> {
                 repeat_parameters: scope.row_index.is_some(),
                 hoist_repeat_subexpressions: scope.row_index.is_some(),
                 row_toggle_owner: None,
+                row_delegates: Some(&scope.row_delegates),
                 row_context: false,
                 combo_option: scope.combo_option,
             },

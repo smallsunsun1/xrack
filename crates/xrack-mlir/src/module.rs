@@ -589,6 +589,18 @@ impl<'m> OperationRef<'m> {
         std::str::from_utf8(unsafe { bytes(text) }).ok()
     }
 
+    /// Only call for intrinsic bindings. Instance inputs, callbacks and host
+    /// properties have user-defined names and remain textual.
+    pub fn property_id(self) -> Option<xrack_syntax::property::PropertyId> {
+        xrack_syntax::property::PropertyId::parse(self.attribute("name")?)
+    }
+
+    pub fn require_property_id(self) -> Result<xrack_syntax::property::PropertyId, String> {
+        let name = self.attr("name")?;
+        xrack_syntax::property::PropertyId::parse(name)
+            .ok_or_else(|| format!("unknown visual property `{name}`"))
+    }
+
     pub fn attr(self, name: &str) -> Result<&'m str, String> {
         self.attribute(name)
             .ok_or_else(|| format!("{} missing or invalid `{name}`", self.name()))

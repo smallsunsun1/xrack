@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn control_arms(
@@ -486,7 +487,7 @@ impl<'a> Generator<'a> {
                     Some(ItemKind::TabBar | ItemKind::TabWidget)
                 ) && element
                     .children_of(OperationKind::Bind)
-                    .any(|bind| bind.attribute("name") == Some("reorderable"))
+                    .any(|bind| bind.property_id() == Some(Prop::REORDERABLE))
                 {
                     self.tab_move_arm(element)?
                 } else {
@@ -555,7 +556,7 @@ impl<'a> Generator<'a> {
                     self.element_allows_routed_input(element, path.is_empty(), &projection)?;
                 let delay = element
                     .children_of(OperationKind::Bind)
-                    .find(|binding| binding.attr("name") == Ok("delay"))
+                    .find(|binding| binding.property_id() == Some(Prop::DELAY))
                     .map(|binding| {
                         let value = self.visual_value(binding, &self.visuals)?;
                         Ok::<_, String>(quote!(::core::option::Option::Some(#value)))
@@ -626,7 +627,7 @@ impl<'a> Generator<'a> {
                     let set = self.set_control(element, &quote!(__xr_index))?;
                     let items = if let Some(binding) = element
                         .children_of(OperationKind::Bind)
-                        .find(|binding| binding.attr("name") == Ok("model"))
+                        .find(|binding| binding.property_id() == Some(Prop::MODEL))
                     {
                         let model = self.visual_value(binding, &self.visuals)?;
                         quote! {

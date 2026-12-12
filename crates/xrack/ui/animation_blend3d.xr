@@ -1,5 +1,5 @@
 import { AnimationRootMotion3D, RootMotionPoseOverride3D, RootMotionSample3D, RootMotionTranslationOverride3D } from "animation3d.xr";
-import { AnimationBlendSample2D, AnimationBlendStep1D } from "animation_graph.xr";
+import { AnimationBlendSample2D, AnimationBlendStep1D, AnimationBlendStep2D } from "animation_graph.xr";
 
 export struct BlendedRootMotionSample3D {
     valid: bool, from-clip: string, to-clip: string, from-time: float, to-time: float, weight: float,
@@ -101,5 +101,105 @@ export component AnimationBlendPose3D inherits Rectangle {
 
     pure function layer(clip: string, seconds: float, weight: float) -> AnimationPoseLayer3D {
         AnimationPoseLayer3D { clip: clip, time: root.sample.phase * seconds, weight: weight, mode: "blend" }
+    }
+}
+
+export struct BlendSpaceMotionSample3D {
+    valid: bool, displacement: vector3d, rotation: quaternion3d,
+    pose-translation: vector3d, pose-rotation: quaternion3d, pose-scale: vector3d,
+}
+
+// One accepted AnimationBlendSpace2D advance supplies both the motion interval
+// and the visual pose. Blend per-clip deltas so a change of axes cannot teleport.
+export component AnimationBlendSpaceMotion3D inherits Rectangle {
+    in property <string> source: "";
+    in property <meshasset3d> asset;
+    in property <string> node: "#0";
+    in property <bool> horizontal-only: true;
+    in property <bool> extract-yaw: false;
+    in property <AnimationBlendStep2D> step;
+
+    out property <BlendSpaceMotionSample3D> sample <- root.extract();
+    out property <[AnimationPoseLayer3D]> layers <- root.sample.valid ? pose.layers : root.empty-layers;
+    out property <[RootMotionTranslationOverride3D]> overrides <- root.sample.valid
+        ? [RootMotionTranslationOverride3D { node: root.node, translation: root.sample.pose-translation }]
+        : root.empty-overrides;
+    out property <[RootMotionPoseOverride3D]> pose-overrides <- root.sample.valid && root.extract-yaw
+        ? [RootMotionPoseOverride3D { node: root.node, translation: root.sample.pose-translation,
+            rotation: root.sample.pose-rotation, scale: root.sample.pose-scale }]
+        : root.empty-pose-overrides;
+
+    private property <BlendSpaceMotionSample3D> invalid;
+    private property <RootMotionSample3D> unused;
+    private property <[AnimationPoseLayer3D]> empty-layers;
+    private property <[RootMotionTranslationOverride3D]> empty-overrides;
+    private property <[RootMotionPoseOverride3D]> empty-pose-overrides;
+
+    visible: false;
+
+    pose := AnimationBlendPose3D {
+        source <- root.source; asset <- root.asset; sample <- root.step.sample;
+    }
+    first := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node;
+        clip-name <- root.step.sample.clip-a;
+        horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
+    }
+    second := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node;
+        clip-name <- root.step.sample.clip-b;
+        horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
+    }
+    third := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node;
+        clip-name <- root.step.sample.clip-c;
+        horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
+    }
+
+    pure function mix(a: vector3d, b: vector3d, c: vector3d) -> vector3d {
+        let w = root.step.sample;
+        Vector3D.new(a.x * w.weight-a + b.x * w.weight-b + c.x * w.weight-c,
+            a.y * w.weight-a + b.y * w.weight-b + c.y * w.weight-c,
+            a.z * w.weight-a + b.z * w.weight-b + c.z * w.weight-c)
+    }
+
+    // Match the ordered interpolation of the three full-pose layers.
+    pure function orient(a: quaternion3d, b: quaternion3d, c: quaternion3d) -> quaternion3d {
+        let w = root.step.sample;
+        let ab = w.weight-a + w.weight-b;
+        let pair = w.weight-b == 0 ? a : w.weight-a == 0 ? b : Quaternion3D.slerp(a, b, w.weight-b / ab);
+        ab == 0 ? c : w.weight-c == 0 ? pair : Quaternion3D.slerp(pair, c, w.weight-c)
+    }
+
+    pure function extract() -> BlendSpaceMotionSample3D {
+        let start = root.step.start-phase;
+        let travel = root.step.phase-travel;
+        let w = root.step.sample;
+        let usable = root.step.valid && pose.valid && start >= 0 && start < 1 && Math.is-finite(travel);
+        let a = usable && w.weight-a > 0 ? first.between-phases(start, w.phase, travel) : root.unused;
+        let b = usable && w.weight-b > 0 ? second.between-phases(start, w.phase, travel) : root.unused;
+        let c = usable && w.weight-c > 0 ? third.between-phases(start, w.phase, travel) : root.unused;
+        let valid = usable && (w.weight-a == 0 || a.valid) && (w.weight-b == 0 || b.valid)
+            && (w.weight-c == 0 || c.valid);
+        let delta = root.mix(a.displacement, b.displacement, c.displacement);
+        valid && Math.is-finite(delta.x) && Math.is-finite(delta.y) && Math.is-finite(delta.z)
+            ? BlendSpaceMotionSample3D {
+                valid: true, displacement: delta, rotation: root.orient(a.rotation, b.rotation, c.rotation),
+                pose-translation: root.mix(a.pose-translation, b.pose-translation, c.pose-translation),
+                pose-rotation: root.orient(a.pose-rotation, b.pose-rotation, c.pose-rotation),
+                pose-scale: root.mix(a.pose-scale, b.pose-scale, c.pose-scale),
+            } : root.invalid
+    }
+
+    pure function world-delta(facing: quaternion3d, scale: float) -> vector3d {
+        let d = root.sample.displacement;
+        root.sample.valid && Math.is-finite(scale)
+            ? Quaternion3D.rotate(facing, Vector3D.new(d.x * scale, d.y * scale, d.z * scale))
+            : Vector3D.new(0, 0, 0)
+    }
+
+    pure function map-delta(facing: quaternion3d, units: length) -> vector2d {
+        let d = root.world-delta(facing, 1);
+        Vector2D.new(d.x * units, d.z * units)
     }
 }

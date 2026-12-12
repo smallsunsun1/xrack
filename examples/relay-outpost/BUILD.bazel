@@ -2404,3 +2404,285 @@ rust_test(
         "@crates//:wgpu",
     ],
 )
+
+_STRIDE_MOTION_SOURCES = _BLEND_PLANE_SOURCES + [
+    "//crates/xrack:ui/animation3d.xr",
+    "//crates/xrack:ui/animation_blend3d.xr",
+]
+
+_STRIDE_MOTION_ASSETS = [
+    "assets/motion-courier.gltf",
+    "assets/stride-bot.gltf",
+]
+
+xr_ui_library(
+    name = "stride_motion_probe_ui",
+    src = "stride-motion-probe.xr",
+    assets = _STRIDE_MOTION_ASSETS,
+    sources = _STRIDE_MOTION_SOURCES,
+)
+
+rust_test(
+    name = "stride_motion_test",
+    size = "small",
+    srcs = ["stride_motion_test.rs"],
+    compile_data = ["stride-motion-probe.xr"],
+    data = _STRIDE_MOTION_SOURCES + _STRIDE_MOTION_ASSETS,
+    edition = "2024",
+    deps = [
+        ":stride_motion_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+_STRIDE_RUN_SOURCES = _VECTOR_STRIDE_SOURCES + ["//crates/xrack:ui/game3d.xr"]
+
+xr_ui_library(
+    name = "stride_run_ui",
+    src = "stride-run.xr",
+    assets = _VECTOR_STRIDE_ASSETS,
+    sources = _STRIDE_RUN_SOURCES,
+)
+
+rust_binary(
+    name = "play_stride_run",
+    srcs = ["play_stride_run.rs"],
+    data = _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    deps = [
+        ":stride_run_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+genrule(
+    name = "stride_run_playthrough_source",
+    srcs = _STRIDE_RUN_SOURCES + _VECTOR_STRIDE_ASSETS + ["stride-run.xr", "stride-run.xrtest"],
+    outs = ["stride_run_playthrough.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location stride-run.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "stride_run_playthrough_test",
+    srcs = [":stride_run_playthrough_source"],
+    crate_root = "stride_run_playthrough.rs",
+    data = _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "stride_run_test",
+    size = "small",
+    srcs = ["stride_run_test.rs"],
+    compile_data = ["stride-run.xr"],
+    data = _STRIDE_RUN_SOURCES + _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    deps = [
+        ":stride_run_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "stride_run_gpu_test",
+    size = "medium",
+    srcs = ["stride_run_gpu_test.rs"],
+    compile_data = ["stride-run.xr"],
+    data = _STRIDE_RUN_SOURCES + _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":stride_run_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+exports_files(
+    ["lane-shift.xr", "lane-shift.xrtest"],
+    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+)
+
+_LANE_SHIFT_SOURCES = _NAVIGATION_CHARACTER_SOURCES + ["//crates/xrack:ui/navigation_grid.xr"]
+
+xr_ui_library(
+    name = "lane_shift_ui",
+    src = "lane-shift.xr",
+    sources = _LANE_SHIFT_SOURCES,
+)
+
+rust_binary(
+    name = "play_lane_shift",
+    srcs = ["play_lane_shift.rs"],
+    edition = "2024",
+    deps = [
+        ":lane_shift_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+genrule(
+    name = "lane_shift_playthrough_source",
+    srcs = _LANE_SHIFT_SOURCES + ["lane-shift.xr", "lane-shift.xrtest"],
+    outs = ["lane_shift_playthrough.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location lane-shift.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "lane_shift_playthrough_test",
+    srcs = [":lane_shift_playthrough_source"],
+    crate_root = "lane_shift_playthrough.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "dynamic_grid_probe_ui",
+    src = "dynamic-grid-probe.xr",
+    sources = _NAVIGATION_MESH_SOURCES + ["//crates/xrack:ui/navigation_grid.xr"],
+)
+
+rust_test(
+    name = "lane_shift_test",
+    size = "small",
+    srcs = ["lane_shift_test.rs"],
+    compile_data = ["dynamic-grid-probe.xr", "lane-shift.xr"],
+    data = _LANE_SHIFT_SOURCES,
+    edition = "2024",
+    deps = [
+        ":dynamic_grid_probe_ui",
+        ":lane_shift_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "lane_shift_gpu_test",
+    size = "medium",
+    srcs = ["lane_shift_gpu_test.rs"],
+    compile_data = ["lane-shift.xr"],
+    data = _LANE_SHIFT_SOURCES,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":lane_shift_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+exports_files(
+    ["switchline.xr", "switchline.xrtest"],
+    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+)
+
+_SWITCHLINE_SOURCES = _NAVIGATION_MESH_SOURCES + [
+    "//crates/xrack:ui/navigation_grid.xr",
+    "//crates/xrack:ui/cooperative_grid.xr",
+    "//crates/xrack:ui/cooperative_motion.xr",
+    "//crates/xrack:ui/cooperative_navigation.xr",
+    "//crates/xrack:ui/grid_route.xr",
+    "//crates/xrack:ui/grid_traffic.xr",
+]
+
+xr_ui_library(
+    name = "switchline_ui",
+    src = "switchline.xr",
+    sources = _SWITCHLINE_SOURCES,
+)
+
+rust_binary(
+    name = "play_switchline",
+    srcs = ["play_switchline.rs"],
+    edition = "2024",
+    deps = [
+        ":switchline_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+genrule(
+    name = "switchline_playthrough_source",
+    srcs = _SWITCHLINE_SOURCES + ["switchline.xr", "switchline.xrtest"],
+    outs = ["switchline_playthrough.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location switchline.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "switchline_playthrough_test",
+    srcs = [":switchline_playthrough_source"],
+    crate_root = "switchline_playthrough.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "traffic_graph_probe_ui",
+    src = "traffic-graph-probe.xr",
+    sources = _SWITCHLINE_SOURCES,
+)
+
+rust_test(
+    name = "switchline_test",
+    size = "small",
+    srcs = ["switchline_test.rs"],
+    compile_data = ["traffic-graph-probe.xr", "switchline.xr"],
+    data = _SWITCHLINE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":traffic_graph_probe_ui",
+        ":switchline_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "switchline_gpu_test",
+    size = "medium",
+    srcs = ["switchline_gpu_test.rs"],
+    compile_data = ["switchline.xr"],
+    data = _SWITCHLINE_SOURCES,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":switchline_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

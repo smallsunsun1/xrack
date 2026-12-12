@@ -12,9 +12,9 @@ pub(crate) fn interruption_generation() -> u32 {
     #[cfg(target_os = "ios")]
     // SAFETY: The native implementation reads a process-lifetime atomic counter.
     return unsafe { xrack_audio_sys::xr_audio_interruption_generation() };
-    #[cfg(all(target_os = "android", feature = "ffmpeg"))]
-    return crate::native::android_focus::interruption_generation();
-    #[cfg(not(any(target_os = "ios", all(target_os = "android", feature = "ffmpeg"))))]
+    #[cfg(target_os = "android")]
+    return crate::android_focus::interruption_generation();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     0
 }
 

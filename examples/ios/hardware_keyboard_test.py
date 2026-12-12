@@ -637,7 +637,6 @@ def exercise_stack_edge_feedback(ui: Simulator) -> None:
     # runtime when the Simulator accessibility service has not been enabled.
     ui.simctl("terminate", ui.udid, ui.bundle, check=False)
     ui.simctl("launch", ui.udid, ui.bundle)
-    time.sleep(0.6)
 
     with tempfile.TemporaryDirectory(prefix="xrack-edge-feedback-") as temporary:
         image = Path(temporary) / "screen.bmp"
@@ -669,10 +668,23 @@ def exercise_stack_edge_feedback(ui: Simulator) -> None:
 
             return region(355, 456), region(456, 795)
 
-        root = pixels()
+        # The app may still be displaying the launch screen after simctl
+        # returns. Identify the two fixture backgrounds in BMP byte order.
+        home = bytes.fromhex("ffecdb")
+        details = bytes.fromhex("cee5f5")
+
+        def wait_page(background: bytes) -> tuple[bytes, bytes]:
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                captured = pixels()
+                if captured[1].count(background) > 50_000:
+                    return captured
+                time.sleep(0.15)
+            raise AssertionError(f"Missing page background {background.hex()}")
+
+        root = wait_page(home)
         ui.ui("tap", "86", "96", "--duration", "0.12")
-        time.sleep(0.45)
-        before = pixels()
+        before = wait_page(details)
         assert root[1] != before[1], "Open details did not change the page"
         with ThreadPoolExecutor(max_workers=1) as worker:
             short = worker.submit(
@@ -683,15 +695,31 @@ def exercise_stack_edge_feedback(ui: Simulator) -> None:
                 "48",
                 "424",
                 "--duration",
-                "2.8",
+                "4.5",
                 "--delta",
                 "3",
             )
-            time.sleep(1.4)
-            assert not short.done(), "The gesture finished before sampling the preview"
-            assert pixels()[1] != before[1], (
-                "The active page did not move during the gesture"
-            )
+            # The idb command starts asynchronously. Wait for the first
+            # visible strip of the previous route while the finger is down.
+            revealed = 0
+            while not short.done():
+                moving = pixels()
+                assert moving[0] == before[0], "Back moved content outside the stack"
+                if moving[1] == before[1]:
+                    time.sleep(0.1)
+                    continue
+                revealed = moving[1].count(home)
+                if revealed > 1000 and moving[1].count(details) > 50_000:
+                    if output := os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+                        (Path(output) / "back-preview.bmp").write_bytes(
+                            image.read_bytes()
+                        )
+                    break
+            else:
+                short.result()
+                raise AssertionError(
+                    f"No two-page Back preview, inbox pixels: {revealed}"
+                )
             short.result()
         time.sleep(0.2)
         assert pixels() == before, (

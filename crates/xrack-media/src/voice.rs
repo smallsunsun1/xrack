@@ -1,7 +1,7 @@
 //! Voice I/O with bounded queues for ten-millisecond PCM frames.
 
 pub use crate::MediaError;
-use crate::audio_device::{AudioDevice, PLAYBACK_CHANNELS};
+use crate::audio_device::{AudioDevice, PLAYBACK_CHANNELS, interruption_generation};
 #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 use crate::{
     VideoDecoder,
@@ -422,11 +422,28 @@ fn capture_native(
 /// Plays voice frames on the default output device. Keep this handle alive while playing.
 pub struct VoicePlayback {
     device: AudioDevice<PlaybackQueue>,
+    #[cfg(target_os = "android")]
+    _focus: crate::android_focus::AudioFocusLease,
 }
 
 struct PlaybackQueue {
+    generation: u32,
     samples: Mutex<VecDeque<f32>>,
     played_samples: AtomicU64,
+}
+
+impl PlaybackQueue {
+    fn new(generation: u32) -> Self {
+        Self {
+            generation,
+            samples: Mutex::new(VecDeque::with_capacity(QUEUE_FRAMES * SAMPLES_PER_FRAME)),
+            played_samples: AtomicU64::new(0),
+        }
+    }
+
+    fn interrupted(&self) -> bool {
+        self.generation != interruption_generation()
+    }
 }
 
 /// A voice output queue that can be used by the application's transport worker.
@@ -436,12 +453,28 @@ pub struct VoicePlaybackSender(Weak<PlaybackQueue>);
 impl VoicePlayback {
     /// Open the default output device on the thread that will own it.
     pub fn open() -> Result<Self, MediaError> {
-        let queue = Arc::new(PlaybackQueue {
-            samples: Mutex::new(VecDeque::with_capacity(QUEUE_FRAMES * SAMPLES_PER_FRAME)),
-            played_samples: AtomicU64::new(0),
-        });
+        Self::open_at(interruption_generation())
+    }
+
+    fn open_at(generation: u32) -> Result<Self, MediaError> {
+        #[cfg(target_os = "android")]
+        let focus = crate::android_focus::AudioFocusLease::acquire_voice()
+            .map_err(|error| MediaError(error.into()))?;
+        #[cfg(target_os = "android")]
+        if !focus.is_current() {
+            return Err(MediaError("voice playback lost audio focus".into()));
+        }
+        let queue = Arc::new(PlaybackQueue::new(generation));
+        let device = AudioDevice::open(queue, render_voice)?;
+        if device.state.interrupted() {
+            return Err(MediaError(
+                "voice playback interrupted while opening".into(),
+            ));
+        }
         Ok(Self {
-            device: AudioDevice::open(queue, render_voice)?,
+            device,
+            #[cfg(target_os = "android")]
+            _focus: focus,
         })
     }
 
@@ -451,7 +484,7 @@ impl VoicePlayback {
 }
 
 impl VoicePlaybackSender {
-    /// Add one frame. Returns false when the playback device has closed.
+    /// Returns false after device closure, loss of focus, or output interruption.
     pub fn push(&self, frame: &VoiceFrame) -> bool {
         let Some(queue) = self.0.upgrade() else {
             return false;
@@ -460,6 +493,10 @@ impl VoicePlaybackSender {
             .samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if queue.interrupted() {
+            samples.clear();
+            return false;
+        }
         let excess =
             (samples.len() + SAMPLES_PER_FRAME).saturating_sub(QUEUE_FRAMES * SAMPLES_PER_FRAME);
         samples.drain(..excess);
@@ -475,7 +512,8 @@ impl VoicePlaybackSender {
 
     /// Mono samples consumed by the device callback, excluding silence used on underrun.
     pub fn played_samples(&self) -> Option<u64> {
-        Some(self.0.upgrade()?.played_samples.load(Ordering::Relaxed))
+        let queue = self.0.upgrade()?;
+        (!queue.interrupted()).then(|| queue.played_samples.load(Ordering::Relaxed))
     }
 
     fn clear(&self) {
@@ -505,15 +543,66 @@ enum PlaybackState {
 }
 
 struct PlaybackControl {
+    generation: u32,
     state: Mutex<PlaybackState>,
     changed: Condvar,
 }
 
 impl PlaybackControl {
+    fn interrupted(&self) -> bool {
+        self.generation != interruption_generation()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, PlaybackState> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn run(&self, open: impl FnOnce() -> Result<VoicePlayback, MediaError>) {
+        {
+            let mut state = self.lock();
+            if self.interrupted() || matches!(*state, PlaybackState::Stopped) {
+                *state = PlaybackState::Stopped;
+                return;
+            }
+        }
+        let playback = open();
+        let mut state = self.lock();
+        if self.interrupted() || matches!(*state, PlaybackState::Stopped) {
+            *state = PlaybackState::Stopped;
+            return;
+        }
+        let device = match playback {
+            Ok(device) => device,
+            Err(error) => {
+                *state = PlaybackState::Failed(error);
+                return;
+            }
+        };
+        *state = PlaybackState::Ready(device.sender());
+        while matches!(*state, PlaybackState::Ready(_)) && !self.interrupted() {
+            // An OS interruption may stop the device callbacks entirely. The
+            // worker must release the output even if the transport is idle.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                state = self
+                    .changed
+                    .wait_timeout(state, Duration::from_millis(100))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        *state = PlaybackState::Stopped;
+        drop(state);
+        drop(device);
     }
 }
 
@@ -524,36 +613,24 @@ pub struct VoicePlaybackWorker(Arc<PlaybackControl>);
 impl VoicePlaybackWorker {
     pub fn start() -> Result<Self, MediaError> {
         let control = Arc::new(PlaybackControl {
+            generation: interruption_generation(),
             state: Mutex::new(PlaybackState::Opening),
             changed: Condvar::new(),
         });
         let worker = control.clone();
         std::thread::Builder::new()
             .name("xrack-voice-playback".into())
-            .spawn(move || {
-                let playback = VoicePlayback::open();
-                let mut state = worker.lock();
-                if matches!(*state, PlaybackState::Stopped) {
-                    return;
-                }
-                match playback {
-                    Ok(device) => {
-                        *state = PlaybackState::Ready(device.sender());
-                        let state = worker
-                            .changed
-                            .wait_while(state, |state| matches!(state, PlaybackState::Ready(_)))
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        drop(state);
-                        drop(device);
-                    }
-                    Err(error) => *state = PlaybackState::Failed(error),
-                }
-            })
+            .spawn(move || worker.run(|| VoicePlayback::open_at(worker.generation)))
             .map_err(|error| MediaError(format!("start voice playback thread: {error}")))?;
         Ok(Self(control))
     }
 
+    /// An interrupted stream is terminal. Start a new worker to resume with fresh frames.
     pub fn push(&self, frame: &VoiceFrame) -> Result<VoicePlaybackWrite, MediaError> {
+        if self.0.interrupted() {
+            self.stop();
+            return Ok(VoicePlaybackWrite::Stopped);
+        }
         match &*self.0.lock() {
             PlaybackState::Opening => Ok(VoicePlaybackWrite::Opening),
             PlaybackState::Ready(sender) if sender.push(frame) => Ok(VoicePlaybackWrite::Accepted),
@@ -597,9 +674,19 @@ unsafe extern "C" fn render_voice(user: *mut c_void, output: *mut f32, frames: u
         output.fill(0.0);
         return;
     };
+    if queue.interrupted() {
+        samples.clear();
+        output.fill(0.0);
+        return;
+    }
     let consumed = samples.len().min(frames as usize);
     for stereo in output.as_chunks_mut::<PLAYBACK_CHANNELS>().0 {
         stereo.fill(samples.pop_front().unwrap_or(0.0));
+    }
+    if queue.interrupted() {
+        samples.clear();
+        output.fill(0.0);
+        return;
     }
     queue
         .played_samples
@@ -763,11 +850,59 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_output_discards_the_queue_and_rejects_late_packets() {
+        let previous = interruption_generation().wrapping_sub(1);
+        let queue = Arc::new(PlaybackQueue::new(previous));
+        queue
+            .samples
+            .lock()
+            .unwrap()
+            .extend([0.9; SAMPLES_PER_FRAME]);
+        let sender = VoicePlaybackSender(Arc::downgrade(&queue));
+        let mut output = [1.0; 8];
+        // SAFETY: The queue lives for the callback and the output contains four stereo frames.
+        unsafe {
+            render_voice(
+                Arc::as_ptr(&queue).cast_mut().cast(),
+                output.as_mut_ptr(),
+                4,
+                0,
+            );
+        }
+        assert_eq!(output, [0.0; 8]);
+        assert_eq!(queue.played_samples.load(Ordering::Relaxed), 0);
+        assert!(queue.samples.lock().unwrap().is_empty());
+        let frame = VoiceFrame {
+            sequence: 3,
+            samples: [0.5; SAMPLES_PER_FRAME],
+        };
+        assert!(!sender.push(&frame));
+        let worker = VoicePlaybackWorker(Arc::new(PlaybackControl {
+            generation: previous,
+            state: Mutex::new(PlaybackState::Ready(sender)),
+            changed: Condvar::new(),
+        }));
+        assert_eq!(worker.push(&frame).unwrap(), VoicePlaybackWrite::Stopped);
+        assert_eq!(worker.played_samples().unwrap(), 0);
+        let fresh = Arc::new(PlaybackQueue::new(interruption_generation()));
+        assert!(VoicePlaybackSender(Arc::downgrade(&fresh)).push(&frame));
+        assert_eq!(worker.push(&frame).unwrap(), VoicePlaybackWrite::Stopped);
+    }
+
+    #[test]
+    fn an_interruption_during_startup_cannot_open_an_obsolete_output() {
+        let control = PlaybackControl {
+            generation: interruption_generation().wrapping_sub(1),
+            state: Mutex::new(PlaybackState::Opening),
+            changed: Condvar::new(),
+        };
+        control.run(|| panic!("stale output opened the device"));
+        assert!(matches!(*control.lock(), PlaybackState::Stopped));
+    }
+
+    #[test]
     fn voice_output_is_bounded_and_supplies_stereo_or_silence() {
-        let queue = Arc::new(PlaybackQueue {
-            samples: Mutex::new(VecDeque::new()),
-            played_samples: AtomicU64::new(0),
-        });
+        let queue = Arc::new(PlaybackQueue::new(interruption_generation()));
         let sender = VoicePlaybackSender(Arc::downgrade(&queue));
         for sequence in 0..=QUEUE_FRAMES {
             let frame = VoiceFrame {

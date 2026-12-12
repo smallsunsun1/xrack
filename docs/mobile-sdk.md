@@ -590,25 +590,33 @@ The result reports completed or stopped playback. Calling `stop()` or starting a
 
 ### Microphone Audio Frame
 
-`XRackVoiceCapture` and the independent Rust application to reuse the mobile end for audio acquisition. 480 `Float` samples per frame corresponding to the 10 ms of 48 kHz monosound PCM. Check the frame with a frame number. The teams include a fixed capacity, and when business processes fail to keep pace, they discard audio frames and avoid delays and growth. [Rust Speech Input Interface](desktop.md#mobile-voice-input)
+Kotlin, Swift and Rust use the same 48 kHz mono PCM format. Each `XRackVoiceFrame` contains 480 `Float` samples, or 10 ms of audio. A gap in sequence numbers indicates dropped input. When a reader falls behind, capture drops older frames to bound latency. [Rust voice input](desktop.md#mobile-voice-input)
 
-Android host declared and requested `RECORD_AUDIO` in Manifest, authorized to call `XRackVoiceCapture.start(activity)` on the Activity with window focus. Waiting `nextFrame()` in the co-ordination process. Call `close()` from main line to stop; Returns `null` after readout pending processing. [Android microphone access](https://developer.android.com/training/permissions/requesting)
+On Android, declare and request `RECORD_AUDIO` in the host. Once the activity has focus, call `XRackVoiceCapture.start(activity)` and read frames with `nextFrame()` in a coroutine. Call `close()` on the main thread when done. [Android microphone access](https://developer.android.com/training/permissions/requesting)
 
-iOS host at Info.plist declaration `NSMicrophoneUsageDescription`. Use `XRackMediaPermissions.request(.microphone)` to open the authorization and then call `try XRackVoiceCapture.start(in: scene)` from the active scene. Read audio `try await capture.nextFrame()` in the task, call `stop()` or release the collection object. [Apple mic description](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmicrophoneusagedescription)
+On iOS, add `NSMicrophoneUsageDescription` to the app's `Info.plist`. After `XRackMediaPermissions.request(.microphone)` grants access, call `try XRackVoiceCapture.start(in: scene)` in an active scene and read frames with `try await capture.nextFrame()`. Call `stop()` when done. [Apple microphone usage description](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmicrophoneusagedescription)
 
-Activity or window scene automatically stops when you enter the background, and the business is restarted when you return to the foreground. Apply to pass the frame to the encoder, voice recognition or call transfer layer. Android's `embedded_android_ui_test --test_arg=--voice-capture` and iOS' `make_ios_consumer.py --voice-capture` reuses the same audio interface. Automation at both ends returns to the use of virtual audio equipment to cover frame transfer and stop the process. [Example of microphone](../examples/mobile-voice/voice.xr)
+The SDK stops capture when its activity or window scene enters the background. The reader returns `null` in Kotlin or `nil` in Swift when the stream ends. Returning to the foreground leaves capture stopped. Start a new session from the foreground when the user wants to record again.
 
 ### Record voice notes
 
 After obtaining microphone permission, call `XRackVoiceRecorder.start(activity, destination, maxSeconds)` in Kotlin or `XRackVoiceRecorder.start(in: scene, to: destination, maxSeconds: seconds)` in Swift. Pass a new local file path. The recorder writes 48 kHz, mono, 16-bit PCM WAV and stops when the activity or scene leaves the foreground. Call `stop()` to finish from a button and await `awaitRecording()` before playing or exporting the file. `status()` returns the sample count and indicates whether the file is ready. [Voice notes example](../examples/mobile-voice/README.md)
 
-### Play Speech Frame
+### Play voice frames
 
-Android Call `XRackVoicePlayback.start(activity)`, Swift Call `try XRackVoicePlayback.start(in: scene)`. The device is open on a workspace, and a network or audio task can be called `enqueue(frame)` into 48 kHz monochannel PCM. The device returns `Opening` during startup and returns `Accepted` when ready. A maximum of 12 frames will be retained in the ranks of the units, and priority will be given to keeping up-to-date data in the backlog. Read `playedSamples()` the number of mono-channel samples that have been consumed by the sound callback.
+Use `XRackVoicePlayback.start(activity)` in Kotlin or `try XRackVoicePlayback.start(in: scene)` in Swift. Output alone requires no microphone permission. Call `enqueue(frame)` from a transport task. The worker opens the device asynchronously and keeps up to 12 frames of audio, dropping the oldest samples when full. `playedSamples()` counts the mono samples consumed by the device, excluding silence added during underruns.
 
-The host can hold both the collection and the play handle. Android off play call `close()`, Swift on call `stop()`. New frames will be stopped and queued when both ends enter the background. Microphone authorization is not required for remote audio only. Decoding, distribution packages and dithering buffers are provided by the business layer and the system output route is determined by the platform audio session.
+| Kotlin result | Swift result | What the application should do |
+| --- | --- | --- |
+| `Opening` | `.opening` | The device is starting. Offer the next fresh frame when it arrives. |
+| `Accepted` | `.accepted` | The queue accepted this frame. Continue feeding live audio. |
+| `Stopped` | `.stopped` | Stop feeding this handle. Close it and create a new one to resume. |
 
-The same microphone example is provided **Start local loopback** to deliver the frame to the player. It is recommended to wear headphones on real equipment, to automate the re-use of virtual audio equipment and to accept the number of samples consumed. [Voiceback Ring Example](../examples/mobile-voice/README.md)
+An Android audio focus loss, an iOS audio interruption or removal of the current output invalidates the playback queue. XRack discards pending audio. Regaining focus or reconnecting a headset leaves the old handle stopped. Create a new playback handle after the user chooses to resume. A route notification that leaves the current output connected preserves playback. Device startup errors are reported by the playback API.
+
+Call `close()` on Android or `stop()` on iOS to release playback. The SDK also stops output in the background. Capture and playback have separate lifetimes. Stopping output does not request a microphone stop. The OS can interrupt capture independently. The application supplies transport, decoding and any network jitter buffer.
+
+The [voice example](../examples/mobile-voice/README.md) feeds the captured frames to **Start local loopback**. Use headphones for live testing. The SDK tests use virtual input and output devices.
 
 ### Selected from System Albums
 
@@ -662,7 +670,9 @@ Start with `--ez xrack-native-dialogs true` in the Android consumption example a
 
 ## Restore page state
 
-The host `saveState` selects the public writing properties that you want to save. A list of snapshots that supports boolean values, integers, floating points, strings, integers or strings, as well as a list of famous records and records. Resumes create a new component, write properties after initialization has been completed, and then mounts the host view. Format versions, component names and attribute types are checked before mount. When you encounter an outdated or damaged snapshot, you can follow the applicable migration rules or create a page with a default value.
+`saveState` captures the selected public writable properties by value, including records and lists. Restoration validates the component and the saved schema, creates a new instance and applies the values before mounting the host view. Keep large data in your application storage.
+
+Version 2 snapshots include the types reachable from the selected properties. If an enum changes declaration order, restoration matches variants by name and payload, including enums nested in records and lists. A renamed variant or changed field type makes the snapshot incompatible, even for an empty list. Only the current snapshot format is accepted. On failure, discard the snapshot and start with the component defaults.
 
 Android can be used `Bundle` to transmit small page status when it is reconstructed. Puts the selection, draft or database record ID in the snapshot, and keeps the applied data layer responsible for the sustainability of large data. [Android Page Status](https://developer.android.com/topic/libraries/architecture/views/saving-states-views)
 
@@ -847,7 +857,7 @@ Use `--test_arg=--keyboard-geometry` with the Android system keyboard to compare
 
 Call `XRackSurfaceView.handleBack()` in Kotlin or `XRackView.handleBack()` in Swift. XRack first checks the edit menu and popups, then tries to return to the previous page in the active `StackView`. A popup with `close-on-escape: false` or a page guard that rejects navigation consumes the request. When the stack is at its root and no other control handles Back, the method returns `false` so the native host can handle it.
 
-On Android 13 and later, call `view.installSystemBack(activity) { activity.finishAfterTransition() }`. XRack registers a callback when a Back target is available. On Android 14 and later, a predictive gesture moves and scales the content as you drag. Canceling restores the view. Committing checks the original target and runs the page guard. Disabling animations keeps the gesture available. [Android BackAnimationCallback](https://developer.android.com/reference/android/window/OnBackAnimationCallback) · [Device example](../examples/mobile-back/README.md)
+On Android 13 and later, call `view.installSystemBack(activity) { activity.finishAfterTransition() }`. XRack registers a callback when a Back target is available. On Android 14 and later, the active `StackView` uses predictive Back progress to reveal the preceding page from the touched edge. Controls outside the stack stay in place. Canceling restores the current page. Committing checks the original target and runs the page guard. Disabling animations keeps the gesture available. [Android BackAnimationCallback](https://developer.android.com/reference/android/window/OnBackAnimationCallback) · [Device example](../examples/mobile-back/README.md)
 
 AndroidX `ComponentActivity` hosts can connect `canHandleBack` and `onBackAvailabilityChanged` to their own dispatcher. Enable the callback while XRack can consume Back and let the host handle navigation at the root. [AndroidX custom Back navigation](https://developer.android.com/guide/navigation/navigation-custom-back)
 
@@ -866,7 +876,7 @@ onBackPressedDispatcher.addCallback(this, xrackBack)
 view.onBackAvailabilityChanged = { xrackBack.isEnabled = it }
 ```
 
-On iOS, connect the navigation bar's Back button to `handleBack()`. UIKit also forwards VoiceOver Escape to XRack through `accessibilityPerformEscape()`. Enable interactive navigation with `xrackView.edgeBackEnabled = true` in UIKit or `XRackContent(component, edgeBackEnabled: true)` in SwiftUI. The page follows the leading-edge swipe. Canceling restores its position and committing checks the page guard. At the root, the enclosing `UINavigationController` can handle the gesture. [UIKit gesture priority](https://developer.apple.com/documentation/uikit/uigesturerecognizerdelegate)
+On iOS, connect the navigation bar's Back button to `handleBack()`. UIKit also forwards VoiceOver Escape to XRack through `accessibilityPerformEscape()`. Enable interactive navigation with `xrackView.edgeBackEnabled = true` in UIKit or `XRackContent(component, edgeBackEnabled: true)` in SwiftUI. The leading-edge swipe reveals the preceding page. Canceling preserves the current page and editor. Committing checks the page guard. XRack asks the enclosing `UINavigationController` to wait for XRack's recognizer to decline the gesture, so UIKit can take over at the root. [UIKit gesture priority](https://developer.apple.com/documentation/uikit/uigesturerecognizer/require%28tofail%3A%29)
 
 ```swift
 if !xrackView.handleBack() {

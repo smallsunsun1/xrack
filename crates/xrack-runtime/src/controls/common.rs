@@ -1934,12 +1934,15 @@ impl PageIdentity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct SwipePreviewRequest {
-    from: (usize, PageIdentity),
-    to: (usize, PageIdentity),
+enum SwipePreviewRequest {
+    Neighbor {
+        from: (usize, PageIdentity),
+        to: (usize, PageIdentity),
+    },
+    Back(u64),
 }
 
-/// The host requests one neighboring page for painting during a SwipeView drag.
+/// The host requests one page for painting without activating it.
 #[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct SwipePreviewHandle(Rc<Property<Option<SwipePreviewRequest>>>);
@@ -1961,7 +1964,12 @@ impl PartialEq for SwipePreviewHandle {
 impl SwipePreviewHandle {
     pub fn request(&self, from: (usize, PageIdentity), to: (usize, PageIdentity)) {
         self.0
-            .set_if_changed(Some(SwipePreviewRequest { from, to }));
+            .set_if_changed(Some(SwipePreviewRequest::Neighbor { from, to }));
+    }
+
+    pub fn request_back(&self, revision: u64) {
+        self.0
+            .set_if_changed(Some(SwipePreviewRequest::Back(revision)));
     }
 
     pub fn clear(&self) {
@@ -1969,18 +1977,29 @@ impl SwipePreviewHandle {
     }
 
     fn slot(&self, active: Option<usize>, pages: &[Node]) -> Option<usize> {
-        let request = self.0.get(|| None)?;
+        let SwipePreviewRequest::Neighbor { from, to } = self.0.get(|| None)? else {
+            return None;
+        };
         let available = |(slot, id): &(usize, PageIdentity)| {
             pages.get(*slot).is_some_and(|page| {
                 group_item_available(page, ItemKind::SwipePage)
                     && PageIdentity::of(page, *slot) == *id
             })
         };
-        (active == Some(request.from.0)
-            && request.from.0 != request.to.0
-            && available(&request.from)
-            && available(&request.to))
-        .then_some(request.to.0)
+        (active == Some(from.0) && from.0 != to.0 && available(&from) && available(&to))
+            .then_some(to.0)
+    }
+
+    fn back_slot(&self, node: &Node) -> Option<usize> {
+        let SwipePreviewRequest::Back(revision) = self.0.get(|| None)? else {
+            return None;
+        };
+        let stack = node
+            .stack
+            .as_ref()
+            .filter(|stack| stack.revision() == revision)?;
+        let route = stack.routes().get(stack.depth().checked_sub(2)?)?;
+        node.stack_route_index(route)
     }
 }
 
@@ -2203,6 +2222,33 @@ impl Node {
         &mut self,
         mut mount: impl FnMut(usize, &mut Node) -> Result<(), E>,
     ) -> Result<(), E> {
+        if self.kind == ItemKind::StackView {
+            self.swipe_preview = None;
+            if !self.is_visible() {
+                return Ok(());
+            }
+            let eligible = |page: &Node| page.is_visible() && page.boolean("enabled", true);
+            if let Some(index) = self.stack_page_index()
+                && eligible(&self.children[index])
+            {
+                mount(index, &mut self.children[index])?;
+            }
+            if let Some(index) = self
+                .swipe_preview_handle()
+                .and_then(|handle| handle.back_slot(self))
+                && let Some(mut page) = self
+                    .children
+                    .get(index)
+                    .filter(|page| eligible(page))
+                    .cloned()
+            {
+                mount(index, &mut page)?;
+                self.swipe_preview = Some(Box::new(SwipePreview {
+                    page: Some((index, page)),
+                }));
+            }
+            return Ok(());
+        }
         self.mount_active_swipe_page(&mut mount).transpose()?;
         let active = self.is_visible().then(|| group_index(self)).flatten();
         let mut painted = None;

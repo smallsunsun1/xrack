@@ -511,6 +511,8 @@ public final class XRackView: UIView {
     @MainActor
     private final class EdgeBack: NSObject, UIGestureRecognizerDelegate {
         private weak var view: XRackView?
+        private weak var parentPop: UIGestureRecognizer?
+        private weak var contentPop: UIGestureRecognizer?
         private var direction: Int32 = 0
         private var active = false
 
@@ -547,18 +549,28 @@ public final class XRackView: UIView {
             return active
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            // UIKit decides whether to pop once the XRack recognizer declines the gesture.
+        private func installNavigationPriority() {
+            // UIKit can start its own pop before asking the child's delegate
+            // about conflicts. Establish the ordering before the next touch.
             var responder: UIResponder? = view
             while let current = responder {
                 if let controller = current as? UIViewController,
                    let navigation = (controller as? UINavigationController) ?? controller.navigationController {
-                    return otherGestureRecognizer === navigation.interactivePopGestureRecognizer
+                    if let pop = navigation.interactivePopGestureRecognizer, parentPop !== pop {
+                        pop.require(toFail: recognizer)
+                        parentPop = pop
+                    }
+                    #if compiler(>=6.2)
+                    if #available(iOS 26.0, *),
+                       let pop = navigation.interactiveContentPopGestureRecognizer, contentPop !== pop {
+                        pop.require(toFail: recognizer)
+                        contentPop = pop
+                    }
+                    #endif
+                    return
                 }
                 responder = current.next
             }
-            return false
         }
 
         @objc private func changed(_ gesture: UIPanGestureRecognizer) {
@@ -597,6 +609,7 @@ public final class XRackView: UIView {
             }
             if active && direction != next { cancel() }
             if !recognizer.isEnabled { recognizer.isEnabled = true }
+            installNavigationPriority()
         }
 
         private func finish(commit: Bool) {

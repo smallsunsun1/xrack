@@ -41,6 +41,10 @@ Scene and physics code stays in `xrack-runtime/src/scene3d/`. The hierarchy owns
 
 ## The Item interface for built-in controls
 
+The language surface of a built-in item starts at `ItemKind` and its declaration in `xrack-syntax`. The compiler combines declarations with the semantic rules for shared capabilities and model-dependent properties. `xrack_ir::builtin_schema` builds a `BuiltinSpec` for each requested kind on demand. Completion, hover, signature help and the generated API reference all use these descriptors. The compiler can still validate a single binding without enumerating the entire catalog.
+
+MLIR stores names so files remain portable. The interpreter resolves visual binding names to process-local `PropertyId` values when loading a program. Rust code generation uses the same IDs when choosing the code for a binding. Named user properties, instance inputs and host bindings retain their own names. [How to add a built-in control](development.md#adding-a-built-in-control)
+
 `xrack-layout/src/item/mod.rs` Definition `Item`. Controls provide size, widget placement, drawing requests and special events by `measure`, `arrange`, `paint` and `event`. New built-in controls are registered `item/builtin.rs` by scene node `kind` and the required method is covered by the corresponding module. `item/combo_box.rs` contains an example of four methods used simultaneously. The default is achieved using a common absolute layout and generic drawings.
 
 `Item::layout` Select container algorithms for shared layoutrs. `Item` also provides focus eligibility, hit range and special reading order. For example, the tree control calculation expands or selects the action, enter the router processing focus, scroll and hit the target identification. menu item provides row type and keyboard navigation through `MenuItem`. Drag the control to declare the source or landing role, and capture and cancel are managed by drag session.

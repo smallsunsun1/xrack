@@ -123,7 +123,7 @@ The macro defines a code generation action and a regular `rust_library`. A Rust 
 
 Built-in controls use enum attributes such as `#xr.item_kind<ComboBox>` in the XR dialect. Control IDs and names come from a shared Rust catalog, which also generates the TableGen definitions used for verification and optimization. Loading an older module converts `kind = "ComboBox"` to the enum attribute. User components still reference symbols in the module.
 
-Generated Rust asserts `CODEGEN_ABI_VERSION`, so the compiler and runtime must come from compatible builds. Indexed model projections, fused string concatenation, and 3D sphere queries use their corresponding runtime operations. Scene materials, textures, and slot overrides use version-matched runtime types. Scene projections take models by value. Generated ABI 118 adds tab reselection and dispatches window methods through `WindowLifecycle::request_method`. Bazel regenerates affected UI code. If you build external AOT sources, update the runtime and regenerate them with the matching `xrackc`.
+Generated Rust asserts `CODEGEN_ABI_VERSION`, so the compiler and runtime must come from compatible builds. Indexed model projections, fused string concatenation, and 3D sphere queries use their corresponding runtime operations. Scene materials, textures, and slot overrides use version-matched runtime types. Scene projections take models by value. Generated ABI 119 attaches the stack state and mounts page contents on demand for interactive Back. Bazel regenerates affected UI code. If you build external AOT sources, update the runtime and regenerate them with the matching `xrackc`.
 
 A browser host can call `WindowEffects::collect` for visible timer registrations. On a browser frame notification, build a `FrameTick` from the host clock, collect deliveries with `TimerRegistration::frame_delivery`, and dispatch them. Canvas and `FrameAnimation` callbacks keep the runtime checks for instance identity and registration version. To read pixels or measure text synchronously in a Canvas callback, attach the window context to the delivery with `Renderer::canvas_callback_scope`.
 
@@ -139,9 +139,17 @@ A declaration such as `in-out property <string> draft <-> entry.text;` exposes a
 
 A component instance in a virtual list or grid can link an input to a string item, a whole record, or a record field in a writable model, as in `for task in root.tasks : Editor { draft <-> task.name; }`. Writes find the row by identity and merge into the current record, preserving other fields. Events from an older scene check the row identity after sorting, insertion, deletion, or model replacement. Run `bazel run //examples/stepper:stepper -- --linked` to try cross-component and model row editing.
 
+## Adding a built-in control
+
+1. Give the control a stable ID in `crates/xrack-syntax/src/builtins.rs`. Attach its declaration to the same entry, as in `PageIndicator = 65 => PAGE_INDICATOR`. Keep existing IDs stable.
+2. In `crates/xrack-syntax/src/item_schema.rs` use `builtin_item!` for fixed types, access, event parameters and capabilities. `Binding` accepts an initializer or binding, `TwoWay` also permits a two-way link, and `ReadOnly` describes observable state. Use `STACK_VIEW` as the example for receiver methods. A component with a new ordinary property or event needs no editor name list.
+3. Keep context-dependent rules in `xrack-ir`. For example, a choice control needs the model and its value role to determine a property's type. Shared control families use the same semantic predicates for compilation and discovery. The editor resolves the current document, the active scope and the insertion range. The generated reference uses the same `BuiltinSpec` without a document.
+4. Implement the runtime behavior and any special reads or commands in the execution paths. Register visual behavior through `Item`. Declarations describe an interface and cannot implement a new action or supply its value. Keep names at file and host boundaries. Only specialized dispatch needs a named `PropertyId` constant.
+5. Build the VSIX to generate its TextMate item and type rules directly from the language definitions. To refresh the checked-in grammar for an unpackaged extension, run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update`.
+
 ## Tests
 
-Built-in property completion and the generated reference share the `xrack-ir` property catalog. When adding or removing a public property, update `crates/xrack-ir/src/builtin_properties.rs`. Semantic queries in `semantic.rs` determine which controls own the property, its type, and its binding permissions. `bazel test //crates/xrack-ir:builtin_properties_test //crates/xrack-lsp:xrack_lsp_test` checks catalog coverage and bindable property completion for each control.
+`bazel test //crates/xrack-ir:builtin_properties_test //crates/xrack-lsp:xrack_lsp_test` checks public and internal names, writable and readable properties, event signatures, receiver methods and insertion of binding snippets into real documents. Run `bazel build //site:pages` and check the generated control reference. For a new behavior, also run the interpreter and AOT parity tests below.
 
 `bazel test //crates/xrack-parser:parser_test` compares full AST and diagnostic snapshots collected from the C++ frontend during migration. Tests cover expressions, Unicode, BOM, CRLF, and error recovery. JSON snapshots are used only for regression tests.
 

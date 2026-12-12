@@ -1,6 +1,8 @@
 //! Voice I/O adapters for mobile runtimes with their own async executors.
 
 use std::time::Duration;
+#[cfg(target_os = "android")]
+pub use xrack_media::register_android_focus;
 use xrack_media::voice::CaptureStatus;
 pub use xrack_media::voice::{
     SAMPLE_RATE, SAMPLES_PER_FRAME, VoiceCapture, VoiceFrame, VoicePlaybackWorker,

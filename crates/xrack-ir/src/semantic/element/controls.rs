@@ -3,8 +3,7 @@ use super::super::{
     Diagnostic, ExprKind, LoweredMember, Member, Result, RowTemplate, Scope, Type, ast, builtins,
     control_binding_conflict, expression, expression_as, fail, focus_target_kind, ir,
     is_record_projection, linked_action_owns_property, named_binding, non_exclusive_group,
-    nonvisual_element, picker_popup, row_editor_type, selection_list, text_input, viewport_kind,
-    viewport_offset_property,
+    nonvisual_element, row_editor_type, viewport_kind, viewport_offset_property,
 };
 use super::{BindingTargets, MemberContext};
 impl<'a> MemberContext<'a, '_> {
@@ -453,57 +452,15 @@ impl<'a> MemberContext<'a, '_> {
             }));
             return Ok(());
         }
-        let expected = match (kind, b.name.as_str()) {
-            _ if viewport_offset => Type::Length,
-            (kind, "text") if text_input(kind) => Type::String,
-            ("CheckBox" | "Switch", "checked") | ("Expander", "expanded") => Type::Bool,
-            ("CheckBox", "check-state") => Type::CheckState,
-            (kind, "checked")
-                if matches!(kind, "MenuItem" | "Action" | "DelayButton" | "GroupBox")
-                    || builtins::push_button(kind) =>
-            {
-                Type::Bool
-            }
-            (kind, "open")
-                if matches!(kind, "Dialog" | "Drawer" | "PopupWindow") || picker_popup(kind) =>
-            {
-                Type::Bool
-            }
-            ("TableView" | "StandardTableView", "current-row") => Type::Int,
-            (kind, "current-key") if kind == "TreeView" || selection_list(kind) => Type::Int,
-            ("SwipeDelegate", "open-side") => Type::SwipeSide,
-            ("Timer" | "FrameAnimation" | "GameClock", "running") => Type::Bool,
-            ("SecondaryWindow", "visible") => Type::Bool,
-            ("PageIndicator" | "Tumbler" | "PathView", "current-index") => Type::Int,
-            ("Calendar" | "MonthGrid", "date" | "display-month") | ("DatePickerPopup", "date") => {
-                Type::Date
-            }
-            ("TimePicker" | "TimePickerPopup", "time") => Type::Time,
-            ("ColorPickerPopup", "color") => Type::Color,
-            ("FontPickerPopup", "font") => Type::Font,
-            ("Slider" | "Dial" | "DoubleSpinBox", "value") => Type::Float,
-            ("ScrollBar", "position") => Type::Float,
-            ("RangeSlider", "lower-value" | "upper-value") => Type::Float,
-            ("SpinBox", "value")
-            | (
-                "ComboBox" | "RadioGroup" | "ButtonGroup" | "TabWidget" | "TabBar" | "SwipeView"
-                | "StackLayout" | "ListView" | "GridView" | "StandardListView",
-                "current-index",
-            ) => Type::Int,
-            ("ComboBox" | "Tumbler" | "PathView", "current-value") => combo
-                .as_ref()
-                .map_or(Type::String, |combo| combo.value_type.clone()),
-            (kind, "current-value") if builtins::navigation_group(kind) => Type::String,
-            ("RadioGroup" | "ButtonGroup", "current-value") => Type::String,
-            ("ActionGroup", "current-value") => Type::String,
-            ("ComboBox", "edit-text") => Type::String,
-            _ => {
-                return fail(
-                    b.span,
-                    "two-way binding requires an editable control property",
-                );
-            }
-        };
+        let expected = super::super::two_way_type(
+            kind,
+            &b.name,
+            combo.as_ref().map(|record| &record.value_type),
+        )
+        .ok_or_else(|| Diagnostic {
+            span: b.span,
+            message: "two-way binding requires an editable control property".into(),
+        })?;
         let ExprKind::Reference(reference) = &b.value.kind else {
             return fail(b.span, "two-way binding requires a property reference");
         };

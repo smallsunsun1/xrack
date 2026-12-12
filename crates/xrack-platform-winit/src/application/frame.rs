@@ -340,7 +340,7 @@ impl<C: Component> Application<C> {
         self.system_appearance.set_reduce_motion(reduced);
         self.input.set_reduce_motion(reduced);
         if reduced {
-            self.input.set_system_back_offset(None);
+            self.input.finish_system_back(false);
             self.transition = SceneTransition::default();
             self.animation_wake = None;
             self.stack_transitions = StackTransitions::default();

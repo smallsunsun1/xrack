@@ -124,6 +124,25 @@ impl HostInterface {
         Ok(())
     }
 
+    /// Persist only declarations reachable from selected properties. Variant
+    /// order is preserved so an old ordinal can be translated via its name.
+    pub fn state_schema<'a>(
+        &self,
+        component: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Value, String> {
+        let mut properties = BTreeMap::new();
+        for name in names {
+            let property = &self.0["components"][component]["properties"][name];
+            if property["writable"] != true {
+                return Err(format!("XRack property {name} is missing or read-only"));
+            }
+            properties.insert(name, &property["type"]);
+        }
+        let records = self.reachable_records(properties.values().copied().collect());
+        Ok(json!({"properties": properties, "records": records}))
+    }
+
     /// Only compare schemas reachable from this component. Independent UI
     /// exports in the same module can evolve during a live editing session.
     pub fn compatible_component(&self, other: &Self, name: &str) -> bool {
@@ -147,16 +166,22 @@ impl HostInterface {
                 );
             }
         }
-        let mut visited = std::collections::BTreeSet::new();
+        self.reachable_records(pending)
+            .into_iter()
+            .all(|(name, schema)| schema == &other.0["records"][name])
+    }
+
+    fn reachable_records<'a>(
+        &'a self,
+        mut pending: Vec<&'a Value>,
+    ) -> BTreeMap<&'a str, &'a Value> {
+        let mut records = BTreeMap::new();
         while let Some(ty) = pending.pop() {
             let Some(ty) = ty.as_str() else { continue };
             let record = ty.trim_start_matches('[').trim_end_matches(']');
-            if !visited.insert(record) {
-                continue;
-            }
             let schema = &self.0["records"][record];
-            if schema != &other.0["records"][record] {
-                return false;
+            if schema.is_null() || records.insert(record, schema).is_some() {
+                continue;
             }
             for item in
                 std::iter::once(schema).chain(schema["variants"].as_array().into_iter().flatten())
@@ -170,7 +195,7 @@ impl HostInterface {
                 );
             }
         }
-        true
+        records
     }
 }
 

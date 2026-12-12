@@ -2963,7 +2963,7 @@ pub fn run_android_with_frame_profile(
     frame_profile: crate::FrameProfileOptions,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
-    #[cfg(feature = "mobile_video")]
+    #[cfg(feature = "media")]
     crate::android::directory::with_activity(&app, crate::register_android_media_host)?;
     run(EventLoop::new(app), frame_profile, setup)
 }

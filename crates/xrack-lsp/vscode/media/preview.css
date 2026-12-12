@@ -174,7 +174,11 @@ select:disabled { opacity: .65; }
     background: var(--panel);
     cursor: pointer;
 }
-#simulation-values button[data-wide="true"] { grid-column: 1 / -1; }
+#simulation-values button[data-wide="full"] { grid-column: 1 / -1; }
+@media (min-width: 350px) {
+    #simulation-values button[data-wide="pair"] { grid-column: span 2; }
+}
+#simulation-values span { flex-shrink: 0; max-width: 60%; }
 #simulation-values span, #simulation-values code {
     overflow-wrap: anywhere;
     min-width: 0;

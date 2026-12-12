@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
     pub(super) fn action_state_flag(
@@ -275,7 +276,7 @@ impl<'a> Generator<'a> {
         if field.is_none()
             && !element
                 .children_of(OperationKind::Bind)
-                .any(|binding| binding.attr("name") == Ok("typeahead-enabled"))
+                .any(|binding| binding.property_id() == Some(Prop::TYPEAHEAD_ENABLED))
         {
             return Ok(TokenStream::new());
         }
@@ -342,7 +343,7 @@ impl<'a> Generator<'a> {
         if element.require_item_kind() == Ok(ItemKind::StandardTableView)
             || element
                 .children_of(OperationKind::Bind)
-                .any(|binding| binding.attr("name") == Ok("row-visible-field"))
+                .any(|binding| binding.property_id() == Some(Prop::ROW_VISIBLE_FIELD))
         {
             let rows = table_rows_model_method(element_key(element)?);
             return Ok(quote!(#receiver.#rows()));

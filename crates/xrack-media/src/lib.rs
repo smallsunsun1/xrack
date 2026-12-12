@@ -1,4 +1,9 @@
 //! FFmpeg-backed media playback and desktop and mobile voice I/O.
+#[cfg(all(
+    target_os = "android",
+    any(feature = "bazel_bindings", feature = "ffmpeg")
+))]
+mod android_focus;
 #[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
 mod audio_device;
 #[cfg(feature = "ffmpeg")]
@@ -14,11 +19,14 @@ mod subtitles;
 #[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
 pub mod voice;
 
+#[cfg(all(
+    target_os = "android",
+    any(feature = "bazel_bindings", feature = "ffmpeg")
+))]
+#[doc(hidden)]
+pub use android_focus::register_android_focus;
 #[cfg(feature = "ffmpeg")]
 pub use decoder::{VideoDecoder, VideoFrame};
-#[cfg(all(target_os = "android", feature = "ffmpeg"))]
-#[doc(hidden)]
-pub use native::android_focus::register_android_focus;
 #[cfg(feature = "ffmpeg")]
 pub use native::load as check_native_backend;
 #[cfg(all(target_os = "android", feature = "ffmpeg"))]

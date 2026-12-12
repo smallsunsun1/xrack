@@ -1,4 +1,5 @@
 pub mod builtin_properties;
+pub mod builtin_schema;
 mod debug_hir;
 mod loader;
 pub mod model;

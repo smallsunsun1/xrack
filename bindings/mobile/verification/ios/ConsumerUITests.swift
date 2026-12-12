@@ -1528,7 +1528,8 @@ final class ConsumerUITests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: end)
         }
         drag(to: 0.11)
-        XCTAssertTrue(app.staticTexts["Navigation details"].exists)
+        XCTAssertTrue(app.staticTexts["Navigation details"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Navigation home"].exists)
         XCTAssertTrue(app.staticTexts["Leave attempts: 0"].exists)
         app.buttons["Open notice"].tap()
         XCTAssertTrue(app.buttons["Close notice"].waitForExistence(timeout: 5))

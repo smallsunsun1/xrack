@@ -82,7 +82,16 @@ pub(crate) struct AudioFocusLease {
 }
 
 impl AudioFocusLease {
+    #[cfg(feature = "ffmpeg")]
     pub(crate) fn acquire() -> Result<Self, &'static str> {
+        Self::request(false)
+    }
+
+    pub(crate) fn acquire_voice() -> Result<Self, &'static str> {
+        Self::request(true)
+    }
+
+    fn request(voice: bool) -> Result<Self, &'static str> {
         let host = HOST
             .get()
             .ok_or("Android audio focus requires an XRack host context")?;
@@ -91,7 +100,11 @@ impl AudioFocusLease {
             .attach_current_thread_for_scope(|env| {
                 env.call_static_method(
                     &host.class,
-                    jni_str!("acquire"),
+                    if voice {
+                        jni_str!("acquireVoice")
+                    } else {
+                        jni_str!("acquire")
+                    },
                     jni_sig!("(Landroid/content/Context;)J"),
                     &[JValue::Object(host.application.as_ref())],
                 )?

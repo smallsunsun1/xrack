@@ -1,0 +1,57 @@
+import { CooperativeMotion } from "cooperative_motion.xr";
+import { NavigationPoint3D, NavigationLink3D } from "game3d.xr";
+
+// Synchronized kinematic motion. A navigation point is an actor center.
+// Keep node indices stable until the next explicit place().
+export component CooperativeNavigation3D inherits CooperativeMotion {
+    in property <[NavigationPoint3D]> points;
+    in property <[NavigationLink3D]> links;
+    in property <float> spacing: 0.5;
+    out property <bool> needs-placement <- root.displaced && !Model.is-empty(root.actors);
+    private property <bool> displaced;
+    private property <[NavigationPoint3D]> nodes;
+    private property <[NavigationLink3D]> roads;
+    private property <float> planned-spacing;
+    private property <NavigationPoint3D> missing;
+
+    walkable(index) => {
+        let node = Model.at(root.points, index, root.missing);
+        index >= 0 && index < Model.count(root.points)
+            && Math.is-finite(node.position.x) && Math.is-finite(node.position.y) && Math.is-finite(node.position.z)
+    }
+
+    // Copy model inputs at the callback boundary. A live edit cannot bend
+    // an edge underneath a group that is partway across it.
+    callback capture(vertices: [NavigationPoint3D], edges: [NavigationLink3D]) => {
+        root.nodes = vertices;
+        root.roads = edges;
+        root.planned-spacing = root.spacing;
+    }
+
+    request-paths(starts, goals, placing) => {
+        root.displaced = false;
+        if !placing {
+            for index in starts {
+                let before = Model.at(root.nodes, index, root.missing);
+                let after = Model.at(root.points, index, root.missing);
+                if !root.walkable(index) || before.position != after.position { root.displaced = true; }
+            }
+        }
+        if !root.needs-placement { root.capture(root.points, root.links); }
+        root.needs-placement ? [-2] : Navigation3D.plan-traffic(root.nodes, root.roads, starts, goals,
+            root.horizon, root.planned-spacing, root.budget)
+    }
+
+    allows-slot(intents) => {
+        root.planned-spacing == root.spacing && root.nodes == root.points && root.roads == root.links
+    }
+
+    pure function position(id: string) -> point3d {
+        let pose = root.pose(id);
+        let a = Model.at(root.nodes, pose.from, root.missing);
+        let b = Model.at(root.nodes, pose.to, root.missing);
+        Point3D.new(a.position.x + (b.position.x - a.position.x) * pose.progress,
+            a.position.y + (b.position.y - a.position.y) * pose.progress,
+            a.position.z + (b.position.z - a.position.z) * pose.progress)
+    }
+}

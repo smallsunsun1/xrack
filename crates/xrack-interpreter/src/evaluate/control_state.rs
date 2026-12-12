@@ -200,7 +200,11 @@ impl Instance {
         } else {
             Value::Bool(state == CheckState::Checked)
         };
-        let projected = check_state && element.bindings.iter().any(|binding| binding.name == name);
+        let projected = check_state
+            && element
+                .bindings
+                .iter()
+                .any(|binding| binding.id.name() == name);
         if !projected {
             let updated = match (row, element.row_links.get(name), input) {
                 (Some(node), Some(field), Some(input)) => self.prepare_row_field_write(
@@ -326,9 +330,9 @@ impl Instance {
         element
             .bindings
             .iter()
-            .find(|binding| binding.name == name)
+            .find(|binding| binding.id.name() == name)
             .map(|binding| {
-                xrack_runtime::update_profile::visual_binding(&element.id, binding.name);
+                xrack_runtime::update_profile::visual_binding(&element.id, binding.id.name());
                 self.evaluate(&binding.expression, &[])
             })
             .transpose()

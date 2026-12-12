@@ -3554,14 +3554,27 @@ impl Renderer {
                 result?;
             }
         }
-        let swipe_offset = frame
-            .input
-            .swipe_page_motion(path)
-            .zip(
-                node.swipe_preview
-                    .as_ref()
-                    .and_then(|preview| preview.page.as_ref()),
-            )
+        let preview = node
+            .swipe_preview
+            .as_ref()
+            .and_then(|preview| preview.page.as_ref());
+        let motion = if node.kind == ItemKind::StackView && bounds.width > 0.0 {
+            frame
+                .input
+                .system_back_offset(path)
+                .zip(preview)
+                .map(|(x, (slot, _))| {
+                    (
+                        *slot,
+                        (-x / bounds.width).clamp(-1.0, 1.0),
+                        xrack_runtime::Orientation::Horizontal,
+                    )
+                })
+        } else {
+            frame.input.swipe_page_motion(path)
+        };
+        let swipe_offset = motion
+            .zip(preview)
             .zip(layout.swipe_preview.as_deref())
             .filter(|(((slot, _, _), (preview_slot, _)), item)| {
                 slot == preview_slot && item.visible
@@ -3611,13 +3624,7 @@ impl Renderer {
         let thumb_index = thumb.map(|(index, _, _)| index);
         let offset = slide
             .map(|slide| slide.displacement(bounds, slide.incoming_offset()))
-            .or(swipe_offset)
-            .or_else(|| {
-                frame
-                    .input
-                    .system_back_offset(path)
-                    .map(|x| Point { x, y: 0.0 })
-            });
+            .or(swipe_offset);
         let cull_clipped_children = matches!(
             paint,
             ItemPaint::Container(ContainerPaint::Vertical)

@@ -172,10 +172,7 @@ impl Interaction {
     pub fn set_reduce_motion(&mut self, reduced: bool) {
         self.reduce_motion = reduced;
         if reduced {
-            self.system_back_offset = None;
-        }
-        if reduced {
-            self.system_back_offset = None;
+            self.finish_system_back(false);
         }
         if reduced
             && self

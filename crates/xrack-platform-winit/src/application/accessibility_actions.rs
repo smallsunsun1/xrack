@@ -5,7 +5,15 @@ impl<C: Component> Application<C> {
         #[cfg(target_os = "ios")]
         let escape = self.accessibility_escape();
         #[cfg(target_os = "android")]
-        let back_mode = match self.android_back_target() {
+        let back_target = self.android_back_target();
+        #[cfg(target_os = "android")]
+        if let Some(gesture) = &self.android_back_gesture
+            && Some(&gesture.target) != back_target.as_ref()
+        {
+            self.finish_android_back_gesture(false);
+        }
+        #[cfg(target_os = "android")]
+        let back_mode = match back_target {
             Some(AndroidBackTarget::Escape(AccessibilityEscape::Control {
                 action: ControlAction::StackBack { .. },
                 ..

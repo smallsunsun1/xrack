@@ -496,6 +496,12 @@ impl RecordList {
         &self.model
     }
 
+    /// Transfer the model into a consuming DSL query without cloning its handle.
+    #[doc(hidden)]
+    pub fn into_model(self) -> (Rc<str>, VecModel<RecordValue>) {
+        (self.name, self.model)
+    }
+
     #[doc(hidden)]
     pub fn into_snapshot(self) -> (Rc<str>, Vec<RecordValue>) {
         (self.name, self.model.into_snapshot())

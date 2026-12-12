@@ -16,6 +16,7 @@ rust_library(
     deps = [
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-syntax:xrack_syntax",
         "@crates//:serde",
         "@crates//:serde_json",
     ],
@@ -32,9 +33,11 @@ rust_test(
     compile_data = ["host_probe.xr"],
     edition = "2024",
     deps = [
+        ":host",
         ":host_probe_aot",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:serde_json",
     ],
 )

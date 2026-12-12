@@ -532,16 +532,16 @@ impl Instance {
             ModelCount(input) | ModelIsEmpty(input) => {
                 let count = match self.evaluate(input, args)? {
                     Value::StringList(rows) => rows.len(),
-                    Value::StringModel(rows) => rows.len(),
+                    Value::StringModel(rows) => rows.into_len(),
                     Value::IntList(rows) => rows.len(),
-                    Value::IntModel(rows) => rows.len(),
+                    Value::IntModel(rows) => rows.into_len(),
                     Value::InstanceTable3D(table) => table.len(),
-                    Value::Hit3DList(rows) => rows.len(),
-                    Value::PhysicsContact3DList(rows) => rows.len(),
-                    Value::PhysicsHit3DList(rows) => rows.len(),
+                    Value::Hit3DList(rows) => rows.into_len(),
+                    Value::PhysicsContact3DList(rows) => rows.into_len(),
+                    Value::PhysicsHit3DList(rows) => rows.into_len(),
                     Value::DateList(rows) => rows.len(),
-                    Value::DateModel(rows) => rows.len(),
-                    Value::RecordList(rows) => rows.model().len(),
+                    Value::DateModel(rows) => rows.into_len(),
+                    Value::RecordList(rows) => rows.into_model().1.into_len(),
                     _ => return Err(evaluation("model count requires a model")),
                 };
                 Ok(if matches!(expression.as_ref(), ModelIsEmpty(_)) {
@@ -626,27 +626,29 @@ impl Instance {
                         .and_then(|index| rows.get(index))
                         .cloned()
                         .map(Value::String),
-                    Value::StringModel(rows) => rows.row_at(index).map(Value::String),
+                    Value::StringModel(rows) => rows.into_row_at(index).map(Value::String),
                     Value::IntList(rows) => usize::try_from(index)
                         .ok()
                         .and_then(|index| rows.get(index))
                         .copied()
                         .map(Value::Int),
-                    Value::IntModel(rows) => rows.row_at(index).map(Value::Int),
+                    Value::IntModel(rows) => rows.into_row_at(index).map(Value::Int),
                     Value::DateList(rows) => usize::try_from(index)
                         .ok()
                         .and_then(|index| rows.get(index))
                         .copied()
                         .map(Value::Date),
-                    Value::DateModel(rows) => rows.row_at(index).map(Value::Date),
+                    Value::DateModel(rows) => rows.into_row_at(index).map(Value::Date),
                     Value::InstanceTable3D(table) => table.row_at(index).map(Value::Instance3D),
-                    Value::Hit3DList(rows) => rows.row_at(index).map(Value::Hit3D),
+                    Value::Hit3DList(rows) => rows.into_row_at(index).map(Value::Hit3D),
                     Value::PhysicsContact3DList(rows) => {
-                        rows.row_at(index).map(Value::PhysicsContact3D)
+                        rows.into_row_at(index).map(Value::PhysicsContact3D)
                     }
-                    Value::PhysicsHit3DList(rows) => rows.row_at(index).map(Value::PhysicsHit3D),
+                    Value::PhysicsHit3DList(rows) => {
+                        rows.into_row_at(index).map(Value::PhysicsHit3D)
+                    }
                     Value::RecordList(rows) => {
-                        self.program().record_at(&rows, index)?.map(Value::Record)
+                        self.program().record_at(rows, index)?.map(Value::Record)
                     }
                     _ => return Err(evaluation("model row requires a model")),
                 };

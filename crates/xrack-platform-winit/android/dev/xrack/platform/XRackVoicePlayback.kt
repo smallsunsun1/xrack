@@ -14,7 +14,11 @@ class XRackVoicePlayback private constructor(
     private val handle = AtomicLong(token)
     init { lifecycle.onBackground = ::close }
 
-    /** Offer one 48 kHz mono frame from any thread. A full buffer drops its oldest samples. */
+    /**
+     * Offer one 48 kHz mono frame from any thread. A full buffer drops its oldest samples.
+     * Opening does not queue the frame. Focus loss or disconnecting the active output
+     * discards pending audio and returns Stopped. Start a new player for fresh frames.
+     */
     fun enqueue(frame: XRackVoiceFrame): XRackVoicePlaybackWrite {
         require(frame.samples.size == XRackVoiceCapture.SAMPLES_PER_FRAME) {
             "XRack voice frames require exactly 480 samples."
@@ -48,7 +52,7 @@ class XRackVoicePlayback private constructor(
             val lifecycle = XRackApplicationLifecycle(activity)
             try {
                 check(lifecycle.state.value == XRackApplicationState.Active) { "Voice playback requires a focused Activity." }
-                val token = XRackVoiceNative.openPlayback()
+                val token = XRackVoiceNative.openPlayback(activity)
                 check(token != 0L) { "Could not start voice playback." }
                 return XRackVoicePlayback(token, lifecycle)
             } catch (error: Exception) {

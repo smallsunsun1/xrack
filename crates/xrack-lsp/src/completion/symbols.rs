@@ -14,7 +14,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
-use xrack_ir::semantic::{builtin_event, builtin_property, is_builtin, layout_item_property};
+use xrack_ir::semantic::{is_builtin, layout_item_property};
 use xrack_parser::{ast::Type, builtins};
 
 #[repr(u32)]
@@ -343,6 +343,11 @@ pub(crate) fn query(
                 .partition_point(|other| other.range.start < token.range.start);
             let description = if token.text == "@children" {
                 Some(catalog::CHILDREN_DOC.to_owned())
+            } else if matches!(symbol.kind, Kind::Event)
+                && symbol.site.is_none()
+                && let Some(signature) = symbols.event_signature(i)
+            {
+                Some(format!("```xrack\n{signature}\n```"))
             } else if let Some((signature, _, docs)) = symbols.builtin_signature(i) {
                 Some(format!("```xrack\n{signature}\n```\n\n{docs}"))
             } else if let Some(constant) = symbols.builtin_constant(i) {
@@ -1028,85 +1033,39 @@ impl<'a, 'w> Symbols<'a, 'w> {
             _ => return None,
         };
         if call
-            && catalog::media_methods(kind)
-                .iter()
-                .chain(catalog::navigation_move_methods(kind))
-                .chain(catalog::stack_methods(kind))
-                .chain(catalog::window_methods(kind))
-                .chain(catalog::viewport_move_methods(kind))
-                .chain(catalog::child_position_methods(kind))
-                .chain(catalog::scroll_bar_methods(kind))
-                .chain(catalog::scene_view_methods(kind))
-                .chain(catalog::spatial_pose_methods(
-                    self.index.has_spatial_pose(kind),
-                ))
-                .chain(catalog::camera_2d_methods(
-                    self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera2D),
-                ))
-                .chain(catalog::camera_viewport_methods(
-                    self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
-                ))
-                .chain(catalog::row_key_methods(kind))
-                .chain(catalog::batch_selection_methods(kind))
-                .chain(catalog::row_selection_methods(kind))
-                .chain(catalog::tree_selection_methods(kind))
-                .chain(catalog::dynamic_methods(kind))
-                .chain(catalog::focus_methods(kind))
-                .chain(catalog::text_editor_methods(kind))
-                .chain(self.index.button_methods(owner, kind))
-                .chain(catalog::timer_methods(kind))
-                .chain(catalog::game_action_methods(kind))
-                .any(|method| method.name == name)
+            && self
+                .index
+                .builtin_methods(owner, kind)
+                .any(|method| method.signature.name == name)
         {
             return Some(Symbol::builtin(Kind::Function, None));
         }
-        if let Some(ty) = xrack_ir::semantic::combo_state_property(kind, name) {
-            let ty = if name == "current-value" {
-                self.index.choice_value_type(owner)
-            } else {
-                Some(ty)
-            };
-            let mut symbol = Symbol::builtin(Kind::Property, ty);
-            symbol.modifiers |= READONLY;
-            return Some(symbol);
+        if let Some(spec) = xrack_ir::builtin_schema::named(kind) {
+            if call && spec.event(name).is_some() {
+                return Some(Symbol::builtin(Kind::Event, None));
+            }
+            if let Some(property) = spec.property(name) {
+                let mut symbol =
+                    Symbol::builtin(Kind::Property, self.index.property_type(owner, property));
+                if property.access.readable.is_some() {
+                    symbol.modifiers |= READONLY;
+                }
+                return Some(symbol);
+            }
         }
-        if name == "current-index" && self.index.value_navigation.contains(&owner) {
-            let mut symbol = Symbol::builtin(Kind::Property, Some(Type::Int));
-            symbol.modifiers |= READONLY;
-            return Some(symbol);
-        }
-        if let Some(ty) = xrack_ir::semantic::builtin_read_only_property(kind, name)
-            .or_else(|| {
-                (xrack_ir::semantic::button_checked_property(kind, name)
-                    || xrack_ir::semantic::radio_checked_property(kind, name))
-                .then_some(Type::Bool)
-            })
-            .or_else(|| {
-                xrack_ir::semantic::scroll_view_bar_metric(kind, name).then_some(Type::Length)
-            })
-            .or_else(|| xrack_ir::semantic::toggle_state_property(kind, name))
-            .or_else(|| xrack_ir::semantic::numeric_control_property(kind, name))
-            .or_else(|| self.index.spatial_pose_property(kind, name))
-        {
+        let inherited = self.index.spatial_pose_property(kind, name).or_else(|| {
+            (name == "current-index" && self.index.value_navigation.contains(&owner))
+                .then_some(Type::Int)
+        });
+        if let Some(ty) = inherited {
             let mut symbol = Symbol::builtin(Kind::Property, Some(ty));
             symbol.modifiers |= READONLY;
             return Some(symbol);
         }
-        if call && builtin_event(kind, name) {
-            return Some(Symbol::builtin(Kind::Event, None));
+        if !is_builtin(kind) {
+            return layout_item_property(name).map(|ty| Symbol::builtin(Kind::Property, Some(ty)));
         }
-        if kind == "SceneView3D" && builtins::scene_texture_size_axis(name).is_some() {
-            let mut symbol = Symbol::builtin(Kind::Property, Some(Type::Int));
-            symbol.modifiers |= READONLY;
-            return Some(symbol);
-        }
-        builtin_property(kind, name)
-            .or_else(|| {
-                (kind != "SoundEffect")
-                    .then(|| layout_item_property(name))
-                    .flatten()
-            })
-            .map(|ty| Symbol::builtin(Kind::Property, Some(ty)))
+        None
     }
 
     fn field(&self, parent: &Symbol, name: &str) -> Option<Symbol> {
@@ -1146,6 +1105,18 @@ impl<'a, 'w> Symbols<'a, 'w> {
         self.index.builtin_receiver(scope, &self.code, i)
     }
 
+    fn event_signature(&self, i: usize) -> Option<String> {
+        let scope = self.index.scope_at(self.code.get(i)?.range.start);
+        let owner = self.index.element(scope)?;
+        let kind = match self.index.scopes[owner].role {
+            Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
+            _ => return None,
+        };
+        let event = xrack_ir::builtin_schema::named(kind)?.event(self.text(i))?;
+        let types = self.index.event_types(owner, event)?;
+        Some(event.signature(&types))
+    }
+
     fn builtin_signature(&self, i: usize) -> Option<(String, Vec<&'static str>, &'static str)> {
         if i >= 2 && self.text(i - 1) == "." {
             let scope = self.index.scope_at(self.code[i].range.start);
@@ -1154,34 +1125,20 @@ impl<'a, 'w> Symbols<'a, 'w> {
                     Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
                     _ => "",
                 };
-                if let Some(method) = catalog::media_methods(kind)
-                    .iter()
-                    .chain(catalog::navigation_move_methods(kind))
-                    .chain(catalog::stack_methods(kind))
-                    .chain(catalog::window_methods(kind))
-                    .chain(catalog::viewport_move_methods(kind))
-                    .chain(catalog::child_position_methods(kind))
-                    .chain(catalog::scroll_bar_methods(kind))
-                    .chain(catalog::scene_view_methods(kind))
-                    .chain(catalog::spatial_pose_methods(
-                        self.index.has_spatial_pose(kind),
-                    ))
-                    .chain(catalog::camera_2d_methods(
-                        self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera2D),
-                    ))
-                    .chain(catalog::camera_viewport_methods(
-                        self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
-                    ))
-                    .chain(catalog::row_key_methods(kind))
-                    .chain(catalog::batch_selection_methods(kind))
-                    .chain(catalog::row_selection_methods(kind))
-                    .chain(catalog::tree_selection_methods(kind))
-                    .chain(catalog::dynamic_methods(kind))
-                    .chain(catalog::focus_methods(kind))
-                    .chain(catalog::text_editor_methods(kind))
-                    .chain(self.index.button_methods(owner, kind))
-                    .chain(catalog::timer_methods(kind))
-                    .chain(catalog::game_action_methods(kind))
+                // A declared callback wins over a built-in window command.
+                if xrack_ir::semantic::is_window(kind)
+                    && self
+                        .index
+                        .members(owner, false)
+                        .iter()
+                        .any(|member| member.kind == FUNCTION && member.name == self.text(i))
+                {
+                    return None;
+                }
+                if let Some(method) = self
+                    .index
+                    .builtin_methods(owner, kind)
+                    .map(|method| method.signature)
                     .find(|method| method.name == self.text(i))
                 {
                     return Some((
@@ -1248,7 +1205,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
         {
             return Some(Symbol::builtin(Kind::Type, None));
         }
-        let call = next == "(";
+        let call = matches!(next, "(" | "=>");
         let mut start = i;
         while start >= 2 && self.text(start - 1) == "." && name(self.text(start - 2)) {
             start -= 2;

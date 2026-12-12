@@ -22,6 +22,12 @@ impl<'a> Generator<'a> {
             let method = global_accessor(global);
             let getter = getter("root", value, &value_type(op)?);
             quote!(#receiver.#method().#getter())
+        } else if let Some(&slot) = context.row_delegates.and_then(|rows| rows.get(owner)) {
+            // A repeated component's placement can read its own inputs. The
+            // instance belongs to this row, not the enclosing window state.
+            let slot = Literal::usize_unsuffixed(slot);
+            let getter = getter("root", value, &value_type(op)?);
+            quote!(__xr_delegates.#slot.#getter())
         } else if self.instances.contains_key(owner) {
             let field = instance_field(owner);
             let getter = getter("root", value, &value_type(op)?);

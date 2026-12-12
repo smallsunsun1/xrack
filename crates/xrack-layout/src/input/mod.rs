@@ -1030,6 +1030,14 @@ impl Drop for SwipePreviewLease {
 }
 
 #[derive(Clone, Debug)]
+struct SystemBackMotion {
+    path: Vec<usize>,
+    revision: u64,
+    displacement: f32,
+    lease: Rc<SwipePreviewLease>,
+}
+
+#[derive(Clone, Debug)]
 struct SwipePageMotion {
     page: PageSwipe,
     lease: Rc<SwipePreviewLease>,
@@ -1280,7 +1288,8 @@ pub struct Interaction {
     overscroll: Overscroll,
     floating_keyboard: Option<Rect>,
     keyboard_avoidance: Option<(Vec<usize>, f32)>,
-    system_back_offset: Option<(Vec<usize>, f32)>,
+    system_back: Option<SystemBackMotion>,
+    system_back_commit: Option<(Vec<usize>, u64, f32)>,
     key_pressed: Option<(ActivationKey, Target)>,
     key_standard_button: Option<StandardButtonKind>,
     delay_hold: Option<DelayHold>,

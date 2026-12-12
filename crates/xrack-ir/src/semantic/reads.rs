@@ -769,10 +769,14 @@ impl<'a> Scope<'a> {
         let owner = self.receiver(current, receiver).unwrap_or(receiver);
         let element = self.owners.get(owner)?;
         let (stack, ty, args) = match element.kind.as_str() {
-            "StackView" => (owner, stack_read_type(name)?, Vec::new()),
+            "StackView" => (
+                owner,
+                ItemKind::StackView.declaration().read_only_type(name)?,
+                Vec::new(),
+            ),
             "StackPage" => (
                 element.parent.as_deref()?,
-                stack_page_read_type(name)?,
+                ItemKind::StackPage.declaration().read_only_type(name)?,
                 vec![ir::Expr::literal(
                     Type::String,
                     string_literal_spelling(owner),

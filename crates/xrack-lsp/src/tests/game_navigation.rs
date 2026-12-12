@@ -712,3 +712,187 @@ fn navigation_mesh_completes_triangle_fields_route_fields_and_locate_signature()
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn dynamic_navigation_grid_shares_the_base_grid_and_projects_ground_routes() {
+    let root = workspace_fixture("dynamic-grid");
+    for (name, source) in [
+        (
+            "navigation_grid.xr",
+            include_str!("../../../xrack/ui/navigation_grid.xr"),
+        ),
+        (
+            "navigation_mesh.xr",
+            include_str!("../../../xrack/ui/navigation_mesh.xr"),
+        ),
+        ("game3d.xr", include_str!("../../../xrack/ui/game3d.xr")),
+        (
+            "crowd_motion.xr",
+            include_str!("../../../xrack/ui/crowd_motion.xr"),
+        ),
+        (
+            "navigation_navigator.xr",
+            include_str!("../../../xrack/ui/navigation_navigator.xr"),
+        ),
+        (
+            "navigation_character.xr",
+            include_str!("../../../xrack/ui/navigation_character.xr"),
+        ),
+    ] {
+        std::fs::write(root.join(name), source).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { DynamicNavig| } from "navigation_grid.xr"; component Game inherits Window {}"#,
+            "DynamicNavigationGrid3D",
+        ),
+        (
+            r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board { obstacle-ma| } }"#,
+            "obstacle-mask",
+        ),
+        (
+            r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board { geometry-rev| } }"#,
+            "geometry-revision",
+        ),
+        (
+            r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board {} out property <int> version <- grid.rev|; }"#,
+            "revision",
+        ),
+        (
+            r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board {} callback tick() => { grid.sy| } }"#,
+            "sync",
+        ),
+        (
+            r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board {} callback tick() => { grid.ground-ro| } }"#,
+            "ground-route",
+        ),
+        (
+            r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board {} callback tick() => { grid.allows-st| } }"#,
+            "allows-step",
+        ),
+        (
+            r#"import { NavigationNavigator3D as Bot } from "navigation_navigator.xr"; component Game inherits Window { bot := Bot {} out property <int> current <- bot.next-way|; }"#,
+            "next-waypoint",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { DynamicNavigationGrid3D as Board } from "navigation_grid.xr"; component Game inherits Window { grid := Board {} callback tick() => { let route = grid.ground-route(Point3D.new(1, 0, 1), "#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "ground-route(from: point3d, to: point3d) -> NavigationRoute3D"
+    );
+    assert_eq!(help["activeParameter"], 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn spatial_traffic_has_typed_inputs_and_inherits_shared_slot_controls() {
+    let items = complete_at(
+        "component App inherits Window { property <[int]> schedule <- Navigation3D.plan-tr|",
+    );
+    assert!(items.iter().any(|item| item["label"] == "plan-traffic"));
+    let source =
+        "component App inherits Window { property <[int]> schedule <- Navigation3D.plan-traffic(";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "Navigation3D.plan-traffic(points: [record], links: [record], starts: [int], goals: [int], horizon: int, spacing: float, budget?: int) -> [int]"
+    );
+    let source = r#"struct Mark { position: point3d }
+        struct Track { from-node: int, to-node: int, enabled: bool }
+        export component App inherits Window {
+            in property <[Mark]> points;
+            in property <[Track]> links;
+            out property <[int]> schedule <- Navigation3D.plan-traffic(root.points, root.links, [0,1], [1,0], 8, 0.5);
+        }"#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for invalid in [
+        source.replace("position: point3d", "position: point2d"),
+        source.replace("enabled: bool", "enabled: int"),
+        source.replace("[0,1]", "0"),
+        source.replace("0.5)", "10px)"),
+        source.replace("0.5)", "0.5, false)"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+
+    let root = workspace_fixture("cooperative-navigation");
+    for (name, source) in [
+        (
+            "cooperative_navigation.xr",
+            include_str!("../../../xrack/ui/cooperative_navigation.xr"),
+        ),
+        (
+            "cooperative_motion.xr",
+            include_str!("../../../xrack/ui/cooperative_motion.xr"),
+        ),
+        (
+            "cooperative_grid.xr",
+            include_str!("../../../xrack/ui/cooperative_grid.xr"),
+        ),
+        (
+            "grid_route.xr",
+            include_str!("../../../xrack/ui/grid_route.xr"),
+        ),
+        (
+            "grid_traffic.xr",
+            include_str!("../../../xrack/ui/grid_traffic.xr"),
+        ),
+        ("game3d.xr", include_str!("../../../xrack/ui/game3d.xr")),
+        (
+            "crowd_motion.xr",
+            include_str!("../../../xrack/ui/crowd_motion.xr"),
+        ),
+    ] {
+        std::fs::write(root.join(name), source).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (code, label) in [
+        ("nav := Fleet { ticks-per-sl| }", "ticks-per-slot"),
+        ("nav := Fleet { spa| }", "spacing"),
+        ("nav := Fleet { slot-comm| }", "slot-committed"),
+        (
+            "nav := Fleet {} out property <bool> flag <- nav.needs-pl|;",
+            "needs-placement",
+        ),
+        (
+            "nav := Fleet {} out property <point3d> p <- nav.posi|;",
+            "position",
+        ),
+        (
+            "nav := Fleet {} callback tick() => { nav.rerou| }",
+            "reroute",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ CooperativeNavigation3D as Fleet }} from "cooperative_navigation.xr"; component Game inherits Window {{ {code} }}"#
+        );
+        let items = complete_in(&source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { CooperativeNavigation3D as Fleet } from "cooperative_navigation.xr"; component Game inherits Window { nav := Fleet {} out property <point3d> p <- nav.position("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "position(id: string) -> point3d"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
