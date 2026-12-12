@@ -9,6 +9,7 @@ impl<'a> Generator<'a> {
     pub(super) fn declare_render(
         &self,
         parts: &mut ComponentParts,
+        component: OperationRef<'a>,
         root: OperationRef<'a>,
     ) -> Result<(TokenStream, TokenStream), String> {
         let ComponentParts {
@@ -78,6 +79,67 @@ impl<'a> Generator<'a> {
         self.bind_button_groups(&groups, &node, &mut render)?;
         self.append_area_2d_methods(methods)?;
         self.append_scene_delegate_commits(&node, &mut render, methods)?;
+        let mut observations = TokenStream::new();
+        let mut object_timers = TokenStream::new();
+        if component.attribute("xr.object") == Some("true") {
+            for timer in &self.timers {
+                let register = crate::timer_member(element_key(*timer)?, "register");
+                object_timers.extend(quote!(__timers.extend(self.#register());));
+            }
+        }
+        for callback in component.children_of(crate::OperationKind::Callback) {
+            let Some(event) = callback.attribute("xr.observe") else {
+                continue;
+            };
+            let method = crate::callback_method("invoke_cb", "root", callback.attr("name")?);
+            if let Some(name) = event.strip_prefix("@changed.") {
+                let parameters = callback.parameters()?;
+                let [old, new] = parameters.as_slice() else {
+                    return Err("invalid property observer".into());
+                };
+                if old.ty != new.ty {
+                    return Err("observer types must match".into());
+                }
+                let getter = crate::getter("root", name, &old.ty);
+                let sample = crate::to_host(quote!(self.#getter()), &old.ty);
+                observations.extend(quote! {
+                    __node.observe_component(self.as_weak(), #event, #sample, |ui, old, new| ui.#method(old, new));
+                });
+            } else {
+                observations.extend(quote! {
+                    __node.observe_component(self.as_weak(), #event, (), |ui, _, _| ui.#method());
+                });
+            }
+        }
+        for (&key, instance) in &self.instances {
+            if component.attribute("xr.object") == Some("true")
+                && instance.attribute("xr.object") == Some("true")
+            {
+                let field = crate::instance_field(key);
+                observations.extend(quote!(self.__state.#field.__observe_component(__node);));
+                object_timers.extend(quote!(self.__state.#field.__object_timers(__timers);));
+            }
+        }
+        if component.attribute("xr.object") == Some("true") {
+            methods.extend(quote! {
+                fn __object_timers(&self, __timers: &mut ::std::vec::Vec<::xrack_runtime::TimerRegistration>) {
+                    #object_timers
+                }
+            });
+        }
+        if !observations.is_empty() {
+            render.extend(quote! {
+                let mut #node = #node;
+                self.__observe_component(&mut #node);
+            });
+        }
+        if !observations.is_empty() || component.attribute("xr.object") == Some("true") {
+            methods.extend(quote! {
+                fn __observe_component(&self, __node: &mut ::xrack_runtime::Node) {
+                    #observations
+                }
+            });
+        }
         if self.with_fonts {
             render.extend(quote! {
                 let mut #node = #node;

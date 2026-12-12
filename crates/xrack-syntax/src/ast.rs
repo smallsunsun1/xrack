@@ -143,6 +143,8 @@ pub struct ImportName {
 pub struct Component {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub global: bool,
+    #[serde(skip)]
+    pub nonvisual: bool,
     pub name: String,
     pub base: String,
     #[serde(skip)]
@@ -956,6 +958,12 @@ pub struct Property {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Callback {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub method: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     pub name: String,
     pub parameters: Vec<Parameter>,
     #[serde(skip)]
@@ -1002,11 +1010,32 @@ pub struct Handler {
     pub result: Option<Expr>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Jump {
+    Break,
+    Continue,
+    Return,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Statement {
+    Match {
+        selector: Expr,
+        arms: Vec<(EnumPattern, Vec<Statement>)>,
+        span: Span,
+    },
     Assignment(Assignment),
+    Jump {
+        jump: Jump,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Expr>,
+        span: Span,
+    },
     Let {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mutable: bool,
         local: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ty: Option<Type>,
@@ -1113,6 +1142,10 @@ pub struct Expr {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExprKind {
+    Lambda {
+        parameter: String,
+        body: Box<Expr>,
+    },
     Literal {
         value: String,
         ty: Type,

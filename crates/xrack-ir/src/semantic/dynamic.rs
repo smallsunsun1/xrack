@@ -297,12 +297,6 @@ impl<'a> Scope<'a> {
         function: &builtins::Function,
         edit: builtins::ModelEditKind,
     ) -> Result<ir::Statement> {
-        if !self.effects_allowed {
-            return fail(
-                call.span,
-                format!("{} is not allowed in a pure callback", call.callee),
-            );
-        }
         if call.arguments.len() != function.parameters.len() {
             return fail(
                 call.span,
@@ -320,10 +314,29 @@ impl<'a> Scope<'a> {
         let ExprKind::Reference(reference) = &source.kind else {
             return fail(source.span, "model edit requires a writable model property");
         };
-        if self.parameters.contains_key(reference.as_str()) {
-            return fail(source.span, "model edit requires a writable model property");
-        }
-        let (target, ty) = self.property(current, reference, true, source.span)?;
+        let model = if self
+            .let_locals
+            .get(reference)
+            .is_some_and(|name| self.mutable_locals.contains(name))
+        {
+            expression(source, self, current)?
+        } else {
+            if !self.effects_allowed {
+                return fail(
+                    call.span,
+                    format!("{} is not allowed in a pure callback", call.callee),
+                );
+            }
+            if self.parameters.contains_key(reference.as_str()) {
+                return fail(
+                    source.span,
+                    "model edit requires a writable model property or a mutable local",
+                );
+            }
+            let (target, ty) = self.property(current, reference, true, source.span)?;
+            ir::Expr::read(target, ty, source.span)
+        };
+        let ty = model.ty.clone();
         let Some(row) = ty.list_item().filter(|_| ty != Type::TouchPoints) else {
             return fail(
                 source.span,
@@ -345,7 +358,7 @@ impl<'a> Scope<'a> {
             .collect::<Result<_>>()?;
         Ok(ir::Statement::ModelEdit {
             method: edit.name().into(),
-            model: ir::Expr::read(target, ty, source.span),
+            model,
             arguments,
             span: call.span,
         })

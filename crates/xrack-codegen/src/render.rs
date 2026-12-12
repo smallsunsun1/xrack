@@ -311,12 +311,10 @@ impl<'a> Generator<'a> {
             }
             if kind == ItemKind::StackPage {
                 let route = element.attr("id")?;
-                out.extend(
-                    quote!(#name.properties.insert("__stack-route", #route.to_owned().into());),
-                );
+                out.extend(quote!(#name.set_property("__stack-route", #route.to_owned().into());));
             }
             if element.attribute("delegate").is_some() {
-                out.extend(quote!(#name.properties.insert("__item-delegate", ::xrack_runtime::Value::Bool(true));));
+                out.extend(quote!(#name.set_property("__item-delegate", ::xrack_runtime::Value::Bool(true));));
             }
             OperationKind::Bind
         };
@@ -934,10 +932,10 @@ impl<'a> Generator<'a> {
             if binding_op == OperationKind::LayoutBind {
                 out.extend(quote!(#name.set_instance_layout_property(#storage_key, #value);));
             } else {
-                out.extend(quote!(#name.properties.insert(#storage_key, #value);));
+                out.extend(quote!(#name.set_property(#storage_key, #value);));
             }
             if self.use_visual_plan && binding.update_effect().can_reuse_layout() {
-                out.extend(quote!(#name.mark_paint_only(#key);));
+                out.extend(quote!(#name.mark_paint_only(#storage_key);));
             }
             if self.use_visual_plan && binding.has_precompiled_path() {
                 let commands: String =
@@ -974,12 +972,10 @@ impl<'a> Generator<'a> {
             };
             let value = self.visual_value(link, scope)?;
             out.extend(
-                quote!(#name.properties.insert(#property, ::xrack_runtime::Value::from(#value));),
+                quote!(#name.set_property(#property, ::xrack_runtime::Value::from(#value));),
             );
             if element.attribute("delegate").is_none() {
-                out.extend(
-                    quote!(#name.properties.insert(#flag, ::xrack_runtime::Value::Bool(true));),
-                );
+                out.extend(quote!(#name.set_property(#flag, ::xrack_runtime::Value::Bool(true));));
             }
         }
         let popup_value = element.item_kind().and_then(picker_value);
@@ -994,14 +990,14 @@ impl<'a> Generator<'a> {
                 let field = control_field(element_key(element)?, property);
                 out.extend(quote! {
                     if let Some(value) = self.__state.#field.explicit_value() {
-                        #name.properties.insert("edit-text", ::xrack_runtime::Value::String(value));
+                        #name.set_property("edit-text", ::xrack_runtime::Value::String(value));
                     }
                 });
                 continue;
             }
             let value = self.control_value_in(element, property, ty, scope)?;
             out.extend(quote! {
-                #name.properties.insert(#property, ::xrack_runtime::Value::from(#value));
+                #name.set_property(#property, ::xrack_runtime::Value::from(#value));
             });
         }
         if let Some(combo) = record_combo {
@@ -1011,7 +1007,7 @@ impl<'a> Generator<'a> {
         if action.is_some() {
             out.extend(quote! {
                 let #action_enabled = #action_enabled && #name.boolean("enabled", true);
-                #name.properties.insert("enabled", ::xrack_runtime::Value::Bool(#action_enabled));
+                #name.set_property("enabled", ::xrack_runtime::Value::Bool(#action_enabled));
             });
         }
         let registrations = format_ident!("{name}_window_registrations");
@@ -1022,6 +1018,7 @@ impl<'a> Generator<'a> {
             element.item_kind(),
             Some(ItemKind::MediaPlayer | ItemKind::AnimatedImage)
         ) || canvas_notifications
+            || element_children(element).any(|child| child.attribute("xr.object") == Some("true"))
             || element_children(element).any(|child| {
                 matches!(
                     child.item_kind(),
@@ -1138,6 +1135,15 @@ impl<'a> Generator<'a> {
         let kind = element.item_kind();
         let source_scroll = self.source_scroll_targets.contains(key);
         let mut effects = TokenStream::new();
+        for object in
+            element_children(element).filter(|child| child.attribute("xr.object") == Some("true"))
+        {
+            let field = crate::instance_field(element_key(object)?);
+            effects.extend(quote! {
+                self.__state.#field.__object_timers(&mut #registrations.timers);
+                self.__state.#field.__observe_component(&mut #name);
+            });
+        }
         for timer in element_children(element).filter(|child| {
             matches!(
                 child.require_item_kind(),
@@ -1340,7 +1346,7 @@ impl<'a> Generator<'a> {
             out.extend(quote! {
                 let __xr_table_model = ::std::rc::Rc::new(self.#rows());
                 if __xr_table_model.positions().projected() {
-                    #name.properties.insert("movable-rows", ::xrack_runtime::Value::Bool(false));
+                    #name.set_property("movable-rows", ::xrack_runtime::Value::Bool(false));
                 }
                 #name.list = Some(::xrack_runtime::ListMetrics {
                     row_count: ::xrack_runtime::ListModel::row_count(&*__xr_table_model), first_row: 0,
@@ -1349,7 +1355,7 @@ impl<'a> Generator<'a> {
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) {
                     #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_table_model.clone())));
                 }
-                #name.properties.insert("__standard-table", ::xrack_runtime::Value::Bool(true));
+                #name.set_property("__standard-table", ::xrack_runtime::Value::Bool(true));
                 #name.properties.entry("follow-current").or_insert(::xrack_runtime::Value::Bool(true));
             });
             self.render_table_header(
@@ -1393,7 +1399,7 @@ impl<'a> Generator<'a> {
                 out.extend(quote! {
                     let __xr_view_model = ::std::rc::Rc::new(#rows);
                     if __xr_view_model.positions().projected() {
-                        #name.properties.insert("movable-rows", ::xrack_runtime::Value::Bool(false));
+                        #name.set_property("movable-rows", ::xrack_runtime::Value::Bool(false));
                     }
                     #name.list = Some(::xrack_runtime::ListMetrics {
                         row_count: ::xrack_runtime::ListModel::row_count(&*__xr_view_model), first_row: 0,
@@ -1746,7 +1752,7 @@ impl<'a> Generator<'a> {
             out.extend(quote! {
                 let __xr_selected = ::xrack_runtime::group_index(&#name);
                 for (__xr_index, __xr_child) in #name.children.iter_mut().enumerate() {
-                    __xr_child.properties.insert("checked", ::xrack_runtime::Value::Bool(__xr_selected == Some(__xr_index)));
+                    __xr_child.set_property("checked", ::xrack_runtime::Value::Bool(__xr_selected == Some(__xr_index)));
                 }
             });
         }

@@ -97,6 +97,8 @@ Choose **Prism Link** in **XRack: Create 2D/3D Game Project…**. Select the fir
 
 The generated project includes `prism-pieces.xr`. **Go to Definition** on `PrismTile` or `PrismPiece` opens its implementation. The first draws a touch target at the 2D coordinates declared by the component. The second provides a 3D subtree for `Repeater3D`. Both repeat over `pool.instances`. Each piece keeps its own tap counter while other pieces disappear. Reusing a slot creates a fresh component for the new ticket.
 
+Selecting a prism mounts a type-specific badge and a 3D highlight from `prism-pieces.xr`. Both `Loader` and `Loader3D` complete `loaded` and `unloaded`. **Go to Definition** on `pool.kind-of` opens the SDK implementation that checks the selected ticket. Changing a piece’s pose keeps the current components alive.
+
 Open `prism-link.xrtest` and choose **XRack: Run UI Test** to replay all three stages. The `in-flight` checkpoint saves a pair five ticks into its animation. Completion and signature help cover `GameSpawnPool.spawn-batch`, `queue-release`, `cancel-release`, `flush-releases` and the typed lifecycle handlers.
 
 ### Testing alternate routes

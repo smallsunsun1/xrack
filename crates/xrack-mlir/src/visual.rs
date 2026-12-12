@@ -95,7 +95,40 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                         && op.item_kind().is_some_and(ItemKind::is_component_loader),
                 )?,
                 OperationKind::Callback => {
-                    verify_parameters(child)?;
+                    let params = verify_parameters(child)?;
+                    if let Some(event) = child.attribute("xr.observe") {
+                        if op.kind() != OperationKind::Component
+                            || child.attribute("xr.private") != Some("true")
+                            || child.children_of(OperationKind::Return).next().is_some()
+                        {
+                            return Err(at(
+                                child,
+                                "observers require a private void component callback",
+                            ));
+                        }
+                        if let Some(name) = event.strip_prefix("@changed.") {
+                            let property = op
+                                .children_of(OperationKind::Property)
+                                .find(|property| property.attribute("name") == Some(name))
+                                .ok_or_else(|| {
+                                    at(child, "observer references an unknown property")
+                                })?;
+                            let ty = property
+                                .operand(0)
+                                .ok_or_else(|| at(property, "missing observed value"))?
+                                .xr_type()?;
+                            if params.len() != 2 || params.iter().any(|p| p.ty != ty) {
+                                return Err(at(
+                                    child,
+                                    "observer parameters must match the observed property",
+                                ));
+                            }
+                        } else if !matches!(event, "mounted" | "activated" | "unmounted")
+                            || !params.is_empty()
+                        {
+                            return Err(at(child, "invalid component lifecycle handler"));
+                        }
+                    }
                 }
                 OperationKind::Repeat => {
                     if std::mem::replace(&mut repeated, true) {
@@ -167,113 +200,8 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             .ok_or_else(|| at(op, "missing property value"))?
             .xr_type()
             .map_err(|error| at(op, &error))?;
-        // Record roles and their concrete value types are verified natively.
         let record_role = operand == 0
-            && (matches!(
-                kind,
-                ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
-            ) && record_combo
-                && id == Prop::CURRENT_VALUE
-                || id == Prop::MODEL
-                    && matches!(
-                        kind,
-                        ItemKind::ComboBox
-                            | ItemKind::Tumbler
-                            | ItemKind::PathView
-                            | ItemKind::StandardListView
-                            | ItemKind::StandardTableView
-                            | ItemKind::SceneView3D
-                    )
-                    && matches!(actual, Type::RecordList(_))
-                || kind == ItemKind::Rectangle
-                    && matches!(
-                        id,
-                        Prop::CANVAS_COMMANDS
-                            | Prop::CANVAS_REQUEST_COMMANDS
-                            | Prop::CANVAS_REQUEST_SOURCES
-                            | Prop::CANVAS_IMAGE_REQUESTS
-                    )
-                    && matches!(actual, Type::RecordList(_))
-                || kind == ItemKind::FocusScope
-                    && id == Prop::GAME_ACTIONS
-                    && matches!(actual, Type::RecordList(_))
-                || kind == ItemKind::CustomRender
-                    && id == Prop::SHADER_UNIFORMS
-                    && matches!(actual, Type::Record(_))
-                || matches!(
-                    kind,
-                    ItemKind::Model3D | ItemKind::Path3D | ItemKind::Decal3D
-                ) && id == Prop::MATERIAL
-                    && actual == Type::MeshMaterial3D
-                || kind == ItemKind::Path3D
-                    && (id == Prop::PATH_POINTS && matches!(actual, Type::RecordList(_))
-                        || id == Prop::MATERIAL && matches!(actual, Type::Record(_)))
-                || kind == ItemKind::Decal3D
-                    && id == Prop::MATERIAL
-                    && matches!(actual, Type::Record(_))
-                || matches!(
-                    (kind, id),
-                    (ItemKind::Camera3D, Prop::CAMERA_PROJECTION)
-                        | (ItemKind::RigidBody3D, Prop::INERTIA_MATRIX)
-                        | (
-                            ItemKind::RigidBody3D | ItemKind::CharacterController3D,
-                            Prop::PHYSICS_MATERIAL
-                        )
-                ) && matches!(actual, Type::Record(_))
-                || kind == ItemKind::Model3D
-                    && matches!(
-                        id,
-                        Prop::GEOMETRY
-                            | Prop::MORPH_WEIGHTS
-                            | Prop::MATERIAL
-                            | Prop::MATERIAL_SLOTS
-                            | Prop::INSTANCE_DATA
-                            | Prop::RANDOM_INSTANCES
-                    )
-                    && matches!(actual, Type::Record(_))
-                || kind == ItemKind::Model3D
-                    && matches!(
-                        id,
-                        Prop::ANIMATION_LAYERS
-                            | Prop::ANIMATION_NODE_OVERRIDES
-                            | Prop::SKIN_JOINTS
-                            | Prop::IMPORTED_CAMERA_OVERRIDES
-                            | Prop::IMPORTED_LIGHT_OVERRIDES
-                    )
-                    && matches!(actual, Type::RecordList(_))
-                || kind == ItemKind::SceneView3D
-                    && id == Prop::MODEL
-                    && actual == Type::SceneModel3D
-                || matches!(
-                    kind,
-                    ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D
-                ) && id == Prop::PRELOAD_TEXTURES
-                    && matches!(actual, Type::RecordList(_))
-                || kind == ItemKind::SceneView3D
-                    && matches!(
-                        id,
-                        Prop::ENVIRONMENT_SETTINGS
-                            | Prop::ENVIRONMENT_SKY
-                            | Prop::SKYBOX_SKY
-                            | Prop::SCISSOR_RECT
-                            | Prop::RENDER_MODELS
-                            | Prop::SCENE_EFFECT_UNIFORMS
-                    )
-                    && matches!(actual, Type::Record(_))
-                || kind == ItemKind::SceneView3D
-                    && matches!(
-                        id,
-                        Prop::LIGHTS
-                            | Prop::REFLECTION_PROBES
-                            | Prop::FOG_VOLUMES
-                            | Prop::SCENE_EFFECTS
-                            | Prop::SCENE_CAPTURES
-                            | Prop::SECTION_PLANES
-                            | Prop::PARTICLE_EMITTERS
-                            | Prop::PARTICLE_INSTANCE_MODELS
-                            | Prop::PARTICLE_AFFECTORS
-                    )
-                    && matches!(actual, Type::RecordList(_)));
+            && xrack_ir::builtin_schema::accepts_projection(kind, id, record_combo, &actual);
         if actual == expected
             || actual == Type::Percent && item_relative_size(source_kind, name, &expected)
             || actual == Type::Color && expected == Type::Brush
@@ -511,7 +439,11 @@ fn collect_dependencies<'m>(
     }
     if matches!(
         op.kind(),
-        OperationKind::If | OperationKind::For | OperationKind::EnumMatch | OperationKind::EnumCase
+        OperationKind::If
+            | OperationKind::For
+            | OperationKind::EnumMatch
+            | OperationKind::EnumCase
+            | OperationKind::ModelLambda
     ) {
         for statement in op.children().filter(|child| child.result_count() == 0) {
             collect_dependencies(statement, qualify, seen, dependencies)?;
@@ -1136,7 +1068,7 @@ fn statement_accesses<'m>(
         OperationKind::Assign | OperationKind::Invoke => {
             let target = op.attr("name")?;
             let receiver = op.attribute("owner").unwrap_or("root");
-            let endpoint = resolve(receiver, target, op.kind() == OperationKind::Invoke)?;
+            let endpoint = resolve(receiver, target, op.kind() != OperationKind::Assign)?;
             accesses.push(Access {
                 endpoint,
                 site: op,
@@ -1183,7 +1115,7 @@ fn expression_accesses<'m>(
     let Some(op) = value.defining_operation() else {
         return Ok(());
     };
-    if op.kind() == OperationKind::Local {
+    if matches!(op.kind(), OperationKind::Local | OperationKind::Variable) {
         return Ok(());
     }
     if op.kind() == OperationKind::Call {
@@ -1204,6 +1136,11 @@ fn expression_accesses<'m>(
             expression_accesses(operand, conditional || branch, resolve, seen, accesses)?;
         }
     }
+    if op.kind() == OperationKind::ModelLambda {
+        for statement in op.children() {
+            statement_accesses(statement, true, resolve, seen, accesses)?;
+        }
+    }
     if op.kind() == OperationKind::EnumMatch {
         for arm in op
             .children()
@@ -1220,35 +1157,37 @@ fn expression_accesses<'m>(
 /// Direct children that occupy a scene slot, in declaration order.
 pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'_>> {
     op.children().filter(|child| {
-        matches!(
-            child.kind(),
-            OperationKind::Element | OperationKind::Instance
-        ) && !matches!(
-            child.item_kind(),
-            Some(
-                ItemKind::Action
-                    | ItemKind::ActionGroup
-                    | ItemKind::ButtonGroup
-                    | ItemKind::Timer
-                    | ItemKind::FrameAnimation
-                    | ItemKind::GameClock
-                    | ItemKind::SoundEffect
-                    | ItemKind::MeshLoader3D
-                    | ItemKind::Repeater3D
-                    | ItemKind::Loader3D
-                    | ItemKind::SecondaryWindow
-                    | ItemKind::DayCell
-                    | ItemKind::SplitHandle
-                    | ItemKind::SectionHeader
-                    | ItemKind::SelectionStartHandle
-                    | ItemKind::SelectionEndHandle
-                    | ItemKind::ComboOption
-                    | ItemKind::TumblerOption
-                    | ItemKind::PathViewOption
-                    | ItemKind::FileDialog
-                    | ItemKind::MessageDialog
+        child.attribute("xr.object") != Some("true")
+            && matches!(
+                child.kind(),
+                OperationKind::Element | OperationKind::Instance
             )
-        )
+            && !matches!(
+                child.item_kind(),
+                Some(
+                    ItemKind::Action
+                        | ItemKind::ActionGroup
+                        | ItemKind::ButtonGroup
+                        | ItemKind::Timer
+                        | ItemKind::FrameAnimation
+                        | ItemKind::GameClock
+                        | ItemKind::SoundEffect
+                        | ItemKind::MeshLoader3D
+                        | ItemKind::Repeater3D
+                        | ItemKind::Loader3D
+                        | ItemKind::SecondaryWindow
+                        | ItemKind::DayCell
+                        | ItemKind::SplitHandle
+                        | ItemKind::SectionHeader
+                        | ItemKind::SelectionStartHandle
+                        | ItemKind::SelectionEndHandle
+                        | ItemKind::ComboOption
+                        | ItemKind::TumblerOption
+                        | ItemKind::PathViewOption
+                        | ItemKind::FileDialog
+                        | ItemKind::MessageDialog
+                )
+            )
     })
 }
 

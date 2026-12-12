@@ -647,7 +647,11 @@ impl<'a> Generator<'a> {
                         .children_of(OperationKind::Return)
                         .next()
                         .ok_or("missing leave-requested result")?;
-                    let result = self.expr(self.operand(result, 0)?)?;
+                    let result = self.handler_result(
+                        handler,
+                        result,
+                        crate::ExpressionContext::new(&quote!(self)),
+                    )?;
                     guards.extend(quote!(#route => { #body #result },));
                 }
                 for (event, arms) in [

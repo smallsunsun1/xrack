@@ -308,17 +308,21 @@ impl<'a> MemberContext<'a, '_> {
                 .iter()
                 .map(|parameter| (parameter.name.clone(), parameter.ty.clone())),
         );
+        handler_scope.return_type = event_return_type(kind, &h.name);
         let mut body = statement_block(&h.statements, &mut handler_scope, owner)?;
-        let result = if let Some(ty) = event_return_type(kind, &h.name) {
-            let Some(expr) = &h.result else {
+        let result = if let Some(ty) = handler_scope.return_type.clone() {
+            if let Some(expr) = &h.result {
+                Some(expression_as(expr, &handler_scope, owner, ty)?)
+            } else if crate::semantic::statements::always_returns(&h.statements) {
+                Some(crate::semantic::default(ty, h.span))
+            } else {
                 let message = if ty == Type::Bool {
                     format!("{} must return a bool", h.name)
                 } else {
                     "input handlers must return EventResult.accept or EventResult.reject".into()
                 };
                 return fail(h.span, message);
-            };
-            Some(expression_as(expr, &handler_scope, owner, ty)?)
+            }
         } else {
             if let Some(expr) = &h.result {
                 body.push(discarded_call(expr, &handler_scope, owner)?);
@@ -326,6 +330,9 @@ impl<'a> MemberContext<'a, '_> {
             None
         };
         lowered.push(LoweredMember::Handler(ir::Callback {
+            method: false,
+            observation: None,
+            private: false,
             name: h.name.clone(),
             parameters,
             body,

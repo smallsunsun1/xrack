@@ -11,6 +11,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/verify/controls.h"
+#include "mlir/verify/item_schema.h"
 #include "mlir/verify/module.h"
 #include "mlir/xrack_dialect.h"
 #include <algorithm>
@@ -2164,6 +2165,11 @@ LogicalResult verifyModule(ModuleOp module) {
   for (auto &entry : components)
     if (failed(verifyInstanceTree(entry.getValue(), components, active, done)))
       return failure();
-  return success();
+  // Preserve the most specific error for invalid parents and model fields
+  // before checking the intrinsic binding contract.
+  return failure(module.walk([](ElementOp element) {
+    return failed(verifyIntrinsicBindings(element)) ? WalkResult::interrupt()
+                                                     : WalkResult::advance();
+  }).wasInterrupted());
 }
 } // namespace xrack::dialect

@@ -6,6 +6,7 @@ rust_library(
         "src/antlr.rs",
         "src/lib.rs",
     ],
+    compile_data = ["src/collections.xr"],
     crate_name = "xrack_parser",
     crate_root = "src/lib.rs",
     edition = "2024",

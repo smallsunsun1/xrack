@@ -9,10 +9,14 @@ xr_ui_library(
 xr_mobile_application(
     name = "app",
     src = "main.rs",
-    android_application_id = "dev.xrack.starter",
+    android_application_id = @APP_ID@,
 @APP_MEDIA_OPTIONS@
-    display_name = "XRack Starter",
-    ios_bundle_id = "dev.xrack.starter",
+    app_icon = @APP_ICON@,
+    app_icon_background = @APP_ICON_BACKGROUND@,
+    build_number = @BUILD_NUMBER@,
+    display_name = @APP_NAME@,
+    ios_bundle_id = @APP_ID@,
+    version = @APP_VERSION@,
     deps = [":app_ui"],
 )
 

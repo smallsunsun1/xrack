@@ -5,6 +5,50 @@ use crate::{
     ident, quote, ty, value_type,
 };
 impl<'a> Generator<'a> {
+    pub(super) fn emit_model_lambda(
+        &self,
+        op: OperationRef<'a>,
+        context: ExpressionContext<'_>,
+    ) -> Result<TokenStream, String> {
+        let model = self.expr_in(self.operand(op, 0)?, context)?;
+        let parameter = crate::enum_binding_ident(op.attr("item")?);
+        let result = op
+            .children_of(OperationKind::ModelYield)
+            .next()
+            .ok_or("missing model yield")?;
+        let body = self.expr_in(self.operand(result, 0)?, context)?;
+        let fallback = || self.expr_in(self.operand(op, 1)?, context);
+        let ty = ty(&value_type(op)?);
+        let scan = quote!((#model).into_snapshot().into_iter());
+        Ok(match op.attr("value")? {
+            "filter" => quote!({
+                match (#model).try_filter_rows(|#parameter| ::core::result::Result::<_, ::core::convert::Infallible>::Ok(#body)) {
+                    ::core::result::Result::Ok(rows) => rows,
+                    ::core::result::Result::Err(never) => match never {},
+                }
+            }),
+            "any" => quote!(#scan.any(|#parameter| #body)),
+            "all" => quote!(#scan.all(|#parameter| #body)),
+            "find-index" => {
+                quote!(#scan.position(|#parameter| #body).map_or(-1_i64, |i| i as ::core::primitive::i64))
+            }
+            "find" => {
+                let fallback = fallback()?;
+                quote!(#scan.find_map(|#parameter| (#body).then_some(#parameter)).unwrap_or_else(|| #fallback))
+            }
+            "sum" => {
+                let zero = fallback()?;
+                let sum = if value_type(op)? == Type::Int {
+                    quote!(__xr_acc.wrapping_add(#body))
+                } else {
+                    quote!(__xr_acc + (#body))
+                };
+                quote!(#scan.fold(#zero, |__xr_acc: #ty, #parameter| #sum))
+            }
+            other => return Err(format!("invalid model lambda {other}")),
+        })
+    }
+
     pub(super) fn emit_model_query(
         &self,
         op: OperationRef<'a>,

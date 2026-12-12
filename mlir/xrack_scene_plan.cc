@@ -3,6 +3,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/verify/item_schema.h"
 #include "mlir/xrack_dialect.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -120,242 +121,13 @@ struct SceneAnalysis {
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
       if (!element)
         return;
-      auto kind = element.getItemKind();
-      auto name = binding.getName();
-      bool ordinaryButton =
-          kind == ItemKind::Button || kind == ItemKind::ToolButton ||
-          kind == ItemKind::RoundButton || kind == ItemKind::DelayButton;
-      bool sceneViewport = kind == ItemKind::SceneView3D &&
-                           llvm::StringSwitch<bool>(name)
-                               .Cases({"model",
-                                       "preload-model",
-                                       "lod-fade-width",
-                                       "lod-fade-distance",
-                                       "texture-mipmaps",
-                                       "render-format",
-                                       "render-extensions",
-                                       "render-extension-revision",
-                                       "render-overrides",
-                                       "render-models",
-                                       "lights",
-                                       "ambient-color",
-                                       "ambient-intensity",
-                                       "light-yaw",
-                                       "light-elevation",
-                                       "scene-background",
-                                       "shadows",
-                                       "imported-lights",
-                                       "shadow-map-size",
-                                       "shadow-map-precision",
-                                       "material-debug",
-                                       "oit-method",
-                                       "scene-grid",
-                                       "scene-grid-axes",
-                                       "scene-grid-color",
-                                       "scene-grid-height",
-                                       "scene-grid-spacing",
-                                       "render-stats-revision",
-                                       "scissor-rect",
-                                       "depth-test",
-                                       "depth-prepass",
-                                       "debug-wireframe",
-                                       "shadow-debug-cascades",
-                                       "shadow-debug-light-volumes",
-                                       "shadow-debug-casters",
-                                       "shadow-debug-receivers",
-                                       "shadow-debug-intersections",
-                                       "shadow-freeze-camera",
-                                       "shadow-bias",
-                                       "shadow-cascades",
-                                       "shadow-distance",
-                                       "shadow-cascade-blend",
-                                       "shadow-split-balance",
-                                       "camera",
-                                       "auto-camera",
-                                       "camera-yaw",
-                                       "camera-pitch",
-                                       "camera-distance",
-                                       "camera-orthographic-height",
-                                       "camera-orthographic-zoom",
-                                       "camera-fit",
-                                       "camera-fit-margin",
-                                       "selected-object",
-                                       "selected-nodes",
-                                       "environment",
-                                       "environment-sky",
-                                       "reflection-probes",
-                                       "environment-yaw",
-                                       "environment-intensity",
-                                       "environment-pitch",
-                                       "environment-roll",
-                                       "environment-horizon",
-                                       "environment-skybox",
-                                       "frustum-culling",
-                                       "scene-exposure",
-                                       "multisampling",
-                                       "multisample-count",
-                                       "supersampling",
-                                       "skybox-source",
-                                       "skybox-texture",
-                                       "skybox-sky",
-                                       "skybox-yaw",
-                                       "skybox-pitch",
-                                       "skybox-roll",
-                                       "skybox-intensity",
-                                       "skybox-blur",
-                                       "progressive-aa",
-                                       "temporal-aa",
-                                       "temporal-aa-mode",
-                                       "temporal-aa-strength",
-                                       "fxaa",
-                                       "fxaa-edge-threshold",
-                                       "fxaa-min-threshold",
-                                       "fxaa-subpixel",
-                                       "fxaa-strength",
-                                       "fxaa-search-steps",
-                                       "reflection-faces-per-frame",
-                                       "reflection-capture-texels-per-frame",
-                                       "reflection-filter-passes-per-frame",
-                                       "reflection-filter-texels-per-frame",
-                                       "bake-denoise-passes",
-                                       "bake-indirect-factor",
-                                       "screen-space-reflections",
-                                       "ssr-clip-depth",
-                                       "ssr-strength",
-                                       "ssr-distance",
-                                       "ssr-thickness",
-                                       "ssr-steps",
-                                       "ssr-roughness-cutoff",
-                                       "ssr-scale",
-                                       "screen-space-global-illumination",
-                                       "ssgi-indirect-light-enabled",
-                                       "ssgi-simulated-bounce-enabled",
-                                       "ssgi-simulated-bounce-factor",
-                                       "ssgi-strength",
-                                       "ssgi-occlusion",
-                                       "ssgi-radius",
-                                       "ssgi-thickness",
-                                       "ssgi-scale",
-                                       "ssgi-rays",
-                                       "ssgi-steps",
-                                       "texture-width",
-                                       "texture-height",
-                                       "render-scale",
-                                       "layer-mask",
-                                       "cache-rendering",
-                                       "specular-aa",
-                                       "order-independent-transparency",
-                                       "fog-color",
-                                       "fog-near",
-                                       "fog-far",
-                                       "fog-density",
-                                       "particle-emitters",
-                                       "particle-instance-models",
-                                       "particle-affectors",
-                                       "particle-time",
-                                       "particle-budget",
-                                       "fog-volumes",
-                                       "fog-depth-enabled",
-                                       "fog-depth-curve",
-                                       "fog-height-enabled",
-                                       "fog-height-start",
-                                       "fog-height-end",
-                                       "fog-height-curve",
-                                       "fog-transmit-enabled",
-                                       "fog-transmit-curve",
-                                       "fog-volume-scattering",
-                                       "fog-volume-anisotropy",
-                                       "fog-volume-samples",
-                                       "fog-volume-density-samples",
-                                       "ambient-occlusion",
-                                       "ao-strength",
-                                       "ao-distance",
-                                       "ao-bias",
-                                       "ao-dither",
-                                       "ao-sample-rate",
-                                       "ao-softness",
-                                       "scene-hdr",
-                                       "bloom",
-                                       "bloom-strength",
-                                       "bloom-threshold",
-                                       "bloom-levels",
-                                       "bloom-blend-mode",
-                                       "bloom-level-mask",
-                                       "bloom-soft-knee",
-                                       "bloom-hdr-scale",
-                                       "bloom-bleed",
-                                       "bloom-hdr-max",
-                                       "bloom-high-quality",
-                                       "bloom-bicubic-upscale",
-                                       "lens-flare",
-                                       "lens-flare-strength",
-                                       "lens-flare-threshold",
-                                       "lens-flare-bloom-bias",
-                                       "lens-flare-bloom-scale",
-                                       "lens-flare-blur-amount",
-                                       "lens-flare-stretch-to-aspect",
-                                       "lens-flare-apply-dirt-texture",
-                                       "lens-flare-apply-starburst-texture",
-                                       "lens-flare-ghost-count",
-                                       "lens-flare-ghost-dispersal",
-                                       "lens-flare-halo-width",
-                                       "lens-flare-halo-strength",
-                                       "lens-flare-distortion",
-                                       "lens-flare-camera-direction",
-                                       "lens-flare-rotation",
-                                       "lens-flare-aspect-corrected",
-                                       "lens-flare-blur-levels",
-                                       "lens-flare-color-map",
-                                       "lens-flare-dirt-map",
-                                       "lens-flare-starburst-map",
-                                       "depth-of-field",
-                                       "dof-blur-radius",
-                                       "dof-focus-distance",
-                                       "dof-focus-range",
-                                       "scene-tone-map",
-                                       "scene-white-point",
-                                       "scene-brightness",
-                                       "scene-contrast",
-                                       "scene-saturation",
-                                       "scene-lut",
-                                       "scene-lut-size",
-                                       "scene-lut-strength",
-                                       "scene-vignette-strength",
-                                       "scene-vignette-radius",
-                                       "scene-vignette-color",
-                                       "scene-sharpness",
-                                       "scene-dithering",
-                                       "scene-effect",
-                                       "scene-effect-strength",
-                                       "scene-effect-depth",
-                                       "scene-effects",
-                                       "scene-captures",
-                                       "scene-color-capture",
-                                       "scene-depth-capture",
-                                       "scene-effect-history-revision",
-                                       "scene-effect-animate"},
-                                      true)
-                               .Default(false);
-      if ((kind == ItemKind::Rectangle &&
-           (name == "background" || name == "texture-source" ||
-            name == "texture-mipmaps")) ||
-          ((kind == ItemKind::Text || kind == ItemKind::Label ||
-            kind == ItemKind::StyledText) &&
-           name == "color") ||
-          (kind == ItemKind::StyledText && name == "link-color") ||
-          (kind == ItemKind::Image && name == "texture-input") ||
-          (ordinaryButton && (name == "primary" || name == "flat")) ||
-          ((kind == ItemKind::DialogButton ||
-            kind == ItemKind::StandardButton) &&
-           name == "flat") ||
-          sceneViewport ||
-          ((name == "preload-textures" || name == "preload-meshes") &&
-           (kind == ItemKind::Window || kind == ItemKind::ApplicationWindow || kind == ItemKind::SceneView3D)) ||
-          (kind == ItemKind::SceneView3D && name == "render-mode" &&
+      using verification::PropertyEffect;
+      auto effect = verification::intrinsicEffect(element, binding.getName());
+      if (effect == PropertyEffect::Paint ||
+          (effect == PropertyEffect::WindowLayer &&
            knownWindowLayer(binding.getInput()).has_value()))
         paintOnly.insert(binding);
-      if (name == "accessible-name" || name == "accessible-description" ||
-          name == "accessible-heading-level" || name == "accessible-live")
+      if (effect == PropertyEffect::Accessibility)
         accessibilityOnly.insert(binding);
     });
     module->walk([&](CallbackOp callback) {
@@ -643,11 +415,9 @@ struct PlanFixedTextUpdates
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](ElementOp element) {
-      auto kind = element.getItemKind();
-      if (kind != ItemKind::Text && kind != ItemKind::Label)
-        return;
       for (auto binding : element.getBody().front().getOps<BindOp>()) {
-        if (binding.getName() != "text")
+        if (verification::intrinsicEffect(element, binding.getName()) !=
+            verification::PropertyEffect::FixedText)
           continue;
         markers.clear(binding, name);
         if (!binding.getInput().getDefiningOp<LiteralOp>() && fixedVisualBox(element))
@@ -667,8 +437,9 @@ struct PlanFixedImageUpdates
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](BindOp binding) {
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
-      if (!element || element.getItemKind() != ItemKind::Image ||
-          binding.getName() != "source")
+      if (!element ||
+          verification::intrinsicEffect(element, binding.getName()) !=
+              verification::PropertyEffect::FixedImage)
         return;
       markers.clear(binding, name);
       if (!binding.getInput().getDefiningOp<ImageUrlOp>() && fixedVisualBox(element))

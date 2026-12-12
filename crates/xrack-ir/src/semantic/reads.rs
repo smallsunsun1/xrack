@@ -12,7 +12,9 @@ impl<'a> Scope<'a> {
         else {
             return Ok(None);
         };
-        if !non_exclusive_group(group.members) {
+        if !crate::builtin_schema::ItemContext::group(non_exclusive_group(group.members))
+            .permits_read(ItemKind::ButtonGroup, "check-state")
+        {
             return fail(span, "ButtonGroup check-state requires exclusive: false");
         }
         Ok(Some(ir::Expr {
@@ -39,7 +41,9 @@ impl<'a> Scope<'a> {
         else {
             return Ok(None);
         };
-        if non_exclusive_group(group.members) {
+        if !crate::builtin_schema::ItemContext::group(non_exclusive_group(group.members))
+            .permits_read(ItemKind::ActionGroup, "current-value")
+        {
             return fail(
                 span,
                 "ActionGroup current-value requires an exclusive group",
@@ -262,7 +266,7 @@ impl<'a> Scope<'a> {
         } else if let Some(mut ty) = combo_state_property(&element.kind, property) {
             let kind = ItemKind::from_name(&element.kind).unwrap_or(ItemKind::Other(""));
             let needs_record =
-                !crate::builtin_schema::ChoiceModel::Strings.permits_read(kind, property);
+                !crate::builtin_schema::ItemContext::default().permits_read(kind, property);
             if property == "current-value" || needs_record {
                 if !self.combo_type_stack.borrow_mut().insert(owner.into()) {
                     return fail(
@@ -564,6 +568,9 @@ impl<'a> Scope<'a> {
             return Ok(None);
         };
         let element = &self.owners[owner];
+        if element.nonvisual {
+            return Ok(None);
+        }
         let Some(ty) = self
             .inherited_spatial_pose_property(&element.kind, name)
             .or_else(|| geometry_property(name))

@@ -155,6 +155,12 @@ The first list in `builtin_item!` composes shared property groups. The second se
 
 A binding can have a separate read mode. For example, `as Committed` observes a value after a control update. `with ValueRole` resolves the concrete type from a model. Keep document-dependent rules in `xrack-ir` so the compiler and editor apply the same restrictions. The LSP and reference generator enumerate declarations directly. Ordinary members require no additional name list.
 
+`ItemContext` in `xrack-ir/src/builtin_schema/context.rs` resolves restrictions that depend on the receiver or call site. Distinguish a missing model from an unresolved expression in an incomplete buffer. Test both allowed and rejected uses in `xrack-lsp/src/tests/builtin_contract.rs`.
+
+Bazel generates `XrackItemSchema.inc` from the same declarations for the native MLIR verifier. Add intrinsic properties, fixed event signatures and link permissions at the declaration. Leave placement, record field validation and other relationships between operations in the structural verifiers. The generated files stay in the Bazel output tree.
+
+Declare update effects on the property in `xrack-syntax/src/item_schema/`. For example, `"render-scale": Float => Binding affects Paint,` authorizes a new scene value with reusable geometry. A shared group may restrict an effect to specific receivers, as in `affects Paint(Rectangle | SceneView3D)`. Use `Accessibility` for metadata, `FixedText` or `FixedImage` for intrinsic sizes, and `WindowLayer` for conditional layer changes. Omit the suffix when there is no compiler proof. Add a regression that changes just that field, checks the value on both execution paths and verifies layout reuse or invalidation.
+
 Implement behavior through `Item`, the runtime and any required lowering for commands or property reads. Use `PropertyId` in specialized dispatch. Each declared property gets a process-local ID automatically. Generated Rust can address frequently used keys through the constants in `xrack-syntax/src/property.rs`. Serialized files retain names.
 
 A new kind automatically participates in VSIX grammar generation. Run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update` for a development copy of the grammar.

@@ -9,13 +9,27 @@ use std::{
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub struct PropertyId(usize);
 
+/// Presence tracking in the layout engine. Margins alone never establish an anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutClass {
+    Anchor,
+    Transform,
+}
+
 // Only properties needed for specialized dispatch need a named constant.
 // Ordinary properties get the same compact ID automatically at registration.
 macro_rules! dispatch_keys {
-    (public { $($key:ident => $name:literal,)* } internal { $($private:ident => $hidden:literal,)* }) => {
+    (public { $($key:ident => $name:literal $([$class:ident])?,)* } internal { $($private:ident => $hidden:literal,)* }) => {
         #[allow(non_camel_case_types, clippy::upper_case_acronyms, reason="mirrors PropertyId associated constants")]
         enum Index { $($key,)* $($private,)* }
         impl PropertyId {
+            pub const fn layout_class(self)->Option<LayoutClass>{
+                match self{
+                    $($(Self::$key=>Some(LayoutClass::$class),)?)*
+                    _=>None,
+                }
+            }
+            pub(crate) const fn index(self)->usize{self.0}
             $(pub const $key: Self = Self(Index::$key as usize);)*
             $(pub const $private: Self = Self(Index::$private as usize);)*
         }
@@ -29,23 +43,50 @@ macro_rules! dispatch_keys {
 
 dispatch_keys! {
     public {
-        // Keep the two ranges contiguous for anchor and transform presence checks.
-        ANCHOR_FILL => "anchor-fill",
-        ANCHOR_CENTER_IN => "anchor-center-in",
-        ANCHOR_LEFT => "anchor-left",
-        ANCHOR_RIGHT => "anchor-right",
-        ANCHOR_TOP => "anchor-top",
-        ANCHOR_BASELINE => "anchor-baseline",
-        ANCHOR_BOTTOM => "anchor-bottom",
-        ANCHOR_HORIZONTAL_CENTER => "anchor-horizontal-center",
-        ANCHOR_VERTICAL_CENTER => "anchor-vertical-center",
-        TRANSFORM => "transform",
-        TRANSFORM_ORIGIN_X => "transform-origin-x",
-        TRANSFORM_ORIGIN_Y => "transform-origin-y",
-        TRANSFORM_ROTATION => "transform-rotation",
-        TRANSFORM_SCALE => "transform-scale",
-        TRANSFORM_SCALE_X => "transform-scale-x",
-        TRANSFORM_SCALE_Y => "transform-scale-y",
+        ANCHOR_FILL => "anchor-fill" [Anchor],
+        ANCHOR_CENTER_IN => "anchor-center-in" [Anchor],
+        ANCHOR_LEFT => "anchor-left" [Anchor],
+        ANCHOR_RIGHT => "anchor-right" [Anchor],
+        ANCHOR_TOP => "anchor-top" [Anchor],
+        ANCHOR_BASELINE => "anchor-baseline" [Anchor],
+        ANCHOR_BOTTOM => "anchor-bottom" [Anchor],
+        ANCHOR_HORIZONTAL_CENTER => "anchor-horizontal-center" [Anchor],
+        ANCHOR_VERTICAL_CENTER => "anchor-vertical-center" [Anchor],
+        TRANSFORM => "transform" [Transform],
+        TRANSFORM_ORIGIN_X => "transform-origin-x" [Transform],
+        TRANSFORM_ORIGIN_Y => "transform-origin-y" [Transform],
+        TRANSFORM_ROTATION => "transform-rotation" [Transform],
+        TRANSFORM_SCALE => "transform-scale" [Transform],
+        TRANSFORM_SCALE_X => "transform-scale-x" [Transform],
+        TRANSFORM_SCALE_Y => "transform-scale-y" [Transform],
+        CACHE_RENDERING_HINT => "cache-rendering-hint",
+        TEXTURE_SOURCE => "texture-source",
+        TEXTURE_INPUT => "texture-input",
+        TEXTURE_INPUTS => "texture-inputs",
+        SCENE_MODEL => "scene-model",
+        RENDER_MODE => "render-mode",
+        CURRENT_FRAME => "current-frame",
+        DATA => "data",
+        DROP_SHADOW_BLUR => "drop-shadow-blur",
+        DROP_SHADOW_COLOR => "drop-shadow-color",
+        DROP_SHADOW_OFFSET_X => "drop-shadow-offset-x",
+        DROP_SHADOW_OFFSET_Y => "drop-shadow-offset-y",
+        DROP_SHADOW_SPREAD => "drop-shadow-spread",
+        FLIP_X => "flip-x",
+        FLIP_Y => "flip-y",
+        FOCUSABLE => "focusable",
+        FRAME_INDEX => "frame-index",
+        IMPLEMENTATION => "implementation",
+        INNER_SHADOW_BLUR => "inner-shadow-blur",
+        INNER_SHADOW_COLOR => "inner-shadow-color",
+        INNER_SHADOW_OFFSET_X => "inner-shadow-offset-x",
+        INNER_SHADOW_OFFSET_Y => "inner-shadow-offset-y",
+        INNER_SHADOW_SPREAD => "inner-shadow-spread",
+        PROGRESS => "progress",
+        REVISION => "revision",
+        SELECTED_TEXT_COLOR => "selected-text-color",
+        SELECTION_COLOR => "selection-color",
+        TEXTURE_ONLY => "texture-only",
         ACTIVE => "active",
         ALIGNMENT => "alignment",
         AUTO_REPEAT => "auto-repeat",
@@ -255,6 +296,12 @@ static VOCABULARY: LazyLock<Names> = LazyLock::new(|| {
 });
 
 impl PropertyId {
+    /// Undeclared fields and custom properties get no layout reuse guarantee.
+    pub fn effect(self, kind: ItemKind) -> crate::item_schema::PropertyEffect {
+        kind.declaration()
+            .property_by_id(self)
+            .map_or_else(Default::default, |decl| decl.effect(kind))
+    }
     pub fn parse(name: &str) -> Option<Self> {
         VOCABULARY.ids.get(name).copied()
     }

@@ -7,6 +7,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/verify/controls.h"
+#include "mlir/verify/item_schema.h"
 #include "mlir/verify/element.h"
 #include "mlir/xrack_dialect.h"
 #include <initializer_list>
@@ -658,13 +659,7 @@ LogicalResult ElementVerifier::verifyTemplates() {
     }
   }
   if (auto delegate = ownerOp.getDelegate()) {
-    auto base = llvm::StringSwitch<ItemKind>(*delegate)
-                    .Case("ItemDelegate", ItemKind::Button)
-                    .Case("CheckDelegate", ItemKind::CheckBox)
-                    .Case("RadioDelegate", ItemKind::RadioButton)
-                    .Case("SwitchDelegate", ItemKind::Switch)
-                    .Default(ItemKind::Invalid);
-    if (base != kind)
+    if (!validDelegate(kind, *delegate))
       return ownerOp.emitOpError("invalid item delegate kind");
   }
   virtualDelegate = isVirtualItemDelegate(ownerOp);
@@ -926,23 +921,6 @@ LogicalResult ElementVerifier::verifyClock() {
   for (Operation &child : body) {
     if (auto bind = dyn_cast<BindOp>(child)) {
       auto name = bind.getName();
-      auto type = bind.getInput().getType();
-      const bool common = name == "running" && isa<BoolType>(type);
-      const bool timed = kind == ItemKind::Timer &&
-                         ((name == "interval" && isa<IntType>(type)) ||
-                          ((name == "repeat" || name == "triggered-on-start") &&
-                           isa<BoolType>(type)));
-      const bool offscreen = kind == ItemKind::FrameAnimation &&
-                             name == "canvas-offscreen" && isa<BoolType>(type);
-      const bool fixed =
-          kind == ItemKind::GameClock &&
-          (((name == "steps-per-second" || name == "max-steps-per-frame" ||
-             name == "initial-tick") &&
-            isa<IntType>(type)) ||
-           (name == "time-scale" && isa<FloatType>(type)));
-      if (!common && !timed && !offscreen && !fixed)
-        return child.emitOpError("incorrect property type or name for ")
-               << kind;
       if (!properties.insert(name).second)
         return child.emitOpError("duplicate property for ") << kind;
     } else if (auto link = dyn_cast<ControlLinkOp>(child)) {
@@ -950,11 +928,8 @@ LogicalResult ElementVerifier::verifyClock() {
         return child.emitOpError()
                << kind << " requires a single running binding";
     } else if (auto handler = dyn_cast<HandlerOp>(child)) {
-      const llvm::StringRef event =
-          kind == ItemKind::GameClock ? "step" : "triggered";
-      if (handler.getName() != event || handled)
-        return child.emitOpError()
-               << kind << " accepts one " << event << " handler";
+      if (handled)
+        return child.emitOpError() << kind << " accepts only one handler";
       handled = true;
     } else if (!isa<EndOp>(child) && !isExpression(child)) {
       return child.emitOpError()
@@ -1477,8 +1452,13 @@ LogicalResult ElementVerifier::verifyMemberRules(Operation &child) {
     return child.emitOpError("is not valid in an element body");
   if (auto name = child.getAttrOfType<StringAttr>("name")) {
     if (isa<BindOp, ControlLinkOp, RowLinkOp>(child) &&
-        !visualBindings.insert(name.getValue()).second)
+        !visualBindings.insert(name.getValue()).second) {
+      // A misspelled or ill-typed member can also collide with a later
+      // binding. Report the bad member first, including its source location.
+      if (failed(verifyIntrinsicBindings(ownerOp)))
+        return failure();
       return child.emitOpError("duplicate visual binding ") << name.getValue();
+    }
     if (isa<HandlerOp>(child) && !eventHandlers.insert(name.getValue()).second)
       return child.emitOpError("duplicate event handler ") << name.getValue();
   }

@@ -4,39 +4,53 @@ Existing Kotlin and Swift apps can use the [XRack mobile SDK](mobile-sdk.md). Th
 
 ## Create a standalone app
 
-Run scaffolding in the XRack repository, and the target directory becomes a separate Bazel workspace. The generated `MODULE.bazel` refers to the current XRack source code by `local_path_override` and applies logic in its own `main.rs` and `main.xr`.
+Run the generator in the XRack checkout. The output is a separate Bazel project with a Rust entry point, a `.xr` file and a local copy of the launcher artwork.
 
 ```sh
-python3 tools/new_mobile_app.py ../my-xrack-app
+python3 tools/new_mobile_app.py ../my-xrack-app \
+  --name "Pocket Notes" --app-id com.example.notes \
+  --version 1.0.0 --build-number 1 \
+  --icon bazel/mobile/launcher.svg --icon-background '#1C1C40'
 cd ../my-xrack-app
 bazel build --config=android //:android_app //:android_app_bundle
+apk="$(cd bazel-bin && pwd -P)/android_app.apk"
+bazel run @xrack//bazel:adb -- install -r "$apk"
+bazel run @xrack//bazel:adb -- shell am start -W -n com.example.notes/dev.xrack.platform.XRackActivity
+```
+
+On macOS with Xcode, run the same project on an installed iOS simulator.
+
+```sh
 bazel run --config=ios-sim //:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-Compile iOS applications with Xcode on MacOS. Android SDK, NDK and JDK are provided by Bazel, and the compiler's LLVM and MLIR are also provided by Bazel. The applied root module configures the target Rust tool chain and the Bazel rule patch. Updates the reference path after moving the XRack source code in the applied `MODULE.bazel`. [Scaffolder module configuration](../tools/mobile_app_template/MODULE.bazel.in) · [Bazel Module Overwrite](https://bazel.build/versions/9.2.0/external/module#overrides)
+The generator accepts just a directory if you want the defaults. Use `--media` to start with the [mobile video example](../examples/video/MOBILE.md) and a local MP4. You can also enable `--config=mobile-media` later. Use `--config=android-x86_64` when targeting an x86_64 Android emulator. Bazel supplies the Android SDK, NDK, JDK and LLVM toolchain.
 
-Use `python3 tools/new_mobile_app.py --media ../my-xrack-player` to start with video application. The generated items have [Move MediaPlayer Example](../examples/video/MOBILE.md), a local MP4 and `--config=mobile-media` and still use the Android, iOS command above. The normal scaffolding is also available `--config=mobile-media` and can be enabled after adding `MediaPlayer` to your interface. Apply the root module to share the FFmpeg version, patch and code configuration with XRack.
+The generated [MODULE.bazel](../tools/mobile_app_template/MODULE.bazel.in) refers to the XRack checkout with `local_path_override`. Update that path if you move the checkout. Declare app-specific Rust dependencies in the generated module using a distinct crate repository name, such as `app_crates`, and add the labels to `xr_mobile_application`'s `deps`.
 
-`--config=android` Face `arm64-v8a`. When developed on an Intel emulator, you can build `bazel build --config=android-x86_64 //:android_app` APK `x86_64`. Keeps the platform 's target name in line with the actual ABI, `rules_android` and uses it to name the original library directories of APK and AAB. The main repository and scaffolding use the same NDK rule patch.
+### App identity and launcher icons
 
-In a stand-alone application directory, you can debug AAPK with ADB downloadable from Bazel. Changes the name of the application and the name of the display first `BUILD.bazel` and updates the name of the package in the start-up order if the marking has been changed.
+The shared `--app-id` accepts dot-separated alphanumeric segments starting with a letter, such as `com.example.notes`. You can edit `android_application_id` and `ios_bundle_id` independently in the generated `BUILD.bazel`. The display name, version and build number are app settings. They are independent of the XRack SDK version.
 
-```sh
-adb_path="$(bazel cquery --output=files @androidsdk//:platform-tools/adb)"
-adb="$(bazel info execution_root)/$adb_path"
-"$adb" install -r bazel-bin/android_app.apk
-"$adb" shell am start -W -n dev.xrack.starter/dev.xrack.platform.XRackActivity
-```
+| Generator option | Android | iOS |
+| --- | --- | --- |
+| `--name` | Application label | `CFBundleDisplayName` |
+| `--app-id` | Application ID | Bundle ID |
+| `--version` | `versionName` | `CFBundleShortVersionString` |
+| `--build-number` | `versionCode` | `CFBundleVersion` |
 
-Apply to declare Rust dependency in your own `MODULE.bazel`. Take a separate name `app_crates` for the crate repository that is applied when using the crate_universe. Place `deps` an application for the Krate Bazel target `xr_mobile_application`.
+Supply a PNG or self-contained SVG foreground with a transparent margin. The generator copies the source as `app-icon.svg` or `app-icon.png`. Edit that file and rebuild to change the icon. In an existing application, set `app_icon` to the source label and optionally set `app_icon_background` to a solid `#RRGGBB` color. The rule defaults to white. Omitting both fields leaves the existing native icon configuration alone.
+
+- **Android** uses the same adaptive launcher resource for APK and AAB. Bazel fits the foreground into the central 66 dp of a 108 dp layer and writes the background separately. Keep important details near the center so different launcher masks have room. If you supply `android_manifest`, set `android:icon="@mipmap/xrack_launcher"` on its `<application>` element. [Android adaptive icons](https://developer.android.com/develop/ui/views/launch/icon_design_adaptive)
+- **iOS** composites the artwork onto the background and passes a 1024 × 1024 RGB image in an asset catalog to Xcode for iPhone and iPad. To use a custom catalog with additional appearances, pass `ios_options = {"app_icons": glob(["Brand.xcassets/AppIcon.appiconset/**"])}`. The native catalog takes precedence on iOS. [Apple app icon configuration](https://developer.apple.com/documentation/xcode/configuring-your-app-icon)
 
 ## Bazel rule usage
 
-`xr_ui_library` Compile `.xr` interface, `xr_mobile_application` packs Android APK, Android App Bundle and iOS App with the same Rust entrance. Loads the same rules from `@xrack` when calling from a stand-alone module. [The counter source in the repository](../examples/counter/BUILD.bazel)
+`xr_ui_library` compiles the interface. `xr_mobile_application` packages the same Rust entry point as an Android APK, Android App Bundle and iOS app. The following example runs inside the [XRack repository](../examples/counter/BUILD.bazel). For a separate project, use `@xrack//bazel:` in the load statements and a local path for the artwork.
 
-`xr_ui_library` Default to build a compiler from XRack source. If you already have the same version of the pre-compilation `xrackc` suitable to build the host, you can place it in the application project, declare it `exports_files(["xrackc"])` as a tool file and set it `xr_ui_library` `compiler = ":xrackc"`.
+By default Bazel builds `xrackc` from source. To use a matching prebuilt compiler for your build host, place it in the application package, add `exports_files(["xrackc"])` and set `compiler = ":xrackc"` on `xr_ui_library`.
 
 ```python
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
@@ -51,6 +65,8 @@ xr_mobile_application(
     name = "counter",
     src = "mobile.rs",
     android_application_id = "dev.xrack.counter",
+    app_icon = "//bazel:mobile/launcher.svg",
+    app_icon_background = "#1C1C40",
     display_name = "XRack Counter",
     ios_bundle_id = "dev.xrack.counter",
     deps = [":counter_ui"],
@@ -69,7 +85,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
 }
 ```
 
-`setup` Creates windows and binds business calls. `srcs` You can add other Rust modules, `compile_data` enter compilation periods such as declaration `include_str!`, `deps` to add Rust dependency. `.xr` Imports and uses `sources` and `assets` declarations for photographic resources `xr_ui_library`.
+`setup` opens a window and connects application callbacks. Pass additional Rust modules as `srcs`, compile-time inputs as `compile_data` and Rust libraries as `deps`. Declare imported `.xr` files and image resources on `xr_ui_library` using `sources` and `assets`.
 
 Use `Desktop::set_app_shortcuts` to add actions to the launcher icon and receive their routes through `Desktop::on_open_url`. The Orders example runs on Android and iOS with the same Rust and `.xr` sources. [Orders app shortcuts](../examples/mobile-quick-actions/README.md)
 
@@ -77,7 +93,7 @@ Use `DesktopWindow::edit_calendar_event` to open a prefilled appointment or all-
 
 ## Android
 
-Repository `--config=android` builds arm64-v8a. The default Manifest generated by the rule uses the lowest API 26 and the target API 36.
+The Android configuration targets arm64-v8a by default. The generated manifest sets the minimum API to 26 and the target API to 36.
 
 ```sh
 bazel build --config=android --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -90,7 +106,7 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- \
   -s emulator-5570 shell am start -W -n dev.xrack.counter/dev.xrack.platform.XRackActivity
 ```
 
-The above-mentioned APK can be used for debugging installation with replacement device numbering. `android_counter_bundle` Generates `android_counter_bundle_unsigned.aab`. The default configuration requires that the primary bank in the subcontract be aligned with 16 KB. `bazel run //bazel:bundletool` Generates and installs subcontracts using APT2 and ADB downloads from Bazel. When uploading Play, sign AAB with the project upload key. [Android, pack and verify.](../examples/android/README.md) · [bundletool](https://developer.android.com/tools/bundletool) · [Play Signature](https://developer.android.com/studio/publish/app-signing)
+Replace the emulator serial with the one shown by `bazel run //bazel:adb -- devices`. For release packaging, `android_counter_bundle` produces `android_counter_bundle_unsigned.aab`. Use `bazel run //bazel:bundletool` to generate and install split APKs. [Package and verify Android builds](../examples/android/README.md) · [Android app signing](https://developer.android.com/studio/publish/app-signing)
 
 Default Manifest declaration to start Activity and configuration changes and fill out the generated primary bank `android.app.lib_name`. Independent Rust applies the theme, font size, bold text, layout direction, contrast and animation preferences when running. Custom Manifest is reserved for application `android:supportsRtl="true"`, in Activity `android:configChanges` Retain `uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection`, so that these settings can be updated in the same Activity. [Example of system appearance](../examples/mobile-appearance/README.md)
 
@@ -115,11 +131,11 @@ The default package supports iPhone and iPad with iOS 18.2 or later. The rule su
 
 Standalone iOS windows use the UIKit rendering view's safe-area insets in logical points. Layout and input follow changes to those insets, including changes made by the host view controller while the window keeps the same size. Reserve application-specific margins with the usual `.xr` padding properties. [UIKit safe-area insets](https://developer.apple.com/documentation/uikit/uiview/safeareainsets)
 
-The real machine packs with the same goal and `--config=ios-device`. Sets `provisioning_profile` in `ios_options` and allows Xcode to access signature identities matching Bundle ID, description files and target devices. Develops the installation and App Store distribution of signature materials that match each. [I'm sorry, rules_apple, the real thing is packed.](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
+For a physical device, build with `--config=ios-device`. Provide a provisioning profile through `ios_options` and configure Xcode with a signing identity matching the app’s bundle ID. [Device signing with rules_apple](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
 
 The call `Desktop::credential_store()` application can be set `ios_keychain = True` in `xr_mobile_application`. When the signature setting is not provided, the rules provide the application identity of the simulator Keychain according to the Bundle ID. An identity is provided by the application signature configuration after entering `entitlements` or `provisioning_profile`. [Evidentiary Configuration](../examples/mobile-credentials/BUILD.bazel) · [Apple Keychain Access Group](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)
 
-`version` and `build_number` set the version and build numbers of Manifest and plist that are generated by the rules. Maintains the corresponding version field in your own file when you use it.
+When supplying a custom Android manifest or iOS plist, set its version fields in that file. The shared `version` and `build_number` fields apply to the generated metadata.
 
 <a name="界面语言"></a>
 

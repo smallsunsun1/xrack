@@ -1,0 +1,128 @@
+type Amount = int;
+struct Entry<T> { label: string, value: T }
+component Holder<T> inherits Object {
+    in-out property <T> value;
+}
+
+export component CollectionsDemo inherits Rectangle {
+    cache := Map<string, Amount> {}
+    ids := Set<int> {}
+    names := List<string> {}
+    holder := Holder<int> { value: 42; }
+    out property <int> size <- ids.count + cache.count + names.count;
+    out property <int> cached <- match cache.get("answer") {
+        Some(value) => value, None => -1,
+    };
+    out property <string> label <- match names.get(0) { Some(value) => value, None => "empty" };
+    callback fill() => {
+        cache.set("answer", 1);
+        cache.set("answer", holder.value);
+        ids.insert(2);
+        ids.insert(2);
+        names.append("Ada");
+    }
+    private pure function check(n: Amount) -> Result<int, string> {
+        n > 0 ? Result<int, string>::Ok(n) : Result<int, string>::Err("negative")
+    }
+    out property <bool> success <- match root.check(root.cached) { Ok(value) => value == 42, Err(_) => false };
+    in-out property <int> threshold: 2;
+    in-out property <[Entry<int>]> rows: [
+        Entry<int> { label: "x", value: 2 }, Entry<int> { label: "y", value: 5 }
+    ];
+    out property <[Entry<int>]> active <- Model.filter(root.rows, row => row.value > root.threshold);
+    out property <int> amount <- Model.sum(root.active, row => row.value * 2);
+    out property <bool> large <- Model.any(root.rows, row => row.value > 3);
+    out property <bool> valid <- Model.all(root.rows, row => row.value > 0);
+    out property <int> selected <- Model.find-index(root.rows, row => row.value == 5);
+    pure function find-label() -> string {
+        let entry = Model.find(root.rows, row => row.value == 5);
+        entry.label
+    }
+}
+
+component LocalCounter inherits Object {
+    in property <int> x;
+    in property <int> increment;
+    out property <int> count;
+    private function apply(delta: int) { root.count += delta; }
+    callback step() => { root.apply(root.increment); }
+}
+
+export component LocalFlow inherits Rectangle {
+    first := LocalCounter { increment: 2; x: 5; }
+    second := LocalCounter { increment <- first.x; }
+    out property <int> total-count <- first.count + second.count;
+    callback update-counters() => { first.step(); second.step(); second.step(); }
+    Text { text <- "" + root.total-count; }
+    in-out property <[int]> items: [1, 2];
+    private pure function extra() -> int { 3 }
+    pure function copied() -> [int] {
+        let mut copy: [int] = root.items;
+        Model.append(copy, root.extra());
+        return copy;
+    }
+    pure function count-before-edit() -> int {
+        let mut copy = root.items;
+        let before = copy;
+        Model.clear(copy);
+        Model.count(before)
+    }
+    pure function short-circuit() -> bool {
+        Model.any([1, 0], item => 1 / item == 1)
+    }
+    out property <int> calls;
+    pure function sum(limit: int) -> int {
+        let mut total: int = 0;
+        for i in 10 {
+            if i == 2 { continue; }
+            if i >= limit { break; }
+            for j in 2 {
+                if j == 1 { break; }
+                total += i;
+            }
+            if total > 12 { return total; }
+        }
+        return total;
+    }
+    callback step(n: int) => {
+        if n < 0 { return; }
+        let mut amount = n;
+        if n > 0 {
+            let mut amount = 0;
+            amount += 2;
+            root.calls += amount;
+        }
+        amount += 1;
+        root.calls += amount;
+    }
+}
+
+export component ObserverDemo inherits Rectangle {
+    in-out property <string> query: "first";
+    out property <int> mounts;
+    out property <int> activations;
+    out property <int> changes;
+    out property <string> transition;
+    out property <string> message;
+    callback removed();
+    mounted => { root.mounts += 1; }
+    activated => { root.activations += 1; }
+    unmounted => { root.removed(); }
+    changed query(old, new) => {
+        root.changes += 1;
+        root.transition = old + "/" + new;
+        root.display(new);
+    }
+    private pure function validate(text: string) -> Result<string, string> {
+        if text == "" { return Result<string, string>::Err("empty"); }
+        Result<string, string>::Ok(text)
+    }
+    public function display(text: string) {
+        let result = root.validate(text);
+        match result {
+            Ok(value) => { root.message = value; },
+            Err(error) => { root.message = error; },
+        }
+    }
+    Text { text <- root.message + root.transition; }
+}

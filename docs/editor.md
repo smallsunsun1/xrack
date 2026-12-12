@@ -254,6 +254,8 @@ In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `cou
 
 Choose **Prism Link** in **XRack: Create 2D/3D Game Project…** to play a shared 2D and 3D board. Select the turquoise cube at the top left in 3D, then its twin at the bottom right of the 2D map. Tap a single selected piece again to deselect it. Each pair takes 12 game ticks to leave the board. The next stage uses the same six slots.
 
+Select one prism to mount an Arc, Sun or Nova badge and the corresponding 3D highlight. Deselect to unload both. Use **Go to Definition** on `ArcFocus` or `SunBadge`. The editor completes `unloaded` for both loader types. Watch `focus-loads`, `focus-unloads`, `badge-loads` and `badge-unloads` to track mount changes separately from gameplay score. Fresh instances have fresh event counters.
+
 The project contains a main scene, [prism-pieces.xr](../examples/beacon-relay/prism-pieces.xr) with the two component definitions and a playthrough. Follow `PrismPiece` or `PrismTile` with **Go to Definition**. Both components use the same live handles. Tap a tile twice and watch `last-taps` change. The counter belongs to that tile, so a new occupant of the same slot starts over.
 
 To inspect the transition, choose **Keep game**, **Pause clocks** and **Record history** before making the pair. Step five times. The two queued pieces remain visible. Edit the title, then step back and forward. Watch `collected` and choose **Next change** to see the pair leave together at tick 12. Run [prism-link.xrtest](../examples/beacon-relay/prism-link.xrtest) with **XRack: Run UI Test** for the full three-stage playthrough. [Object pool reference](controls.md#shared-2d-and-3d-object-pool)

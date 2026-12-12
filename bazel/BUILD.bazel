@@ -1,5 +1,36 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "mobile_icon",
+    srcs = ["mobile/icon.rs"],
+    crate_root = "mobile/icon.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:clap",
+        "@crates//:png",
+    ],
+)
+
+rust_test(
+    name = "mobile_icon_test",
+    size = "small",
+    crate = ":mobile_icon",
+)
+
+filegroup(
+    name = "mobile_scaffold_files",
+    srcs = glob(["*.patch"]) + [
+        "android_downloads.cfg",
+        "media.MODULE.bazel",
+        "media.bazelrc",
+        "mobile/launcher.svg",
+    ],
+    visibility = ["//tools:__pkg__"],
+)
 
 # Shared libraries loaded by another host process carry MLIR's C++ runtime.
 cc_library(
@@ -66,6 +97,7 @@ exports_files([
     "mobile/AndroidManifest.xml.in",
     "mobile/Info.plist.in",
     "mobile/SimulatorKeychain.entitlements",
+    "mobile/launcher.svg",
     "mobile_app.bzl",
     "openssl_windows_ssize_max.patch",
     "openssl_windows_winstore.patch",

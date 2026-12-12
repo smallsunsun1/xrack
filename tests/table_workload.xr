@@ -64,3 +64,15 @@ export component TraceTable inherits Window {
         }
     }
 }
+
+export component PropertyEffectProbe inherits Window {
+    in-out property <int> phase: 0;
+    view := SceneView3D {
+        width <- root.phase >= 4 ? 180px : 120px;
+        height <- 80px;
+        render-scale <- root.phase >= 1 ? 0.5 : 1.0;
+        texture-width <- root.phase >= 2 ? 512 : 256;
+        texture-height <- root.phase >= 3 ? 512 : 256;
+        accessible-name <- root.phase >= 5 ? "after" : "before";
+    }
+}

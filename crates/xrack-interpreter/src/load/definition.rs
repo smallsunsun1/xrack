@@ -180,6 +180,9 @@ impl<'m> Loader<'m> {
             .transpose()?;
         let body = self.statement_block(&mut op.children(), &parameters)?;
         Ok(Function {
+            method: op.attribute("xr.method") == Some("true"),
+            observation: op.attribute("xr.observe").map(str::to_owned),
+            private: op.attribute("xr.private") == Some("true"),
             debug_name: self
                 .debugger
                 .as_ref()

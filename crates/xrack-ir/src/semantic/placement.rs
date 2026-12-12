@@ -213,6 +213,14 @@ pub(super) fn inherit<'a>(
     active: &mut BTreeSet<&'a str>,
     references: Option<&SymbolReferences>,
 ) -> Result<ast::Component> {
+    if component.base == "Object" && !definitions.contains_key("Object") {
+        // Reuse the existing storage and owner layout. Object instances are
+        // indexed for calls and bindings but have no slot in the scene.
+        let mut object = component.clone();
+        object.base = "Rectangle".into();
+        object.nonvisual = true;
+        return Ok(object);
+    }
     if is_builtin(&component.base) {
         return Ok(component.clone());
     }
@@ -239,6 +247,7 @@ pub(super) fn inherit<'a>(
     }
     let base = inherit(base, definitions, expanded, active, references)?;
     let mut result = component.clone();
+    result.nonvisual = base.nonvisual;
     result.base = base.base;
     result.base_span = base.base_span;
     result.members = base.members;

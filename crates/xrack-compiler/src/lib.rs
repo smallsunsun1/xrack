@@ -116,6 +116,7 @@ pub fn prepare_preview_with_ui_modules(
         .iter()
         .filter(|component| {
             !component.global
+                && component.base != "Object"
                 && component
                     .filename
                     .as_deref()
@@ -149,6 +150,7 @@ pub fn prepare_mlir_preview(source: &str, filename: &str) -> Result<PreviewModul
             op.name() == "xr.component"
                 && op.attribute("exported") == Some("true")
                 && op.attribute("global") != Some("true")
+                && op.attribute("xr.object") != Some("true")
         })
         .filter_map(|op| op.attribute("sym_name").map(str::to_owned))
         .collect();

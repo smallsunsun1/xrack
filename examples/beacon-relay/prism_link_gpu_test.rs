@@ -70,6 +70,10 @@ impl Boards {
             self.app.get_ticks()
         );
         for (name, value) in [
+            ("badge-loads", self.app.get_badge_loads()),
+            ("focus-loads", self.app.get_focus_loads()),
+            ("badge-unloads", self.app.get_badge_unloads()),
+            ("focus-unloads", self.app.get_focus_unloads()),
             ("pieces", self.app.get_pieces()),
             ("last-taps", self.app.get_last_taps()),
             ("queued", self.app.get_queued()),
@@ -199,11 +203,19 @@ fn links_survive_cold_restore_and_both_views_track_the_recycled_slots() -> TestR
     }
     let mut resumed = Boards::mount(&program, &device, Some(&checkpoint))?;
     assert!(resumed.capture()? == mid);
+    for app in [&boards.app, &resumed.app] {
+        assert_eq!((app.get_badge_loads(), app.get_focus_loads()), (1, 1));
+        assert_eq!((app.get_badge_unloads(), app.get_focus_unloads()), (0, 0));
+    }
     for step in [6, 1] {
         boards.advance(step)?;
         resumed.advance(step)?;
         assert!(boards.capture()? == resumed.capture()?);
         assert_eq!(boards.save()?, resumed.save()?);
+    }
+    for app in [&boards.app, &resumed.app] {
+        assert_eq!((app.get_badge_loads(), app.get_focus_loads()), (1, 1));
+        assert_eq!((app.get_badge_unloads(), app.get_focus_unloads()), (1, 1));
     }
     assert_eq!(resumed.app.get_collected(), 2);
     for x in [792., 876.] {

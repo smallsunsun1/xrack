@@ -62,7 +62,7 @@ impl<'a> Generator<'a> {
             .children_of(OperationKind::Return)
             .next()
             .ok_or("hit-test requires a bool result")?;
-        let accepts = self.expr_in(self.operand(result, 0)?, context)?;
+        let accepts = self.handler_result(handler, result, context)?;
         let point_binding = if in_row || scope.combo_option && point.name == "option-data" {
             quote!(let #argument = || __xr_hit_point;)
         } else {
@@ -264,7 +264,11 @@ impl<'a> Generator<'a> {
                     .children_of(OperationKind::Return)
                     .next()
                     .ok_or("key handler requires a result")?;
-                let result = self.expr(self.operand(result, 0)?)?;
+                let result = self.handler_result(
+                    handler,
+                    result,
+                    crate::ExpressionContext::new(&quote!(self)),
+                )?;
                 phases.extend(quote! {
                     ::xrack_runtime::KeyPhase::#phase => {
                         let #name = event.clone();
@@ -415,7 +419,11 @@ impl<'a> Generator<'a> {
                     .children_of(OperationKind::Return)
                     .next()
                     .ok_or("wheel handler requires a result")?;
-                let result = self.expr(self.operand(result, 0)?)?;
+                let result = self.handler_result(
+                    handler,
+                    result,
+                    crate::ExpressionContext::new(&quote!(self)),
+                )?;
                 wheel.extend(quote! { [#(#path),*] => { let #name = *event; #body #result }, });
             } else {
                 pointer.extend(quote! { [#(#path),*] => { let #name = *event; #body true }, });

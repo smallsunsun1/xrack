@@ -493,28 +493,6 @@ LogicalResult ElementVerifier::verifyListAndStack(BindOp bind) {
       (name == "current-page" || name == "route-path" || name == "depth" ||
        name == "can-go-back"))
     return child.emitOpError("StackView state is read-only");
-  if (kind == ItemKind::PageIndicator) {
-    auto type = bind.getInput().getType();
-    if (((name == "count" || name == "current-index") && !isa<IntType>(type)) ||
-        ((name == "interactive" || name == "enabled") &&
-         !isa<BoolType>(type)) ||
-        ((name == "dot-size" || name == "spacing") && !isa<LengthType>(type)) ||
-        ((name == "color" || name == "current-color") &&
-         !isa<ColorType>(type)) ||
-        (name == "orientation" && !isa<OrientationType>(type)))
-      return child.emitOpError("incorrect PageIndicator property type");
-  }
-  if (kind == ItemKind::DoubleSpinBox) {
-    auto type = bind.getInput().getType();
-    if (((name == "value" || name == "minimum" || name == "maximum" ||
-          name == "step-size") &&
-         !isa<FloatType>(type)) ||
-        (name == "decimals" && !isa<IntType>(type)) ||
-        ((name == "editable" || name == "read-only" || name == "wrap" ||
-          name == "enabled") &&
-         !isa<BoolType>(type)))
-      return child.emitOpError("incorrect DoubleSpinBox property type");
-  }
   if (name == "disabled-weekdays" &&
       (!(kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||
          kind == ItemKind::DatePickerPopup) ||

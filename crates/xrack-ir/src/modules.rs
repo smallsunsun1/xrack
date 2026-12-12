@@ -530,7 +530,9 @@ impl Loader<'_> {
             component.name = names[&component.name].clone();
             component.exported &= entry;
             component.filename = Some(file.to_string_lossy().into_owned());
-            rewrite_type(&mut component.base, &names, file, component.base_span)?;
+            if component.base != "Object" || names.contains_key("Object") {
+                rewrite_type(&mut component.base, &names, file, component.base_span)?;
+            }
             rewrite_members(&mut component.members, &names, &asset_prefix, file, source)?;
             rewrite_global_members(&mut component.members, &globals);
             self.components.push(component);
@@ -731,6 +733,24 @@ fn rewrite_statements(
 ) {
     for statement in statements {
         match statement {
+            ast::Statement::Match {
+                selector,
+                arms,
+                span,
+            } => {
+                span.source = source;
+                rewrite_expr(selector, prefix, names, source);
+                for (pattern, body) in arms {
+                    rewrite_pattern_spans(pattern, source);
+                    rewrite_statements(body, prefix, names, source);
+                }
+            }
+            ast::Statement::Jump { value, span, .. } => {
+                span.source = source;
+                if let Some(value) = value {
+                    rewrite_expr(value, prefix, names, source);
+                }
+            }
             ast::Statement::Let {
                 ty,
                 type_span,
@@ -874,6 +894,7 @@ fn rewrite_expr(
                 rewrite_expr(&mut field.value, prefix, names, source);
             }
         }
+        Lambda { body, .. } => rewrite_expr(body, prefix, names, source),
         Match { selector, arms } => {
             rewrite_expr(selector, prefix, names, source);
             for arm in arms {
@@ -921,6 +942,11 @@ fn rewrite_global_expr(expr: &mut ast::Expr, globals: &BTreeMap<String, String>)
             for value in [condition, yes, no] {
                 rewrite_global_expr(value, globals);
             }
+        }
+        Lambda { parameter, body } => {
+            let mut locals = globals.clone();
+            locals.remove(parameter);
+            rewrite_global_expr(body, &locals);
         }
         Match { selector, arms } => {
             rewrite_global_expr(selector, globals);
@@ -1057,6 +1083,17 @@ fn rewrite_global_statements(
     for statement in statements {
         let names = &globals;
         match statement {
+            ast::Statement::Match { selector, arms, .. } => {
+                rewrite_global_expr(selector, names);
+                for (pattern, body) in arms {
+                    rewrite_global_statements(body, &globals_without_pattern(names, pattern));
+                }
+            }
+            ast::Statement::Jump { value, .. } => {
+                if let Some(value) = value {
+                    rewrite_global_expr(value, names);
+                }
+            }
             ast::Statement::Let { local, value, .. } => {
                 rewrite_global_expr(value, names);
                 globals.remove(local);

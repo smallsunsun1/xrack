@@ -92,7 +92,11 @@ impl<'a> Generator<'a> {
                     .children_of(OperationKind::Return)
                     .next()
                     .ok_or("missing close-requested result")?;
-                let value = self.expr(self.operand(result, 0)?)?;
+                let value = self.handler_result(
+                    handler,
+                    result,
+                    crate::ExpressionContext::new(&quote!(self)),
+                )?;
                 quote!(#statements #value)
             } else {
                 quote!(true)

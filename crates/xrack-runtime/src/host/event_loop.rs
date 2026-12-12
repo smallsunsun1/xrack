@@ -150,6 +150,10 @@ impl<C: 'static> WeakComponent<C> {
         }
     }
 
+    pub(crate) fn instance_key(&self) -> usize {
+        Arc::as_ptr(&self.identity) as usize
+    }
+
     /// Obtain the component on its owning thread while it is still alive.
     pub fn upgrade(&self) -> Option<C> {
         if self.owner != thread::current().id() {

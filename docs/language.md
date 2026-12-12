@@ -143,7 +143,23 @@ Example `document-title <- root.title-source` is owned by the component that pro
 
 ## Local variables, pure functions, and enums
 
-Reconciles the local variables `let name = expression;` that you can use to declare as unwritten. Use `let name: Type = expression;` if visible type specification is required. The compiler will check the opening value by this type. Initialized expression is performed once, and can be read in subsequent and end expressions. The inner segment can state the same name variable and restore the visible outer layer variable after leaving the section.
+Use `let name = expression;` for an immutable local and `let mut name = expression;` for a local that can be reassigned. An optional annotation such as `let mut total: int = 0;` checks the initializer and subsequent assignments. A nested block can shadow a name. The outer binding becomes visible again on exit. Mutable list locals own a snapshot, so editing one with `Model.append` or `Model.set` preserves the source. A pure function may mutate its own locals.
+
+```xr
+component Totals inherits Object {
+    pure function subtotal(rows: [int], limit: int) -> int {
+        let mut total = 0;
+        for value in rows {
+            if value < 0 { continue; }
+            if value > limit { break; }
+            total += value;
+        }
+        return total;
+    }
+}
+```
+
+`break` and `continue` target the nearest statement loop. `return;` exits a void handler. A typed handler can use `return value;` inside a branch or loop. All reachable paths must supply a result, either through an explicit return or a final expression. A callback registered by the host still supplies the result in place of the DSL fallback.
 
 `callback rename(text: string) => { ... }` Reactions and realizations can be declared at the same location. Use `callback name(...) -> Type => { ... }` as a result of the expression at the end of the block when the value needs to be returned. Only continue using `callback rename(string);` when returning the interface. The host registration processor follows the recall rule above. `pure function` uses the same mode of call and purity check as the `pure callback`.
 
@@ -181,6 +197,66 @@ There are named entries that can be imported as attributes, callback parameters 
 Both `match` require a list of all variants and only once each. Disables each load field by the shape of the declaration, with the use of `_` ignores the field or gives a local aliases to the life name. The binding is only visible in that branch and read-only. The expression is only for the selected result, and the tree form shows the elements of the selected branch.
 
 The dynamic host transmits a list of entries `discriminant` by the same name. The variable number starts at zero. Only load fields of the selected variable are carried using `_0`, `_1` and other keys. The interpreter will reject the value of the invalid serial number, the missing or redundant field and the type error.
+
+## Nonvisual objects and private functions
+
+Use `inherits Object` for independent state without a child slot in the visual tree. Declare a named instance such as `store := Store {}` outside repeated and conditional views. An object can own properties, callbacks, functions, named child objects and timers. Instances can bind public inputs and handle callbacks. The enclosing component owns each instance.
+
+```xr
+component Store inherits Object {
+    out property <int> count;
+    private function add(n: int) { root.count += n; }
+    private pure function positive(n: int) -> bool { n > 0 }
+    callback increment(n: int) => {
+        if root.positive(n) { root.add(n); }
+    }
+}
+
+export component Dashboard inherits Window {
+    left := Store {}
+    right := Store {}
+    add := Button { text <- "Left " + left.count; clicked => { left.increment(1); } }
+}
+```
+
+Private functions are callable inside their component. The editor and host API expose public members. A `private pure function` can be called in a binding. Use `private function` for a helper that writes state.
+
+## Generic declarations and collections
+
+A file can declare type aliases and specialize structs, enums and components. Use explicit type arguments when constructing a value or an instance. The compiler checks each concrete specialization and shares it between uses in that file. Export concrete components for clients in other files.
+
+```xr
+type Score = int;
+struct Entry<T> { label: string, value: T }
+component Holder<T> inherits Object { in-out property <T> value; }
+
+component Scores inherits Object {
+    best := Holder<Score> { value: 42; }
+    scores := Map<string, Score> {}
+    players := Set<string> {}
+    weights := List<float> {}
+    out property <Score> current <- match scores.get("Ada") {
+        Some(value) => value, None => 0,
+    };
+    callback record() => {
+        players.insert("Ada");
+        scores.set("Ada", best.value);
+        weights.append(1.5);
+    }
+}
+```
+
+`Option<T>` has `None` and `Some(T)`. `Result<T, E>` has `Ok(T)` and `Err(E)`. Use constructors such as `Option<int>::Some(3)` or `Result<int, string>::Err("invalid")` and handle every variant with `match`.
+
+All three collection objects expose `count: int` and `clear()`. `List<T>` supports `append(value)`, `set(index, value)`, `remove(index)` and `get(index) -> Option<T>`. `Map<K, V>` supports `set(key, value)`, `get(key) -> Option<V>`, `contains(key)` and `remove(key)`. `Set<T>` supports `contains(value)`, `insert(value)` and `remove(value)`. Map keys and set values require equality. The current implementation uses linear scans and preserves insertion order.
+
+## Component observations and functions
+
+A window session delivers `mounted` when it first commits an instance, `activated` when the instance becomes visible, and `unmounted` when it leaves the committed tree or the session ends. An initially visible instance receives both mount and activation. `changed query(old, new)` observes the committed value of a declared property. The first sample establishes a baseline. Repeated writes before a commit produce one notification with the previous and current values. Bindings stay lazy except for the properties explicitly observed.
+
+### Functions and host callbacks
+
+A `function` or `public function` has a fixed implementation. A parent can call it, and Rust can use the generated `invoke_*` method. Use `private function` for internal helpers. A `callback` accepts an implementation from a parent or the host. Existing synchronous callback bodies, aliases, and registered handlers keep their execution order. Use `public pure function` for a fixed calculation. The existing `pure function` shorthand retains its callback compatibility.
 
 ## Container components and shared state
 
@@ -272,6 +348,7 @@ Built-in functions use namespaces such as `Math`, `Strings`, `Model`, `Colors`, 
 - **Strings.split(text, separator)** returns `[string]`, severs literally, and leaves empty fields between the beginning and the adjacent separator. Empty separator returns a line containing the original string. `Strings.join(fields, separator)` Collapse rows into strings and bind them with model editing to refresh them.
 - **Strings.format** The template is a string font. `{}` Consumes the string, integer, floating point number, boolean value, date or time parameter in order. `{{` and `}}` represent large brackets in fonts. `Strings.format("{:.2}", value)` Output two decimals with precision of 0 to 20.
 - **Model** for `count` and `is-empty` to track the number of lines of the model. Modifying the contents of existing rows will keep the line bound cache. `Model.at(root.rows, index, fallback)` Click on a zero-start index line to require the default expression only if the index crosses. The default type must be consistent with the model line.
+- **Model lambdas** accept one row parameter and a pure expression. `Model.filter(rows, row => row.active)` preserves the matching row keys. `Model.any` and `Model.all` short-circuit. `Model.find-index` returns the first matching index or −1. `Model.find` returns the first matching row or the row type's default. `Model.sum(rows, row => row.quantity * row.price)` accumulates integers, floats or lengths in row order. Empty inputs produce false for `any`, true for `all`, and zero for `sum`.
 - **Model.filter(model, "field", query)** Filters the records by a constant string path, ignores the case, and removes blanks on both ends of the query. **Model.sort-by(model, "field", descending)** Stable integer by constant integer or string field. The two returns a bound, combustible read-only model that maintains the key of the source line. Recalculates the projection when the source data or query changes and edits for application to the source model. **Model.lookup(model, "field", key)** Matches the path of the constant string accurately with the key, to distinguish case and to maintain the line order. Key index is shared on the same model. When only other keys are modified, the currently found binding can continue to re-use the existing projection.
 - **Model.sum-prefix(model, "field", end, sign)** returns `float` the value field of a line index smaller than `end` in the log model. Fields use constant paths to support nesting `int` or `float` fields separated by points. Positive `sign` only adds positive, negative only adds negative, 0 adds all limits. The index starts at zero, returns 0 between spaces, and binds to follow the line of request and reconciliation.
 - **Model.min-field(model, "field", fallback)** and **Model.max-field(model, "field", fallback)** the minimum and maximum values of the limited value field, returns the default value when no matching item exists. Extremes and `sum-prefix` can be compared with `rows[].field` through a list of embedded records, and extremes can also be compared with `rows[]` the number of lines. **Model.nearest-index(model, "field", target)** returns the first line index of the number closest to the target. **Model.index-of(model, "field", key)** returns a first line index that fully matches the string field. Index returns `-1` when it is not matched, starting from zero.

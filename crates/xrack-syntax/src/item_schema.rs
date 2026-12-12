@@ -1,7 +1,7 @@
 //! Language surface of intrinsic items. Each public ItemKind names a declaration.
 //! Groups are composed once, without a registry of candidate spellings.
 use crate::ast::Type;
-use crate::builtins::BuiltinSignature;
+use crate::builtins::{BuiltinSignature, ItemKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -42,7 +42,21 @@ pub enum PropertyType {
     SceneModel,
 }
 
+/// The strongest layout reuse guarantee an intrinsic binding can receive.
+/// Conditional rules require evidence from the compiler and runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PropertyEffect {
+    #[default]
+    Layout,
+    Paint,
+    Accessibility,
+    FixedText,
+    FixedImage,
+    WindowLayer,
+}
+
 pub struct PropertyDecl {
+    effect: fn(ItemKind) -> PropertyEffect,
     pub name: &'static str,
     pub(crate) ty: fn() -> Type,
     pub access: Access,
@@ -50,6 +64,9 @@ pub struct PropertyDecl {
     pub rule: PropertyType,
 }
 impl PropertyDecl {
+    pub fn effect(&self, owner: ItemKind) -> PropertyEffect {
+        (self.effect)(owner)
+    }
     pub fn ty(&self) -> Type {
         (self.ty)()
     }
@@ -132,7 +149,9 @@ impl EventDecl {
     }
 }
 
+type PropertyIndex = Box<[(crate::property::PropertyId, &'static PropertyDecl)]>;
 pub struct Declaration {
+    index: std::sync::OnceLock<PropertyIndex>,
     pub groups: &'static [&'static [PropertyDecl]],
     pub local: &'static [PropertyDecl],
     pub events: &'static [EventDecl],
@@ -154,7 +173,26 @@ impl Declaration {
             )
     }
     pub fn property(&self, name: &str) -> Option<&'static PropertyDecl> {
-        self.properties().find(|p| p.name == name)
+        if self.groups.is_empty() && self.local.len() <= 8 && !self.has(Capability::Focusable) {
+            return self.local.iter().find(|p| p.name == name);
+        }
+        self.property_by_id(crate::property::PropertyId::parse(name)?)
+    }
+    pub fn property_by_id(&self, id: crate::property::PropertyId) -> Option<&'static PropertyDecl> {
+        // Vocabulary construction enumerates properties directly, without
+        // querying this index. Store only the entries owned by this kind.
+        let index = self.index.get_or_init(|| {
+            let mut entries: Vec<_> = self
+                .properties()
+                .filter_map(|p| Some((crate::property::PropertyId::parse(p.name)?, p)))
+                .collect();
+            entries.sort_unstable_by_key(|(id, _)| id.index());
+            entries.into_boxed_slice()
+        });
+        index
+            .binary_search_by_key(&id.index(), |(key, _)| key.index())
+            .ok()
+            .map(|i| index[i].1)
     }
     pub fn read_only_type(&self, name: &str) -> Option<Type> {
         self.property(name)
@@ -213,10 +251,11 @@ pub enum Capability {
     WheelChoice,
 }
 
-// The last two fields are optional: an effective/committed read and a type rule.
+// Optional suffixes describe reads, type resolution and update effects.
 macro_rules! properties {
-    ($($name:literal : $ty:ident $(($record:literal))? => $access:ident $(as $read:ident)? $(with $rule:ident $(($target:ident))?)?),* $(,)?) => {
+    ($($name:literal : $ty:ident $(($record:literal))? => $access:ident $(as $read:ident)? $(with $rule:ident $(($target:ident))?)? $(affects $effect:ident $(($($owner:ident)|+))?)?),* $(,)?) => {
         &[$(PropertyDecl {
+            effect:properties!(@effect $($effect $(($($owner)|+))?)?),
             name:$name,
             ty:|| Type::$ty $(( $record.into() ))?,
             access:Access::$access,
@@ -224,6 +263,12 @@ macro_rules! properties {
             rule:properties!(@rule $($rule $(($target))?)?),
         }),*]
     };
+    (@effect) => { |_| PropertyEffect::Layout };
+    (@effect $effect:ident) => { |_| PropertyEffect::$effect };
+    (@effect $effect:ident ($($owner:ident)|+)) => { |kind| match kind {
+        $(ItemKind::$owner)|+ => PropertyEffect::$effect,
+        _ => PropertyEffect::Layout,
+    }};
     (@read $access:ident $read:ident) => {Some(ReadKind::$read)};
     (@read Output) => {Some(ReadKind::ReadOnly)};
     (@read ReadOnly) => {Some(ReadKind::ReadOnly)};
@@ -261,6 +306,7 @@ macro_rules! builtin_item {
      events { $($event:tt)* }
      $(methods $methods:expr)? ) => {
         pub(crate) static $id: Declaration = Declaration {
+            index:std::sync::OnceLock::new(),
             groups:&[$(groups::$group),*],
             local:properties!($($property)*),
             events:events!($($event)*),

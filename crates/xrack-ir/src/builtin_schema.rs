@@ -1,10 +1,12 @@
 //! Per-kind, lazily materialized view of the language declarations.
+mod context;
 mod events;
 mod methods;
 mod properties;
 
+pub use context::{ChoiceModel, ItemContext};
 pub use events::{EventParameters, EventSpec};
-pub use properties::{ChoiceModel, PropertyAccess, PropertySpec, PropertyType, ReadKind};
+pub use properties::{PropertyAccess, PropertySpec, PropertyType, ReadKind, accepts_projection};
 use std::{
     collections::HashMap,
     sync::{LazyLock, OnceLock},
@@ -16,8 +18,6 @@ pub struct MethodSpec {
     pub signature: &'static BuiltinSignature,
     /// Side effects are available in handlers, not ordinary expressions.
     pub handler_only: bool,
-    /// Some commands require one stable receiver outside a row.
-    pub repeated: bool,
     /// Inherited spatial and camera operations remain visible on user components.
     pub inherited: bool,
 }
@@ -136,6 +136,27 @@ mod tests {
             });
         }
         assert_eq!(seen, public);
+    }
+
+    #[test]
+    fn declaration_indexes_round_trip_all_fields_including_internal_ones() {
+        for kind in ItemKind::language_items() {
+            let declaration = kind.declaration();
+            for field in declaration.properties() {
+                let id = PropertyId::parse(field.name).unwrap();
+                for found in [
+                    declaration.property(field.name),
+                    declaration.property_by_id(id),
+                ] {
+                    assert!(
+                        found.is_some_and(|p| std::ptr::eq(p, field)),
+                        "wrong declaration for {kind}.{}",
+                        field.name
+                    );
+                }
+            }
+            assert!(declaration.property("my-user-property").is_none());
+        }
     }
 
     #[test]

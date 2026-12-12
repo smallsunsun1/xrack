@@ -38,6 +38,12 @@ pub struct Property {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Callback {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub method: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     pub name: String,
     pub parameters: Vec<Parameter>,
     pub body: Vec<Statement>,
@@ -76,7 +82,19 @@ pub enum Statement {
         body: Vec<Statement>,
         span: Span,
     },
+    Jump {
+        jump: xrack_syntax::ast::Jump,
+        value: Option<Expr>,
+        span: Span,
+    },
+    StoreLocal {
+        target_local: String,
+        value: Expr,
+        span: Span,
+    },
     Let {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mutable: bool,
         local: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         source_name: String,

@@ -50,99 +50,230 @@ impl<'a> PropertyKey<'a> {
             Key::Custom(_) => None,
         }
     }
-    fn as_name(&self) -> &&'a str {
-        match &self.0 {
-            Key::Builtin(id) => id.name_ref(),
-            Key::Custom(name) => name,
-        }
-    }
 }
 
 type StoredKey = PropertyKey<'static>;
 
+/// Built-in keys are compact and ordered by ID. Only nodes with custom
+/// attributes allocate a separate name index, which supports borrowed names.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct NodeProperties(BTreeMap<StoredKey, Value>);
+pub struct NodeProperties {
+    builtin: BTreeMap<PropertyId, Value>,
+    named: Option<Box<BTreeMap<&'static str, Value>>>,
+    presence: Presence,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Presence {
+    anchors: u16,
+    transforms: u16,
+}
+
+impl Presence {
+    fn counter(&mut self, id: PropertyId) -> Option<&mut u16> {
+        use xrack_syntax::property::LayoutClass;
+        match id.layout_class()? {
+            LayoutClass::Anchor => Some(&mut self.anchors),
+            LayoutClass::Transform => Some(&mut self.transforms),
+        }
+    }
+    fn add(&mut self, id: PropertyId) {
+        if let Some(n) = self.counter(id) {
+            *n += 1;
+        }
+    }
+    fn remove(&mut self, id: PropertyId) {
+        if let Some(n) = self.counter(id) {
+            *n -= 1;
+        }
+    }
+}
 
 impl NodeProperties {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.builtin.is_empty() && self.named.is_none()
     }
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.builtin.len() + self.named.as_ref().map_or(0, |map| map.len())
     }
-
     #[inline]
     pub fn get<'a>(&self, key: impl Into<PropertyKey<'a>>) -> Option<&Value> {
         match key.into().0 {
-            Key::Builtin(id) => self.0.get(&PropertyKey::from(id)),
-            // The custom tail is small and the caller may borrow a dynamic string.
-            Key::Custom(name) => self
-                .0
-                .range(PropertyKey(Key::Custom(""))..)
-                .find_map(|(key, value)| (key.name() == name).then_some(value)),
+            Key::Builtin(id) => self.builtin.get(&id),
+            Key::Custom(name) => self.named.as_ref()?.get(name),
         }
     }
-    #[inline]
     pub fn contains_key<'a>(&self, key: impl Into<PropertyKey<'a>>) -> bool {
         self.get(key).is_some()
     }
     pub fn insert(&mut self, key: impl Into<StoredKey>, value: Value) -> Option<Value> {
-        self.0.insert(key.into(), value)
+        match key.into().0 {
+            Key::Builtin(id) => {
+                let previous = self.builtin.insert(id, value);
+                if previous.is_none() {
+                    self.presence.add(id);
+                }
+                previous
+            }
+            Key::Custom(name) => self
+                .named
+                .get_or_insert_with(Default::default)
+                .insert(name, value),
+        }
     }
-    pub fn entry(&mut self, key: impl Into<StoredKey>) -> btree_map::Entry<'_, StoredKey, Value> {
-        self.0.entry(key.into())
+    pub fn entry(&mut self, key: impl Into<StoredKey>) -> PropertyEntry<'_> {
+        PropertyEntry {
+            properties: self,
+            key: key.into(),
+        }
     }
     pub fn remove(&mut self, key: impl Into<StoredKey>) -> Option<Value> {
-        self.0.remove(&key.into())
+        match key.into().0 {
+            Key::Builtin(id) => {
+                let old = self.builtin.remove(&id)?;
+                self.presence.remove(id);
+                Some(old)
+            }
+            Key::Custom(name) => {
+                let map = self.named.as_mut()?;
+                let old = map.remove(name);
+                if map.is_empty() {
+                    self.named = None;
+                }
+                old
+            }
+        }
     }
     pub fn get_mut(&mut self, key: impl Into<StoredKey>) -> Option<&mut Value> {
-        self.0.get_mut(&key.into())
+        match key.into().0 {
+            Key::Builtin(id) => self.builtin.get_mut(&id),
+            Key::Custom(name) => self.named.as_mut()?.get_mut(name),
+        }
     }
     pub fn retain(&mut self, mut keep: impl FnMut(&&'static str, &mut Value) -> bool) {
-        self.0.retain(|k, v| keep(k.as_name(), v))
+        self.builtin.retain(|id, value| {
+            let save = keep(id.name_ref(), value);
+            if !save {
+                self.presence.remove(*id);
+            }
+            save
+        });
+        if let Some(map) = &mut self.named {
+            map.retain(keep);
+            if map.is_empty() {
+                self.named = None;
+            }
+        }
     }
     pub fn keys(&self) -> impl Iterator<Item = &&'static str> {
-        self.0.keys().map(PropertyKey::as_name)
+        self.iter().map(|(k, _)| k)
     }
     pub fn iter(&self) -> Properties<'_> {
-        Properties(self.0.iter())
+        Properties {
+            builtin: self.builtin.iter(),
+            named: self.named.as_ref().map(|map| map.iter()),
+        }
     }
     pub fn entries(&self) -> impl Iterator<Item = (StoredKey, &Value)> {
-        self.0.iter().map(|(&k, v)| (k, v))
-    }
-    pub fn has_anchors(&self) -> bool {
-        self.0
-            .range(
-                PropertyKey::from(PropertyId::ANCHOR_FILL)
-                    ..=PropertyKey::from(PropertyId::ANCHOR_VERTICAL_CENTER),
+        self.builtin
+            .iter()
+            .map(|(&id, v)| (PropertyKey(Key::Builtin(id)), v))
+            .chain(
+                self.named
+                    .iter()
+                    .flat_map(|m| m.iter().map(|(&k, v)| (PropertyKey(Key::Custom(k)), v))),
             )
-            .next()
-            .is_some()
+    }
+    /// Both iterators use PropertyKey ordering (built-ins by ID, then custom
+    /// names). Visit inserts, removals and matched keys without allocating.
+    pub(super) fn all_pairs(
+        &self,
+        other: &Self,
+        mut visit: impl FnMut(StoredKey, Option<&Value>, Option<&Value>) -> bool,
+    ) -> bool {
+        let mut a = self.entries();
+        let mut b = other.entries();
+        let (mut left, mut right) = (a.next(), b.next());
+        loop {
+            let keep_going = match (left, right) {
+                (Some((k, x)), Some((j, y))) if k == j => {
+                    left = a.next();
+                    right = b.next();
+                    visit(k, Some(x), Some(y))
+                }
+                (Some((k, x)), _) if right.is_none_or(|(j, _)| k < j) => {
+                    left = a.next();
+                    visit(k, Some(x), None)
+                }
+                (_, Some((k, y))) => {
+                    right = b.next();
+                    visit(k, None, Some(y))
+                }
+                _ => return true,
+            };
+            if !keep_going {
+                return false;
+            }
+        }
+    }
+    pub(super) fn has_named(&self, name: &str) -> bool {
+        self.named
+            .as_ref()
+            .is_some_and(|map| map.contains_key(name))
+    }
+
+    pub fn has_anchors(&self) -> bool {
+        self.presence.anchors != 0
     }
     pub fn has_transform(&self) -> bool {
-        self.0
-            .range(
-                PropertyKey::from(PropertyId::TRANSFORM)
-                    ..=PropertyKey::from(PropertyId::TRANSFORM_SCALE_Y),
-            )
-            .next()
-            .is_some()
+        self.presence.transforms != 0
+    }
+}
+
+/// Delay insertion and accounting until the caller supplies a value.
+pub struct PropertyEntry<'a> {
+    properties: &'a mut NodeProperties,
+    key: StoredKey,
+}
+impl<'a> PropertyEntry<'a> {
+    pub fn or_insert(self, value: Value) -> &'a mut Value {
+        self.or_insert_with(|| value)
+    }
+    pub fn or_insert_with(self, make: impl FnOnce() -> Value) -> &'a mut Value {
+        let properties = self.properties;
+        match self.key.0 {
+            Key::Builtin(id) => properties.builtin.entry(id).or_insert_with(|| {
+                let value = make();
+                properties.presence.add(id);
+                value
+            }),
+            Key::Custom(name) => {
+                if properties.named.is_none() {
+                    let value = make();
+                    return properties
+                        .named
+                        .get_or_insert_with(Default::default)
+                        .entry(name)
+                        .or_insert(value);
+                }
+                let named = properties.named.get_or_insert_with(Default::default);
+                named.entry(name).or_insert_with(make)
+            }
+        }
     }
 }
 impl<K: Into<StoredKey>> FromIterator<(K, Value)> for NodeProperties {
     fn from_iter<T: IntoIterator<Item = (K, Value)>>(values: T) -> Self {
-        Self(
-            values
-                .into_iter()
-                .map(|(key, value)| (key.into(), value))
-                .collect(),
-        )
+        let mut props = Self::default();
+        props.extend(values);
+        props
     }
 }
 impl<K: Into<StoredKey>> Extend<(K, Value)> for NodeProperties {
     fn extend<T: IntoIterator<Item = (K, Value)>>(&mut self, values: T) {
-        self.0
-            .extend(values.into_iter().map(|(key, v)| (key.into(), v)));
+        for (key, value) in values {
+            self.insert(key, value);
+        }
     }
 }
 impl<'a> Index<&'a str> for NodeProperties {
@@ -155,17 +286,24 @@ impl<'a> Index<&'a str> for NodeProperties {
 impl Index<PropertyId> for NodeProperties {
     type Output = Value;
     fn index(&self, key: PropertyId) -> &Value {
-        &self.0[&PropertyKey::from(key)]
+        &self.builtin[&key]
     }
 }
-pub struct Properties<'a>(btree_map::Iter<'a, StoredKey, Value>);
+pub struct Properties<'a> {
+    builtin: btree_map::Iter<'a, PropertyId, Value>,
+    named: Option<btree_map::Iter<'a, &'static str, Value>>,
+}
 impl<'a> Iterator for Properties<'a> {
     type Item = (&'a &'static str, &'a Value);
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(|(key, value)| (key.as_name(), value))
+        self.builtin
+            .next()
+            .map(|(k, v)| (k.name_ref(), v))
+            .or_else(|| self.named.as_mut()?.next())
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        let n = self.builtin.len() + self.named.as_ref().map_or(0, ExactSizeIterator::len);
+        (n, Some(n))
     }
 }
 impl<'a> IntoIterator for &'a NodeProperties {
@@ -204,6 +342,48 @@ mod tests {
             snapshot.properties[PropertyId::WIDTH],
             Value::Length(Length(42.))
         );
+    }
+
+    #[test]
+    fn all_mutation_paths_update_presence_and_custom_keys() {
+        let mut properties: NodeProperties = [
+            ("anchor-left", Value::Int(1)),
+            ("transform", Value::Int(2)),
+            ("anchor-right", Value::Int(3)),
+        ]
+        .into_iter()
+        .collect();
+        properties
+            .entry("anchor-right")
+            .or_insert_with(|| panic!("replaced existing value"));
+        properties
+            .entry(PropertyId::TRANSFORM_SCALE)
+            .or_insert(Value::Float(1.));
+        properties.insert("anchor-right", Value::Int(5));
+        properties.extend([("custom-b", Value::Int(6)), ("custom-a", Value::Int(7))]);
+        assert_eq!(properties.len(), 6);
+        assert_eq!(
+            properties.get(String::from("custom-b").as_str()),
+            Some(&Value::Int(6))
+        );
+        let saved = properties.clone();
+        properties.remove("anchor-left");
+        properties.remove(PropertyId::TRANSFORM);
+        assert!(properties.has_anchors() && properties.has_transform());
+        properties.retain(|name, _| name.starts_with("custom"));
+        assert!(!properties.has_anchors() && !properties.has_transform());
+        assert!(saved.has_anchors() && saved.has_transform());
+        assert_eq!(properties.iter().count(), 2);
+        assert_eq!(
+            saved
+                .entries()
+                .map(|(k, v)| (k, v.clone()))
+                .collect::<NodeProperties>(),
+            saved
+        );
+        properties.remove("custom-a");
+        properties.remove("custom-b");
+        assert_eq!(properties, NodeProperties::default());
     }
 
     #[test]

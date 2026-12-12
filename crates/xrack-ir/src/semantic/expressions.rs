@@ -573,7 +573,20 @@ pub(super) fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Resul
                 )
             }
         }
+        ExprKind::Lambda { .. } => {
+            return fail(span, "a lambda requires a supported Model operation");
+        }
         ExprKind::Call(call) => {
+            if let Some(method) = call.callee.strip_prefix("Model.")
+                && !scope.owners.contains_key("Model")
+                && !scope.parameters.contains_key("Model")
+                && call
+                    .arguments
+                    .iter()
+                    .any(|arg| matches!(arg.kind, ExprKind::Lambda { .. }))
+            {
+                return functions::model_lambda(call, method, scope, owner);
+            }
             if let Some(value) = scope.dynamic_call(call, owner)? {
                 return Ok(value);
             }

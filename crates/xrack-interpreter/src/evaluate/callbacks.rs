@@ -25,7 +25,14 @@ impl Instance {
     }
 
     pub(crate) fn register_callback(&self, member: &Member, callback: Callback) -> Result<()> {
-        if self.callback_definition(member)?.pure {
+        let definition = self.callback_definition(member)?;
+        if definition.method {
+            return Err(evaluation(format!(
+                "function {} has a fixed implementation",
+                member.name
+            )));
+        }
+        if definition.pure {
             self.install_callback(
                 member,
                 Rc::new(move |args| {
@@ -42,7 +49,14 @@ impl Instance {
         member: &Member,
         callback: impl FnMut(&[Value]) -> std::result::Result<Option<Value>, String> + 'static,
     ) -> Result<()> {
-        if self.callback_definition(member)?.pure {
+        let definition = self.callback_definition(member)?;
+        if definition.method {
+            return Err(evaluation(format!(
+                "function {} has a fixed implementation",
+                member.name
+            )));
+        }
+        if definition.pure {
             return Err(evaluation(format!(
                 "pure callback {}.{} requires an immutable handler",
                 member.owner, member.name

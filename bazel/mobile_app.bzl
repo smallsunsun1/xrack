@@ -62,6 +62,65 @@ def _manifest_values(options, application_id, library):
     })
     return values
 
+def _app_icon_impl(ctx):
+    ios = ctx.attr.platform == "ios"
+    base = ctx.label.name + "/"
+    background = ctx.attr.background
+    if len(background) != 7 or background[0] != "#" or not all([c in "0123456789abcdefABCDEF" for c in background[1:].elems()]):
+        fail("app_icon_background must be #RRGGBB")
+
+    if ios:
+        root = base + "Assets.xcassets/AppIcon.appiconset/"
+        image = ctx.actions.declare_file(root + "Icon.png")
+        metadata = ctx.actions.declare_file(root + "Contents.json")
+        ctx.actions.write(metadata, json.encode({
+            "images": [{
+                "filename": "Icon.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024",
+            }],
+            "info": {"author": "xrack", "version": 1},
+        }))
+        files = [image, metadata]
+    else:
+        root = base + "res/"
+        image = ctx.actions.declare_file(root + "drawable-xxxhdpi/xrack_launcher_foreground.png")
+        color = ctx.actions.declare_file(root + "values/xrack_launcher.xml")
+        icon = ctx.actions.declare_file(root + "mipmap-anydpi-v26/xrack_launcher.xml")
+        ctx.actions.write(color, '<resources><color name="xrack_launcher_background">%s</color></resources>\n' % background)
+        ctx.actions.write(icon, """<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/xrack_launcher_background" />
+    <foreground android:drawable="@drawable/xrack_launcher_foreground" />
+</adaptive-icon>
+""")
+        files = [image, color, icon]
+
+    args = ctx.actions.args()
+    args.add("--source", ctx.file.src)
+    args.add("--output", image)
+    args.add("--platform", ctx.attr.platform)
+    args.add("--background", background)
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = [args],
+        inputs = [ctx.file.src],
+        outputs = [image],
+        mnemonic = "XRackAppIcon",
+        progress_message = "Preparing app icon for %{label}",
+    )
+    return [DefaultInfo(files = depset(files))]
+
+_app_icon = rule(
+    implementation = _app_icon_impl,
+    attrs = {
+        "background": attr.string(mandatory = True),
+        "platform": attr.string(mandatory = True, values = ["android", "ios"]),
+        "src": attr.label(mandatory = True, allow_single_file = [".png", ".svg"]),
+        "_tool": attr.label(default = Label("//bazel:mobile_icon"), executable = True, cfg = "exec"),
+    },
+)
+
 def xr_mobile_application(
         name,
         src,
@@ -83,7 +142,9 @@ def xr_mobile_application(
         target_compatible_with = [],
         visibility = None,
         android_locale_config = None,
-        android_permissions = []):
+        android_permissions = [],
+        app_icon = None,
+        app_icon_background = None):
     """Declare android_<name>, android_<name>_bundle and ios_<name>.
 
     The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
@@ -95,6 +156,9 @@ def xr_mobile_application(
     For a generated Android manifest, android_locale_config names the locale
     configuration resource included in android_resources (for example "@xml/locales").
     Add permissions by name with android_permissions when using the generated manifest.
+    app_icon accepts a PNG or SVG foreground. The solid background defaults to white.
+    A custom Android manifest must reference @mipmap/xrack_launcher. An explicit
+    ios_options["app_icons"] takes precedence over the shared artwork on iOS.
     """
     android_target = "android_" + name
     android_native = android_target + "_native"
@@ -109,6 +173,27 @@ def xr_mobile_application(
         "@XRACK_VERSION@": _xml(version),
     }
 
+    apple = dict(ios_options)
+    if app_icon:
+        background = app_icon_background if app_icon_background != None else "#ffffff"
+        _app_icon(
+            name = android_target + "_icon",
+            src = app_icon,
+            background = background,
+            platform = "android",
+        )
+        android_resources = android_resources + [":" + android_target + "_icon"]
+        if "app_icons" not in apple:
+            _app_icon(
+                name = ios_target + "_icon",
+                src = app_icon,
+                background = background,
+                platform = "ios",
+            )
+            apple["app_icons"] = [":" + ios_target + "_icon"]
+    elif app_icon_background != None:
+        fail("app_icon_background requires app_icon")
+
     if android_manifest == None:
         android_manifest = android_target + "_AndroidManifest.xml"
         locale_attribute = ""
@@ -120,6 +205,7 @@ def xr_mobile_application(
         ])
         manifest_metadata = dict(metadata)
         manifest_metadata.update({
+            "@XRACK_ICON@": ' android:icon="@mipmap/xrack_launcher"' if app_icon else "",
             "@XRACK_LOCALE_CONFIG@": locale_attribute,
             "@XRACK_PACKAGE@": _xml(android_application_id),
             "@XRACK_NATIVE_LIBRARY@": _xml(android_library),
@@ -202,7 +288,6 @@ def xr_mobile_application(
         deps = [":" + ios_core],
     )
 
-    apple = dict(ios_options)
     apple.setdefault("bundle_name", display_name)
     apple.setdefault("families", ["iphone", "ipad"])
     apple.setdefault("minimum_os_version", "18.2")

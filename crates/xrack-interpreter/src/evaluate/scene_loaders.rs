@@ -190,6 +190,26 @@ impl Instance {
         }
     }
 
+    pub(super) fn observe_component(&self, node: &mut Node) -> Result<()> {
+        for (member, function) in &self.definition().callbacks {
+            let Some(event) = &function.observation else {
+                continue;
+            };
+            let target = member.clone();
+            if let Some(name) = event.strip_prefix("@changed.") {
+                let value = callback_value(self.read(&Member::root(name))?);
+                node.observe_component(self.as_weak(), event, value, move |ui, old, new| {
+                    ui.capture_result(ui.call(&target, vec![old, new]));
+                });
+            } else {
+                node.observe_component(self.as_weak(), event, (), move |ui, _, _| {
+                    ui.capture_result(ui.call(&target, Vec::new()));
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn render_scene(&self) -> Result<Rc<Node>> {
         self.0.scene.try_get(|| {
             let root = &self.definition().root;
@@ -202,6 +222,7 @@ impl Instance {
             self.attach_scene_loaders(&mut node, registrations);
             self.bind_button_groups(&mut node)?;
             self.append_scene_delegate_commits(root, &mut node);
+            self.observe_component(&mut node)?;
             node.set_loaded_fonts(self.0.program.fonts.clone());
             Ok(Rc::new(node))
         })

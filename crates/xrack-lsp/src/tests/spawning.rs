@@ -365,6 +365,7 @@ fn live_prefab_rows_and_picked_handles_keep_their_imported_types() {
         );
     }
     for (method, expected) in [
+        ("kind-of", "kind-of(handle: GameSpawnHandle) -> string"),
         ("instance-at", "instance-at(index: int) -> GameSpawnHandle"),
         (
             "instance-index",

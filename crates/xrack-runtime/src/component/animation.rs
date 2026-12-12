@@ -360,11 +360,12 @@ impl SceneTransition {
             let spatial = node.kind.is_spatial() && viewport.is_some();
             let mut spatial_changed = false;
             for (&property, track) in tracks {
-                if let Some(value) = node.properties.get_mut(property)
+                let key = crate::PropertyKey::from(property);
+                if let Some(value) = node.properties.get(key)
                     && let Some(interpolated) = track.sample(value, elapsed)
                 {
                     spatial_changed |= spatial && *value != interpolated;
-                    *value = interpolated;
+                    node.set_property(key, interpolated);
                 }
             }
             if spatial_changed && let Some(depth) = viewport {

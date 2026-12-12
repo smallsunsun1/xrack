@@ -6,6 +6,7 @@ pub(crate) mod dynamic_children;
 pub(crate) mod localization;
 pub(crate) mod localized_number;
 pub(crate) mod model;
+pub(crate) mod observation;
 pub(crate) mod property;
 pub(crate) mod record;
 pub(crate) mod repeat;

@@ -584,6 +584,53 @@ component Demo inherits Window {
 }
 
 #[test]
+fn completes_nonvisual_templates_observers_and_predicates() {
+    for (source, label) in [
+        ("component Store inherits Obj|", "Object"),
+        (
+            "component Store inherits Object { private function reset() {} } component App inherits Window { store := Store {} callback run() => { let m| } }",
+            "mut",
+        ),
+        (
+            "component App inherits Window { cache := Map<string, int> {} callback run() => { cache.co| } }",
+            "contains",
+        ),
+        (
+            "component App inherits Window { out property <int> n <- Model.su|; }",
+            "sum",
+        ),
+        (
+            "struct RowData { score: int } component App inherits Window { in property <[RowData]> rows; out property <int> n <- Model.sum(root.rows, row => row.sc|); }",
+            "score",
+        ),
+        ("component App inherits Window { moun| }", "mounted"),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = "component Store inherits Object { private function reset() {} } component App inherits Window { store := Store {} callback run() => { store.re| } }";
+    assert!(
+        !complete_at(source)
+            .iter()
+            .any(|item| item["label"] == "reset")
+    );
+}
+
+#[test]
+fn mutable_locals_are_visible_in_loop_bodies_and_returns() {
+    let source = "component Demo inherits Window { callback sum() -> int => { let mut total: int = 0; for i in 3 { total += i; } return total; } }";
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let items = complete_at(&source.replace("return total;", "return tot|"));
+    assert!(
+        items.iter().any(|item| item["label"] == "total"),
+        "{items:?}"
+    );
+}
+
+#[test]
 fn completes_enum_variants_and_callback_local_bindings() {
     let source = r#"enum Phase { Idle, Running }
 component Demo inherits Window {

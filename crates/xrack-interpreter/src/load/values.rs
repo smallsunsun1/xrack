@@ -190,7 +190,7 @@ pub(super) fn prepare_literal_properties(
         if values.contains_key(binding.id) {
             binding.prepared_literal = true;
             if binding.paint_only {
-                paint_only.push(binding.id.name());
+                paint_only.push(binding.id);
             }
         }
     }

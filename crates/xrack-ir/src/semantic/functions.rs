@@ -229,6 +229,76 @@ pub(super) fn builtin_arguments(
         .collect()
 }
 
+pub(super) fn model_lambda(
+    call: &ast::Call,
+    method: &str,
+    scope: &Scope<'_>,
+    owner: &str,
+) -> Result<ir::Expr> {
+    let [source, lambda] = call.arguments.as_slice() else {
+        return fail(call.span, "expected a model and a single-parameter lambda");
+    };
+    let ExprKind::Lambda { parameter, body } = &lambda.kind else {
+        return fail(
+            lambda.span,
+            "expected a model lambda as the second argument",
+        );
+    };
+    check_name(parameter, lambda.span)?;
+    let model = expression(source, scope, owner)?;
+    let Some(row) = model
+        .ty
+        .list_item()
+        .filter(|_| model.ty != Type::TouchPoints)
+    else {
+        return fail(source.span, "a model lambda requires a list");
+    };
+    let binding = format!(
+        "lambda_{}_{}_{}",
+        lambda.span.source, lambda.span.line, lambda.span.column
+    );
+    let mut nested = scope.clone();
+    nested.effects_allowed = false;
+    nested
+        .parameter_sites
+        .insert(parameter.clone(), lambda.span);
+    nested.parameters.insert(parameter.clone(), row.clone());
+    nested.enum_locals.insert(
+        parameter.clone(),
+        ir::Expr {
+            value: binding.clone(),
+            ..ir::Expr::operation("model_item", row.clone(), vec![], lambda.span)
+        },
+    );
+    let body = expression(body, &nested, owner)?;
+    let ty = match method {
+        "sum" if matches!(body.ty, Type::Int | Type::Float | Type::Length) => body.ty.clone(),
+        "sum" => return fail(body.span, "Model.sum expects int, float or length"),
+        "filter" | "find-index" | "find" | "any" | "all" if body.ty != Type::Bool => {
+            return fail(body.span, "model predicate must return bool");
+        }
+        "filter" => model.ty.clone(),
+        "find-index" => Type::Int,
+        "find" => row,
+        "any" | "all" => Type::Bool,
+        _ => {
+            return fail(
+                call.span,
+                format!("unsupported lambda operation {}", call.callee),
+            );
+        }
+    };
+    let mut operands = vec![model, body];
+    if matches!(method, "sum" | "find") {
+        operands.push(default(ty.clone(), call.span));
+    }
+    Ok(ir::Expr {
+        value: method.into(),
+        owner: Some(binding),
+        ..ir::Expr::operation("model_lambda", ty, operands, call.span)
+    })
+}
+
 pub(super) fn model_call(
     call: &ast::Call,
     scope: &Scope<'_>,

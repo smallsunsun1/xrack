@@ -242,7 +242,7 @@
           }
         },
         {
-          "match": "(?<![A-Za-z_0-9-])(let)\\s+([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?:\\s*(:)\\s*(\\[\\s*)?([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(\\s*\\])?)?",
+          "match": "(?<![A-Za-z_0-9-])(let(?:\\s+mut)?)\\s+([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?:\\s*(:)\\s*(\\[\\s*)?([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(\\s*\\])?)?",
           "captures": {
             "1": { "name": "keyword.control.xrack" },
             "2": { "name": "variable.other.local.xrack" },
@@ -535,11 +535,15 @@
       "patterns": [
         {
           "name": "keyword.control.xrack",
-          "match": "(?<![A-Za-z_0-9-])(?:export|import|translations|from|as|inherits|if|else|for|let|match|slot|in-out|in|out|private|pure|animate|states|when)(?![A-Za-z_0-9-])"
+          "match": "(?<![A-Za-z_0-9-])(?:export|import|translations|from|as|inherits|if|else|for|let|mut|return|public|changed|break|continue|match|slot|in-out|in|out|private|pure|animate|states|when)(?![A-Za-z_0-9-])"
+        },
+        {
+          "name": "support.type.xrack",
+          "match": "(?<![A-Za-z_0-9-])(?:Object|Option|Result|List|Map|Set)(?![A-Za-z_0-9-])"
         },
         {
           "name": "storage.type.xrack",
-          "match": "(?<![A-Za-z_0-9-])(?:component|global|struct|enum|property|callback|function)(?![A-Za-z_0-9-])"
+          "match": "(?<![A-Za-z_0-9-])(?:component|global|struct|enum|property|callback|function|type)(?![A-Za-z_0-9-])"
         },
         {
           "name": "variable.language.xrack",

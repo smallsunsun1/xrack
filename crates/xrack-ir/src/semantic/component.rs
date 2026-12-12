@@ -26,6 +26,25 @@ pub(super) fn component<'a>(
     scope: Scope<'a>,
 ) -> Result<Vec<LoweredMember<'a>>> {
     check_name(&c.name, c.span)?;
+    if c.nonvisual {
+        for member in &c.members {
+            match member {
+                Member::Property(_) | Member::Callback(_) | Member::Handler(_) => {}
+                Member::Element(child) if child.ty == "Timer" && child.id.is_some() => {}
+                Member::Element(child)
+                    if scope
+                        .definitions
+                        .and_then(|defs| defs.get(child.ty.as_str()))
+                        .is_some_and(|definition| definition.nonvisual) => {}
+                _ => {
+                    return fail(
+                        member.span(),
+                        "Object accepts only properties, functions, callbacks and named Object instances",
+                    );
+                }
+            }
+        }
+    }
     if c.global {
         if let Some(member) = c.members.iter().find(|member| {
             !matches!(

@@ -21,8 +21,20 @@ impl<C: Component> Application<C> {
         {
             let _focus = self.focus_requests.enter();
             let _scroll = self.scroll_requests.enter();
-            if xrack_runtime::dispatch_loader_events(&mut self.component, self.frame.scene()) {
+            let settled = xrack_runtime::settle_scene(|pass| {
+                if pass != 0 {
+                    self.sync_base_scene();
+                    self.prepare_frame(self.transition_epoch.elapsed());
+                }
+                self.session
+                    .dispatch_component_events(&mut self.component, self.frame.scene())
+            });
+            if settled {
                 self.loader_events_scene = Rc::downgrade(self.frame.scene());
+            } else if self.session.has_pending_commit()
+                && let Some(state) = &self.state
+            {
+                request_redraw(&state.window);
             }
         }
         // Capture the result of input before applying queued programmatic moves.

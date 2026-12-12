@@ -15,6 +15,7 @@ rust_binary(
     edition = "2024",
     deps = [
         "//crates/xrack-ir:xrack_ir",
+        "//crates/xrack-parser:xrack_parser",
         "//crates/xrack-syntax:xrack_syntax",
         "@crates//:pulldown-cmark",
     ],

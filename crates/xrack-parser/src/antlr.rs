@@ -42,7 +42,38 @@ impl<'input, R: Recognizer<'input>> ErrorListener<'input, R> for Errors {
 
 pub fn parse(source: &str) -> Result<Document, Vec<Diagnostic>> {
     // A UTF-8 BOM does not count towards source columns.
-    parse_tree(source.strip_prefix('\u{feff}').unwrap_or(source)).map(|tree| document(&tree))
+    let tree = parse_tree(source.strip_prefix('\u{feff}').unwrap_or(source))?;
+    let mut doc = document(&tree);
+    let aliases = tree
+        .typeAlias_all()
+        .into_iter()
+        .map(|alias| {
+            (
+                alias.identifier().required("type alias").get_text(),
+                alias.typeName().required("alias target").get_text(),
+                span(&*alias),
+            )
+        })
+        .collect::<Vec<_>>();
+    if !aliases.is_empty()
+        || doc.records.iter().any(|r| r.name.contains('<'))
+        || doc.components.iter().any(|c| c.name.contains('<'))
+        || has_type_arguments(&tree)
+    {
+        xrack_syntax::specialize::expand(&mut doc, aliases, collection_library()?.clone())
+            .map_err(|e| vec![e])?;
+    }
+    Ok(doc)
+}
+
+/// Shared parsed declarations for the compiler and editor.
+pub fn collection_library() -> Result<&'static Document, Vec<Diagnostic>> {
+    static LIBRARY: std::sync::OnceLock<Result<Document, Vec<Diagnostic>>> =
+        std::sync::OnceLock::new();
+    LIBRARY
+        .get_or_init(|| parse_tree(include_str!("collections.xr")).map(|tree| document(&tree)))
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn parse_tree(source: &str) -> Result<Rc<DocumentContextAll<'_>>, Vec<Diagnostic>> {
@@ -115,6 +146,8 @@ pub fn format_tokens(source: &str) -> Result<Vec<FormatToken>, Vec<Diagnostic>> 
                         | RULE_callbackImplementation
                         | RULE_element
                         | RULE_handler
+                        | RULE_changeHandler
+                        | RULE_matchStatement
                         | RULE_statementBlock
                         | RULE_ifExpression
                         | RULE_stateDecl
@@ -124,10 +157,14 @@ pub fn format_tokens(source: &str) -> Result<Vec<FormatToken>, Vec<Diagnostic>> 
                 "[" | "]" => parent == RULE_stateBlock,
                 _ => false,
             };
-            let angle = parent == RULE_property && matches!(spelling, "<" | ">");
+            let angle = matches!(
+                parent,
+                RULE_property | RULE_typeParameters | RULE_typeArguments
+            ) && matches!(spelling, "<" | ">");
             let attach_before = spelling == "::"
                 || (parent == RULE_oneWayBinding && spelling == "-")
                 || (angle && spelling == ">")
+                || (matches!(parent, RULE_typeParameters | RULE_typeArguments) && spelling == "<")
                 || (spelling == "("
                     && matches!(
                         parent,
@@ -224,6 +261,34 @@ fn starts_with<'input>(ctx: &impl ParserRuleContext<'input>, text: &str) -> bool
     child_text(ctx, 0) == text
 }
 
+fn has_type_arguments(tree: &Rc<DocumentContextAll<'_>>) -> bool {
+    let mut pending = vec![tree.clone() as Rc<dyn XrackParserContext<'_>>];
+    while let Some(node) = pending.pop() {
+        if node.get_rule_index() == RULE_typeArguments {
+            return true;
+        }
+        pending.extend(node.get_children());
+    }
+    false
+}
+
+fn type_name<'input>(
+    name: String,
+    arguments: Option<Rc<TypeArgumentsContextAll<'input>>>,
+) -> String {
+    match arguments {
+        Some(arguments) => name + &arguments.get_text(),
+        None => name,
+    }
+}
+
+fn template_name(name: String, params: Option<Rc<TypeParametersContextAll<'_>>>) -> String {
+    match params {
+        Some(params) => name + &params.get_text(),
+        None => name,
+    }
+}
+
 fn document(ctx: &DocumentContextAll<'_>) -> Document {
     Document {
         source_files: Vec::new(),
@@ -267,7 +332,10 @@ fn document(ctx: &DocumentContextAll<'_>) -> Document {
             .recordDecl_all()
             .iter()
             .map(|record| RecordDef {
-                name: record.identifier().required("record name").get_text(),
+                name: template_name(
+                    record.identifier().required("record name").get_text(),
+                    record.typeParameters(),
+                ),
                 exported: starts_with(&**record, "export"),
                 variants: Vec::new(),
                 fields: record
@@ -284,7 +352,10 @@ fn document(ctx: &DocumentContextAll<'_>) -> Document {
             })
             .chain(ctx.enumDecl_all().iter().map(|declaration| {
                 let position = span(&**declaration);
-                let name = declaration.identifier().required("enum name").get_text();
+                let name = template_name(
+                    declaration.identifier().required("enum name").get_text(),
+                    declaration.typeParameters(),
+                );
                 RecordDef {
                     name,
                     exported: starts_with(&**declaration, "export"),
@@ -307,14 +378,19 @@ fn document(ctx: &DocumentContextAll<'_>) -> Document {
             .component_all()
             .iter()
             .map(|component| Component {
-                name: component
-                    .identifier(0)
-                    .required("component name")
-                    .get_text(),
+                name: template_name(
+                    component
+                        .identifier(0)
+                        .required("component name")
+                        .get_text(),
+                    component.typeParameters(),
+                ),
                 global: component.identifier(1).is_none(),
-                base: component
-                    .identifier(1)
-                    .map_or_else(|| "Rectangle".into(), |base| base.get_text()),
+                nonvisual: false,
+                base: component.identifier(1).map_or_else(
+                    || "Rectangle".into(),
+                    |base| type_name(base.get_text(), component.typeArguments()),
+                ),
                 base_span: component
                     .identifier(1)
                     .map_or_else(|| span(&**component), |base| span(&*base)),
@@ -446,8 +522,7 @@ fn members(contexts: Vec<Rc<MemberContextAll<'_>>>) -> Vec<Member> {
                 function.typeName().as_deref(),
                 function.statement_all(),
                 function.expression().as_deref(),
-                true,
-                span(&*function),
+                &*function,
             ));
         } else if let Some(callback) = ctx.callbackImplementation() {
             result.extend(callback_with_body(
@@ -456,8 +531,7 @@ fn members(contexts: Vec<Rc<MemberContextAll<'_>>>) -> Vec<Member> {
                 callback.typeName().as_deref(),
                 callback.statement_all(),
                 callback.expression().as_deref(),
-                starts_with(&*callback, "pure"),
-                span(&*callback),
+                &*callback,
             ));
         } else {
             result.push(member(&ctx));
@@ -466,15 +540,19 @@ fn members(contexts: Vec<Rc<MemberContextAll<'_>>>) -> Vec<Member> {
     result
 }
 
-fn callback_with_body(
+fn callback_with_body<'input>(
     name: String,
     named_parameters: Vec<Rc<NamedParameterContextAll<'_>>>,
     result_ty: Option<&TypeNameContextAll<'_>>,
     statements: Vec<Rc<StatementContextAll<'_>>>,
     result: Option<&ExpressionContextAll<'_>>,
-    pure: bool,
-    position: Span,
+    declaration: &impl ParserRuleContext<'input>,
 ) -> [Member; 2] {
+    let position = span(declaration);
+    let private = starts_with(declaration, "private");
+    let public = starts_with(declaration, "public");
+    let qualifier = child_text(declaration, usize::from(private || public));
+    let pure = qualifier == "pure";
     let parameters: Vec<_> = named_parameters
         .iter()
         .map(|parameter| Parameter {
@@ -497,6 +575,9 @@ fn callback_with_body(
         result: result.map(expression),
     };
     let callback = Callback {
+        method: private || public || qualifier == "function",
+        observation: None,
+        private,
         name,
         parameter_type_spans: named_parameters
             .iter()
@@ -629,6 +710,9 @@ fn member(ctx: &MemberContextAll<'_>) -> Member {
         })
     } else if let Some(callback) = ctx.callback() {
         Member::Callback(Callback {
+            method: false,
+            observation: None,
+            private: false,
             name: callback.identifier().required("callback name").get_text(),
             parameters: callback
                 .parameter_all()
@@ -668,6 +752,20 @@ fn member(ctx: &MemberContextAll<'_>) -> Member {
             span: span(&*binding),
             initial: child_text(&*binding, 1) == ":",
             two_way: reference.is_some(),
+        })
+    } else if let Some(change) = ctx.changeHandler() {
+        let names = change.identifier_all();
+        Member::Handler(Handler {
+            name: format!("@changed.{}", names[0].get_text()),
+            parameters: names[1..].iter().map(|name| name.get_text()).collect(),
+            parameter_spans: names[1..].iter().map(|name| span(&**name)).collect(),
+            statements: change
+                .statement_all()
+                .iter()
+                .map(|stmt| statement(stmt))
+                .collect(),
+            span: span(&*change),
+            result: None,
         })
     } else if let Some(handler) = ctx.handler() {
         Member::Handler(Handler {
@@ -892,7 +990,7 @@ fn element(element: &ElementContextAll<'_>) -> Element {
                 .required("element type"),
         ),
         id,
-        ty,
+        ty: type_name(ty, element.typeArguments()),
         members: members(element.member_all()),
         span: span(element),
         condition: element
@@ -905,7 +1003,22 @@ fn element(element: &ElementContextAll<'_>) -> Element {
 }
 
 fn statement(ctx: &StatementContextAll<'_>) -> Statement {
-    if let Some(branch) = ctx.ifStatement() {
+    if let Some(branch) = ctx.matchStatement() {
+        Statement::Match {
+            selector: expression(&branch.expression().required("match scrutinee")),
+            arms: branch
+                .statementArm_all()
+                .iter()
+                .map(|arm| {
+                    (
+                        enum_pattern(&arm.enumPattern().required("match pattern")),
+                        statement_block(&arm.statementBlock().required("match arm body")),
+                    )
+                })
+                .collect(),
+            span: span(&*branch),
+        }
+    } else if let Some(branch) = ctx.ifStatement() {
         if_statement(&branch)
     } else if let Some(loop_stmt) = ctx.forStatement() {
         Statement::For {
@@ -913,9 +1026,22 @@ fn statement(ctx: &StatementContextAll<'_>) -> Statement {
             body: statement_block(&loop_stmt.statementBlock().required("loop body")),
             span: span(&*loop_stmt),
         }
+    } else if let Some(jump) = ctx.jumpStatement() {
+        Statement::Jump {
+            jump: if starts_with(&*jump, "return") {
+                Jump::Return
+            } else if starts_with(&*jump, "break") {
+                Jump::Break
+            } else {
+                Jump::Continue
+            },
+            value: jump.expression().as_deref().map(expression),
+            span: span(&*jump),
+        }
     } else if let Some(local) = ctx.letStatement() {
         let name = local.identifier().required("local binding name");
         Statement::Let {
+            mutable: local.mutableMarker().is_some(),
             local: name.get_text(),
             ty: local.typeName().map(|ty| Type::from_source(&ty.get_text())),
             type_span: local.typeName().as_deref().map(type_span),
@@ -992,6 +1118,16 @@ fn reference_expr(ctx: &ReferenceContextAll<'_>) -> Expr {
 }
 
 fn expression(ctx: &ExpressionContextAll<'_>) -> Expr {
+    if let Some(lambda) = ctx.lambdaExpression() {
+        let binding = lambda.identifier().required("lambda parameter");
+        return Expr {
+            span: span(ctx),
+            kind: ExprKind::Lambda {
+                parameter: binding.get_text(),
+                body: Box::new(expression(&lambda.expression().required("lambda body"))),
+            },
+        };
+    }
     let ctx = ctx.conditional().required("conditional expression");
     let condition = logical_or(&ctx.logicalOr().required("logical expression"));
     let Some(yes) = ctx.expression(0) else {
@@ -1131,7 +1267,10 @@ fn primary_expr(ctx: &PrimaryContextAll<'_>) -> Expr {
             (EnumShape::Unit, Vec::new())
         };
         ExprKind::EnumValue {
-            name: value.identifier(0).required("enum type").get_text(),
+            name: type_name(
+                value.identifier(0).required("enum type").get_text(),
+                value.typeArguments(),
+            ),
             variant: EnumVariant {
                 name: variant.get_text(),
                 span: span(&*variant),
@@ -1228,7 +1367,10 @@ fn primary_expr(ctx: &PrimaryContextAll<'_>) -> Expr {
         )
     } else if let Some(record) = ctx.recordLiteral() {
         ExprKind::Record {
-            name: record.identifier().required("record type").get_text(),
+            name: type_name(
+                record.identifier().required("record type").get_text(),
+                record.typeArguments(),
+            ),
             fields: record
                 .recordValue_all()
                 .iter()

@@ -632,6 +632,12 @@ enum Expression {
     Concat(Vec<TextPart>),
     Select(Expr, Expr, Expr),
     MatchEnum(Expr, Vec<Expr>),
+    ModelLambda {
+        method: String,
+        model: Expr,
+        body: Expr,
+        fallback: Option<Expr>,
+    },
     EnumMatch {
         name: Rc<str>,
         subject: Expr,
@@ -809,6 +815,11 @@ impl Expression {
 enum Statement {
     Located(Box<debugger::LocatedStatement>),
     Local(Expr),
+    Variable(Expr),
+    StoreLocal(usize, Expr),
+    Break,
+    Continue,
+    EarlyReturn(Option<Expr>),
     If {
         condition: Expr,
         yes: Vec<Statement>,
@@ -877,6 +888,9 @@ impl CallSite {
 
 #[derive(Clone)]
 struct Function {
+    method: bool,
+    observation: Option<String>,
+    private: bool,
     debug_name: Option<String>,
     #[cfg(all(feature = "live-reload", unix))]
     name: String,
@@ -1025,6 +1039,7 @@ struct Element {
     sound_effects: Vec<Element>,
     commands: Vec<Element>,
     native_dialogs: Vec<Element>,
+    objects: Vec<Element>,
     mesh_loaders: Vec<Element>,
     scene_repeaters: Vec<Element>,
     scene_loaders: Vec<Element>,
@@ -1073,7 +1088,7 @@ enum Visual {
 
 struct LiteralProperties {
     values: xrack_runtime::NodeProperties,
-    paint_only: Box<[&'static str]>,
+    paint_only: Box<[xrack_syntax::property::PropertyId]>,
 }
 
 struct Binding {
@@ -1224,7 +1239,7 @@ impl Instance {
         self.definition()
             .callbacks
             .iter()
-            .filter(|(member, _)| member.owner == "root")
+            .filter(|(member, function)| member.owner == "root" && !function.private)
             .map(|(member, function)| {
                 (
                     member.name.as_str(),
@@ -1398,8 +1413,21 @@ impl Instance {
         self.write(&member, value)
     }
 
+    fn public_callback(&self, name: &str) -> Result<Member> {
+        let member = Member::root(name);
+        if self
+            .definition()
+            .callbacks
+            .get(&member)
+            .is_some_and(|info| info.private)
+        {
+            return Err(Error::Evaluation(format!("private function {name}")));
+        }
+        Ok(member)
+    }
+
     pub fn on(&self, name: &str, callback: Callback) -> Result<()> {
-        self.register_callback(&Member::root(name), callback)
+        self.register_callback(&self.public_callback(name)?, callback)
     }
 
     /// Install a handler with mutable captured state for a non-pure callback.
@@ -1411,11 +1439,11 @@ impl Instance {
         name: &str,
         callback: impl FnMut(&[Value]) -> std::result::Result<Option<Value>, String> + 'static,
     ) -> Result<()> {
-        self.register_mut_callback(&Member::root(name), callback)
+        self.register_mut_callback(&self.public_callback(name)?, callback)
     }
 
     pub fn invoke(&self, name: &str, arguments: &[Value]) -> Result<Option<Value>> {
-        let member = Member::root(name);
+        let member = self.public_callback(name)?;
         let arguments: Vec<_> = arguments
             .iter()
             .cloned()

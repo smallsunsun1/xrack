@@ -212,6 +212,7 @@ pub enum LoweredMember<'a> {
     ClipboardPaste(ir::ClipboardPaste),
     BeginElement {
         kind: LoweredElementKind<'a>,
+        nonvisual: bool,
         delegate: Option<&'a str>,
         id: Option<&'a str>,
         key: String,
@@ -359,6 +360,9 @@ fn analyze_components(
     let mut names = BTreeSet::new();
     let mut definitions = BTreeMap::new();
     let mut errors = Vec::new();
+    for c in &mut components {
+        callbacks::declare_observers(c).map_err(|error| vec![error])?;
+    }
     for c in &components {
         if !names.insert(rust_name(&c.name)) {
             errors.push(Diagnostic {
@@ -428,6 +432,7 @@ struct Owner<'a> {
     callbacks: BTreeMap<&'a str, &'a ast::Callback>,
     parent: Option<String>,
     instance: bool,
+    nonvisual: bool,
     placement: Option<&'a ast::PlacementScope>,
     kind: String,
     members: &'a [Member],
@@ -455,6 +460,9 @@ struct Scope<'a> {
     parameter_sites: BTreeMap<String, Span>,
     loop_locals: BTreeSet<String>,
     let_locals: BTreeMap<String, String>,
+    mutable_locals: BTreeSet<String>,
+    in_loop: bool,
+    return_type: Option<Type>,
     enum_locals: BTreeMap<String, ir::Expr>,
     slot_aliases: BTreeMap<String, String>,
     effects_allowed: bool,

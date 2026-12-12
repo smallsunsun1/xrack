@@ -536,6 +536,7 @@ export component SpawnBatchProbe inherits Window {
         let again = pool.spawn(root.item("fixed", 0));
         let selected = pool.queue-release(again);
         fresh.slot == root.stale.slot && expired && Model.count(rows) == 1 && selected
+            && pool.kind-of(root.stale) == "" && pool.kind-of(fresh) == "" && pool.kind-of(again) == "fixed"
             && pool.instance-index(root.stale) == -1 && pool.instance-index(again) == 1
             && !pool.cancel-release(root.stale) && !pool.queue-release(root.stale)
             && !pool.release(root.stale) && pool.is-queued(again) && pool.release(again)

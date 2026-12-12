@@ -437,6 +437,46 @@ pub struct BuiltinSignature {
     pub documentation: &'static str,
 }
 
+/// Higher-order Model overloads. Row and numeric types are resolved from the arguments.
+pub const MODEL_LAMBDAS: &[BuiltinSignature] = &[
+    BuiltinSignature {
+        name: "filter",
+        parameters: &["rows: [T]", "row => bool"],
+        result: Some("[T]"),
+        documentation: "Select matching rows in source order and retain their row keys.",
+    },
+    BuiltinSignature {
+        name: "find",
+        parameters: &["rows: [T]", "row => bool"],
+        result: Some("T"),
+        documentation: "Return the first matching row or the row type's default value.",
+    },
+    BuiltinSignature {
+        name: "find-index",
+        parameters: &["rows: [T]", "row => bool"],
+        result: Some("int"),
+        documentation: "Return the first matching index, or -1 for no match.",
+    },
+    BuiltinSignature {
+        name: "any",
+        parameters: &["rows: [T]", "row => bool"],
+        result: Some("bool"),
+        documentation: "Stop at the first matching row. An empty model returns false.",
+    },
+    BuiltinSignature {
+        name: "all",
+        parameters: &["rows: [T]", "row => bool"],
+        result: Some("bool"),
+        documentation: "Stop at the first rejected row. An empty model returns true.",
+    },
+    BuiltinSignature {
+        name: "sum",
+        parameters: &["rows: [T]", "row => number"],
+        result: Some("number"),
+        documentation: "Sum int, float, or length values in source order.",
+    },
+];
+
 impl BuiltinSignature {
     pub fn signature(&self) -> String {
         let mut label = format!("{}({})", self.name, self.parameters.join(", "));

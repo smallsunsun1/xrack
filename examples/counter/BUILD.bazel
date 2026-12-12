@@ -1,5 +1,6 @@
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
 exports_files(["counter.xr"])
@@ -14,9 +15,31 @@ xr_mobile_application(
     name = "counter",
     src = "mobile.rs",
     android_application_id = "dev.xrack.counter",
+    app_icon = "//bazel:mobile/launcher.svg",
+    app_icon_background = "#1C1C40",
     display_name = "XRack Counter",
     ios_bundle_id = "dev.xrack.counter",
     deps = [":counter_ui"],
+)
+
+py_test(
+    name = "mobile_metadata_test",
+    size = "small",
+    srcs = ["mobile_metadata_test.py"],
+    args = [
+        "$(rlocationpath :android_counter_manifest)",
+        "$(rlocationpath :ios_counter_info_plist)",
+        "$(rlocationpaths :android_counter_icon)",
+        "$(rlocationpaths :ios_counter_icon)",
+    ],
+    data = [
+        ":android_counter_icon",
+        ":android_counter_manifest",
+        ":ios_counter_icon",
+        ":ios_counter_info_plist",
+    ],
+    python_version = "3.11",
+    deps = ["@rules_python//python/runfiles"],
 )
 
 rust_binary(

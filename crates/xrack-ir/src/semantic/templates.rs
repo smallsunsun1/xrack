@@ -350,6 +350,7 @@ pub(super) fn lower_model_columns<'a>(
         };
         lowered.push(LoweredMember::BeginElement {
             kind: LoweredElementKind::Builtin(ItemKind::TableColumn),
+            nonvisual: false,
             delegate: None,
             id: None,
             key: column.clone(),

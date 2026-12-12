@@ -322,3 +322,119 @@ fn action_trace_keeps_source_row_and_result_across_backends()
     assert_eq!(aot_sources, interpreter_sources);
     Ok(())
 }
+
+#[test]
+fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dyn std::error::Error>>
+{
+    use xrack_runtime::{Value, update_profile};
+    fn check<C: Component>(component: C, mut advance: impl FnMut(&mut C, i64)) {
+        let mut ui = UiDriver::headless(component, VIEWPORT);
+        for phase in 1..=5 {
+            let before = ui.node("view").clone();
+            let layout = ui.prepared_frame().layout().clone();
+            let sample = update_profile::measure(|| ui.update(|c| advance(c, phase))).unwrap();
+            let view = ui.node("view");
+            let delta = before.changes_to(view);
+            assert_eq!(delta.measure, phase == 4, "phase {phase}");
+            assert_eq!(delta.accessibility, phase == 5);
+            assert_eq!(delta.paint, phase != 5);
+            assert_eq!(
+                std::rc::Rc::ptr_eq(&layout, ui.prepared_frame().layout()),
+                phase != 4
+            );
+            assert_eq!(sample.layout_runs, usize::from(phase == 4));
+            assert_eq!(sample.layout_direct_reuses, usize::from(phase != 4));
+            assert_eq!(
+                view.properties.get("render-scale"),
+                Some(&Value::Float(0.5))
+            );
+            assert_eq!(
+                view.properties.get("texture-width"),
+                Some(&Value::Int(if phase >= 2 { 512 } else { 256 }))
+            );
+            assert_eq!(
+                view.properties.get("texture-height"),
+                Some(&Value::Int(if phase >= 3 { 512 } else { 256 }))
+            );
+            assert_eq!(
+                ui.bounds("view").width,
+                if phase >= 4 { 180. } else { 120. }
+            );
+            assert_eq!(
+                view.text("accessible-name"),
+                Some(if phase == 5 { "after" } else { "before" })
+            );
+        }
+    }
+    check(table_workload_ui::PropertyEffectProbe::new(), |app, n| {
+        app.set_phase(n)
+    });
+    let source = include_str!("table_workload.xr");
+    let module = xrack_compiler::compile(source, "table_workload.xr")?;
+    let app = xrack_interpreter::load_mlir(&module.mlir)?.create("PropertyEffectProbe")?;
+    check(app, |app, n| app.set("phase", Value::Int(n)).unwrap());
+    Ok(())
+}
+
+#[test]
+fn scroll_batches_flush_before_visible_row_reads_on_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::update_profile;
+    use xrack_testing::Point;
+    fn check<C: Component>((component, rows): (C, VecModel<String>)) {
+        let mut ui = UiDriver::headless(component, VIEWPORT);
+        let delta = Point { x: 0., y: 56. };
+        let start = ui.node(GRID).list.unwrap().first_row;
+        let sample = update_profile::measure(|| {
+            ui.batch(|batch| {
+                assert!(batch.scroll(GRID, delta));
+                // These rows are known before scrolling. No geometry read.
+                batch.update(|_| assert!(rows.set_row(4, "first".into())));
+                batch.update(|_| {
+                    assert_eq!(rows.row(4).as_deref(), Some("first"));
+                    assert!(rows.set_row(4, "second".into()));
+                });
+            });
+        })
+        .unwrap();
+        assert_eq!(sample.layout_runs, 1);
+        let row = rows.row_key(4).unwrap();
+        let path = ui.find_table_cell_path(GRID, row, 0).unwrap();
+        assert_eq!(
+            ui.scene().at_path(&path).unwrap().text("text"),
+            Some("second")
+        );
+        let first = ui.node(GRID).list.unwrap().first_row;
+        assert!(first > start);
+        let mut target = 0;
+        let sample = update_profile::measure(|| {
+            ui.batch(|batch| {
+                assert!(batch.scroll(GRID, delta));
+                let visible = batch.node(GRID).list.unwrap().first_row;
+                assert!(visible > first);
+                target = visible + 2;
+                batch.update(|_| assert!(rows.set_row(target, "visible".into())));
+                let key = rows.row_key(target).unwrap();
+                let path = batch.read().find_table_cell_path(GRID, key, 0).unwrap();
+                assert_eq!(
+                    batch.read().scene().at_path(&path).unwrap().text("text"),
+                    Some("visible")
+                );
+            });
+        })
+        .unwrap();
+        assert_eq!(sample.layout_runs, 2);
+        assert_eq!(sample.model_rows_scanned, 0);
+        let path = ui
+            .find_table_cell_path(GRID, rows.row_key(target).unwrap(), 0)
+            .unwrap();
+        ui.click_at_path(&path);
+        assert!(ui.begin_table_edit());
+        ui.fill_focused("edited");
+        assert_eq!(ui.finish_table_edit(), TableEditCommit::Changed);
+        assert_eq!(rows.row(target).as_deref(), Some("edited"));
+    }
+    check(aot());
+    check(interpreted()?);
+    Ok(())
+}

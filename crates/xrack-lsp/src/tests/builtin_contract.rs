@@ -251,3 +251,254 @@ fn window_dialog_and_media_commands_have_correct_contexts() {
         }
     }
 }
+
+/// Exercise invalid states as well as the happy path. An incomplete model
+/// reference is deliberately tested separately from a missing model.
+#[test]
+fn contextual_completions_follow_the_compiler() {
+    let cases = [
+        (
+            "ctl := Tumbler { | }",
+            "current-value",
+            r#"current-value: "a";"#,
+        ),
+        (
+            "ctl := PathView { | }",
+            "value-selected",
+            "value-selected(value) => {}",
+        ),
+        (
+            "ctl := ComboBox { | }",
+            "value-selected",
+            "value-selected(value) => {}",
+        ),
+        (
+            "ctl := Tumbler {} out property <int> n <- ctl.|;",
+            "count",
+            "count",
+        ),
+        (
+            "ctl := PathView {} out property <string> n <- ctl.|;",
+            "current-text",
+            "current-text",
+        ),
+        (
+            "ctl := ButtonGroup { exclusive: false; | }",
+            "current-index",
+            "current-index: 0;",
+        ),
+        (
+            "ctl := ButtonGroup { | exclusive: false; }",
+            "current-value",
+            r#"current-value: "a";"#,
+        ),
+        (
+            "ctl := ActionGroup { exclusive <- false; | }",
+            "current-value",
+            r#"current-value: "a";"#,
+        ),
+        (
+            "ctl := ActionGroup { exclusive: false; } out property <string> n <- ctl.|;",
+            "current-value",
+            "current-value",
+        ),
+        (
+            "ctl := ButtonGroup {} out property <CheckState> n <- ctl.|;",
+            "check-state",
+            "check-state",
+        ),
+        (
+            "ctl := ButtonGroup {} b := Button { clicked => { ctl.|; } }",
+            "set-check-state",
+            "set-check-state(CheckState.checked)",
+        ),
+        (
+            "for i in 3: Button { checkable: true; clicked => { self.|; } }",
+            "focus",
+            "focus()",
+        ),
+        (
+            "for i in 3: Button { checkable: true; clicked => { self.|; } }",
+            "clear-focus",
+            "clear-focus()",
+        ),
+        (
+            "b := Button {} pure callback sample() -> bool => { b.|; true }",
+            "click",
+            "click()",
+        ),
+        (
+            "b := Button {} pure callback sample() -> bool; sample => { b.|; true }",
+            "focus",
+            "focus()",
+        ),
+        (
+            "b := Button {} pure function sample() -> bool { b.|; true }",
+            "toggle",
+            "toggle()",
+        ),
+        (
+            "b := Button {} pure callback sample() -> bool => { if true { b.|; } true }",
+            "focus",
+            "focus()",
+        ),
+        (
+            "b := Button {} tap := Button { clicked => { let v = b.|; } }",
+            "click",
+            "click()",
+        ),
+    ];
+    let mut mismatches = vec![];
+    for (body, name, replacement) in cases {
+        let source = format!("export component Probe inherits Window {{ {body} }}");
+        let filled = source.replace('|', replacement);
+        assert!(
+            xrack_parser::parse(&filled).is_ok(),
+            "broken fixture: {filled}"
+        );
+        assert!(check(&filled).is_err(), "unexpectedly accepted {filled}");
+        if complete_at(&source)
+            .iter()
+            .any(|item| item["label"] == name)
+        {
+            mismatches.push(filled);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+#[test]
+fn contextual_members_remain_available_in_valid_positions() {
+    for (body, name, replacement) in [
+        (
+            "ctl := ButtonGroup { | }",
+            "current-index",
+            "current-index: 0;",
+        ),
+        (
+            "ctl := ActionGroup { | }",
+            "current-value",
+            r#"current-value: "a";"#,
+        ),
+        (
+            "ctl := ButtonGroup { exclusive: false; } out property <CheckState> n <- ctl.|;",
+            "check-state",
+            "check-state",
+        ),
+        (
+            "ctl := ButtonGroup { exclusive: false; } b := Button { clicked => { ctl.|; } }",
+            "set-check-state",
+            "set-check-state(CheckState.checked)",
+        ),
+        (
+            "b := Button {} tap := Button { clicked => { b.|; } }",
+            "click",
+            "click()",
+        ),
+        (
+            "for i in 3: Button { checkable: true; clicked => { self.|; } }",
+            "toggle",
+            "toggle()",
+        ),
+        (
+            "ctl := ComboBox { | }",
+            "current-value",
+            r#"current-value: "a";"#,
+        ),
+    ] {
+        let source = format!("export component Probe inherits Window {{ {body} }}");
+        let filled = source.replace('|', replacement);
+        check(&filled).unwrap_or_else(|err| panic!("{filled}: {err}"));
+        assert!(
+            complete_at(&source)
+                .iter()
+                .any(|item| item["label"] == name),
+            "{source}: {name}"
+        );
+    }
+}
+
+#[test]
+fn command_signatures_respect_the_same_call_site_as_completion() {
+    for (prefix, available) in [
+        (
+            "export component Probe inherits Window { ctl := Button {} b := Button { clicked => { ctl.focus(",
+            true,
+        ),
+        (
+            "export component Probe inherits Window { ctl := Button {} pure callback sample() -> bool => { ctl.focus(",
+            false,
+        ),
+        (
+            "export component Probe inherits Window { for i in 2: Button { checkable:true; clicked => { self.focus(",
+            false,
+        ),
+    ] {
+        let info = completion::signature_help(prefix, (0, prefix.len()), None);
+        assert_eq!(
+            info["signatures"][0]["label"] == "focus()",
+            available,
+            "{prefix}: {info}"
+        );
+    }
+}
+
+#[test]
+fn callback_alias_candidates_match_the_target_context() {
+    for (body, name, available) in [
+        ("b := Button {} callback hit <-> b.|;", "clicked", true),
+        (
+            "b := Button {} pure callback hit <-> b.|;",
+            "clicked",
+            false,
+        ),
+        (
+            "t := Tumbler { count: 3; } callback picked <-> t.|;",
+            "value-selected",
+            false,
+        ),
+        (
+            "t := ComboBox {} callback picked <-> t.|;",
+            "value-selected",
+            false,
+        ),
+        (
+            "callback emit(); pure callback pulse <-> root.|;",
+            "emit",
+            false,
+        ),
+        (
+            "pure callback emit(); pure callback pulse <-> root.|;",
+            "emit",
+            true,
+        ),
+        (
+            "private function hidden() {} callback pulse <-> root.|;",
+            "hidden",
+            false,
+        ),
+        ("callback pulse <-> root.|;", "pulse", false),
+        (
+            "for i in 2: Button { callback hit <-> self.|; }",
+            "clicked",
+            false,
+        ),
+        (
+            "pure callback emit(); callback forwarded <-> root.emit; pure callback pulse <-> root.|;",
+            "forwarded",
+            true,
+        ),
+    ] {
+        let marker = format!("export component Probe inherits Window {{ {body} }}");
+        let source = marker.replace('|', name);
+        xrack_parser::parse(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let outcome = check(&source);
+        assert_eq!(outcome.is_ok(), available, "{source}: {outcome:?}");
+        let items = complete_at(&marker);
+        assert_eq!(
+            items.iter().any(|i| i["label"] == name),
+            available,
+            "{marker} {name}"
+        );
+    }
+}

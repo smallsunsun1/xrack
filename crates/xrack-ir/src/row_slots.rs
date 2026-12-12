@@ -331,11 +331,24 @@ where
                         });
                     }
                 }
+                Statement::Jump { value, .. } => {
+                    if let Some(value) = value {
+                        self.expression(value, locals)?;
+                    }
+                }
                 Statement::Let { local, value, .. } => {
                     self.expression(value, locals)?;
                     locals.insert(local.clone());
                 }
                 Statement::Call(call) => self.call(call, locals)?,
+                Statement::Match { selector, arms, .. } => {
+                    self.expression(selector, locals)?;
+                    for (pattern, body) in arms {
+                        let mut nested = locals.clone();
+                        nested.extend(pattern.fields.iter().map(|field| field.binding.clone()));
+                        self.statements(body, &mut nested)?;
+                    }
+                }
                 Statement::If {
                     condition,
                     then_body,
@@ -438,6 +451,9 @@ where
             result,
         }));
         self.declarations.push(Member::Callback(Callback {
+            method: false,
+            observation: None,
+            private: false,
             name: name.into(),
             parameter_type_spans: vec![span; parameters.len()],
             parameters,
@@ -485,6 +501,11 @@ where
                 for field in fields {
                     self.expression(&mut field.value, locals)?;
                 }
+            }
+            ExprKind::Lambda { parameter, body } => {
+                let mut nested = locals.clone();
+                nested.insert(parameter.clone());
+                self.expression(body, &nested)?;
             }
             ExprKind::Match { selector, arms } => {
                 self.expression(selector, locals)?;

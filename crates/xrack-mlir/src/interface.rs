@@ -37,7 +37,7 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                         }),
                     );
                 }
-                OperationKind::Callback => {
+                OperationKind::Callback if child.attribute("xr.private") != Some("true") => {
                     let arguments = child.parameters()?;
                     let result = child
                         .children()
@@ -55,14 +55,15 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                     {
                         add_type(ty, &declarations, &mut records)?;
                     }
-                    callbacks.insert(
-                        child.attr("name")?,
-                        json!({
-                            "parameters": arguments,
-                            "result": result,
-                            "pure": child.attribute("pure") == Some("true"),
-                        }),
-                    );
+                    let mut signature = json!({
+                        "parameters": arguments,
+                        "result": result,
+                        "pure": child.attribute("pure") == Some("true"),
+                    });
+                    if child.attribute("xr.method") == Some("true") {
+                        signature["method"] = json!(true);
+                    }
+                    callbacks.insert(child.attr("name")?, signature);
                 }
                 _ => {}
             }

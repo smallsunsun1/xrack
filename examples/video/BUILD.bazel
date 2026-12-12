@@ -23,7 +23,10 @@ xr_ui_library(
 
 exports_files(
     ["mobile.xr"],
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//tools:__pkg__",
+    ],
 )
 
 xr_ui_library(

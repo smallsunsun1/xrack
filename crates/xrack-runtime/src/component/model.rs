@@ -1113,6 +1113,21 @@ impl<T: Clone> VecModel<T> {
         }
     }
 
+    /// Evaluate a predicate against a snapshot and retain source row identities.
+    #[doc(hidden)]
+    pub fn try_filter_rows<E>(
+        &self,
+        mut include: impl FnMut(T) -> Result<bool, E>,
+    ) -> Result<Self, E> {
+        let mut indices = Vec::new();
+        for (index, row) in self.snapshot().into_iter().enumerate() {
+            if include(row)? {
+                indices.push(index);
+            }
+        }
+        Ok(self.project_indices(indices))
+    }
+
     /// A read-only model projection. Reads track the source values and the rows keep their keys.
     fn project(
         &self,

@@ -1,5 +1,86 @@
 use super::*;
 
+/// Observers use the same typing, capture and effect checks as private callbacks.
+pub(super) fn declare_observers(component: &mut ast::Component) -> Result<()> {
+    let mut declarations = Vec::new();
+    for (index, member) in component.members.iter().enumerate() {
+        let Member::Handler(handler) = member else {
+            continue;
+        };
+        let (name, event, parameters) =
+            if let Some(property) = handler.name.strip_prefix("@changed.") {
+                let Some(decl) = component
+                    .members
+                    .iter()
+                    .filter_map(as_property)
+                    .find(|p| p.name == property)
+                else {
+                    return fail(
+                        handler.span,
+                        format!("unknown observed property {property}"),
+                    );
+                };
+                let parameters = handler
+                    .parameters
+                    .iter()
+                    .map(|name| ast::Parameter {
+                        name: name.clone(),
+                        ty: decl.ty.clone(),
+                    })
+                    .collect();
+                (
+                    format!("xr-watch-{property}"),
+                    handler.name.clone(),
+                    parameters,
+                )
+            } else if matches!(handler.name.as_str(), "mounted" | "unmounted" | "activated")
+                && !control_event(&component.base, &handler.name)
+                && !component
+                    .members
+                    .iter()
+                    .any(|member| matches!(member, Member::Callback(cb) if cb.name == handler.name))
+            {
+                (
+                    format!("xr-on-{}", handler.name),
+                    handler.name.clone(),
+                    Vec::new(),
+                )
+            } else {
+                continue;
+            };
+        if component.global {
+            return fail(
+                handler.span,
+                "lifecycle observers require a component instance",
+            );
+        }
+        declarations.push((
+            index,
+            ast::Callback {
+                name,
+                parameters,
+                private: true,
+                method: false,
+                observation: Some(event),
+                span: handler.span,
+                parameter_type_spans: Vec::new(),
+                result_type_span: None,
+                return_type: None,
+                pure: false,
+                alias: None,
+                alias_span: None,
+            },
+        ));
+    }
+    for (index, declaration) in declarations {
+        if let Member::Handler(handler) = &mut component.members[index] {
+            handler.name = declaration.name.clone();
+        }
+        component.members.push(Member::Callback(declaration));
+    }
+    Ok(())
+}
+
 pub(super) fn resolve_callbacks(scopes: &BTreeMap<&str, Scope<'_>>) -> Result<CallbackCatalog> {
     let mut resolver = CallbackResolver {
         scopes,
@@ -94,6 +175,12 @@ impl CallbackResolver<'_, '_> {
                     target_name,
                     declaration.span,
                 )?;
+                if resolved.signature.method {
+                    return fail(declaration.span, "only callbacks can be forwarded with <->");
+                }
+                if resolved.signature.private {
+                    return fail(declaration.span, "a private function cannot be aliased");
+                }
                 if declaration.pure && !resolved.signature.pure {
                     return fail(
                         declaration.span,
@@ -152,6 +239,9 @@ impl CallbackResolver<'_, '_> {
             };
             ResolvedCallback {
                 signature: ast::Callback {
+                    method: false,
+                    observation: None,
+                    private: false,
                     name: name.into(),
                     parameters: types
                         .into_iter()
@@ -336,6 +426,9 @@ pub(super) fn lower_callable(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut callback = ir::Callback {
+        method: definition.method,
+        observation: definition.observation.clone(),
+        private: definition.private,
         name: definition.name.clone(),
         parameters,
         span: definition.span,
@@ -379,9 +472,13 @@ pub(super) fn lower_callable(
                 .iter()
                 .map(|parameter| (parameter.name.clone(), parameter.ty.clone())),
         );
+        handler_scope.return_type = definition.return_type.clone();
         callback.body = statement_block(&handler.statements, &mut handler_scope, owner)?;
         callback.result = match (definition.return_type.clone(), &handler.result) {
             (Some(ty), Some(value)) => Some(expression_as(value, &handler_scope, owner, ty)?),
+            (Some(ty), None) if statements::always_returns(&handler.statements) => {
+                Some(default(ty, span))
+            }
             (Some(ty), None) => return fail(span, format!("callback must return {}", ty.name())),
             (None, Some(value)) => {
                 callback

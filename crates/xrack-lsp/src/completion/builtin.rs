@@ -19,12 +19,23 @@ impl<'a> Index<'a> {
             return ChoiceModel::Count;
         }
         if !self.combo_models.contains_key(&scope) {
-            return ChoiceModel::Unknown;
+            return ChoiceModel::Missing;
         }
         match self.choice_model_item(scope).0 {
             Some(xrack_syntax::ast::Type::String) => ChoiceModel::Strings,
             Some(xrack_syntax::ast::Type::Record(_)) => ChoiceModel::Records,
             _ => ChoiceModel::Unknown,
+        }
+    }
+
+    pub(super) fn item_context(&self, owner: usize) -> schema::ItemContext {
+        schema::ItemContext {
+            model: self.choice_context(owner),
+            non_exclusive: self.non_exclusive.contains(&owner),
+            repeated: self
+                .ancestors(owner)
+                .any(|s| !self.scopes[s].repeat_model.is_empty()),
+            effects_allowed: true,
         }
     }
 
@@ -57,16 +68,20 @@ impl<'a> Index<'a> {
         &self,
         owner: usize,
         name: &'a str,
+        effects_allowed: bool,
     ) -> impl Iterator<Item = &'static MethodSpec> {
         let kind = self.builtin_base(name);
-        let repeated = self
-            .ancestors(owner)
-            .any(|s| !self.scopes[s].repeat_model.is_empty());
+        let context = schema::ItemContext {
+            effects_allowed,
+            ..self.item_context(owner)
+        };
         let direct = kind.is_some_and(|kind| kind.name() == name);
         kind.and_then(schema::get)
             .into_iter()
             .flat_map(|spec| &spec.methods)
-            .filter(move |m| (direct || m.inherited) && (!repeated || m.repeated))
+            .filter(move |m| {
+                (direct || m.inherited) && kind.is_some_and(|k| context.permits_method(k, m))
+            })
     }
 }
 
@@ -80,7 +95,7 @@ pub(super) fn bindings(
 ) {
     let existing = index.bound.get(&scope);
     let has = |name: &str| existing.is_some_and(|v| v.contains_key(name));
-    let model = index.choice_context(scope);
+    let model = index.item_context(scope);
     let role = std::cell::OnceCell::new();
     for property in &spec.properties {
         let name = property.name();
@@ -124,11 +139,10 @@ pub(super) fn handlers(
     spec: Option<&BuiltinSpec>,
 ) {
     let Some(spec) = spec else { return };
+    let context = index.item_context(scope);
     for event in &spec.events {
         let name = event.name;
-        if matches!(event.parameters, EventParameters::ChoiceValue)
-            && !index.choice_context(scope).permits_record()
-        {
+        if !context.permits_event(event.parameters) {
             continue;
         }
         if index
@@ -188,11 +202,12 @@ pub(super) fn receiver<'a>(
     index: &Index<'a>,
     owner: usize,
     kind: &'a str,
-    in_handler: bool,
+    effects_allowed: bool,
+    statement: bool,
     items: &mut Items<'_>,
 ) {
-    for method in index.builtin_methods(owner, kind) {
-        if !method.handler_only || in_handler {
+    for method in index.builtin_methods(owner, kind, effects_allowed) {
+        if statement || method.signature.result.is_some() {
             let sig = method.signature;
             items.add(sig.name, FUNCTION, &sig.signature());
         }
@@ -237,7 +252,7 @@ pub(super) fn receiver<'a>(
         }
         return;
     };
-    let model = index.choice_context(owner);
+    let model = index.item_context(owner);
     let role = index.choice_value_type(owner);
     for p in &spec.properties {
         if !model.permits_read(spec.kind, p.name()) {

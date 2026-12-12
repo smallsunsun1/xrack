@@ -94,6 +94,8 @@ struct Member {
     visibility: String,
     kind: u32,
     is_callback: bool,
+    #[serde(default)]
+    pure: bool,
     range: Range<usize>,
     file: Option<PathBuf>,
     type_file: Option<PathBuf>,
@@ -131,6 +133,8 @@ struct Index<'a> {
     imports: Vec<&'a str>,
     combo_models: BTreeMap<usize, ComboModelHint<'a>>,
     value_navigation: BTreeSet<usize>,
+    non_exclusive: BTreeSet<usize>,
+    handler_names: BTreeMap<usize, &'a str>,
     action_links: BTreeSet<usize>,
     bound: BTreeMap<usize, BTreeMap<&'a str, usize>>,
     handled: BTreeMap<usize, BTreeMap<&'a str, usize>>,
@@ -168,6 +172,8 @@ impl<'a> Index<'a> {
         let mut imports = Vec::new();
         let mut combo_models = BTreeMap::new();
         let mut value_navigation = BTreeSet::new();
+        let mut non_exclusive = BTreeSet::new();
+        let mut handler_names = BTreeMap::new();
         let mut action_links = BTreeSet::new();
         let mut bound = BTreeMap::<usize, BTreeMap<&str, usize>>::new();
         let mut handled = BTreeMap::<usize, BTreeMap<&str, usize>>::new();
@@ -187,6 +193,14 @@ impl<'a> Index<'a> {
                                 .contains(['\n', '\r'])
                     }))
             {
+                if token.text == "exclusive"
+                    && tokens.get(i + 2).is_some_and(|t| t.text == "false")
+                    && tokens
+                        .get(i + 3)
+                        .is_none_or(|t| matches!(t.text, ";" | "}"))
+                {
+                    non_exclusive.insert(current);
+                }
                 bound
                     .entry(current)
                     .or_default()
@@ -255,12 +269,25 @@ impl<'a> Index<'a> {
                     if matches!(role, Role::Handler)
                         && let Some(event) = head.first()
                     {
+                        let qualifier = if matches!(event.text, "private" | "public")
+                            && head.get(1).is_some_and(|token| token.text == "pure")
+                        {
+                            head[1].text
+                        } else {
+                            event.text
+                        };
+                        handler_names.insert(scopes.len(), qualifier);
                         handled
                             .entry(current)
                             .or_default()
                             .insert(event.text, event.range.start);
                     }
-                    let members = locals(head, role);
+                    let mut members = locals(head, role);
+                    if let Role::Element { kind, .. } = role
+                        && head.last().is_some_and(|token| token.text == ">")
+                    {
+                        members.extend(collection_members(kind, head));
+                    }
                     let header = (i - head.len())..i;
                     scopes.push(Scope {
                         role,
@@ -391,6 +418,7 @@ impl<'a> Index<'a> {
                             visibility: visibility.into(),
                             kind: PROPERTY,
                             is_callback: false,
+                            pure: false,
                             range: member.range.clone(),
                             file: None,
                             type_file: None,
@@ -412,9 +440,19 @@ impl<'a> Index<'a> {
                         scopes[current].members.push(Member {
                             name: member.text.into(),
                             ty: None,
-                            visibility: "out".into(),
+                            visibility: if token.text == "function"
+                                && (i > 0 && tokens[i - 1].text == "private"
+                                    || i > 1
+                                        && tokens[i - 2].text == "private"
+                                        && tokens[i - 1].text == "pure")
+                            {
+                                "private".into()
+                            } else {
+                                "out".into()
+                            },
                             kind: FUNCTION,
                             is_callback: token.text == "callback",
+                            pure: i > 0 && tokens[i - 1].text == "pure",
                             range: member.range.clone(),
                             file: None,
                             type_file: None,
@@ -438,6 +476,7 @@ impl<'a> Index<'a> {
                             visibility: "in-out".into(),
                             kind: FIELD,
                             is_callback: false,
+                            pure: false,
                             range: token.range.clone(),
                             file: None,
                             type_file: None,
@@ -456,6 +495,8 @@ impl<'a> Index<'a> {
             imports,
             combo_models,
             value_navigation,
+            handler_names,
+            non_exclusive,
             action_links,
             bound,
             handled,
@@ -465,6 +506,75 @@ impl<'a> Index<'a> {
             imported_globals: BTreeSet::new(),
             imported_record: None,
         }
+    }
+
+    fn item_owner(&self, scope: usize, name: &str) -> Option<usize> {
+        match name {
+            "root" => self.component(scope),
+            "self" => self.element(scope),
+            id => self.named_element(scope, id),
+        }
+    }
+
+    // An alias inherits purity even if it omitted the explicit modifier.
+    // Only resolve chains when needed, and stop on cycles in unfinished code.
+    fn callback_is_pure<'b>(&'b self, mut member: &'b Member) -> bool {
+        let mut visited = BTreeSet::new();
+        while !member.pure {
+            let Some(alias) = &member.callback_alias else {
+                return false;
+            };
+            if member.file.is_some() || !visited.insert(member.range.start) {
+                return false;
+            }
+            let scope = self.scope_at(member.range.start);
+            let find = |scope, name: &str| {
+                self.members(scope, false)
+                    .into_iter()
+                    .find(|m| m.kind == FUNCTION && m.name == name)
+            };
+            let target = match alias.split_once('.') {
+                Some((owner, name)) => self.item_owner(scope, owner).and_then(|i| find(i, name)),
+                None => self.ancestors(scope).find_map(|i| find(i, alias)),
+            };
+            let Some(next) = target else { return false };
+            member = next;
+        }
+        true
+    }
+
+    fn effects_allowed(&self, scope: usize) -> bool {
+        let Some(handler) = self
+            .ancestors(scope)
+            .find(|&i| matches!(self.scopes[i].role, Role::Handler))
+        else {
+            return false;
+        };
+        let Some(&name) = self.handler_names.get(&handler) else {
+            return false;
+        };
+        if name == "pure" {
+            return false;
+        }
+        let owner = self.scopes[handler].parent;
+        if name == "hit-test"
+            && matches!(
+                self.scopes[owner].role,
+                Role::Element {
+                    kind: "TouchArea",
+                    ..
+                } | Role::Component {
+                    base: "TouchArea",
+                    ..
+                }
+            )
+        {
+            return false;
+        }
+        !self
+            .members(owner, false)
+            .iter()
+            .any(|m| m.is_callback && m.name == name && self.callback_is_pure(m))
     }
 
     fn scope_at(&self, cursor: usize) -> usize {
@@ -790,13 +900,19 @@ impl<'a> Index<'a> {
             .rposition(|token| token.text == ";")
             .unwrap_or(0);
         let mut seen = BTreeSet::new();
-        for (start, tokens) in prior[..end].windows(3).enumerate().rev() {
-            let [keyword, binding, operator] = tokens else {
-                continue;
-            };
-            if keyword.text != "let" || !matches!(operator.text, "=" | ":") {
+        for (start, keyword) in prior[..end].iter().enumerate().rev() {
+            if keyword.text != "let" {
                 continue;
             }
+            let (binding, mutable) = match &prior[start + 1..end] {
+                [marker, binding, operator, ..]
+                    if marker.text == "mut" && matches!(operator.text, "=" | ":") =>
+                {
+                    (binding, true)
+                }
+                [binding, operator, ..] if matches!(operator.text, "=" | ":") => (binding, false),
+                _ => continue,
+            };
             let declaration_scope = self.scope_at(keyword.range.start);
             if !self
                 .ancestors(scope)
@@ -805,7 +921,7 @@ impl<'a> Index<'a> {
             {
                 continue;
             }
-            let tail = &prior[start + 2..=end];
+            let tail = &prior[start + 2 + usize::from(mutable)..=end];
             let terminator = tail
                 .iter()
                 .position(|token| token.text == ";")
@@ -816,8 +932,17 @@ impl<'a> Index<'a> {
             items.add(
                 binding.text,
                 VARIABLE,
-                &ty.as_ref()
-                    .map_or_else(|| "immutable local binding".into(), Type::name),
+                &ty.as_ref().map_or_else(
+                    || {
+                        if mutable {
+                            "mutable local binding"
+                        } else {
+                            "immutable local binding"
+                        }
+                        .into()
+                    },
+                    Type::name,
+                ),
             );
             self.scopes[declaration_scope].members.insert(
                 0,
@@ -827,6 +952,7 @@ impl<'a> Index<'a> {
                     visibility: "private".into(),
                     kind: VARIABLE,
                     is_callback: false,
+                    pure: false,
                     range: binding.range.clone(),
                     file: None,
                     type_file,
@@ -944,7 +1070,10 @@ fn role<'a>(head: &[&Token<'a>], top_level: bool) -> Role<'a> {
         };
     }
     if last == "=>"
-        || matches!(head, [pure, function, ..] if pure.text == "pure" && function.text == "function")
+        || head
+            .iter()
+            .take_while(|token| matches!(token.text, "private" | "public" | "pure" | "function"))
+            .any(|token| token.text == "function")
     {
         return Role::Handler;
     }
@@ -962,6 +1091,14 @@ fn role<'a>(head: &[&Token<'a>], top_level: bool) -> Role<'a> {
         _ => Some(head),
     };
     match target {
+        Some([id, assign, kind, open, .., close])
+            if assign.text == ":=" && name(kind.text) && open.text == "<" && close.text == ">" =>
+        {
+            Role::Element {
+                kind: kind.text,
+                id: Some(id.text),
+            }
+        }
         Some([kind]) if name(kind.text) => Role::Element {
             kind: kind.text,
             id: None,
@@ -1008,7 +1145,11 @@ fn locals(head: &[&Token<'_>], role: Role<'_>) -> Vec<Member> {
         && head
             .first()
             .is_some_and(|token| token.text == "pointer-event");
-    let signature = matches!(head, [first, ..] if first.text == "callback")
+    let head = match head {
+        [prefix, rest @ ..] if matches!(prefix.text, "private" | "public") => rest,
+        _ => head,
+    };
+    let signature = matches!(head, [first, ..] if matches!(first.text, "callback" | "function"))
         || matches!(head, [pure, declaration, ..]
             if pure.text == "pure" && matches!(declaration.text, "callback" | "function"));
     let declarations: Vec<_> = if signature {
@@ -1050,6 +1191,7 @@ fn locals(head: &[&Token<'_>], role: Role<'_>) -> Vec<Member> {
             visibility: "private".into(),
             kind: VARIABLE,
             is_callback: false,
+            pure: false,
             range: t.range.clone(),
             file: None,
             type_file: None,
@@ -1127,7 +1269,7 @@ fn callback_signature(tokens: &[&Token<'_>]) -> CallbackSignature {
         .iter()
         .position(|token| matches!(token.text, ")" | ";" | "{" | "}"))
         .unwrap_or(tail.len());
-    for parameter in tail[..end].split(|token| token.text == ",") {
+    for parameter in split_types(&tail[..end]) {
         let (name, ty) = match parameter {
             [name, colon, ty @ ..] if matches!(colon.text, ":" | "<-") => (Some(name.text), ty),
             _ => (None, parameter),
@@ -1150,34 +1292,147 @@ fn callback_signature(tokens: &[&Token<'_>]) -> CallbackSignature {
     signature
 }
 
-fn type_spelling(tokens: &[&Token<'_>]) -> String {
-    match tokens {
-        [open, ty, close, ..] if open.text == "[" && close.text == "]" => format!("[{}]", ty.text),
-        [ty, ..] => ty.text.into(),
-        [] => String::new(),
+fn collection_members(kind: &str, head: &[&Token<'_>]) -> Vec<Member> {
+    use xrack_parser::ast::Member as Decl;
+    let Ok(library) = xrack_parser::collection_library() else {
+        return vec![];
+    };
+    let Some(component) = library
+        .components
+        .iter()
+        .find(|c| c.name.split_once('<').is_some_and(|(name, _)| name == kind))
+    else {
+        return vec![];
+    };
+    let Some((_, parameters)) = component
+        .name
+        .strip_suffix('>')
+        .and_then(|name| name.split_once('<'))
+    else {
+        return vec![];
+    };
+    let Some(start) = head.iter().position(|token| token.text == "<") else {
+        return vec![];
+    };
+    let arguments = split_types(&head[start + 1..head.len() - 1])
+        .into_iter()
+        .map(type_spelling);
+    let bindings: BTreeMap<_, _> = parameters.split(',').zip(arguments).collect();
+    let resolve = |ty: &Type| match ty {
+        Type::Record(name) => bindings
+            .get(name.as_ref())
+            .cloned()
+            .unwrap_or_else(|| name.to_string()),
+        ty => completion_type_name(ty).into_owned(),
+    };
+    let mut members = Vec::new();
+    for declaration in &component.members {
+        let mut member = Member {
+            name: String::new(),
+            ty: None,
+            visibility: "out".into(),
+            kind: PROPERTY,
+            is_callback: false,
+            pure: false,
+            range: head[0].range.clone(),
+            file: None,
+            type_file: None,
+            parameters: vec![],
+            parameter_labels: vec![],
+            return_label: None,
+            callback_alias: None,
+        };
+        match declaration {
+            Decl::Property(p) if p.visibility != "private" => {
+                member.name = p.name.clone();
+                member.visibility = p.visibility.clone();
+                member.ty = Some(Type::from_source(&resolve(&p.ty)));
+            }
+            Decl::Callback(c) if !c.private => {
+                member.name = c.name.clone();
+                member.kind = FUNCTION;
+                member.pure = c.pure;
+                member.is_callback = !component
+                    .members
+                    .iter()
+                    .any(|m| matches!(m, Decl::Handler(h) if h.name == c.name));
+                member.return_label = c.return_type.as_ref().map(resolve);
+                for parameter in &c.parameters {
+                    let ty = resolve(&parameter.ty);
+                    member
+                        .parameter_labels
+                        .push(format!("{}: {ty}", parameter.name));
+                    member.parameters.push(Type::from_source(&ty));
+                }
+            }
+            _ => continue,
+        }
+        members.push(member);
     }
+    members
+}
+
+fn split_types<'a, 'src>(tokens: &'a [&'a Token<'src>]) -> Vec<&'a [&'a Token<'src>]> {
+    let mut depth = 0usize;
+    tokens
+        .split(|token| match token.text {
+            "<" => {
+                depth += 1;
+                false
+            }
+            ">" => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            "," => depth == 0,
+            _ => false,
+        })
+        .collect()
+}
+
+fn type_len(tokens: &[&Token<'_>]) -> Option<usize> {
+    let first = tokens.first()?.text;
+    if first == "[" {
+        let end = 1 + type_len(&tokens[1..])?;
+        return (tokens.get(end)?.text == "]").then_some(end + 1);
+    }
+    if !name(first) {
+        return None;
+    }
+    if tokens.get(1).is_none_or(|token| token.text != "<") {
+        return Some(1);
+    }
+    let mut end = 2;
+    loop {
+        end += type_len(tokens.get(end..)?)?;
+        match tokens.get(end)?.text {
+            ">" => return Some(end + 1),
+            "," => end += 1,
+            _ => return None,
+        }
+    }
+}
+
+fn type_spelling(tokens: &[&Token<'_>]) -> String {
+    tokens[..type_len(tokens).unwrap_or(0)]
+        .iter()
+        .map(|token| token.text)
+        .collect()
 }
 
 fn read_type(tokens: &[&Token<'_>]) -> Option<Type> {
-    match tokens {
-        [open, ty, close, ..] if open.text == "[" && name(ty.text) && close.text == "]" => {
-            Some(Type::from_source(&format!("[{}]", ty.text)))
-        }
-        [ty, ..] if name(ty.text) => Some(Type::from_source(ty.text)),
-        _ => None,
-    }
+    let spelling = type_spelling(tokens);
+    (!spelling.is_empty()).then(|| Type::from_source(&spelling))
 }
 
 fn property_type(tokens: &[&Token<'_>]) -> Option<(Type, usize)> {
-    let end = match tokens {
-        [open, _, close, ..] if open.text == "<" && close.text == ">" => 2,
-        [open, bracket, _, _, close, ..]
-            if open.text == "<" && bracket.text == "[" && close.text == ">" =>
-        {
-            4
-        }
-        _ => return None,
-    };
+    if tokens.first()?.text != "<" {
+        return None;
+    }
+    let end = 1 + type_len(&tokens[1..])?;
+    if tokens.get(end)?.text != ">" {
+        return None;
+    }
     Some((read_type(&tokens[1..end])?, end + 1))
 }
 
@@ -1431,6 +1686,9 @@ impl<'a> Items<'a> {
 
     fn types(&mut self, index: &Index<'a>) {
         self.import_kind = Some(STRUCT);
+        for (name, signature) in [("Option", "Option<T>"), ("Result", "Result<T, E>")] {
+            self.add(name, CLASS, signature);
+        }
         for &name in Type::SOURCE_NAMES {
             self.add(name, CLASS, "XRack type");
         }
@@ -2498,6 +2756,16 @@ fn child_types<'a>(
     clause: Option<ViewClause>,
 ) {
     items.element_snippet = true;
+    if named
+        && clause.is_none()
+        && let Ok(library) = xrack_parser::collection_library()
+    {
+        for component in &library.components {
+            if let Some((name, _)) = component.name.split_once('<') {
+                items.add(name, CLASS, &component.name);
+            }
+        }
+    }
     let role = index.scopes[scope].role;
     let parent = index.element(scope).map(|owner| index.scopes[owner].role);
     let kind = match parent {
@@ -2603,13 +2871,18 @@ fn suggest<'a>(
                     && name(id.text)
                     && inherits.text == "inherits" =>
             {
+                items.add(
+                    "Object",
+                    CLASS,
+                    "nonvisual component with independent state",
+                );
                 items.elements(index, |kind| !nonvisual_element(kind));
             }
             [] => items.words(
                 if first == "export" {
                     "component global struct enum"
                 } else {
-                    "import translations export component global struct enum"
+                    "import translations export component global struct enum type"
                 },
                 KEYWORD,
                 "XRack declaration",
@@ -2785,8 +3058,16 @@ fn suggest<'a>(
             .any(|t| matches!(t.text, ":" | "<-" | "<->" | "=" | "+=" | "-="));
     if expression {
         items.expected_value = expected_value_type(index, scope, head);
+        if in_handler && matches!(head, [keyword] if keyword.text == "let") {
+            items.add("mut", KEYWORD, "allow reassignment in this lexical scope");
+        }
         if in_handler && head.is_empty() {
-            items.words("if for let", KEYWORD, "XRack statement");
+            items.words(
+                "if for let break continue return",
+                KEYWORD,
+                "XRack statement",
+            );
+            items.add("let mut", KEYWORD, "declare a mutable local variable");
         }
         items.add("match", KEYWORD, "exhaustive enum expression");
         if let Some((ty, _)) = index.combo_option_data(scope) {
@@ -2844,7 +3125,7 @@ fn suggest<'a>(
             }
         }
         for namespace in builtins::NAMESPACES {
-            let statements_allowed = in_handler && head.is_empty();
+            let statements_allowed = in_handler && head.is_empty() && index.effects_allowed(scope);
             let has_member = builtins::FUNCTIONS.iter().any(|function| {
                 function.namespace == *namespace
                     && (statements_allowed || function.result.is_some())
@@ -3022,6 +3303,31 @@ fn suggest<'a>(
             items.add("@slot", KEYWORD, "named component slot");
             items.add("slot", KEYWORD, "supply content to a named slot");
             items.add("match", KEYWORD, "enum-based component branches");
+            if matches!(role, Role::Component { .. }) {
+                items.words(
+                    "mounted activated unmounted",
+                    FUNCTION,
+                    "component lifecycle handler",
+                );
+                items.add(
+                    "changed",
+                    KEYWORD,
+                    "observe a property after the frame commits",
+                );
+            }
+            for declaration in ["function", "public function"] {
+                items.add(declaration, KEYWORD, "component callable");
+            }
+            items.add(
+                "private function",
+                KEYWORD,
+                "component-local implementation",
+            );
+            items.add(
+                "private pure function",
+                KEYWORD,
+                "component-local calculation",
+            );
             items.add(
                 "pure function",
                 KEYWORD,
@@ -3043,8 +3349,16 @@ fn suggest<'a>(
 }
 
 fn expected_type(index: &Index<'_>, scope: usize, head: &[&Token<'_>], kind: &str) -> Option<Type> {
-    if let [keyword, _, colon, ty @ ..] = head
-        && keyword.text == "let"
+    let declaration = match head {
+        [keyword, marker, _, colon, ..]
+            if keyword.text == "let" && marker.text == "mut" && colon.text == ":" =>
+        {
+            &head[1..]
+        }
+        _ => head,
+    };
+    if let [_, _, colon, ty @ ..] = declaration
+        && head[0].text == "let"
         && colon.text == ":"
     {
         let end = ty
@@ -3217,6 +3531,44 @@ fn qualified<'a>(
     let Some(first) = receiver.pop() else {
         return;
     };
+    if receiver.is_empty()
+        && head.iter().any(|token| token.text == "<->")
+        && let Some(declaration) = head.windows(2).find(|pair| pair[0].text == "callback")
+    {
+        // Aliases have two static endpoints. Global callbacks are callable
+        // but cannot be aliased. Built-in events always have side effects.
+        let Some(owner) = index.item_owner(scope, first) else {
+            return;
+        };
+        let context = index.item_context(owner);
+        if context.repeated || index.item_context(scope).repeated {
+            return;
+        }
+        let pure = head.iter().any(|token| token.text == "pure");
+        let kind = match index.scopes[owner].role {
+            Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
+            _ => return,
+        };
+        if !pure
+            && !index.action_links.contains(&owner)
+            && let Some(spec) = xrack_ir::builtin_schema::named(kind)
+        {
+            for event in &spec.events {
+                if context.permits_event(event.parameters) {
+                    items.add(event.name, FUNCTION, "event");
+                }
+            }
+        }
+        for member in index.members(owner, true) {
+            if member.kind == FUNCTION
+                && (member.file.is_some() || member.range != declaration[1].range)
+                && (!pure || index.callback_is_pure(member))
+            {
+                items.member(member);
+            }
+        }
+        return;
+    }
     if let Some(global) = index.declared_component(first)
         && matches!(
             index.scopes[global].role,
@@ -3242,7 +3594,14 @@ fn qualified<'a>(
         && builtins::NAMESPACES.contains(&first)
         && index.builtin_namespace_visible(scope, first)
     {
-        let statement = in_handler && head.len() == 2;
+        let statement = in_handler && head.len() == 2 && index.effects_allowed(scope);
+        if first == "Model" {
+            for function in builtins::MODEL_LAMBDAS {
+                if function.name != "filter" {
+                    items.add(function.name, FUNCTION, &function.signature());
+                }
+            }
+        }
         for function in builtins::FUNCTIONS
             .iter()
             .filter(|function| function.namespace == first)
@@ -3296,11 +3655,25 @@ fn qualified<'a>(
         complete_builtin_fields(ty, receiver.iter().rev().copied(), items);
         return;
     }
-    let owner = match first {
-        "root" => index.component(scope),
-        "self" => index.element(scope),
-        id => index.named_element(scope, id),
-    };
+    if receiver.is_empty()
+        && let Some(arrow) = head.iter().rposition(|t| t.text == "=>")
+        && let [model, comma, parameter] = &head[arrow.saturating_sub(3)..arrow]
+        && parameter.text == first
+        && comma.text == ","
+        && let Some(component) = index.component(scope)
+        && let Some((Type::RecordList(row), _)) = index.typed_member(component, model.text)
+    {
+        let row = row.split('<').next().unwrap_or(&row);
+        for field in index
+            .imported_members
+            .get(row)
+            .map_or_else(|| index.record(row), Vec::as_slice)
+        {
+            items.member(field);
+        }
+        return;
+    }
+    let owner = index.item_owner(scope, first);
     let role = index.scopes[scope].role;
     if receiver.is_empty()
         && let Some(owner) = owner
@@ -3308,29 +3681,6 @@ fn qualified<'a>(
         && !head.iter().any(|token| matches!(token.text, ":" | "<-"))
     {
         add_state_properties(index, owner, matches!(role, Role::StateTransition), items);
-        return;
-    }
-    if receiver.is_empty()
-        && let Some(owner) = owner
-        && head.iter().any(|token| token.text == "<->")
-        && head.iter().any(|token| token.text == "callback")
-    {
-        let kind = match index.scopes[owner].role {
-            Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
-            _ => "",
-        };
-        if !index.action_links.contains(&owner) {
-            if let Some(spec) = xrack_ir::builtin_schema::named(kind) {
-                for event in &spec.events {
-                    items.add(event.name, FUNCTION, "event");
-                }
-            }
-        }
-        for member in index.members(owner, false) {
-            if member.kind == FUNCTION {
-                items.member(member);
-            }
-        }
         return;
     }
     if receiver.is_empty()
@@ -3359,7 +3709,14 @@ fn qualified<'a>(
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => "",
         };
-        builtin::receiver(index, owner, kind, in_handler, items);
+        builtin::receiver(
+            index,
+            owner,
+            kind,
+            in_handler && index.effects_allowed(scope),
+            head.len() == 2,
+            items,
+        );
     }
     let mut fields = receiver.into_iter().rev().peekable();
     let receiver_type = if let Some(owner) = owner {
@@ -3375,7 +3732,14 @@ fn qualified<'a>(
                 _ => return,
             };
             if matches!(index.scopes[owner].role, Role::Component { .. }) {
-                builtin::receiver(index, owner, kind, in_handler, items);
+                builtin::receiver(
+                    index,
+                    owner,
+                    kind,
+                    in_handler && index.effects_allowed(scope),
+                    head.len() == 2,
+                    items,
+                );
             }
             return;
         };

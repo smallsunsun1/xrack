@@ -332,7 +332,19 @@ The bound read-only string `status` has four values. `"null"` indicates that it 
 
 Toggle the source or close the Loader while waiting will cancel the old request and release some of the created examples. Set `asynchronous` to `false` the remaining structure of the current candidate will be completed in the next scene update.
 
-Can not create folder lock on %s: %s After closing or switching, the original instance is unmounted when the scene scene is updated, and the remounting is re-initiating its local properties. The data that you want to keep can be placed in the parent component. Switches with normal attributes to update candidate input.
+### Loader lifecycle events
+
+`Loader` and `Loader3D` share the parameterless handlers `loaded()` and `unloaded()`. Use `loaded` for work that depends on a new mount. Use `unloaded` to clear bookkeeping in the owner after a previously committed mount leaves. The old item handle has expired by then. Keep durable state in the parent or game model.
+
+| Operation while the loader remains present | Events in commit order |
+| --- | --- |
+| First successful mount | `loaded` |
+| Change inputs on the same candidate | None |
+| Replace a live candidate | `unloaded`, then `loaded` once the replacement is ready |
+| Deactivate, select an empty source or fail to load a replacement | `unloaded` once if a candidate had been committed |
+| Cancel an asynchronous request before it mounts | None for that request |
+
+The host delivers events when it commits a scene. A handler may change the selection. If it does, the host renders again before continuing so an abandoned replacement does not receive `loaded`. You may listen only to `unloaded`. The event describes the loader losing its child while its owner is still alive. Destroying the owner or closing the application does not guarantee a final callback.
 
 `Loader.scene-model` is read-only `scenemodel3d`. Mounted components can be declared `out property <scenemodel3d> scene` and reusable 3D sub-trees will be exposed to the host. Use `Scene3D.mount(loader.scene-model, "room", position)` to place the sub-tree, or use `Scene3D.attach` to hang under the existing scene node. This attribute follows the candidate 's open `scene` and supports the component loaded through `source-url`. It returns the empty scene when it waits for, unmounts, switchs sources or components without the same type of properties that are publicly available. The same mounted result can be passed on to the viewer and the pick-up query. [3D subscenario load example](../examples/puzzle3d/loader_subscene.xr)
 
@@ -4230,7 +4242,35 @@ The same component can be exemplified by multiple loaders. Each mount has a sepa
 
 Mounting with a physical declaration uses rigid transformations, `scale` to maintain unit scaling. Modify the impact size to bind `CollisionShape3D.size`. [Double Loader3D Physical Example](../examples/puzzle3d/loader_physics.xr)
 
-#### Repeater3D component commissioned
+#### Selecting 2D and 3D prefabs by kind
+
+[Prism Link](../examples/beacon-relay/prism-link.xr) imports a pair of visual components for each prism type from [prism-pieces.xr](../examples/beacon-relay/prism-pieces.xr). A single `GameSpawnHandle` chooses a badge and a spatial highlight. Use `GameSpawnPool.kind-of(handle: GameSpawnHandle) -> string` to select a candidate. It returns the empty string if the entity is gone or another ticket owns the slot, which clears both loaders.
+
+```xr
+out property <string> chosen <- pool.kind-of(root.selected);
+
+badge := Loader {
+    source <- root.chosen;
+    loaded => { root.badge-loads += 1; }
+    unloaded => { root.badge-unloads += 1; }
+    arc := ArcBadge {}
+    sun := SunBadge {}
+    nova := NovaBadge {}
+}
+
+highlight := Loader3D {
+    source <- root.chosen;
+    position <- root.first.position;
+    arc := ArcFocus { progress <- root.lift; }
+    sun := SunFocus { progress <- root.lift; }
+    nova := NovaFocus { progress <- root.lift; }
+}
+SceneView3D { Node3D { scene-model <- highlight.scene-model; } }
+```
+
+The selected kind controls which candidate exists. Varying the placement or progress updates the existing instance. The [playthrough](../examples/beacon-relay/prism-link.xrtest) checks both event counters after selection, deselection, a mid-animation reload and reuse of the same six slots.
+
+#### Repeater3D component delegates
 
 `Repeater3D` Receives an anonymous component commissioning with a belt `for`. The commission may be inherited `SceneView3D` and the public `scenemodel3d` attribute `scene` may also be used to export `Scene3D.fragment(...)` equivalent scenarios. Each model line has an example of a separate component, with a common attribute bound to readable line values and indexes. The repeater does not own a 2D layout, `scene-model` is a read-only scene that can be bound to view and space queries. Creates a commission for first reading, max 4096 rows.
 

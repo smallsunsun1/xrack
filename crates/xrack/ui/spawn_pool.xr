@@ -79,6 +79,12 @@ export component GameSpawnPool inherits Rectangle {
         row.active && row.ticket == handle.ticket ? row : root.vacant
     }
 
+    // Empty source detaches either Loader when a held ticket has expired.
+    pure function kind-of(handle: GameSpawnHandle) -> string {
+        let entity = root.get(handle);
+        entity.kind
+    }
+
     pure function handle-at(slot: int) -> GameSpawnHandle {
         let row = Model.at(root.slots, slot, root.vacant);
         row.active ? GameSpawnHandle { slot: slot, ticket: row.ticket } : root.invalid

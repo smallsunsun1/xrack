@@ -258,3 +258,64 @@ fn searching_text_keys_while_updating_one_row() -> Result<(), Box<dyn std::error
     }
     Ok(())
 }
+
+/// Replay exactly the same edits. When the application already knows the
+/// target row, scrolling and a model write can publish one frame together.
+#[test]
+fn table_batches_with_known_rows() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::Point;
+    fn run<C: Component>(
+        backend: &str,
+        single: (C, VecModel<String>),
+        grouped: (C, VecModel<String>),
+    ) {
+        let mut single_ui = UiDriver::headless(single.0, VIEWPORT);
+        let mut grouped_ui = UiDriver::headless(grouped.0, VIEWPORT);
+        let mut immediate = Vec::with_capacity(FRAMES);
+        let mut batched = Vec::with_capacity(FRAMES);
+        for step in 0..WARMUP + FRAMES {
+            let mut row = 0;
+            let start = Instant::now();
+            let a = update_profile::measure(|| {
+                scroll(&mut single_ui);
+                row = update_visible(&mut single_ui, &single.1, step);
+            })
+            .unwrap();
+            let single_ms = milliseconds(start.elapsed());
+            let start = Instant::now();
+            let b = update_profile::measure(|| {
+                grouped_ui.batch(|batch| {
+                    assert!(batch.scroll(GRID, Point { x: 0., y: 56. }));
+                    batch.update(|_| assert!(grouped.1.set_row(row, format!("Updated {step:03}"))));
+                });
+            })
+            .unwrap();
+            let batch_ms = milliseconds(start.elapsed());
+            assert_eq!(grouped_ui.node(GRID).list.unwrap().first_row + 2, row);
+            assert_eq!(single_ui.bounds(GRID), grouped_ui.bounds(GRID));
+            assert_eq!((a.layout_runs, b.layout_runs), (2, 1));
+            assert_eq!((b.model_rows_scanned, b.model_rows_cloned), (0, 0));
+            assert!(b.materialized_rows <= a.materialized_rows);
+            let key = grouped.1.row_key(row).unwrap();
+            let path = grouped_ui.find_table_cell_path(GRID, key, 0).unwrap();
+            assert_eq!(
+                grouped_ui.scene().at_path(&path).unwrap().text("text"),
+                single.1.row(row).as_deref()
+            );
+            if step >= WARMUP {
+                immediate.push(single_ms);
+                batched.push(batch_ms);
+            }
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "mode":"known_row_table", "backend":backend, "rows":ROW_COUNT,
+                "immediate_ms":percentiles(immediate), "batch_ms":percentiles(batched)
+            })
+        );
+    }
+    run("aot", aot(), aot());
+    run("interpreter", interpreted()?, interpreted()?);
+    Ok(())
+}

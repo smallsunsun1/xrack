@@ -1,21 +1,24 @@
 grammar Xrack;
 
-document: (importDecl | fontImport | translationsDecl)* (recordDecl | enumDecl | component)+ EOF;
+document: (importDecl | fontImport | translationsDecl)* (recordDecl | enumDecl | component | typeAlias)+ EOF;
+typeAlias: 'type' identifier '=' typeName ';';
+typeParameters: '<' identifier (',' identifier)* '>';
+typeArguments: '<' typeName (',' typeName)* '>';
 importDecl: 'import' '{' importName (',' importName)* ','? '}' 'from' STRING ';';
 fontImport: 'import' STRING ';';
 translationsDecl: 'translations' STRING ';';
 importName: identifier ('as' identifier)?;
-recordDecl: 'export'? 'struct' identifier '{' recordField (',' recordField)* ','? '}';
+recordDecl: 'export'? 'struct' identifier typeParameters? '{' recordField (',' recordField)* ','? '}';
 recordField: identifier ':' typeName;
-enumDecl: 'export'? 'enum' identifier '{' enumVariant (',' enumVariant)* ','? '}';
+enumDecl: 'export'? 'enum' identifier typeParameters? '{' enumVariant (',' enumVariant)* ','? '}';
 enumVariant: identifier enumFieldTypes?;
 enumFieldTypes: '(' typeName (',' typeName)* ','? ')' | '{' recordField (',' recordField)* ','? '}';
-component: 'export'? ('component' identifier 'inherits' identifier '{' member* '}'
+component: 'export'? ('component' identifier typeParameters? 'inherits' identifier typeArguments? '{' member* '}'
                      | 'global' identifier '{' member* '}');
-member: property | callback | callbackImplementation | binding | handler | view | animation | stateBlock | '@children' ';'? | slotMarker | slotFill | functionDecl;
+member: property | callback | callbackImplementation | binding | changeHandler | handler | view | animation | stateBlock | '@children' ';'? | slotMarker | slotFill | functionDecl;
 viewMatch: 'match' expression ':' '{' viewArm (',' viewArm)* ','? '}';
 viewArm: enumPattern '=>' element;
-functionDecl: 'pure' 'function' identifier '(' (namedParameter (',' namedParameter)* ','?)? ')' '->' typeName '{' statement* expression ';'? '}';
+functionDecl: ('private' | 'public')? 'pure'? 'function' identifier '(' (namedParameter (',' namedParameter)* ','?)? ')' ('->' typeName)? '{' statement* (expression ';'?)? '}';
 namedParameter: identifier ':' typeName;
 slotMarker: '@slot' '(' identifier (',' identifier)* ')' ';'?;
 slotFill: 'slot' identifier ('(' (identifier (',' identifier)*)? ')')? '{' member* '}';
@@ -29,25 +32,31 @@ stateTransition: ('in' | 'out' | 'in-out') '{' transitionAnimation* '}';
 transitionAnimation: 'animate' (reference (',' reference)* | '*') animationBody;
 property: visibility? 'property' '<' typeName '>' identifier ((':' | oneWayBinding) expression | '<->' reference)? ';';
 visibility: 'in' | 'out' | 'in-out' | 'private';
-typeName: identifier | '[' identifier ']';
+typeName: identifier typeArguments? | '[' identifier typeArguments? ']';
 callback: 'pure'? 'callback' identifier ('<->' reference | '(' (parameter (',' parameter)* ','?)? ')' ('->' typeName)?)? ';';
 parameter: (identifier ':')? typeName;
 binding: identifier ((':' | oneWayBinding) expression | '<->' reference) ';';
 // Keep '<' and '-' separate so an expression can still compare to a negative number.
 oneWayBinding: '<' '-';
+changeHandler: 'changed' identifier '(' identifier ',' identifier ')' '=>' '{' statement* '}';
 handler: identifier ('(' (identifier (',' identifier)*)? ')')? '=>' '{' statement* (expression ';'?)? '}';
-statement: (reference assignmentOp expression | call) ';' | ifStatement | forStatement | letStatement;
-letStatement: 'let' identifier (':' typeName)? '=' expression ';';
+statement: (reference assignmentOp expression | call) ';' | ifStatement | forStatement | letStatement | jumpStatement | matchStatement;
+matchStatement: 'match' expression '{' statementArm (',' statementArm)* ','? '}';
+statementArm: enumPattern '=>' statementBlock;
+jumpStatement: 'return' expression? ';' | 'break' ';' | 'continue' ';';
+letStatement: 'let' mutableMarker? identifier (':' typeName)? '=' expression ';';
+mutableMarker: 'mut';
 statementBlock: '{' statement* '}';
 ifStatement: 'if' expression statementBlock ('else' (ifStatement | statementBlock))?;
 forStatement: iteration statementBlock;
 assignmentOp: '=' | '+=' | '-=';
-element: (conditionClause | repeatClause)? (identifier ':=')? identifier '{' member* '}';
+element: (conditionClause | repeatClause)? (identifier ':=')? identifier typeArguments? '{' member* '}';
 conditionClause: 'if' expression ':';
 repeatClause: iteration ':';
 iteration: 'for' identifier ('[' identifier ']')? 'in' expression;
 
-expression: conditional;
+expression: conditional | lambdaExpression;
+lambdaExpression: identifier '=>' expression;
 conditional: logicalOr ('?' expression ':' expression)?;
 logicalOr: logicalAnd ('||' logicalAnd)*;
 logicalAnd: equality ('&&' equality)*;
@@ -58,7 +67,7 @@ multiplicative: unary (('*' | '/' | '%') unary)*;
 unary: ('!' | '-' | '+') unary | primary;
 primary: NUMBER (UNIT | '%')? | STRING | COLOR | 'true' | 'false' | gradient | imageUrl | meshUrl | environmentUrl | textureUrl | shaderUrl | materialShaderUrl | skyShaderUrl | instanceTableUrl | particleShapeUrl | textFile | markdown | translation | arrayLiteral | recordLiteral | enumValue | matchExpression | ifExpression | call | reference | '(' expression ')';
 ifExpression: 'if' expression '{' expression '}' 'else' ('{' expression '}' | ifExpression);
-enumValue: identifier '::' identifier enumArguments?;
+enumValue: identifier typeArguments? '::' identifier enumArguments?;
 enumArguments: '(' expression (',' expression)* ','? ')' | '{' recordValue (',' recordValue)* ','? '}';
 matchExpression: 'match' expression '{' matchArm (',' matchArm)* ','? '}';
 matchArm: enumPattern '=>' expression;
@@ -67,7 +76,7 @@ enumPatternFields: '(' identifier (',' identifier)* ','? ')' | '{' namedPatternF
 namedPatternField: identifier (':' identifier)?;
 call: reference '(' (expression (',' expression)* ','?)? ')';
 arrayLiteral: '[' (expression (',' expression)* ','?)? ']';
-recordLiteral: identifier '{' (recordValue (',' recordValue)* (',' recordBase?)? | recordBase)? '}';
+recordLiteral: identifier typeArguments? '{' (recordValue (',' recordValue)* (',' recordBase?)? | recordBase)? '}';
 recordBase: '..' expression ','?;
 recordValue: identifier ':' expression;
 imageUrl: '@image-url' '(' STRING (',' imageSlice)? ')';
@@ -91,7 +100,7 @@ gradientStop: expression (NUMBER '%')?;
 reference: ('root' | 'self' | identifier) ('.' identifier)*;
 // Type words are contextual: `color: ...` is an ordinary element binding.
 identifier: IDENT | 'int' | 'float' | 'bool' | 'string' | 'length' | 'color' | 'brush' | 'image'
-          | 'ImageFit' | 'LayoutAlignment' | 'CrossAxisAlignment' | 'Orientation' | 'DialInputMode' | 'ScrollBarPolicy' | 'TextWrap' | 'DialogRole' | 'DrawerEdge' | 'SelectionTarget' | 'circle' | 'deg' | 'duration' | 'ms' | 'as' | 'from' | 'pure' | 'struct' | 'states' | 'when' | 'translations' | 'else' | 'let' | 'slot' | 'enum' | 'match' | 'function';
+          | 'ImageFit' | 'LayoutAlignment' | 'CrossAxisAlignment' | 'Orientation' | 'DialInputMode' | 'ScrollBarPolicy' | 'TextWrap' | 'DialogRole' | 'DrawerEdge' | 'SelectionTarget' | 'circle' | 'deg' | 'duration' | 'ms' | 'as' | 'from' | 'pure' | 'struct' | 'states' | 'when' | 'translations' | 'else' | 'let' | 'slot' | 'enum' | 'match' | 'function' | 'type' | 'changed' | 'public' | 'mut' | 'return' | 'break' | 'continue';
 
 view: element | viewIf | viewFor | viewMatch;
 viewBlock: '{' view* '}';

@@ -169,3 +169,15 @@ export component PrefabLifecycle inherits Window {
     SceneView3D { model <- spatial.scene-model; }
     Text { text <- root.panel-events + root.scene-events; }
 }
+
+export component ExternalSceneLife inherits Window {
+    in-out property <string> address: "";
+    out property <string> events;
+    out property <string> load-state <- actor.status;
+    actor := Loader3D {
+        source-url <- root.address;
+        loaded => { root.events += "+"; }
+        unloaded => { root.events += "-"; }
+    }
+    SceneView3D { model <- actor.scene-model; }
+}

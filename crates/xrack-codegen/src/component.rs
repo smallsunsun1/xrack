@@ -100,7 +100,7 @@ impl<'a> Generator<'a> {
         let instance_routes = self.declare_instances(&mut parts, &allocate)?;
         self.declare_callbacks(&mut parts, component)?;
         let hooks = self.window_hooks(&mut parts, component, root)?;
-        let (render, exclusive_dispatch) = self.declare_render(&mut parts, root)?;
+        let (render, exclusive_dispatch) = self.declare_render(&mut parts, component, root)?;
         let input = self.declare_input(root, instance_routes, exclusive_dispatch)?;
         self.declare_virtual_rows(&mut parts)?;
         let delegate_routes = self.declare_delegate_routes(&mut parts, root)?;

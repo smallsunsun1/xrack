@@ -207,6 +207,23 @@ impl Builder<'_> {
                     message: format!("unresolved local binding {}", expr.value),
                 });
         }
+        if expr.op == "model_lambda" {
+            let input = self.expr(&expr.args[0])?;
+            let mut operands = vec![input];
+            operands.extend(self.operands(&expr.args[2..])?);
+            let ty = self.result_type(&expr.ty, expr.span)?;
+            let attrs = self.strings(&[
+                ("value", &expr.value),
+                ("item", expr.owner.as_deref().unwrap_or_default()),
+            ]);
+            let op = self.emit("model_lambda", expr.span, &operands, &[ty], &attrs)?;
+            let mut body = self.region_builder();
+            body.enter_region(op, 0, expr.span);
+            let result = body.expr(&expr.args[1])?;
+            body.emit("model_yield", expr.args[1].span, &[result], &[], &[])?;
+            body.close()?;
+            return Ok(unsafe { ffi::mlirOperationGetResult(op, 0) });
+        }
         if expr.op == "enum_match" {
             return self.enum_match(expr);
         }
@@ -248,6 +265,17 @@ impl Builder<'_> {
         Ok(unsafe { ffi::mlirOperationGetResult(op, 0) })
     }
 
+    fn region_builder(&self) -> Builder<'_> {
+        Builder {
+            context: self.context,
+            blocks: Vec::new(),
+            filename: self.filename.clone(),
+            source_files: self.source_files,
+            state_selectors: self.state_selectors.clone(),
+            locals: self.locals.clone(),
+        }
+    }
+
     fn enum_match(&self, expr: &ir::Expr) -> BuildResult<ffi::MlirValue> {
         let Some((subject, branches)) = expr.args.split_first() else {
             return Err(Diagnostic {
@@ -259,14 +287,7 @@ impl Builder<'_> {
         let result = self.result_type(&expr.ty, expr.span)?;
         let attrs = self.strings(&[("value", "")]);
         let operation = self.emit("enum_match", expr.span, &[operand], &[result], &attrs)?;
-        let mut cases = Self {
-            context: self.context,
-            blocks: Vec::new(),
-            filename: self.filename.clone(),
-            source_files: self.source_files,
-            state_selectors: self.state_selectors.clone(),
-            locals: self.locals.clone(),
-        };
+        let mut cases = self.region_builder();
         cases.enter_region(operation, 0, expr.span);
         for (ordinal, branch) in branches.iter().enumerate() {
             let [value] = branch.args.as_slice() else {
@@ -309,6 +330,15 @@ impl Builder<'_> {
                 message: error.to_string(),
             })?;
         let mut attrs = self.strings(&[("name", &callback.name), ("parameters", &parameters)]);
+        if let Some(observation) = &callback.observation {
+            attrs.extend(self.strings(&[("xr.observe", observation)]));
+        }
+        if callback.method {
+            attrs.extend(self.strings(&[("xr.method", "true")]));
+        }
+        if callback.private {
+            attrs.extend(self.strings(&[("xr.private", "true")]));
+        }
         if callback.pure {
             attrs.extend(self.strings(&[("pure", "true")]));
         }
@@ -337,7 +367,32 @@ impl Builder<'_> {
     fn statements(&mut self, statements: &[ir::Statement]) -> BuildResult<()> {
         for statement in statements {
             match statement {
+                ir::Statement::Jump { jump, value, span } => {
+                    use xrack_syntax::ast::Jump;
+                    let name = match jump {
+                        Jump::Return => "early_return",
+                        Jump::Break => "loop_break",
+                        Jump::Continue => "loop_continue",
+                    };
+                    self.emit(name, *span, &self.operands(value.as_slice())?, &[], &[])?;
+                }
+                ir::Statement::StoreLocal {
+                    target_local,
+                    value,
+                    span,
+                } => {
+                    let target =
+                        self.locals
+                            .get(target_local)
+                            .copied()
+                            .ok_or_else(|| Diagnostic {
+                                span: *span,
+                                message: format!("unresolved local variable {target_local}"),
+                            })?;
+                    self.emit("store_local", *span, &[target, self.expr(value)?], &[], &[])?;
+                }
                 ir::Statement::Let {
+                    mutable,
                     local,
                     source_name,
                     value,
@@ -346,7 +401,8 @@ impl Builder<'_> {
                     let input = self.expr(value)?;
                     let ty = self.result_type(&value.ty, *span)?;
                     let attrs = self.strings(&[("name", local), ("xr.source_name", source_name)]);
-                    let operation = self.emit("local", *span, &[input], &[ty], &attrs)?;
+                    let op = if *mutable { "variable" } else { "local" };
+                    let operation = self.emit(op, *span, &[input], &[ty], &attrs)?;
                     self.locals.insert(local.clone(), unsafe {
                         ffi::mlirOperationGetResult(operation, 0)
                     });
@@ -631,6 +687,9 @@ impl Builder<'_> {
         self.state_selectors.clear();
         let exported = if component.exported { "true" } else { "false" };
         let mut attrs = self.strings(&[("sym_name", &component.name), ("exported", exported)]);
+        if component.nonvisual {
+            attrs.extend(self.strings(&[("xr.object", "true")]));
+        }
         if component.global {
             attrs.extend(self.strings(&[("global", "true")]));
         }
@@ -680,6 +739,7 @@ impl Builder<'_> {
                     self.close()?;
                 }
                 LoweredMember::BeginElement {
+                    nonvisual,
                     kind,
                     delegate,
                     id,
@@ -693,6 +753,9 @@ impl Builder<'_> {
                                 ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(symbol))
                             };
                             attrs.push(self.attr("component", target));
+                            if nonvisual {
+                                attrs.extend(self.strings(&[("xr.object", "true")]));
+                            }
                             "instance"
                         }
                         LoweredElementKind::Builtin(kind) => {

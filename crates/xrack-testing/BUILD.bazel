@@ -1,8 +1,8 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "xrack_testing",
-    srcs = ["src/lib.rs", "src/pointer.rs", "src/scenario.rs"],
+    srcs = ["src/batch.rs", "src/lib.rs", "src/pointer.rs", "src/scenario.rs"],
     crate_name = "xrack_testing",
     crate_root = "src/lib.rs",
     edition = "2024",
@@ -15,4 +15,10 @@ rust_library(
         "@crates//:serde_json",
         "@crates//:thiserror",
     ],
+)
+
+rust_test(
+    name = "lifecycle_test",
+    size = "small",
+    crate = ":xrack_testing",
 )

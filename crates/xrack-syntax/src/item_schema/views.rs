@@ -67,7 +67,7 @@ builtin_item!(
     [PART_GEOMETRY, BORDER],
     [],
     properties {
-        "accessible-name": String => Binding,
+        "accessible-name": String => Binding affects Accessibility,
         "background": Brush => Binding,
         "opacity": Float => Binding,
         "visible": Bool => Binding,

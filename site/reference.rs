@@ -62,7 +62,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             rendered
                 .push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
         }
-        let strings = builtin_schema::ChoiceModel::Strings;
+        let strings = builtin_schema::ItemContext::with_model(builtin_schema::ChoiceModel::Strings);
         if !spec.properties.is_empty() {
             rendered.push_str("<h3>Properties</h3><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th></tr></thead><tbody>");
             for info in &spec.properties {
@@ -179,8 +179,85 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
         }
         rendered.push_str("</div></details>\n");
     }
+    language_objects(&mut rendered)?;
     rendered.push_str("</div>");
     Ok(rendered)
+}
+
+fn language_objects(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_syntax::ast::Member;
+
+    fn spelling(ty: &Type) -> String {
+        match ty {
+            Type::Record(name) => name.to_string(),
+            Type::RecordList(name) => format!("[{name}]"),
+            _ => ty.name().into_owned(),
+        }
+    }
+
+    let library = xrack_parser::collection_library().map_err(|errors| format!("{errors:?}"))?;
+    let mut entries = vec![(
+        "Object",
+        vec![
+            "component Store inherits Object".to_owned(),
+            "mounted".into(),
+            "activated".into(),
+            "unmounted".into(),
+            "changed property(old, new)".into(),
+        ],
+    )];
+    for component in &library.components {
+        let mut api = Vec::new();
+        for member in &component.members {
+            match member {
+                Member::Property(property) if property.visibility != "private" => {
+                    api.push(format!(
+                        "{} {}: {}",
+                        property.visibility,
+                        property.name,
+                        spelling(&property.ty)
+                    ));
+                }
+                Member::Callback(callback) if !callback.private => {
+                    let params = callback
+                        .parameters
+                        .iter()
+                        .map(|param| format!("{}: {}", param.name, spelling(&param.ty)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut signature = format!("{}({params})", callback.name);
+                    if let Some(ty) = &callback.return_type {
+                        write!(signature, " -> {}", spelling(ty))?;
+                    }
+                    api.push(signature);
+                }
+                _ => {}
+            }
+        }
+        entries.push((&component.name, api));
+    }
+    entries.push((
+        "Model",
+        xrack_syntax::builtins::MODEL_LAMBDAS
+            .iter()
+            .map(|method| format!("Model.{}", method.signature()))
+            .collect(),
+    ));
+    for (name, signatures) in entries {
+        let id = escape(name.split('<').next().unwrap_or(name));
+        writeln!(
+            rendered,
+            "<details class=\"control\" id=\"api-{id}\"><summary><code>{}</code></summary><div class=\"control-body\"><ul>",
+            escape(name)
+        )?;
+        for signature in signatures {
+            writeln!(rendered, "<li><code>{}</code></li>", escape(&signature))?;
+        }
+        rendered.push_str(
+            "</ul><a href=\"#language\">Language guide and examples</a></div></details>\n",
+        );
+    }
+    Ok(())
 }
 
 fn resolve_link(url: CowStr<'_>) -> CowStr<'_> {

@@ -35,6 +35,9 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             }
         }
         for callback in component.children_of(OperationKind::Callback) {
+            if callback.attribute("xr.private") == Some("true") {
+                continue;
+            }
             methods.extend(callback_methods(callback)?);
         }
         output.extend(quote! {
@@ -357,6 +360,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
         .zip(&args)
         .zip(&variants)
         .map(|((parameter, arg), variant)| pack_value(&parameter.ty, variant, quote!(#arg)));
+    let method = callback.attribute("xr.method") == Some("true");
     let (call, bind, bound) = if callback.attribute("pure") == Some("true") {
         (
             quote!(callback(#args_value)),
@@ -373,7 +377,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
             quote!(::core::ops::FnMut),
         )
     };
-    Ok(quote! {
+    let register = (!method).then(|| quote! {
         pub fn #on(&mut self, callback: impl #bound(#(#types),*) -> #returns + 'static) {
             #bind
             self.__xr_component().on(#name, ::std::rc::Rc::new(move |arguments| {
@@ -386,6 +390,9 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
             })).unwrap();
         }
 
+    });
+    Ok(quote! {
+        #register
         pub fn #try_invoke(&mut self #(, #args: #types)*)
             -> ::core::result::Result<#returns, ::std::string::String>
         {

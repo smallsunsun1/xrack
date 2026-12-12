@@ -1035,16 +1035,24 @@ impl<'a, 'w> Symbols<'a, 'w> {
         if call
             && self
                 .index
-                .builtin_methods(owner, kind)
+                .builtin_methods(owner, kind, true)
                 .any(|method| method.signature.name == name)
         {
             return Some(Symbol::builtin(Kind::Function, None));
         }
         if let Some(spec) = xrack_ir::builtin_schema::named(kind) {
-            if call && spec.event(name).is_some() {
+            let context = self.index.item_context(owner);
+            if call
+                && spec
+                    .event(name)
+                    .is_some_and(|event| context.permits_event(event.parameters))
+            {
                 return Some(Symbol::builtin(Kind::Event, None));
             }
-            if let Some(property) = spec.property(name) {
+            if let Some(property) = spec.property(name)
+                && (property.access.bindable && context.permits_binding(spec.kind, name)
+                    || property.access.readable.is_some() && context.permits_read(spec.kind, name))
+            {
                 let mut symbol =
                     Symbol::builtin(Kind::Property, self.index.property_type(owner, property));
                 if property.access.readable.is_some() {
@@ -1137,7 +1145,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 }
                 if let Some(method) = self
                     .index
-                    .builtin_methods(owner, kind)
+                    .builtin_methods(owner, kind, self.index.effects_allowed(scope))
                     .map(|method| method.signature)
                     .find(|method| method.name == self.text(i))
                 {
@@ -1156,7 +1164,24 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 form.documentation,
             ));
         }
-        let function = builtins::function(self.builtin_namespace(i)?, self.text(i))?;
+        let namespace = self.builtin_namespace(i)?;
+        if namespace == "Model"
+            && let Some(lambda) = builtins::MODEL_LAMBDAS
+                .iter()
+                .find(|f| f.name == self.text(i))
+            && (lambda.name != "filter"
+                || self.code[i..]
+                    .iter()
+                    .take_while(|t| t.text != ";")
+                    .any(|t| t.text == "=>"))
+        {
+            return Some((
+                lambda.signature(),
+                lambda.parameters.to_vec(),
+                lambda.documentation,
+            ));
+        }
+        let function = builtins::function(namespace, self.text(i))?;
         Some((
             function.signature(),
             function

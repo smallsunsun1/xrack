@@ -878,7 +878,12 @@ fn collect_bindings(
                         ir::Statement::If { condition, .. } => {
                             dependencies(condition, &path, &mut deps)
                         }
-                        ir::Statement::For { model, .. }
+                        ir::Statement::Jump { value: None, .. } => {}
+                        ir::Statement::Jump {
+                            value: Some(model), ..
+                        }
+                        | ir::Statement::StoreLocal { value: model, .. }
+                        | ir::Statement::For { model, .. }
                         | ir::Statement::Let { value: model, .. } => {
                             dependencies(model, &path, &mut deps);
                         }

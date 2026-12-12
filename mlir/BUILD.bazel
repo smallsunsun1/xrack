@@ -36,6 +36,24 @@ rust_binary(
     deps = ["//crates/xrack-syntax:xrack_syntax"],
 )
 
+rust_binary(
+    name = "item_schema",
+    srcs = ["item_schema.rs"],
+    edition = "2024",
+    deps = [
+        "//crates/xrack-ir:xrack_ir",
+        "//crates/xrack-syntax:xrack_syntax",
+        "@crates//:serde_json",
+    ],
+)
+
+genrule(
+    name = "item_schema_inc",
+    outs = ["XrackItemSchema.inc"],
+    cmd = "$(location :item_schema) > $@",
+    tools = [":item_schema"],
+)
+
 genrule(
     name = "item_kind_td",
     outs = ["XrackItemKinds.td"],
@@ -93,6 +111,8 @@ cc_library(
         "verify/element_bindings.cc",
         "verify/element_controls.cc",
         "verify/geometry.cc",
+        "verify/item_schema.cc",
+        ":item_schema_inc",
         "verify/literals.cc",
         "verify/module.h",
         "verify/physics.cc",
@@ -100,7 +120,10 @@ cc_library(
         "verify/references.cc",
         "xrack_dialect.cc",
     ],
-    hdrs = ["xrack_dialect.h"],
+    hdrs = [
+        "verify/item_schema.h",
+        "xrack_dialect.h",
+    ],
     linkstatic = True,
     deps = [
         ":xrack_inc_gen",

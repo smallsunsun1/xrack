@@ -1,0 +1,85 @@
+// These templates are specialized like user declarations in the source file.
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Err(E) }
+
+struct CollectionItem<T> { value: T }
+struct CollectionEntry<K, V> { key: K, value: V }
+
+component List<T> inherits Object {
+    private property <[CollectionItem<T>]> entries;
+    private property <CollectionItem<T>> empty;
+    out property <int> count <- Model.count(root.entries);
+
+    pure function get(index: int) -> Option<T> {
+        if index < 0 || index >= root.count { return Option<T>::None; }
+        let entry = Model.at(root.entries, index, root.empty);
+        Option<T>::Some(entry.value)
+    }
+
+    callback append(value: T) => {
+        Model.append(root.entries, CollectionItem<T> { value: value });
+    }
+    callback set(index: int, value: T) => {
+        Model.set(root.entries, index, CollectionItem<T> { value: value });
+    }
+    callback remove(index: int) => { Model.remove(root.entries, index); }
+    callback clear() => { Model.clear(root.entries); }
+}
+
+component Set<T> inherits Object {
+    private property <[CollectionItem<T>]> entries;
+    out property <int> count <- Model.count(root.entries);
+
+    private pure function index-of(value: T) -> int {
+        for entry[index] in root.entries {
+            if entry.value == value { return index; }
+        }
+        -1
+    }
+    pure function contains(value: T) -> bool { root.index-of(value) >= 0 }
+    callback insert(value: T) -> bool => {
+        if root.contains(value) { return false; }
+        Model.append(root.entries, CollectionItem<T> { value: value });
+        true
+    }
+    callback remove(value: T) -> bool => {
+        let index = root.index-of(value);
+        if index < 0 { return false; }
+        Model.remove(root.entries, index);
+        true
+    }
+    callback clear() => { Model.clear(root.entries); }
+}
+
+component Map<K, V> inherits Object {
+    private property <[CollectionEntry<K, V>]> entries;
+    private property <CollectionEntry<K, V>> empty;
+    out property <int> count <- Model.count(root.entries);
+
+    private pure function index-of(key: K) -> int {
+        for entry[index] in root.entries {
+            if entry.key == key { return index; }
+        }
+        -1
+    }
+    pure function contains(key: K) -> bool { root.index-of(key) >= 0 }
+    pure function get(key: K) -> Option<V> {
+        let index = root.index-of(key);
+        if index < 0 { return Option<V>::None; }
+        let entry = Model.at(root.entries, index, root.empty);
+        Option<V>::Some(entry.value)
+    }
+    callback set(key: K, value: V) => {
+        let index = root.index-of(key);
+        let entry = CollectionEntry<K, V> { key: key, value: value };
+        if index < 0 { Model.append(root.entries, entry); }
+        else { Model.set(root.entries, index, entry); }
+    }
+    callback remove(key: K) -> bool => {
+        let index = root.index-of(key);
+        if index < 0 { return false; }
+        Model.remove(root.entries, index);
+        true
+    }
+    callback clear() => { Model.clear(root.entries); }
+}

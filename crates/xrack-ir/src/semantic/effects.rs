@@ -260,7 +260,9 @@ impl<'a> Scope<'a> {
                         "group commands are not allowed in a pure callback",
                     );
                 }
-                if !non_exclusive_group(group.members) {
+                if !crate::builtin_schema::ItemContext::group(non_exclusive_group(group.members))
+                    .permits_receiver(ItemKind::ButtonGroup, method)
+                {
                     return fail(
                         call.span,
                         "set-check-state() requires a non-exclusive ButtonGroup",
@@ -697,7 +699,14 @@ impl<'a> Scope<'a> {
                         span: call.span,
                     });
                 }
-                if self.containing_repeat(owner).is_some() {
+                let context = crate::builtin_schema::ItemContext {
+                    repeated: self.containing_repeat(owner).is_some(),
+                    ..Default::default()
+                };
+                if !context.permits_receiver(
+                    ItemKind::from_name(&target.kind).unwrap_or(ItemKind::Other("")),
+                    method,
+                ) {
                     return fail(
                         call.span,
                         format!("{method}() requires a statically addressed button"),
@@ -727,18 +736,18 @@ impl<'a> Scope<'a> {
                 if !call.arguments.is_empty() {
                     return fail(call.span, format!("{method}() takes no arguments"));
                 }
-                let mut element = target;
-                loop {
-                    if element.repeated {
-                        return fail(
-                            call.span,
-                            "focus commands require a statically addressed element",
-                        );
-                    }
-                    let Some(parent) = &element.parent else {
-                        break;
-                    };
-                    element = &self.owners[parent];
+                let context = crate::builtin_schema::ItemContext {
+                    repeated: self.containing_repeat(owner).is_some(),
+                    ..Default::default()
+                };
+                if !context.permits_receiver(
+                    ItemKind::from_name(&target.kind).unwrap_or(ItemKind::Other("")),
+                    method,
+                ) {
+                    return fail(
+                        call.span,
+                        "focus commands require a statically addressed element",
+                    );
                 }
                 return Ok(ir::Statement::FocusCommand(ir::FocusCommand {
                     focus_owner: owner.into(),

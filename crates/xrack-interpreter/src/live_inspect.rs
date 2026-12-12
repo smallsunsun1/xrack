@@ -327,7 +327,7 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
                 "inserted": changes.inserted, "removed": changes.removed, "moved": changes.moved,
                 "pooledRows": changes.pooled_rows, "reusedRows": changes.reused_rows,
                 "measure": changes.measure, "transform": changes.transform, "clip": changes.clip,
-                "paint": changes.paint, "input": changes.input,
+                "paint": changes.paint, "input": changes.input, "accessibility": changes.accessibility,
             },
         })}).collect::<Vec<_>>());
         payload["viewportStatistics"] = viewport_statistics_json(&inspector.viewport_statistics());

@@ -6,6 +6,32 @@ fn compile(source: &str, filename: &str) -> Result<Compilation, String> {
     xrack_compiler::compile(source, filename).map_err(|error| error.to_string())
 }
 
+#[test]
+fn lexical_control_flow_rejects_invalid_exits_and_effects() {
+    for source in [
+        "component A inherits Object { Text {} }",
+        "component A inherits Object {} component B inherits Window { a := A { width: 20px; } }",
+        "component A inherits Object { private function hidden() {} } component B inherits Window { a := A {} callback run() => { a.hidden(); } }",
+        "component A inherits Window { callback run() => { var x = 1; } }",
+    ] {
+        assert!(compile(source, "invalid.xr").is_err(), "{source}");
+    }
+    for (body, message) in [
+        ("break;", "enclosing for"),
+        ("continue;", "enclosing for"),
+        ("return;", "return requires"),
+        ("if true { return 1; }", "must return int"),
+        ("let mut x = 0; x = false; return x;", "int"),
+        ("let mut x = 0; root.count = x; return x;", "pure callback"),
+    ] {
+        let source = format!(
+            "component Test inherits Rectangle {{ property <int> count; pure function run() -> int {{ {body} }} }}"
+        );
+        let error = compile(&source, "flow.xr").err().unwrap();
+        assert!(error.contains(message), "{source}: {error}");
+    }
+}
+
 fn analyze(source: &str) -> Result<ir::Module, String> {
     let ast = parse(source).map_err(|e| format!("{e:?}"))?;
     semantic::analyze(&ast).map_err(|e| format!("{e:?}"))
@@ -15748,4 +15774,55 @@ fn spatial_traffic_checks_both_record_shapes_and_the_optional_budget_in_mlir() {
     ] {
         assert!(analyze(&invalid).is_err(), "{invalid}");
     }
+}
+
+#[test]
+fn generated_intrinsic_metadata_rejects_invalid_bindings_links_and_handlers() {
+    let raw = lower(
+        r#"export component Probe inherits Window {
+        in-out property <int> selected: 0;
+        dots := PageIndicator {
+            count: 3;
+            current-index <-> root.selected;
+            changed(index) => {}
+        }
+    }"#,
+        "contract.xr",
+    );
+    mlir::Module::parse(&raw).unwrap();
+    for (before, after, diagnostic) in [
+        (
+            "name = \"count\"",
+            "name = \"unknown-count\"",
+            "unknown property",
+        ),
+        (
+            "name = \"count\"",
+            "name = \"interactive\"",
+            "requires bool",
+        ),
+        (
+            "name = \"changed\"",
+            "name = \"other-event\"",
+            "unknown event",
+        ),
+    ] {
+        let invalid = raw.replace(before, after);
+        assert_ne!(invalid, raw, "{before}");
+        let error = mlir::Module::parse(&invalid).unwrap_err();
+        assert!(error.contains(diagnostic), "{error}");
+    }
+
+    // Isolate link permissions from type and duplicate-binding errors.
+    let linked = lower(
+        r#"export component Probe inherits Window {
+        in-out property <int> selected: 0;
+        dots := PageIndicator { current-index <-> root.selected; }
+    }"#,
+        "link.xr",
+    );
+    let invalid = linked.replace("name = \"current-index\"", "name = \"count\"");
+    assert_ne!(invalid, linked);
+    let error = mlir::Module::parse(&invalid).unwrap_err();
+    assert!(error.contains("writable property reference"), "{error}");
 }

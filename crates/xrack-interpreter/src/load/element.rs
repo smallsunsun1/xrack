@@ -54,6 +54,7 @@ struct ElementMembers {
     sound_effects: Vec<Element>,
     commands: Vec<Element>,
     native_dialogs: Vec<Element>,
+    objects: Vec<Element>,
     mesh_loaders: Vec<Element>,
     scene_repeaters: Vec<Element>,
     scene_loaders: Vec<Element>,
@@ -283,6 +284,7 @@ impl<'m> Loader<'m> {
             sound_effects,
             commands,
             native_dialogs,
+            objects,
             mesh_loaders,
             scene_repeaters,
             scene_loaders,
@@ -498,6 +500,7 @@ impl<'m> Loader<'m> {
             sound_effects,
             commands,
             native_dialogs,
+            objects,
             mesh_loaders,
             scene_repeaters,
             scene_loaders,
@@ -633,6 +636,7 @@ impl<'m> Loader<'m> {
         let mut sound_effects = Vec::new();
         let mut commands = Vec::new();
         let mut native_dialogs = Vec::new();
+        let mut objects = Vec::new();
         let mut mesh_loaders = Vec::new();
         let mut scene_repeaters = Vec::new();
         let mut scene_loaders = Vec::new();
@@ -738,6 +742,9 @@ impl<'m> Loader<'m> {
                 }
                 OperationKind::Element if child.item_kind() == Some(ItemKind::SecondaryWindow) => {
                     secondary_windows.push(self.element(child)?);
+                }
+                OperationKind::Instance if child.attribute("xr.object") == Some("true") => {
+                    objects.push(self.element(child)?);
                 }
                 OperationKind::Element | OperationKind::Instance => {
                     let mut element =
@@ -946,6 +953,7 @@ impl<'m> Loader<'m> {
             sound_effects,
             commands,
             native_dialogs,
+            objects,
             mesh_loaders,
             scene_repeaters,
             scene_loaders,

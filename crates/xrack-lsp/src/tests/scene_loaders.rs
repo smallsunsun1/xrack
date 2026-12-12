@@ -136,6 +136,26 @@ fn loader_scene_model_completes_as_a_read_only_scene() {
 }
 
 #[test]
+fn visual_and_spatial_loaders_complete_the_unloaded_handler() {
+    for kind in ["Loader", "Loader3D"] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ stage := {kind} {{ unlo| }} }}"
+        ));
+        assert!(
+            items.iter().any(|item| item["label"] == "unloaded"),
+            "{kind}: {items:?}"
+        );
+        let items = complete_at(&format!(
+            "component App inherits Window {{ stage := {kind} {{ unloaded => {{ }} unlo| }} }}"
+        ));
+        assert!(
+            !items.iter().any(|item| item["label"] == "unloaded"),
+            "duplicate {kind} unload"
+        );
+    }
+}
+
+#[test]
 fn scene_loader_completes_controls_and_read_only_output() {
     let props = complete_at("component Demo inherits Window { room := Loader3D { sour| } }");
     for name in ["source", "source-url"] {

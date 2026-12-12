@@ -47,7 +47,7 @@ builtin_item!(
     [GROUP_SELECTION],
     [],
     properties {
-        "accessible-name": String => Binding,
+        "accessible-name": String => Binding affects Accessibility,
         "check-state": CheckState => ReadOnly,
         "exclusive": Bool => Binding,
     }
@@ -285,7 +285,7 @@ builtin_item!(
     [Focusable, SelectableText],
     properties {
         "horizontal-alignment": TextHorizontalAlignment => Binding,
-        "link-color": Color => Binding,
+        "link-color": Color => Binding affects Paint,
         "max-lines": Int => Binding,
         "overflow": TextOverflow => Binding,
         "selectable": Bool => Binding,

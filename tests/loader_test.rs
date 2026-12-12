@@ -585,15 +585,16 @@ fn visual_and_spatial_prefabs_report_only_committed_transitions() {
             ui.set("panel", Value::String(name.into())).unwrap();
             ui.set("scene-key", Value::String(name.into())).unwrap();
         });
-        // Each handler mutates visible text. Run through the resulting scene
-        // commits as the native window would, including extra idle redraws.
-        for _ in 0..12 {
-            if finish {
-                aot.finish_loader_frame();
-                interpreter.finish_loader_frame();
+        // Only explicitly deferred construction needs a host frame. Synchronous
+        // handlers must settle before update returns, without any idle update.
+        if finish {
+            for _ in 0..12 {
+                let native = aot.finish_loader_frame();
+                let dynamic = interpreter.finish_loader_frame();
+                if !native && !dynamic {
+                    break;
+                }
             }
-            aot.update(|_| {});
-            interpreter.update(|_| {});
         }
         let exits = expected.matches('-').count() as i64;
         let app = aot.component();
@@ -637,4 +638,66 @@ fn loader_unload_takes_no_payload_in_source_or_mlir() {
         assert_ne!(program.mlir, bad);
         assert!(xrack_compiler::mlir::Module::parse(&bad).is_err());
     }
+}
+
+#[test]
+fn external_scene_emits_one_unload_between_ready_and_failed_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    xrack_interpreter::install_external_loader();
+    let root =
+        std::path::PathBuf::from(std::env::var_os("TEST_TMPDIR").ok_or("missing test directory")?);
+    let file = root.join("variants.xr");
+    std::fs::write(
+        &file,
+        r#"
+        export component Crystal inherits SceneView3D {
+            Model3D { mesh: "primitive:box"; }
+        }
+        export component NoScene inherits Rectangle {}
+    "#,
+    )?;
+    let preview = xrack_compiler::prepare_preview(SOURCE, "loader.xr", Default::default())?;
+    let app = Program::from_module(&preview.module)?.create("ExternalSceneLife")?;
+    let size = Size::new(320., 180.);
+    let mut dynamic = UiDriver::new(app, Text, size);
+    let mut native = UiDriver::new(loader_ui::ExternalSceneLife::new(), Text, size);
+    for (name, expected, status) in [
+        ("Crystal", "+", "ready"),
+        ("NoScene", "+-", "error"),
+        ("Crystal", "+-+", "ready"),
+        ("", "+-+-", "null"),
+    ] {
+        let source = if name.is_empty() {
+            String::new()
+        } else {
+            format!("{}#{name}", file.display())
+        };
+        native.update(|app| app.set_address(source.clone()));
+        dynamic.update(|app| app.set("address", Value::String(source.clone())).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while (native.component().get_load_state() == "loading"
+            || dynamic.component().get("load-state")? == Value::String("loading".into()))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            native.finish_loader_frame();
+            dynamic.finish_loader_frame();
+        }
+        native.update(|_| {});
+        dynamic.update(|_| {});
+        assert_eq!(native.component().get_load_state(), status, "{name}");
+        assert_eq!(native.component().get_events(), expected, "{name}");
+        assert_eq!(
+            dynamic.component().get("load-state")?,
+            Value::String(status.into()),
+            "{name}"
+        );
+        assert_eq!(
+            dynamic.component().get("events")?,
+            Value::String(expected.into()),
+            "{name}"
+        );
+        assert_eq!(dynamic.component().take_error(), None);
+    }
+    Ok(())
 }

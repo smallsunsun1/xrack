@@ -86,7 +86,7 @@ builtin_item!(
     [Focusable],
     properties {
         "color": Color => Binding,
-        "flat": Bool => Binding,
+        "flat": Bool => Binding affects Paint,
         "padding": Length => Binding,
         "primary": Bool => Binding,
         "role": DialogRole => Binding,

@@ -19,8 +19,33 @@ impl<'m> Loader<'m> {
             let expression =
                 |this: &mut Self, index| this.expression(operand(statement, index)?, parameters);
             match statement.kind() {
-                OperationKind::Local => {
-                    body.push(Statement::Local(expression(self, 0)?));
+                OperationKind::LoopBreak => body.push(Statement::Break),
+                OperationKind::LoopContinue => body.push(Statement::Continue),
+                OperationKind::EarlyReturn => {
+                    let result = statement
+                        .operand(0)
+                        .map(|value| self.expression(value, parameters))
+                        .transpose()?;
+                    body.push(Statement::EarlyReturn(result));
+                }
+                OperationKind::StoreLocal => {
+                    let target = operand(statement, 0)?
+                        .defining_operation()
+                        .ok_or_else(|| invalid(statement, "missing variable declaration"))?;
+                    let name = attribute(target, "name")?;
+                    let index = parameters
+                        .iter()
+                        .rposition(|param| param.name == name)
+                        .ok_or_else(|| invalid(statement, "unknown variable"))?;
+                    body.push(Statement::StoreLocal(index, expression(self, 1)?));
+                }
+                OperationKind::Local | OperationKind::Variable => {
+                    let init = expression(self, 0)?;
+                    body.push(if statement.kind() == OperationKind::Variable {
+                        Statement::Variable(init)
+                    } else {
+                        Statement::Local(init)
+                    });
                     let name = attribute(statement, "name")?;
                     if self.debugger.is_some()
                         && let Some(source) = statement.attribute("xr.source_name")
@@ -342,8 +367,11 @@ impl<'m> Loader<'m> {
             {
                 debugger.register_location(&location);
                 // A declared local enters scope after the declaration has run.
-                let scope =
-                    &locals[..locals.len() - usize::from(statement.kind() == OperationKind::Local)];
+                let scope = &locals[..locals.len()
+                    - usize::from(matches!(
+                        statement.kind(),
+                        OperationKind::Local | OperationKind::Variable
+                    ))];
                 let names = scope
                     .iter()
                     .map(|local| {

@@ -186,7 +186,12 @@ fn statements(
                 expression(model, conditional, path, accesses);
                 statements(body, true, path, accesses);
             }
-            Statement::Let { value, .. } | Statement::Evaluate { evaluate: value } => {
+            Statement::Jump {
+                value: Some(value), ..
+            }
+            | Statement::StoreLocal { value, .. }
+            | Statement::Let { value, .. }
+            | Statement::Evaluate { evaluate: value } => {
                 expression(value, conditional, path, accesses);
             }
             _ => {}

@@ -434,6 +434,25 @@ rust_test(
 )
 
 xr_ui_library(
+    name = "dsl_features_ui",
+    src = "dsl_features.xr",
+)
+
+rust_test(
+    name = "dsl_features_test",
+    srcs = ["dsl_features_test.rs"],
+    compile_data = ["dsl_features.xr"],
+    edition = "2024",
+    deps = [
+        ":dsl_features_ui",
+        "//crates/xrack-testing:xrack_testing",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
     name = "expressions_ui",
     src = "expressions.xr",
 )
@@ -1759,4 +1778,13 @@ rust_test(
         "@crates//:pollster",
         "@crates//:wgpu",
     ],
+)
+
+rust_test(
+    name = "item_property_benchmark",
+    size = "small",
+    srcs = ["item_property_benchmark.rs"],
+    edition = "2024",
+    tags = ["local", "manual"],
+    deps = ["//crates/xrack-runtime:xrack_runtime"],
 )

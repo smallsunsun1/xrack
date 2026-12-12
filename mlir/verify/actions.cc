@@ -6,6 +6,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/verify/controls.h"
+#include "mlir/verify/item_schema.h"
 #include "mlir/xrack_dialect.h"
 #include <cmath>
 #include <initializer_list>
@@ -384,19 +385,9 @@ LogicalResult ControlLinkOp::verify() {
   auto element = cast<ElementOp>((*this)->getParentOp());
   auto kind = element.getItemKind();
   auto type = getInput().getType();
-  const bool text =
-      (kind == ItemKind::TextInput || kind == ItemKind::LineEdit ||
-       kind == ItemKind::SearchField || kind == ItemKind::TextEdit ||
-       kind == ItemKind::TextArea) &&
-      getName() == "text" && isa<StringType>(type);
-  const bool expanded = kind == ItemKind::Expander && getName() == "expanded" &&
-                        isa<BoolType>(type);
-  const bool checked =
-      (isPushButton(kind) || kind == ItemKind::CheckBox ||
-       kind == ItemKind::Switch || kind == ItemKind::MenuItem ||
-       kind == ItemKind::Action || kind == ItemKind::DelayButton ||
-       kind == ItemKind::GroupBox) &&
-      getName() == "checked" && isa<BoolType>(type);
+  if (failed(verifyIntrinsicLink(element, *this)))
+    return failure();
+  const bool checked = getName() == "checked";
   if (checked && isPushButton(kind) && !element.getBody().front().getOps<RadioGroupRefOp>().empty())
     return emitOpError("bind the exclusive ButtonGroup selection instead of checked");
   const bool checkState = kind == ItemKind::CheckBox &&
@@ -408,64 +399,7 @@ LogicalResult ControlLinkOp::verify() {
         return emitOpError("an aggregate CheckBox uses the group's three-state value without tristate");
     return success();
   }
-  const bool opened =
-      isWindowOverlay(kind) && getName() == "open" && isa<BoolType>(type);
-  const bool range =
-      (((kind == ItemKind::Slider || kind == ItemKind::Dial) &&
-        getName() == "value") ||
-       (kind == ItemKind::ScrollBar && getName() == "position") ||
-       (kind == ItemKind::RangeSlider &&
-        (getName() == "lower-value" || getName() == "upper-value"))) &&
-      isa<FloatType>(type);
-  const bool spin = getName() == "value" &&
-                    ((kind == ItemKind::SpinBox && isa<IntType>(type)) ||
-                     (kind == ItemKind::DoubleSpinBox && isa<FloatType>(type)));
-  const bool recordChoice = kind == ItemKind::ComboBox ||
-                            kind == ItemKind::Tumbler ||
-                            kind == ItemKind::PathView;
-  const bool valueChoice = recordChoice || kind == ItemKind::RadioGroup ||
-                           kind == ItemKind::ButtonGroup ||
-                           isNavigationGroup(kind);
-  const bool choice =
-      ((valueChoice || kind == ItemKind::TabWidget ||
-        kind == ItemKind::TabBar || kind == ItemKind::SwipeView ||
-        kind == ItemKind::PageIndicator || usesListTemplate(kind) ||
-        kind == ItemKind::StandardListView) &&
-       getName() == "current-index" && isa<IntType>(type)) ||
-      (valueChoice && getName() == "current-value" &&
-       (recordChoice ? !comboValueTypeName(type).empty()
-                     : isa<StringType>(type))) ||
-      (kind == ItemKind::ActionGroup && getName() == "current-value" &&
-       isa<StringType>(type)) ||
-      ((kind == ItemKind::TreeView || isSelectionList(kind)) &&
-       getName() == "current-key" && isa<IntType>(type)) ||
-      (isTableView(kind) && getName() == "current-row" && isa<IntType>(type));
-  const bool comboText = kind == ItemKind::ComboBox &&
-                         getName() == "edit-text" && isa<StringType>(type);
-  const bool calendar =
-      (((kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||
-         kind == ItemKind::DatePickerPopup) &&
-        getName() == "date") ||
-       ((kind == ItemKind::Calendar || kind == ItemKind::MonthGrid) &&
-        getName() == "display-month")) &&
-      isa<DateType>(type);
-  const bool time = isTimePicker(kind) && getName() == "time" && isa<TimeType>(type);
-  const bool color = kind == ItemKind::ColorPickerPopup &&
-                     getName() == "color" && isa<ColorType>(type);
-  const bool font = kind == ItemKind::FontPickerPopup && getName() == "font" &&
-                    isa<FontType>(type);
-  const bool swipeSide = kind == ItemKind::SwipeDelegate &&
-                         getName() == "open-side" && isa<SwipeSideType>(type);
-  const bool running =
-      (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation ||
-       kind == ItemKind::GameClock) &&
-      getName() == "running" && isa<BoolType>(type);
-  const bool visible = kind == ItemKind::SecondaryWindow &&
-                       getName() == "visible" && isa<BoolType>(type);
-  const bool viewport = isViewportOffset(kind, getName()) && isa<LengthType>(type) &&
-                        isStaticViewport(element);
-  if ((!text && !checked && !expanded && !checkState && !range && !spin && !choice && !opened &&
-       !comboText && !calendar && !time && !color && !font && !swipeSide && !running && !visible && !viewport) ||
+  if ((isViewportOffset(kind, getName()) && !isStaticViewport(element)) ||
       !getInput().getDefiningOp<ReadOp>())
     return emitOpError(
         "requires a writable property reference for the control");

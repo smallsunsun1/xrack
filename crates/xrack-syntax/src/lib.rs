@@ -6,6 +6,7 @@ pub mod item_schema;
 pub mod module_manifest;
 pub mod operation;
 pub mod property;
+pub mod specialize;
 pub mod stage_route;
 pub mod texture_source;
 pub mod wavefront;

@@ -123,6 +123,8 @@ pub(super) fn bind_enum_local(
     scope
         .parameter_sites
         .insert(field.binding.clone(), field.binding_span);
+    scope.let_locals.remove(&field.binding);
+    scope.loop_locals.remove(&field.binding);
     scope.enum_locals.insert(field.binding.clone(), value);
 }
 

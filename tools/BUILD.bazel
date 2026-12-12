@@ -2,6 +2,23 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@xrack_vscode_version//:version.bzl", "VERSION")
 load("//bazel:vscode.bzl", "vscode_package")
 
+py_test(
+    name = "new_mobile_app_test",
+    size = "small",
+    srcs = [
+        "new_mobile_app.py",
+        "new_mobile_app_test.py",
+    ],
+    data = glob(["mobile_app_template/*.in"]) + [
+        "//:.bazelversion",
+        "//bazel:mobile_scaffold_files",
+        "//crates/xrack-media:tests/sync.mp4",
+        "//examples/video:mobile.xr",
+    ],
+    imports = ["."],
+    python_version = "3.11",
+)
+
 _PACKAGE_SOURCES = [
     "cargo_notices.py",
     "compiler_bundles.py",

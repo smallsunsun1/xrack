@@ -58,8 +58,8 @@ impl<'a> MemberContext<'a, '_> {
                     "ButtonGroup check-state is read-only; use set-check-state()",
                 );
             }
-            if non_exclusive_group(members)
-                && matches!(b.name.as_str(), "current-index" | "current-value")
+            if !crate::builtin_schema::ItemContext::group(non_exclusive_group(members))
+                .permits_binding(ItemKind::ButtonGroup, &b.name)
             {
                 return fail(
                     b.span,
@@ -368,7 +368,7 @@ impl<'a> MemberContext<'a, '_> {
             combo,
             ..
         } = self;
-        let placement = if instance && !secondary_content {
+        let placement = if instance && !secondary_content && !scope.owners[owner].nonvisual {
             layout_item_property(&b.name)
         } else {
             None

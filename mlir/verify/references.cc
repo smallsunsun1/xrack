@@ -288,10 +288,11 @@ static Type repeatedItemType(Type model) {
 }
 
 LogicalResult ModelEditOp::verify() {
+  bool local = bool(getModel().getDefiningOp<VariableOp>());
   if (auto callback = (*this)->getParentOfType<CallbackOp>();
-      callback && callback.getPure().value_or("false") == "true")
+      !local && callback && callback.getPure().value_or("false") == "true")
     return emitOpError("model edits are not allowed in a pure callback");
-  if (!getModel().getDefiningOp<ReadOp>())
+  if (!local && !getModel().getDefiningOp<ReadOp>())
     return emitOpError("model edits require a writable model property");
   auto args = getArgs();
   auto row = repeatedItemType(getModel().getType());
@@ -305,6 +306,48 @@ LogicalResult ModelEditOp::verify() {
       (method == "clear" && args.empty()))
     return success();
   return emitOpError("invalid model edit method or argument types");
+}
+
+LogicalResult ModelLambdaOp::verify() {
+  if (getBody().empty() || getBody().front().empty() || getItem().empty())
+    return emitOpError("requires a named item and expression body");
+  auto &block = getBody().front();
+  auto yield = dyn_cast_or_null<ModelYieldOp>(block.back().getPrevNode());
+  if (!yield)
+    return emitOpError("requires a final xr.model_yield");
+  for (Operation &child : block)
+    if (&child != yield.getOperation() && !isa<EndOp>(child) && !isExpression(child))
+      return child.emitOpError("expected a model lambda expression");
+  auto result = getResult().getType();
+  auto body = yield.getInput().getType();
+  auto method = getValue();
+  if (getFallback() && getFallback().getType() != result)
+    return emitOpError("fallback does not match result");
+  if (method == "sum" && getFallback() && body == result &&
+      isa<IntType, FloatType, LengthType>(body))
+    return success();
+  if (!isa<BoolType>(body))
+    return emitOpError("predicate must return bool");
+  if (method == "find" && getFallback() && result == repeatedItemType(getModel().getType()))
+    return success();
+  if (!getFallback() &&
+      ((method == "filter" && result == getModel().getType()) ||
+       (method == "find-index" && isa<IntType>(result)) ||
+       ((method == "all" || method == "any") && isa<BoolType>(result))))
+    return success();
+  return emitOpError("invalid model lambda result");
+}
+
+LogicalResult ModelItemOp::verify() {
+  for (auto *op = (*this)->getParentOp(); op; op = op->getParentOp()) {
+    auto query = dyn_cast<ModelLambdaOp>(op);
+    if (query && query.getItem() == getValue()) {
+      if (repeatedItemType(query.getModel().getType()) != getResult().getType())
+        return emitOpError("model item type mismatch");
+      return success();
+    }
+  }
+  return emitOpError("unknown model item");
 }
 
 LogicalResult ModelAtOp::verify() {
@@ -385,7 +428,7 @@ static LogicalResult verifyParameter(ParamOp param) {
     return success();
   };
   auto *scope = param->getParentOp();
-  while (isa<IfOp, ForOp, EnumMatchOp, EnumCaseOp>(scope))
+  while (isa<IfOp, ForOp, EnumMatchOp, EnumCaseOp, ModelLambdaOp>(scope))
     scope = scope->getParentOp();
   bool allowsRow = true;
   if (isa<CallbackOp, HandlerOp>(scope)) {
@@ -517,6 +560,11 @@ static LogicalResult verifyCall(Operation *op, const Owners &owners,
   for (auto callback : target->getRegion(0).front().getOps<CallbackOp>()) {
     if (callback.getName() != name)
       continue;
+    if (callback->hasAttr("xr.private") && isa<ComponentOp>(target) &&
+        target != op->getParentOfType<ComponentOp>().getOperation())
+      return op->emitOpError("private function called from another component: ") << name;
+    if (!callback.getPure() && op->getParentOfType<ModelLambdaOp>())
+      return op->emitOpError("impure callback in a model lambda: ") << name;
     auto enclosing = op->getParentOfType<CallbackOp>();
     if (!callback.getPure() && !op->getParentOfType<HandlerOp>() &&
         (!enclosing || enclosing.getPure()))
@@ -571,6 +619,8 @@ static LogicalResult verifyCallbackSignature(CallbackOp callback, CallbackOp tar
     return callback.emitOpError("unknown callback target");
   if (callback.getPure() != target.getPure())
     return callback.emitOpError("callback purity must match its target");
+  if (target->hasAttr("xr.method") || target->hasAttr("xr.private"))
+    return callback.emitOpError("a fixed or private method cannot be overridden");
   auto parse = [](CallbackOp op) -> std::optional<llvm::json::Value> {
     auto json = llvm::json::parse(op.getParameters());
     if (!json) {
@@ -667,6 +717,9 @@ LogicalResult verification::verifyReferences(ComponentOp component,
     if (auto instance = dyn_cast<InstanceOp>(op)) {
       if (auto target = components.lookup(instance.getComponent()); !target || target.getGlobal()) {
         op->emitOpError("unknown component ") << instance.getComponent();
+        return WalkResult::interrupt();
+      } else if (instance->getAttr("xr.object") != target->getAttr("xr.object")) {
+        op->emitOpError("Object instance must match its component declaration");
         return WalkResult::interrupt();
       }
     }

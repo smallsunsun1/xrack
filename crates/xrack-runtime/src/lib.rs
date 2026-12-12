@@ -2,14 +2,16 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 120;
+pub const CODEGEN_ABI_VERSION: u32 = 121;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
     CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT,
 };
 
+mod node_changes;
 mod node_properties;
+pub use node_changes::NodeChanges;
 pub use node_properties::{NodeProperties, PropertyKey};
 pub use xrack_syntax::property::PropertyId;
 mod component;
@@ -127,6 +129,8 @@ pub use combo::{
     resolve_combo_after_accept, try_prepare_combo_input, try_prepare_combo_input_with_draft,
     try_prepare_combo_input_with_live_draft, try_resolve_combo_after_accept,
 };
+#[doc(hidden)]
+pub use component::observation::ComponentObservers;
 pub use control_semantics::{
     ActionKey, ControlAction, DialogCommand, DialogRole, PopupPlacement, SpinAction, SpinRange,
     StandardButtonKind, SwipeSide, TabClose, TabMove, TableColumnOrder, TableHeader, TableSort,
@@ -258,6 +262,7 @@ pub use loader::LoaderItem;
 pub use loader::{
     LoaderBuild, LoaderChild, LoaderFrame, LoaderLifecycle, LoaderMount, LoaderSlot,
     SceneLoaderRegistration, dispatch_loader_events, finish_loader_frame, loader_candidate_scene,
+    settle_scene,
 };
 pub use localization::LocaleContext;
 #[doc(hidden)]
@@ -2158,6 +2163,7 @@ pub enum SceneFeature {
     SpatialPhysics = 131072,
     ModelBoundsObservation = 262144,
     Area2D = 524288,
+    ComponentObserver = 1048576,
 }
 
 /// Scene data shared by clones of a node. Mutating a node detaches its data.
@@ -2177,7 +2183,7 @@ pub struct NodeData {
     pub row_key: Option<RowKey>,
     #[doc(hidden)]
     pub row_scope: u64,
-    paint_only: u8,
+    paint_only: node_changes::LayoutHints,
     static_paint_order: Option<ScenePlanSlice<usize>>,
     precompiled_path: Option<&'static StaticVectorPath>,
     loaded_path: Option<LoadedVectorPath>,
@@ -2268,6 +2274,7 @@ pub struct NodeMetadata {
     swipe_preview_handle: Option<ItemBinding<SwipePreviewHandle>>,
     loader_mount: Option<loader::LoaderMountTarget>,
     loader_frame: Option<LoaderFrame>,
+    observations: Option<Rc<Vec<component::observation::Observation>>>,
     scene_delegate_commits: Option<Rc<Vec<SceneDelegateCommit>>>,
     scene_loader_frames: Option<Rc<Vec<LoaderFrame>>>,
     external_component: Option<ExternalComponent>,
@@ -2669,7 +2676,7 @@ impl Node {
             media_frame: None,
             row_key: None,
             row_scope: 0,
-            paint_only: 0,
+            paint_only: Default::default(),
             static_paint_order: None,
             precompiled_path: None,
             loaded_path: None,
@@ -2827,6 +2834,9 @@ impl Node {
         use SceneFeature::*;
 
         let mut features = 0;
+        if self.observations.is_some() {
+            features |= ComponentObserver as u32;
+        }
         if self.mounted_item.is_some() {
             features |= MountedItem as u32;
         }
@@ -3047,259 +3057,6 @@ impl Node {
         }
     }
 
-    fn paint_only_bit(&self, property: &str) -> u8 {
-        match (self.kind, property) {
-            (ItemKind::Rectangle, "background") => 1,
-            (ItemKind::Text | ItemKind::Label | ItemKind::StyledText, "color") => 2,
-            (ItemKind::Text | ItemKind::Label, "text") => 4,
-            (ItemKind::Image, "source") => 8,
-            (ItemKind::StyledText, "link-color") => 64,
-            (
-                ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D,
-                "preload-textures" | "preload-meshes",
-            ) => 128,
-            (
-                ItemKind::SceneView3D,
-                "model"
-                | "preload-model"
-                | "lod-fade-width"
-                | "lod-fade-distance"
-                | "render-mode"
-                | "render-format"
-                | "render-overrides"
-                | "render-models"
-                | "texture-source"
-                | "texture-mipmaps"
-                | "lights"
-                | "ambient-color"
-                | "ambient-intensity"
-                | "light-yaw"
-                | "light-elevation"
-                | "scene-background"
-                | "scene-grid"
-                | "scene-grid-axes"
-                | "scene-grid-color"
-                | "scene-grid-height"
-                | "scene-grid-spacing"
-                | "render-stats-revision"
-                | "shadows"
-                | "imported-lights"
-                | "shadow-map-size"
-                | "shadow-map-precision"
-                | "scissor-rect"
-                | "depth-test"
-                | "depth-prepass"
-                | "debug-wireframe"
-                | "shadow-debug-cascades"
-                | "shadow-debug-light-volumes"
-                | "shadow-debug-casters"
-                | "shadow-debug-receivers"
-                | "shadow-debug-intersections"
-                | "shadow-freeze-camera"
-                | "oit-method"
-                | "material-debug"
-                | "shadow-bias"
-                | "shadow-cascades"
-                | "shadow-distance"
-                | "shadow-cascade-blend"
-                | "shadow-split-balance"
-                | "camera"
-                | "camera-yaw"
-                | "camera-pitch"
-                | "camera-distance"
-                | "camera-fit"
-                | "__xr-preview-camera-fit"
-                | "__xr-preview-camera-orbit"
-                | "__xr-preview-camera-pan"
-                | "section-normal"
-                | "section-point"
-                | "section-planes"
-                | "path-points"
-                | "section-cap-color"
-                | "camera-fit-margin"
-                | "selected-object"
-                | "selected-nodes"
-                | "environment"
-                | "environment-sky"
-                | "skybox-source"
-                | "skybox-texture"
-                | "skybox-sky"
-                | "skybox-yaw"
-                | "skybox-pitch"
-                | "skybox-roll"
-                | "skybox-intensity"
-                | "skybox-blur"
-                | "environment-intensity"
-                | "environment-yaw"
-                | "environment-pitch"
-                | "environment-roll"
-                | "environment-horizon"
-                | "environment-skybox"
-                | "frustum-culling"
-                | "multisampling"
-                | "multisample-count"
-                | "supersampling"
-                | "progressive-aa"
-                | "reflection-faces-per-frame"
-                | "reflection-capture-texels-per-frame"
-                | "reflection-filter-passes-per-frame"
-                | "reflection-filter-texels-per-frame"
-                | "bake-denoise-passes"
-                | "bake-indirect-factor"
-                | "temporal-aa"
-                | "temporal-aa-mode"
-                | "temporal-aa-strength"
-                | "screen-space-reflections"
-                | "ssr-clip-depth"
-                | "ssr-strength"
-                | "ssr-distance"
-                | "ssr-thickness"
-                | "ssr-steps"
-                | "ssr-roughness-cutoff"
-                | "ssr-scale"
-                | "screen-space-global-illumination"
-                | "ssgi-indirect-light-enabled"
-                | "ssgi-simulated-bounce-enabled"
-                | "ssgi-simulated-bounce-factor"
-                | "ssgi-strength"
-                | "ssgi-occlusion"
-                | "ssgi-radius"
-                | "ssgi-thickness"
-                | "ssgi-scale"
-                | "ssgi-rays"
-                | "ssgi-steps"
-                | "specular-aa"
-                | "order-independent-transparency"
-                | "ambient-occlusion"
-                | "scene-hdr"
-                | "bloom"
-                | "bloom-strength"
-                | "bloom-threshold"
-                | "bloom-levels"
-                | "bloom-blend-mode"
-                | "bloom-level-mask"
-                | "bloom-soft-knee"
-                | "bloom-hdr-scale"
-                | "bloom-bleed"
-                | "bloom-hdr-max"
-                | "bloom-high-quality"
-                | "bloom-bicubic-upscale"
-                | "depth-of-field"
-                | "dof-blur-radius"
-                | "dof-focus-distance"
-                | "dof-focus-range"
-                | "ao-strength"
-                | "ao-distance"
-                | "ao-bias"
-                | "ao-dither"
-                | "ao-sample-rate"
-                | "ao-softness"
-                | "particle-emitters"
-                | "particle-affectors"
-                | "particle-time"
-                | "particle-budget"
-                | "fog-volumes"
-                | "fog-volume-scattering"
-                | "fog-volume-anisotropy"
-                | "fog-volume-samples"
-                | "fog-volume-density-samples"
-                | "fog-color"
-                | "fog-near"
-                | "fog-far"
-                | "fog-density"
-                | "fog-depth-enabled"
-                | "fog-height-enabled"
-                | "fog-transmit-enabled"
-                | "fog-depth-curve"
-                | "fog-height-start"
-                | "fog-height-end"
-                | "fog-height-curve"
-                | "fog-transmit-curve"
-                | "scene-exposure"
-                | "scene-tone-map"
-                | "scene-white-point"
-                | "scene-brightness"
-                | "scene-contrast"
-                | "scene-saturation"
-                | "scene-lut"
-                | "scene-lut-size"
-                | "scene-lut-strength"
-                | "scene-vignette-strength"
-                | "scene-vignette-radius"
-                | "scene-vignette-color"
-                | "scene-sharpness"
-                | "scene-dithering"
-                | "fxaa"
-                | "fxaa-edge-threshold"
-                | "fxaa-min-threshold"
-                | "fxaa-subpixel"
-                | "fxaa-strength"
-                | "fxaa-search-steps"
-                | "lens-flare"
-                | "lens-flare-strength"
-                | "lens-flare-threshold"
-                | "lens-flare-bloom-bias"
-                | "lens-flare-bloom-scale"
-                | "lens-flare-blur-amount"
-                | "lens-flare-stretch-to-aspect"
-                | "lens-flare-apply-dirt-texture"
-                | "lens-flare-apply-starburst-texture"
-                | "lens-flare-ghost-count"
-                | "lens-flare-ghost-dispersal"
-                | "lens-flare-halo-width"
-                | "lens-flare-halo-strength"
-                | "lens-flare-distortion"
-                | "lens-flare-camera-direction"
-                | "lens-flare-rotation"
-                | "lens-flare-aspect-corrected"
-                | "lens-flare-blur-levels"
-                | "lens-flare-color-map"
-                | "lens-flare-dirt-map"
-                | "lens-flare-starburst-map"
-                | "scene-effect"
-                | "scene-effect-strength"
-                | "scene-effect-uniforms"
-                | "scene-effect-depth"
-                | "scene-effect-history-revision"
-                | "render-extensions"
-                | "render-extension-revision"
-                | "scene-effect-animate"
-                | "scene-effects"
-                | "scene-color-capture"
-                | "scene-depth-capture"
-                | "input-capture",
-            ) => 64,
-            (
-                _,
-                "accessible-name"
-                | "accessible-description"
-                | "accessible-heading-level"
-                | "accessible-live",
-            ) => 128,
-            (ItemKind::Image, "texture-input") => 16,
-            (kind, "flat") if is_button(kind) || kind == ItemKind::StandardButton => 16,
-            (
-                ItemKind::Button
-                | ItemKind::ToolButton
-                | ItemKind::RoundButton
-                | ItemKind::DelayButton,
-                "primary",
-            ) => 32,
-            _ => 0,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn mark_paint_only(&mut self, property: &str) {
-        let bit = self.paint_only_bit(property);
-        self.data_mut().paint_only |= bit;
-    }
-
-    #[doc(hidden)]
-    pub fn mark_paint_only_background(&mut self) {
-        self.mark_paint_only("background");
-    }
-
     /// Compare frame inputs, allowing paint-only values to differ.
     #[doc(hidden)]
     #[inline]
@@ -3379,182 +3136,67 @@ impl Node {
         )
     }
 
-    fn same_own_layout_inputs(
-        &self,
-        other: &Self,
-        local: bool,
-        ignore_transform: bool,
-        fixed_text_child: bool,
-    ) -> bool {
-        let paint_only = self.paint_only & other.paint_only;
-        let ignore_frame =
-            self.kind == ItemKind::AnimatedImage && other.kind == ItemKind::AnimatedImage;
-        let is_image = matches!(self.kind, ItemKind::Image | ItemKind::AnimatedImage)
-            && self.kind == other.kind;
-        // The source contributes intrinsic dimensions. Explicit sizes
-        // override both axes, and the remaining layout properties are still
-        // compared below, including any source clip.
-        let fixed_box = |node: &Self| {
-            node.relative_length(PropertyId::WIDTH, 0.0).is_some()
-                && node.relative_length(PropertyId::HEIGHT, 0.0).is_some()
-        };
-        let ignore_image_source = is_image
-            && (fixed_box(self) && fixed_box(other)
-                || self.image_size(PropertyId::SOURCE) == other.image_size(PropertyId::SOURCE));
-        let absolute_box = |node: &Self| {
-            node.length(PropertyId::WIDTH).is_some() && node.length(PropertyId::HEIGHT).is_some()
-        };
-        let fixed_plain_text = |node: &Self| {
-            node.children.is_empty()
-                && matches!(
-                    node.properties.get(PropertyId::TEXT),
-                    None | Some(Value::String(_))
-                )
-                && fixed_box(node)
-        };
-        let ignore_text = || {
-            (paint_only & self.paint_only_bit("text") != 0
-                && absolute_box(self)
-                && absolute_box(other))
-                || (fixed_text_child
-                    && matches!(self.kind, ItemKind::Text | ItemKind::Label)
-                    && fixed_plain_text(self)
-                    && fixed_plain_text(other))
-        };
-        let custom_paint_only = self.kind == ItemKind::CustomItem
-            && other.kind == self.kind
-            && self.text("implementation") == other.text("implementation")
-            && ["data", "revision"]
-                .into_iter()
-                .any(|name| self.properties.get(name) != other.properties.get(name))
-            && self.custom_item().is_some_and(|item| {
-                item.update_effects(self.custom_item_data(), other.custom_item_data())
-                    == CustomItemUpdate::Paint
-            });
-        let relevant = |name: &str| match name {
-            "data" | "revision" if custom_paint_only => false,
-            "__custom-paint-revision" if self.kind == ItemKind::CustomItem => false,
-            "x" | "y" if local => false,
-            name if ignore_transform && (name == "transform" || name.starts_with("transform-")) => {
-                false
-            }
-            "source" if is_image => !ignore_image_source,
-            "frame-index" | "flip-x" | "flip-y" if self.kind == ItemKind::Sprite2D => false,
-            "text" => !ignore_text(),
-            // Built-in range graphics use the current node at paint time.
-            // Custom handles and fills instead have layout positions.
-            "value" | "progress"
-                if self.children.is_empty()
-                    && other.children.is_empty()
-                    && matches!(
-                        (self.kind, name),
-                        (ItemKind::Slider, "value") | (ItemKind::ProgressIndicator, "progress")
-                    ) =>
-            {
-                false
-            }
-            "render-mode" if self.kind == ItemKind::SceneView3D => false,
-            "texture-source"
-                if self.boolean("texture-only", false) || other.boolean("texture-only", false) =>
-            {
-                true
-            }
-            name if paint_only != 0 && paint_only & self.paint_only_bit(name) != 0 => false,
-            "opacity" => false,
-            "selection-color" | "selected-text-color" => false,
-            "drop-shadow-blur"
-            | "drop-shadow-color"
-            | "drop-shadow-offset-x"
-            | "drop-shadow-offset-y"
-            | "drop-shadow-spread"
-            | "inner-shadow-blur"
-            | "inner-shadow-color"
-            | "inner-shadow-offset-x"
-            | "inner-shadow-offset-y"
-            | "inner-shadow-spread" => self.kind != ItemKind::Rectangle,
-            "current-frame" => !ignore_frame,
-            "colorize" => !is_image,
-            _ => true,
-        };
-        if !self.same_structure_and_state(other) {
-            return false;
-        }
-        let mut previous = self.properties.iter();
-        let mut current = other.properties.iter();
-        loop {
-            match (previous.next(), current.next()) {
-                (Some((old_name, old_value)), Some((new_name, new_value)))
-                    if old_name == new_name =>
-                {
-                    let changed = match (old_value, new_value) {
-                        (Value::Length(Length(before)), Value::Length(Length(after)))
-                        | (Value::Percent(Percent(before)), Value::Percent(Percent(after))) => {
-                            // Move-only updates usually preserve the geometry of
-                            // the cached subtree. Check these scalars before
-                            // classifying their property names.
-                            before != after && relevant(old_name)
-                        }
-                        _ => relevant(old_name) && old_value != new_value,
-                    };
-                    if changed {
-                        return false;
-                    }
-                }
-                (None, None) => return true,
-                (old, new) => {
-                    // The compared prefix is already equivalent. Properties
-                    // can be absent on one side if layout ignores them.
-                    let keep = |(name, _): &(&&str, &Value)| relevant(name);
-                    return old
-                        .into_iter()
-                        .chain(previous)
-                        .filter(keep)
-                        .eq(new.into_iter().chain(current).filter(keep));
-                }
-            }
-        }
-    }
-
     /// Compare this node's paint inputs. Descendants are tracked separately.
     #[doc(hidden)]
     pub fn same_own_paint_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other)
-            || self.same_structure_and_state(other)
-                && self.media_frame == other.media_frame
-                && (self.properties == other.properties
-                    || self.properties.contains_key("__canvas-version")
-                        && self.same_own_paint_where(other, |name| {
-                            !matches!(name, "__canvas-model" | "__canvas-version")
-                        }))
+        if self.shares_storage_with(other) {
+            return true;
+        }
+        let canvas = self.properties.has_named("__canvas-version");
+        self.same_own_paint_where(other, |key| {
+            !canvas
+                || key.id().is_some()
+                || !matches!(key.name(), "__canvas-model" | "__canvas-version")
+        })
     }
 
     /// Compare this node's paint inputs after the renderer has resolved its position.
     #[doc(hidden)]
     pub fn same_own_paint_except_position(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |name| !matches!(name, "x" | "y"))
+        self.same_own_paint_where(other, |key| {
+            !matches!(key.id(), Some(PropertyId::X | PropertyId::Y))
+        })
     }
 
     #[doc(hidden)]
     pub fn same_own_paint_except_background(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |name| name != "background")
+        self.same_own_paint_where(other, |key| key.id() != Some(PropertyId::BACKGROUND))
     }
 
     /// Compare paint inputs for a rectangle whose position or background changed.
     #[doc(hidden)]
     pub fn same_own_paint_except_position_and_background(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |name| !matches!(name, "x" | "y" | "background"))
+        self.same_own_paint_where(other, |key| {
+            !matches!(
+                key.id(),
+                Some(PropertyId::X | PropertyId::Y | PropertyId::BACKGROUND)
+            )
+        })
     }
 
-    fn same_own_paint_where(&self, other: &Self, keep: impl Fn(&str) -> bool) -> bool {
-        let paint_property = |(name, _): &(&&str, &Value)| keep(name);
-        self.shares_storage_with(other)
-            || self.same_structure_and_state(other)
-                && self.media_frame == other.media_frame
-                && self
-                    .properties
-                    .iter()
-                    .filter(paint_property)
-                    .eq(other.properties.iter().filter(paint_property))
+    fn same_own_paint_where(
+        &self,
+        other: &Self,
+        keep: impl Fn(PropertyKey<'static>) -> bool,
+    ) -> bool {
+        use xrack_syntax::item_schema::PropertyEffect;
+        if self.shares_storage_with(other) {
+            return true;
+        }
+        if !self.same_structure_and_state(other) || self.media_frame != other.media_frame {
+            return false;
+        }
+        let accessible = self
+            .paint_only
+            .allows(other.paint_only, PropertyEffect::Accessibility);
+        self.properties.all_pairs(&other.properties, |key, a, b| {
+            !keep(key)
+                || a == b
+                || (accessible
+                    && key
+                        .id()
+                        .is_some_and(|id| id.effect(self.kind) == PropertyEffect::Accessibility))
+        })
     }
 
     /// Compare a paint layer's content independently of its composited opacity.
@@ -3571,18 +3213,11 @@ impl Node {
     }
 
     fn same_layer_content(&self, other: &Self, moving: bool) -> bool {
-        let content_property = |(name, _): &(&&str, &Value)| {
-            **name != "opacity" && !(moving && matches!(**name, "x" | "y"))
-        };
         self.shares_storage_with(other)
-            || self.same_structure_and_state(other)
-                && self.media_frame == other.media_frame
-                && self
-                    .properties
-                    .iter()
-                    .filter(content_property)
-                    .eq(other.properties.iter().filter(content_property))
-                && self.children.len() == other.children.len()
+            || self.same_own_paint_where(other, |key| {
+                key.id() != Some(PropertyId::OPACITY)
+                    && !(moving && matches!(key.id(), Some(PropertyId::X | PropertyId::Y)))
+            }) && self.children.len() == other.children.len()
                 && self
                     .children
                     .iter()
@@ -3946,7 +3581,7 @@ impl Node {
         name: impl Into<PropertyKey<'static>>,
         value: Value,
     ) {
-        self.data_mut().properties.insert(name, value);
+        self.set_property(name, value);
     }
 
     pub fn find(&self, id: &str) -> Option<&Node> {

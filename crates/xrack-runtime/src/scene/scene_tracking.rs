@@ -33,6 +33,7 @@ pub struct SceneChanges {
     pub clip: usize,
     pub paint: usize,
     pub input: usize,
+    pub accessibility: usize,
 }
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -206,47 +207,13 @@ fn same_slot(old: &Node, new: &Node) -> bool {
 }
 
 fn compare(old: &Node, new: &Node, fixed_text_child: bool, changes: &mut SceneChanges) {
-    if old.shares_storage_with(new) {
-        return;
-    }
-    let changed = |name| old.properties.get(name) != new.properties.get(name);
-    changes.measure += usize::from(!old.same_own_layout_inputs(new, true, true, fixed_text_child));
-    changes.transform += usize::from(
-        [
-            "x",
-            "y",
-            "transform-rotation",
-            "transform",
-            "transform-scale",
-            "transform-scale-x",
-            "transform-scale-y",
-            "transform-origin-x",
-            "transform-origin-y",
-        ]
-        .into_iter()
-        .any(changed),
-    );
-    changes.clip += usize::from(
-        [
-            "clip",
-            "border-width",
-            "border-radius",
-            "border-top-left-radius",
-            "border-top-right-radius",
-            "border-bottom-right-radius",
-            "border-bottom-left-radius",
-        ]
-        .into_iter()
-        .any(changed),
-    );
-    changes.input += usize::from(
-        old.key_handlers != new.key_handlers
-            || ["enabled", "visible", "z", "hit-test", "focusable"]
-                .into_iter()
-                .any(changed),
-    );
-    changes.paint +=
-        usize::from(old.properties != new.properties || old.media_frame != new.media_frame);
+    let delta = old.changes_as_child(new, fixed_text_child);
+    changes.measure += usize::from(delta.measure);
+    changes.transform += usize::from(delta.transform);
+    changes.clip += usize::from(delta.clip);
+    changes.paint += usize::from(delta.paint);
+    changes.input += usize::from(delta.input);
+    changes.accessibility += usize::from(delta.accessibility);
 }
 
 #[cfg(test)]

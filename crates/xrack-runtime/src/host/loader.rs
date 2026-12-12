@@ -665,6 +665,16 @@ impl PartialEq for LoaderMount {
     }
 }
 
+/// Retry a commit invalidated by layout or a lifecycle callback, always
+/// against a newly prepared frame. Do not advance clocks or deferred loads
+/// here. Hosts that exhaust the budget must resume on a later frame.
+#[doc(hidden)]
+#[must_use]
+pub fn settle_scene(mut commit: impl FnMut(usize) -> bool) -> bool {
+    const MAX_PASSES: usize = 8;
+    (0..MAX_PASSES).any(&mut commit)
+}
+
 /// Dispatch mount notifications from a committed scene. A handler can change
 /// the selected component, so let the host prepare a fresh scene on mutation.
 /// Returns whether the entire scene was visited.

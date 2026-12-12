@@ -343,6 +343,78 @@ impl Instance {
                 }
                 binary(self.program(), *operator, left, self.evaluate(rhs, args)?)
             }
+            ModelLambda {
+                model,
+                method,
+                body,
+                fallback,
+            } => {
+                let mut locals = args.to_vec();
+                let mut apply = |row| {
+                    locals.truncate(args.len());
+                    locals.push(row);
+                    self.evaluate(body, &locals)
+                };
+                let model = model_value(self.evaluate(model, args)?);
+                if method == "filter" {
+                    let mut include = |row| apply(row).map(|result| result == Value::Bool(true));
+                    return Ok(match model {
+                        Value::IntModel(rows) => {
+                            Value::IntModel(rows.try_filter_rows(|row| include(Value::Int(row)))?)
+                        }
+                        Value::DateModel(rows) => {
+                            Value::DateModel(rows.try_filter_rows(|row| include(Value::Date(row)))?)
+                        }
+                        Value::StringModel(rows) => Value::StringModel(
+                            rows.try_filter_rows(|row| include(Value::String(row)))?,
+                        ),
+                        Value::RecordList(list) => {
+                            let (name, rows) = list.into_model();
+                            Value::RecordList(xrack_runtime::RecordList::from_model(
+                                name,
+                                rows.try_filter_rows(|row| include(Value::Record(row)))?,
+                            ))
+                        }
+                        Value::Hit3DList(rows) => Value::Hit3DList(
+                            rows.try_filter_rows(|row| include(Value::Hit3D(row)))?,
+                        ),
+                        Value::PhysicsHit3DList(rows) => Value::PhysicsHit3DList(
+                            rows.try_filter_rows(|row| include(Value::PhysicsHit3D(row)))?,
+                        ),
+                        Value::PhysicsContact3DList(rows) => Value::PhysicsContact3DList(
+                            rows.try_filter_rows(|row| include(Value::PhysicsContact3D(row)))?,
+                        ),
+                        _ => return Err(evaluation("filter requires a model")),
+                    });
+                }
+                let mut result = match method.as_str() {
+                    "any" => Value::Bool(false),
+                    "all" => Value::Bool(true),
+                    "find-index" => Value::Int(-1),
+                    _ => self.evaluate(
+                        fallback
+                            .as_ref()
+                            .ok_or_else(|| evaluation("missing lambda default"))?,
+                        args,
+                    )?,
+                };
+                for (index, row) in Self::model_items(model)?.enumerate() {
+                    let value = apply(row.clone())?;
+                    match method.as_str() {
+                        "any" if value == Value::Bool(true) => return Ok(value),
+                        "all" if value == Value::Bool(false) => return Ok(value),
+                        "find-index" if value == Value::Bool(true) => {
+                            return Ok(Value::Int(index as i64));
+                        }
+                        "find" if value == Value::Bool(true) => return Ok(row),
+                        "sum" => {
+                            result = binary(self.program(), BinaryOperator::Add, result, value)?
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(result)
+            }
             EnumMatch {
                 name,
                 subject,

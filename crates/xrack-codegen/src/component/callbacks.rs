@@ -87,8 +87,23 @@ impl<'a> Generator<'a> {
             let returns = self.callback_returns(callback)?;
             let call_trait = Self::callback_trait(callback);
             let pure = callback.attribute("pure") == Some("true");
+            let public = owner == "root" && callback.attribute("xr.private") != Some("true");
+            let method = callback.attribute("xr.method") == Some("true");
+            if method {
+                let statements = self.statements(callback)?;
+                let fallback = self.callback_fallback(callback)?;
+                methods.extend(quote! {
+                    fn #invoke_internal(&self #(, #args: #types)*) #returns { #statements #fallback }
+                });
+                if public {
+                    methods.extend(quote! {
+                        pub fn #invoke(&mut self #(, #args: #types)*) #returns { self.#invoke_internal(#(#args),*) }
+                    });
+                }
+                continue;
+            }
             let handle = quote!(::std::rc::Rc<dyn ::core::ops::Fn(#(#types),*) #returns>);
-            if owner == "root" {
+            if public {
                 let installed = if pure {
                     quote!(callback)
                 } else {
@@ -138,7 +153,7 @@ impl<'a> Generator<'a> {
                     .map(|forward| self.forwarded_callback(forward))
                     .transpose()?
                     .flatten();
-                let incoming = match (owner == "root", forwarded) {
+                let incoming = match (public, forwarded) {
                     (true, Some(forwarded)) => {
                         quote!(__inputs.#input_field.take().or_else(|| #forwarded))
                     }
@@ -149,7 +164,16 @@ impl<'a> Generator<'a> {
                 fields.extend(quote!(#field: ::xrack_runtime::CallbackSlot<#handle>,));
                 defaults.extend(quote!(#field: ::xrack_runtime::CallbackSlot::new(#incoming),));
                 let track = pure.then(|| quote!(self.__state.#field.track();));
-                let statements = self.statements(callback)?;
+                let override_result = quote! {
+                    if let ::core::option::Option::Some(__callback) = self.__state.#field.get() {
+                        return __callback(#(#args),*);
+                    }
+                };
+                let statements = self.handler_statements(
+                    callback,
+                    crate::ExpressionContext::new(&quote!(self)),
+                    &override_result,
+                )?;
                 let mut fallback = self.callback_fallback(callback)?;
                 if pure
                     && params.is_empty()

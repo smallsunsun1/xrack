@@ -282,7 +282,9 @@ impl<'m> Loader<'m> {
                     xrack_resources::nine_slice_edges(op).map_err(|error| invalid(op, error))?;
                 Expression::NineSlice(argument(self, 0)?, edges)
             }
-            OperationKind::Local | OperationKind::LoopParam => self.decode_local(op, parameters)?,
+            OperationKind::Local | OperationKind::Variable | OperationKind::LoopParam => {
+                self.decode_local(op, parameters)?
+            }
             OperationKind::Param => self.decode_param(op, parameters)?,
             OperationKind::Unary => {
                 let operator =
@@ -301,6 +303,28 @@ impl<'m> Loader<'m> {
             ),
             OperationKind::EnumParameter => self.decode_enum_parameter(op, parameters)?,
             OperationKind::EnumConstruct => self.decode_enum_construct(op, parameters, ty)?,
+            OperationKind::ModelItem => self.decode_enum_parameter(op, parameters)?,
+            OperationKind::ModelLambda => {
+                let model = argument(self, 0)?;
+                let fallback = op
+                    .operand(1)
+                    .map(|input| self.expression(input, parameters))
+                    .transpose()?;
+                let output = op
+                    .children_of(OperationKind::ModelYield)
+                    .next()
+                    .ok_or_else(|| invalid(op, "missing model lambda yield"))?;
+                let value = operand(output, 0)?;
+                self.enum_bindings.push(attribute(op, "item")?.to_owned());
+                let body = self.expression(value, parameters);
+                self.enum_bindings.pop();
+                Expression::ModelLambda {
+                    method: spelling()?.to_owned(),
+                    model,
+                    body: body?,
+                    fallback,
+                }
+            }
             OperationKind::EnumMatch => self.decode_enum_match(op, parameters)?,
             OperationKind::MatchEnum => Expression::MatchEnum(
                 argument(self, 0)?,

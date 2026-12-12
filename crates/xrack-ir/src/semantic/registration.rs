@@ -25,6 +25,16 @@ impl<'a> Scope<'a> {
             );
         }
         let instance = !is_builtin(kind);
+        let object = if instance {
+            definitions
+                .get(kind)
+                .is_some_and(|definition| definition.nonvisual)
+        } else {
+            owner == "root"
+                && definitions
+                    .get(self.component_name)
+                    .is_some_and(|definition| definition.nonvisual)
+        };
         if parent.is_some()
             && (kind == "SystemTrayIcon"
                 || definitions
@@ -69,7 +79,8 @@ impl<'a> Scope<'a> {
             let repeater_mode =
                 kind == "Repeater3D" && p.name == builtins::SCENE_REPEATER_MODEL_ACCESS;
             if !names.insert(rust_name(&p.name))
-                || !loader_member
+                || !object
+                    && !loader_member
                     && !repeater_mode
                     && !scene_mount_property
                     && !loader3d_progress
@@ -90,6 +101,9 @@ impl<'a> Scope<'a> {
                 None
             }
         }) {
+            if instance && callback.private {
+                continue;
+            }
             check_name(&callback.name, callback.span)?;
             let mut parameters = BTreeSet::new();
             for (index, parameter) in callback.parameters.iter().enumerate() {
@@ -113,8 +127,10 @@ impl<'a> Scope<'a> {
                     self.record_type_reference(ty, span);
                 }
             }
-            if builtin_property(kind, &callback.name).is_some() && !geometry_member(&callback.name)
-                || builtin_event(kind, &callback.name)
+            if !object
+                && (builtin_property(kind, &callback.name).is_some()
+                    && !geometry_member(&callback.name)
+                    || builtin_event(kind, &callback.name))
                 || !names.insert(rust_name(&callback.name))
             {
                 return fail(
@@ -133,6 +149,7 @@ impl<'a> Scope<'a> {
                     callbacks,
                     parent: parent.map(str::to_owned),
                     instance,
+                    nonvisual: object,
                     placement,
                     kind: kind.into(),
                     members,

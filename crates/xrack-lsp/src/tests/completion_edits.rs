@@ -531,6 +531,16 @@ fn control_bodies_complete_every_writable_builtin_property_in_context() {
             .filter(|item| item["kind"] == 10)
             .filter_map(|item| item["label"].as_str())
             .collect();
+        let record_items = if kind
+            .declaration()
+            .has(xrack_syntax::item_schema::Capability::WheelChoice)
+        {
+            complete_at(&format!(
+                r#"struct Entry {{ text:string }} component App inherits Window {{ item := {kind} {{ model: [Entry {{ text: "a" }}]; | }} }}"#
+            ))
+        } else {
+            Vec::new()
+        };
         let missing: Vec<_> = xrack_syntax::property::PropertyId::public()
             .map(xrack_syntax::property::PropertyId::name)
             .filter(|name| {
@@ -539,6 +549,9 @@ fn control_bodies_complete_every_writable_builtin_property_in_context() {
                         || anchor_placement_allowed("Window", kind.name()))
                     && !(*name == "parent-node" && kind.is_spatial_visual())
                     && !offered.contains(name)
+                    && !record_items
+                        .iter()
+                        .any(|i| i["kind"] == 10 && i["label"] == *name)
             })
             .collect();
         assert!(missing.is_empty(), "{}: {missing:?}", kind.name());
@@ -1268,8 +1281,15 @@ fn record_models_keep_dependent_property_and_handler_types() {
 fn every_builtin_event_and_method_reaches_the_editor() {
     for spec in xrack_ir::builtin_schema::all() {
         let kind = spec.kind.name();
+        let setup = match spec.kind {
+            xrack_syntax::builtins::ItemKind::ComboBox
+            | xrack_syntax::builtins::ItemKind::Tumbler
+            | xrack_syntax::builtins::ItemKind::PathView => r#"model: [Entry { text: "a" }];"#,
+            xrack_syntax::builtins::ItemKind::ButtonGroup => "exclusive: false;",
+            _ => "",
+        };
         let body = complete_at(&format!(
-            "component App inherits Window {{ item := {kind} {{ | }} }}"
+            "struct Entry {{ text:string }} component App inherits Window {{ item := {kind} {{ {setup} | }} }}"
         ));
         for event in &spec.events {
             assert!(
@@ -1280,7 +1300,7 @@ fn every_builtin_event_and_method_reaches_the_editor() {
             );
         }
         let receiver = complete_at(&format!(
-            "component App inherits Window {{ item := {kind} {{ }} Button {{ clicked => {{ item.| }} }} }}"
+            "struct Entry {{ text:string }} component App inherits Window {{ item := {kind} {{ {setup} }} Button {{ clicked => {{ item.| }} }} }}"
         ));
         for method in &spec.methods {
             let name = method.signature.name;

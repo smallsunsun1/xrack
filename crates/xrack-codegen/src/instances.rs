@@ -167,7 +167,10 @@ impl<'a> Generator<'a> {
             .next()
             .map(|result| {
                 let value = self.operand(result, 0)?;
-                Ok(to_host(self.expr(value)?, &value_type(value)?))
+                Ok(to_host(
+                    self.handler_result(op, result, ExpressionContext::new(&quote!(self)))?,
+                    &value_type(value)?,
+                ))
             })
             .transpose()
             .map(|tokens| tokens.unwrap_or_default())

@@ -41,6 +41,25 @@ fn increments_from_mouse_and_keyboard() {
 
 <a name="声明式-ui-测试"></a>
 
+### Loader notifications
+
+A synchronous `UiDriver::update` delivers loader and scene delegate notifications against the committed frame. A callback that changes the scene triggers another preparation before delivery continues. The desktop host, preview and headless driver share a limit of eight passes per settling loop. If `ui.has_pending_commit()` is true, `ui.finish_loader_frame()` resumes pending delivery. Deferred construction still requires a frame. Use a bounded loop when driving asynchronous content so a faulty handler cannot stall a test.
+
+### Batching UI updates
+
+`UiDriver::batch` executes edits in order. It publishes a prepared frame at the end of the closure. Use this when the application knows the row key or index before scrolling.
+
+```rust
+ui.batch(|batch| {
+    batch.scroll("grid", Point { x: 0.0, y: 56.0 });
+    batch.update(|_| assert!(rows.set_row(4, "Ready".into())));
+});
+```
+
+If the edit depends on the new visible range, call `batch.node("grid")` first. This refreshes the frame before resolving the row. `batch.read()` provides the same guarantee for layout and hit tests. A second scroll also needs current geometry. Use `batch.flush()` before code that reads geometry through a component property. A batch does not roll back model writes or delay callback side effects. Ordinary `ui.update` remains synchronous.
+
+Run `bazel test //tests:ui_scenario_test //tests:ui_frame_benchmark` for both execution paths. The known-row benchmark replays the same 10,000-row workload, checks the resulting cell after every scroll and reports headless preparation time separately from GPU work.
+
 ## Declarative UI tests
 
 A separate scene file can select any `.xr` component to be executed with the same window-free driver as Rust. The interpreter mode is loaded by `xrackc --emit ui-test`, returns a non-zero exit code when it fails, and outputs a JSON report that contains the step serial number, operation, expected value, actual value and focus.
@@ -163,6 +182,11 @@ Select `PresentationProfile::PresentedAndGpu` to collect Metal GPU additionally 
 The report 's operator selector uses the same ID to display the result of the click service, the callback, the Tokio waiting and computing, the UI writing back and the submission and presentation of the frame. Apply `action_trace::timing()` to bring the operator to the background task, and `TimingKind` to record the background and UI writing back. Platform to write Metal Drawable `presentedTime` to `.timeline.csv` and return the result with frame numbers. It is only when there is support for original feedback that the report shows that it is time-consuming to click to show results. The two collections are aligned in Perfetto by clicking on their first article and are located in two process groups.
 
 ## Run repository benchmarks
+
+### Property lookup
+
+Run `bazel test -c opt //tests:item_property_benchmark --test_output=all --nocache_test_results` for CPU lookup costs. Each case warms up 2,048 calls and reports the median of five batches of 120,000 calls. Compare builds on the same machine with alternating run order. Use `//tests:ui_frame_benchmark` separately to see how lookup costs affect the scrolling table on each backend.
+
 
 `//tests:ui_scenario_test` Verifys the scrolling of a row table, changes a visible record, edits and inserts a keyboard and maintains line identity. Runs AOT and the interpreter twice for the same example, and also validates the keyboard activation and certainty of DSL Timer.
 

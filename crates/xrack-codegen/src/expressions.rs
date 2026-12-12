@@ -55,8 +55,11 @@ impl<'a> Generator<'a> {
             }
             return self.state_choice(op, |condition| self.expr_in(condition, context));
         }
-        if op.kind() == OperationKind::Local {
+        if matches!(op.kind(), OperationKind::Local | OperationKind::Variable) {
             let name = parameter_ident(op.attr("name")?);
+            if op.kind() == OperationKind::Variable && value_type(op)?.list_item().is_some() {
+                return Ok(from_host(quote!(#name.snapshot()), &value_type(op)?));
+            }
             return Ok(quote!(#name.clone()));
         }
         let value = op.attr("value")?;
@@ -509,7 +512,8 @@ impl<'a> Generator<'a> {
             | OperationKind::ModelLookup
             | OperationKind::ModelSortBy => self.emit_model_filter(op, context, value)?,
             OperationKind::EnumConstruct => self.emit_enum_construct(op, context)?,
-            OperationKind::EnumParameter => {
+            OperationKind::ModelLambda => self.emit_model_lambda(op, context)?,
+            OperationKind::ModelItem | OperationKind::EnumParameter => {
                 let member = enum_binding_ident(value);
                 quote!(#member.clone())
             }

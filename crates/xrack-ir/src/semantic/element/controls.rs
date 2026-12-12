@@ -35,26 +35,30 @@ impl<'a> MemberContext<'a, '_> {
         {
             return Ok(true);
         }
-        if matches!(kind, "Tumbler" | "PathView") {
-            if combo.is_none()
-                && builtins::ItemKind::from_name(kind).is_some_and(|item| {
-                    !crate::builtin_schema::ChoiceModel::Count.permits_binding(item, &b.name)
-                })
-            {
+        if let Some(item) = builtins::ItemKind::from_name(kind) {
+            use crate::builtin_schema::{ChoiceModel, ItemContext};
+            let context = ItemContext {
+                model: if combo.is_some() {
+                    ChoiceModel::Records
+                } else {
+                    ChoiceModel::Missing
+                },
+                non_exclusive: item == builtins::ItemKind::ActionGroup
+                    && non_exclusive_group(members),
+                ..ItemContext::default()
+            };
+            if !context.permits_binding(item, &b.name) {
+                if item == builtins::ItemKind::ActionGroup {
+                    return fail(
+                        b.span,
+                        "ActionGroup current-value requires an exclusive group",
+                    );
+                }
                 return fail(
                     b.span,
                     format!("current-value requires a record {kind} model"),
                 );
             }
-            if b.name == "current-text" {
-                return fail(b.span, format!("{kind} current-text is read-only"));
-            }
-        }
-        if kind == "ActionGroup" && b.name == "current-value" && non_exclusive_group(members) {
-            return fail(
-                b.span,
-                "ActionGroup current-value requires an exclusive group",
-            );
         }
         if scroll_control && b.name == "target" {
             if !b.two_way

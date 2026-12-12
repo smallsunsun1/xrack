@@ -729,6 +729,7 @@ impl Element {
             .chain(&self.secondary_windows)
             .chain(&self.scene_repeaters)
             .chain(&self.scene_loaders)
+            .chain(&self.objects)
             .chain(&self.mesh_loaders)
             .chain(self.day_cell.as_deref())
     }

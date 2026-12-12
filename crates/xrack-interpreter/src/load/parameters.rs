@@ -12,7 +12,7 @@ impl<'m> Loader<'m> {
     ) -> Result<Expression> {
         let spelling = || attribute(op, "value");
 
-        let name = if op.kind() == OperationKind::Local {
+        let name = if matches!(op.kind(), OperationKind::Local | OperationKind::Variable) {
             attribute(op, "name")?
         } else {
             spelling()?

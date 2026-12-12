@@ -27,7 +27,6 @@ pub(super) fn for_item(item: ItemKind) -> Vec<MethodSpec> {
                 signature,
                 inherited,
                 handler_only,
-                repeated: family != Some(Capability::Clickable) || signature.name == "toggle",
             });
         },
     );

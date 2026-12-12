@@ -12,10 +12,34 @@ pub struct WindowSession {
     direction: LayoutDirection,
     cache: FrameCache,
     pub observers: LayoutObservers,
+    component_observers: xrack_runtime::ComponentObservers,
+    delivery_interrupted: bool,
     pub timers: TimerQueue,
 }
 
 impl WindowSession {
+    /// Commit observers after layout, using the same retry budget as loaders.
+    pub fn dispatch_component_events(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+    ) -> bool {
+        if component.scene_dirty() {
+            return false;
+        }
+        self.component_observers.commit(scene);
+        let delivered = xrack_runtime::dispatch_loader_events(component, scene);
+        self.delivery_interrupted = !delivered;
+        delivered
+    }
+
+    /// A callback interrupted delivery on a committed scene. A dirty scene
+    /// before dispatch only calls for a layout retry. It neither initiates
+    /// nor clears a request to resume event delivery on the next frame.
+    pub fn has_pending_commit(&self) -> bool {
+        self.delivery_interrupted
+    }
+
     pub fn geometry(&self) -> WindowGeometry {
         self.geometry.unwrap_or_default()
     }

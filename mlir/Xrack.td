@@ -201,6 +201,29 @@ def XR_LocalOp : XR_Op<"local", [AllTypesMatch<["input", "result"]>,
   let results = (outs XR_Value:$result);
 }
 
+// A variable identifies a callback-local slot. Unlike an immutable xr.local,
+// the defining value must never be folded through subsequent stores.
+def XR_VariableOp : XR_Op<"variable", [AllTypesMatch<["input", "result"]>,
+    ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
+  let arguments = (ins XR_Value:$input, StrAttr:$name);
+  let results = (outs XR_Value:$result);
+}
+def XR_StoreLocalOp : XR_Op<"store_local", [AllTypesMatch<["target", "input"]>,
+    ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
+  let arguments = (ins XR_Value:$target, XR_Value:$input);
+  let hasVerifier = 1;
+}
+def XR_LoopBreakOp : XR_Op<"loop_break", [ParentOneOf<["IfOp", "ForOp"]>]> {
+  let hasVerifier = 1;
+}
+def XR_LoopContinueOp : XR_Op<"loop_continue", [ParentOneOf<["IfOp", "ForOp"]>]> {
+  let hasVerifier = 1;
+}
+def XR_EarlyReturnOp : XR_Op<"early_return", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
+  let arguments = (ins Optional<XR_Value>:$input);
+  let hasVerifier = 1;
+}
+
 def XR_PropertyOp : XR_Op<"property"> {
   let arguments = (ins XR_Value:$initial, StrAttr:$name, StrAttr:$visibility,
                        OptionalAttr<StrAttr>:$alias, OptionalAttr<StrAttr>:$mode,
@@ -810,6 +833,20 @@ def XR_StringJoinOp : XR_ExpressionOp<"string_join",
 def XR_ColorFunctionOp : XR_ExpressionOp<"color_function",
     (ins Variadic<AnyTypeOf<[XR_Int, XR_Float, XR_Color]>>:$inputs), XR_Color, [Pure]> {
   let hasVerifier = 1;
+}
+def XR_ModelLambdaOp : XR_ExpressionOp<"model_lambda",
+    (ins AnyTypeOf<[XR_IntList, XR_StringList, XR_DateList, XR_RecordList, XR_Hit3DList,
+                    XR_PhysicsHit3DList, XR_PhysicsContact3DList]>:$model,
+         Optional<XR_Value>:$fallback, StrAttr:$item), XR_Value,
+    [SingleBlockImplicitTerminator<"EndOp">, NoRegionArguments]> {
+  let regions = (region SizedRegion<1>:$body);
+  let hasVerifier = 1;
+}
+def XR_ModelItemOp : XR_ExpressionOp<"model_item", (ins)> {
+  let hasVerifier = 1;
+}
+def XR_ModelYieldOp : XR_Op<"model_yield", [HasParent<"ModelLambdaOp">]> {
+  let arguments = (ins XR_Value:$input);
 }
 def XR_ModelFilterOp : XR_ExpressionOp<"model_filter", (ins XR_RecordList:$model, XR_String:$query),
     XR_RecordList, [Pure, AllTypesMatch<["model", "result"]>]>;

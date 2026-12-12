@@ -103,23 +103,99 @@ impl<'a> Generator<'a> {
         handler: OperationRef<'a>,
         context: ExpressionContext<'_>,
     ) -> Result<TokenStream, String> {
-        self.statement_block(&mut handler.children(), context)
+        self.handler_statements(handler, context, &TokenStream::new())
+    }
+
+    pub(super) fn has_early_return(handler: OperationRef<'a>) -> bool {
+        handler.children().any(|op| match op.kind() {
+            OperationKind::EarlyReturn => true,
+            OperationKind::If | OperationKind::For => Self::has_early_return(op),
+            _ => false,
+        })
+    }
+
+    pub(super) fn handler_result(
+        &self,
+        handler: OperationRef<'a>,
+        result: OperationRef<'a>,
+        context: ExpressionContext<'_>,
+    ) -> Result<TokenStream, String> {
+        if Self::has_early_return(handler) {
+            Ok(quote!(__xr_body_result))
+        } else {
+            self.expr_in(self.operand(result, 0)?, context)
+        }
+    }
+
+    pub(super) fn handler_statements(
+        &self,
+        handler: OperationRef<'a>,
+        context: ExpressionContext<'_>,
+        before_result: &TokenStream,
+    ) -> Result<TokenStream, String> {
+        let body = self.statement_block(&mut handler.children(), context, before_result)?;
+        if !Self::has_early_return(handler) {
+            return Ok(body);
+        }
+        // A handler can be inlined into a larger dispatch method. Exit just
+        // this handler, leaving the host's remaining input processing intact.
+        if let Some(result) = handler.children_of(OperationKind::Return).next() {
+            let tail = self.expr_in(self.operand(result, 0)?, context)?;
+            let ty = ty(&value_type(self.operand(result, 0)?)?);
+            Ok(quote! {
+                #[allow(unreachable_code)]
+                let __xr_body_result: #ty = 'xr_handler: { #body #before_result #tail };
+            })
+        } else {
+            Ok(quote!(#[allow(unreachable_code)] 'xr_handler: { #body };))
+        }
     }
 
     fn statement_block(
         &self,
         operations: &mut dyn Iterator<Item = OperationRef<'a>>,
         context: ExpressionContext<'_>,
+        before_result: &TokenStream,
     ) -> Result<TokenStream, String> {
         let expression = |op| self.expr_in(op, context);
         let mut statements = TokenStream::new();
         for statement in operations {
             match statement.kind() {
-                OperationKind::Local => {
+                OperationKind::LoopBreak => statements.extend(quote!(break;)),
+                OperationKind::LoopContinue => statements.extend(quote!(continue;)),
+                OperationKind::EarlyReturn => {
+                    if statement.operand_count() == 0 {
+                        statements.extend(quote!(break 'xr_handler;));
+                    } else {
+                        let value = expression(self.operand(statement, 0)?)?;
+                        statements.extend(quote!(#before_result break 'xr_handler #value;));
+                    }
+                }
+                OperationKind::StoreLocal => {
+                    let target = self.operand(statement, 0)?;
+                    let name = parameter_ident(target.attr("name")?);
+                    let value = expression(self.operand(statement, 1)?)?;
+                    let target_type = value_type(target)?;
+                    let value = from_host(to_host(value, &target_type), &target_type);
+                    statements.extend(quote!(#name = #value;));
+                }
+                OperationKind::Variable | OperationKind::Local => {
                     let name = parameter_ident(statement.attr("name")?);
-                    let value = expression(self.operand(statement, 0)?)?;
-                    let ty = ty(&value_type(statement)?);
-                    statements.extend(quote!(let #name: #ty = #value;));
+                    let initial = self.operand(statement, 0)?;
+                    let value = expression(initial)?;
+                    let local_type = value_type(statement)?;
+                    let ty = ty(&local_type);
+                    let value = if statement.kind() == OperationKind::Variable {
+                        from_host(to_host(value, &local_type), &local_type)
+                    } else {
+                        value
+                    };
+                    let mutable =
+                        (statement.kind() == OperationKind::Variable).then(|| quote!(mut));
+                    statements.extend(quote! {
+                        #[allow(non_snake_case, unused_mut)]
+                        let #mutable #name: #ty = #value;
+                    });
                 }
                 OperationKind::If => {
                     let condition = expression(self.operand(statement, 0)?)?;
@@ -127,6 +203,7 @@ impl<'a> Generator<'a> {
                         self.statement_block(
                             &mut region.blocks().flat_map(|block| block.operations()),
                             context,
+                            before_result,
                         )
                     });
                     let yes = branches.next().ok_or("missing if body")??;
@@ -152,7 +229,8 @@ impl<'a> Generator<'a> {
                             __xr_model.into_snapshot().into_iter()
                         })
                     };
-                    let body = self.statements_in(statement, context)?;
+                    let body =
+                        self.statement_block(&mut statement.children(), context, before_result)?;
                     let item = parameter_ident(statement.attr("item")?);
                     let index = statement.attr("index")?;
                     if index.is_empty() {
@@ -454,7 +532,13 @@ impl<'a> Generator<'a> {
                             xrack_syntax::builtins::ModelEditKind::Clear => "Clear",
                         }
                     );
-                    let model = expression(self.operand(statement, 0)?)?;
+                    let source = self.operand(statement, 0)?;
+                    let model = if source.kind() == OperationKind::Variable {
+                        let name = parameter_ident(source.attr("name")?);
+                        quote!(#name.clone())
+                    } else {
+                        expression(source)?
+                    };
                     let arguments = (1..statement.operand_count())
                         .map(|index| expression(self.operand(statement, index)?))
                         .collect::<Result<Vec<_>, _>>()?;

@@ -1,4 +1,5 @@
 exports_files([
+    ".bazelversion",
     "Cargo.Bazel.lock",
     "Cargo.toml",
     "Cargo.lock",

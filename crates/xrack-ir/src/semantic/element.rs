@@ -160,8 +160,37 @@ pub(super) fn element<'a>(
         };
         LoweredElementKind::Builtin(kind)
     };
+    let nonvisual = instance && scope.owners[owner].nonvisual;
+    if nonvisual {
+        if id.is_none()
+            || repeat.is_some()
+            || condition.is_some()
+            || scope.containing_repeat(owner).is_some()
+        {
+            return fail(
+                span,
+                "Object requires a named instance outside a view condition or loop",
+            );
+        }
+        for member in members {
+            match member {
+                Member::Binding(binding)
+                    if scope.owners[owner]
+                        .properties
+                        .contains_key(binding.name.as_str()) => {}
+                Member::Handler(_) => {}
+                _ => {
+                    return fail(
+                        member.span(),
+                        "Object instances accept only declared inputs and callback handlers",
+                    );
+                }
+            }
+        }
+    }
     lowered.push(LoweredMember::BeginElement {
         kind: element_kind,
+        nonvisual,
         delegate,
         id,
         key: owner.into(),
@@ -437,6 +466,12 @@ pub(super) fn element<'a>(
                     })?;
                 if !handlers.insert(&h.name) {
                     return fail(h.span, "duplicate instance callback handler");
+                }
+                if info.signature.method {
+                    return fail(
+                        h.span,
+                        "a function has a fixed implementation and cannot be overridden",
+                    );
                 }
                 let mut callback = lower_callable(info, Some(h), scope, owner)?;
                 callback.span = h.span;

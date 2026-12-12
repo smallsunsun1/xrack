@@ -2,7 +2,7 @@ import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSp
     GameSpawnSnapshot, GameSpawnSnapshotRow, SpawnExitReason } from "../../crates/xrack/ui/spawn_pool.xr";
 import { GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
 
-import { PrismPiece, PrismTile } from "prism-pieces.xr";
+import { PrismPiece, PrismTile, ArcBadge, SunBadge, NovaBadge, ArcFocus, SunFocus, NovaFocus } from "prism-pieces.xr";
 
 struct PrismLight { unlit: bool }
 
@@ -20,7 +20,11 @@ export component PrismLink inherits Window {
     out property <int> stage <- Math.min(3, root.pairs / 3 + 1);
     out property <bool> complete <- root.pairs == 9;
     out property <bool> linking <- root.queued == 2;
-    out property <string> chosen <- root.first.kind;
+    out property <string> chosen <- pool.kind-of(root.selected);
+    out property <int> badge-loads;
+    out property <int> badge-unloads;
+    out property <int> focus-loads;
+    out property <int> focus-unloads;
     out property <int> spawned-count;
     out property <int> collected;
     out property <[GameSpawnSlot]> prisms <- pool.slots;
@@ -225,8 +229,21 @@ export component PrismLink inherits Window {
         }
     }
 
+    // One selection owns one pair of visual components. An invalid handle
+    // resolves to the empty source, even if its slot has already been reused.
+    highlight := Loader3D {
+        source <- root.chosen;
+        position <- root.first.position;
+        loaded => { root.focus-loads += 1; }
+        unloaded => { root.focus-unloads += 1; }
+        arc := ArcFocus { progress <- root.lift; }
+        sun := SunFocus { progress <- root.lift; }
+        nova := NovaFocus { progress <- root.lift; }
+    }
+
     board := SceneView3D {
         model <- assembly.scene-model;
+        Node3D { scene-model <- highlight.scene-model; }
         x: 20px; y: 72px; width: 608px; height: 392px; scene-background: #101b32;
         camera: "eye"; ambient-intensity: 0.76; scene-tone-map: none; multisampling: true;
         eye := Camera3D { position: Point3D.new(0, 8.34, 6); look-at-point: Point3D.new(0, 0.34, 0); orthographic-height: 5.24; }
@@ -281,6 +298,15 @@ export component PrismLink inherits Window {
                     root.select-piece(target);
                 }
             }
+        }
+        badge := Loader {
+            x: 198px; y: 244px; width: 76px; height: 32px;
+            source <- root.chosen;
+            loaded => { root.badge-loads += 1; }
+            unloaded => { root.badge-unloads += 1; }
+            arc := ArcBadge {}
+            sun := SunBadge {}
+            nova := NovaBadge {}
         }
         Text { x: 23px; y: 244px; font-weight: 720; font-size: 28px; text <- root.status;
             color <- root.mismatch ? #ffbc72 : root.complete ? #54e7cb : #edf5ff; }

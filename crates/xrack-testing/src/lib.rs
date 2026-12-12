@@ -16,8 +16,10 @@ use xrack_runtime::{
     TextCommand,
 };
 
+mod batch;
 mod pointer;
 mod scenario;
+pub use batch::UiBatch;
 pub use pointer::{ContactButton, ContactPhase, PointerDevice, PointerStep};
 pub use scenario::{Failure, Key, Report, Scenario, Step, value_json};
 
@@ -94,22 +96,44 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             now,
             pointers: Default::default(),
         };
-        driver.dispatch_loader_events();
-        if driver.component.scene_dirty() {
-            driver.prepare();
-        }
+        driver.settle_lifecycle();
         driver.sync_timers();
         driver
     }
 
-    fn dispatch_loader_events(&mut self) {
+    fn settle_lifecycle(&mut self) {
         let _focus = self.focus_requests.enter();
-        xrack_runtime::dispatch_loader_events(&mut self.component, self.frame.scene());
-        self.input.apply_focus_requests(
-            self.frame.scene(),
-            self.frame.layout(),
-            self.focus_requests.drain(),
-        );
+        let _scroll = self.scroll_requests.enter();
+        let settled = xrack_runtime::settle_scene(|pass| {
+            if pass != 0 {
+                self.prepare();
+            }
+            let delivered = self
+                .session
+                .dispatch_component_events(&mut self.component, self.frame.scene());
+            self.input.apply_focus_requests(
+                self.frame.scene(),
+                self.frame.layout(),
+                self.focus_requests.drain(),
+            );
+            delivered && !self.component.scene_dirty()
+        });
+        if !settled && self.component.scene_dirty() {
+            // Publish the latest values even if a feedback loop used up the
+            // budget. Leave notification delivery pending for the next tick.
+            self.prepare();
+        }
+    }
+
+    /// Whether a chain of synchronous lifecycle handlers exceeded this
+    /// update's budget. Calling finish_loader_frame resumes it.
+    pub fn has_pending_commit(&self) -> bool {
+        self.session.has_pending_commit()
+    }
+
+    fn prepare_and_settle(&mut self) {
+        self.prepare();
+        self.settle_lifecycle();
     }
 
     fn prepare(&mut self) {
@@ -192,8 +216,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     fn refresh(&mut self) {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
-        self.prepare();
-        self.dispatch_loader_events();
+        self.prepare_and_settle();
         let scrolled = self
             .input
             .take_scroll_events(self.frame.scene(), self.frame.layout());
@@ -203,7 +226,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             self.scroll_requests.drain_pending(),
             |_, _| None,
         ) {
-            self.prepare();
+            self.prepare_and_settle();
         }
         self.session
             .sync_observers(&self.frame, &self.input, self.now);
@@ -211,7 +234,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             event.apply(&mut self.component, self.frame.scene());
         }
         if self.component.scene_dirty() {
-            self.prepare();
+            self.prepare_and_settle();
         }
         self.input.apply_focus_requests(
             self.frame.scene(),
@@ -219,24 +242,16 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             self.focus_requests.drain(),
         );
         if self.sync_direct_pointers() {
-            self.prepare();
+            self.prepare_and_settle();
         }
     }
 
     pub fn finish_loader_frame(&mut self) -> bool {
-        if !xrack_runtime::finish_loader_frame(self.frame.scene()) {
+        if !self.has_pending_commit() && !xrack_runtime::finish_loader_frame(self.frame.scene()) {
             return false;
         }
         self.refresh();
-        self.dispatch_loader_events();
         true
-    }
-
-    pub fn update(&mut self, update: impl FnOnce(&mut C)) {
-        let _focus = self.focus_requests.enter();
-        let _scroll = self.scroll_requests.enter();
-        update(&mut self.component);
-        self.refresh();
     }
 
     /// Dispatch capture and bubble key events through the focused scene route.
@@ -282,14 +297,17 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     }
 
     pub fn scroll(&mut self, id: &str, delta: Point) -> bool {
-        let point = self.point_at(&self.path(id));
-        self.scroll_at(point, delta)
+        self.batch(|batch| batch.scroll(id, delta))
+    }
+
+    fn apply_scroll(&mut self, point: Point, delta: Point) -> bool {
+        self.input
+            .pointer_move(self.frame.scene(), self.frame.layout(), point);
+        self.input.scroll_wheel(self.frame.layout(), delta, false)
     }
 
     pub fn scroll_at(&mut self, point: Point, delta: Point) -> bool {
-        self.input
-            .pointer_move(self.frame.scene(), self.frame.layout(), point);
-        let moved = self.input.scroll_wheel(self.frame.layout(), delta, false);
+        let moved = self.apply_scroll(point, delta);
         if moved {
             self.refresh();
         }
@@ -853,7 +871,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
                     self.frame.layout(),
                     [target.scroll_request()],
                 ) {
-                    self.prepare();
+                    self.prepare_and_settle();
                 }
                 if self.input.begin_table_edit_target(
                     self.frame.scene(),
@@ -1099,4 +1117,98 @@ fn find_path(
         return Err(TargetError::Ambiguous(description));
     }
     found.ok_or(TargetError::Missing(description))
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    use xrack_runtime::SceneDelegateCommit;
+
+    #[derive(Default)]
+    struct Probe {
+        dirty: Rc<Cell<bool>>,
+        delivered: Rc<Cell<usize>>,
+        count: usize,
+    }
+    impl Component for Probe {
+        fn render(&self) -> Node {
+            self.dirty.set(false);
+            let mut root = Node::new(ItemKind::Window, None);
+            for expected in self.delivered.get()..self.count.min(self.delivered.get() + 2) {
+                let dirty = self.dirty.clone();
+                let delivered = self.delivered.clone();
+                root.push_scene_delegate_commit(SceneDelegateCommit::delivery(move || {
+                    if delivered.get() != expected {
+                        return false;
+                    }
+                    delivered.set(expected + 1);
+                    dirty.set(true);
+                    true
+                }));
+            }
+            root
+        }
+        fn scene_dirty(&self) -> bool {
+            self.dirty.get()
+        }
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn dirty_callback_resumes_delivery_on_the_reprepared_scene() {
+        let mut driver = UiDriver::headless(
+            Probe {
+                count: 2,
+                ..Default::default()
+            },
+            Size::new(50., 50.),
+        );
+        assert_eq!(driver.component().delivered.get(), 2);
+        driver.update(|probe| probe.count = 4);
+        assert_eq!(driver.component().delivered.get(), 4);
+        assert!(!driver.component().scene_dirty());
+        assert!(!driver.finish_loader_frame());
+    }
+
+    #[test]
+    fn a_dirty_layout_without_a_dispatch_does_not_schedule_loader_frames() {
+        struct UnstableLayout;
+        impl Component for UnstableLayout {
+            fn render(&self) -> Node {
+                Node::new(ItemKind::Window, None)
+            }
+            fn scene_dirty(&self) -> bool {
+                true
+            }
+            fn dispatch(&mut self, _: &str, _: &str) -> bool {
+                false
+            }
+        }
+
+        let mut driver = UiDriver::headless(UnstableLayout, Size::new(50., 50.));
+        assert!(!driver.has_pending_commit());
+        assert!(!driver.finish_loader_frame());
+    }
+
+    #[test]
+    fn a_long_chain_yields_and_resumes_without_dropping_or_replaying_commits() {
+        let mut driver = UiDriver::headless(
+            Probe {
+                count: 20,
+                ..Default::default()
+            },
+            Size::new(50., 50.),
+        );
+        assert!(driver.has_pending_commit());
+        assert_eq!(driver.component().delivered.get(), 8);
+        assert!(driver.finish_loader_frame());
+        assert_eq!(driver.component().delivered.get(), 16);
+        assert!(driver.finish_loader_frame());
+        assert_eq!(driver.component().delivered.get(), 20);
+        assert!(!driver.has_pending_commit());
+        assert!(!driver.finish_loader_frame());
+    }
 }

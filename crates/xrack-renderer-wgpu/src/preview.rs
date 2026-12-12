@@ -4288,15 +4288,16 @@ impl PreviewScene {
     }
 
     fn settle_frame(&mut self, renderer: &mut Renderer, animated: bool) -> PreparedFrame {
-        const MAX_SETTLING_PASSES: usize = 8;
         let mut prepared = self.prepare_frame(renderer, animated);
-        let (mut scene, mut layout) = prepared.parts();
         self.reconcile_preview_frame(&prepared);
-        let deliveries = self.input.take_scroll_events(scene, layout);
+        let deliveries = self
+            .input
+            .take_scroll_events(prepared.scene(), prepared.layout());
         // Layout reads can invalidate bindings. Bound the settling loop for
         // scenes that use their own measured size to drive their constraints.
         let mut previous = self.frame.as_ref().map(|frame| frame.scene().clone());
-        for pass in 0..MAX_SETTLING_PASSES {
+        let settled = xrack_runtime::settle_scene(|pass| {
+            let (mut scene, mut layout) = prepared.parts();
             if self.input.apply_pending_scroll_requests(
                 scene,
                 layout,
@@ -4309,14 +4310,9 @@ impl PreviewScene {
             }
             self.session
                 .sync_observers(&prepared, &self.input, self.clock + self.sampled_at);
-            // Handlers can invalidate the scene between queued events. Schedule
-            // another frame if a delivery is interrupted on the final pass.
-            if !self.component.scene_dirty()
-                && !xrack_runtime::dispatch_loader_events(&mut self.component, scene)
-                && pass + 1 == MAX_SETTLING_PASSES
-            {
-                self.loader_redraw = true;
-            }
+            let delivered = self
+                .session
+                .dispatch_component_events(&mut self.component, scene);
             let mut changed = self.apply_window_commands();
             changed |= animated && self.sync_window_effects(&prepared);
             if animated {
@@ -4360,14 +4356,15 @@ impl PreviewScene {
                     changed |= event.apply(&mut self.component, scene);
                 }
             }
-            if !changed && !self.component.scene_dirty() && self.scroll.is_empty() {
-                break;
+            if delivered && !changed && !self.component.scene_dirty() && self.scroll.is_empty() {
+                return true;
             }
             previous = Some(scene.clone());
             prepared = self.prepare_frame(renderer, animated);
-            (scene, layout) = prepared.parts();
             self.reconcile_preview_frame(&prepared);
-        }
+            false
+        });
+        self.loader_redraw |= !settled && self.session.has_pending_commit();
         prepared
     }
 
