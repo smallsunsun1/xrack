@@ -693,7 +693,7 @@ mod tests {
             fn render(&self) -> Node {
                 let mut node = Node::hidden();
                 node.properties
-                    .insert("appearance".into(), self.0.color_scheme().into());
+                    .insert("appearance", self.0.color_scheme().into());
                 node
             }
 

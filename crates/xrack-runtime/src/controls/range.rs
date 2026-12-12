@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{LayoutDirection, Node, Orientation, Property, Value};
 use std::{fmt, rc::Rc};
 
@@ -335,11 +336,11 @@ pub struct SliderRange {
 impl SliderRange {
     pub fn from_node(node: &Node) -> Self {
         Self::new(
-            node.number("minimum").unwrap_or(0.0),
-            node.number("maximum").unwrap_or(100.0),
-            node.number("value").unwrap_or(0.0),
+            node.number(Prop::MINIMUM).unwrap_or(0.0),
+            node.number(Prop::MAXIMUM).unwrap_or(100.0),
+            node.number(Prop::VALUE).unwrap_or(0.0),
             node.number("step").unwrap_or(1.0),
-            node.kind == ItemKind::Dial && node.boolean("wrap", false),
+            node.kind == ItemKind::Dial && node.boolean(Prop::WRAP, false),
             match node.properties.get("snap-mode") {
                 Some(Value::ScrollSnapMode(mode)) => *mode,
                 _ => ScrollSnapMode::None,
@@ -504,8 +505,8 @@ impl ProgressRange {
 
     pub fn from_node(node: &Node) -> Self {
         Self::new(
-            node.number("minimum").unwrap_or(0.0),
-            node.number("maximum").unwrap_or(1.0),
+            node.number(Prop::MINIMUM).unwrap_or(0.0),
+            node.number(Prop::MAXIMUM).unwrap_or(1.0),
             node.number("progress").unwrap_or(0.0),
         )
     }
@@ -539,7 +540,7 @@ impl ScrollBarRange {
         Self::new(
             node.number("position").unwrap_or_default(),
             node.number("size").unwrap_or(Self::DEFAULT_SIZE),
-            node.number("step-size").unwrap_or(Self::DEFAULT_STEP),
+            node.number(Prop::STEP_SIZE).unwrap_or(Self::DEFAULT_STEP),
         )
     }
 

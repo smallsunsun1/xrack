@@ -894,8 +894,9 @@ class XRackSurfaceView @JvmOverloads constructor(
             y += contact.origin[1] - contact.startY
         }
         val scroll = contact?.takeIf { it.sharing }
+        val ageMillis = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
         val request = nativeContact(token, phase.code, id, x / density, y / density,
-            event.getToolType(index) != MotionEvent.TOOL_TYPE_MOUSE, scroll?.output)
+            event.getToolType(index) != MotionEvent.TOOL_TYPE_MOUSE, scroll?.output, ageMillis)
         if (token == handle && surfaceAttached) {
             when (request) {
                 1 -> editor.dismissKeyboardForScroll()
@@ -1176,6 +1177,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeSubmittedFrameCount(handle: Long): Long
     private external fun nativeContact(
         handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean, scroll: FloatArray?,
+        ageMillis: Long,
     ): Int
     private external fun nativeTouchScrollPolicy(handle: Long, id: Int): Int
     private external fun nativeSetTouchScrollAxes(handle: Long, id: Int, axes: Int)

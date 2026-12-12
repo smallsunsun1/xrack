@@ -533,6 +533,11 @@ impl<'m> OperationRef<'m> {
         self.raw.ptr as usize
     }
 
+    pub(crate) fn parent(self) -> Option<Self> {
+        // The ancestor belongs to the same borrowed module as this operation.
+        Self::from_raw(unsafe { ffi::mlirOperationGetParentOperation(self.raw) })
+    }
+
     fn from_raw(raw: ffi::MlirOperation) -> Option<Self> {
         (!raw.ptr.is_null()).then_some(Self {
             raw,

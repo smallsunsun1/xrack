@@ -1,3 +1,4 @@
+use crate::PropertyId as Prop;
 use crate::table_clipboard::{MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_CELLS};
 use crate::{
     ChangeSignal, ControlAction, KeyModifiers, ListModel, Node, RowKey, TableColumnOrder,
@@ -1319,7 +1320,7 @@ impl TableSelection {
             .table_header
             .as_ref()
             .map_or(0, |header| header.columns.len());
-        let multiple = table.boolean("multi-select", false);
+        let multiple = table.boolean(Prop::MULTI_SELECT, false);
         if multiple && table.boolean("drag-select", false) {
             table.set_table_selection_drag(Some(self.drag_handle().clone()));
         }
@@ -1333,9 +1334,9 @@ impl TableSelection {
 
     #[doc(hidden)]
     pub fn populate_list_scene(&self, list: &mut Node, model: &impl ListModel) {
-        let multiple = list.boolean("multi-select", false);
+        let multiple = list.boolean(Prop::MULTI_SELECT, false);
         let current = list
-            .int("current-index")
+            .int(Prop::CURRENT_INDEX)
             .and_then(|index| usize::try_from(index).ok());
         let snapshot = self.snapshot(model, current, SelectionTarget::Rows, 0, multiple);
         list.table_selection = multiple.then(|| Box::new(snapshot));
@@ -1366,7 +1367,7 @@ impl TableSelection {
             let row_count = rows.row_count();
             let options = options()?;
             if options.target != table.selection_target()
-                || options.multiple != table.boolean("multi-select", false)
+                || options.multiple != table.boolean(Prop::MULTI_SELECT, false)
                 || reads.changed()
             {
                 return Ok(None);

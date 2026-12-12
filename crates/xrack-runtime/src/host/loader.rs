@@ -2,7 +2,7 @@ use crate::ItemKind;
 use crate::{Component, Node, Property, RowKey};
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     ops::Deref,
     rc::{Rc, Weak},
@@ -123,6 +123,8 @@ struct PendingBuild {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct LoaderSlot {
+    #[doc(hidden)]
+    pub lifecycle: LoaderLifecycle,
     instance: RefCell<Option<(usize, Rc<dyn Any>)>>,
     pending: RefCell<Option<(usize, PendingBuild)>>,
     mounted: Property<Option<usize>>,
@@ -533,6 +535,67 @@ impl Default for LoaderMount {
     }
 }
 
+/// Commit visual and spatial loader changes through the same delivery path.
+/// Only slots with an unloaded handler need this history.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct LoaderLifecycle(OnceCell<Rc<LoaderHistory>>);
+
+#[derive(Default)]
+struct LoaderHistory {
+    prepared: Cell<Option<RowKey>>,
+    committed: Cell<Option<RowKey>>,
+}
+
+impl LoaderLifecycle {
+    // Preparing a scene can be speculative. A request that never reached a
+    // committed scene must not produce an unload. Keep only weak references.
+    fn transition(&self, mount: Option<&LoaderMount>) -> Option<impl Fn() -> bool + 'static> {
+        let history = self.0.get_or_init(Rc::default);
+        let key = mount.map(|item| item.key);
+        history.prepared.set(key);
+        if history.committed.get() == key {
+            return None;
+        }
+        let target = mount.map(LoaderMount::downgrade);
+        let history = Rc::downgrade(history);
+        Some(move || {
+            let Some(history) = history.upgrade() else {
+                return false;
+            };
+            if history.prepared.get() != key
+                || history.committed.get() == key
+                || target
+                    .as_ref()
+                    .is_some_and(|mount| mount.resolve().is_none())
+            {
+                return false;
+            }
+            // Report the outgoing mount first. If the handler dirties the
+            // scene, delivery resumes against the new selection on the next
+            // commit, never publishing an intermediate mount.
+            if history.committed.take().is_some() {
+                return true;
+            }
+            history.committed.set(key);
+            false
+        })
+    }
+
+    pub fn watch_loader(&self, node: &mut Node) {
+        let mount = loader_child(node);
+        if let Some(deliver) = self.transition(mount.as_ref()) {
+            node.push_scene_delegate_commit(crate::SceneDelegateCommit::loader_unload(deliver));
+        }
+    }
+}
+
+fn loader_child(node: &Node) -> Option<LoaderMount> {
+    node.children
+        .iter()
+        .find_map(|candidate| candidate.children.first()?.loader_mount())
+}
+
 /// Deferred work and a pending mount notification for a nonvisual 3D loader.
 #[doc(hidden)]
 #[derive(Default)]
@@ -553,6 +616,23 @@ impl SceneLoaderRegistration {
         Self {
             frame: None,
             mount: Some(mount),
+        }
+    }
+
+    pub fn watch_unload(
+        &self,
+        node: &mut Node,
+        lifecycle: &LoaderLifecycle,
+        unloaded: impl Fn() + 'static,
+    ) {
+        if let Some(deliver) = lifecycle.transition(self.mount.as_ref()) {
+            node.push_scene_delegate_commit(crate::SceneDelegateCommit::delivery(move || {
+                if !deliver() {
+                    return false;
+                }
+                unloaded();
+                true
+            }));
         }
     }
 
@@ -597,18 +677,20 @@ pub fn dispatch_loader_events(ui: &mut (impl Component + ?Sized), scene: &Node) 
         path: &mut Vec<usize>,
     ) -> bool {
         for commit in node.scene_delegate_commits() {
-            while commit.deliver_one() {
+            while let Some(event) = commit.deliver_one() {
+                if matches!(
+                    event,
+                    crate::scene3d::hierarchy::delegate_events::CommitEvent::LoaderUnloaded
+                ) {
+                    ui.dispatch_at(scene, path, "unloaded");
+                }
                 if ui.scene_dirty() {
                     return false;
                 }
             }
         }
         if node.kind == ItemKind::Loader
-            && node
-                .children
-                .iter()
-                .find_map(|candidate| candidate.children.first()?.loader_mount())
-                .is_some_and(|mount| mount.state.pending.replace(false))
+            && loader_child(node).is_some_and(|mount| mount.state.pending.replace(false))
         {
             ui.dispatch_at(scene, path, "loaded");
             if ui.scene_dirty() {
@@ -655,6 +737,32 @@ pub fn loader_candidate_scene(children: Vec<Node>) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unloads_only_follow_committed_mounts_and_stale_preparations_cannot_replay() {
+        let lifecycle = LoaderLifecycle::default();
+        let first = LoaderMount::default();
+        let second = LoaderMount::default();
+        let discarded = lifecycle.transition(Some(&first)).unwrap();
+        let now = lifecycle.transition(Some(&second)).unwrap();
+        assert!(!discarded());
+        assert!(!now()); // First committed mount.
+        assert!(lifecycle.transition(Some(&second)).is_none());
+
+        let stale_empty = lifecycle.transition(None).unwrap();
+        let switching = lifecycle.transition(Some(&first)).unwrap();
+        assert!(!stale_empty());
+        assert!(switching()); // The second mount left.
+        // Simulate a callback abandoning the replacement before its load.
+        assert!(lifecycle.transition(None).is_none());
+        assert!(!switching());
+        assert!(!stale_empty());
+        let fresh = lifecycle.transition(Some(&first)).unwrap();
+        assert!(!fresh());
+        let removed = lifecycle.transition(None).unwrap();
+        assert!(removed());
+        assert!(!removed());
+    }
 
     #[test]
     fn switching_candidates_releases_previous_storage() {

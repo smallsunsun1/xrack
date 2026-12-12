@@ -6,7 +6,8 @@ export struct GameSpawnSlot {
     center: point2d, position: point3d, orientation: quaternion3d,
 }
 export struct GameSpawnSnapshotRow { kind: string, deadline: int, pose: GameSpawnPose }
-export struct GameSpawnSnapshot { tick: int, rows: [GameSpawnSnapshotRow], free: [int] }
+export struct GameSpawnSnapshot { tick: int, rows: [GameSpawnSnapshotRow], free: [int], queued: [int] }
+export enum SpawnExitReason { Released, Queued, Expired, Cleared }
 export enum SpawnSensorSpace { Planar, Spatial }
 export enum SpawnSensorShape { Sphere, Box, Capsule }
 export struct GameSpawnSensorVolume {
@@ -25,11 +26,29 @@ struct SpawnSensorBody {
 
 export component GameSpawnPool inherits Rectangle {
     out property <[GameSpawnSlot]> slots;
+    // Slots retain their row keys across reuse. A delegate needs a different
+    // lifetime, from one successful spawn to that ticket's retirement.
+    out property <[GameSpawnHandle]> instances;
     out property <int> capacity <- Model.count(root.slots);
     out property <int> available <- Model.count(root.free);
     out property <int> active-count <- root.capacity - root.available;
     out property <int> tick: 0;
 
+    out property <int> queued-count;
+
+    // Listeners see the committed batch. They can queue or cancel a future
+    // release, but cannot mutate the current batch by re-entering a mutator.
+    callback spawned(entity: GameSpawnSlot);
+    callback despawned(entity: GameSpawnSlot, reason: SpawnExitReason);
+    callback restored();
+
+    private property <bool> notifying;
+    private property <bool> batching;
+    private property <bool> valid-batch;
+    private property <[GameSpawnHandle]> created;
+    private property <[GameSpawnSlot]> retired;
+    private property <[int]> pending-tickets;
+    private property <[int]> staged-queued;
     private property <[int]> free;
     private property <[GameSpawnHandle]> expired;
     private property <[GameSpawnSnapshotRow]> snapshot-rows;
@@ -65,43 +84,117 @@ export component GameSpawnPool inherits Rectangle {
         row.active ? GameSpawnHandle { slot: slot, ticket: row.ticket } : root.invalid
     }
 
+    pure function instance-at(index: int) -> GameSpawnHandle {
+        Model.at(root.instances, index, root.invalid)
+    }
+
+    pure function instance-index(handle: GameSpawnHandle) -> int {
+        // Slots are bounded by capacity. Tickets may exceed float precision.
+        let index = Model.nearest-index(root.instances, "slot", handle.slot);
+        let found = root.instance-at(index);
+        handle.ticket > 0 && found.slot == handle.slot && found.ticket == handle.ticket ? index : -1
+    }
+
+    pure function is-queued(handle: GameSpawnHandle) -> bool {
+        handle.ticket > 0 && Model.at(root.pending-tickets, handle.slot, 0) == handle.ticket
+    }
+
+    callback queue-release(handle: GameSpawnHandle) -> bool => {
+        let entity = root.get(handle);
+        let accepted = entity.active && !root.is-queued(handle);
+        if accepted {
+            Model.set(root.pending-tickets, handle.slot, handle.ticket);
+            root.queued-count += 1;
+        }
+        accepted
+    }
+
+    callback cancel-release(handle: GameSpawnHandle) -> bool => {
+        let accepted = root.is-queued(handle);
+        if accepted {
+            Model.set(root.pending-tickets, handle.slot, 0);
+            root.queued-count -= 1;
+        }
+        accepted
+    }
+
     callback reserve(capacity: int) -> bool;
     reserve(capacity) => {
         let current = root.capacity;
-        let accepted = capacity >= current && capacity <= root.max-capacity;
+        let accepted = !root.notifying && capacity >= current && capacity <= root.max-capacity;
         if accepted {
             for offset in capacity - current {
                 Model.append(root.slots, GameSpawnSlot { slot: current + offset, ..root.vacant });
                 Model.append(root.free, capacity - offset - 1);
+                Model.append(root.pending-tickets, 0);
             }
         }
         accepted
+    }
+
+    pure function valid-request(request: GameSpawnRequest) -> bool {
+        request.kind != "" && request.lifetime >= 0 && request.lifetime <= root.largest-tick - root.tick
+            && root.valid-pose(request.pose)
     }
 
     callback spawn(request: GameSpawnRequest) -> GameSpawnHandle;
     spawn(request) => {
         let free-index = root.available - 1;
         let slot = Model.at(root.free, free-index, -1);
-        let accepted = slot >= 0 && request.kind != "" && request.lifetime >= 0
-            && request.lifetime <= root.largest-tick - root.tick && root.last-ticket < root.largest-tick
-            && root.valid-pose(request.pose);
+        let accepted = !root.notifying && slot >= 0 && root.last-ticket < root.largest-tick && root.valid-request(request);
         if accepted {
             Model.remove(root.free, free-index);
             root.last-ticket += 1;
             let deadline = request.lifetime == 0 ? 0 : root.tick + request.lifetime;
-            Model.set(root.slots, slot, GameSpawnSlot {
+            let entity = GameSpawnSlot {
                 slot: slot, ticket: root.last-ticket, kind: request.kind, active: true, deadline: deadline,
                 center: request.pose.center, position: request.pose.position, orientation: request.pose.orientation,
-            });
+            };
+            Model.set(root.slots, slot, entity);
+            Model.append(root.instances, GameSpawnHandle { slot: slot, ticket: entity.ticket });
             if deadline > 0 && (root.next-deadline == 0 || deadline < root.next-deadline) { root.next-deadline = deadline; }
+            if !root.batching {
+                root.notifying = true;
+                root.spawned(entity);
+                root.notifying = false;
+            }
         }
         accepted ? GameSpawnHandle { slot: slot, ticket: root.last-ticket } : root.invalid
+    }
+
+    // Validate the entire formation before consuming any slots or tickets.
+    callback spawn-batch(requests: [GameSpawnRequest]) -> [GameSpawnHandle] => {
+        let count = Model.count(requests);
+        let possible = !root.notifying && count > 0 && count <= root.available
+            && count <= root.largest-tick - root.last-ticket;
+        if possible {
+            root.valid-batch = true;
+            for request in requests {
+                if !root.valid-request(request) { root.valid-batch = false; }
+            }
+            if root.valid-batch {
+                root.batching = true;
+                for request in requests {
+                    let handle = root.spawn(request);
+                    Model.append(root.created, handle);
+                }
+                root.batching = false;
+            }
+        }
+        let batch = root.created;
+        root.created = [];
+        if !Model.is-empty(batch) {
+            root.notifying = true;
+            for handle in batch { root.spawned(root.get(handle)); }
+            root.notifying = false;
+        }
+        batch
     }
 
     callback move(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool;
     move(handle, pose) => {
         let prior = root.get(handle);
-        let accepted = prior.active && root.valid-pose(pose);
+        let accepted = !root.notifying && prior.active && root.valid-pose(pose);
         if accepted {
             Model.set(root.slots, handle.slot, GameSpawnSlot {
                 center: pose.center, position: pose.position, orientation: pose.orientation, ..prior
@@ -113,20 +206,64 @@ export component GameSpawnPool inherits Rectangle {
     callback release(handle: GameSpawnHandle) -> bool;
     release(handle) => {
         let prior = root.get(handle);
-        if prior.active {
+        let accepted = !root.notifying && prior.active;
+        if accepted {
+            root.cancel-release(handle);
             Model.set(root.slots, handle.slot, GameSpawnSlot { slot: handle.slot, ..root.vacant });
             Model.append(root.free, handle.slot);
+            if root.batching { Model.append(root.retired, prior); }
+            else {
+                Model.remove(root.instances, root.instance-index(handle));
+                root.notifying = true;
+                root.despawned(prior, SpawnExitReason::Released);
+                root.notifying = false;
+            }
         }
-        prior.active
+        accepted
+    }
+
+    callback finish-retirements(reason: SpawnExitReason) => {
+        if root.batching {
+            root.batching = false;
+            // Remove back to front so all remaining rows retain their keys
+            // and relative order, even when an entire wave retires at once.
+            let count = Model.count(root.instances);
+            if root.active-count == 0 { Model.clear(root.instances); }
+            else if !Model.is-empty(root.retired) {
+                for offset in count {
+                    let index = count - offset - 1;
+                    let entity = root.get(root.instance-at(index));
+                    if !entity.active { Model.remove(root.instances, index); }
+                }
+            }
+            root.notifying = true;
+            for row in root.retired { root.despawned(row, reason); }
+            root.retired = [];
+            root.notifying = false;
+        }
+    }
+
+    callback flush-releases() -> int => {
+        let count = root.notifying ? 0 : root.queued-count;
+        if count > 0 {
+            root.batching = true;
+            for index in root.capacity {
+                let ticket = Model.at(root.pending-tickets, index, 0);
+                if ticket > 0 { root.release(GameSpawnHandle { slot: index, ticket: ticket }); }
+            }
+            root.finish-retirements(SpawnExitReason::Queued);
+        }
+        count
     }
 
     callback advance(ticks: int) -> [GameSpawnHandle];
     advance(ticks) => {
-        if ticks > 0 {
+        if !root.notifying && ticks > 0 {
             root.tick += Math.min(ticks, root.largest-tick - root.tick);
         }
-        let due = ticks > 0 && root.next-deadline > 0 && root.next-deadline <= root.tick;
+        let due = !root.notifying && ticks > 0 && root.next-deadline > 0 && root.next-deadline <= root.tick;
         if due {
+            root.batching = true;
             root.next-deadline = 0;
             for index in root.capacity {
                 let row = Model.at(root.slots, index, root.vacant);
@@ -142,30 +279,41 @@ export component GameSpawnPool inherits Rectangle {
             }
         }
         let batch = root.expired;
-        if due { root.expired = []; }
+        if due {
+            root.expired = [];
+            root.finish-retirements(SpawnExitReason::Expired);
+        }
         batch
     }
 
     callback clear() -> int;
     clear => {
-        let count = root.active-count;
-        for index in root.capacity {
-            let row = Model.at(root.slots, index, root.vacant);
-            if row.active { root.release(GameSpawnHandle { slot: row.slot, ticket: row.ticket }); }
+        let count = root.notifying ? 0 : root.active-count;
+        if count > 0 {
+            root.batching = true;
+            for index in root.capacity {
+                let row = Model.at(root.slots, index, root.vacant);
+                if row.active { root.release(GameSpawnHandle { slot: row.slot, ticket: row.ticket }); }
+            }
+            root.next-deadline = 0;
+            root.finish-retirements(SpawnExitReason::Cleared);
         }
-        root.next-deadline = 0;
         count
     }
 
     callback snapshot() -> GameSpawnSnapshot => {
         for row in root.slots {
+            if Model.at(root.pending-tickets, row.slot, 0) > 0 { Model.append(root.staged-queued, row.slot); }
             Model.append(root.snapshot-rows, GameSpawnSnapshotRow {
                 kind: row.kind, deadline: row.deadline,
                 pose: GameSpawnPose { center: row.center, position: row.position, orientation: row.orientation },
             });
         }
         for slot in root.free { Model.append(root.staged-free, slot); }
-        let result = GameSpawnSnapshot { tick: root.tick, rows: root.snapshot-rows, free: root.staged-free };
+        let result = GameSpawnSnapshot {
+            tick: root.tick, rows: root.snapshot-rows, free: root.staged-free, queued: root.staged-queued,
+        };
+        root.staged-queued = [];
         root.snapshot-rows = [];
         root.staged-free = [];
         result
@@ -175,7 +323,8 @@ export component GameSpawnPool inherits Rectangle {
         let capacity = Model.count(state.rows);
         let free-count = Model.count(state.free);
         root.restore-valid = state.tick >= 0 && capacity <= root.max-capacity && free-count <= capacity
-            && capacity - free-count <= root.largest-tick - root.last-ticket;
+            && capacity - free-count <= root.largest-tick - root.last-ticket
+            && Model.count(state.queued) <= capacity - free-count;
         if root.restore-valid {
             root.vacant-count = 0;
             for row in state.rows {
@@ -186,6 +335,13 @@ export component GameSpawnPool inherits Rectangle {
                     : (row.deadline == 0 || row.deadline > state.tick) && root.valid-pose(row.pose));
             }
             root.restore-valid = root.restore-valid && root.vacant-count == free-count;
+            // Active = 0, vacant = 1, queued = 2. Check before consuming the free list.
+            for slot in state.queued {
+                if root.restore-valid {
+                    root.restore-valid = Model.at(root.vacant-slots, slot, -1) == 0;
+                    if root.restore-valid { Model.set(root.vacant-slots, slot, 2); }
+                }
+            }
             for slot in state.free {
                 if root.restore-valid {
                     root.restore-valid = Model.at(root.vacant-slots, slot, 0) == 1;
@@ -198,17 +354,22 @@ export component GameSpawnPool inherits Rectangle {
     }
 
     callback restore(state: GameSpawnSnapshot) -> bool => {
-        let accepted = root.validate-snapshot(state);
+        let accepted = !root.notifying && root.validate-snapshot(state);
         if accepted {
             let old-capacity = root.capacity;
             let capacity = Model.count(state.rows);
             root.next-deadline = 0;
             root.tick = state.tick;
+            Model.clear(root.instances);
+            root.pending-tickets = [];
+            root.queued-count = 0;
             for index in capacity {
+                Model.append(root.pending-tickets, 0);
                 let saved = Model.at(state.rows, index, root.empty-row);
                 let active = saved.kind != "";
                 if active {
                     root.last-ticket += 1;
+                    Model.append(root.instances, GameSpawnHandle { slot: index, ticket: root.last-ticket });
                     if saved.deadline > 0 && (root.next-deadline == 0 || saved.deadline < root.next-deadline) {
                         root.next-deadline = saved.deadline;
                     }
@@ -225,6 +386,10 @@ export component GameSpawnPool inherits Rectangle {
             root.free = root.staged-free;
             root.staged-free = [];
             root.expired = [];
+            for slot in state.queued { root.queue-release(root.handle-at(slot)); }
+            root.notifying = true;
+            root.restored();
+            root.notifying = false;
         }
         accepted
     }

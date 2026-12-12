@@ -729,6 +729,22 @@ fn cooperative_grid_motion_completes_the_clock_and_typed_reroute() {
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
+            r#"import { TrafficCheckp| } from "cooperative_motion.xr"; component App inherits Window {}"#,
+            "TrafficCheckpoint",
+        ),
+        (
+            r#"import { TrafficArchive as Archive } from "cooperative_motion.xr"; component App inherits Window { file := Archive {} callback read() => { file.decode-a| } }"#,
+            "decode-at",
+        ),
+        (
+            r#"import { CooperativeGridMotion as Motion } from "cooperative_motion.xr"; component App inherits Window { nav := Motion {} callback save() => { nav.checkpo| } }"#,
+            "checkpoint",
+        ),
+        (
+            r#"import { CooperativeGridMotion as Motion } from "cooperative_motion.xr"; component App inherits Window { nav := Motion {} callback read() => { nav.can-rest| } }"#,
+            "can-restore",
+        ),
+        (
             r#"import { CooperativeGridMo| } from "cooperative_motion.xr"; component App inherits Window {}"#,
             "CooperativeGridMotion",
         ),
@@ -753,5 +769,50 @@ fn cooperative_grid_motion_completes_the_clock_and_typed_reroute() {
         help["signatures"][0]["label"],
         "reroute(goals: [GridTrafficGoal]) -> bool"
     );
+    let source = r#"import { CooperativeGridMotion as Motion } from "cooperative_motion.xr"; component App inherits Window { nav := Motion {} callback read() => { nav.restore("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "restore(saved: TrafficCheckpoint) -> bool"
+    );
+    let source = r#"import { TrafficArchive as Archive } from "cooperative_motion.xr"; component App inherits Window { file := Archive {} callback read() => { file.decode-at(tokens, "#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "decode-at(tokens: [string], offset: int) -> TrafficCheckpoint"
+    );
+    assert_eq!(help["activeParameter"], 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn inherited_test_case_provides_game_steps_and_named_arguments() {
+    let root = workspace_fixture("game-test-case");
+    std::fs::write(
+        root.join("test_case.xr"),
+        include_str!("../../../xrack/ui/test_case.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("tst_game.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let prefix = r#"import { UiTestCase as Case } from "test_case.xr"; export component Play inherits Case { run => { root."#;
+    for (partial, name, argument) in [
+        ("advance-t", "advance-ticks", "ticks: int"),
+        ("checkp", "checkpoint", "name: string"),
+        ("restore-c", "restore-checkpoint", "name: string"),
+        ("expect-c", "expect-checkpoint", "name: string"),
+    ] {
+        let items = complete_in(&format!("{prefix}{partial}| }} }}"), Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "{name}: {items:?}"
+        );
+        let source = format!("{prefix}{name}(");
+        let help = completion::signature_help(&source, (0, source.len()), Some(&workspace));
+        assert_eq!(
+            help["signatures"][0]["label"],
+            format!("{name}({argument})")
+        );
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

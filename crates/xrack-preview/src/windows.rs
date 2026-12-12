@@ -59,6 +59,21 @@ impl Windows {
         self.manual_steps
     }
 
+    pub(crate) fn timeline_available(&self) -> bool {
+        self.paused
+            && !self.closed()
+            && self.selected.is_none()
+            && self.children.is_empty()
+            && self.root.window_status().minimized != Some(true)
+            && self.dialog.is_none()
+            && self.clipboard.is_none()
+    }
+
+    pub(crate) fn restore_paused_steps(&mut self, steps: u64) {
+        self.set_paused(true);
+        self.manual_steps = steps;
+    }
+
     pub(crate) fn set_paused(&mut self, paused: bool) {
         if self.paused == paused {
             return;

@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{
     Date, ListSelectionKeys, Node, Orientation, Property, TableRows, Time, Value, VecModel,
 };
@@ -432,7 +433,7 @@ impl ListMetrics {
     }
 
     pub fn row_height(node: &Node) -> f32 {
-        Self::clamp_row_height(node.length("row-height").unwrap_or(32.0))
+        Self::clamp_row_height(node.length(Prop::ROW_HEIGHT).unwrap_or(32.0))
     }
 
     pub fn clamp_row_height(height: f32) -> f32 {
@@ -711,7 +712,7 @@ fn standard_list_rows_at<T: Clone + PartialEq>(
             let key = model.row_key(index)?;
             let mut item = Node::new(ItemKind::StandardListItem, None);
             item.set_row_key(Some(key));
-            item.properties.insert("text", label(value).into());
+            item.properties.insert(Prop::TEXT, label(value).into());
             Some(item)
         })
         .collect()
@@ -1193,9 +1194,9 @@ fn projected_table_row(key: RowKey, header: Option<String>) -> Node {
 
 fn projected_table_cell(text: String, editor: Option<TableCellEditor>) -> Node {
     let mut cell = Node::new(ItemKind::TableCell, None);
-    cell.properties.insert("text", text.into());
+    cell.properties.insert(Prop::TEXT, text.into());
     if editor.is_some() {
-        cell.properties.insert("editable", true.into());
+        cell.properties.insert(Prop::EDITABLE, true.into());
         cell.table_cell_editor = editor;
     }
     cell

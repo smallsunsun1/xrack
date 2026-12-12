@@ -35,7 +35,7 @@ def verify_game_starter(package: Path, directory: Path, suffix: str) -> None:
         )
     root = directory / "extension"
     compiler = root / "server" / f"xrackc{suffix}"
-    for game in ("switchyard", "lane-shift", "switchline"):
+    for game in ("switchyard", "lane-shift", "switchline", "passing-bay", "prism-link"):
         scenario = root / "templates" / game / f"{game}.xrtest"
         env = os.environ.copy()
         env.pop("XRACK_IMPORT_PATH", None)
@@ -79,6 +79,9 @@ def main() -> None:
         assert "renderstats3d" in generated["XRack generated types"]
         for path in (
             "node_modules/balanced-match/LICENSE.md",
+            "node_modules/jsonc-parser/lib/umd/main.js",
+            "checkpoint.js",
+            "share/xrack/ui/test_case.xr",
             "node_modules/vscode-languageclient/node.js",
             "game-file.js",
             "game-project.js",
@@ -140,6 +143,11 @@ def main() -> None:
             "templates/lane-shift/lane-shift.xrtest",
             "templates/switchline/switchline.xr",
             "templates/switchline/switchline.xrtest",
+            "templates/passing-bay/passing-bay.xr",
+            "templates/passing-bay/passing-bay.xrtest",
+            "templates/prism-link/prism-link.xr",
+            "templates/prism-link/prism-link.xrtest",
+            "templates/prism-link/prism-pieces.xr",
             "share/xrack/ui/navigation_jump.xr",
             "share/xrack/ui/navigation_character.xr",
             "share/xrack/ui/navigation_navigator.xr",

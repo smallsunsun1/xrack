@@ -169,6 +169,7 @@ rust_test(
         "//crates/xrack:ui/grid_turn_planner.xr",
         "//crates/xrack:ui/grid_turn_stage.xr",
         "//crates/xrack:ui/grid_turn_game.xr",
+        "//crates/xrack:ui/test_case.xr",
         "//crates/xrack:ui/turret.xr",
         "//crates/xrack:ui/biped_gait.xr",
         "//crates/xrack:ui/foot_plant.xr",

@@ -801,6 +801,8 @@ The shared `KeyboardScrollConsumer` fixture exercises the Android outer scroll v
 
 On both hosts, a fling that reaches the XRack viewport's edge after release passes the remaining frame distance and velocity to the parent. This lets the inner viewport use the part of the fling that fits within its range before the parent takes over.
 
+The embedded views estimate scroll velocity from the original touch samples. If the UI thread delivers several moves together, the time spent dragging and any pause before release still count. Android uses [MotionEvent.eventTime](https://developer.android.com/reference/android/view/MotionEvent#getEventTime()) and UIKit uses [UITouch.timestamp](https://developer.apple.com/documentation/uikit/uitouch/timestamp). Custom hosts can pass a monotonic sample time to Rust's `EmbeddedView::touch_at` or the age in seconds to `xrack_view_touch_sample`. The latter can also return the parent velocity at release.
+
 For a SwiftUI page that mixes XRack and native views, use `XRackScrollContainer` around the page content. It hosts the SwiftUI views inside an `XRackScrollView`, so a nested `XRackContent` can share drag distance and fling velocity with the parent. Use `sizeToContent: true` for cards that should grow with their content. The container scrolls vertically by default and also accepts horizontal or both axes. It forwards the parent's locale, layout direction, text size, and color scheme. Apply custom SwiftUI environment modifiers to the views inside the content closure.
 
 ## Input methods in embedded views
@@ -946,13 +948,9 @@ Rust uses `DesktopWindow::set_screen_privacy_enabled` the same system mechanism 
 
 ## Build and publish
 
-### Verify integration from local release packages
+### Build both SDKs locally
 
-Copy the independent Kotlin/Gradle example outside the repository and insert the common UI example above. Environmental execution `gradle -PxrackVersion=X.Y.Z assembleDebug` configured in Android SDK. When authenticating a local temporary package, you can use `-PxrackMavenRepository=<extracted-maven-directory>` to point to the AAR repository and, by `xrackCompilerReleaseBase` to the release directory containing the same version of the compiler archive and SHA-256 files, to support HTTPS or this machine loop HTTP. The AAPK device is used as an example `embedded_android_ui_test --test_arg=--gradle-consumer` to check the reading and writing between the resource, the bi-ABI primary library and the Kotlin host and XRack.
-
-Unpression of iOS SDK ZIP to an independent directory to generate Xcode applications with `make_ios_consumer.py --local-package <extracted-directory> --packaged-sdk --out <app-directory> --version X.Y.Z`. Run `PackagedSDKUITests` to verify the same UI, component update and Swift host reading and writing. Gradle and Xcode both use versions `xrackc` from SDK products, and consumption items can be constructed directly outside the repository.
-
-Builds two SDKs with Bazel on MacOS and compiles a consumption APK that imports Android AAR.
+On macOS, build the Android runtime, its Kotlin consumer and the iOS XCFramework with Bazel. The release packager also includes the compiler in the Swift package.
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -969,11 +967,60 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk --
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
 ```
 
-Normal debugging can be used `--config=android` to build arm64 APK, using `--config=android-x86_64` to build an Intel emulator APK. `//bindings/mobile:android_sdk` Generates the corresponding single ABI AAR, suitable for local incremental development.
+For local development, use `//bindings/mobile:android_sdk` with `--config=android` for arm64 or `--config=android-x86_64` for x86_64. In optimized builds, Bazel runs the Android toolchain's strip tool on a copy of each runtime before assembling the AAR. Keep the original `//bindings/mobile:xrack_mobile_runtime` output for each ABI if you need to symbolize native crash reports.
 
-Build AAR and XCFramework plus `--config=mobile-media` when playing video in embedded view. The subsequent Kotlin and Swift access is the same, and `.xr` resource packs can carry local videos. [Move MediaPlayer Example](../examples/video/MOBILE.md)
+To play videos, add `--config=mobile-media` when building both the AAR and XCFramework. [Mobile MediaPlayer example](../examples/video/MOBILE.md)
 
-Moves to publish with Cargo and VS Code `v<version>` tag. Manually activated **Release XRack Mobile SDKs** will generate actions products. Bazel build product uploads to the same GitHub Release when you are pushing the core tag version of the workspace match. Later, Maven Central published AAR, POM and Gradle scripts, and SwiftPM distribution warehouse published the same version of the quoted binary as the compiler's tag. After publication, two independent consumer validations were used to run the new cache. [Release Workstream](../.github/workflows/release-mobile-sdk.yml)
+### Verify integration from local release packages
+
+Use separate projects outside the repository. Both projects compile [the same UI](../bindings/mobile/verification/sdk_ui) using the compiler supplied for their SDK version. The sample app's version number is independent of the SDK version.
+
+#### Android
+
+Copy [the Gradle consumer](../bindings/mobile/verification/android) to an empty directory and copy the contents of `verification/sdk_ui/` into its `src/main/xr/`. Run the following commands there with Gradle 8.14.9 and JDK 21. Set `version` to the SDK version under test.
+
+```sh
+version=0.13.0
+gradle -PxrackVersion="$version" assembleDebug assembleRelease bundleRelease
+```
+
+For an unpublished SDK, also pass `-PxrackMavenRepository=/absolute/path/to/extracted/maven` and `-PxrackCompilerReleaseBase=http://127.0.0.1:8080`. The compiler server must provide the matching `v<version>/xrackc-<version>-<host>.tar.gz` and `.sha256` files. The downloader accepts HTTPS and loopback HTTP.
+
+The Release build enables code and resource shrinking. For Kotlin 2.4, use [R8 9.1.29 or later](https://developer.android.com/build/kotlin-support). Both sample projects pin R8 in `settings.gradle` because their Android Gradle plugin bundles an older version. The AAR carries the consumer rules. The release workflow uses `package_sdk.py verify-android` to check the final APK's touch, accessibility and audio JNI method signatures with the Android build tools' `dexdump`.
+
+To install a Release APK on a dedicated emulator, run `gradle -PxrackVersion="$version" -PxrackTestSigning=true assembleRelease`. This option uses the debug key only for local tests. From the XRack checkout, run the following command with your emulator serial and the absolute path to the signed sample APK.
+
+```sh
+bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //bindings/mobile/consumer:embedded_android_ui_test \
+  --test_arg=--serial=emulator-5596 --test_arg="--apk=$apk" \
+  --test_arg=--gradle-consumer --test_arg=--voice-pcm
+```
+
+The test checks both native ABIs and bundled resources, updates a counter from XRack, reads it from Kotlin and sends silent PCM frames to the audio output without requesting microphone permission. For [the Compose sample](../bindings/mobile/verification/android-compose), use its own `src/main/xr` and replace the final two flags with `--test_arg=--compose-list`. That test checks remeasurement, nested drags and flings.
+
+#### iOS
+
+Extract the Swift package, set `sdk` to its directory and `device` to an available iPhone simulator UDID. From the XRack checkout, generate a project and run its Release tests.
+
+```sh
+work="$(mktemp -d)"
+python3 bindings/mobile/verification/make_ios_consumer.py \
+  --version 0.13.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
+cd "$work/app"
+xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
+  -configuration Release -destination "id=$device" -skipPackagePluginValidation \
+  -parallel-testing-enabled NO -only-testing:XRackConsumerUITests/PackagedSDKUITests test
+xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
+  -destination 'generic/platform=iOS' -archivePath "$work/Consumer.xcarchive" \
+  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO archive
+```
+
+The tests exercise Swift state updates and silent audio output. The archive command verifies the arm64 device build without signing. To distribute your app, use its own bundle ID, signing identity, team and version.
+
+### Release verification
+
+The [mobile SDK workflow](../.github/workflows/release-mobile-sdk.yml) uses the same version tag as Cargo and VS Code. After publishing, the Gradle consumer builds debug and minified release packages and checks 16 KB alignment. The SwiftPM consumer archives the device app and runs the counter interaction on a simulator. Replaying the Maven upload of an older tag retains the original debug check.
 
 The first release requires the configuration of two GitHub Actions environments.
 

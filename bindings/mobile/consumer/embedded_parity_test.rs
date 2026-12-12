@@ -2646,6 +2646,71 @@ fn paused_embedded_frame_clock_keeps_the_running_animation_after_a_long_gap()
 }
 
 #[test]
+fn queued_touch_samples_use_gesture_time_for_scroll_and_parent_fling()
+-> Result<(), Box<dyn std::error::Error>> {
+    use EmbeddedTouchPhase::{Begin, End, Move};
+    use consumer_aot::FramePacingConsumer;
+    use std::time::{Duration, Instant};
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    // Deliver every sample back to back. A slow drag, a flick and a pause before
+    // release cover the same distance but only the flick should keep moving.
+    for (step, pause, flick) in [(1000, 0, false), (16, 0, true), (16, 150, false)] {
+        for mut view in [
+            offscreen_view(FramePacingConsumer::new(), [360, 400], 1.0)?,
+            offscreen_view(program.create("FramePacingConsumer")?, [360, 400], 1.0)?,
+        ] {
+            view.snapshot()?;
+            let point = |y| EmbeddedPoint { x: 150.0, y };
+            let start = Instant::now() - Duration::from_secs(6);
+            let at = |ms| start + Duration::from_millis(ms);
+            // Moving down from the top hands the excess to the parent.
+            view.touch_at(1, Begin, point(175.0), start);
+            view.set_host_scroll_axes(1, [false, true]);
+            view.touch_at(1, Move, point(195.0), at(step));
+            view.touch_at(1, Move, point(207.0), at(2 * step));
+            let end = at(2 * step + pause);
+            let [vx, vy] = view.host_scroll_fling_at(1, end);
+            assert_eq!(vx, 0.0);
+            assert_eq!(
+                vy < -500.0,
+                flick,
+                "parent velocity {vy}, step {step}, pause {pause}"
+            );
+            if pause > 0 {
+                assert_eq!(vy, 0.0);
+            }
+            view.touch_at(1, End, point(207.0), end);
+
+            // Reverse direction inside the child. No animation frame or sleep
+            // intervenes between down and up, even for the two-second drag.
+            // An input backlog can exceed the 250 ms animation suspension cutoff.
+            let start = Instant::now() - Duration::from_millis(2 * step + pause + 600);
+            let at = |ms| start + Duration::from_millis(ms);
+            view.touch_at(2, Begin, point(235.0), start);
+            view.touch_at(2, Move, point(215.0), at(step));
+            view.touch_at(2, Move, point(203.0), at(2 * step));
+            let dispatch = Instant::now();
+            view.touch_at(2, End, point(203.0), at(2 * step + pause));
+            let (_, input, _) = view.frame_context().ok_or("missing scroll frame")?;
+            assert_eq!(
+                input.scroll_motion_active(),
+                flick,
+                "step {step}, pause {pause}"
+            );
+            if flick {
+                assert!(
+                    input
+                        .scroll_motion_deadline()
+                        .is_some_and(|time| time >= dispatch)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mobile_scroll_requests_the_next_display_frame_and_stops_when_hidden()
 -> Result<(), Box<dyn std::error::Error>> {
     use consumer_aot::FramePacingConsumer;

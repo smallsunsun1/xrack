@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{DialogRole, InputRoute, Length, Node, Property};
 use std::cell::{Cell, RefCell};
 
@@ -164,13 +165,17 @@ pub(crate) fn append_picker_dialog(dialog: &mut Node, picker: Node, can_accept: 
     ] {
         let mut button = Node::new("DialogButton", None);
         button.properties.insert("role", role.into());
-        button.properties.insert("min-width", Length(44.0).into());
-        button.properties.insert("min-height", Length(44.0).into());
+        button
+            .properties
+            .insert(Prop::MIN_WIDTH, Length(44.0).into());
+        button
+            .properties
+            .insert(Prop::MIN_HEIGHT, Length(44.0).into());
         if role == DialogRole::Accept && !can_accept {
-            button.properties.insert("enabled", false.into());
+            button.properties.insert(Prop::ENABLED, false.into());
         }
         if let Some(text) = dialog.text(property) {
-            button.properties.insert("text", text.to_owned().into());
+            button.properties.insert(Prop::TEXT, text.to_owned().into());
         }
         footer.children.push(button);
     }

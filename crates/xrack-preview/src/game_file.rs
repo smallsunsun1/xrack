@@ -62,6 +62,15 @@ pub(crate) fn capabilities(instance: &Instance, kind: GameFile) -> Option<FileCa
     (files.load || files.save).then_some(files)
 }
 
+fn tokens_fit(tokens: &[String]) -> bool {
+    tokens.len() <= MAX_TOKENS
+        && tokens
+            .iter()
+            .try_fold(0_usize, |size, token| size.checked_add(token.len()))
+            .is_some_and(|size| size <= MAX_BYTES)
+        && serde_json::to_vec(tokens).is_ok_and(|json| json.len() <= MAX_BYTES)
+}
+
 fn validate(kind: GameFile, value: &Value) -> Result<(), PreviewError> {
     let label = kind.label();
     let (empty, bounded) = match (kind, value) {
@@ -69,15 +78,7 @@ fn validate(kind: GameFile, value: &Value) -> Result<(), PreviewError> {
             (contents.is_empty(), contents.len() <= MAX_BYTES)
         }
         (GameFile::Replay | GameFile::Save, Value::StringList(tokens)) => {
-            let raw = tokens
-                .iter()
-                .try_fold(0_usize, |size, token| size.checked_add(token.len()));
-            (
-                tokens.is_empty(),
-                tokens.len() <= MAX_TOKENS
-                    && raw.is_some_and(|size| size <= MAX_BYTES)
-                    && serde_json::to_vec(tokens).is_ok_and(|json| json.len() <= MAX_BYTES),
-            )
+            (tokens.is_empty(), tokens_fit(tokens))
         }
         _ => return Err(failure(format!("Unexpected value for a {label} file."))),
     };
@@ -153,6 +154,22 @@ pub(crate) fn save(instance: &Instance, kind: GameFile) -> Result<Value, Preview
     Ok(value)
 }
 
+/// Callers verify both hooks before taking the first snapshot. An empty
+/// export during startup means there is no running game to capture yet.
+pub(crate) fn checkpoint(instance: &Instance) -> Result<Option<Vec<String>>, PreviewError> {
+    let (_, export) = GameFile::Save.hooks();
+    let Some(Value::StringList(tokens)) = instance.invoke(export, &[])? else {
+        return Err(failure("Game history needs an exported string list."));
+    };
+    if tokens.is_empty() {
+        return Ok(None);
+    }
+    if !tokens_fit(&tokens) {
+        return Err(failure("The game save exceeds the preview file limit."));
+    }
+    Ok(Some(tokens))
+}
+
 /// Keep the save inside the preview process. Exporters can return an empty
 /// list when a game has not been started yet.
 pub(crate) fn restore_on_edit(
@@ -166,11 +183,9 @@ pub(crate) fn restore_on_edit(
             ));
         }
     }
-    let (_, export) = GameFile::Save.hooks();
-    let Some(Value::StringList(tokens)) = previous.invoke(export, &[])? else {
-        return Err(failure("Keep game needs an exported string list."));
-    };
-    if !tokens.is_empty() && !load(candidate, GameFile::Save, Value::StringList(tokens))? {
+    if let Some(tokens) = checkpoint(previous)?
+        && !load(candidate, GameFile::Save, Value::StringList(tokens))?
+    {
         return Err(failure(
             "The edited game rejected the save. The previous game is still active. Turn off Keep game to start fresh.",
         ));

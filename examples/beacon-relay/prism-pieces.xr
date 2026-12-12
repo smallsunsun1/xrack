@@ -1,0 +1,77 @@
+import { GameSpawnHandle, GameSpawnSlot } from "../../crates/xrack/ui/spawn_pool.xr";
+
+struct PieceMaterial { unlit: bool }
+
+export component PrismPiece inherits SceneView3D {
+    in property <GameSpawnSlot> entity;
+    in property <bool> marked;
+    in property <color> tint;
+    in property <float> lift;
+    out property <int> taps;
+    private property <PieceMaterial> glow: PieceMaterial { unlit: true };
+
+    callback tap() -> int => {
+        root.taps += 1;
+        root.taps
+    }
+
+    body := Node3D {
+        visible <- root.entity.active;
+        position <- root.entity.position;
+        orientation <- root.entity.orientation;
+        Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(1.42, 0.05, 1.42);
+            position: Point3D.new(0, 0.092, 0); color <- root.tint; material <- root.glow; }
+        Model3D { mesh: "primitive:cylinder"; scale <- root.marked ? Vector3D.new(1.24, 0.06, 1.24) : Vector3D.new(1.36, 0.06, 1.36);
+            position: Point3D.new(0, 0.11, 0); color: #19263e; }
+        Node3D {
+            position <- Point3D.new(0, root.marked ? 0.77 + root.lift * 0.62 : 0.53, 0);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.marked ? 45 + root.lift * 135 : 32);
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.78, 0.63, 0.78);
+                color <- root.tint; }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.59, 0.03, 0.59);
+                position: Point3D.new(0, 0.32, 0); color: #17243a; material <- root.glow; }
+            for bar in 3: Model3D {
+                mesh: "primitive:box"; scale: Vector3D.new(0.064, 0.055, 0.35);
+                visible <- bar == 0 || bar == 1 && root.entity.kind != "arc" || root.entity.kind == "nova";
+                position <- Point3D.new(bar * 0.14 - (root.entity.kind == "arc" ? 0 : root.entity.kind == "sun" ? 0.07 : 0.14), 0.35, 0);
+                color <- root.tint; material <- root.glow;
+            }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.21, 0);
+                scale: Vector3D.new(0.79, 0.044, 0.79); color: #f1ffff; material <- root.glow;
+                visible <- root.marked; }
+        }
+    }
+}
+
+export component PrismTile inherits Rectangle {
+    in property <GameSpawnSlot> entity;
+    in property <bool> marked;
+    in property <color> tint;
+    out property <int> taps;
+    callback picked(handle: GameSpawnHandle, taps: int);
+
+    x <- root.entity.center.x - 36px;
+    y <- root.entity.center.y - 33px;
+    width: 72px;
+    height: 66px;
+    border-radius: 12px;
+    background <- root.marked ? root.tint : #23334f;
+    border-color <- root.tint;
+    border-width: 2px;
+    Text {
+        width: 100%; height: 100%; vertical-alignment: center; horizontal-alignment: center;
+        color <- root.marked ? #122136 : root.tint;
+        font-size: 23px; font-weight: 750;
+        text <- root.entity.kind == "arc" ? "I" : root.entity.kind == "sun" ? "II" : "III";
+    }
+    tile-input := TouchArea {
+        anchor-fill: parent;
+        cursor-shape: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside {
+                root.taps += 1;
+                root.picked(GameSpawnHandle { slot: root.entity.slot, ticket: root.entity.ticket }, root.taps);
+            }
+        }
+    }
+}

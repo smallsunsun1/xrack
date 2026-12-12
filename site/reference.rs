@@ -62,6 +62,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             rendered
                 .push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
         }
+        let strings = builtin_schema::ChoiceModel::Strings;
         if !spec.properties.is_empty() {
             rendered.push_str("<h3>Properties</h3><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th></tr></thead><tbody>");
             for info in &spec.properties {
@@ -81,7 +82,11 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                     } else if info.type_rule == PropertyType::ChoiceModel {
                         "[string] or a record list".into()
                     } else if info.type_rule == PropertyType::ValueRole {
-                        "determined by value-role".into()
+                        if strings.permits_binding(spec.kind, property) {
+                            "string or the type of the model value-role".into()
+                        } else {
+                            "type of the value-role in a record model".into()
+                        }
                     } else if info.type_rule == PropertyType::SceneModel {
                         info.type_label(None)
                     } else if kind == "SceneView3D" && matches!(ty, Type::RecordList(_)) {
@@ -102,6 +107,22 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 )?;
             }
             rendered.push_str("</tbody></table>");
+            let conditional_reads = spec
+                .properties
+                .iter()
+                .filter(|property| {
+                    property.access.readable.is_some()
+                        && !strings.permits_read(spec.kind, property.name())
+                })
+                .map(|p| format!("<code>{}</code>", escape(p.name())))
+                .collect::<Vec<_>>();
+            if !conditional_reads.is_empty() {
+                writeln!(
+                    rendered,
+                    "<p>Reading {} requires a record model.</p>",
+                    conditional_reads.join(", ")
+                )?;
+            }
         }
         if let Some(parameters) = visual_template_inputs(kind) {
             rendered.push_str("<h3>Template parameters</h3><ul>");
@@ -126,7 +147,10 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 let signature = match event.parameters {
                     EventParameters::Fixed(types) => event.signature(types),
                     EventParameters::ChoiceValue => {
-                        format!("{}(value: determined by value-role)", event.name)
+                        format!(
+                            "{}(value: type of the value-role in a record model)",
+                            event.name
+                        )
                     }
                     EventParameters::SceneDelegate => format!(
                         "{}(index: int, item: delegate component handle)",
@@ -142,8 +166,13 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             for method in &spec.methods {
                 writeln!(
                     rendered,
-                    "<li><code>{}</code></li>",
-                    escape(&method.signature.signature())
+                    "<li><code>{}</code>{}</li>",
+                    escape(&method.signature.signature()),
+                    if method.handler_only {
+                        " (handler only)"
+                    } else {
+                        ""
+                    }
                 )?;
             }
             rendered.push_str("</ul>");

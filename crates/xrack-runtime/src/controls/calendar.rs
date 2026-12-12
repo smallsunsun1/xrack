@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{
     ControlAction, DialogRole, InputRoute, Node, Property, Value, VecModel,
     picker::{PickerSession, append_picker_dialog},
@@ -463,11 +464,11 @@ impl DateBounds {
             node.date("minimum-date").unwrap_or(Date::MIN),
             node.date("maximum-date").unwrap_or(Date::MAX),
         )
-        .with_disabled_weekdays(match node.properties.get("disabled-weekdays") {
+        .with_disabled_weekdays(match node.properties.get(Prop::DISABLED_WEEKDAYS) {
             Some(Value::IntList(weekdays)) => weekday_mask(weekdays.iter().copied()),
             _ => 0,
         })
-        .with_disabled_dates(match node.properties.get("disabled-dates") {
+        .with_disabled_dates(match node.properties.get(Prop::DISABLED_DATES) {
             Some(Value::DateList(dates)) => dates.clone(),
             _ => Vec::new(),
         })

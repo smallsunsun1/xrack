@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{Node, SpinAction, spin_editable};
 
 /// A finite value carried by a decimal editor action.
@@ -75,13 +76,13 @@ impl DecimalSpinRange {
     pub fn from_node(node: &Node) -> Self {
         let decimals = node.int("decimals").unwrap_or(2).clamp(0, 15) as usize;
         let round = |value| rounded(value, decimals);
-        let minimum = round(node.number("minimum").unwrap_or(0.0));
-        let maximum = round(node.number("maximum").unwrap_or(100.0)).max(minimum);
-        let original = node.number("value").and_then(SpinDecimal::new);
+        let minimum = round(node.number(Prop::MINIMUM).unwrap_or(0.0));
+        let maximum = round(node.number(Prop::MAXIMUM).unwrap_or(100.0)).max(minimum);
+        let original = node.number(Prop::VALUE).and_then(SpinDecimal::new);
         let value = original
             .map_or(minimum, |value| round(value.0))
             .clamp(minimum, maximum);
-        let step = node.number("step-size").unwrap_or(1.0).max(0.0);
+        let step = node.number(Prop::STEP_SIZE).unwrap_or(1.0).max(0.0);
         let step = if step == 0.0 {
             0.0
         } else {
@@ -96,7 +97,7 @@ impl DecimalSpinRange {
             step,
             decimals,
             separator,
-            wrap: node.boolean("wrap", false),
+            wrap: node.boolean(Prop::WRAP, false),
         }
     }
 

@@ -1,0 +1,29 @@
+import { UiTestCase } from "../../crates/xrack/ui/test_case.xr";
+
+export component TimelineScenario inherits UiTestCase {
+    source: "clock.xr";
+    component-name: "ClockGame";
+
+    run => {
+        root.advance-ticks(3);
+        root.expect-int("ticks", 3);
+        root.checkpoint("before-bonus");
+        root.click("bonus");
+        root.expect-focus("bonus");
+        root.advance-ticks(2);
+        root.expect-int("score", 15);
+        root.checkpoint("with-bonus");
+
+        root.restore-checkpoint("before-bonus");
+        root.expect-focus("");
+        root.expect-checkpoint("before-bonus");
+        root.advance-ticks(2);
+        root.expect-int("ticks", 5);
+        root.expect-int("score", 5);
+
+        root.restore-checkpoint("before-bonus");
+        root.click("bonus");
+        root.advance-ticks(2);
+        root.expect-checkpoint("with-bonus");
+    }
+}

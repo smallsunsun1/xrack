@@ -599,7 +599,7 @@ fn invalid_pool_checkpoints_leave_both_backends_untouched() -> TestResult {
     native.invoke_prepare();
     live.invoke("prepare", &[])?;
     for free in [vec![2, 2], vec![0, 1], vec![1, 3], vec![1]] {
-        assert!(!native.invoke_restore_with_free(free.clone().into()));
+        assert!(!native.invoke_restore_with_free(free.clone()));
         assert_eq!(
             live.invoke("restore-with-free", &[Value::IntModel(free.into())])?,
             Some(false.into())
@@ -722,5 +722,140 @@ fn invalid_requests_leave_capacity_and_clear_preserves_reserved_rows() -> TestRe
     assert_eq!(latest.slot, first.slot);
     assert_eq!(latest.ticket, first.ticket + 1);
     both.release(first.slot, first.ticket, false)?;
+    Ok(())
+}
+
+#[test]
+fn spawn_batches_defer_nested_work_and_invalidate_reused_tickets() -> TestResult {
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("buoy-pool.xr"),
+        "examples/beacon-relay/buoy-pool.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("SpawnBatchProbe")?;
+    let mut native = buoy_pool_ui::SpawnBatchProbe::new();
+    let check =
+        |app: &buoy_pool_ui::SpawnBatchProbe, active, queued, clock, log: &str| -> TestResult {
+            assert!(app.get_safe());
+            assert_eq!(app.get_instances(), active);
+            assert_eq!(live.get("instances")?, Value::Int(active));
+            assert_eq!(
+                (app.get_active_count(), app.get_queued(), app.get_clock()),
+                (active, queued, clock)
+            );
+            assert_eq!(app.get_log(), log);
+            for (name, value) in [
+                ("active-count", Value::Int(active)),
+                ("queued", Value::Int(queued)),
+                ("clock", Value::Int(clock)),
+                ("log", Value::String(log.to_owned())),
+                ("safe", Value::Bool(true)),
+            ] {
+                assert_eq!(live.get(name)?, value, "{name}");
+            }
+            assert_eq!(live.take_error(), None);
+            Ok(())
+        };
+
+    assert!(native.invoke_prepare());
+    assert_eq!(live.invoke("prepare", &[])?, Some(true.into()));
+    let mut log = String::from("+0:1@3 +1:2@3 +2:3@3 ");
+    check(&native, 3, 2, 0, &log)?;
+    native.invoke_checkpoint();
+    live.invoke("checkpoint", &[])?;
+    for invalid in [vec![0, 0], vec![3], vec![-1], vec![1, 2, 0, 3]] {
+        assert!(!native.invoke_invalid(invalid.clone()));
+        assert_eq!(
+            live.invoke("invalid", &[Value::IntModel(invalid.into())])?,
+            Some(false.into())
+        );
+        check(&native, 3, 2, 0, &log)?;
+    }
+    assert_eq!(native.invoke_flush(), 2);
+    assert_eq!(live.invoke("flush", &[])?, Some(2.into()));
+    log.push_str("Q0:1@1 Q2:3@1 ");
+    check(&native, 1, 1, 0, &log)?;
+
+    assert!(native.invoke_reuse());
+    assert_eq!(live.invoke("reuse", &[])?, Some(true.into()));
+    log.push_str("+2:4@2 E2:4@1 +2:5@2 R2:5@1 ");
+    check(&native, 1, 1, 1, &log)?;
+    assert_eq!(native.invoke_flush(), 1);
+    assert_eq!(live.invoke("flush", &[])?, Some(1.into()));
+    log.push_str("Q1:2@0 ");
+    check(&native, 0, 0, 1, &log)?;
+
+    assert!(native.invoke_load());
+    assert_eq!(live.invoke("load", &[])?, Some(true.into()));
+    log.push_str("load@2 ");
+    check(&native, 3, 2, 0, &log)?;
+    assert_eq!(native.invoke_clear(), 3);
+    assert_eq!(live.invoke("clear", &[])?, Some(3.into()));
+    log.push_str("C0:6@0 C1:7@0 C2:8@0 ");
+    assert_eq!(native.invoke_flush(), 0);
+    assert_eq!(live.invoke("flush", &[])?, Some(0.into()));
+    check(&native, 0, 0, 0, &log)
+}
+
+#[test]
+fn live_prefabs_preserve_survivors_and_drop_retired_or_restored_keys() -> TestResult {
+    let mut both = Both::open()?;
+    both.reserve(8, true)?;
+    let native = both.native.component().model_instances();
+    let Value::RecordList(live) = both.live.component().get("instances")? else {
+        return Err("missing interpreted instance model".into());
+    };
+    let keys = |index| (native.row_key(index), live.model().row_key(index));
+    assert_eq!(keys(0), (None, None));
+    both.deploy("first", -1.0, 2, true)?;
+    let first = keys(0);
+    both.deploy("survivor", 1.0, 0, true)?;
+    let second = keys(1);
+    assert!(first.0.is_some() && first.1.is_some() && second.0.is_some() && second.1.is_some());
+    let survivor = both.native.component().get_latest();
+    both.run(
+        "tow",
+        &[
+            survivor.slot.into(),
+            survivor.ticket.into(),
+            0.0.into(),
+            1.0.into(),
+        ],
+        |ui| {
+            Some(
+                ui.invoke_tow(survivor.slot, survivor.ticket, 0.0, 1.0)
+                    .into(),
+            )
+        },
+    )?;
+    assert_eq!(keys(1), second);
+    both.age(2)?;
+    assert_eq!(keys(0), second);
+    assert_eq!(keys(1), (None, None));
+    assert_eq!(both.native.component().get_current_index(), 0);
+    assert_eq!(both.live.component().get("current-index")?, Value::Int(0));
+    both.deploy("replacement", -1.0, 0, true)?;
+    assert_eq!(both.native.component().get_latest().slot, 0);
+    let replacement = keys(1);
+    assert_ne!(replacement.0, first.0);
+    assert_ne!(replacement.1, first.1);
+    both.run("save-checkpoint", &[], |ui| {
+        ui.invoke_save_checkpoint();
+        None
+    })?;
+    both.run("restore-checkpoint", &[], |ui| {
+        Some(ui.invoke_restore_checkpoint().into())
+    })?;
+    assert_eq!(native.len(), 2);
+    assert_eq!(live.model().len(), 2);
+    for i in 0..2 {
+        let (a, b) = keys(i);
+        assert!(![first.0, second.0, replacement.0].contains(&a));
+        assert!(![first.1, second.1, replacement.1].contains(&b));
+    }
+    assert_eq!(both.native.component().get_current_index(), 0);
+    assert_eq!(both.live.component().get("current-index")?, Value::Int(0));
+    both.run("recall", &[], |ui| Some(ui.invoke_recall().into()))?;
+    assert_eq!(keys(0), (None, None));
     Ok(())
 }

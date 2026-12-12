@@ -6,6 +6,17 @@ pluginManagement {
     }
 }
 
+// AGP 8.13 ships an older shrinker than the Kotlin 2.4 metadata requires.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools:r8:9.1.57'
+    }
+}
+
 dependencyResolutionManagement {
     repositories {
         def staging = providers.gradleProperty('xrackMavenRepository').orNull

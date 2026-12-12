@@ -1072,7 +1072,7 @@ enum Visual {
 }
 
 struct LiteralProperties {
-    values: BTreeMap<&'static str, Value>,
+    values: xrack_runtime::NodeProperties,
     paint_only: Box<[&'static str]>,
 }
 

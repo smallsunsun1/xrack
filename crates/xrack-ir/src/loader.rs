@@ -181,7 +181,7 @@ pub(crate) fn verify_scene_components(
                         member => {
                             return Err(error(
                                 member.span(),
-                                "Loader3D accepts loading and placement properties, component candidates and loaded()",
+                                "Loader3D accepts loading and placement properties, component candidates, loaded() and unloaded()",
                             ));
                         }
                     }

@@ -120,8 +120,52 @@ export component ExternalLoaderDemo inherits Window {
     in-out property <string> address: "";
     out property <string> load-state <- external.status;
     out property <int> loads: 0;
+    out property <int> unloads;
     external := Loader {
         source-url <- root.address;
+        unloaded => { root.unloads += 1; }
         loaded => { root.loads += 1; }
     }
+}
+
+component OrbPrefab inherits SceneView3D {
+    Model3D { mesh: "primitive:sphere"; }
+}
+
+export component PrefabLifecycle inherits Window {
+    in-out property <string> panel;
+    in-out property <string> scene-key;
+    in-out property <bool> deferred;
+    in-out property <bool> redirect;
+    out property <string> panel-events;
+    out property <string> scene-events;
+    out property <int> exits;
+    out property <string> panel-status <- flat.status;
+    out property <string> scene-status <- spatial.status;
+
+    flat := Loader {
+        source <- root.panel;
+        asynchronous <- root.deferred;
+        loaded => { root.panel-events += root.panel; }
+        unloaded => {
+            root.panel-events += "-";
+            if root.redirect { root.panel = "a"; }
+        }
+        a := Summary {}
+        b := Details {}
+    }
+    spatial := Loader3D {
+        source <- root.scene-key;
+        asynchronous <- root.deferred;
+        loaded => { root.scene-events += root.scene-key; }
+        unloaded => {
+            root.scene-events += "-";
+            if root.redirect { root.scene-key = "a"; }
+        }
+        a := OrbPrefab {}
+        b := OrbPrefab {}
+    }
+    observer := Loader { source <- root.panel; asynchronous <- root.deferred; unloaded => { root.exits += 1; } a := Summary {} b := Details {} }
+    SceneView3D { model <- spatial.scene-model; }
+    Text { text <- root.panel-events + root.scene-events; }
 }

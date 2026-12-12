@@ -1,4 +1,33 @@
-"""Build one AAR with the native runtime for both 64-bit Android ABIs."""
+"""Prepare the Android runtime for distribution and assemble the universal AAR."""
+
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
+
+def _android_sdk_library_impl(ctx):
+    source = ctx.file.runtime
+    if ctx.var["COMPILATION_MODE"] != "opt":
+        return [DefaultInfo(files = depset([source]))]
+
+    # Keep the original shared library for symbolication. The consuming app may
+    # not have an NDK installed, so strip the copy before publishing the AAR.
+    cc = find_cc_toolchain(ctx)
+    library = ctx.actions.declare_file(ctx.label.name + "/" + source.basename)
+    ctx.actions.run(
+        executable = cc.strip_executable,
+        arguments = ["--strip-unneeded", "-o", library.path, source.path],
+        inputs = depset([source], transitive = [cc.all_files]),
+        outputs = [library],
+        mnemonic = "XRackStripAndroidRuntime",
+        progress_message = "Stripping the XRack Android SDK runtime for %{label}",
+    )
+    return [DefaultInfo(files = depset([library]))]
+
+android_sdk_library = rule(
+    implementation = _android_sdk_library_impl,
+    attrs = {
+        "runtime": attr.label(allow_single_file = [".so"], mandatory = True),
+    },
+    toolchains = use_cc_toolchain(),
+)
 
 _PLATFORM = "//command_line_option:platforms"
 _ANDROID_PLATFORMS = str(Label("@rules_android//flags:android_platforms"))

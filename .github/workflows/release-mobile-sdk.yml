@@ -265,6 +265,7 @@ jobs:
           bazelisk-cache: true
       - name: Resolve the published Maven dependency and compile .xr from a clean cache
         env:
+          REPLAY_TAG: ${{ inputs.maven-release-tag }}
           RELEASE_TAG: ${{ inputs.maven-release-tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
@@ -275,8 +276,8 @@ jobs:
           done
           test "${ready:-false}" = true
           work="$(mktemp -d)"
-          curl -fSL --retry 3 https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$work/gradle.zip"
-          printf '%s  %s\n' bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531 "$work/gradle.zip" | shasum -a 256 -c
+          curl -fSL --retry 3 https://services.gradle.org/distributions/gradle-8.14.9-bin.zip -o "$work/gradle.zip"
+          printf '%s  %s\n' a74b0d619ee5e00f660528209c00d653b176ff2bdd98f449573c5817c74cb8ff "$work/gradle.zip" | shasum -a 256 -c
           unzip -q "$work/gradle.zip" -d "$work"
           bazel build --lockfile_mode=update //bazel:adb @androidsdk//:aapt2
           external="$(bazel info output_base)/external"
@@ -291,13 +292,32 @@ jobs:
           printf 'sdk.dir=%s\n' "$sdk" > "$work/android/local.properties"
           export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
           export GRADLE_USER_HOME="$work/gradle-cache"
+          if [[ -z "$REPLAY_TAG" ]]; then
+            bazel build --lockfile_mode=update @rules_android//tools/android:bundletool
+            bundletool="$(bazel info bazel-bin)/external/rules_android+/tools/android/bundletool"
+            test -x "$bundletool"
+          fi
           cd "$work/android"
-          "$work/gradle-8.14.3/bin/gradle" --no-daemon -PxrackVersion="$version" assembleDebug
+          tasks=(assembleDebug)
+          # Older source tags predate the minified consumer and its versionCode.
+          if [[ -z "$REPLAY_TAG" ]]; then tasks+=(assembleRelease bundleRelease); fi
+          "$work/gradle-8.14.9/bin/gradle" --no-daemon -PxrackVersion="$version" "${tasks[@]}"
           apk="build/outputs/apk/debug/XRackGradleConsumer-debug.apk"
           unzip -t "$apk" assets/xrack/ui.mlir \
             assets/xrack/XRackResources.bundle/assets/images/badge.svg \
             lib/arm64-v8a/libxrack_mobile_runtime.so lib/x86_64/libxrack_mobile_runtime.so
           python3 "$GITHUB_WORKSPACE/examples/android/check_android_package.py" "$apk"
+          if [[ -n "$REPLAY_TAG" ]]; then exit 0; fi
+          release="build/outputs/apk/release/XRackGradleConsumer-release-unsigned.apk"
+          bundle="build/outputs/bundle/release/XRackGradleConsumer-release.aab"
+          test -s build/outputs/mapping/release/mapping.txt
+          python3 "$GITHUB_WORKSPACE/bindings/mobile/package_sdk.py" verify-android \
+            --dexdump "$sdk/build-tools/36.0.0/dexdump" --apk "$release"
+          unzip -t "$release" assets/xrack/ui.mlir assets/xrack/ui.json \
+            assets/xrack/XRackResources.bundle/assets/images/badge.svg \
+            lib/arm64-v8a/libxrack_mobile_runtime.so lib/x86_64/libxrack_mobile_runtime.so
+          python3 "$GITHUB_WORKSPACE/examples/android/check_android_package.py" \
+            --bundletool "$bundletool" "$release" "$bundle"
 
   verify-xcode:
     needs: swift-package
@@ -315,24 +335,23 @@ jobs:
           work="$(mktemp -d)"
           python3 bindings/mobile/verification/make_ios_consumer.py \
             --out "$work/app" --version "${RELEASE_TAG#v}" \
-            --source bindings/mobile/verification/sdk_ui \
+            --packaged-sdk \
             --package-url "https://github.com/$DISTRIBUTION_REPO.git"
           cd "$work/app"
-          xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/build" \
-            -clonedSourcePackagesDirPath "$work/packages" -skipPackagePluginValidation \
-            CODE_SIGNING_ALLOWED=NO build
-          app="$work/build/Build/Products/Debug-iphonesimulator/XRackConsumer.app"
+          project=(-project XRackConsumer.xcodeproj -scheme XRackConsumer -configuration Release
+                   -derivedDataPath "$work/build" -clonedSourcePackagesDirPath "$work/packages"
+                   -skipPackagePluginValidation)
+          xcodebuild "${project[@]}" -destination 'generic/platform=iOS' \
+            -archivePath "$work/Consumer.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+          app="$work/Consumer.xcarchive/Products/Applications/XRackConsumer.app"
+          test -s "$app/XRackConsumer"
           test -s "$app/ConsumerUI_ConsumerUI.bundle/ui.mlir"
+          test -s "$app/ConsumerUI_ConsumerUI.bundle/ui.json"
           test -s "$app/ConsumerUI_ConsumerUI.bundle/XRackResources.bundle/assets/images/badge.svg"
+          plutil -extract CFBundleVersion raw "$app/Info.plist"
+          plutil -extract CFBundleShortVersionString raw "$app/Info.plist"
           device="$(xcrun simctl list -j devices available | jq -er '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$app"
-          xcrun simctl launch "$device" dev.xrack.swift-consumer
-          for attempt in {1..15}; do
-            if xcrun simctl spawn "$device" log show --last 1m --style compact \
-                --predicate 'process == "XRackConsumer" AND eventMessage CONTAINS "XRACK_IOS_CONSUMER_RENDERED"' |
-                grep -q 'XRACK_IOS_CONSUMER_RENDERED'; then exit 0; fi
-            sleep 2
-          done
-          exit 1
+          xcodebuild "${project[@]}" -destination "id=$device" CODE_SIGN_IDENTITY=- \
+            -parallel-testing-enabled NO \
+            -only-testing:XRackConsumerUITests/PackagedSDKUITests/testCompiledResourcesAndHostInteraction test

@@ -1,6 +1,7 @@
 use crate::{Rect, Size, TextMeasurer, dimension, flow, participates_in_flow};
 use std::collections::{HashMap, hash_map::Entry};
 use xrack_runtime::ItemKind;
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{
     ControlAction, CrossAxisAlignment, DialogCommand, DialogRole, LayoutAlignment, Node, RowKey,
     SharedNodeIdentity, Value, dialog_button_action, is_modal_overlay, is_pane,
@@ -129,10 +130,10 @@ pub(crate) fn measure_replacement_content(
             let child_metrics = measure(child, available, text);
             size.width = size
                 .width
-                .max(child_metrics.x.preferred + child.length("x").unwrap_or(0.0));
+                .max(child_metrics.x.preferred + child.length(Prop::X).unwrap_or(0.0));
             size.height = size
                 .height
-                .max(child_metrics.y.preferred + child.length("y").unwrap_or(0.0));
+                .max(child_metrics.y.preferred + child.length(Prop::Y).unwrap_or(0.0));
         }
     }
     size
@@ -356,7 +357,7 @@ mod intrinsic_cache_tests {
         let mut child = Node::new("Label", None);
         child
             .properties
-            .insert("text", "same child".to_owned().into());
+            .insert(Prop::TEXT, "same child".to_owned().into());
         let mut container = Node::new("VerticalLayout", None);
         container.children.push(child);
         container
@@ -378,7 +379,7 @@ mod intrinsic_cache_tests {
 
         node.children[0]
             .properties
-            .insert("text", "edit".to_owned().into());
+            .insert(Prop::TEXT, "edit".to_owned().into());
         let edited = measure(&node, reference, &mut text);
         assert_eq!(edited.x.preferred, 32.0);
         assert_eq!(text.measurements, 3);
@@ -400,7 +401,7 @@ mod intrinsic_cache_tests {
 
         node.children[0]
             .properties
-            .insert("height", Value::Percent(xrack_runtime::Percent(0.5)));
+            .insert(Prop::HEIGHT, Value::Percent(xrack_runtime::Percent(0.5)));
         let fixed = measure(&node, compact, &mut text);
         let expanded = measure(&node, tall, &mut text);
         assert_eq!(fixed.y.preferred, 40.0);
@@ -487,19 +488,21 @@ fn reflows_at_width(node: &Node) -> bool {
 }
 
 pub(crate) fn measurement_width(node: &Node, reference: Size) -> f32 {
-    node.relative_length("width", reference.width)
+    node.relative_length(Prop::WIDTH, reference.width)
         .map(|value| value.max(0.0))
         .unwrap_or_else(|| {
             reference.width.min(
-                node.relative_length("max-width", reference.width)
+                node.relative_length(Prop::MAX_WIDTH, reference.width)
                     .map_or(f32::INFINITY, |value| value.max(0.0)),
             )
         })
 }
 
 pub(crate) fn fixed_size(node: &Node, reference: Size) -> Option<Size> {
-    let width = node.relative_length("width", reference.width)?.max(0.0);
-    let height = node.relative_length("height", reference.height)?.max(0.0);
+    let width = node.relative_length(Prop::WIDTH, reference.width)?.max(0.0);
+    let height = node
+        .relative_length(Prop::HEIGHT, reference.height)?
+        .max(0.0);
     Some(Size::new(width, height))
 }
 
@@ -688,7 +691,7 @@ fn compute_measurement(
     }
     let available = Size::new(
         assigned_width.unwrap_or_else(|| measurement_width(node, reference)),
-        node.relative_length("height", reference.height)
+        node.relative_length(Prop::HEIGHT, reference.height)
             .map(|value| value.max(0.0))
             .unwrap_or(reference.height),
     );
@@ -808,7 +811,7 @@ pub(crate) fn measure_axis(
         let title_width = text
             .measure_node(
                 node,
-                node.text("title").unwrap_or(""),
+                node.text(Prop::TITLE).unwrap_or(""),
                 (inner.width - decoration).max(0.0),
             )
             .width
@@ -863,7 +866,7 @@ pub(crate) fn measure_axis(
     };
     if radio_title > 0.0 {
         let title_width = text
-            .measure_node(node, node.text("title").unwrap_or(""), inner.width)
+            .measure_node(node, node.text(Prop::TITLE).unwrap_or(""), inner.width)
             .width
             + padding.width;
         metrics.x.preferred = metrics.x.preferred.max(title_width);
@@ -897,7 +900,7 @@ pub(crate) fn intrinsic_metrics(
 }
 
 pub(crate) fn layout_alignment(node: &Node) -> LayoutAlignment {
-    match node.properties.get("alignment") {
+    match node.properties.get(Prop::ALIGNMENT) {
         Some(Value::LayoutAlignment(value)) => *value,
         _ if node.kind == ItemKind::DialogButtonBox => LayoutAlignment::End,
         _ if matches!(
@@ -1161,8 +1164,8 @@ pub(crate) fn children(
             direction,
         );
         if legacy {
-            rect.x += child.length("x").unwrap_or(0.0);
-            rect.y += child.length("y").unwrap_or(0.0);
+            rect.x += child.length(Prop::X).unwrap_or(0.0);
+            rect.y += child.length(Prop::Y).unwrap_or(0.0);
         }
         if axis == Axis::Horizontal && item.cross_alignment == CrossAxisAlignment::Baseline {
             baselines.push((
@@ -1194,7 +1197,7 @@ pub(crate) fn spacing(node: &Node) -> f32 {
 }
 
 pub(crate) fn item_order(parent: &Node, child: &Node) -> i64 {
-    child.int("layout-order").unwrap_or_else(|| {
+    child.int(Prop::LAYOUT_ORDER).unwrap_or_else(|| {
         if parent.kind != ItemKind::DialogButtonBox {
             return 0;
         }

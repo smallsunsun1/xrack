@@ -40239,7 +40239,7 @@ fn scene_node_coordinate_mapping_matches_backends_and_layout() -> TestResult {
 
 #[test]
 fn large_rounded_view_keeps_the_underlay_when_its_output_becomes_transparent() -> TestResult {
-    use xrack_runtime::{Color, Length};
+    use xrack_runtime::{Color, Length, PropertyId};
 
     let mut gpu = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -40248,33 +40248,37 @@ fn large_rounded_view_keeps_the_underlay_when_its_output_becomes_transparent() -
     let mut window = Node::new(ItemKind::Window, None);
     window
         .properties
-        .insert("background".into(), Value::Color(Color(0x223344ff)));
+        .insert(PropertyId::BACKGROUND, Value::Color(Color(0x223344ff)));
     let mut panel = Node::new(ItemKind::Rectangle, None);
     for (name, value) in [
-        ("x", 20.0),
-        ("y", 20.0),
-        ("width", 1160.0),
-        ("height", 660.0),
-        ("border-radius", 24.0),
-        ("border-width", 1.0),
+        (PropertyId::X, 20.0),
+        (PropertyId::Y, 20.0),
+        (PropertyId::WIDTH, 1160.0),
+        (PropertyId::HEIGHT, 660.0),
+        (PropertyId::BORDER_RADIUS, 24.0),
+        (PropertyId::BORDER_WIDTH, 1.0),
     ] {
-        panel.properties.insert(name.into(), Length(value).into());
+        panel.properties.insert(name, Length(value).into());
     }
-    panel.properties.insert("clip".into(), Value::Bool(true));
+    panel.properties.insert(PropertyId::CLIP, Value::Bool(true));
     panel
         .properties
-        .insert("background".into(), Value::Color(Color(0xdb374fff)));
+        .insert(PropertyId::BACKGROUND, Value::Color(Color(0xdb374fff)));
     panel
         .properties
-        .insert("border-color".into(), Value::Color(Color(0xe6c1c6ff)));
+        .insert(PropertyId::BORDER_COLOR, Value::Color(Color(0xe6c1c6ff)));
     let mut view = Node::new(ItemKind::SceneView3D, None);
-    for (name, value) in [("x", 1.0), ("y", 1.0), ("width", 1158.0), ("height", 658.0)] {
-        view.properties.insert(name.into(), Length(value).into());
+    for (name, value) in [
+        (PropertyId::X, 1.0),
+        (PropertyId::Y, 1.0),
+        (PropertyId::WIDTH, 1158.0),
+        (PropertyId::HEIGHT, 658.0),
+    ] {
+        view.properties.insert(name, Length(value).into());
     }
     view.properties
-        .insert("render-mode".into(), Value::from("offscreen".to_owned()));
-    view.properties
-        .insert("cache-rendering".into(), Value::Bool(true));
+        .insert("render-mode", Value::from("offscreen".to_owned()));
+    view.properties.insert("cache-rendering", Value::Bool(true));
     panel.children.push(view);
     window.children.push(panel);
 
@@ -40285,7 +40289,7 @@ fn large_rounded_view_keeps_the_underlay_when_its_output_becomes_transparent() -
     ] {
         window.children[0].children[0]
             .properties
-            .insert("scene-background".into(), Value::Color(Color(clear)));
+            .insert("scene-background", Value::Color(Color(clear)));
         let frame = gpu.snapshot(&window, 2400, 1400, 2.0, &Default::default())?;
         let pixels = frame.rgba.as_chunks::<4>().0;
         let width = frame.width as usize;

@@ -18,6 +18,7 @@ use text::color_glyphs;
 #[cfg(target_os = "ios")]
 use text::ios_font;
 use text::{cell_glyphs, glyph_masks, label_glyphs, retained_text, styled_ink, styled_text};
+use xrack_runtime::PropertyId as Prop;
 mod embedded;
 pub mod preview;
 pub use embedded::{
@@ -253,7 +254,7 @@ fn window_clear_background(
     viewport: Rect,
     scale: f32,
 ) -> Option<UiColor> {
-    scene.color("background").filter(|background| {
+    scene.color(Prop::BACKGROUND).filter(|background| {
         background.0 & 0xff == 0xff
             && matches!(item_paint(scene), ItemPaint::Window)
             && covers_frame(scene, layout, viewport, scale)
@@ -291,7 +292,7 @@ fn first_clear_colored_panel<'a>(
     // Leave its child clip active even when the background fill is redundant.
     (panel.opacity() == 1.0
         && !panel.children.is_empty()
-        && panel.color("background") == Some(background)
+        && panel.color(Prop::BACKGROUND) == Some(background)
         && item.child_clip_shape().is_some()
         && item.local_transform().is_identity()
         && item.table_pane_clip().is_none()
@@ -339,7 +340,7 @@ fn table_frame_background<'a>(
     {
         return None;
     }
-    let background = match table.properties.get("background") {
+    let background = match table.properties.get(Prop::BACKGROUND) {
         Some(Value::Color(value) | Value::Brush(Brush::Solid(value))) => *value,
         None => frame.theme.role(Role::Surface),
         Some(_) => return None,
@@ -2118,7 +2119,7 @@ impl Renderer {
             && !(frame.damage.is_some() && window_damage::can_clip_surface(node, layout, frame))
             && matches!(item_paint(node), ItemPaint::Rectangle)
             && node
-                .color("background")
+                .color(Prop::BACKGROUND)
                 .is_some_and(|color| color.0 & 0xff == 0xff)
             && !node.children.is_empty()
             && corner_radii(node, layout.bounds) == [0.0; 4]
@@ -2169,7 +2170,7 @@ impl Renderer {
             && node.children.is_empty()
             && node
                 .properties
-                .get("source")
+                .get(Prop::SOURCE)
                 .is_some_and(image::has_sampling_window)
         {
             // The hard sampling-window geometry owns the tile edges. A second,
@@ -2429,8 +2430,10 @@ impl Renderer {
         let visible_viewport = layout.scroll_viewport(Orientation::Vertical);
         let child_clip = layout.child_clip_shape().or_else(|| {
             // Canvas composition applies its viewport clip to the whole drawing.
-            (node.length("border-width").is_some_and(|width| width > 0.0)
-                && node.boolean("clip", false)
+            (node
+                .length(Prop::BORDER_WIDTH)
+                .is_some_and(|width| width > 0.0)
+                && node.boolean(Prop::CLIP, false)
                 && (node.properties.contains_key("canvas-content-w")
                     || node.boolean("__canvas-content", false)
                     || xrack_runtime::canvas_drawing_start(node).is_some()))
@@ -2581,8 +2584,8 @@ impl Renderer {
         let ItemRef { node, layout } = item;
         let bounds = layout.bounds;
         if matches!(item_paint, ItemPaint::ToolSeparator) {
-            let padding = node.length("padding").unwrap_or(6.0).max(0.0);
-            let stroke = node.length("stroke-width").unwrap_or(1.0).max(0.0);
+            let padding = node.length(Prop::PADDING).unwrap_or(6.0).max(0.0);
+            let stroke = node.length(Prop::STROKE_WIDTH).unwrap_or(1.0).max(0.0);
             let line = match node.orientation() {
                 Orientation::Horizontal => {
                     let padding = padding.min(bounds.width * 0.5);
@@ -2606,7 +2609,7 @@ impl Renderer {
                 }
             };
             if line.width > 0.0 && line.height > 0.0 {
-                let foreground = node.color("color").unwrap_or_else(|| {
+                let foreground = node.color(Prop::COLOR).unwrap_or_else(|| {
                     if layout.enabled {
                         theme.role(Role::Border)
                     } else {
@@ -2679,8 +2682,9 @@ impl Renderer {
                 || !node.properties.contains_key("primary")
                     && !node.properties.contains_key("flat"));
         let checked = is_button
-            && (((button_style == Some(ButtonStyle::Delay) || node.boolean("checkable", false))
-                && node.boolean("checked", false))
+            && (((button_style == Some(ButtonStyle::Delay)
+                || node.boolean(Prop::CHECKABLE, false))
+                && node.boolean(Prop::CHECKED, false))
                 || (item_delegate && !use_row_surface && node.boolean("highlighted", false)));
         let hovered = (is_button || item_delegate) && input.is_hovered(path);
         let pressed = (is_button || item_delegate)
@@ -2798,7 +2802,7 @@ impl Renderer {
                 &self.text,
                 node,
                 bounds,
-                node.color("color").unwrap_or(theme.text),
+                node.color(Prop::COLOR).unwrap_or(theme.text),
                 size,
                 layout.dialog_title_lines(),
             );
@@ -2817,7 +2821,7 @@ impl Renderer {
                 entry::toggle(&mut self.canvas, &self.text, theme, node, header, layout)
             } else {
                 let foreground = if layout.enabled {
-                    node.color("color").unwrap_or(theme.text)
+                    node.color(Prop::COLOR).unwrap_or(theme.text)
                 } else {
                     theme.disabled_text
                 };
@@ -2838,7 +2842,7 @@ impl Renderer {
                             &mut self.canvas,
                             header.x,
                             header.y + ((header.height - size * 1.4) * 0.5).max(0.0),
-                            node.text("title").unwrap_or(""),
+                            node.text(Prop::TITLE).unwrap_or(""),
                             &self.text.paint_node(node, color(foreground), false),
                         )
                         .map(|_| ())
@@ -2849,7 +2853,7 @@ impl Renderer {
             result?;
         }
         let border = node
-            .length("border-width")
+            .length(Prop::BORDER_WIDTH)
             .unwrap_or(
                 if matches!(item_paint, ItemPaint::ControlFrame)
                     || group_header.is_some()
@@ -2924,11 +2928,11 @@ impl Renderer {
                     texture,
                     bounds,
                     presentation,
-                    image::Colorize::from_value(node.properties.get("colorize")),
+                    image::Colorize::from_value(node.properties.get(Prop::COLORIZE)),
                 )?;
             }
         } else if let ItemPaint::Image { animated } = item_paint
-            && let Some(image) = node.image_asset("source")
+            && let Some(image) = node.image_asset(Prop::SOURCE)
         {
             let image = if animated {
                 image.frame(node.int("current-frame").unwrap_or_default().max(0) as usize)
@@ -2949,7 +2953,7 @@ impl Renderer {
                     quad: None,
                     asset: image,
                     presentation,
-                    colorize: image::Colorize::from_value(node.properties.get("colorize")),
+                    colorize: image::Colorize::from_value(node.properties.get(Prop::COLORIZE)),
                     scale: image_scale,
                 })?;
             }
@@ -2973,7 +2977,7 @@ impl Renderer {
             controls::color_preview(
                 &mut self.canvas,
                 bounds,
-                node.color("color").unwrap_or_default(),
+                node.color(Prop::COLOR).unwrap_or_default(),
             );
         }
         if matches!(item_paint, ItemPaint::RadioGroup) {
@@ -3126,7 +3130,11 @@ impl Renderer {
                     (bounds.width - 24.0).max(0.0),
                     bounds.height,
                 ),
-                node.text("text").unwrap_or("").lines().next().unwrap_or(""),
+                node.text(Prop::TEXT)
+                    .unwrap_or("")
+                    .lines()
+                    .next()
+                    .unwrap_or(""),
                 if layout.enabled {
                     theme.text
                 } else {
@@ -3190,7 +3198,7 @@ impl Renderer {
             } else {
                 (
                     bounds,
-                    std::borrow::Cow::Borrowed(node.text("text").unwrap_or("")),
+                    std::borrow::Cow::Borrowed(node.text(Prop::TEXT).unwrap_or("")),
                 )
             };
             let editor = if is_input || spin_editable(node) {
@@ -3248,7 +3256,7 @@ impl Renderer {
                 .filter(|target| target.path == *path)
                 .and_then(xrack_layout::Target::text_link_index);
             let selection = input.displayed_editor(node, path).map_or(0..0, |editor| {
-                editor.selection(node.text("text").unwrap_or_default())
+                editor.selection(node.text(Prop::TEXT).unwrap_or_default())
             });
             styled_text::draw(
                 &mut self.canvas,
@@ -3276,7 +3284,7 @@ impl Renderer {
             let text_color = if !layout.enabled {
                 theme.disabled_text
             } else {
-                node.color("color").unwrap_or(button_text_color)
+                node.color(Prop::COLOR).unwrap_or(button_text_color)
             };
             let mut area = button
                 .as_ref()
@@ -3982,7 +3990,7 @@ impl Renderer {
         {
             return false;
         }
-        let Some(text) = node.text("text").filter(|text| !text.is_empty()) else {
+        let Some(text) = node.text(Prop::TEXT).filter(|text| !text.is_empty()) else {
             return false;
         };
         let area = xrack_layout::text_editor_viewport(node, layout.bounds);
@@ -4193,7 +4201,7 @@ impl Renderer {
     ) -> Result<(), String> {
         let PaintFrame { input, theme, .. } = frame;
         let bounds = layout.bounds;
-        if layout.enabled && node.boolean("pull-to-refresh", false) {
+        if layout.enabled && node.boolean(Prop::PULL_TO_REFRESH, false) {
             let refreshing = node.boolean("refreshing", false);
             let progress = if refreshing {
                 Some(0.27)

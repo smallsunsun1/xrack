@@ -53,11 +53,10 @@ use component::{
     CANVAS_RESOURCE_DIRECTORY, canvas_source_directory, component, has_canvas_resource_directory,
 };
 use controls::{
-    box_shadow_type, focus_target_kind, has_scroll_target, item_has_font, item_picker_popup,
-    item_row_height_view, item_row_visibility_view, item_scroll_control, item_table_view,
-    item_text_input, item_time_picker, item_toggle, item_viewport_property, keyed_row_view,
-    picker_popup, playback_property, row_height_view, row_visibility_view, scroll_control,
-    table_view, text_input, viewport_property, window_observed_property,
+    box_shadow_type, focus_target_kind, has_scroll_target, item_scroll_control,
+    item_viewport_property, keyed_row_view, picker_popup, playback_property, row_height_view,
+    row_visibility_view, scroll_control, table_view, text_input, viewport_property,
+    window_observed_property,
 };
 pub use controls::{
     button_checked_property, combo_popup_property, combo_state_property, content_viewport,
@@ -102,8 +101,8 @@ pub use geometry::{
     layout_item_property, layout_item_property_names,
 };
 use geometry::{
-    anchor_reference, content_geometry_owner, geometry_property_for, item_geometry_property_for,
-    item_linear_layout, item_pane, spatial_pose_property_for,
+    anchor_reference, content_geometry_owner, geometry_property_for, item_pane,
+    spatial_pose_property_for,
 };
 use placement::{inherit, register_placed_scopes, specialize_filled_rows};
 pub use properties::{
@@ -121,7 +120,7 @@ use scene_records::{
     validate_shader_texture_inputs, validate_shader_uniform_record, validate_skin_joints,
 };
 use statements::{discarded_call, statement_block};
-use states::{item_button_appearance_control, lower_states};
+use states::lower_states;
 pub use states::{
     item_state_property, item_visual_state_target, state_property, visual_state_target,
 };
@@ -136,9 +135,8 @@ pub use templates::{
     split_handle_inputs, tumbler_option_inputs, visual_template_inputs,
 };
 use validation::{
-    check_element_type, contains_element, exclusive_binding, item_native_dialog, key,
-    named_binding, native_dialog, non_exclusive_group, swipe_slot, validate_swipe_delegate,
-    validate_table,
+    check_element_type, contains_element, exclusive_binding, key, named_binding, native_dialog,
+    non_exclusive_group, swipe_slot, validate_swipe_delegate, validate_table,
 };
 pub use validation::{item_nonvisual_element, native_dialog_property, nonvisual_element};
 

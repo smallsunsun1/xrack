@@ -260,8 +260,10 @@ impl<'a> Scope<'a> {
         } else if let Some(ty) = numeric_control_property(&element.kind, property) {
             ("numeric_value_read", ty, property)
         } else if let Some(mut ty) = combo_state_property(&element.kind, property) {
-            let wheel = matches!(element.kind.as_str(), "Tumbler" | "PathView");
-            if property == "current-value" || wheel {
+            let kind = ItemKind::from_name(&element.kind).unwrap_or(ItemKind::Other(""));
+            let needs_record =
+                !crate::builtin_schema::ChoiceModel::Strings.permits_read(kind, property);
+            if property == "current-value" || needs_record {
                 if !self.combo_type_stack.borrow_mut().insert(owner.into()) {
                     return fail(
                         span,
@@ -271,7 +273,7 @@ impl<'a> Scope<'a> {
                 let combo = record_combo(element.members, self, owner);
                 self.combo_type_stack.borrow_mut().remove(owner);
                 let combo = combo?;
-                if wheel && combo.is_none() {
+                if needs_record && combo.is_none() {
                     if matches!(property, "current-index" | "count") {
                         return Ok(None);
                     }

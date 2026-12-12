@@ -10667,6 +10667,39 @@ fn radio_groups_accept_mixed_options_without_relaxing_tab_rules() {
 }
 
 #[test]
+fn repeated_component_positions_include_the_root_but_not_its_children() -> Result<(), String> {
+    let source = r#"
+        component ByX inherits Rectangle { x: 12px; }
+        component ByY inherits Rectangle { in property <length> offset; y <- root.offset; }
+        component Stacked inherits Rectangle { Rectangle { x: 10px; } }
+        export component Board inherits Window {
+            in property <int> count;
+            for index in root.count : ByX {}
+            for index in root.count : ByY { offset <- index * 8px; }
+            for index in root.count : Stacked {}
+            for index in root.count : Stacked { x <- index * 7px; }
+        }
+    "#;
+    let compiled = compile(source, "repeat-origin.xr")?;
+    let module = mlir::Module::parse(&compiled.mlir)?;
+    let board = module
+        .operations()
+        .find(|op| op.attribute("sym_name") == Some("Board"))
+        .ok_or("missing board")?;
+    let root = board
+        .children()
+        .find(|op| op.name() == "xr.element")
+        .ok_or("missing root")?;
+    let modes = root
+        .children()
+        .filter(|op| op.name() == "xr.instance")
+        .map(mlir::repeat_is_positioned)
+        .collect::<Vec<_>>();
+    assert_eq!(modes, [true, true, false, true]);
+    Ok(())
+}
+
+#[test]
 fn repeated_components_in_layouts_are_anonymous_and_windowless() {
     let source = r#"
         component Tile inherits Rectangle {

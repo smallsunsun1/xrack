@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{
     ControlAction, DialogRole, InputRoute, Node, Tumbler, TumblerItems, VecModel,
     picker::{PickerSession, append_picker_dialog},
@@ -151,7 +152,7 @@ impl TimePickerOptions {
                 wheel
                     .properties
                     .insert("accessible-name", label.to_owned().into());
-                wheel.properties.insert("current-index", index.into());
+                wheel.properties.insert(Prop::CURRENT_INDEX, index.into());
                 wheel
             } else {
                 Node::hidden()
@@ -175,7 +176,7 @@ impl TimePickerOptions {
         let index_value = i64::try_from(index).ok()?;
         if node.kind != ItemKind::Tumbler
             || node.tumbler_items().as_ref() != Some(&model)
-            || node.int("current-index") != Some(current)
+            || node.int(Prop::CURRENT_INDEX) != Some(current)
             || Tumbler::from_node(node).row_key(index) != Some(row)
             || index_value == current
         {

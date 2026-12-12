@@ -1,7 +1,11 @@
 use super::{Bytes, Handle, ffi, handle, text, write};
 #[cfg(target_os = "ios")]
 use super::{Context, DropFn, JobFn};
-use std::{cell::RefCell, ptr};
+use std::{
+    cell::RefCell,
+    ptr,
+    time::{Duration, Instant},
+};
 use xrack_interpreter::Instance;
 use xrack_platform_winit::{
     EmbeddedAppearance, EmbeddedEditorAction, EmbeddedFontScale, EmbeddedPoint, EmbeddedPointer,
@@ -691,7 +695,26 @@ pub unsafe extern "C" fn xrack_view_touch(
     x: f32,
     y: f32,
 ) -> i32 {
+    unsafe { xrack_view_touch_sample(view, phase, id, x, y, 0.0, ptr::null_mut(), ptr::null_mut()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_touch_sample(
+    view: *const Handle<View>,
+    phase: u32,
+    id: u64,
+    x: f32,
+    y: f32,
+    age_seconds: f64,
+    velocity_x: *mut f32,
+    velocity_y: *mut f32,
+) -> i32 {
     ffi(-1, || {
+        let age = Duration::try_from_secs_f64(age_seconds)
+            .map_err(|_| "invalid XRack touch sample age")?;
+        let sampled_at = Instant::now()
+            .checked_sub(age)
+            .ok_or("invalid XRack touch sample age")?;
         let phase = match phase {
             0 => EmbeddedTouchPhase::Begin,
             1 => EmbeddedTouchPhase::Move,
@@ -703,7 +726,19 @@ pub unsafe extern "C" fn xrack_view_touch(
             return Err("invalid XRack touch position".into());
         }
         with_view(view, |view| {
-            Ok(i32::from(view.touch(id, phase, EmbeddedPoint { x, y })))
+            let [vx, vy] = if phase == EmbeddedTouchPhase::End {
+                view.host_scroll_fling_at(id, sampled_at)
+            } else {
+                [0.0; 2]
+            };
+            let changed = view.touch_at(id, phase, EmbeddedPoint { x, y }, sampled_at);
+            if !velocity_x.is_null() {
+                unsafe { write(velocity_x, vx)? };
+            }
+            if !velocity_y.is_null() {
+                unsafe { write(velocity_y, vy)? };
+            }
+            Ok(i32::from(changed))
         })
     })
 }

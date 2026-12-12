@@ -118,8 +118,6 @@ def make_project(
             plistlib.dumps({"com.apple.security.application-groups": [app_group]})
         )
         signing["CODE_SIGN_ENTITLEMENTS"] = entitlement
-        signing["CURRENT_PROJECT_VERSION"] = "1"
-        signing["MARKETING_VERSION"] = "1.0"
     if credentials or downloads:
         entitlement = "SimulatorKeychain.entitlements" if credentials else "SimulatorDownloads.entitlements"
         (output / entitlement).write_bytes(
@@ -138,12 +136,12 @@ def make_project(
     (output / "Info.plist").write_bytes(
         plistlib.dumps(
             {
+                "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+                "CFBundleShortVersionString": "$(MARKETING_VERSION)",
                 "NSMotionUsageDescription": "Read motion sensors when you start the XRack motion example.",
                 **(
                     {
                         "CFBundleDisplayName": "XRack Share Inbox",
-                        "CFBundleVersion": "1",
-                        "CFBundleShortVersionString": "1.0",
                         "XRackShareInboxGroup": app_group,
                         "UIFileSharingEnabled": True,
                         "LSSupportsOpeningDocumentsInPlace": True,
@@ -151,6 +149,7 @@ def make_project(
                     if share_package is not None
                     else {}
                 ),
+                **({"XRackPackagedSDKFixture": True} if packaged_sdk else {}),
                 **({"CFBundleLocalizations": ["en", "fr"]} if localization else {}),
                 **(
                     {"CFBundleDisplayName": "XRack Permission Observer"}
@@ -308,9 +307,20 @@ def make_project(
 
     def configuration(**settings: str) -> str:
         debug = object_id("XCBuildConfiguration", name="Debug", buildSettings=settings)
+        release = object_id(
+            "XCBuildConfiguration",
+            name="Release",
+            buildSettings={
+                **settings,
+                "SWIFT_OPTIMIZATION_LEVEL": "-O",
+                "SWIFT_COMPILATION_MODE": "wholemodule",
+                "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
+                "DEAD_CODE_STRIPPING": "YES",
+            },
+        )
         return object_id(
             "XCConfigurationList",
-            buildConfigurations=[debug],
+            buildConfigurations=[debug, release],
             defaultConfigurationName="Debug",
         )
 
@@ -345,6 +355,8 @@ def make_project(
         buildConfigurationList=configuration(
             PRODUCT_NAME="XRackConsumer",
             PRODUCT_BUNDLE_IDENTIFIER=bundle_identifier,
+            CURRENT_PROJECT_VERSION="1",
+            MARKETING_VERSION="1.0",
             GENERATE_INFOPLIST_FILE="YES",
             INFOPLIST_FILE="Info.plist",
             INFOPLIST_KEY_UILaunchScreen_Generation="YES",
@@ -489,7 +501,7 @@ def make_project(
         targets=[target, ui_target, *extension_targets],
         compatibilityVersion="Xcode 15.0",
         buildConfigurationList=configuration(
-            SDKROOT="iphoneos", IPHONEOS_DEPLOYMENT_TARGET="18.2"
+            SDKROOT="iphoneos", IPHONEOS_DEPLOYMENT_TARGET="18.2", ALWAYS_SEARCH_USER_PATHS="NO"
         ),
     )
     project_path = output / "XRackConsumer.xcodeproj"
@@ -533,6 +545,7 @@ def make_project(
   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB">
     <BuildableProductRunnable runnableDebuggingMode="0">{app_reference}</BuildableProductRunnable>
   </LaunchAction>
+  <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>
 """,
         encoding="utf-8",

@@ -115,20 +115,26 @@ impl CallbackResolver<'_, '_> {
                 target,
                 builtin: false,
             }
-        } else if builtin_event(&element.kind, name) {
+        } else if let Some(event) =
+            ItemKind::from_name(&element.kind).and_then(|kind| kind.declaration().event(name))
+        {
             if supports_linked_action(&element.kind)
                 && named_binding(element.members, "action").is_some()
             {
                 return fail(span, "alias the linked Action callback");
             }
-            let combo = if matches!(element.kind.as_str(), "ComboBox" | "Tumbler" | "PathView")
-                && name == "value-selected"
-            {
+            let combo = if matches!(
+                event.parameters,
+                xrack_syntax::item_schema::EventParameters::ChoiceValue
+            ) {
                 record_combo(element.members, scope, owner)?
             } else {
                 None
             };
-            let types = if element.kind == "Repeater3D" {
+            let types = if matches!(
+                event.parameters,
+                xrack_syntax::item_schema::EventParameters::SceneDelegate
+            ) {
                 let delegate =
                     scene_repeater_delegate(element.members).ok_or_else(|| Diagnostic {
                         span,

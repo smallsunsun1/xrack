@@ -8,6 +8,7 @@ use std::{
 use web_time::Instant;
 use xrack_layout::PaintPath;
 use xrack_layout::item::{ButtonStyle, ContainerPaint, ItemPaint, paint as item_paint};
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{CAPTURE_TEXTURE_PREFIX, ItemKind, SceneFeature};
 
 /// A nonempty rectangle in physical window pixels.
@@ -859,9 +860,10 @@ fn collect_background_changes(
         {
             return false;
         }
-        let (Some(old_color), Some(new_color)) =
-            (before.color("background"), after.color("background"))
-        else {
+        let (Some(old_color), Some(new_color)) = (
+            before.color(Prop::BACKGROUND),
+            after.color(Prop::BACKGROUND),
+        ) else {
             return false;
         };
         let Some(new) = crate::rectangle::Solid::from_node(after, layout, frame.scale) else {
@@ -1122,7 +1124,7 @@ impl Geometry {
             };
             match item_paint(node) {
                 ItemPaint::Rectangle => {
-                    if let Some(color) = node.color("background") {
+                    if let Some(color) = node.color(Prop::BACKGROUND) {
                         fills.push((index, color.0));
                     }
                     fills.len() <= MAX_PATCH_FILLS
@@ -1151,7 +1153,7 @@ impl Geometry {
         let background = || {
             crate::window_clear_background(scene, layout, layout.bounds, frame.scale)
                 .or_else(|| {
-                    (!scene.is_item_delegate() && !scene.properties.contains_key("background"))
+                    (!scene.is_item_delegate() && !scene.properties.contains_key(Prop::BACKGROUND))
                         .then_some(frame.theme.window)
                 })
                 .filter(|color| color.0 & 0xff == 0xff)
@@ -1162,7 +1164,7 @@ impl Geometry {
             let node = scene.at_path(path)?.at_path(entry.path.as_slice())?;
             if let Some(bounds) = self.items[entry.item].opaque_bounds {
                 let color = node
-                    .color("background")
+                    .color(Prop::BACKGROUND)
                     .filter(|color| color.0 & 0xff == 0xff)?;
                 return Some((bounds, color.0.to_be_bytes()));
             }
@@ -1175,7 +1177,7 @@ impl Geometry {
             {
                 (
                     layout.bounds.intersect(layout.clip),
-                    node.color("background")?.0,
+                    node.color(Prop::BACKGROUND)?.0,
                 )
             } else {
                 return None;
@@ -1727,7 +1729,7 @@ fn static_viewport_work(node: &Node, layout: &LayoutNode) -> Option<u32> {
     let paint = item_paint(node);
     if matches!(paint, ItemPaint::DropArea)
         || node.boolean("__canvas-threaded", false)
-        || node.boolean("pull-to-refresh", false)
+        || node.boolean(Prop::PULL_TO_REFRESH, false)
         || node.button_press_handle().is_some()
         || matches!(paint, ItemPaint::Entry { .. } | ItemPaint::SearchEntry)
         || !layout.list_section_headers().is_empty()
@@ -2264,13 +2266,13 @@ mod paint_index_tests {
 
 fn paint_weight(node: &Node, button: bool, editor: bool) -> u32 {
     let text = || {
-        node.text("text")
+        node.text(Prop::TEXT)
             .map_or(0, |text| text.len().min(1024).div_ceil(8) as u32)
     };
     let content = match item_paint(node) {
         ItemPaint::Text | ItemPaint::Label => 3 + text(),
         ItemPaint::StyledText => {
-            3 + node.styled_text("text").map_or(0, |document| {
+            3 + node.styled_text(Prop::TEXT).map_or(0, |document| {
                 document.text().len().min(1024).div_ceil(8) as u32
             })
         }
@@ -2328,7 +2330,8 @@ fn device_extent(
 }
 
 fn has_edge_effect(node: &Node) -> bool {
-    node.length("border-width").is_some_and(|width| width > 0.0)
+    node.length(Prop::BORDER_WIDTH)
+        .is_some_and(|width| width > 0.0)
         || node
             .properties
             .keys()
@@ -2337,7 +2340,7 @@ fn has_edge_effect(node: &Node) -> bool {
 
 fn window_uses_only_clear(node: &Node, layout: &LayoutNode, scale: f32) -> bool {
     !has_edge_effect(node)
-        && (!node.properties.contains_key("background")
+        && (!node.properties.contains_key(Prop::BACKGROUND)
             || crate::window_clear_background(node, layout, layout.bounds, scale).is_some())
 }
 
@@ -2356,7 +2359,7 @@ fn paintless_container(node: &Node) -> bool {
                     | ContainerPaint::ButtonContent
             )
     ) && node.opacity() == 1.0
-        && !node.properties.contains_key("background")
+        && !node.properties.contains_key(Prop::BACKGROUND)
         && !has_edge_effect(node)
 }
 
@@ -2377,7 +2380,7 @@ pub(crate) fn can_clip_surface(node: &Node, layout: &LayoutNode, frame: PaintFra
     {
         return false;
     }
-    match node.properties.get("background") {
+    match node.properties.get(Prop::BACKGROUND) {
         Some(xrack_runtime::Value::Color(color))
         | Some(xrack_runtime::Value::Brush(xrack_runtime::Brush::Solid(color))) => {
             color.0 & 0xff == 0xff

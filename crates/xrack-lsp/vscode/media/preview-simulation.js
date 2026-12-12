@@ -17,7 +17,77 @@ function createSimulationControls(document, send, currentView) {
     let watched;
     let search;
 
+    const timeline = document.getElementById('game-timeline');
+    const record = document.getElementById('record-simulation');
+    const back = document.getElementById('history-back');
+    const forward = document.getElementById('history-forward');
+    const range = document.getElementById('history-range');
+    const counter = document.getElementById('history-counter');
+    const notice = document.getElementById('history-notice');
+    let history;
+
+    function updateHistoryButtons() {
+        const enabled = Boolean(history?.recording);
+        const count = history?.count ?? 0;
+        record.disabled = Boolean(search);
+        back.disabled = Boolean(search) || !enabled || !history.index;
+        forward.disabled = Boolean(search) || !enabled || history.index + 1 >= count;
+        range.disabled = Boolean(search) || count < 2;
+    }
+
+    function showNotice(message) {
+        notice.textContent = message || '';
+        notice.hidden = !message;
+    }
+
+    function showIndex(index) {
+        const count = history?.count ?? 0;
+        counter.textContent = (count ? index + 1 : 0) + ' / ' + count;
+        range.setAttribute('aria-valuetext', 'Saved state ' + counter.textContent);
+    }
+
+    function showTimeline(next) {
+        timeline.hidden = !next;
+        const unchanged = history && next && currentView() === clockView
+            && history.revision === next.revision && history.index === next.index && history.count === next.count
+            && history.recording === next.recording && history.notice === next.notice;
+        history = next;
+        if (!next || unchanged) return;
+        record.textContent = next.recording ? 'Clear history' : 'Record history';
+        record.setAttribute('aria-pressed', String(next.recording));
+        record.title = next.recording ? 'Stop recording and discard the saved states'
+            : 'Record game saves while paused. Resuming clocks clears the history.';
+        for (const item of [back, forward, range, counter]) item.hidden = !next.recording;
+        range.max = String(Math.max(0, next.count - 1));
+        range.value = String(next.index);
+        showIndex(next.index);
+        showNotice(next.notice);
+        updateHistoryButtons();
+    }
+
+    function historyCommand(command) {
+        const inputView = currentView();
+        if (search || !clockPaused || !history || inputView === undefined || inputView !== clockView) return;
+        showNotice();
+        send({ ...command, inputView, revision: history.revision });
+    }
+
+    function seek(index) {
+        if (!history?.recording || !Number.isSafeInteger(index) || index < 0 || index >= history.count) return;
+        // Keep the cursor on the displayed image until the host confirms the import.
+        range.value = String(history.index);
+        showIndex(history.index);
+        if (index !== history.index) historyCommand({ type: 'seek_simulation', index });
+    }
+
+    record.onclick = () => historyCommand({ type: 'record_simulation', enabled: !history?.recording });
+    back.onclick = () => seek(history?.index - 1);
+    forward.onclick = () => seek(history?.index + 1);
+    range.oninput = () => showIndex(Number(range.value));
+    range.onchange = () => seek(Number(range.value));
+
     function updateWatch(message = '') {
+        updateHistoryButtons();
         stepSimulation.disabled = !clockPaused || Boolean(search);
         watchSimulation.hidden = !clockPaused || !watched;
         watchSimulation.textContent = search ? 'Stop' : 'Next change';
@@ -79,12 +149,16 @@ function createSimulationControls(document, send, currentView) {
         const inputView = currentView();
         simulationControls.hidden = !state;
         const paused = Boolean(state?.paused);
+        showTimeline(paused ? state.timeline : undefined);
         if (!clockPaused && !paused) return;
-        const reset = !clockPaused || !paused || clockView !== inputView || state.steps < manualSteps;
+        pauseSimulation.title = !paused ? 'Pause GameClock, FrameAnimation and Timer'
+            : history?.recording ? 'Resume from here and discard the recorded history'
+            : 'Resume simulation at the displayed time';
+        const reset = !clockPaused || !paused || clockView !== inputView
+            || (state.steps < manualSteps && !history?.recording);
         clockPaused = paused;
         if (reset) {
             pauseSimulation.textContent = paused ? 'Resume clocks' : 'Pause clocks';
-            pauseSimulation.title = paused ? 'Resume simulation at the displayed time' : 'Pause GameClock, FrameAnimation and Timer';
             simulationState.hidden = !paused;
             stepSimulation.hidden = !paused;
             clockView = inputView;
@@ -132,7 +206,7 @@ function createSimulationControls(document, send, currentView) {
         }
     }
 
-    return { show, cancel() { if (search) clearSearch(); } };
+    return { show, showNotice, cancel() { if (search) clearSearch(); } };
 }
 
 if (typeof module !== 'undefined') module.exports = { createSimulationControls };

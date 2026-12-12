@@ -164,6 +164,19 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         );
     }
 
+    /// Advance to the next active GameClock boundary, using the same clock
+    /// fractions as a manual step in Live Preview. Returns false when no
+    /// fixed clock can advance, for example when a game is paused.
+    pub fn advance_tick(&mut self) -> bool {
+        let Some(elapsed) = self.session.timers.next_game_step() else {
+            return false;
+        };
+        // Include clocks that were created by input or restored from a save.
+        self.session.timers.set_frame_baselines(self.now);
+        self.advance_frame(elapsed);
+        true
+    }
+
     /// Advance the clock and deliver a frame to FrameAnimation and GameClock.
     pub fn advance_frame(&mut self, elapsed: Duration) {
         self.advance_time(elapsed);

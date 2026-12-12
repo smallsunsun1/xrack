@@ -5,6 +5,7 @@ use crate::{
 use std::rc::Rc;
 use xrack_runtime::ItemKind;
 use xrack_runtime::Node;
+use xrack_runtime::PropertyId as Prop;
 
 pub(crate) fn apply(
     node: &Node,
@@ -147,7 +148,7 @@ fn collect_rectangle_changes(
         let position_changed = placed.bounds != bounds;
         *moved |= position_changed;
         if position_changed
-            || old.properties.get("background") != child.properties.get("background")
+            || old.properties.get(Prop::BACKGROUND) != child.properties.get(Prop::BACKGROUND)
         {
             path.push(index);
             changes.push((path.clone(), bounds));
@@ -216,7 +217,7 @@ fn project(
     let child_clip = if layout.overflow {
         clip
     } else {
-        let bounds = if node.kind == ItemKind::Rectangle && node.boolean("clip", false) {
+        let bounds = if node.kind == ItemKind::Rectangle && node.boolean(Prop::CLIP, false) {
             RoundedClip::content_box(node, layout.bounds).bounds
         } else {
             layout.bounds

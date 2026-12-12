@@ -1,5 +1,6 @@
 import { NavigationPoint3D, NavigationLink3D } from "../../crates/xrack/ui/game3d.xr";
 import { CooperativeNavigation3D } from "../../crates/xrack/ui/cooperative_navigation.xr";
+import { TrafficArchive } from "../../crates/xrack/ui/cooperative_motion.xr";
 import { GridTrafficRequest, GridPlanStatus } from "../../crates/xrack/ui/cooperative_grid.xr";
 
 export component TrafficGraphProbe inherits Window {
@@ -33,6 +34,10 @@ export component TrafficGraphProbe inherits Window {
         points <- root.points; links <- root.links; revision <- root.revision;
         horizon: 2; ticks-per-slot: 4; spacing <- root.spacing;
     }
+    archive := TrafficArchive {}
+    callback save() -> [string] => { archive.encode(nav.checkpoint()) }
+    callback compatible(tokens: [string]) -> bool => { nav.can-restore(archive.decode(tokens)) }
+    callback resume(tokens: [string]) -> bool => { nav.restore(archive.decode(tokens)) }
     callback start() -> bool => { nav.place([GridTrafficRequest { id: "courier", start: 0, goal: 1 }]) }
     callback tick() -> bool => { nav.step() }
 }

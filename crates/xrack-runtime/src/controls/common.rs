@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{
     DecimalSpinRange, InputRoute, ListModel, Node, Property, RoutedEvent, RowKey, SpinDecimal,
     TableRows, Value,
@@ -52,9 +53,9 @@ impl ActionKey {
     #[doc(hidden)]
     pub fn present(self, node: &mut crate::Node, enabled: bool, checkable: bool, checked: bool) {
         node.action = Some(self);
-        node.properties.insert("enabled", enabled.into());
-        node.properties.insert("checkable", checkable.into());
-        node.properties.insert("checked", checked.into());
+        node.properties.insert(Prop::ENABLED, enabled.into());
+        node.properties.insert(Prop::CHECKABLE, checkable.into());
+        node.properties.insert(Prop::CHECKED, checked.into());
     }
 }
 
@@ -235,7 +236,7 @@ pub fn try_prepare_row_toggle_matching<E>(
 ) -> Result<Option<bool>, E> {
     input.try_prepare(
         || match tristate {
-            Some(read) => Ok(read()? == node.boolean("tristate", false)),
+            Some(read) => Ok(read()? == node.boolean(Prop::TRISTATE, false)),
             None => Ok(true),
         },
         || {
@@ -340,7 +341,7 @@ impl Node {
     /// A disabled Action forces its presentation's state-controlled enabled value.
     #[doc(hidden)]
     pub fn action_state_override(&self, property: &str) -> Option<crate::Value> {
-        (property == "enabled" && self.action.is_some() && !self.boolean("enabled", true))
+        (property == "enabled" && self.action.is_some() && !self.boolean(Prop::ENABLED, true))
             .then_some(crate::Value::Bool(false))
     }
 }
@@ -1101,7 +1102,7 @@ pub fn is_button(kind: ItemKind) -> bool {
 }
 
 pub fn delay_millis(node: &Node) -> u64 {
-    normalized_delay_millis(node.int("delay"))
+    normalized_delay_millis(node.int(Prop::DELAY))
 }
 
 fn normalized_delay_millis(delay: Option<i64>) -> u64 {
@@ -1147,7 +1148,7 @@ pub fn delay_button_transition_is_current(
 }
 
 pub fn button_text(node: &Node) -> &str {
-    node.text("text").unwrap_or_else(|| {
+    node.text(Prop::TEXT).unwrap_or_else(|| {
         if let Some(kind) = node.standard_button_kind() {
             return kind.label();
         }
@@ -1170,16 +1171,16 @@ pub struct SpinRange {
 
 impl SpinRange {
     pub fn from_node(node: &Node) -> Self {
-        let min = node.int("minimum").unwrap_or(0);
-        let max = node.int("maximum").unwrap_or(100).max(min);
-        let original = node.int("value");
+        let min = node.int(Prop::MINIMUM).unwrap_or(0);
+        let max = node.int(Prop::MAXIMUM).unwrap_or(100).max(min);
+        let original = node.int(Prop::VALUE);
         Self {
             min,
             max,
             value: original.unwrap_or(min).clamp(min, max),
             original,
-            step: node.int("step-size").unwrap_or(1).max(0),
-            wrap: node.boolean("wrap", false),
+            step: node.int(Prop::STEP_SIZE).unwrap_or(1).max(0),
+            wrap: node.boolean(Prop::WRAP, false),
         }
     }
 
@@ -1385,7 +1386,9 @@ pub fn is_spin_box(kind: ItemKind) -> bool {
 }
 
 pub fn spin_editable(node: &Node) -> bool {
-    is_spin_box(node.kind) && node.boolean("editable", true) && !node.boolean("read-only", false)
+    is_spin_box(node.kind)
+        && node.boolean(Prop::EDITABLE, true)
+        && !node.boolean("read-only", false)
 }
 
 pub fn spin_text(node: &Node) -> String {
@@ -1397,7 +1400,7 @@ pub fn spin_text(node: &Node) -> String {
 }
 
 pub fn combo_editable(node: &Node) -> bool {
-    node.kind == ItemKind::ComboBox && node.boolean("editable", false)
+    node.kind == ItemKind::ComboBox && node.boolean(Prop::EDITABLE, false)
 }
 
 pub fn text_input_value(node: &Node) -> &str {
@@ -1405,7 +1408,7 @@ pub fn text_input_value(node: &Node) -> &str {
         node.text("edit-text")
             .unwrap_or_else(|| crate::combo_text(node))
     } else {
-        node.text("text").unwrap_or("")
+        node.text(Prop::TEXT).unwrap_or("")
     }
 }
 
@@ -1435,14 +1438,14 @@ pub fn page_indicator_count(node: &Node) -> usize {
 }
 
 pub fn page_indicator_index(node: &Node) -> Option<usize> {
-    let index = usize::try_from(node.int("current-index").unwrap_or(0)).ok()?;
+    let index = usize::try_from(node.int(Prop::CURRENT_INDEX).unwrap_or(0)).ok()?;
     (index < page_indicator_count(node)).then_some(index)
 }
 
 /// Select the adjacent page in logical order. An invalid selection starts at the first page.
 #[doc(hidden)]
 pub fn page_indicator_step(node: &Node, forward: bool) -> Option<usize> {
-    if !node.boolean("interactive", false) || !node.boolean("enabled", true) {
+    if !node.boolean(Prop::INTERACTIVE, false) || !node.boolean(Prop::ENABLED, true) {
         return None;
     }
     let last = page_indicator_count(node).checked_sub(1)?;
@@ -1468,7 +1471,7 @@ fn navigation_item_kind(kind: ItemKind) -> Option<ItemKind> {
 }
 
 fn group_item_available(item: &Node, expected: ItemKind) -> bool {
-    item.kind == expected && item.boolean("visible", true) && item.boolean("enabled", true)
+    item.kind == expected && item.boolean(Prop::VISIBLE, true) && item.boolean(Prop::ENABLED, true)
 }
 
 pub fn group_item(node: &Node, index: usize) -> Option<&Node> {
@@ -1491,7 +1494,7 @@ fn navigation_index(
     if kind == ItemKind::StackLayout {
         return match requested {
             Some(value) => {
-                resolve_navigation_value(value, items.iter().map(|item| item.text("value")))
+                resolve_navigation_value(value, items.iter().map(|item| item.text(Prop::VALUE)))
             }
             None => usize::try_from(index.unwrap_or(0))
                 .ok()
@@ -1505,7 +1508,7 @@ fn navigation_index(
             value,
             items
                 .iter()
-                .map(|item| eligible(item).then(|| item.text("value")).flatten()),
+                .map(|item| eligible(item).then(|| item.text(Prop::VALUE)).flatten()),
         );
     }
     if kind == ItemKind::TabWidget {
@@ -1520,7 +1523,7 @@ pub fn tab_is_closable(group: &Node, item: &Node) -> bool {
     matches!(
         (group.kind, item.kind),
         (ItemKind::TabBar, ItemKind::TabButton) | (ItemKind::TabWidget, ItemKind::Tab)
-    ) && item.boolean("closable", group.boolean("tabs-closable", false))
+    ) && item.boolean(Prop::CLOSABLE, group.boolean("tabs-closable", false))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1556,7 +1559,7 @@ pub fn try_prepare_tab_close<M, E>(
     }
     let expected = node
         .child_at(request.index)
-        .and_then(|item| item.text("value"))
+        .and_then(|item| item.text(Prop::VALUE))
         .unwrap_or("");
     let mut label = None;
     let sample = || {
@@ -1633,7 +1636,7 @@ impl Node {
     #[doc(hidden)]
     pub fn tab_move(&self, from: usize, to: usize) -> Option<TabMove> {
         if !matches!(self.kind, ItemKind::TabBar | ItemKind::TabWidget)
-            || !self.boolean("reorderable", false)
+            || !self.boolean(Prop::REORDERABLE, false)
             || from == to
         {
             return None;
@@ -1795,7 +1798,7 @@ pub fn try_prepare_group_selection_with_model<M, E>(
     let by_navigation_value = matches!(
         node.kind,
         ItemKind::TabBar | ItemKind::TabWidget | ItemKind::SwipeView
-    ) && node.text("current-value").is_some();
+    ) && node.text(Prop::CURRENT_VALUE).is_some();
     let read_value = node.kind == ItemKind::RadioGroup || by_navigation_value;
     let mut sample = None;
     if !route.checks_availability() {
@@ -2093,8 +2096,8 @@ impl Node {
         mut describe: impl FnMut(&Rc<M>, usize) -> Result<Node, E>,
         mount: impl FnOnce(&Rc<M>, [Option<usize>; 2]) -> Result<Vec<Node>, E>,
     ) -> Result<(), E> {
-        let requested = self.text("current-value").map(str::to_owned);
-        let index = self.int("current-index");
+        let requested = self.text(Prop::CURRENT_VALUE).map(str::to_owned);
+        let index = self.int(Prop::CURRENT_INDEX);
         let visible = self.is_visible();
         let kind = self.kind;
         let mut stamp = None;
@@ -2184,21 +2187,21 @@ pub fn group_index(node: &Node) -> Option<usize> {
     if node.kind == ItemKind::StackLayout || navigation_item_kind(node.kind).is_some() {
         return navigation_index(
             node.kind,
-            node.text("current-value"),
-            node.int("current-index"),
+            node.text(Prop::CURRENT_VALUE),
+            node.int(Prop::CURRENT_INDEX),
             &node.children,
         );
     }
     if node.kind == ItemKind::RadioGroup {
-        let mut selection = node.text("current-value").map_or_else(
-            || crate::ButtonGroupSelection::Index(node.int("current-index").unwrap_or(-1)),
+        let mut selection = node.text(Prop::CURRENT_VALUE).map_or_else(
+            || crate::ButtonGroupSelection::Index(node.int(Prop::CURRENT_INDEX).unwrap_or(-1)),
             |value| crate::ButtonGroupSelection::Value(value.to_owned()),
         );
         return selection.select_radio_option(node.children.len(), |index, label| {
             group_item(node, index).map(|item| if label { crate::radio_value(item) } else { "" })
         });
     }
-    let index = usize::try_from(node.int("current-index").unwrap_or(0)).ok()?;
+    let index = usize::try_from(node.int(Prop::CURRENT_INDEX).unwrap_or(0)).ok()?;
     group_item(node, index).map(|_| index)
 }
 
@@ -2227,7 +2230,7 @@ impl Node {
             if !self.is_visible() {
                 return Ok(());
             }
-            let eligible = |page: &Node| page.is_visible() && page.boolean("enabled", true);
+            let eligible = |page: &Node| page.is_visible() && page.boolean(Prop::ENABLED, true);
             if let Some(index) = self.stack_page_index()
                 && eligible(&self.children[index])
             {

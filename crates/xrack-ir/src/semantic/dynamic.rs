@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::{item_schema::Capability, item_schema::methods::methods_for};
 
 impl<'a> Scope<'a> {
     pub(super) fn dynamic_call(&self, call: &ast::Call, current: &str) -> Result<Option<ir::Expr>> {
@@ -10,9 +11,16 @@ impl<'a> Scope<'a> {
         };
         let target = &self.owners[owner];
         if target.callbacks.contains_key(method)
-            || !builtins::dynamic_component_methods(&target.kind)
-                .iter()
-                .any(|candidate| candidate.name == method)
+            || !methods_for(
+                &target.kind,
+                &[
+                    Capability::Dynamic,
+                    Capability::SceneRepeater,
+                    Capability::SceneLoader,
+                ],
+            )
+            .iter()
+            .any(|candidate| candidate.name == method)
         {
             return Ok(None);
         }

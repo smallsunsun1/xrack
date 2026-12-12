@@ -1390,7 +1390,6 @@ public final class XRackView: UIView {
             } else {
                 let id = UInt64(UInt(bitPattern: ObjectIdentifier(touch)))
                 let scroll = parentScrollContact.flatMap { $0.id == id ? $0 : nil }
-                var velocity = CGPoint.zero
                 if let scroll, let window {
                     let origin = convert(scroll.originInWindow, from: window)
                     position.x += bounds.minX - origin.x
@@ -1398,17 +1397,11 @@ public final class XRackView: UIView {
                 }
                 if phase == .end && scroll?.sharing == true {
                     // The final event may carry distance since the last move.
-                    deliverTouch(handle, phase: .move, id: id, at: position)
+                    _ = deliverTouch(handle, phase: .move, id: id, at: position, timestamp: touch.timestamp)
                     sendParentScroll(handle, id: id)
-                    if native === handle && attached {
-                        var vx: Float = 0, vy: Float = 0
-                        if xrack_view_touch_scroll_velocity(handle.pointer, id, &vx, &vy) == 0 {
-                            velocity = CGPoint(x: CGFloat(vx), y: CGFloat(vy))
-                        }
-                    }
                 }
                 guard native === handle, attached else { break }
-                deliverTouch(handle, phase: phase, id: id, at: position)
+                let velocity = deliverTouch(handle, phase: phase, id: id, at: position, timestamp: touch.timestamp)
                 guard native === handle, attached else { break }
                 switch phase {
                 case .begin:
@@ -1421,7 +1414,9 @@ public final class XRackView: UIView {
                         flingParent = parent
                         parent.awaitChildFling(self)
                     }
-                    if velocity != .zero { scrollParent?.flingFromChild(self, velocity: velocity) }
+                    if scroll?.sharing == true && velocity != .zero {
+                        scrollParent?.flingFromChild(self, velocity: velocity)
+                    }
                     if scroll?.id == id { parentScrollContact = nil }
                     if scrollTouches.remove(id) != nil && scrollTouches.isEmpty {
                         finishParentScroll()
@@ -1432,14 +1427,20 @@ public final class XRackView: UIView {
         requestFrame()
     }
 
-    private func deliverTouch(_ handle: NativeHandle, phase: TouchPhase, id: UInt64, at position: CGPoint) {
-        _ = xrack_view_touch(handle.pointer, phase.rawValue, id, Float(position.x), Float(position.y))
-        guard native === handle, attached else { return }
+    private func deliverTouch(
+        _ handle: NativeHandle, phase: TouchPhase, id: UInt64, at position: CGPoint, timestamp: TimeInterval
+    ) -> CGPoint {
+        var vx: Float = 0, vy: Float = 0
+        let age = max(0, CACurrentMediaTime() - timestamp)
+        let result = xrack_view_touch_sample(handle.pointer, phase.rawValue, id,
+            Float(position.x), Float(position.y), age, &vx, &vy)
+        guard result >= 0, native === handle, attached else { return .zero }
         switch xrack_view_take_touch_keyboard_request(handle.pointer) {
         case 1: dismissKeyboardForScroll()
         case 2: editor.showKeyboardAfterScroll()
         default: break
         }
+        return CGPoint(x: CGFloat(vx), y: CGFloat(vy))
     }
 
     private func beginParentScroll(_ handle: NativeHandle, id: UInt64) {

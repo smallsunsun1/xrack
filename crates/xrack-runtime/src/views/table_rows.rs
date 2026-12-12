@@ -1,3 +1,4 @@
+use crate::PropertyId as Prop;
 use crate::{
     ChangeSignal, ControlAction, InputRoute, ListModel, Node, Property, RoutedEvent, RowKey,
     RowLifetime, TableSort, VecModel, list::MAX_ROWS,
@@ -129,7 +130,7 @@ pub fn try_next_table_edit_cell_while_current<M: ListModel, E>(
     rows: impl FnOnce() -> Result<Option<TableRows<M>>, E>,
     editable: impl FnMut(usize, usize, RowKey, &M::Item) -> Result<bool, E>,
 ) -> Result<Option<TableEditPosition>, E> {
-    if !view.boolean("edit-on-tab", false) {
+    if !view.boolean(Prop::EDIT_ON_TAB, false) {
         return Ok(None);
     }
     with_table_rows_in_view(view, available, rows, |rows, current| {

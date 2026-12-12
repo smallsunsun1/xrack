@@ -16,6 +16,7 @@ use std::{
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
+    time::{Duration, Instant},
 };
 use values::{from_java, from_java_array, to_java, to_java_array};
 use xrack_interpreter::{Instance, load_mlir_file};
@@ -534,12 +535,17 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeContact<'l
     y: f32,
     touch: bool,
     scroll_output: JFloatArray<'local>,
+    age_millis: i64,
 ) -> i32 {
     if id < 0 || !x.is_finite() || !y.is_finite() {
         return 0;
     }
     let point = EmbeddedPoint { x, y };
     let sends_scroll = !scroll_output.is_null();
+    let now = Instant::now();
+    let sampled_at = now
+        .checked_sub(Duration::from_millis(age_millis.max(0) as u64))
+        .unwrap_or(now);
     let (request, motion) = with_view(token, |_, view| {
         let Some(view) = view else {
             return Ok((0, [0.0; 4]));
@@ -555,9 +561,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeContact<'l
             let input = view.input();
             let mut motion = [0.0; 4];
             if sends_scroll && phase == EmbeddedTouchPhase::End {
-                motion[..2].copy_from_slice(&input.host_scroll_fling(id as u64));
+                motion[..2].copy_from_slice(&input.host_scroll_fling_at(id as u64, sampled_at));
             }
-            input.touch(id as u64, phase, point);
+            input.touch_at(id as u64, phase, point, sampled_at);
             if sends_scroll && phase == EmbeddedTouchPhase::Move {
                 motion = input.take_host_scroll(id as u64);
             }

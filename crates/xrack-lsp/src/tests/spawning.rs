@@ -62,6 +62,42 @@ fn spawn_pool_completes_requests_lifetimes_and_aliased_spawns() {
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
+            r#"import { SpawnExitRe| } from "spawn_pool.xr"; component App inherits Window {}"#,
+            "SpawnExitReason",
+        ),
+        (
+            r#"import { SpawnExitReason as Exit } from "spawn_pool.xr"; component App inherits Window { property <Exit> reason: Exit::Que|; }"#,
+            "Queued",
+        ),
+        (
+            r#"import { GameSpawnSnapshot as State } from "spawn_pool.xr"; component App inherits Window { property <State> saved: State { que| }; }"#,
+            "queued",
+        ),
+        (
+            r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { Pool { despawned(entity, reason) => { let key = entity.tic|; } } }"#,
+            "ticket",
+        ),
+        (
+            r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { Pool { spawned(entity) => { let point = entity.posi|; } } }"#,
+            "position",
+        ),
+        (
+            r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { Pool { rest| } }"#,
+            "restored",
+        ),
+        (
+            r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { pool := Pool {} property <int> count <- pool.queued-c|; }"#,
+            "queued-count",
+        ),
+        (
+            r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { pool := Pool {} callback start() => { pool.spawn-b|; } }"#,
+            "spawn-batch",
+        ),
+        (
+            r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { pool := Pool {} callback start() => { pool.flush-r|; } }"#,
+            "flush-releases",
+        ),
+        (
             r#"import { GameSpawnPo| } from "spawn_pool.xr"; component App inherits Window {}"#,
             "GameSpawnPool",
         ),
@@ -119,6 +155,28 @@ fn spawn_pool_completes_requests_lifetimes_and_aliased_spawns() {
             items.iter().any(|item| item["label"] == label),
             "{source}: {items:?}"
         );
+    }
+    for (method, signature) in [
+        (
+            "spawn-batch",
+            "spawn-batch(requests: [GameSpawnRequest]) -> [GameSpawnHandle]",
+        ),
+        (
+            "queue-release",
+            "queue-release(handle: GameSpawnHandle) -> bool",
+        ),
+        (
+            "cancel-release",
+            "cancel-release(handle: GameSpawnHandle) -> bool",
+        ),
+        ("is-queued", "is-queued(handle: GameSpawnHandle) -> bool"),
+        ("flush-releases", "flush-releases() -> int"),
+    ] {
+        let source = format!(
+            r#"import {{ GameSpawnPool as Pool }} from "spawn_pool.xr"; component App inherits Window {{ pool := Pool {{}} callback run() => {{ pool.{method}("#
+        );
+        let help = completion::signature_help(&source, (0, source.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], signature);
     }
     let source = r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; component App inherits Window { pool := Pool {} Button { clicked => { pool.spawn("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
@@ -253,5 +311,69 @@ fn spawn_save_offers_typed_scene_archive_signatures() {
         help["signatures"][0]["label"],
         "decode(key: string, tokens: [string]) -> GameSpawnSave"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn live_prefab_rows_and_picked_handles_keep_their_imported_types() {
+    let root = workspace_fixture("live-prefabs");
+    std::fs::write(
+        root.join("spawn_pool.xr"),
+        include_str!("../../../xrack/ui/spawn_pool.xr"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("pieces.xr"),
+        r#"import { GameSpawnHandle, GameSpawnSlot } from "spawn_pool.xr";
+           export component Tile inherits Rectangle {
+               in property <GameSpawnSlot> entity;
+               callback picked(handle: GameSpawnHandle, taps: int);
+           }
+           export component Piece inherits SceneView3D {
+               in property <GameSpawnSlot> entity;
+               in property <bool> marked;
+           }"#,
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("board.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let prefix = r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; import { Tile, Piece as Gem } from "pieces.xr"; component Board inherits Window { pool := Pool {} "#;
+    for (fragment, label) in [
+        ("for handle in pool.inst| : Tile {}", "instances"),
+        ("for handle in pool.instances : Tile { ent| }", "entity"),
+        (
+            "for handle in pool.instances : Tile { picked(item, taps) => { let x = item.tic|; } }",
+            "ticket",
+        ),
+        (
+            "group := Repeater3D { for handle in pool.instances : Gem { mar| } }",
+            "marked",
+        ),
+        (
+            "group := Repeater3D { for handle in pool.instances : Gem { marked <- handle.tic|; } }",
+            "ticket",
+        ),
+        (
+            "callback select() => { for handle in pool.instances { let x = handle.slo|; } }",
+            "slot",
+        ),
+    ] {
+        let items = complete_in(&format!("{prefix}{fragment} }}"), Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{fragment} expected {label}: {items:?}"
+        );
+    }
+    for (method, expected) in [
+        ("instance-at", "instance-at(index: int) -> GameSpawnHandle"),
+        (
+            "instance-index",
+            "instance-index(handle: GameSpawnHandle) -> int",
+        ),
+    ] {
+        let source = format!("{prefix}callback choose() => {{ pool.{method}(");
+        let help = completion::signature_help(&source, (0, source.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], expected);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

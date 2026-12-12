@@ -308,6 +308,16 @@ function page(webview, media, filename) {
 </details>
 <details id="simulation-state" class="diagnostics scene-tree" hidden open>
     <summary id="simulation-summary">Paused</summary>
+    <div id="game-timeline" hidden>
+        <div class="history-controls" role="group" aria-label="Paused game history">
+            <button type="button" id="record-simulation" aria-pressed="false">Record history</button>
+            <button type="button" id="history-back" title="Restore the previous saved state" hidden>Back</button>
+            <input type="range" id="history-range" aria-label="Saved game state" min="0" max="0" step="1" hidden>
+            <output id="history-counter" for="history-range" hidden></output>
+            <button type="button" id="history-forward" title="Restore the next saved state" hidden>Forward</button>
+        </div>
+        <div id="history-notice" role="status" hidden></div>
+    </div>
     <div id="watch-result" role="status" hidden></div>
     <div id="simulation-values" role="group" aria-label="Select a cached public property to watch for changes"></div>
 </details>
@@ -1519,6 +1529,7 @@ image.addEventListener('click', event => {
     vscode.postMessage({ type: 'click', inputView, ...point });
 });
 window.addEventListener('message', ({data}) => {
+    if (data.historyError && data.inputView === inputView) simulation.showNotice(data.historyError);
     if ('gamepadTarget' in data) gamepads?.setTarget(data.gamepadTarget);
     if (data.gamepadAcknowledged) {
         gamepads?.acknowledge(data.gamepadAcknowledged.target, data.gamepadAcknowledged.batch);
@@ -2080,7 +2091,8 @@ function registerPreview(context, sceneObjectSource) {
             void panel.webview.postMessage({
                 ...metadata, image, size: session?.size, dynamic: session?.dynamic, frame: ++frame,
                 inputView: session?.inputView?.id,
-                simulation: debug ? undefined : session?.simulation,
+                simulation: debug ? undefined : stageFile && session?.simulation?.timeline
+                    ? { ...session.simulation, timeline: undefined } : session?.simulation,
                 gamepadTarget: session?.gamepadTarget ?? null,
                 viewportStatistics: session?.viewportStatistics,
                 sceneEditing: session?.sceneEditing && !debug,
@@ -2504,7 +2516,8 @@ function registerPreview(context, sceneObjectSource) {
             if (debug?.stopped && !gamepad) return;
             const pointer = message.type === 'pointer';
             const viewClick = message.type === 'click' || message.type === 'context_menu';
-            const clockControl = message.type === 'pause_simulation' || message.type === 'step_simulation';
+            const timelineControl = message.type === 'record_simulation' || message.type === 'seek_simulation';
+            const clockControl = timelineControl || message.type === 'pause_simulation' || message.type === 'step_simulation';
             const composing = message.type === 'composition';
             const ending = pointer && (message.phase === 'release' || message.phase === 'cancel')
                 || composing && (message.phase === 'commit' || message.phase === 'cancel')
@@ -2609,6 +2622,13 @@ function registerPreview(context, sceneObjectSource) {
                 if ((viewClick || clockControl) && active.inputView !== inputView) return;
                 if (message.type === 'step_simulation' && (!active.simulation?.paused
                     || (message.expectedSteps !== undefined && message.expectedSteps !== active.simulation.steps))) return;
+                if (timelineControl) {
+                    const history = active.simulation?.timeline;
+                    if (!history || !active.simulation.paused || history.revision !== message.revision
+                        || active.window !== null || gameFileBusy || !supportsKeepGame(active)) return;
+                    if (message.type === 'seek_simulation'
+                        && (!history.recording || message.index >= history.count || message.index === history.index)) return;
+                }
                 if (gamepad && message.target !== active.gamepadTarget) return;
                 if (cameraGesture && (!editingSceneView || active.cameraNavigation !== message.navigation)) return;
                 const sceneRead = ['scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type);
@@ -2673,6 +2693,12 @@ function registerPreview(context, sceneObjectSource) {
                             reply = updated;
                         }
                         if (reply.error) {
+                            if (timelineControl) {
+                                if (session === active) void panel.webview.postMessage({
+                                    historyError: reply.error, inputView: inputView.id,
+                                });
+                                return;
+                            }
                             if (session === active) void panel.webview.postMessage({
                                 status: 'Preview input error', phase: 'error', error: reply.error,
                             });
@@ -2790,6 +2816,13 @@ function registerPreview(context, sceneObjectSource) {
                     session.keepGame = message.enabled;
                     void panel.webview.postMessage({ keepGame: message.enabled });
                     if (!message.enabled && session.reloadFailed) queue.refresh(0);
+                } else if (!debug && message.type === 'record_simulation' && typeof message.enabled === 'boolean'
+                    && Number.isSafeInteger(message.revision) && message.revision >= 0) {
+                    interact({ type: message.type, inputView: message.inputView, enabled: message.enabled, revision: message.revision });
+                } else if (!debug && message.type === 'seek_simulation'
+                    && Number.isSafeInteger(message.revision) && message.revision >= 0
+                    && Number.isSafeInteger(message.index) && message.index >= 0) {
+                    interact({ type: message.type, inputView: message.inputView, index: message.index, revision: message.revision });
                 } else if (!debug && message.type === 'pause_simulation' && typeof message.paused === 'boolean') {
                     interact({ type: 'pause_simulation', paused: message.paused, inputView: message.inputView });
                 } else if (!debug && message.type === 'step_simulation') {

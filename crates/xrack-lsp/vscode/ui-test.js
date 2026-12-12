@@ -1,9 +1,11 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
 const vscode = require('vscode');
+const { registerCheckpoints } = require('./checkpoint');
 const { compilerFor, findCheckout } = require('./preview');
 
 function registerUiTests(context) {
+    registerCheckpoints(context);
     const output = vscode.window.createOutputChannel('XRack UI Tests');
     context.subscriptions.push(output, vscode.commands.registerCommand('xrack.runUiTest', async () => {
         const document = vscode.window.activeTextEditor?.document;

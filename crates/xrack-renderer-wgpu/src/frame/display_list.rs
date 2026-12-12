@@ -13,6 +13,7 @@ use std::{cell::OnceCell, rc::Rc};
 use xrack_layout::item::{ContainerPaint, ItemPaint, PartPaint, paint as item_paint};
 use xrack_layout::{LayoutNode, RoundedClip, Size, TextMeasurer};
 use xrack_painter::{FontId, ImageId, PositionedGlyph, Quad};
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{Color as UiColor, LayoutDirection, Node, Orientation};
 
 const MAX_OCCLUDERS: usize = 4;
@@ -411,7 +412,7 @@ impl<'a> WindowLayers<'a> {
         let clear_panel = order == 0
             && !node.children.is_empty()
             && node.opacity() == 1.0
-            && node.color("background") == Some(self.background)
+            && node.color(Prop::BACKGROUND) == Some(self.background)
             && layout.local_transform().is_identity()
             && layout.table_pane_clip().is_none()
             && crate::rectangle::plain_surface(node, layout);
@@ -1932,7 +1933,7 @@ struct CellGlyphContext<'a> {
 
 pub(crate) fn label_tint(node: &Node, layout: &LayoutNode, theme: Palette) -> UiColor {
     if layout.enabled {
-        node.color("color").unwrap_or(theme.text)
+        node.color(Prop::COLOR).unwrap_or(theme.text)
     } else {
         theme.disabled_text
     }
@@ -2928,7 +2929,7 @@ impl Renderer {
 
     fn is_unpainted_container(node: &Node, layout: &LayoutNode) -> bool {
         node.opacity() == 1.0
-            && !node.properties.contains_key("background")
+            && !node.properties.contains_key(Prop::BACKGROUND)
             && Self::plain_paint_group(node, layout)
     }
 

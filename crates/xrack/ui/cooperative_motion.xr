@@ -5,6 +5,16 @@ import { GridMoveIntent, GridTraffic } from "grid_traffic.xr";
 export struct GridTrafficGoal { id: string, goal: int }
 export struct GridTrafficActor { id: string, cell: int, goal: int }
 
+// A reservation carries the original plan endpoints, the occupied edge, and
+// the destination that will take effect when the current slot is committed.
+export struct TrafficReservation {
+    id: string, start: int, goal: int, current: int, next: int, requested: int,
+}
+export struct TrafficCheckpoint {
+    status: GridPlanStatus, actors: [TrafficReservation], plan-slot: int,
+    tick: int, duration: int, completed: int, waits: int, pending: bool,
+}
+
 // Tile and spatial actors commit a slot atomically. A request made during
 // interpolation becomes visible only after all actors reach the next nodes.
 export component CooperativeMotion inherits Rectangle {
@@ -47,13 +57,170 @@ export component CooperativeMotion inherits Rectangle {
 
     planner := CooperativePlan {
         horizon <- root.horizon; budget <- root.budget;
-        request-paths(starts, goals) => { root.request-paths(starts, goals, root.placing) }
+        request-paths(starts, goals) => {
+            root.installing ? root.prepared-paths : root.request-paths(starts, goals, root.placing)
+        }
     }
 
     callback request-paths(starts: [int], goals: [int], placing: bool) -> [int];
     pure callback walkable(cell: int) -> bool;
     callback allows-slot(intents: [GridMoveIntent]) -> bool;
     callback slot-committed(slot: int);
+
+    private property <[GridTrafficRequest]> plan-start;
+    private property <[TrafficReservation]> saved-actors;
+    private property <GridTrafficRequest> no-request;
+    private property <[int]> prepared-paths;
+    private property <[int]> sources;
+    private property <[int]> destinations;
+    private property <[GridTrafficRequest]> orders;
+    private property <[GridTrafficActor]> restored-actors;
+    private property <[GridMoveIntent]> restored-moves;
+    private property <[GridTrafficGoal]> restored-goals;
+    private property <bool> installing;
+    private property <bool> compatible;
+    private property <int> plan-waits;
+    private property <bool> unfinished;
+
+    // Stage a plan without changing the live map, reservations or callbacks.
+    pure callback checkpoint-paths(starts: [int], goals: [int]) -> [int] => { [-2] }
+    callback accept-map() => {}
+
+    callback checkpoint() -> TrafficCheckpoint => {
+        root.saved-actors = [];
+        for actor[i] in root.actors {
+            let order = Model.at(root.plan-start, i, root.no-request);
+            let queued = Model.at(root.queued, i, root.absent-goal);
+            let pose = root.pose(actor.id);
+            Model.append(root.saved-actors, TrafficReservation {
+                id: actor.id, start: order.start, goal: actor.goal, current: actor.cell,
+                next: pose.to, requested: queued.id == "" ? actor.goal : queued.goal,
+            });
+        }
+        let saved = TrafficCheckpoint {
+            status: root.status, actors: root.saved-actors, plan-slot: root.plan-slot,
+            tick: root.moving ? root.slot-tick : 0, duration: root.moving ? root.duration : 0,
+            completed: root.completed-slots, waits: root.waits, pending: root.pending,
+        };
+        root.saved-actors = [];
+        saved
+    }
+
+    pure function valid-header(saved: TrafficCheckpoint) -> bool {
+        let count = Model.count(saved.actors);
+        count >= 1 && count <= 16 && root.horizon >= 1 && root.horizon <= 64
+            && saved.plan-slot >= 0 && saved.plan-slot <= root.horizon
+            && saved.completed >= saved.plan-slot && saved.completed < 9223372036854775807
+            && saved.waits >= 0 && (saved.completed > 9223372036854775807 / count || saved.waits <= saved.completed * count)
+            && ((saved.tick == 0 && saved.duration == 0)
+                || (saved.tick > 0 && saved.tick < saved.duration && saved.plan-slot < root.horizon))
+            && (saved.status == GridPlanStatus::Ready || (saved.plan-slot == 0 && saved.tick == 0
+                && (saved.status == GridPlanStatus::NoRoute || saved.status == GridPlanStatus::BudgetExceeded)))
+    }
+
+    callback stage-actor(actor: TrafficReservation) => {
+        let same = Model.at(root.restored-goals, Model.nearest-index(root.restored-goals, "goal", actor.requested), root.absent-goal);
+        root.compatible = actor.id != "" && Model.index-of(root.orders, "id", actor.id) < 0
+            && root.walkable(actor.start) && root.walkable(actor.goal) && root.walkable(actor.requested)
+            && same.goal != actor.requested;
+        if root.compatible {
+            Model.append(root.orders, GridTrafficRequest { id: actor.id, start: actor.start, goal: actor.goal });
+            Model.append(root.sources, actor.start);
+            Model.append(root.destinations, actor.goal);
+            Model.append(root.restored-goals, GridTrafficGoal { id: actor.id, goal: actor.requested });
+        }
+    }
+
+    callback stage-checkpoint(saved: TrafficCheckpoint) => {
+        root.compatible = root.valid-header(saved);
+        if root.compatible {
+            for actor in saved.actors {
+                if root.compatible && (saved.pending || actor.requested == actor.goal) { root.stage-actor(actor); }
+                else { root.compatible = false; }
+            }
+        }
+        if root.compatible {
+            root.prepared-paths = root.checkpoint-paths(root.sources, root.destinations);
+            let code = Model.at(root.prepared-paths, 0, -2);
+            root.compatible = (saved.status == GridPlanStatus::Ready && code == 1
+                && Model.count(root.prepared-paths) == 1 + Model.count(saved.actors) * (root.horizon + 1))
+                || (saved.status == GridPlanStatus::NoRoute && code == 0)
+                || (saved.status == GridPlanStatus::BudgetExceeded && code == -1);
+        }
+        if root.compatible {
+            root.plan-waits = 0;
+            root.unfinished = false;
+            for actor[i] in saved.actors {
+                let offset = 1 + i * (root.horizon + 1) + saved.plan-slot;
+                let current = Model.at(root.prepared-paths, offset, actor.start);
+                let next = saved.tick == 0 ? current : Model.at(root.prepared-paths, offset + 1, -1);
+                root.compatible = root.compatible && current == actor.current && next == actor.next;
+                // A padded goal at the end of a schedule is a reservation,
+                // not another committed slot. Only count waits before arrival.
+                for elapsed in saved.plan-slot {
+                    let row = 1 + i * (root.horizon + 1) + elapsed;
+                    let before = Model.at(root.prepared-paths, row, -1);
+                    let after = Model.at(root.prepared-paths, row + 1, -1);
+                    if before == after && before != actor.goal { root.plan-waits += 1; }
+                }
+                let previous = Model.at(root.prepared-paths, offset - 1, actor.goal);
+                if (saved.tick > 0 ? current : previous) != actor.goal { root.unfinished = true; }
+                Model.append(root.restored-actors, GridTrafficActor { id: actor.id, cell: current, goal: actor.goal });
+                if saved.tick > 0 {
+                    Model.append(root.restored-moves, GridMoveIntent { id: actor.id, from: current, to: next, priority: 0 });
+                }
+            }
+            let prior = saved.completed - saved.plan-slot;
+            let count = Model.count(saved.actors);
+            root.compatible = root.compatible && (saved.plan-slot == 0 && saved.tick == 0 || root.unfinished)
+                && saved.waits >= root.plan-waits
+                && (prior > 9223372036854775807 / count || saved.waits - root.plan-waits <= prior * count);
+        }
+    }
+
+    callback discard-staging() => {
+        root.prepared-paths = []; root.sources = []; root.destinations = []; root.orders = [];
+        root.restored-actors = []; root.restored-moves = []; root.restored-goals = [];
+    }
+
+    callback can-restore(saved: TrafficCheckpoint) -> bool => {
+        let allowed = !root.installing && !root.stepping && !root.notifying;
+        if allowed {
+            root.stage-checkpoint(saved);
+            root.discard-staging();
+        }
+        allowed && root.compatible
+    }
+
+    callback restore(saved: TrafficCheckpoint) -> bool => {
+        let allowed = !root.installing && !root.stepping && !root.notifying;
+        if allowed { root.stage-checkpoint(saved); }
+        if allowed && root.compatible {
+            // Publish the validated table once. No historical slot is stepped
+            // again and no slot-committed notification is generated by load.
+            root.installing = true;
+            planner.plan(root.orders);
+            root.accept-map();
+            root.plan-start = root.orders;
+            root.planned-revision = root.revision;
+            root.rejected = false;
+            root.actors = root.restored-actors;
+            root.reserved-moves = root.restored-moves;
+            root.moving = saved.tick > 0;
+            root.duration = saved.duration;
+            root.slot-tick = saved.tick;
+            root.plan-slot = saved.plan-slot;
+            root.completed-slots = saved.completed;
+            root.waits = saved.waits;
+            root.queued = [];
+            if saved.pending { root.queued = root.restored-goals; }
+            root.queued-plan = saved.pending;
+            root.update-arrival();
+            root.installing = false;
+        }
+        if allowed { root.discard-staging(); }
+        allowed && root.compatible
+    }
 
     pure function actor(id: string) -> GridTrafficActor {
         Model.at(root.actors, Model.index-of(root.actors, "id", id), root.absent)
@@ -98,6 +265,7 @@ export component CooperativeMotion inherits Rectangle {
             }
             root.planned-revision = root.revision;
             planner.plan(root.requests);
+            root.plan-start = root.requests;
             root.requests = [];
             root.queued = [];
             root.queued-plan = false;
@@ -115,6 +283,7 @@ export component CooperativeMotion inherits Rectangle {
             root.actors = []; root.reserved-moves = []; root.queued = [];
             root.rejected = false; root.queued-plan = false; root.arrived = false; root.moving = false;
             root.completed-slots = 0; root.waits = 0; root.plan-slot = 0; root.slot-tick = 0;
+            root.plan-start = [];
             planner.clear();
         }
         ok
@@ -261,7 +430,9 @@ export component CooperativeGridMotion inherits CooperativeMotion {
         can-enter(intent, cell) => { root.walkable(cell) }
     }
 
-    request-paths(starts, goals, placing) => {
+    request-paths(starts, goals, placing) => { root.checkpoint-paths(starts, goals) }
+
+    checkpoint-paths(starts, goals) => {
         Tiles2D.plan-traffic(root.tiles, root.columns, starts, goals, root.blocking, root.horizon, root.budget)
     }
 
@@ -278,5 +449,92 @@ export component CooperativeGridMotion inherits CooperativeMotion {
             for move in traffic.moves { root.approved = root.approved && move.cell == move.requested; }
         }
         root.approved
+    }
+}
+
+// Portable form for GameSaveSection.tokens and the editor's game save hooks.
+// Every actor has a fixed-width row. No input count controls allocation.
+export component TrafficArchive inherits Rectangle {
+    private property <[string]> buffer;
+    private property <[TrafficReservation]> rows;
+    private property <TrafficCheckpoint> invalid: TrafficCheckpoint {
+        status: GridPlanStatus::Invalid, actors: [], plan-slot: 0, tick: 0,
+        duration: 0, completed: 0, waits: 0, pending: false,
+    };
+    visible: false;
+
+    callback encode(saved: TrafficCheckpoint) -> [string] => {
+        let empty: [string] = [];
+        root.encode-after(empty, saved)
+    }
+
+    callback encode-after(header: [string], saved: TrafficCheckpoint) -> [string] => {
+        let status = match saved.status {
+            Ready => "ready", NoRoute => "blocked", BudgetExceeded => "limited", Idle => "", Invalid => "",
+        };
+        root.buffer = [];
+        if status != "" && Model.count(saved.actors) > 0 && Model.count(saved.actors) <= 16 {
+            root.buffer = header;
+            Model.append(root.buffer, "traffic/1");
+            Model.append(root.buffer, status);
+            Model.append(root.buffer, Strings.format("{}", saved.plan-slot));
+            Model.append(root.buffer, Strings.format("{}", saved.tick));
+            Model.append(root.buffer, Strings.format("{}", saved.duration));
+            Model.append(root.buffer, Strings.format("{}", saved.completed));
+            Model.append(root.buffer, Strings.format("{}", saved.waits));
+            Model.append(root.buffer, saved.pending ? "pending" : "settled");
+            for actor in saved.actors {
+                Model.append(root.buffer, actor.id);
+                Model.append(root.buffer, Strings.format("{}", actor.start));
+                Model.append(root.buffer, Strings.format("{}", actor.goal));
+                Model.append(root.buffer, Strings.format("{}", actor.current));
+                Model.append(root.buffer, Strings.format("{}", actor.next));
+                Model.append(root.buffer, Strings.format("{}", actor.requested));
+            }
+        }
+        let tokens = root.buffer;
+        root.buffer = [];
+        tokens
+    }
+
+    callback decode(tokens: [string]) -> TrafficCheckpoint => {
+        root.decode-at(tokens, 0)
+    }
+
+    callback decode-at(tokens: [string], offset: int) -> TrafficCheckpoint => {
+        let valid-offset = offset >= 0 && offset <= Model.count(tokens);
+        let length = valid-offset ? Model.count(tokens) - offset : 0;
+        let base = length >= 14 ? offset : 0;
+        let code = Model.at(tokens, base + 1, "");
+        let pending = Model.at(tokens, base + 7, "");
+        let status = code == "ready" ? GridPlanStatus::Ready : code == "blocked" ? GridPlanStatus::NoRoute
+            : code == "limited" ? GridPlanStatus::BudgetExceeded : GridPlanStatus::Invalid;
+        let valid = length >= 14 && length <= 104 && (length - 8) % 6 == 0
+            && Model.at(tokens, base, "") == "traffic/1" && status != GridPlanStatus::Invalid
+            && (pending == "settled" || pending == "pending");
+        root.rows = [];
+        if valid {
+            for index in (length - 8) / 6 {
+                let i = base + 8 + index * 6;
+                Model.append(root.rows, TrafficReservation {
+                    id: Model.at(tokens, i, ""),
+                    start: Strings.to-int(Model.at(tokens, i + 1, ""), -1),
+                    goal: Strings.to-int(Model.at(tokens, i + 2, ""), -1),
+                    current: Strings.to-int(Model.at(tokens, i + 3, ""), -1),
+                    next: Strings.to-int(Model.at(tokens, i + 4, ""), -1),
+                    requested: Strings.to-int(Model.at(tokens, i + 5, ""), -1),
+                });
+            }
+        }
+        let saved = valid ? TrafficCheckpoint {
+            status: status, actors: root.rows, pending: pending == "pending",
+            plan-slot: Strings.to-int(Model.at(tokens, base + 2, ""), -1),
+            tick: Strings.to-int(Model.at(tokens, base + 3, ""), -1),
+            duration: Strings.to-int(Model.at(tokens, base + 4, ""), -1),
+            completed: Strings.to-int(Model.at(tokens, base + 5, ""), -1),
+            waits: Strings.to-int(Model.at(tokens, base + 6, ""), -1),
+        } : root.invalid;
+        root.rows = [];
+        saved
     }
 }

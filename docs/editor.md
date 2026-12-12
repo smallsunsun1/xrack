@@ -12,7 +12,7 @@ Python's `xrack.load_file()` and `xrack.stubgen` support the same import writing
 
 If the project needs to lock a C++ SDK version, point the workspace `xrack.server.path` to the `bin/xrack-lsp` of the SDK and use `xrack-lsp.exe` under Windows. Both compilers and LSP check the relative path of the source code, then the optional `XRACK_IMPORT_PATH` and finally the installed directory `share`. `XRACK_IMPORT_PATH` Use the system path list format to add search directories to other modules libraries.
 
-The editor tracks bindings and handlers within each item. After `Tumbler { model: ["a"]; }`, completion in that body omits `count`. Editing the name of an existing binding keeps that name available. On an `ItemDelegate`, `pressed` inserts an event handler inside the body and appears as a read-only property on a receiver. For a record-backed `ComboBox`, the selected value and `value-selected` handler follow the type of the value role.
+The editor tracks bindings and handlers within each item. After `Tumbler { model: ["a"]; }`, completion in that body omits `count`. Editing the name of an existing binding keeps that name available. On an `ItemDelegate`, `pressed` inserts an event handler inside the body and appears as a read-only property on a receiver. With a string model, `ComboBox.current-value` accepts and returns a string. For `Tumbler` and `PathView` with a count or string model, link `current-index` to your own property to read the selection. Their direct selection observations require a record model. For a record-backed `ComboBox`, the selected value and `value-selected` handler follow the type of the value role.
 
 In `Button {` or other controls, you can see built-in properties and events of this type that can be bound, or you can enter an attribute prefix filter. Candidates are determined by the current control and the inherited built-in base category. Enter `x`, `y` or `anchor-r` the coordinates and anchors at the applicable layout position. When using the example of a custom component, the plenaries provide the publicly available input and applicable layout properties of the component. After binding `Action`, the activation logic of the button is written in `Action.activated` and the button can still complete interactive events `pressed`, `released`.
 
@@ -89,7 +89,20 @@ Select a property and choose **Next change** to advance until its displayed valu
 
 In [Chain Drill](../examples/relay-outpost/chain-drill.xr), pause the preview clocks before clicking **Light** and **Heavy**. With the **Fixed** driver, select `hits` and choose **Next change**. At step 4 the first hit lands with Heavy still buffered. Select `move` and choose **Next change** to see the follow-up start at age zero on step 8. Watch `hits` again to see the second hit leave the target with eight hull points at step 13. The game's own **Pause** button stops its clock registration, so leave that button in its playing state for this exercise.
 
-The controls are available in the interpreter's live preview. Reloading the same component keeps the clocks paused and resets the manual step counter. State restoration follows the usual preview reload rules. Debug Preview uses its own breakpoint controls.
+The controls are available in the interpreter's live preview. Reloading the same component keeps the clocks paused. The manual step counter resets unless you are recording history with **Keep game** enabled. State restoration follows the usual preview reload rules. Debug Preview uses its own breakpoint controls.
+
+### Rewind a paused game
+
+Choose **Pause clocks** in the main Live Preview window, then **Record history**. This control appears for interpreter games with both [save hooks](#open-game-saves-in-preview). Recording starts with the current save. **Step**, **Next change** and interactions that change the saved state add entries. Several inputs can change the game in one tick. Identical consecutive saves share an entry, so the slider counts states independently of clock ticks.
+
+1. Open [Switchline](../examples/relay-outpost/switchline.xr), pause the preview clocks and click **Dispatch**. Turn on **Record history**.
+2. Watch `reserved` with **Next change** until a train enters the siding, then watch `arrived` to run to the destination.
+3. Drag the history slider back to the crossing. Release it to restore the selected state. **Back** and **Forward** move through adjacent saves without replaying inputs.
+4. Click **Reverse** at the crossing and step again. A different save replaces the later states with a new branch. Repeating an identical step can follow the old branch. Use **Save Game…** to keep a position on disk before trying another route.
+
+The preview process keeps up to 256 distinct states with an 8 MiB payload budget. Oldest states are evicted first. Each entry follows the game save file limits. **Clear history**, **Resume clocks**, replacing the component and opening another game file clear the history. Enable **Keep game** to carry it across compatible source edits. The preview imports the selected save into a fresh instance of the current program. If the import fails, the previous instance and cursor stay active.
+
+Only values exported by the game can be restored. Include clock seeds, pending actions, reservations and any random state needed for deterministic playback. Keep the exporter free of side effects. Pointer hover, keyboard focus, audio, external I/O and other process state are outside the save. Recording is unavailable during debugging, in a stage editor or while another preview window or dialog is open.
 
 ### State machine editing
 
@@ -99,7 +112,7 @@ The language server reads inline record literals from the selected machine in th
 
 ### Keep a game running across edits
 
-In Live Preview open [Orbit Lock](../examples/relay-outpost/orbit-lock.xr), turn on **Keep game**, pause the clocks and start a round. Watch `aligned` until it becomes true, then click **Lock signal**. Change the heading in the unsaved editor. The new layout should show one lock and the same remaining time. **Step** advances from the restored game tick. The manual step counter counts steps since the edit.
+In Live Preview open [Orbit Lock](../examples/relay-outpost/orbit-lock.xr), turn on **Keep game**, pause the clocks and start a round. Watch `aligned` until it becomes true, then click **Lock signal**. Change the heading in the unsaved editor. The new layout should show one lock and the same remaining time. **Step** advances from the restored game tick. With recording off, the manual step counter counts steps since the edit.
 
 **Keep game** is off by default. The option appears for an interpreter preview of a main window with both `export-save() -> [string]` and `import-save(tokens: [string]) -> bool`. The preview calls the active game's exporter and passes a nonempty save to a fresh instance of the same component in the preview process. It does not write a file. Keep export free of gameplay side effects. An empty list means there is no run to transfer. The same size limits apply as for game save files.
 
@@ -239,7 +252,17 @@ In **Fade Relay**, charge the relay at the dock, enter the ridge station and ret
 
 In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `count`, `occupants` and `reported` to compare the declared trigger state with the physics query. Disable the sensor or remove a scout to watch the lists update. [Trigger Patrol](../examples/puzzle3d/trigger-patrol.xr)
 
+Choose **Prism Link** in **XRack: Create 2D/3D Game Project…** to play a shared 2D and 3D board. Select the turquoise cube at the top left in 3D, then its twin at the bottom right of the 2D map. Tap a single selected piece again to deselect it. Each pair takes 12 game ticks to leave the board. The next stage uses the same six slots.
+
+The project contains a main scene, [prism-pieces.xr](../examples/beacon-relay/prism-pieces.xr) with the two component definitions and a playthrough. Follow `PrismPiece` or `PrismTile` with **Go to Definition**. Both components use the same live handles. Tap a tile twice and watch `last-taps` change. The counter belongs to that tile, so a new occupant of the same slot starts over.
+
+To inspect the transition, choose **Keep game**, **Pause clocks** and **Record history** before making the pair. Step five times. The two queued pieces remain visible. Edit the title, then step back and forward. Watch `collected` and choose **Next change** to see the pair leave together at tick 12. Run [prism-link.xrtest](../examples/beacon-relay/prism-link.xrtest) with **XRack: Run UI Test** for the full three-stage playthrough. [Object pool reference](controls.md#shared-2d-and-3d-object-pool)
+
 Choose **Switchline** in **XRack: Create 2D/3D Game Project…** for a standalone dispatch puzzle. Click **Next slot** once with a level crossing. Reset, choose **Raise bridge** and try the first slot again. Compare `waits` and the three positions. Click the siding on the map or deck to close its gate. A reserved siding stays open until the trains clear it. Switch direction mid-slot with **Reverse** to watch `pending` and `commits`. Open `switchline.xrtest` and run **XRack: Run UI Test** for the complete playthrough. [Scheduling guide](controls.md#coordinated-3d-traffic)
+
+To check a mid-slot save, open **Switchline**, turn on **Keep game** and **Pause clocks**, and click **Dispatch**. Watch `reserved` with **Next change**. The gold train starts entering the siding. Click **Reverse**, check that `pending` is true, then edit the title without saving. The preview keeps the bridge, gate, train positions and queued destinations. Step through the boundary to see the order take effect once. **Save Game…** and **Open Game Save…** also work across sessions. If a new map cannot honor the reservation, the preview keeps the previous running game.
+
+Choose **Passing Bay** in **XRack: Create 2D/3D Game Project…** to try the same workflow on a tile map. Press **Run** and **Send back** during a move. The couriers finish their current slot before turning around. [Saving cooperative traffic](controls.md#saving-cooperative-traffic)
 
 Open [Lane Shift](../examples/relay-outpost/lane-shift.xr) to test dynamic navigation. Press **Launch** and switch either gate on the deck or map. With **Pause clocks** enabled, select `diversions` and click **Next change** to stop on a local avoidance step. Watch `revision`, `plans` and `waiting` as you close both lanes and reopen one. **Keep game** preserves the courier positions, gates and trip statistics while recomputing the route from the edited deck. Use Go to Definition on `grid.ground-route` to inspect the shared map. [Navigation guide](controls.md#live-collision-grids-and-crowd-routes)
 
@@ -262,6 +285,12 @@ Open [Character Gait Relay](../examples/relay-outpost/character-gait-relay.xr) f
 Open [Platform Carry Relay](../examples/relay-outpost/platform-carry-relay.xr) and choose **Raise deck** to ride while planted. **Walk right** advances the gait relative to the moving platform. [Character gait and platform displacement](controls.md#charactergait2d-and-charactergait3d)
 
 Open [Input Relay's contact replay](../examples/beacon-relay/input-relay.xrtest) or [the 3D orbit replay](../examples/puzzle3d/orbit.xrtest) and run **XRack: Run UI Test**. The editor completes pointer phases and device types in `.xrtest` files. [Pointer replay steps](testing.md#declarative-ui-tests)
+
+### Check a replay and branch from the same tick
+
+Open [Switchline's test](../examples/relay-outpost/switchline.xrtest) and run **XRack: Run UI Test**. It advances 53 ticks, saves `siding` while the bay is reserved, checks the arrival twice and tries a reversal from the same save. [Passing Bay](../examples/beacon-relay/passing-bay.xrtest) also checks the result of closing the bay during a move.
+
+Inside the `name` string of an `expect_checkpoint` or `restore_checkpoint` step, use **Trigger Suggest** to see earlier saves and **Go to Definition** to jump to the original `checkpoint`. The editor marks duplicate names and references to missing or later steps. For a test written in `.xr`, inherit `UiTestCase` from `xrack/ui/test_case.xr` for callback completion and signature help. See [replay steps and save semantics](testing.md#replay-a-game-from-a-checkpoint).
 
 ### Start a 2D/3D game project
 

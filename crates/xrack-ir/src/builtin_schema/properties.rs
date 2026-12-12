@@ -1,23 +1,11 @@
 use super::PropertyId;
 use crate::semantic as sem;
-use xrack_syntax::{ast::Type, builtins::ItemKind};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PropertyType {
-    Fixed,
-    ChoiceModel,
-    ValueRole,
-    Target(sem::BindingTarget),
-    SceneModel,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadKind {
-    ReadOnly,
-    Effective,
-    Committed,
-    Offset,
-}
+pub use xrack_syntax::item_schema::{PropertyType, ReadKind};
+use xrack_syntax::{
+    ast::Type,
+    builtins::ItemKind,
+    item_schema::{Access, PropertyDecl},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyAccess {
@@ -40,54 +28,21 @@ impl PropertySpec {
         self.id.name()
     }
 
-    pub(super) fn resolve(item: ItemKind, id: PropertyId) -> Option<Self> {
-        let kind = item.name();
-        let name = id.name();
-        let prop = sem::builtin_property_info(kind, name)?;
-        let type_rule = match (item, name) {
-            (ItemKind::ComboBox | ItemKind::PathView | ItemKind::Tumbler, "current-value") => {
-                PropertyType::ValueRole
-            }
-            (ItemKind::ComboBox | ItemKind::PathView | ItemKind::Tumbler, "model") => {
-                PropertyType::ChoiceModel
-            }
-            (ItemKind::SceneView3D, "model") => PropertyType::SceneModel,
-
-            _ => sem::binding_target(item, name).map_or(PropertyType::Fixed, PropertyType::Target),
-        };
-        let readable = if sem::numeric_control_property(kind, name).is_some() {
-            Some(ReadKind::Committed)
-        } else if sem::viewport_offset_property(kind, name) {
-            Some(ReadKind::Offset)
-        } else if sem::toggle_state_property(kind, name).is_some()
-            || sem::button_checked_property(kind, name)
-            || sem::radio_checked_property(kind, name)
-            || sem::combo_state_property(kind, name).is_some()
-            || matches!(
-                (item, name),
-                (
-                    ItemKind::ScrollBar | ItemKind::ScrollIndicator,
-                    "position" | "size"
-                )
-            )
-        {
-            Some(ReadKind::Effective)
-        } else if !prop.writable || matches!((item, name), (ItemKind::ActionGroup, "current-value"))
-        {
-            Some(ReadKind::ReadOnly)
-        } else {
-            None
-        };
+    pub(super) fn resolve(item: ItemKind, decl: &PropertyDecl) -> Option<Self> {
+        if decl.access == Access::Internal {
+            return None;
+        }
+        let id = PropertyId::parse(decl.name)?;
         Some(Self {
             id,
-            ty: prop.ty,
-            type_rule,
+            ty: decl.ty(),
+            type_rule: decl.rule,
             access: PropertyAccess {
-                bindable: prop.writable,
-                readable,
-                two_way: prop.writable && sem::two_way_type(kind, name, None).is_some(),
-                animatable: prop.writable
-                    && sem::item_animation_target_error(item, name, false).is_none(),
+                bindable: decl.bindable(),
+                readable: decl.read,
+                two_way: decl.access == Access::TwoWay,
+                animatable: decl.bindable()
+                    && sem::item_animation_target_error(item, decl.name, false).is_none(),
             },
         })
     }
@@ -118,5 +73,38 @@ impl PropertySpec {
             PropertyType::Fixed if self.ty == Type::StringList => "[string]".into(),
             PropertyType::Fixed => self.ty.name().into_owned(),
         }
+    }
+}
+
+/// Unknown is reserved for incomplete editor buffers. Compiled bindings and
+/// reads use the resolved model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChoiceModel {
+    Unknown,
+    Strings,
+    Count,
+    Records,
+}
+
+impl ChoiceModel {
+    pub fn permits_record(self) -> bool {
+        matches!(self, Self::Records | Self::Unknown)
+    }
+    pub fn permits_binding(self, kind: ItemKind, name: &str) -> bool {
+        self.permits_record()
+            || !kind
+                .declaration()
+                .has(xrack_syntax::item_schema::Capability::WheelChoice)
+            || name != "current-value"
+    }
+    pub fn permits_read(self, kind: ItemKind, name: &str) -> bool {
+        self.permits_record()
+            || !kind
+                .declaration()
+                .has(xrack_syntax::item_schema::Capability::WheelChoice)
+            || !matches!(
+                name,
+                "count" | "current-index" | "current-text" | "current-value"
+            )
     }
 }

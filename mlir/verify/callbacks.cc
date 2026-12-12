@@ -370,8 +370,9 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
         (handler.getName() != "mounted" || !args->empty()))
       return handler.emitOpError("DynamicContainer requires mounted()");
     if ((kind == ItemKind::Loader || kind == ItemKind::Loader3D) &&
-        (handler.getName() != "loaded" || !args->empty()))
-      return handler.emitOpError("Loader requires loaded()");
+        ((handler.getName() != "loaded" && handler.getName() != "unloaded") ||
+         !args->empty()))
+      return handler.emitOpError("Loader requires loaded() or unloaded()");
     if (kind == ItemKind::StackPage && handler.getName() != "leave-requested" &&
         (!llvm::StringSwitch<bool>(handler.getName())
               .Cases({"activated", "deactivated", "removed"}, true)

@@ -1,0 +1,310 @@
+import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSlot,
+    GameSpawnSnapshot, GameSpawnSnapshotRow, SpawnExitReason } from "../../crates/xrack/ui/spawn_pool.xr";
+import { GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
+
+import { PrismPiece, PrismTile } from "prism-pieces.xr";
+
+struct PrismLight { unlit: bool }
+
+export component PrismLink inherits Window {
+    title: "XRack · Prism Link";
+    width: 960px; height: 552px; background: #0b1221;
+
+    out property <int> last-taps;
+    out property <int> pieces <- assembly.count;
+    out property <bool> ready <- pool.capacity == 6;
+    out property <int> active-count <- pool.active-count;
+    out property <int> queued <- pool.queued-count;
+    out property <int> ticks <- pool.tick;
+    out property <int> pairs <- root.ticks / 12;
+    out property <int> stage <- Math.min(3, root.pairs / 3 + 1);
+    out property <bool> complete <- root.pairs == 9;
+    out property <bool> linking <- root.queued == 2;
+    out property <string> chosen <- root.first.kind;
+    out property <int> spawned-count;
+    out property <int> collected;
+    out property <[GameSpawnSlot]> prisms <- pool.slots;
+    private property <GameSpawnHandle> selected;
+    private property <GameSpawnSlot> first <- pool.get(root.selected);
+    private property <GameSpawnSnapshot> blank;
+    private property <GameSpawnSnapshotRow> absent;
+    private property <[GameSpawnRequest]> wave;
+    private property <int> seed;
+    private property <bool> valid;
+    private property <int> matches;
+    private property <int> occupied;
+    private property <bool> mismatch;
+    private property <PrismLight> glow: PrismLight { unlit: true };
+    private property <float> lift <- root.linking ? (root.ticks % 12) / 12.0 : 0;
+    private property <string> status <- root.complete ? "All linked" : root.linking ? "In sync"
+        : root.mismatch ? "Try again" : root.queued == 1 ? "Find its twin" : "Pick a prism";
+    private property <string> hint <- root.complete ? "Nine pairs collected." : root.linking ? "Transferring energy…"
+        : root.mismatch ? "Match the same symbol." : root.queued == 1 ? "Tap it again to deselect." : "Use either board.";
+
+    pool := GameSpawnPool {
+        spawned(entity) => { root.spawned-count += 1; }
+        despawned(entity, reason) => {
+            if reason == SpawnExitReason::Queued { root.collected += 1; }
+        }
+        restored => {
+            root.collected = root.pairs * 2;
+            root.spawned-count = root.collected + root.active-count;
+        }
+    }
+    archive := GameSpawnSaveCodec {}
+
+    pure function tint(kind: string) -> color {
+        kind == "arc" ? #4de7d2 : kind == "sun" ? #ffbf56 : #b699ff
+    }
+    pure function color-for(handle: GameSpawnHandle) -> color {
+        let item = pool.get(handle);
+        root.tint(item.kind)
+    }
+    pure function kind-at(cell: int, stage: int) -> string {
+        let pattern = stage == 1 ? [0, 1, 2, 1, 2, 0] : stage == 2 ? [2, 1, 2, 0, 0, 1] : [1, 0, 2, 2, 1, 0];
+        let index = Model.at(pattern, cell, -1);
+        index == 0 ? "arc" : index == 1 ? "sun" : index == 2 ? "nova" : ""
+    }
+    pure function pose(cell: int) -> GameSpawnPose {
+        GameSpawnPose {
+            center: Point2D.new(48px + (cell % 3) * 84px, 44px + (cell / 3) * 78px),
+            position: Point3D.new((cell % 3 - 1) * 2, 0, (cell / 3) * 2 - 1),
+            orientation: Quaternion3D.identity(),
+        }
+    }
+    pure function marked(item: GameSpawnSlot) -> bool {
+        item.active && pool.is-queued(GameSpawnHandle { slot: item.slot, ticket: item.ticket })
+    }
+
+    callback populate() => {
+        for cell in 6 {
+            Model.append(root.wave, GameSpawnRequest {
+                kind: root.kind-at(cell, root.stage), pose: root.pose(cell), lifetime: 0,
+            });
+        }
+        pool.spawn-batch(root.wave);
+        root.wave = [];
+    }
+
+    callback reset() => {
+        pool.restore(root.blank);
+        pool.reserve(6);
+        root.mismatch = false;
+        root.last-taps = 0;
+        root.selected = pool.handle-at(-1);
+        root.populate();
+        root.seed = 1;
+        clock.restart();
+    }
+
+    callback select(slot: int) => { root.select-piece(pool.handle-at(slot)); }
+
+    callback select-piece(handle: GameSpawnHandle) => {
+        let item = pool.get(handle);
+        if item.active && !root.linking {
+            root.mismatch = false;
+            if root.marked(item) {
+                pool.cancel-release(handle);
+                root.selected = pool.handle-at(-1);
+            } else if root.queued == 0 {
+                if pool.queue-release(handle) { root.selected = handle; }
+            } else if item.kind == root.chosen {
+                pool.queue-release(handle);
+            } else { root.mismatch = true; }
+        }
+    }
+
+    callback advance() => {
+        if !root.ready { root.reset(); }
+        else if root.linking {
+            pool.advance(1);
+            if root.ticks % 12 == 0 {
+                pool.flush-releases();
+                root.selected = pool.handle-at(-1);
+                if root.active-count == 0 && !root.complete { root.populate(); }
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- !root.ready || root.linking;
+        initial-tick <- root.seed;
+        steps-per-second: 30;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    callback export-save() -> [string] => {
+        let selected = root.queued > 0 ? root.selected.slot : -1;
+        archive.encode("prism-link/1", pool.snapshot(), selected, [])
+    }
+
+    // Slot order depends on prior choices. Validate the board by location.
+    callback valid-board(state: GameSpawnSnapshot, selected: int) -> bool => {
+        let count = Model.count(state.queued);
+        let phase = state.tick / 36 + 1;
+        let remaining = state.tick == 108 ? 0 : 6 - state.tick % 36 / 12 * 2;
+        let first = Model.at(state.rows, selected, root.absent);
+        root.valid = state.tick <= 108 && Model.count(state.rows) == 6 && Model.count(state.free) == 6 - remaining
+            && count <= 2 && (state.tick % 12 == 0 || count == 2)
+            && (count == 0 ? selected == -1 : selected == Model.at(state.queued, 0, -1) || selected == Model.at(state.queued, 1, -1));
+        if root.valid {
+            for slot in state.queued {
+                let row = Model.at(state.rows, slot, root.absent);
+                if row.kind != first.kind { root.valid = false; }
+            }
+            root.occupied = 0;
+            for cell in 6 {
+                let target = root.pose(cell);
+                let kind = root.kind-at(cell, phase);
+                root.matches = 0;
+                for row in state.rows {
+                    if row.kind != "" && row.pose.position == target.position {
+                        if row.pose.center != target.center || row.kind != kind || row.deadline != 0 { root.valid = false; }
+                        root.matches += 1;
+                    }
+                }
+                if root.matches > 1 { root.valid = false; }
+                root.occupied += root.matches;
+            }
+            for kind in ["arc", "sun", "nova"] {
+                root.matches = 0;
+                for row in state.rows { if row.kind == kind { root.matches += 1; } }
+                if root.matches % 2 != 0 { root.valid = false; }
+            }
+            if root.occupied != remaining { root.valid = false; }
+        }
+        root.valid
+    }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let saved = archive.decode("prism-link/1", tokens);
+        let ok = saved.valid && Model.is-empty(saved.worlds) && root.valid-board(saved.pool, saved.selected-slot)
+            && pool.restore(saved.pool);
+        if ok {
+            root.selected = pool.handle-at(saved.selected-slot);
+            root.mismatch = false;
+            root.last-taps = 0;
+            root.seed = root.ticks + 1;
+            clock.restart();
+        }
+        ok
+    }
+    callback pick-board(point: point2d) => {
+        let hit = Scene3D.plane-hit(board.screen-ray(point), Point3D.new(0, 0.46, 0), Vector3D.new(0, 1, 0));
+        if hit.valid {
+            for handle[index] in pool.instances {
+                let item = pool.get(handle);
+                if item.active && Math.abs(item.position.x - hit.position.x) < 0.91
+                    && Math.abs(item.position.z - hit.position.z) < 0.95 {
+                    let piece = assembly.object-at(index);
+                    if assembly.is-mounted(piece) {
+                        root.last-taps = assembly.call(piece, "tap", 0);
+                        root.select-piece(handle);
+                    }
+                }
+            }
+        }
+    }
+
+    for dot in 3: Rectangle {
+        x <- 24px + dot * 11px; y <- dot == 1 ? 20px : 29px;
+        width: 13px; height: 13px; border-radius: 3px; transform: Transform2D.rotation(45);
+        background <- dot == 0 ? #4de7d2 : dot == 1 ? #ffbf56 : #b699ff;
+    }
+    Text { x: 76px; y: 13px; font-size: 30px; font-weight: 740; color: #f1f7ff; text: "Prism Link"; }
+    Text { x: 258px; y: 25px; font-size: 15px; color: #a4b4ce; text: "Connect the matching pieces on either board."; }
+    Text { x: 750px; y: 23px; width: 184px; horizontal-alignment: right; font-size: 16px;
+        font-weight: 690; color: #74ecdc; text <- Strings.format("STAGE    0{}   /   03", root.stage); }
+
+    assembly := Repeater3D {
+        for handle in pool.instances : PrismPiece {
+            entity <- pool.get(handle);
+            marked <- pool.is-queued(handle);
+            tint <- root.color-for(handle);
+            lift <- root.lift;
+        }
+    }
+
+    board := SceneView3D {
+        model <- assembly.scene-model;
+        x: 20px; y: 72px; width: 608px; height: 392px; scene-background: #101b32;
+        camera: "eye"; ambient-intensity: 0.76; scene-tone-map: none; multisampling: true;
+        eye := Camera3D { position: Point3D.new(0, 8.34, 6); look-at-point: Point3D.new(0, 0.34, 0); orthographic-height: 5.24; }
+        Light3D { kind: "directional"; intensity: 1.84;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.42, -0.84, -0.46)); }
+        Light3D { kind: "directional"; intensity: 0.56;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.3, 0.72)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.42, 0);
+            scale: Vector3D.new(6.42, 0.35, 4.35); color: #0a1021; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.24, 0);
+            scale: Vector3D.new(6.45, 0.044, 4.38); color: #586e9a; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.16, 0);
+            scale: Vector3D.new(6.42, 0.14, 4.35); color: #202e4b; }
+        for cell in 6 : Node3D {
+            position <- Point3D.new((cell % 3 - 1) * 2, 0, (cell / 3) * 2 - 1);
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(1.95, 0.14, 1.95);
+                position: Point3D.new(0, -0.05, 0); color: #2a3b59; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(1.58, 0.08, 1.58);
+                position: Point3D.new(0, 0.04, 0); color: #151e36; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(1.34, 0.058, 1.34);
+                position: Point3D.new(0, 0.084, 0); color: #253656; }
+            for corner in 2: Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.12, 0.03, 0.032);
+                position <- Point3D.new(corner * 1.62 - 0.81, 0.03, 0.85); color: #6690b9; material <- root.glow; }
+        }
+    }
+    Text { x: 39px; y: 85px; font-size: 12px; color: #97afcf; font-weight: 670; text: "01    /    REACTOR"; }
+    deck-input := TouchArea {
+        x: 20px; y: 72px; width: 608px; height: 392px; cursor-shape: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside { root.pick-board(Point2D.new(event.x, event.y)); }
+        }
+    }
+
+    Rectangle {
+        x: 644px; y: 72px; width: 296px; height: 392px; border-radius: 18px; background: #19263d;
+        Text { x: 24px; y: 20px; font-size: 12px; font-weight: 690; color: #a4bedb; text: "02    /    LINK MAP"; }
+        Text { x: 185px; y: 20px; width: 86px; horizontal-alignment: right;
+            font-size: 13px; font-weight: 660; color: #80e9da; text <- Strings.format("{} live", root.active-count); }
+        Rectangle {
+            x: 16px; y: 53px; width: 264px; height: 166px; border-radius: 14px; background: #0e192d;
+            for cell in 6 : Rectangle {
+                x <- 12px + (cell % 3) * 84px; y <- 11px + (cell / 3) * 78px;
+                width: 72px; height: 66px; border-radius: 12px; background: #18243a;
+                Rectangle { x: 32px; y: 29px; width: 8px; height: 8px; border-radius: 4px; background: #445775; }
+            }
+            for handle in pool.instances : PrismTile {
+                entity <- pool.get(handle);
+                marked <- pool.is-queued(handle);
+                tint <- root.color-for(handle);
+                picked(target, taps) => {
+                    root.last-taps = taps;
+                    root.select-piece(target);
+                }
+            }
+        }
+        Text { x: 23px; y: 244px; font-weight: 720; font-size: 28px; text <- root.status;
+            color <- root.mismatch ? #ffbc72 : root.complete ? #54e7cb : #edf5ff; }
+        Text { x: 24px; y: 283px; text <- root.hint; font-size: 15px; color: #b1c1da; }
+        Rectangle { x: 24px; y: 321px; width: 248px; height: 1px; background: #35445f; }
+        Text { x: 24px; y: 345px; font-size: 14px; color: #afc3dd; text: "Prisms collected"; }
+        Text { x: 174px; y: 340px; width: 98px; horizontal-alignment: right; color: #f0f7ff; font-size: 21px;
+            font-weight: 710; text <- Strings.format("{} / 18", root.collected); }
+    }
+    Text { x: 25px; y: 494px; font-size: 15px; font-weight: 660; color: #c4d3e9;
+        text <- Strings.format("PAIRS    {} / 9", root.pairs); }
+    for step in 9 : Rectangle {
+        x <- 151px + step * 43px; y: 498px; width: 36px; height: 9px; border-radius: 5px;
+        background <- step < root.pairs ? #59e8c9 : #2b3a54;
+        Rectangle { width <- root.lift * 36px; height: 9px; border-radius: 5px; background: #ffe29b;
+            visible <- root.linking && step == root.pairs; }
+    }
+    undo-button := Button {
+        x: 644px; y: 481px; width: 144px; height: 45px; background: #344868;
+        text: "Deselect"; enabled <- root.queued == 1;
+        clicked => { root.select(root.selected.slot); }
+    }
+    reset-button := Button {
+        x: 798px; y: 481px; width: 142px; height: 45px; background: #236b77;
+        text <- root.complete ? "Play again" : "Restart"; clicked => { root.reset(); }
+    }
+}

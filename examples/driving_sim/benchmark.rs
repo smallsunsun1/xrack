@@ -502,12 +502,18 @@ fn measure_scene(
 }
 
 fn matched_view(mut view: Node, x: f64) -> Node {
-    for name in ["x", "y", "clip", "background"] {
+    use xrack_runtime::PropertyId;
+    for name in [
+        PropertyId::X,
+        PropertyId::Y,
+        PropertyId::CLIP,
+        PropertyId::BACKGROUND,
+    ] {
         view.properties.remove(name);
     }
     configure_common_lighting(&mut view);
     if x > 0.0 {
-        view.properties.insert("x".into(), Length(x).into());
+        view.properties.insert(PropertyId::X, Length(x).into());
     }
     view
 }

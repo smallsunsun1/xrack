@@ -14,6 +14,7 @@ use xrack_painter::{
     Atlas, BlendFactor, DrawCommand, GlyphDrawCommands, ImageFlags, ImageId, ImageInfo,
     LayerEffects, PixelFormat, Quad, imgref::Img,
 };
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{Brush, Value};
 
 const ATLAS_WIDTH: usize = 128;
@@ -44,7 +45,7 @@ impl RoundedPanel {
         {
             return None;
         }
-        let tint = color(node.color("background")?);
+        let tint = color(node.color(Prop::BACKGROUND)?);
         let radii = xrack_layout::corner_radii(node, bounds);
         if tint.a != 1.0 || radii == [0.0; 4] {
             return None;

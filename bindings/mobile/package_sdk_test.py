@@ -14,6 +14,7 @@ from package_sdk import (
     NATIVE_LIBRARY,
     assemble_aar,
     check_aar,
+    check_gradle_consumer_dex,
     dependency_pom,
     include_swift_package,
     swift_manifest,
@@ -168,6 +169,26 @@ class SwiftPackageTests(TestCase):
 
 
 class AndroidPackageTests(TestCase):
+    def test_shrinker_must_preserve_the_static_native_focus_callback(self) -> None:
+        for name, static, native, result in (
+            ("lostAudioFocus", "true", "true", "void"),
+            ("audioInterrupted", "false", "true", "void"),
+            ("audioInterrupted", "true", "false", "void"),
+            ("audioInterrupted", "true", "true", "int"),
+        ):
+            xml = (
+                '<api><package name="dev.xrack.platform"><class name="XRackAudioFocus">'
+                f'<method name="{name}" static="{static}" native="{native}" return="{result}"/>'
+                "</class></package></api>"
+            )
+            with (
+                self.subTest(method=xml),
+                self.assertRaisesRegex(
+                    ValueError, r"XRackAudioFocus\.audioInterrupted"
+                ),
+            ):
+                check_gradle_consumer_dex(xml.encode())
+
     def test_pom_provides_the_barcode_decoder_at_runtime(self) -> None:
         namespace: dict[str, str] = {"m": "http://maven.apache.org/POM/4.0.0"}
         pom: ElementTree.Element = ElementTree.fromstring(dependency_pom("1.2.3"))

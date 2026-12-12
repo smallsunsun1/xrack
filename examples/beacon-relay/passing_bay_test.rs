@@ -168,3 +168,97 @@ fn a_map_edit_waits_for_the_active_slot_and_protects_the_next_cell() -> TestResu
     assert!(reserved_before_entry);
     Ok(())
 }
+
+#[test]
+fn a_partly_entered_siding_round_trips_with_a_queued_return() -> TestResult {
+    let (mut original, live) = components()?;
+    for _ in 0..80 {
+        frame(&mut original, &live, true)?;
+        if original.get_bay_reserved() && original.get_moving() {
+            break;
+        }
+    }
+    assert!(original.get_bay_reserved() && original.get_moving());
+    assert!(original.invoke_reverse());
+    live.invoke("reverse", &[])?;
+    assert!(original.get_reroute_pending());
+    let saved = original.invoke_export_save();
+    assert_eq!(saved.len(), 24);
+    assert_eq!(
+        live.invoke("export-save", &[])?,
+        Some(HostValue::StringList(saved.clone()))
+    );
+    let (mut cold, reopened) = components()?;
+    assert!(cold.invoke_import_save(saved.clone()));
+    assert_eq!(
+        reopened.invoke("import-save", &[HostValue::StringList(saved.clone())])?,
+        Some(true.into())
+    );
+    observe(&original, &reopened)?;
+    assert_eq!(cold.invoke_export_save(), saved);
+    for (index, invalid) in [
+        (0, "other"),
+        (2, "closed"),
+        (4, "bad"),
+        (7, "12"),
+        (12, "B"),
+        (16, "999"),
+    ] {
+        let mut bad = saved.clone();
+        bad[index] = invalid.into();
+        assert!(!cold.invoke_import_save(bad.clone()), "field {index}");
+        assert_eq!(
+            reopened.invoke("import-save", &[HostValue::StringList(bad)])?,
+            Some(false.into())
+        );
+        observe(&original, &reopened)?;
+        assert_eq!(cold.invoke_export_save(), saved);
+    }
+    for _ in 0..120 {
+        if original.get_returned() && !original.get_reroute_pending() {
+            break;
+        }
+        frame(&mut original, &live, true)?;
+        frame(&mut cold, &reopened, true)?;
+        observe(&original, &reopened)?;
+    }
+    assert!(original.get_returned() && cold.get_returned());
+    Ok(())
+}
+
+#[test]
+fn closing_the_siding_mid_slot_restores_both_masks_before_replanning() -> TestResult {
+    let (mut game, live) = components()?;
+    frame(&mut game, &live, true)?;
+    assert!(game.invoke_toggle_bay());
+    live.invoke("toggle-bay", &[])?;
+    let saved = game.invoke_export_save();
+    assert_eq!((&saved[2][..], &saved[3][..]), ("closed", "open"));
+    let (mut cold, reopened) = components()?;
+    assert!(cold.invoke_import_save(saved.clone()));
+    assert_eq!(
+        reopened.invoke("import-save", &[HostValue::StringList(saved)])?,
+        Some(true.into())
+    );
+    for _ in 0..11 {
+        frame(&mut cold, &reopened, true)?;
+    }
+    frame(&mut cold, &reopened, false)?;
+    assert_eq!(cold.get_status(), "No route in the horizon");
+    let closed = cold.invoke_export_save();
+    assert!(game.invoke_import_save(closed.clone()));
+    assert_eq!(
+        live.invoke("import-save", &[HostValue::StringList(closed)])?,
+        Some(true.into())
+    );
+    assert!(game.invoke_toggle_bay());
+    live.invoke("toggle-bay", &[])?;
+    for _ in 0..120 {
+        if game.get_delivered() {
+            break;
+        }
+        frame(&mut game, &live, true)?;
+    }
+    assert!(game.get_delivered());
+    Ok(())
+}

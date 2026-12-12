@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::{item_schema::Capability, item_schema::methods::methods_for};
 
 impl<'a> Scope<'a> {
     pub(super) fn call(
@@ -325,7 +326,7 @@ impl<'a> Scope<'a> {
         if target.callbacks.contains_key(name) {
             return Ok(None);
         }
-        let Some(method) = builtins::game_action_methods(&target.kind)
+        let Some(method) = methods_for(&target.kind, &[Capability::GameActions])
             .iter()
             .find(|method| method.name == name)
         else {

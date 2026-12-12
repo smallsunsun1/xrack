@@ -24,7 +24,9 @@
         "//examples/relay-outpost:vector_stride_gpu_test",
         "//examples/relay-outpost:stride_run_gpu_test",
         "//examples/relay-outpost:lane_shift_gpu_test",
-        "//examples/relay-outpost:switchline_gpu_test"
+        "//examples/relay-outpost:switchline_gpu_test",
+        "//examples/beacon-relay:play_prism_link",
+        "//examples/beacon-relay:prism_link_gpu_test"
       ],
       "problemMatcher": []
     },

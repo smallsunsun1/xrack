@@ -1,5 +1,5 @@
 import { GridPlanStatus, GridTrafficRequest } from "../../crates/xrack/ui/cooperative_grid.xr";
-import { CooperativeGridMotion, GridTrafficGoal } from "../../crates/xrack/ui/cooperative_motion.xr";
+import { CooperativeGridMotion, GridTrafficGoal, TrafficReservation, TrafficArchive } from "../../crates/xrack/ui/cooperative_motion.xr";
 import { GridRoutePose } from "../../crates/xrack/ui/grid_route.xr";
 
 struct BayCourier { id: string, pose: GridRoutePose, tint: color }
@@ -37,7 +37,7 @@ export component PassingBay inherits Window {
     private property <BayCourier> azure <- BayCourier { id: "A", pose: motion.pose("A"), tint: #75e0d1 };
     private property <BayCourier> amber <- BayCourier { id: "B", pose: motion.pose("B"), tint: #ffbf81 };
 
-    motion := CooperativeGridMotion { tiles <- root.tiles; columns: 7; horizon: 9; budget <- root.search-budget; }
+    motion := CooperativeGridMotion { tiles <- root.loading ? root.trial : root.tiles; columns: 7; horizon: 9; budget <- root.search-budget; }
 
     pure function coordinate(cell: int, height: float) -> point3d {
         Point3D.new(cell % 7 + 0.5, height, cell / 7 + 0.5)
@@ -66,11 +66,15 @@ export component PassingBay inherits Window {
             GridTrafficRequest { id: "B", start: 12, goal: 8 },
         ]) {
             root.running = false;
-            root.returning = false;
+            root.returning = false; root.planned-open = root.bay-open; root.seed = 0;
         }
     }
 
-    callback replan() -> bool => { motion.replan() }
+    callback replan() -> bool => {
+        let ok = motion.replan();
+        if !motion.pending { root.planned-open = root.bay-open; }
+        ok
+    }
 
     callback reverse() -> bool => {
         let next = !root.returning;
@@ -79,6 +83,7 @@ export component PassingBay inherits Window {
             GridTrafficGoal { id: "B", goal: next ? 12 : 8 },
         ]);
         if accepted { root.returning = next; }
+        if !motion.pending { root.planned-open = root.bay-open; }
         accepted
     }
 
@@ -93,6 +98,7 @@ export component PassingBay inherits Window {
 
     callback frame() -> bool => {
         let advanced = motion.step();
+        if !motion.pending { root.planned-open = root.bay-open; }
         if !advanced || motion.arrived && !motion.pending { root.running = false; }
         advanced
     }
@@ -109,7 +115,59 @@ export component PassingBay inherits Window {
         root.tick > before
     }
 
+    archive := TrafficArchive {}
+    private property <bool> planned-open: true;
+    private property <bool> loading;
+    private property <[int]> trial;
+    private property <TrafficReservation> absent;
+    private property <int> seed;
+
+    callback export-save() -> [string] => {
+        archive.encode-after([
+            "passing-bay/1", root.running ? "run" : "pause",
+            root.bay-open ? "open" : "closed", root.planned-open ? "open" : "closed",
+        ], motion.checkpoint())
+    }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let mode = Model.at(tokens, 1, "");
+        let gate = Model.at(tokens, 2, "");
+        let planned = Model.at(tokens, 3, "");
+        let saved = archive.decode-at(tokens, 4);
+        let a = Model.at(saved.actors, 0, root.absent);
+        let b = Model.at(saved.actors, 1, root.absent);
+        let valid = Model.at(tokens, 0, "") == "passing-bay/1" && (mode == "run" || mode == "pause")
+            && (gate == "open" || gate == "closed") && (planned == "open" || planned == "closed")
+            && (gate == planned || saved.pending) && saved.status != GridPlanStatus::Invalid
+            && saved.completed >= 0 && saved.completed < 9223372036854775807 / motion.ticks-per-slot
+            && (saved.tick == 0 || saved.duration == motion.ticks-per-slot)
+            && Model.count(saved.actors) == 2 && a.id == "A" && b.id == "B"
+            && ((a.goal == 12 && b.goal == 8) || (a.goal == 8 && b.goal == 12))
+            && ((a.requested == 12 && b.requested == 8) || (a.requested == 8 && b.requested == 12))
+            && (gate == "open" || (a.current != 3 && b.current != 3 && a.next != 3 && b.next != 3));
+        if valid {
+            // Validate the in-flight reservation against the old tile mask.
+            for tile[i] in root.tiles {
+                Model.append(root.trial, i == 3 ? (planned == "open" ? 0 : 1) : tile);
+            }
+            root.loading = true;
+        }
+        let ok = valid && motion.restore(saved);
+        if ok {
+            Model.set(root.tiles, 3, gate == "open" ? 0 : 1);
+            root.planned-open = planned == "open";
+            root.returning = a.requested == 8;
+            root.running = mode == "run";
+            root.seed = saved.completed * motion.ticks-per-slot + saved.tick;
+            clock.restart();
+        }
+        root.loading = false;
+        root.trial = [];
+        ok
+    }
+
     clock := GameClock {
+        initial-tick <- root.seed;
         running <- root.realtime && (root.running || Model.is-empty(motion.actors));
         steps-per-second: 60;
         step(delta, elapsed, time) => {
@@ -123,6 +181,13 @@ export component PassingBay inherits Window {
     Rectangle {
         x: 22px; y: 96px; width: 389px; height: 251px; background: #1a2b3c; border-radius: 10px;
         Text { x: 15px; y: 14px; text: "DISPATCH MAP"; font-size: 13px; color: #aac5dc; }
+        Text { x: 184px; y: 13px; width: 190px; font-size: 13px; color: #aac5dc; horizontal-alignment: right;
+            text <- Strings.format("A  {}     B  {}     {}%", root.azure-cell, root.amber-cell,
+                Math.round(root.motion-progress * 100)); }
+        Rectangle { x: 15px; y: 233px; width: 359px; height: 4px; border-radius: 2px; background: #30465b;
+            Rectangle { width <- root.motion-progress * 359px; height: 4px; border-radius: 2px;
+                background <- root.reroute-pending ? #ffbf81 : #75e0d1; }
+        }
         Text {
             x: 15px; y: 204px; color: #e1eef8;
             text <- Strings.format("{}   ·   Slot {}   ·   Waits {}", root.status, root.tick, root.waits);
@@ -160,7 +225,7 @@ export component PassingBay inherits Window {
             color <- tile == 1 ? #26394c : cell == 3 ? #a1885f : #496c82;
         }
         for courier in [root.azure, root.amber]: Node3D {
-            position <- root.location(courier.pose, 0.16); visible <- courier.pose.from >= 0;
+            position <- courier.id == "A" ? root.azure-position : root.amber-position; visible <- courier.pose.from >= 0;
             Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.49, 0.34, 0.49); color <- courier.tint; }
             Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.20, 0);
                 scale: Vector3D.new(0.28, 0.16, 0.28); color: #e7f3ff; }

@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{InputRoute, Node, Orientation, Property, RoutedEvent, Value, is_window_overlay};
 use std::{cell::RefCell, collections::BTreeMap, fmt, fmt::Write, rc::Rc, sync::Arc};
 
@@ -227,9 +228,9 @@ impl Node {
             let mut handle = Node::new("SplitHandle", None);
             handle
                 .properties
-                .insert("orientation", Value::Orientation(orientation));
+                .insert(Prop::ORIENTATION, Value::Orientation(orientation));
             if let Some(color) = color {
-                handle.properties.insert("color", Value::Color(color));
+                handle.properties.insert(Prop::COLOR, Value::Color(color));
             }
             handle
         }));

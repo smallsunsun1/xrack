@@ -353,8 +353,8 @@ impl Instance {
                 node.properties.extend(
                     literals
                         .values
-                        .iter()
-                        .map(|(&name, value)| (name, value.clone())),
+                        .entries()
+                        .map(|(key, value)| (key, value.clone())),
                 );
             }
             for &name in &literals.paint_only {
@@ -398,7 +398,7 @@ impl Instance {
                     _ => canvas_image_requests = Some(commands),
                 }
             } else if is_instance {
-                node.set_instance_layout_property(name, scene_value(value));
+                node.set_instance_layout_property(id, scene_value(value));
             } else if node.kind == ItemKind::ComboBox && id == Prop::MODEL {
                 let Value::StringModel(model) = value else {
                     return Err(evaluation("expected a string ComboBox model"));
@@ -419,7 +419,7 @@ impl Instance {
                 };
                 let prepared = xrack_runtime::scene3d::prepare_spatial_model_list(name, &records)
                     .ok_or_else(|| evaluation("unknown Model3D record-list property"))?;
-                node.properties.insert(name, prepared);
+                node.properties.insert(id, prepared);
             } else if node.kind == ItemKind::Model3D && id == Prop::RANDOM_INSTANCES {
                 let Value::Record(settings) = value else {
                     return Err(evaluation("expected Model3D random instance settings"));
@@ -427,7 +427,7 @@ impl Instance {
                 let table = xrack_runtime::InstanceTable3D::from_random(
                     xrack_runtime::scene3d::SceneRandomInstances::from_record(&settings),
                 );
-                node.properties.insert(name, Value::InstanceTable3D(table));
+                node.properties.insert(id, Value::InstanceTable3D(table));
             } else if node.kind == ItemKind::Model3D && id == Prop::GEOMETRY {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected Model3D geometry record"));
@@ -443,8 +443,7 @@ impl Instance {
                     fonts,
                 )
                 .and_then(xrack_runtime::scene3d::SceneGeometryInput::into_spatial);
-                node.properties
-                    .insert(name, Value::SpatialGeometry(geometry));
+                node.properties.insert(id, Value::SpatialGeometry(geometry));
             } else if node.kind == ItemKind::Model3D
                 && matches!(id, Prop::MATERIAL | Prop::MATERIAL_SLOTS)
                 || matches!(node.kind, ItemKind::Path3D | ItemKind::Decal3D) && id == Prop::MATERIAL
@@ -466,7 +465,7 @@ impl Instance {
                         .into(),
                     )
                 };
-                node.properties.insert(name, style);
+                node.properties.insert(id, style);
             } else if node.kind == ItemKind::SceneView3D && id == Prop::MODEL {
                 let model = match value {
                     Value::RecordList(model) => {
@@ -480,13 +479,13 @@ impl Instance {
                         ));
                     }
                 };
-                node.properties.insert(name, Value::SceneObjects(model));
+                node.properties.insert(id, Value::SceneObjects(model));
             } else if node.kind == ItemKind::SceneView3D && id == Prop::LIGHTS {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene light record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneLights(xrack_runtime::scene3d::record_lights(&model)),
                 );
             } else if matches!(
@@ -498,7 +497,7 @@ impl Instance {
                     return Err(evaluation("expected a particle emitter record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneParticleEmitters(xrack_runtime::scene3d::record_particles(
                         &model,
                         &self.program().scene_projections,
@@ -532,7 +531,7 @@ impl Instance {
                     return Err(evaluation("expected a particle instance model record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneParticleInstanceModels(
                         self.program()
                             .scene_projections
@@ -548,7 +547,7 @@ impl Instance {
                     return Err(evaluation("expected a particle affector record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneParticleAffectors(
                         xrack_runtime::scene3d::record_particle_affectors(
                             &model,
@@ -577,7 +576,7 @@ impl Instance {
                     return Err(evaluation("expected a path waypoint record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::ScenePathPoints(xrack_runtime::scene3d::ScenePathPoints::from_records(
                         &model,
                     )),
@@ -587,7 +586,7 @@ impl Instance {
                     return Err(evaluation("expected a section plane record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneSectionPlanes(Arc::new(
                         xrack_runtime::scene3d::SectionPlanes::from_records(&model),
                     )),
@@ -597,7 +596,7 @@ impl Instance {
                     return Err(evaluation("expected a fog volume record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneFogVolumes(xrack_runtime::scene3d::record_fog_volumes(&model)),
                 );
             } else if id == Prop::PRELOAD_MESHES {
@@ -609,13 +608,13 @@ impl Instance {
                     program.scene_assets.meshes.get(key).cloned()
                 });
                 node.properties
-                    .insert(name, Value::ScenePreloadMeshes(meshes));
+                    .insert(id, Value::ScenePreloadMeshes(meshes));
             } else if id == Prop::PRELOAD_TEXTURES {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a texture preload record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::ScenePreloadTextures(
                         xrack_runtime::scene_effect::record_preload_textures(&model, &|key| {
                             self.program().scene_assets.textures.get(key).cloned()
@@ -627,7 +626,7 @@ impl Instance {
                     return Err(evaluation("expected a viewport model selection record"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneRenderModels(
                         xrack_runtime::scene_effect::CaptureModels::from_view_record(&record),
                     ),
@@ -637,7 +636,7 @@ impl Instance {
                     return Err(evaluation("expected a scene capture record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneCaptures(xrack_runtime::scene_effect::record_captures(
                         &model,
                         |key| self.program().scene_assets.textures.get(key).cloned(),
@@ -656,7 +655,7 @@ impl Instance {
                     return Err(evaluation("expected a 3D effect pass record list"));
                 };
                 node.properties.insert(
-                    name,
+                    id,
                     Value::SceneEffects(xrack_runtime::scene_effect::record_passes(
                         &model,
                         |key| self.program().scene_assets.textures.get(key).cloned(),
@@ -672,8 +671,7 @@ impl Instance {
                     |key| assets.environments.get(key).cloned(),
                     |key| assets.textures.get(key).cloned(),
                 );
-                node.properties
-                    .insert(name, Value::SceneReflections(probes));
+                node.properties.insert(id, Value::SceneReflections(probes));
             } else if node.kind == ItemKind::SceneView3D
                 && matches!(id, Prop::ENVIRONMENT_SKY | Prop::SKYBOX_SKY)
             {
@@ -695,7 +693,7 @@ impl Instance {
                         _ => Vec::new(),
                     },
                 );
-                node.properties.insert(name, sky);
+                node.properties.insert(id, sky);
             } else if node.kind == ItemKind::SceneView3D
                 && matches!(id, Prop::ENVIRONMENT | Prop::SKYBOX_SOURCE)
             {
@@ -703,7 +701,7 @@ impl Instance {
                     return Err(evaluation("expected an environment key"));
                 };
                 let probe = self.program().scene_assets.environments.get(&key).cloned();
-                node.properties.insert(name, Value::SceneEnvironment(probe));
+                node.properties.insert(id, Value::SceneEnvironment(probe));
             } else if node.kind == ItemKind::SceneView3D && id == Prop::SKYBOX_TEXTURE {
                 let Value::String(key) = value else {
                     return Err(evaluation("expected a skybox texture key"));
@@ -715,9 +713,9 @@ impl Instance {
                     .get(&key)
                     .cloned()
                     .and_then(xrack_runtime::scene3d::TextureAsset3D::into_cubemap);
-                node.properties.insert(name, Value::SceneCubemap(cube));
+                node.properties.insert(id, Value::SceneCubemap(cube));
             } else {
-                node.properties.insert(name, scene_value(value));
+                node.properties.insert(id, scene_value(value));
             }
             if binding.paint_only {
                 node.mark_paint_only(name);
@@ -828,8 +826,8 @@ impl Instance {
             return Ok(node);
         }
         if let Some(enabled) = action_enabled {
-            let enabled = enabled && node.boolean("enabled", true);
-            node.properties.insert("enabled", enabled.into());
+            let enabled = enabled && node.boolean(Prop::ENABLED, true);
+            node.properties.insert(Prop::ENABLED, enabled.into());
         }
         let canvas_notifications = element.handlers.contains_key("canvas-frame-result");
         let has_window_registrations = canvas_notifications
@@ -993,7 +991,7 @@ impl Instance {
             self.render_view(element, &mut node)?;
             if matches!(node.kind, ItemKind::TableView | ItemKind::StandardTableView)
                 && node.boolean("drag-select", false)
-                && node.boolean("multi-select", false)
+                && node.boolean(Prop::MULTI_SELECT, false)
             {
                 for (index, kind) in xrack_syntax::builtins::TABLE_SELECTION_PARTS
                     .iter()
@@ -1015,7 +1013,9 @@ impl Instance {
             return Ok(node);
         }
         if picker_value.is_some() {
-            node.properties.entry("open").or_insert(Value::Bool(false));
+            node.properties
+                .entry(Prop::OPEN)
+                .or_insert(Value::Bool(false));
             self.populate_picker(element, &mut node)?;
             return Ok(node);
         }
@@ -1025,7 +1025,9 @@ impl Instance {
             return Ok(node);
         }
         if xrack_runtime::is_window_overlay(node.kind) {
-            node.properties.entry("open").or_insert(Value::Bool(false));
+            node.properties
+                .entry(Prop::OPEN)
+                .or_insert(Value::Bool(false));
             if !node.is_visible() {
                 return Ok(node);
             }
@@ -1063,30 +1065,31 @@ impl Instance {
         let eligible_page = !matches!(
             node.kind,
             ItemKind::Tab | ItemKind::SwipePage | ItemKind::StackPage
-        ) || node.boolean("visible", true) && node.boolean("enabled", true);
+        ) || node.boolean(Prop::VISIBLE, true)
+            && node.boolean(Prop::ENABLED, true);
         if include_children
             && eligible_page
             && (!element.children.is_empty()
                 || node.kind == ItemKind::DynamicContainer
-                || node.kind == ItemKind::Loader && node.text("source-url").is_some())
+                || node.kind == ItemKind::Loader && node.text(Prop::SOURCE_URL).is_some())
         {
             node.children.clear();
             self.render_children(element, &mut node)?;
         } else if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();
         }
-        if xrack_syntax::builtins::PHYSICS_TRANSITION_EVENTS
+        let events: Vec<_> = node
+            .kind
+            .declaration()
+            .events
             .iter()
-            .any(|event| {
-                xrack_syntax::builtins::spatial_physics_event(node.kind, event)
-                    && element.handlers.contains_key(*event)
+            .filter(|event| {
+                event.route == xrack_syntax::item_schema::EventRoute::Spatial
+                    && element.handlers.contains_key(event.name)
             })
-        {
-            let events: Vec<_> = xrack_syntax::builtins::PHYSICS_TRANSITION_EVENTS
-                .iter()
-                .copied()
-                .filter(|event| element.handlers.contains_key(*event))
-                .collect();
+            .map(|event| event.name)
+            .collect();
+        if !events.is_empty() {
             let owner = self.as_weak();
             let key = element.key.clone();
             use xrack_runtime::scene3d::PhysicsEventData;
@@ -1125,9 +1128,12 @@ impl Instance {
             if self.definition().area_2d_targets.contains(&element.key) {
                 node.observe_area_2d_occupancy();
             }
-            let events: Vec<_> = xrack_syntax::builtins::AREA_2D_EVENTS
+            let events: Vec<_> = ItemKind::Area2D
+                .declaration()
+                .events
                 .iter()
-                .copied()
+                .filter(|event| event.route == xrack_syntax::item_schema::EventRoute::Area)
+                .map(|event| event.name)
                 .filter(|event| element.handlers.contains_key(*event))
                 .collect();
             if !events.is_empty() {
@@ -1222,7 +1228,7 @@ impl Instance {
                 .extend(self.dynamic_children(&element.key).render());
         }
         if node.kind == ItemKind::Loader
-            && let Some(source) = node.text("source-url")
+            && let Some(source) = node.text(Prop::SOURCE_URL)
         {
             let child = self.external_loader(&element.key).render(source);
             node.children.push(child);
@@ -1268,10 +1274,10 @@ impl Instance {
         let radio_blocks = node.kind == ItemKind::RadioGroup
             && element.children.iter().any(|child| child.repeat.is_some());
         let active = match node.kind {
-            ItemKind::TabWidget if node.text("current-value").is_some() => {
+            ItemKind::TabWidget if node.text(Prop::CURRENT_VALUE).is_some() => {
                 self.navigation_choice(element)?
             }
-            ItemKind::TabWidget => usize::try_from(node.int("current-index").unwrap_or(0)).ok(),
+            ItemKind::TabWidget => usize::try_from(node.int(Prop::CURRENT_INDEX).unwrap_or(0)).ok(),
             _ => None,
         };
         for (index, child) in element.children.iter().enumerate() {
@@ -1308,12 +1314,15 @@ impl Instance {
                 node.record_radio_option_block();
             }
         }
+        if node.kind == ItemKind::Loader && element.handlers.contains_key("unloaded") {
+            self.loader_slot(&element.key).lifecycle.watch_loader(node);
+        }
         if node.kind == ItemKind::RadioGroup {
             let selected = xrack_runtime::group_index(node);
             for (index, child) in node.children.iter_mut().enumerate() {
                 child
                     .properties
-                    .insert("checked", (selected == Some(index)).into());
+                    .insert(Prop::CHECKED, (selected == Some(index)).into());
             }
         }
         Ok(())

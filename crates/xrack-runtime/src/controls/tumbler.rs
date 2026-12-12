@@ -1,3 +1,4 @@
+use crate::PropertyId as Prop;
 use crate::{
     ComboItems, ComboOptionInput, ControlAction, ListModel, Node, RowKey, Value, VecModel,
     list::MAX_ROWS,
@@ -117,8 +118,8 @@ impl Tumbler {
             TumblerItems::count,
         );
         let visible = node.int("visible-item-count").unwrap_or(5).clamp(1, 15) as usize | 1;
-        let selected = clamped_index(count, node.int("current-index").unwrap_or(0));
-        let wrap = count > 1 && node.boolean("wrap", count > visible);
+        let selected = clamped_index(count, node.int(Prop::CURRENT_INDEX).unwrap_or(0));
+        let wrap = count > 1 && node.boolean(Prop::WRAP, count > visible);
         Self {
             items,
             count,
@@ -313,11 +314,12 @@ impl ComboItems {
     pub fn populate_tumbler(&self, node: &mut Node) {
         let index = self
             .wheel_index(
-                node.int("current-index").unwrap_or(0),
-                node.properties.get("current-value"),
+                node.int(Prop::CURRENT_INDEX).unwrap_or(0),
+                node.properties.get(Prop::CURRENT_VALUE),
             )
             .map_or(-1, |index| index as i64);
-        node.properties.insert("current-index", Value::Int(index));
+        node.properties
+            .insert(Prop::CURRENT_INDEX, Value::Int(index));
         node.set_tumbler_items(TumblerItems::records(self.clone()));
     }
 

@@ -361,29 +361,6 @@ pub fn layout_item_property(name: &str) -> Option<Type> {
         .or_else(|| anchor_target_lines(name).map(|_| Type::String))
 }
 
-pub(super) fn item_linear_layout(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::VerticalBox
-            | ItemKind::HorizontalBox
-            | ItemKind::VerticalLayout
-            | ItemKind::HorizontalLayout
-            | ItemKind::FlowLayout
-            | ItemKind::FlexboxLayout
-            | ItemKind::ToolBar
-            | ItemKind::DialogButtonBox
-            | ItemKind::PopupWindow
-            | ItemKind::SwipeContent
-            | ItemKind::SwipeLeft
-            | ItemKind::SwipeRight
-            | ItemKind::GroupBox
-            | ItemKind::Expander
-            | ItemKind::TimePicker
-            | ItemKind::PageHeader
-            | ItemKind::PageFooter
-    )
-}
-
 pub(super) fn anchor_reference(
     property: &str,
     expr: &ast::Expr,

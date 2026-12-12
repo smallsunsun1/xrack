@@ -1,12 +1,10 @@
-//! Public surface of language items. The compiler supplies the semantic
-//! predicates. Enumeration is lazy so compiling one document does not require
-//! materializing a cross product of every item and every possible property.
+//! Per-kind, lazily materialized view of the language declarations.
 mod events;
-pub(crate) mod methods;
+mod methods;
 mod properties;
 
 pub use events::{EventParameters, EventSpec};
-pub use properties::{PropertyAccess, PropertySpec, PropertyType, ReadKind};
+pub use properties::{ChoiceModel, PropertyAccess, PropertySpec, PropertyType, ReadKind};
 use std::{
     collections::HashMap,
     sync::{LazyLock, OnceLock},
@@ -27,7 +25,7 @@ pub struct MethodSpec {
 pub struct BuiltinSpec {
     pub kind: ItemKind,
     pub properties: Vec<PropertySpec>,
-    pub events: Vec<EventSpec>,
+    pub events: Vec<&'static EventSpec>,
     pub methods: Vec<MethodSpec>,
 }
 
@@ -41,9 +39,15 @@ pub fn get(kind: ItemKind) -> Option<&'static BuiltinSpec> {
     ITEMS.get(&kind).map(|entry| {
         entry.get_or_init(|| BuiltinSpec {
             kind,
-            properties: PropertyId::public()
-                .filter_map(|id| PropertySpec::resolve(kind, id))
-                .collect(),
+            properties: {
+                let mut properties: Vec<_> = kind
+                    .declaration()
+                    .properties()
+                    .filter_map(|p| PropertySpec::resolve(kind, p))
+                    .collect();
+                properties.sort_unstable_by_key(PropertySpec::name);
+                properties
+            },
             events: events::for_item(kind),
             methods: methods::for_item(kind),
         })
@@ -67,7 +71,7 @@ impl BuiltinSpec {
     }
 
     pub fn event(&self, name: &str) -> Option<&EventSpec> {
-        self.events.iter().find(|e| e.name == name)
+        self.events.iter().copied().find(|e| e.name == name)
     }
 
     pub fn method(&self, name: &str) -> Option<&MethodSpec> {
@@ -80,6 +84,59 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use xrack_syntax::item_schema::Access;
+
+    #[test]
+    fn declaration_coverage_and_compiler_access_agree_in_both_directions() {
+        use crate::semantic;
+        let public = PropertyId::public().collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
+        let mut declarations = BTreeSet::new();
+        for kind in ItemKind::language_items() {
+            let decl = kind.declaration();
+            assert!(
+                declarations.insert(std::ptr::from_ref(decl)),
+                "missing declaration for {kind}"
+            );
+            let spec = get(kind).unwrap();
+            for p in &spec.properties {
+                assert!(public.contains(&p.id));
+                seen.insert(p.id);
+                let compiler = semantic::builtin_property_info(kind.name(), p.name()).unwrap();
+                assert_eq!(compiler.ty, p.ty, "{kind}.{}", p.name());
+                assert_eq!(compiler.writable, p.access.bindable, "{kind}.{}", p.name());
+                assert_eq!(
+                    semantic::two_way_type(kind.name(), p.name(), None).is_some(),
+                    p.access.two_way,
+                    "{kind}.{}",
+                    p.name()
+                );
+            }
+            for event in decl.events {
+                let exposed = spec.event(event.name).is_some();
+                assert_eq!(
+                    exposed,
+                    event.route != xrack_syntax::item_schema::EventRoute::Internal
+                );
+                assert!(semantic::item_builtin_event(kind, event.name));
+                if let EventParameters::Fixed(expected) = event.parameters {
+                    let params =
+                        semantic::item_event_parameters(kind, event.name, None, Default::default())
+                            .unwrap();
+                    assert_eq!(params, &expected[..expected.len() - event.optional_tail]);
+                }
+            }
+            decl.for_each_method(|signature, _| {
+                assert!(
+                    spec.methods
+                        .iter()
+                        .any(|method| method.signature.signature() == signature.signature()),
+                    "{kind}.{}",
+                    signature.name
+                );
+            });
+        }
+        assert_eq!(seen, public);
+    }
 
     #[test]
     fn every_public_item_has_a_consistent_interface() {
@@ -101,13 +158,29 @@ mod tests {
                     "{kind}.{name}"
                 );
             }
-            for decl in kind.declaration().properties {
+            let mut seen = BTreeSet::new();
+            for decl in kind.declaration().properties() {
+                assert!(
+                    seen.insert(decl.name),
+                    "duplicate declaration {kind}.{}",
+                    decl.name
+                );
+                if decl.access == Access::Internal {
+                    assert!(spec.property(decl.name).is_none());
+                    continue;
+                }
+
                 let prop = spec.property(decl.name).unwrap();
-                assert_eq!(prop.ty, decl.ty);
-                assert_eq!(prop.access.bindable, decl.access != Access::ReadOnly);
+                assert_eq!(prop.ty, decl.ty());
+                assert_eq!(prop.access.bindable, decl.bindable());
                 assert_eq!(prop.access.two_way, decl.access == Access::TwoWay);
             }
-            for decl in kind.declaration().events {
+            for decl in kind
+                .declaration()
+                .events
+                .iter()
+                .filter(|e| e.route != xrack_syntax::item_schema::EventRoute::Internal)
+            {
                 assert!(spec.event(decl.name).is_some(), "{kind}.{}", decl.name);
             }
             let mut events = BTreeSet::new();

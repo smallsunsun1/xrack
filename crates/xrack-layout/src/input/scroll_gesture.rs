@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 pub(crate) const DRAG_THRESHOLD: f32 = 8.0;
 const MIN_SPEED: f32 = 25.0;
 const MAX_SPEED: f32 = 3200.0;
+const VELOCITY_SMOOTHING_SECONDS: f32 = 0.025;
 const DAMPING: f32 = 7.5;
 pub(crate) const SCROLL_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -39,6 +40,7 @@ pub(crate) struct DragMotion {
     updated: Instant,
     velocity: Point,
     latest_velocity: Point,
+    before_correction: Option<Point>,
     samples: u8,
     pub(crate) dragging: bool,
 }
@@ -50,6 +52,7 @@ impl DragMotion {
             updated: now,
             velocity: Point::default(),
             latest_velocity: Point::default(),
+            before_correction: None,
             samples: 0,
             dragging: false,
         }
@@ -80,8 +83,21 @@ impl DragMotion {
             let blend = if !self.dragging || elapsed > 0.08 {
                 1.0
             } else {
-                elapsed / (elapsed + 0.025)
+                elapsed / (elapsed + VELOCITY_SMOOTHING_SECONDS)
             };
+            // A resampled move can predict past the actual lift position.
+            // Keep the full delta and continue filtering, but don't let one
+            // sub-threshold correction cancel an established flick. A second
+            // move in the new direction is a real reversal.
+            let dot = |p: Point| self.velocity.x * p.x + self.velocity.y * p.y;
+            self.before_correction = (self.samples >= 2
+                && elapsed <= VELOCITY_SMOOTHING_SECONDS
+                && distance < DRAG_THRESHOLD
+                && dot(self.latest_velocity) > 0.0
+                && dot(delta) < 0.0
+                && self.velocity.x.hypot(self.velocity.y) * VELOCITY_SMOOTHING_SECONDS
+                    >= DRAG_THRESHOLD)
+                .then_some(self.velocity);
             self.latest_velocity = Point {
                 x: (delta.x / elapsed).clamp(-MAX_SPEED, MAX_SPEED),
                 y: (delta.y / elapsed).clamp(-MAX_SPEED, MAX_SPEED),
@@ -112,6 +128,11 @@ impl DragMotion {
             .then_some(self.velocity)
     }
 
+    fn fling_velocity(&self, now: Instant) -> Option<Point> {
+        let velocity = self.recent_velocity(now)?;
+        Some(self.before_correction.unwrap_or(velocity))
+    }
+
     pub(crate) fn measured_release_velocity(&self, now: Instant) -> Option<Point> {
         // Use at least two motion samples to distinguish a flick from one coalesced move.
         (self.samples >= 2).then_some(())?;
@@ -122,8 +143,13 @@ impl DragMotion {
         Some((self.measured_release_velocity(now)?, self.latest_velocity))
     }
 
-    pub(crate) fn finish(self, now: Instant, axes: [bool; 2]) -> Option<FlingMotion> {
-        let measured = self.recent_velocity(now)?;
+    pub(crate) fn finish(
+        self,
+        sampled_at: Instant,
+        now: Instant,
+        axes: [bool; 2],
+    ) -> Option<FlingMotion> {
+        let measured = self.fling_velocity(sampled_at)?;
         let velocity = Point {
             x: if axes[0] { measured.x } else { 0.0 },
             y: if axes[1] { measured.y } else { 0.0 },
@@ -188,6 +214,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delayed_delivery_does_not_age_a_new_fling_or_revive_a_held_drag() {
+        let down = Instant::now();
+        let release = down + Duration::from_millis(40);
+        let dispatch = release + Duration::from_millis(600);
+        let mut drag = DragMotion::new(Point { x: 0.0, y: 100.0 }, down);
+        drag.update(Point { x: 0.0, y: 60.0 }, release, None);
+        let mut motion = drag
+            .clone()
+            .finish(release, dispatch, [false, true])
+            .unwrap();
+        assert!(
+            motion
+                .step(dispatch + SCROLL_FRAME_INTERVAL, SCROLL_FRAME_INTERVAL)
+                .unwrap()
+                .y
+                > 0.0
+        );
+        assert!(
+            motion
+                .step(dispatch + Duration::from_secs(1), Duration::ZERO)
+                .is_none()
+        );
+        assert!(
+            drag.finish(
+                release + Duration::from_millis(150),
+                dispatch,
+                [false, true]
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn a_fling_advances_on_120_hz_frames_with_the_same_elapsed_time() {
         let start = Instant::now();
         let mut fixed = FlingMotion {
@@ -217,5 +276,50 @@ mod tests {
         let full = fixed.step(second, SCROLL_FRAME_INTERVAL).unwrap();
         assert!((early.x + late.x - full.x).abs() < 0.001);
         assert!((early.y + late.y - full.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn resampled_lift_preserves_fling_but_not_a_real_reversal() {
+        let down = Instant::now();
+        let at = |ms| down + Duration::from_millis(ms);
+        let point = |y| Point { x: 0.0, y };
+        let mut drag = DragMotion::new(point(364.57), down);
+        // Logical pixels and event times captured from an Android 108 dp swipe.
+        for (time, y) in [
+            (21, 351.95),
+            (38, 341.28),
+            (53, 332.71),
+            (137, 282.23),
+            (154, 272.01),
+            (171, 261.79),
+            (187, 252.17),
+        ] {
+            drag.update(point(y), at(time), None);
+        }
+        let mut reversal = drag.clone();
+        let correction = drag.update(point(256.38), at(198), None).unwrap();
+        assert!(correction.y < -4.0);
+        assert_eq!(drag.position(), point(256.38));
+        let mut motion = drag
+            .clone()
+            .finish(at(198), at(198), [false, true])
+            .unwrap();
+        let distance: f32 = (1..=6)
+            .map(|i| {
+                motion
+                    .step(at(198 + i * 16), SCROLL_FRAME_INTERVAL)
+                    .unwrap()
+                    .y
+            })
+            .sum();
+        assert!(
+            distance > 40.0,
+            "flick stopped short of the parent: {distance}"
+        );
+        assert!(drag.fling_velocity(at(300)).is_none());
+        drag.update(point(263.0), at(209), None);
+        assert!(drag.fling_velocity(at(209)).unwrap().y < 100.0);
+        reversal.update(point(277.0), at(204), None);
+        assert!(reversal.fling_velocity(at(204)).unwrap().y < 0.0);
     }
 }

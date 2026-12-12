@@ -3249,6 +3249,35 @@ Call `reroute(goals: [GridTrafficGoal])` with one destination per current actor,
 
 In **Passing Bay**, press **Run**, then press **Send back** while the couriers are moving. Both views finish the current movement and then return to the starting cells. **Next slot** finishes the current slot when paused. [Movement component](../crates/xrack/ui/cooperative_motion.xr) · [Passing Bay](../examples/beacon-relay/passing-bay.xr)
 
+#### Saving cooperative traffic
+
+`CooperativeGridMotion` and `CooperativeNavigation3D` inherit the same checkpoint API from `CooperativeMotion` in `xrack/ui/cooperative_motion.xr`. Save the group together so that two actors cannot restore different versions of the same crossing.
+
+- `checkpoint() -> TrafficCheckpoint` captures each actor's ID, original start, active goal, current node, reserved destination and requested goal. It also records the plan slot, tick within the current slot, duration, committed slots, waits, planner status and any pending reroute.
+- `can-restore(saved: TrafficCheckpoint) -> bool` checks a checkpoint without replacing the live schedule. `restore(saved: TrafficCheckpoint) -> bool` performs the same checks before publishing the restored poses and reservations. Call it directly when loading. A successful restore continues on the next tick without firing `slot-committed` for earlier slots.
+- `TrafficArchive.encode(saved: TrafficCheckpoint) -> [string]` and `decode(tokens: [string]) -> TrafficCheckpoint` convert between records and portable save tokens. Use an instance of `TrafficArchive`. An idle or invalid plan encodes to an empty list. Pass decoded data to `restore` to check the roster and route against your map. A failed restore leaves the current game intact.
+- `encode-after(header: [string], saved: TrafficCheckpoint) -> [string]` adds application fields before the traffic payload. Read them first, then use `decode-at(tokens: [string], offset: int) -> TrafficCheckpoint` with the header length. The traffic payload uses eight header fields and six fields per actor. Its size is independent of how long the game has run.
+
+```xr
+import { CooperativeGridMotion, TrafficArchive } from "xrack/ui/cooperative_motion.xr";
+import { GridTrafficRequest } from "xrack/ui/cooperative_grid.xr";
+
+export component CourierSave inherits Rectangle {
+    archive := TrafficArchive {}
+    motion := CooperativeGridMotion { tiles: [0, 0, 0]; columns: 3; }
+    callback start() -> bool => {
+        motion.place([GridTrafficRequest { id: "A", start: 0, goal: 2 }])
+    }
+    callback step() -> bool => { motion.step() }
+    callback export-save() -> [string] => { archive.encode(motion.checkpoint()) }
+    callback import-save(tokens: [string]) -> bool => { motion.restore(archive.decode(tokens)) }
+}
+```
+
+A checkpoint holds route inputs and the current reservation. The controller runs the planner once on load and checks the saved edge and counters. Keep the same node identities, planning settings and active map when resuming. A changed solver or graph can reject an incompatible reservation. Custom `CooperativeMotion` adapters must supply a side-effect-free `checkpoint-paths` query matching their planning rules and can publish their geometry through `accept-map` after validation.
+
+If a gate changes during a slot, save the gate state used by the current plan and the state to use at the next boundary. [Passing Bay](../examples/beacon-relay/passing-bay.xr) stages a tile mask for this check. [Switchline](../examples/relay-outpost/switchline.xr) builds a candidate 3D graph and records the bridge height and signal state. Both support **Keep game**, **Save Game…** and **Open Game Save…** in Live Preview.
+
 #### SceneMeasure3D
 
 From `measure3d.xr` Import `SceneMeasure3D`, place it above the viewport, and use the same position and size as the viewport. Connect `hit-at(point: point2d) -> hit3d` to the viewport `hit` and merge the `scene-model` output of the measurement component with the application model. The measurement is a real surface impact point marked by the world, taking a 3-D straight line distance between two points. The subsequent point selection will extend the path and add up the distance. Paths, endpoints and fixed pixel labels are involved in mapping and blocking the scenes, and can be picked through them to the surface of the model. [Example of measurement](../examples/puzzle3d/measure_scene.xr)
@@ -5653,6 +5682,12 @@ Use `time-scale: float` to control the simulation time. Default is `1`. `0.5` Ha
 
 You can update the 2D game state and 3D physics in the same `step`. When driving the 3D world, callback `Physics3D.step(world)` and align the world 's fixed steps with `GameClock`. Beacon Relay drives a two-dimensional board and a three-dimensional scene using the same `.xr` status. Drives a car with an orientation button in a VS Code preview, or uses a directional key after clicking on a chessboard to collect three beacons in turn. speed button rotates 1 times, half-speed and double-speed. `Pause` Keeps position, count and current speed. Native windows can run `bazel run //examples/beacon-relay:play`. [Beacon Relay Example](../examples/beacon-relay/relay.xr)
 
+#### Game clock tests and checkpoints
+
+Import `UiTestCase` from `xrack/ui/test_case.xr` in a test file. Inside `run`, call `root.advance-ticks(53)` to reach the next 53 fixed-step boundaries. The driver respects fractional time and clock scale. If several clocks are running, a step advances to the earliest boundary and delivers every clock due on that frame.
+
+Use `root.checkpoint("siding")` to save the game, `root.restore-checkpoint("siding")` to load it into a fresh instance and `root.expect-checkpoint("siding")` to compare the current export. The game implements `export-save() -> [string]` and `import-save(tokens: [string]) -> bool`. Save the tick, pending actions and other state your game needs to resume. See [checkpoint tests](testing.md#replay-a-game-from-a-checkpoint) for a complete example and the corresponding `.xrtest` steps.
+
 #### Independent game-time holds
 
 Import `GameTimeControl` from `xrack/ui/game_time.xr` when several parts of a game can pause or slow the same simulation. Bind the simulation clock's `time-scale` to the controller's `scale`. Feed `advance(tick: int) -> bool` from a separate, unscaled `GameClock`. Both 2D and 3D can step from the simulation clock.
@@ -5948,25 +5983,75 @@ Call `apply(id: string) -> EffectApply` activated status. `Ignore` Keep the orig
 
 **Reactor Circuit** The 2D road map and 3D overhaul platform also display a shuttle. Press **Corrode** consecutively, and then **Boost** and **Repair** to observe speed reduction, double cycle injury and repair supercharges by **Step**. Use **Cleanse** to remove the corrosion, press **Run live** to restore the fixed clock and drive to its end. Run `bazel run //examples/relay-outpost:play_reactor_circuit`, or open an example preview for VS Code. [Component Source](../crates/xrack/ui/status_effects.xr) · [Example](../examples/relay-outpost/reactor-circuit.xr)
 
-#### 2D with 3D object pool GameSpahnPool
+#### Shared 2D and 3D object pool
 
-Import `GameSpawnPool`, `GameSpawnRequest`, `GameSpawnPose`, `GameSpawnSlot` and `GameSpawnHandle` from `xrack/ui/spawn_pool.xr`. Entities that are suitable for repeated appearances and exits, such as buoys, collections, alert marks, etc. `reserve(capacity)` set aside 0 to 2048 slots with only increased capacity. `active-count` and `available` displays the number of occupied and idle slots, respectively.
+Import `GameSpawnPool`, `GameSpawnRequest`, `GameSpawnPose`, `GameSpawnSlot`, `GameSpawnHandle` and `SpawnExitReason` from `xrack/ui/spawn_pool.xr`. [Prism Link](../examples/beacon-relay/prism-link.xr) uses the same pool for a 2D map and a 3D board. The game pairs 18 pieces using six slots across three stages. Its [playthrough](../examples/beacon-relay/prism-link.xrtest) saves a pair during the animation, replays the release and checks the next wave.
 
-| Interface | Usage |
+```xr
+pool := GameSpawnPool {
+    spawned(entity) => { root.created += 1; }
+    despawned(entity, reason) => {
+        if reason == SpawnExitReason::Queued { root.collected += 1; }
+    }
+}
+
+callback deal(requests: [GameSpawnRequest]) -> [GameSpawnHandle] => {
+    pool.reserve(6);
+    pool.spawn-batch(requests)
+}
+```
+
+Declare `created` and `collected` as integer properties on the parent. Bind 2D items to each row's `center` and 3D nodes to `position` and `orientation`. Bind visibility to `active`. A slot keeps its model row key across releases and reuse. Keep a handle with both `slot` and `ticket` for delayed operations. Handles belong to one pool. A recycled slot has a new ticket.
+
+| Pool operation | Behavior |
 | --- | --- |
-| `spawn(request: GameSpawnRequest) -> GameSpawnHandle` | Write non-empty `kind`, `pose` and game tick `lifetime` in empty slots. Saves 0 lifetime to visible recovery. Returns `slot: -1, ticket: 0` when the pool is full or the input is invalid. |
-| `get(handle)`, `move(handle, pose)`, `release(handle)` | The handle containing the slot and the instrument for this appearance shall be used only in the pool to which they belong. When the slot is reused, a new instrument is obtained, and the old handle cannot read, move or recycle a new object. `get` returns empty records of invalid handles `active: false`, `move` and `release` returns `false`. |
-| `advance(ticks: int) -> [GameSpawnHandle]` | It can be pushed from a fixed-step clock. Returns the handle that this step has recovered, sorts by slot, and allows for the simultaneous clean-up of business status. The slot lines of the scene model remain as they are when the clock is pushed. |
-| `clear() -> int` | Emptys the active object and returns the recovered quantity and maintains the reserved slots, clocks and instrument sequences. |
-| `snapshot() -> GameSpawnSnapshot` | Copies the pool tick, slot contents and free-slot order. Later spawns, movement and expiration leave the snapshot intact. |
-| `restore(state: GameSpawnSnapshot) -> bool` | Restores the saved capacity, poses and lifetimes. Invalid snapshots leave the pool as it was. |
-| `handle-at(slot: int) -> GameSpawnHandle` | Reads the active slot's current handle. An empty or missing slot returns the invalid handle. |
+| `reserve(capacity: int) -> bool` | Grow or retain the current capacity, up to 2,048 slots. |
+| `spawn(request: GameSpawnRequest) -> GameSpawnHandle` | Supply a nonempty kind, a finite pose and a nonnegative lifetime in ticks. Zero lifetime keeps the object until released. Failure returns slot −1 and ticket 0. |
+| `spawn-batch(requests: [GameSpawnRequest]) -> [GameSpawnHandle]` | Validate every request, available capacity and ticket range before writing. Success returns handles in request order. Failure or an empty input returns an empty list without consuming tickets, changing slots or firing events. |
+| `get(handle)`, `move(handle, pose)`, `release(handle)` | Read, move or immediately release a live entity. A stale handle reads an inactive row and cannot change the new occupant. |
+| `handle-at(slot: int) -> GameSpawnHandle` | Get the current occupant's handle or the invalid handle for a missing or inactive slot. |
+| `queue-release(handle: GameSpawnHandle) -> bool` | Schedule a live handle once. The entity stays visible, movable and eligible for physics until released. Read `queued-count` or call `is-queued(handle)` to display pending changes. |
+| `cancel-release(handle: GameSpawnHandle) -> bool` | Cancel an outstanding release for that ticket. A missing request returns false. |
+| `flush-releases() -> int` | Release the queued set in ascending slot order and return its size. Call this explicitly at the end of a simulation step or after an animation. Synchronize any dependent bodies or sensors after the flush. |
+| `advance(ticks: int) -> [GameSpawnHandle]` | Advance lifetimes and return expired handles in slot order. A deadline, immediate release or clear removes the corresponding pending entry so the same ticket cannot retire twice. |
+| `clear() -> int` | Release all active slots and return their count. Capacity, time and ticket sequence are retained. |
 
-`slots` is a line model for visual binding. The 2D duplicate item `center` and `active` control position and visibility, 3D can pass the same model `Scene3D.repeat-rows` to `position`, `orientation` and `active` control scene examples. `Model.set` Updates and retains existing line identities. Preserves data slots, 3D scenes mounted by active line. The object reference `GameSpawnHandle` used in the game distinguishes between two appearances before and after the use of the same line.
+The `spawned(entity: GameSpawnSlot)` callback sees the complete batch and runs in request order. The `despawned(entity: GameSpawnSlot, reason: SpawnExitReason)` callback receives the final live row of each removed entity after the batch has committed. Reasons are `Released`, `Queued`, `Expired` and `Cleared`. A handler can queue or cancel work for surviving entities. Work queued during a flush waits for the next flush. Structural changes, movement, clock advancement and restore are rejected during notification. Schedule those operations outside the handler.
 
-Import `GameSpawnSnapshot` from the same module to store a pool checkpoint. Its `rows` list uses slot index as identity. A row with an empty `kind` is vacant, and a nonempty row has a `pose` and an absolute `deadline` in pool ticks. A zero deadline has no expiration. `free` contains the vacant slot indices in allocation-stack order. Restore rejects duplicate or missing free slots, invalid positions, expired deadlines, and capacities above 2048.
+Use `snapshot() -> GameSpawnSnapshot` to copy the tick, rows, free-slot order and queued releases. Empty rows have an empty kind and zero deadline. Live rows have a zero deadline or a deadline later than the pool tick. When constructing a snapshot manually, supply `queued: []` if no releases are pending. Each queued slot must be unique and occupied. `restore(state: GameSpawnSnapshot) -> bool` validates before writing, retains overlapping row keys and issues fresh tickets for live slots. It remaps the queued slots to those tickets and fires `restored()` once. Spawn and exit effects stay silent during restore. Save selections by slot and resolve them with `handle-at` afterward.
 
-Restore preserves the model row keys of slots present before and after the change. It issues fresh tickets in slot order for all restored entities, so asynchronous commands that still carry old tickets cannot affect them. Save a selected slot number and use `handle-at` after restore to reattach selection. Rebuild any game-owned resources, such as physics bodies, from the restored rows.
+`GameSpawnSaveCodec` in `xrack/ui/spawn_save.xr` reads old `spawn-pool-1` saves. It keeps that format for an empty queue and writes `spawn-pool-2` with a count and slot indices for pending releases. A malformed queue fails validation. Use [Buoy Pool](../examples/beacon-relay/buoy-pool.xr) for sensors and [Drift Yard](../examples/beacon-relay/drift-yard.xr) for rigid bodies and motion snapshots.
+
+#### Creating 2D and 3D components for live objects
+
+Use `GameSpawnPool.instances: [GameSpawnHandle]` when a component should live for one spawn. Each successful spawn appends a handle. Moving an entity changes its pose in `slots` and leaves its instance key intact. A queued release keeps the row alive through the end of the animation. Removing a row preserves the relative order and local state of all survivors. Even if the slot is immediately filled before the next frame, the new ticket gets a new row and new component state.
+
+Use `slots` for persistent fixtures or instanced geometry where the slot itself owns the state. Its indices include vacant slots. The compact `instances` list contains only active objects. `instance-at(index: int) -> GameSpawnHandle` returns an invalid handle outside the list. `instance-index(handle: GameSpawnHandle) -> int` locates a live ticket or returns −1. Resolve a held handle again before using `Repeater3D.object-at`, since retiring earlier objects shifts the indices.
+
+[Prism Link](../examples/beacon-relay/prism-link.xr) imports two reusable components from [prism-pieces.xr](../examples/beacon-relay/prism-pieces.xr). Each view resolves the same live handle into a pose and observes selection separately.
+
+```xr
+assembly := Repeater3D {
+    for handle in pool.instances : PrismPiece {
+        entity <- pool.get(handle);
+        marked <- pool.is-queued(handle);
+        tint <- root.color-for(handle);
+        lift <- root.lift;
+    }
+}
+SceneView3D { model <- assembly.scene-model; }
+
+for handle in pool.instances : PrismTile {
+    entity <- pool.get(handle);
+    marked <- pool.is-queued(handle);
+    tint <- root.color-for(handle);
+    picked(target, taps) => { root.select-piece(target); }
+}
+```
+
+The 2D tile declares its own `x` and `y` from the entity's center. A repeated component with either coordinate on its root or instance uses an overlay. A coordinate on an inner child does not change the repeat layout. A component with no explicit position keeps the ordinary layout behavior.
+
+Pool events describe logical changes. The renderers mount the corresponding components on demand when the scene is prepared. Restoring a checkpoint rebuilds the live rows in slot order with fresh tickets and local component state. Save persistent gameplay data on the game model. Local effects such as the tap counter reset on a fresh mount.
 
 #### Sensors for pooled entities
 

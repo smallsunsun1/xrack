@@ -562,6 +562,80 @@ def swift_release(
         checksum(artifact)
 
 
+def check_gradle_consumer_dex(xml: bytes) -> None:
+    """Check the JVM lookups exercised by the release sample after R8 runs."""
+    root = ET.fromstring(xml)
+    classes = root.findall("./package[@name='dev.xrack.platform']/class")
+
+    def require(
+        owner: str,
+        name: str,
+        result: str,
+        *parameters: str,
+        static: bool = True,
+        native: bool = False,
+    ) -> None:
+        for cls in classes:
+            if cls.get("name") != owner:
+                continue
+            for method in cls.findall("method"):
+                if (
+                    method.get("name") == name
+                    and method.get("return") == result
+                    and method.get("static") == str(static).lower()
+                    and method.get("native") == str(native).lower()
+                    and tuple(p.get("type") for p in method.findall("parameter"))
+                    == parameters
+                ):
+                    return
+        raise ValueError(
+            f"Release DEX missing {owner}.{name}({', '.join(parameters)}) -> {result}"
+        )
+
+    context = "android.content.Context"
+    require("XRackAudioFocus", "audioInterrupted", "void", native=True)
+    require("XRackAudioFocus", "acquireVoice", "long", context)
+    require("XRackAudioFocus", "release", "void", "long")
+    require("XRackVoiceNative", "openPlayback", "long", context, native=True)
+    require(
+        "XRackVoiceNative",
+        "pushPlayback",
+        "int",
+        "long",
+        "long",
+        "float[]",
+        native=True,
+    )
+    require("XRackVoiceNative", "playedSamples", "long", "long", native=True)
+    require("XRackVoiceNative", "closePlayback", "void", "long", native=True)
+    require(
+        "XRackSurfaceView",
+        "nativeContact",
+        "int",
+        "long",
+        "int",
+        "int",
+        "float",
+        "float",
+        "boolean",
+        "float[]",
+        "long",
+        static=False,
+        native=True,
+    )
+    require(
+        "XRackSurfaceView",
+        "updateAccessibility",
+        "void",
+        "long",
+        "int",
+        "int[]",
+        "float[]",
+        "java.lang.String[]",
+        static=False,
+    )
+
+
 def link_swift_consumer(package: Path) -> None:
     framework = package / (SWIFT_MODULE + ".xcframework")
     manifest = plistlib.loads((framework / "Info.plist").read_bytes())
@@ -631,12 +705,20 @@ def main() -> None:
     release.add_argument("--version", required=True)
     verify_ios = subcommands.add_parser("verify-ios")
     verify_ios.add_argument("--package", required=True, type=Path)
+    verify_android = subcommands.add_parser("verify-android")
+    verify_android.add_argument("--dexdump", required=True, type=Path)
+    verify_android.add_argument("--apk", required=True, type=Path)
     args = parser.parse_args()
     if args.command == "aar":
         assemble_aar(args.host, args.library, args.out)
         return
     if args.command == "verify-ios":
         link_swift_consumer(args.package)
+        return
+    if args.command == "verify-android":
+        check_gradle_consumer_dex(
+            subprocess.check_output([args.dexdump, "-l", "xml", args.apk])
+        )
         return
     version = args.version.removeprefix("v")
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):

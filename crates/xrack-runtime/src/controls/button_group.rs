@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{CheckState, InputRoute, Node};
 use std::{borrow::Cow, rc::Rc};
 
@@ -265,8 +266,8 @@ pub fn prepare_radio_selection(
 }
 
 pub fn radio_value(node: &Node) -> &str {
-    node.text("value")
-        .or_else(|| node.text("text"))
+    node.text(Prop::VALUE)
+        .or_else(|| node.text(Prop::TEXT))
         .unwrap_or("")
 }
 
@@ -414,15 +415,15 @@ fn bind_group(
             index,
         });
         if push_button(member) {
-            member.properties.insert("checkable", true.into());
+            member.properties.insert(Prop::CHECKABLE, true.into());
         }
         if group.exclusive {
             member
                 .properties
-                .insert("checked", (group.selected == Some(index)).into());
+                .insert(Prop::CHECKED, (group.selected == Some(index)).into());
         }
         if !group.enabled {
-            member.properties.insert("enabled", false.into());
+            member.properties.insert(Prop::ENABLED, false.into());
         }
     }
 }

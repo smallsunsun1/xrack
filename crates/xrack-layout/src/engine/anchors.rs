@@ -2,25 +2,10 @@ use crate::{Rect, Size, TextMeasurer};
 use crate::{item::LayoutServices, linear::Axis};
 use std::collections::HashMap;
 use xrack_runtime::Node;
+use xrack_runtime::PropertyId as Prop;
 
 pub(crate) fn has_anchors(node: &Node) -> bool {
-    node.properties
-        .range("anchor-"..)
-        .take_while(|(name, _)| name.starts_with("anchor-"))
-        .any(|(name, _)| {
-            matches!(
-                *name,
-                "anchor-fill"
-                    | "anchor-center-in"
-                    | "anchor-left"
-                    | "anchor-right"
-                    | "anchor-top"
-                    | "anchor-baseline"
-                    | "anchor-bottom"
-                    | "anchor-horizontal-center"
-                    | "anchor-vertical-center"
-            )
-        })
+    node.properties.has_anchors()
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +98,7 @@ fn constraints(
         })
     };
     let [start, end, center] = axis.property_names();
-    let fill = child.text("anchor-fill").and_then(target);
+    let fill = child.text(Prop::ANCHOR_FILL).and_then(target);
     let start = read_line(start).or_else(|| {
         fill.map(|target| Line {
             target,
@@ -132,7 +117,7 @@ fn constraints(
     let center = if start.is_none() && end.is_none() && baseline.is_none() {
         read_line(center).or_else(|| {
             Some(Line {
-                target: target(child.text("anchor-center-in")?)?,
+                target: target(child.text(Prop::ANCHOR_CENTER_IN)?)?,
                 fraction: Some(0.5),
             })
         })

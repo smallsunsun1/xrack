@@ -107,30 +107,41 @@ impl Instance {
         registrations: Vec<(String, xrack_runtime::SceneLoaderRegistration)>,
     ) {
         for (key, registration) in registrations {
-            let owner = self.as_weak();
-            let observed = self
-                .definition()
-                .root
-                .find_key(&key)
-                .is_some_and(|loader| loader.handlers.contains_key("loaded"));
-            registration.attach(
-                node,
-                observed.then_some(move || {
+            let loader = self.definition().root.find_key(&key);
+            let handler = |event: &'static str| {
+                let owner = self.as_weak();
+                let key = key.clone();
+                move || {
                     if let Some(owner) = owner.upgrade()
                         && let Some(loader) = owner.definition().root.find_key(&key)
                     {
-                        owner.capture_result(owner.handler(loader, "loaded", &[]));
+                        owner.capture_result(owner.handler(loader, event, &[]));
                     }
-                }),
+                }
+            };
+            if loader.is_some_and(|loader| loader.handlers.contains_key("unloaded")) {
+                registration.watch_unload(
+                    node,
+                    &self.loader_slot(&key).lifecycle,
+                    handler("unloaded"),
+                );
+            }
+            registration.attach(
+                node,
+                loader
+                    .is_some_and(|loader| loader.handlers.contains_key("loaded"))
+                    .then(|| handler("loaded")),
             );
         }
     }
 
     fn append_scene_delegate_commits(&self, element: &Element, node: &mut Node) {
         for repeater in &element.scene_repeaters {
-            if !xrack_syntax::builtins::SCENE_REPEATER_EVENTS
+            if !ItemKind::Repeater3D
+                .declaration()
+                .events
                 .iter()
-                .any(|event| repeater.handlers.contains_key(*event))
+                .any(|event| repeater.handlers.contains_key(event.name))
             {
                 continue;
             }

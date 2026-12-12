@@ -2,6 +2,7 @@ use crate::{Point, Rect};
 use nalgebra::{Matrix2, Vector2};
 use std::marker::PhantomData;
 use xrack_runtime::ItemKind;
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{Length, Node, Point2D, Value, is_window_overlay};
 
 /// The logical coordinates in which a node's layout geometry was calculated.
@@ -206,15 +207,10 @@ impl Transform2D<LayoutSpace, LayoutSpace> {
             return Self::IDENTITY;
         }
         // One ordered lookup handles the common case without any transforms.
-        if node
-            .properties
-            .range("transform"..)
-            .next()
-            .is_none_or(|(name, _)| !name.starts_with("transform"))
-        {
+        if !node.properties.has_transform() {
             return Self::IDENTITY;
         }
-        let explicit = match node.properties.get("transform") {
+        let explicit = match node.properties.get(Prop::TRANSFORM) {
             Some(Value::Transform2D(value)) => {
                 let top_left =
                     Point2D::new(Length(f64::from(bounds.x)), Length(f64::from(bounds.y)));
@@ -223,13 +219,13 @@ impl Transform2D<LayoutSpace, LayoutSpace> {
             _ => Self::IDENTITY,
         };
         let angle = node
-            .number("transform-rotation")
+            .number(Prop::TRANSFORM_ROTATION)
             .unwrap_or_default()
             .rem_euclid(360.0);
-        let uniform = node.number("transform-scale").unwrap_or(1.0);
+        let uniform = node.number(Prop::TRANSFORM_SCALE).unwrap_or(1.0);
         let scale = |axis| node.number(axis).unwrap_or(uniform).clamp(-1024.0, 1024.0) as f32;
-        let sx = scale("transform-scale-x");
-        let sy = scale("transform-scale-y");
+        let sx = scale(Prop::TRANSFORM_SCALE_X);
+        let sy = scale(Prop::TRANSFORM_SCALE_Y);
         if angle == 0.0 && sx == 1.0 && sy == 1.0 {
             return explicit;
         }
@@ -239,11 +235,11 @@ impl Transform2D<LayoutSpace, LayoutSpace> {
         let origin = Vector2::new(
             bounds.x
                 + node
-                    .relative_length("transform-origin-x", bounds.width)
+                    .relative_length(Prop::TRANSFORM_ORIGIN_X, bounds.width)
                     .unwrap_or(bounds.width * 0.5),
             bounds.y
                 + node
-                    .relative_length("transform-origin-y", bounds.height)
+                    .relative_length(Prop::TRANSFORM_ORIGIN_Y, bounds.height)
                     .unwrap_or(bounds.height * 0.5),
         );
         let legacy = Self {

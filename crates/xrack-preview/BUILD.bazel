@@ -22,6 +22,7 @@ rust_binary(
         "src/scene_edit.rs",
         "src/scene_measure.rs",
         "src/windows.rs",
+        "src/timeline.rs",
     ],
     crate_features = select({
         "//crates/xrack-media:enabled_config": ["media_backend"],

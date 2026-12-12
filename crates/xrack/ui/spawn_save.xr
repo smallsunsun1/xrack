@@ -63,6 +63,7 @@ export component GameSpawnSaveCodec inherits Rectangle {
     private property <[GameSaveSection]> sections;
     private property <[GameSpawnSnapshotRow]> rows;
     private property <[int]> free;
+    private property <[int]> queued;
     private property <[GameSpawnBodyMotion]> bodies;
     private property <[GameSpawnMotionSection]> worlds;
     private property <[int]> visited;
@@ -109,7 +110,9 @@ export component GameSpawnSaveCodec inherits Rectangle {
     callback encode-pool(key: string, pool: GameSpawnSnapshot, selected: int) -> [string] => {
         root.valid = key != "" && root.valid-selection(pool, selected) && validator.validate-snapshot(pool);
         if root.valid {
-            root.tokens = ["spawn-pool-1", key, Strings.format("{}", pool.tick), Strings.format("{}", selected),
+            // Keep the original format when there is no pending work.
+            let version = Model.is-empty(pool.queued) ? "spawn-pool-1" : "spawn-pool-2";
+            root.tokens = [version, key, Strings.format("{}", pool.tick), Strings.format("{}", selected),
                 Strings.format("{}", Model.count(pool.rows)), Strings.format("{}", Model.count(pool.free))];
             for row in pool.rows {
                 if root.valid {
@@ -127,6 +130,10 @@ export component GameSpawnSaveCodec inherits Rectangle {
             }
             if root.valid {
                 for slot in pool.free { Model.append(root.tokens, Strings.format("{}", slot)); }
+                if !Model.is-empty(pool.queued) {
+                    Model.append(root.tokens, Strings.format("{}", Model.count(pool.queued)));
+                    for slot in pool.queued { Model.append(root.tokens, Strings.format("{}", slot)); }
+                }
             }
         }
         let result: [string] = root.valid ? root.tokens : [];
@@ -139,9 +146,14 @@ export component GameSpawnSaveCodec inherits Rectangle {
         let selected = Strings.to-int(Model.at(tokens, 3, ""), -2);
         let rows = Strings.to-int(Model.at(tokens, 4, ""), -1);
         let free = Strings.to-int(Model.at(tokens, 5, ""), -1);
-        root.valid = key != "" && Model.at(tokens, 0, "") == "spawn-pool-1" && Model.at(tokens, 1, "") == key
-            && tick >= 0 && rows >= 0 && rows <= 2048 && free >= 0 && free <= rows
-            && Model.count(tokens) == 6 + rows * 11 + free;
+        let version = Model.at(tokens, 0, "");
+        let sizes-ok = rows >= 0 && rows <= 2048 && free >= 0 && free <= rows;
+        let offset = sizes-ok ? 6 + rows * 11 + free : 0;
+        let queued = version == "spawn-pool-2" ? Strings.to-int(Model.at(tokens, offset, ""), -1) : 0;
+        root.valid = key != "" && Model.at(tokens, 1, "") == key && tick >= 0 && sizes-ok
+            && (version == "spawn-pool-1" && Model.count(tokens) == offset
+                || version == "spawn-pool-2" && queued > 0 && queued <= rows - free
+                    && Model.count(tokens) == offset + 1 + queued);
         if root.valid {
             for index in rows {
                 if root.valid {
@@ -165,15 +177,19 @@ export component GameSpawnSaveCodec inherits Rectangle {
                 for index in free {
                     Model.append(root.free, Strings.to-int(Model.at(tokens, 6 + rows * 11 + index, ""), -1));
                 }
+                for index in queued {
+                    Model.append(root.queued, Strings.to-int(Model.at(tokens, offset + 1 + index, ""), -1));
+                }
             }
         }
-        let pool = GameSpawnSnapshot { tick: tick, rows: root.rows, free: root.free };
+        let pool = GameSpawnSnapshot { tick: tick, rows: root.rows, free: root.free, queued: root.queued };
         let valid = root.valid && root.valid-selection(pool, selected) && validator.validate-snapshot(pool);
         let result = SavedSpawnPool {
             valid: valid, selected-slot: valid ? selected : -1, pool: valid ? pool : root.empty,
         };
         root.rows = [];
         root.free = [];
+        root.queued = [];
         result
     }
 

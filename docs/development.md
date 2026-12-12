@@ -141,11 +141,23 @@ A component instance in a virtual list or grid can link an input to a string ite
 
 ## Adding a built-in control
 
-1. Give the control a stable ID in `crates/xrack-syntax/src/builtins.rs`. Attach its declaration to the same entry, as in `PageIndicator = 65 => PAGE_INDICATOR`. Keep existing IDs stable.
-2. In `crates/xrack-syntax/src/item_schema.rs` use `builtin_item!` for fixed types, access, event parameters and capabilities. `Binding` accepts an initializer or binding, `TwoWay` also permits a two-way link, and `ReadOnly` describes observable state. Use `STACK_VIEW` as the example for receiver methods. A component with a new ordinary property or event needs no editor name list.
-3. Keep context-dependent rules in `xrack-ir`. For example, a choice control needs the model and its value role to determine a property's type. Shared control families use the same semantic predicates for compilation and discovery. The editor resolves the current document, the active scope and the insertion range. The generated reference uses the same `BuiltinSpec` without a document.
-4. Implement the runtime behavior and any special reads or commands in the execution paths. Register visual behavior through `Item`. Declarations describe an interface and cannot implement a new action or supply its value. Keep names at file and host boundaries. Only specialized dispatch needs a named `PropertyId` constant.
-5. Build the VSIX to generate its TextMate item and type rules directly from the language definitions. To refresh the checked-in grammar for an unpackaged extension, run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update`.
+Register the kind and its stable dialect ID in `crates/xrack-syntax/src/builtins.rs`. Every public kind must reference a declaration. For example, `PageIndicator = 65 => PAGE_INDICATOR` uses the declaration in `crates/xrack-syntax/src/item_schema/controls.rs`.
+
+The first list in `builtin_item!` composes shared property groups. The second selects capabilities such as `Focusable`, `Clickable` and `TextEditing`. The remaining blocks declare the item's own properties, events and optional methods. See `COMBO_BOX` in `item_schema/input.rs` and `STACK_VIEW` in `item_schema/layouts.rs` for model-dependent state and navigation commands.
+
+| Declaration | Meaning |
+| --- | --- |
+| `Binding` | Accept an initializer or binding. |
+| `TwoWay` | Also accept a two-way link. |
+| `ReadOnly` | Expose intrinsic state for reading. |
+| `Output` | Expose a computed observation without a visual binding. |
+| `Internal` | Keep a transport field private to the framework. |
+
+A binding can have a separate read mode. For example, `as Committed` observes a value after a control update. `with ValueRole` resolves the concrete type from a model. Keep document-dependent rules in `xrack-ir` so the compiler and editor apply the same restrictions. The LSP and reference generator enumerate declarations directly. Ordinary members require no additional name list.
+
+Implement behavior through `Item`, the runtime and any required lowering for commands or property reads. Use `PropertyId` in specialized dispatch. Each declared property gets a process-local ID automatically. Generated Rust can address frequently used keys through the constants in `xrack-syntax/src/property.rs`. Serialized files retain names.
+
+A new kind automatically participates in VSIX grammar generation. Run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update` for a development copy of the grammar.
 
 ## Tests
 

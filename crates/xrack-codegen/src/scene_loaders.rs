@@ -70,6 +70,23 @@ impl<'a> Generator<'a> {
                     });
                 }
             }
+            if let Some(handler) = element
+                .children_of(OperationKind::Handler)
+                .find(|handler| handler.attribute("name") == Some("unloaded"))
+            {
+                let slot = loader_slot(owner);
+                let method = format_ident!("__xr_loader3d_unloaded_{index}");
+                let body = self.statements(handler)?;
+                methods.extend(quote!(fn #method(&self) { #body }));
+                attach.extend(quote! {
+                    let __xr_weak = self.as_weak();
+                    #registration.watch_unload(&mut __xr_root, &self.__state.__visuals.#slot.lifecycle, move || {
+                        if let Some(__xr_owner) = __xr_weak.upgrade() {
+                            __xr_owner.#method();
+                        }
+                    });
+                });
+            }
             let loaded = if let Some(handler) = element
                 .children_of(OperationKind::Handler)
                 .find(|handler| handler.attribute("name") == Some("loaded"))
@@ -101,7 +118,7 @@ impl<'a> Generator<'a> {
             let mut arms = TokenStream::new();
             for handler in element.children_of(OperationKind::Handler) {
                 let event = handler.attr("name")?;
-                if xrack_syntax::builtins::AREA_2D_EVENTS.contains(&event) {
+                if xrack_syntax::builtins::area_2d_event(ItemKind::Area2D, event) {
                     let mut values = vec![quote!(__xr_tag.to_owned()), quote!(__xr_handle)];
                     if event == "area-crossed" && handler.parameters()?.len() == 3 {
                         values.push(quote!(__xr_fraction));
@@ -135,7 +152,7 @@ impl<'a> Generator<'a> {
             let mut listener = TokenStream::new();
             for handler in element.children_of(OperationKind::Handler) {
                 let name = handler.attr("name")?;
-                if !xrack_syntax::builtins::SCENE_REPEATER_EVENTS.contains(&name) {
+                if ItemKind::Repeater3D.declaration().event(name).is_none() {
                     continue;
                 }
                 let parameters = handler.parameters()?;

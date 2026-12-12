@@ -2,13 +2,16 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 119;
+pub const CODEGEN_ABI_VERSION: u32 = 120;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
     CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT,
 };
 
+mod node_properties;
+pub use node_properties::{NodeProperties, PropertyKey};
+pub use xrack_syntax::property::PropertyId;
 mod component;
 mod controls;
 mod diagnostics;
@@ -253,8 +256,8 @@ pub use list_sections::{
 pub use loader::LoaderItem;
 #[doc(hidden)]
 pub use loader::{
-    LoaderBuild, LoaderChild, LoaderFrame, LoaderMount, LoaderSlot, SceneLoaderRegistration,
-    dispatch_loader_events, finish_loader_frame, loader_candidate_scene,
+    LoaderBuild, LoaderChild, LoaderFrame, LoaderLifecycle, LoaderMount, LoaderSlot,
+    SceneLoaderRegistration, dispatch_loader_events, finish_loader_frame, loader_candidate_scene,
 };
 pub use localization::LocaleContext;
 #[doc(hidden)]
@@ -2167,7 +2170,7 @@ pub struct NodeData {
     repeat_group: bool,
     pub id: Option<&'static str>,
     owned_id: Option<Arc<str>>,
-    pub properties: BTreeMap<&'static str, Value>,
+    pub properties: NodeProperties,
     pub children: Vec<Node>,
     #[doc(hidden)]
     pub media_frame: Option<MediaFrame>,
@@ -2473,7 +2476,7 @@ pub fn is_text_input(kind: ItemKind) -> bool {
 
 pub fn editable_table_cell(node: &Node) -> bool {
     matches!(node.kind, ItemKind::TableCell | ItemKind::TreeCell)
-        && node.boolean("editable", false)
+        && node.boolean(PropertyId::EDITABLE, false)
         && !node.boolean("read-only", false)
 }
 
@@ -2616,7 +2619,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn enables_children(&self) -> bool {
-        !self.input_requires_enabled(false) || self.boolean("enabled", true)
+        !self.input_requires_enabled(false) || self.boolean(PropertyId::ENABLED, true)
     }
 
     #[doc(hidden)]
@@ -2634,9 +2637,9 @@ impl Node {
                 ))
     }
     pub fn check_state(&self) -> CheckState {
-        match self.properties.get("check-state") {
+        match self.properties.get(PropertyId::CHECK_STATE) {
             Some(Value::CheckState(state)) if self.kind == ItemKind::CheckBox => *state,
-            _ => self.boolean("checked", false).into(),
+            _ => self.boolean(PropertyId::CHECKED, false).into(),
         }
     }
 
@@ -2661,7 +2664,7 @@ impl Node {
             repeat_group: false,
             id,
             owned_id: None,
-            properties: BTreeMap::new(),
+            properties: NodeProperties::default(),
             children: Vec::new(),
             media_frame: None,
             row_key: None,
@@ -2762,7 +2765,8 @@ impl Node {
                     | ItemKind::Sprite2D
                     | ItemKind::AnimatedImage
                     | ItemKind::Empty
-            ) || (self.length("width").is_some() && self.length("height").is_some())
+            ) || (self.length(PropertyId::WIDTH).is_some()
+                && self.length(PropertyId::HEIGHT).is_some())
             {
                 return true;
             }
@@ -2800,15 +2804,15 @@ impl Node {
 
     #[doc(hidden)]
     pub fn preload_requests(&self) -> ScenePreloadRequests<'_> {
-        let model = match self.properties.get("preload-model") {
+        let model = match self.properties.get(PropertyId::PRELOAD_MODEL) {
             Some(Value::SceneObjects(model)) => Some(model),
             _ => None,
         };
-        let textures = match self.properties.get("preload-textures") {
+        let textures = match self.properties.get(PropertyId::PRELOAD_TEXTURES) {
             Some(Value::ScenePreloadTextures(textures)) => Some(textures),
             _ => None,
         };
-        let meshes = match self.properties.get("preload-meshes") {
+        let meshes = match self.properties.get(PropertyId::PRELOAD_MESHES) {
             Some(Value::ScenePreloadMeshes(meshes)) => Some(meshes),
             _ => None,
         };
@@ -2842,7 +2846,7 @@ impl Node {
             features |= Area2D as u32;
         }
         let bounds_source = match self.kind {
-            ItemKind::SceneView3D => self.properties.get("model"),
+            ItemKind::SceneView3D => self.properties.get(PropertyId::MODEL),
             ItemKind::Node3D | ItemKind::Model3D => self.properties.get("scene-model"),
             _ => None,
         };
@@ -2864,9 +2868,9 @@ impl Node {
         if self.kind == ItemKind::CustomItem {
             features |= CustomItem as u32;
         }
-        if self.properties.contains_key("preload-model")
-            || self.properties.contains_key("preload-meshes")
-            || self.properties.contains_key("preload-textures")
+        if self.properties.contains_key(PropertyId::PRELOAD_MODEL)
+            || self.properties.contains_key(PropertyId::PRELOAD_MESHES)
+            || self.properties.contains_key(PropertyId::PRELOAD_TEXTURES)
         {
             features |= ScenePreload as u32;
         }
@@ -3391,17 +3395,21 @@ impl Node {
         // override both axes, and the remaining layout properties are still
         // compared below, including any source clip.
         let fixed_box = |node: &Self| {
-            node.relative_length("width", 0.0).is_some()
-                && node.relative_length("height", 0.0).is_some()
+            node.relative_length(PropertyId::WIDTH, 0.0).is_some()
+                && node.relative_length(PropertyId::HEIGHT, 0.0).is_some()
         };
         let ignore_image_source = is_image
             && (fixed_box(self) && fixed_box(other)
-                || self.image_size("source") == other.image_size("source"));
-        let absolute_box =
-            |node: &Self| node.length("width").is_some() && node.length("height").is_some();
+                || self.image_size(PropertyId::SOURCE) == other.image_size(PropertyId::SOURCE));
+        let absolute_box = |node: &Self| {
+            node.length(PropertyId::WIDTH).is_some() && node.length(PropertyId::HEIGHT).is_some()
+        };
         let fixed_plain_text = |node: &Self| {
             node.children.is_empty()
-                && matches!(node.properties.get("text"), None | Some(Value::String(_)))
+                && matches!(
+                    node.properties.get(PropertyId::TEXT),
+                    None | Some(Value::String(_))
+                )
                 && fixed_box(node)
         };
         let ignore_text = || {
@@ -3584,7 +3592,8 @@ impl Node {
     /// An empty slot keeps the generated event paths stable across conditional renders.
     pub fn hidden() -> Self {
         let mut node = Self::new(ItemKind::Empty, None);
-        node.properties.insert("visible", Value::Bool(false));
+        node.properties
+            .insert(PropertyId::VISIBLE, Value::Bool(false));
         node
     }
     /// The source ID of a named element, including elements loaded at runtime.
@@ -3932,7 +3941,11 @@ impl Node {
     /// Set the instance's placement in its parent without invalidating the
     /// plans for the component's own children.
     #[doc(hidden)]
-    pub fn set_instance_layout_property(&mut self, name: &'static str, value: Value) {
+    pub fn set_instance_layout_property(
+        &mut self,
+        name: impl Into<PropertyKey<'static>>,
+        value: Value,
+    ) {
         self.data_mut().properties.insert(name, value);
     }
 
@@ -3944,7 +3957,8 @@ impl Node {
         }
     }
 
-    pub fn length(&self, name: &str) -> Option<f32> {
+    pub fn length<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<f32> {
+        let name = name.into();
         match self.properties.get(name) {
             Some(Value::Length(Length(value))) if value.is_finite() => {
                 self.layout_length(name, *value)
@@ -3953,13 +3967,15 @@ impl Node {
         }
     }
 
-    fn layout_length(&self, name: &str, value: f64) -> Option<f32> {
+    fn layout_length(&self, name: PropertyKey<'_>, value: f64) -> Option<f32> {
         if value.abs() > 1_000_000.0
             && (matches!(
-                name,
+                name.name(),
                 "canvas-content-w" | "canvas-content-h" | "canvas-offset-x" | "canvas-offset-y"
-            ) || matches!(name, "x" | "y" | "width" | "height")
-                && self.boolean("__canvas-layout", false))
+            ) || matches!(
+                name.id(),
+                Some(PropertyId::X | PropertyId::Y | PropertyId::WIDTH | PropertyId::HEIGHT)
+            ) && self.boolean("__canvas-layout", false))
         {
             let value = value as f32;
             value.is_finite().then_some(value)
@@ -3968,7 +3984,12 @@ impl Node {
         }
     }
 
-    pub fn relative_length(&self, name: &str, reference: f32) -> Option<f32> {
+    pub fn relative_length<'a>(
+        &self,
+        name: impl Into<PropertyKey<'a>>,
+        reference: f32,
+    ) -> Option<f32> {
+        let name = name.into();
         match self.properties.get(name) {
             Some(Value::Percent(Percent(factor))) if factor.is_finite() => {
                 Some((factor * f64::from(reference)).clamp(-1_000_000.0, 1_000_000.0) as f32)
@@ -3982,7 +4003,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn can_pull_to_refresh(&self) -> bool {
-        self.boolean("pull-to-refresh", false) && !self.boolean("refreshing", false)
+        self.boolean(PropertyId::PULL_TO_REFRESH, false) && !self.boolean("refreshing", false)
     }
 
     #[doc(hidden)]
@@ -4032,14 +4053,14 @@ impl Node {
                 && self.scene_texture_source().is_some()
     }
 
-    pub fn boolean(&self, name: &str, default: bool) -> bool {
+    pub fn boolean<'a>(&self, name: impl Into<PropertyKey<'a>>, default: bool) -> bool {
         match self.properties.get(name) {
             Some(Value::Bool(value)) => *value,
             _ => default,
         }
     }
 
-    pub fn text(&self, name: &str) -> Option<&str> {
+    pub fn text<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<&str> {
         match self.properties.get(name) {
             Some(Value::String(value)) => Some(value),
             Some(Value::StyledText(value)) => Some(value.text()),
@@ -4047,7 +4068,7 @@ impl Node {
         }
     }
 
-    pub fn font(&self, name: &str) -> Option<&Font> {
+    pub fn font<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<&Font> {
         match self.properties.get(name) {
             Some(Value::Font(font)) => Some(font),
             _ => None,
@@ -4055,7 +4076,7 @@ impl Node {
     }
 
     pub fn font_size(&self) -> Option<f32> {
-        self.length("font-size")
+        self.length(PropertyId::FONT_SIZE)
             .or_else(|| self.font("font").and_then(Font::finite_size))
     }
 
@@ -4069,7 +4090,7 @@ impl Node {
         self.kind == ItemKind::StyledText || self.boolean("read-only", false)
     }
 
-    pub fn styled_text(&self, name: &str) -> Option<&StyledText> {
+    pub fn styled_text<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<&StyledText> {
         match self.properties.get(name) {
             Some(Value::StyledText(value)) => Some(value),
             _ => None,
@@ -4084,7 +4105,7 @@ impl Node {
         input: InputRoute<'_>,
         live: impl FnOnce() -> Result<StyledText, E>,
     ) -> Result<Option<&str>, E> {
-        let Some(document) = self.styled_text("text") else {
+        let Some(document) = self.styled_text(PropertyId::TEXT) else {
             return Ok(None);
         };
         let Some(link) = document.links().get(index) else {
@@ -4107,19 +4128,19 @@ impl Node {
             .unwrap_or_else(|error| match error {})
     }
 
-    pub fn strings(&self, name: &str) -> &[String] {
+    pub fn strings<'a>(&self, name: impl Into<PropertyKey<'a>>) -> &[String] {
         match self.properties.get(name) {
             Some(Value::StringList(values)) => values,
             _ => &[],
         }
     }
 
-    pub fn float(&self, name: &str) -> Option<f32> {
+    pub fn float<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<f32> {
         self.number(name)
             .map(|value| value.clamp(-1_000_000.0, 1_000_000.0) as f32)
     }
 
-    pub fn number(&self, name: &str) -> Option<f64> {
+    pub fn number<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<f64> {
         match self.properties.get(name) {
             Some(Value::Float(value)) if value.is_finite() => Some(*value),
             _ => None,
@@ -4128,10 +4149,11 @@ impl Node {
 
     /// Visual opacity has no effect on layout, focus or hit testing.
     pub fn opacity(&self) -> f32 {
-        *self
-            .0
-            .opacity
-            .get_or_init(|| self.number("opacity").unwrap_or(1.0).clamp(0.0, 1.0) as f32)
+        *self.0.opacity.get_or_init(|| {
+            self.number(PropertyId::OPACITY)
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0) as f32
+        })
     }
 
     /// A layout group without a retained layer that needs tracking offscreen.
@@ -4148,10 +4170,11 @@ impl Node {
 
     /// Finite stacking order within an ordinary sibling list.
     pub fn z(&self) -> f64 {
-        *self
-            .0
-            .stacking_order
-            .get_or_init(|| self.number("z").filter(|&z| z != 0.0).unwrap_or_default())
+        *self.0.stacking_order.get_or_init(|| {
+            self.number(PropertyId::Z)
+                .filter(|&z| z != 0.0)
+                .unwrap_or_default()
+        })
     }
 
     #[doc(hidden)]
@@ -4174,14 +4197,14 @@ impl Node {
     }
 
     pub fn layout_direction(&self) -> Option<LayoutDirection> {
-        match self.properties.get("layout-direction") {
+        match self.properties.get(PropertyId::LAYOUT_DIRECTION) {
             Some(Value::LayoutDirection(direction)) => Some(*direction),
             _ => None,
         }
     }
 
     pub fn orientation(&self) -> Orientation {
-        match self.properties.get("orientation") {
+        match self.properties.get(PropertyId::ORIENTATION) {
             Some(Value::Orientation(value)) => *value,
             _ if matches!(
                 self.kind,
@@ -4221,7 +4244,7 @@ impl Node {
     }
 
     pub fn text_wrap(&self) -> TextWrap {
-        match self.properties.get("wrap") {
+        match self.properties.get(PropertyId::WRAP) {
             Some(Value::TextWrap(wrap)) => *wrap,
             _ => TextWrap::default(),
         }
@@ -4276,7 +4299,7 @@ impl Node {
             .is_some_and(|name| self.boolean(name, false))
             && self
                 .swipe_panel(side)
-                .is_some_and(|panel| panel.boolean("enabled", true))
+                .is_some_and(|panel| panel.boolean(PropertyId::ENABLED, true))
     }
 
     pub fn drawer_edge(&self) -> DrawerEdge {
@@ -4308,8 +4331,8 @@ impl Node {
 
     pub fn is_visible(&self) -> bool {
         *self.0.visibility.get_or_init(|| {
-            self.boolean("visible", true)
-                && (!is_window_overlay(self.kind) || self.boolean("open", false))
+            self.boolean(PropertyId::VISIBLE, true)
+                && (!is_window_overlay(self.kind) || self.boolean(PropertyId::OPEN, false))
         })
     }
 
@@ -4363,21 +4386,21 @@ impl Node {
             .position(|node| node.text("__stack-route").or_else(|| node.element_id()) == Some(page))
     }
 
-    pub fn int(&self, name: &str) -> Option<i64> {
+    pub fn int<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<i64> {
         match self.properties.get(name) {
             Some(Value::Int(value)) => Some(*value),
             _ => None,
         }
     }
 
-    pub fn image(&self, name: &str) -> Option<Image> {
+    pub fn image<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<Image> {
         match self.properties.get(name) {
             Some(Value::Image(value)) => Some(value.clone()),
             _ => None,
         }
     }
 
-    pub fn image_asset(&self, name: &str) -> Option<ImageAsset> {
+    pub fn image_asset<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<ImageAsset> {
         match self.properties.get(name) {
             Some(Value::Image(value)) => Some(value.clone().into()),
             Some(Value::ImageAsset(value)) => Some(value.clone()),
@@ -4386,7 +4409,7 @@ impl Node {
     }
 
     #[doc(hidden)]
-    pub fn image_size(&self, name: &str) -> [u32; 2] {
+    pub fn image_size<'a>(&self, name: impl Into<PropertyKey<'a>>) -> [u32; 2] {
         match self.properties.get(name) {
             Some(Value::Image(image)) => image.size(),
             Some(Value::ImageAsset(asset)) => asset.size(),
@@ -4394,21 +4417,21 @@ impl Node {
         }
     }
 
-    pub fn image_fit(&self, name: &str) -> Option<ImageFit> {
+    pub fn image_fit<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<ImageFit> {
         match self.properties.get(name) {
             Some(Value::ImageFit(value)) => Some(*value),
             _ => None,
         }
     }
 
-    pub fn image_tile_mode(&self, name: &str) -> ImageTileMode {
+    pub fn image_tile_mode<'a>(&self, name: impl Into<PropertyKey<'a>>) -> ImageTileMode {
         match self.properties.get(name) {
             Some(Value::ImageTileMode(value)) => *value,
             _ => ImageTileMode::default(),
         }
     }
 
-    pub fn color(&self, name: &str) -> Option<Color> {
+    pub fn color<'a>(&self, name: impl Into<PropertyKey<'a>>) -> Option<Color> {
         match self.properties.get(name) {
             Some(Value::Color(value) | Value::Brush(Brush::Solid(value))) => Some(*value),
             _ => None,
@@ -4584,9 +4607,9 @@ impl Node {
         }
         self.input_scope_available(
             child,
-            || self.boolean("open", false),
+            || self.boolean(PropertyId::OPEN, false),
             || self.group_checkable(),
-            || self.boolean("checked", true),
+            || self.boolean(PropertyId::CHECKED, true),
             || self.swipe_side(),
         )
     }
@@ -4594,7 +4617,7 @@ impl Node {
     pub fn interactive_at_path(&self, path: &[usize]) -> Option<&Self> {
         let mut node = self;
         for (depth, index) in path.iter().enumerate() {
-            if !node.boolean("visible", true) || !node.enables_children() {
+            if !node.boolean(PropertyId::VISIBLE, true) || !node.enables_children() {
                 return None;
             }
             let child = node.child_at(*index)?;
@@ -4616,8 +4639,8 @@ impl Node {
             }
             node = child;
         }
-        (node.boolean("visible", true)
-            && node.boolean("enabled", true)
+        (node.boolean(PropertyId::VISIBLE, true)
+            && node.boolean(PropertyId::ENABLED, true)
             && node.scene_input_scope_available(None))
         .then_some(node)
     }
@@ -4626,7 +4649,7 @@ impl Node {
     #[doc(hidden)]
     pub fn table_cell_commit_target(&self, path: &[usize], original: &str) -> Option<&Self> {
         self.interactive_at_path(path).filter(|node| {
-            editable_table_cell(node) && node.text("text").unwrap_or_default() == original
+            editable_table_cell(node) && node.text(PropertyId::TEXT).unwrap_or_default() == original
         })
     }
 
@@ -4649,7 +4672,7 @@ impl Node {
             (ItemKind::ScaleRotateGestureHandler, "ended" | "cancelled")
                 | (ItemKind::SwipeGestureHandler, "swiped" | "cancelled")
                 | (ItemKind::HoverHandler, "exited")
-                | (ItemKind::Loader, "loaded")
+                | (ItemKind::Loader, "loaded" | "unloaded")
                 | (
                     ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton,
                     "canceled"
@@ -4687,7 +4710,7 @@ impl Node {
     }
 
     pub fn group_checkable(&self) -> bool {
-        self.kind == ItemKind::GroupBox && self.boolean("checkable", false)
+        self.kind == ItemKind::GroupBox && self.boolean(PropertyId::CHECKABLE, false)
     }
 
     pub fn expander_collapsed(&self) -> bool {
@@ -4695,7 +4718,8 @@ impl Node {
     }
 
     pub fn group_content_enabled(&self) -> bool {
-        !self.expander_collapsed() && (!self.group_checkable() || self.boolean("checked", true))
+        !self.expander_collapsed()
+            && (!self.group_checkable() || self.boolean(PropertyId::CHECKED, true))
     }
 
     #[doc(hidden)]
@@ -4716,8 +4740,8 @@ impl Node {
             None => self,
         };
         (node.kind == ItemKind::Drawer
-            && node.boolean("visible", true)
-            && node.boolean("enabled", true))
+            && node.boolean(PropertyId::VISIBLE, true)
+            && node.boolean(PropertyId::ENABLED, true))
         .then_some(node)
     }
 
@@ -4796,9 +4820,9 @@ mod node_storage_tests {
         edited.properties.remove("cache-rendering-hint");
         assert!(edited.can_skip_clipped_layout_group());
 
-        edited.properties.insert("opacity", 0.5.into());
+        edited.properties.insert(PropertyId::OPACITY, 0.5.into());
         assert!(!edited.can_skip_clipped_layout_group());
-        edited.properties.remove("opacity");
+        edited.properties.remove(PropertyId::OPACITY);
         assert!(edited.can_skip_clipped_layout_group());
         edited.kind = ItemKind::Rectangle;
         assert!(!edited.can_skip_clipped_layout_group());
@@ -4812,42 +4836,52 @@ mod node_storage_tests {
         assert_eq!(original.opacity(), 1.0);
 
         let mut edited = original.clone();
-        edited.properties.insert("visible", false.into());
-        edited.properties.insert("opacity", 0.25.into());
+        edited.properties.insert(PropertyId::VISIBLE, false.into());
+        edited.properties.insert(PropertyId::OPACITY, 0.25.into());
         assert!(!edited.is_visible());
         assert_eq!(edited.opacity(), 0.25);
         assert!(original.is_visible());
         assert_eq!(original.opacity(), 1.0);
 
-        edited.properties.insert("visible", true.into());
+        edited.properties.insert(PropertyId::VISIBLE, true.into());
         assert!(edited.is_visible());
         edited.kind = ItemKind::PopupWindow;
         assert!(!edited.is_visible());
-        edited.properties.insert("open", true.into());
+        edited.properties.insert(PropertyId::OPEN, true.into());
         assert!(edited.is_visible());
     }
 
     #[test]
     fn layout_property_comparison_handles_different_ignored_keys() {
         let mut original = Node::new("Rectangle", None);
-        original.properties.insert("width", Length(80.0).into());
-        original.properties.insert("height", Length(32.0).into());
-        original.properties.insert("opacity", 0.75.into());
+        original
+            .properties
+            .insert(PropertyId::WIDTH, Length(80.0).into());
+        original
+            .properties
+            .insert(PropertyId::HEIGHT, Length(32.0).into());
+        original.properties.insert(PropertyId::OPACITY, 0.75.into());
         let mut changed = original.clone();
-        changed.properties.remove("opacity");
+        changed.properties.remove(PropertyId::OPACITY);
         changed
             .properties
             .insert("drop-shadow-blur", Length(3.0).into());
         assert!(original.same_frame_inputs(&changed));
 
-        changed.properties.insert("x", Length(12.0).into());
+        changed
+            .properties
+            .insert(PropertyId::X, Length(12.0).into());
         assert!(original.same_local_layout_inputs(&changed));
         assert!(!original.same_frame_inputs(&changed));
 
-        changed.properties.remove("width");
+        changed.properties.remove(PropertyId::WIDTH);
         assert!(!original.same_local_layout_inputs(&changed));
-        changed.properties.insert("width", Length(80.0).into());
-        changed.properties.insert("height", Length(40.0).into());
+        changed
+            .properties
+            .insert(PropertyId::WIDTH, Length(80.0).into());
+        changed
+            .properties
+            .insert(PropertyId::HEIGHT, Length(40.0).into());
         assert!(!original.same_local_layout_inputs(&changed));
     }
 
@@ -4856,15 +4890,19 @@ mod node_storage_tests {
         for kind in ["Text", "Label"] {
             let mut parent = Node::new("Rectangle", None);
             let mut text = Node::new(kind, None);
-            text.properties.insert("text", "Old".to_owned().into());
-            text.properties.insert("width", Percent(0.5).into());
-            text.properties.insert("height", Length(24.0).into());
+            text.properties
+                .insert(PropertyId::TEXT, "Old".to_owned().into());
+            text.properties
+                .insert(PropertyId::WIDTH, Percent(0.5).into());
+            text.properties
+                .insert(PropertyId::HEIGHT, Length(24.0).into());
             parent.children.push(text);
 
             let mut changed = parent.clone();
-            changed.children[0]
-                .properties
-                .insert("text", "New text needs more room".to_owned().into());
+            changed.children[0].properties.insert(
+                PropertyId::TEXT,
+                "New text needs more room".to_owned().into(),
+            );
             assert!(parent.same_frame_inputs(&changed));
             assert!(!parent.children[0].same_own_paint_inputs(&changed.children[0]));
             assert!(!parent.children[0].same_frame_inputs(&changed.children[0]));
@@ -4877,7 +4915,7 @@ mod node_storage_tests {
             let mut resized = changed.clone();
             resized.children[0]
                 .properties
-                .insert("width", Length(48.0).into());
+                .insert(PropertyId::WIDTH, Length(48.0).into());
             assert!(!changed.same_frame_inputs(&resized));
 
             for scene in [&mut parent, &mut changed] {
@@ -4887,7 +4925,7 @@ mod node_storage_tests {
 
             for scene in [&mut parent, &mut changed] {
                 scene.kind = ItemKind::Rectangle;
-                scene.children[0].properties.remove("height");
+                scene.children[0].properties.remove(PropertyId::HEIGHT);
             }
             assert!(!parent.same_frame_inputs(&changed));
         }
@@ -4904,10 +4942,10 @@ mod node_storage_tests {
             let mut previous = Node::new(kind, None);
             previous
                 .properties
-                .insert("source", image(b"first", [16, 24]).into());
+                .insert(PropertyId::SOURCE, image(b"first", [16, 24]).into());
             let mut current = previous.clone();
             current.properties.insert(
-                "source",
+                PropertyId::SOURCE,
                 Value::ImageAsset(ImageAsset::from(image(b"second", [16, 24]))),
             );
             assert!(previous.same_frame_inputs(&current));
@@ -4919,15 +4957,16 @@ mod node_storage_tests {
 
             current
                 .properties
-                .insert("source", image(b"larger", [32, 24]).into());
+                .insert(PropertyId::SOURCE, image(b"larger", [32, 24]).into());
             assert!(!previous.same_frame_inputs(&current));
             for node in [&mut previous, &mut current] {
-                node.properties.insert("width", Length(48.0).into());
+                node.properties
+                    .insert(PropertyId::WIDTH, Length(48.0).into());
             }
             assert!(!previous.same_frame_inputs(&current));
             for node in [&mut previous, &mut current] {
                 node.properties
-                    .insert("height", Value::Percent(Percent(0.5)));
+                    .insert(PropertyId::HEIGHT, Value::Percent(Percent(0.5)));
             }
             assert!(previous.same_frame_inputs(&current));
             assert!(!previous.same_own_paint_inputs(&current));
@@ -4938,19 +4977,19 @@ mod node_storage_tests {
     fn stacking_order_follows_edits_to_a_shared_snapshot() {
         let mut node = Node::new("Rectangle", None);
         assert_eq!(node.z(), 0.0);
-        node.properties.insert("z", 2.0.into());
+        node.properties.insert(PropertyId::Z, 2.0.into());
         assert_eq!(node.z(), 2.0);
 
         let original = node.clone();
-        node.properties.insert("z", (-1.0).into());
+        node.properties.insert(PropertyId::Z, (-1.0).into());
         assert_eq!(node.z(), -1.0);
         assert_eq!(original.z(), 2.0);
 
         for value in [-0.0, f64::NAN, f64::INFINITY] {
-            node.properties.insert("z", value.into());
+            node.properties.insert(PropertyId::Z, value.into());
             assert_eq!(node.z().to_bits(), 0.0_f64.to_bits());
         }
-        node.properties.remove("z");
+        node.properties.remove(PropertyId::Z);
         assert_eq!(node.z(), 0.0);
     }
 
@@ -5052,9 +5091,9 @@ mod node_storage_tests {
         let identity = node.snapshot_identity();
         assert!(identity.matches(&node));
         assert_eq!(Rc::strong_count(&node.0), 1);
-        node.properties.insert("x", Length(16.0).into());
+        node.properties.insert(PropertyId::X, Length(16.0).into());
         assert!(!identity.matches(&node));
-        assert_eq!(node.length("x"), Some(16.0));
+        assert_eq!(node.length(PropertyId::X), Some(16.0));
     }
 
     #[test]
@@ -5142,7 +5181,7 @@ mod node_storage_tests {
         let mut original = Node::new("Rectangle", None);
         original.key_handlers = 1;
         let mut moved = original.clone();
-        moved.properties.insert("x", Length(12.0).into());
+        moved.properties.insert(PropertyId::X, Length(12.0).into());
         assert!(Rc::ptr_eq(&original.metadata, &moved.metadata));
         assert!(original.same_local_layout_inputs(&moved));
 
@@ -5179,7 +5218,7 @@ mod node_storage_tests {
         let mut label = Node::new("Text", None);
         label
             .properties
-            .insert("text", Value::String("original".into()));
+            .insert(PropertyId::TEXT, Value::String("original".into()));
         root.children.extend([label, Node::new("Rectangle", None)]);
         let mut snapshot = root.clone();
         assert!(root.shares_storage_with(&snapshot));
@@ -5187,10 +5226,10 @@ mod node_storage_tests {
 
         snapshot.children[0]
             .properties
-            .insert("text", Value::String("edited".into()));
+            .insert(PropertyId::TEXT, Value::String("edited".into()));
         assert!(!root.shares_storage_with(&snapshot));
-        assert_eq!(root.children[0].text("text"), Some("original"));
-        assert_eq!(snapshot.children[0].text("text"), Some("edited"));
+        assert_eq!(root.children[0].text(PropertyId::TEXT), Some("original"));
+        assert_eq!(snapshot.children[0].text(PropertyId::TEXT), Some("edited"));
         assert!(root.children[1].shares_storage_with(&snapshot.children[1]));
 
         let mut frozen = root.clone().into_shared();

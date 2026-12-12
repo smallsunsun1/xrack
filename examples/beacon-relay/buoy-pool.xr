@@ -1,5 +1,5 @@
 import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSensors, GameSpawnSensorVolume,
-    GameSpawnSlot, GameSpawnSnapshot, GameSpawnSnapshotRow, SpawnSensorShape, SpawnSensorSpace }
+    GameSpawnSlot, GameSpawnSnapshot, GameSpawnSnapshotRow, SpawnSensorShape, SpawnSensorSpace, SpawnExitReason }
     from "../../crates/xrack/ui/spawn_pool.xr";
 
 struct BuoyPart {
@@ -14,6 +14,8 @@ export component BuoyPool inherits Window {
 
     in-out property <bool> automatic: true;
     out property <[GameSpawnSlot]> slots <- pool.slots;
+    out property <[GameSpawnHandle]> instances <- pool.instances;
+    out property <int> current-index <- pool.instance-index(root.current);
     out property <int> active-count <- pool.active-count;
     out property <int> capacity <- pool.capacity;
     out property <int> clock <- pool.tick;
@@ -459,4 +461,90 @@ export component PoolSensorEventProbe inherits Window {
         Physics3D.advance(root.world, 0.15, 9);
         sensors.deliver()
     }
+}
+
+// A lifecycle handler may enqueue work for the next flush. Attempts to modify
+// the batch being delivered must leave the committed slots and tickets alone.
+export component SpawnBatchProbe inherits Window {
+    private property <GameSpawnPose> origin;
+    private property <GameSpawnHandle> stale;
+    private property <GameSpawnSnapshot> saved;
+    out property <string> log;
+    out property <int> queued <- pool.queued-count;
+    out property <int> instances <- Model.count(pool.instances);
+    out property <int> active-count <- pool.active-count;
+    out property <int> clock <- pool.tick;
+    out property <bool> safe: true;
+
+    pool := GameSpawnPool {
+        spawned(entity) => {
+            let index = pool.instance-index(pool.handle-at(entity.slot));
+            let found = pool.instance-at(index);
+            root.safe = root.safe && root.instances == pool.active-count && found.ticket == entity.ticket;
+            root.log += Strings.format("+{}:{}@{} ", entity.slot, entity.ticket, pool.active-count);
+            if entity.kind == "auto" {
+                let handle = pool.handle-at(entity.slot);
+                let ok = pool.queue-release(handle);
+                let rejected = !pool.release(handle) && !pool.reserve(5);
+                root.safe = root.safe && ok && rejected;
+            }
+        }
+        despawned(entity, reason) => {
+            let old = GameSpawnHandle { slot: entity.slot, ticket: entity.ticket };
+            root.safe = root.safe && root.instances == pool.active-count && pool.instance-index(old) == -1;
+            let label = match reason {
+                Queued => "Q", Released => "R", Expired => "E", Cleared => "C",
+            };
+            root.log += Strings.format("{}{}:{}@{} ", label, entity.slot, entity.ticket, pool.active-count);
+            if reason == SpawnExitReason::Queued && entity.slot == 0 {
+                let deferred = pool.queue-release(pool.handle-at(1));
+                root.safe = root.safe && deferred;
+            }
+        }
+        restored => { root.log += Strings.format("load@{} ", pool.queued-count); }
+    }
+
+    pure function item(kind: string, life: int) -> GameSpawnRequest {
+        GameSpawnRequest { kind: kind, pose: root.origin, lifetime: life }
+    }
+
+    callback prepare() -> bool => {
+        pool.reserve(3);
+        let ok = root.item("auto", 0);
+        let bad = pool.spawn-batch([ok, root.item("", 0)]);
+        let negative = pool.spawn-batch([ok, root.item("invalid", -1)]);
+        let excess = pool.spawn-batch([ok, ok, ok, ok]);
+        let empty = pool.spawn-batch([]);
+        let clean = Model.is-empty(bad) && Model.is-empty(negative) && Model.is-empty(excess)
+            && Model.is-empty(empty) && pool.active-count == 0 && root.log == "";
+        let handles = pool.spawn-batch([ok, root.item("fixed", 0), root.item("short", 3)]);
+        root.stale = pool.handle-at(0);
+        let prepared = clean && Model.count(handles) == 3 && !pool.queue-release(root.stale)
+            && pool.is-queued(root.stale) && pool.cancel-release(root.stale)
+            && !pool.cancel-release(root.stale) && pool.queue-release(pool.handle-at(2))
+            && pool.queue-release(root.stale);
+        root.stale = pool.handle-at(2);
+        prepared
+    }
+
+    callback flush() -> int => { pool.flush-releases() }
+
+    callback reuse() -> bool => {
+        let fresh = pool.spawn(root.item("short", 1));
+        let expired = pool.queue-release(fresh);
+        let rows = pool.advance(1);
+        let again = pool.spawn(root.item("fixed", 0));
+        let selected = pool.queue-release(again);
+        fresh.slot == root.stale.slot && expired && Model.count(rows) == 1 && selected
+            && pool.instance-index(root.stale) == -1 && pool.instance-index(again) == 1
+            && !pool.cancel-release(root.stale) && !pool.queue-release(root.stale)
+            && !pool.release(root.stale) && pool.is-queued(again) && pool.release(again)
+    }
+
+    callback checkpoint() => { root.saved = pool.snapshot(); }
+    callback load() -> bool => { pool.restore(root.saved) }
+    callback invalid(slots: [int]) -> bool => {
+        pool.restore(GameSpawnSnapshot { queued: slots, ..root.saved })
+    }
+    callback clear() -> int => { pool.clear() }
 }

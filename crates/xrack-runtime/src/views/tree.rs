@@ -1,3 +1,4 @@
+use crate::PropertyId as Prop;
 use crate::{
     ChangeSignal, ControlAction, ListMetrics, Node, Property, RowKey, RowSelection,
     TableSelectionAction, Value, VecModel, list::MAX_ROWS,
@@ -1265,7 +1266,7 @@ impl TreeState {
             .entry("current-key")
             .or_insert(Value::Int(-1));
         node.tree_selection = node
-            .boolean("multi-select", false)
+            .boolean(Prop::MULTI_SELECT, false)
             .then(|| self.selection());
         node.tree = Some(tree);
     }

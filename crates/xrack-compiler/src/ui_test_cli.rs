@@ -30,8 +30,15 @@ fn filename(path: &Path) -> Result<&str, CompilerError> {
         .ok_or_else(|| error(format!("{}: expected a UTF-8 file path", path.display())))
 }
 
-fn load_program(path: &Path, text: &str) -> Result<(Program, Vec<String>), CompilerError> {
+fn load_program(
+    path: &Path,
+    text: &str,
+    scenario: Option<&Scenario>,
+) -> Result<(Program, Vec<String>), CompilerError> {
     let mut preview = xrack_compiler::prepare_preview(text, filename(path)?, BTreeMap::new())?;
+    if let Some(scenario) = scenario {
+        check_game_hooks(scenario, &preview.module)?;
+    }
     let translations = preview.take_translation_catalog();
     let (program, _) =
         Program::from_module_with_file_resources(&preview.module, path, translations)
@@ -70,12 +77,34 @@ pub(crate) fn run(
         let rust = generated.rust;
         return super::write_output(output, super::rust_source(quote!(#rust #test)));
     }
-    let (program, components) = load_program(&target, &target_text)?;
+    let (program, components) = load_program(&target, &target_text, Some(&scenario))?;
     let instance = create(&program, &components, &scenario.component)?;
     let report = scenario
-        .run(instance, "interpreter", read_property, |instance| {
-            instance.take_error().map(|error| error.to_string())
-        })
+        .run_with_saves(
+            instance,
+            "interpreter",
+            read_property,
+            |instance| instance.take_error().map(|error| error.to_string()),
+            |instance| match instance
+                .invoke("export-save", &[])
+                .map_err(|err| err.to_string())?
+            {
+                Some(Value::StringList(tokens)) => Ok(tokens),
+                _ => Err("export-save must return [string]".into()),
+            },
+            |tokens| {
+                let fresh = program
+                    .create(&scenario.component)
+                    .map_err(|e| e.to_string())?;
+                match fresh
+                    .invoke("import-save", &[Value::StringList(tokens.to_vec())])
+                    .map_err(|err| err.to_string())?
+                {
+                    Some(Value::Bool(true)) => Ok(fresh),
+                    _ => Err("import-save rejected the saved state".into()),
+                }
+            },
+        )
         .map_err(error)?;
     super::write_output(output, serde_json::to_string_pretty(&report)?)?;
     if let Some(failure) = report.failure {
@@ -107,7 +136,7 @@ fn load_definition(
     text: &str,
     definition: Option<&str>,
 ) -> Result<Scenario, CompilerError> {
-    let (program, components) = load_program(path, text)?;
+    let (program, components) = load_program(path, text, None)?;
     let selected = match (definition, components.as_slice()) {
         (Some(name), _) => name,
         (None, [name]) => name,
@@ -134,6 +163,10 @@ fn load_definition(
         "scroll",
         "advance-time",
         "advance-frames",
+        "advance-ticks",
+        "checkpoint",
+        "restore-checkpoint",
+        "expect-checkpoint",
         "expect",
         "expect-int",
         "expect-text",
@@ -265,6 +298,16 @@ fn step(name: &str, arguments: &[Value]) -> Result<Step, String> {
             frames: (*frames).try_into().map_err(|_| invalid())?,
             milliseconds: (*milliseconds).try_into().map_err(|_| invalid())?,
         },
+        ("advance-ticks", [Value::Int(ticks)]) => Step::AdvanceTicks {
+            ticks: (*ticks).try_into().map_err(|_| invalid())?,
+        },
+        ("checkpoint", [Value::String(name)]) => Step::Checkpoint { name: name.clone() },
+        ("restore-checkpoint", [Value::String(name)]) => {
+            Step::RestoreCheckpoint { name: name.clone() }
+        }
+        ("expect-checkpoint", [Value::String(name)]) => {
+            Step::ExpectCheckpoint { name: name.clone() }
+        }
         ("expect-int", [Value::String(property), Value::Int(value)]) => Step::ExpectProperty {
             name: property.clone(),
             value: Json::from(*value),
@@ -301,7 +344,78 @@ fn step(name: &str, arguments: &[Value]) -> Result<Step, String> {
     Ok(step)
 }
 
+fn needs_export(scenario: &Scenario) -> bool {
+    scenario
+        .steps
+        .iter()
+        .any(|s| matches!(s, Step::Checkpoint { .. }))
+}
+
+fn needs_import(scenario: &Scenario) -> bool {
+    scenario
+        .steps
+        .iter()
+        .any(|s| matches!(s, Step::RestoreCheckpoint { .. }))
+}
+
+// Check the actual component contract before invoking the interpreter or
+// emitting calls into a generated Rust test. Do not instantiate an interpreter
+// for AOT-only programs.
+fn check_game_hooks(scenario: &Scenario, module: &Module) -> Result<(), CompilerError> {
+    if !needs_export(scenario) {
+        return Ok(());
+    }
+    let target = module
+        .operations()
+        .find(|op| {
+            op.name() == "xr.component"
+                && op.attribute("sym_name") == Some(scenario.component.as_str())
+                && op.attribute("global") != Some("true")
+        })
+        .ok_or_else(|| error(format!("unknown component {}", scenario.component)))?;
+    for (name, parameters, expected, signature) in [
+        (
+            "export-save",
+            &[][..],
+            Type::StringList,
+            "export-save() -> [string]",
+        ),
+        (
+            "import-save",
+            &[Type::StringList][..],
+            Type::Bool,
+            "import-save(tokens: [string]) -> bool",
+        ),
+    ] {
+        if name == "import-save" && !needs_import(scenario) {
+            continue;
+        }
+        let valid = target
+            .children()
+            .find(|op| op.name() == "xr.callback" && op.attribute("name") == Some(name))
+            .is_some_and(|callback| {
+                callback
+                    .parameters()
+                    .is_ok_and(|p| p.iter().map(|param| &param.ty).eq(parameters))
+                    && callback
+                        .children()
+                        .find(|op| op.name() == "xr.return")
+                        .and_then(|ret| ret.operand(0)?.xr_type().ok())
+                        .as_ref()
+                        == Some(&expected)
+            });
+        if !valid {
+            return Err(error(format!(
+                "{} needs {signature} for game checkpoints",
+                scenario.component
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn aot_test(scenario: &Scenario, module: &Module) -> Result<TokenStream, CompilerError> {
+    check_game_hooks(scenario, module)?;
     let name = rust_name(&scenario.component);
     let component = Ident::new_raw(&name, Span::call_site());
     let definition = serde_json::to_string(scenario)?;
@@ -349,19 +463,30 @@ fn aot_test(scenario: &Scenario, module: &Module) -> Result<TokenStream, Compile
                 .ok_or_else(|| format!("property {name} is not available for assertions")),
         });
     }
+    let run = if needs_export(scenario) {
+        let restore = if needs_import(scenario) {
+            quote!(|tokens| {
+                let mut fresh = #component::new();
+                if fresh.invoke_import_save(tokens.to_vec()) { Ok(fresh) }
+                else { Err("import-save rejected the saved state".into()) }
+            })
+        } else {
+            quote!(|_| Err("scenario does not restore game saves".into()))
+        };
+        quote!(scenario.run_with_saves(#component::new(), "aot", read, |_|None,
+            |ui| Ok(ui.invoke_export_save()), #restore))
+    } else {
+        quote!(scenario.run(#component::new(), "aot", read, |_|None))
+    };
     Ok(quote! {
         #[test]
         fn xrack_declarative_ui_test() -> Result<(), String> {
             let scenario = ::xrack_testing::Scenario::parse(#definition)?;
-            let report = scenario.run(
-                #component::new(),
-                "aot",
-                |ui, name| match name {
-                    #getters
-                    _ => Err(format!("unknown property {name}")),
-                },
-                |_| None,
-            )?;
+            let read = |ui: &#component, name: &str| match name {
+                #getters
+                _ => Err(format!("unknown property {name}")),
+            };
+            let report = #run?;
             if let Some(failure) = report.failure {
                 return Err(failure.to_string());
             }

@@ -19,7 +19,12 @@ pub struct SceneDelegateEvent {
 
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct SceneDelegateCommit(Rc<dyn Fn() -> bool>);
+pub struct SceneDelegateCommit(Rc<dyn Fn() -> Option<CommitEvent>>);
+
+pub(crate) enum CommitEvent {
+    Delivered,
+    LoaderUnloaded,
+}
 
 impl PartialEq for SceneDelegateCommit {
     fn eq(&self, other: &Self) -> bool {
@@ -38,10 +43,16 @@ impl SceneDelegateCommit {
     /// Schedule delivery from a prepared scene, returning true for each delivered event.
     #[doc(hidden)]
     pub fn delivery(apply: impl Fn() -> bool + 'static) -> Self {
-        Self(Rc::new(apply))
+        Self(Rc::new(move || apply().then_some(CommitEvent::Delivered)))
     }
 
-    pub(crate) fn deliver_one(&self) -> bool {
+    pub(crate) fn loader_unload(apply: impl Fn() -> bool + 'static) -> Self {
+        Self(Rc::new(move || {
+            apply().then_some(CommitEvent::LoaderUnloaded)
+        }))
+    }
+
+    pub(crate) fn deliver_one(&self) -> Option<CommitEvent> {
         (self.0)()
     }
 }
@@ -154,7 +165,7 @@ impl<T: Clone + 'static> DelegateLifecycle<T> {
         }
         let snapshot = snapshot();
         let delivery = Rc::downgrade(&self.delivery);
-        let commit = SceneDelegateCommit(Rc::new(move || {
+        let commit = SceneDelegateCommit::delivery(move || {
             let Some(delivery) = delivery.upgrade() else {
                 return false;
             };
@@ -180,7 +191,7 @@ impl<T: Clone + 'static> DelegateLifecycle<T> {
                 .map(|row| row.delegate.clone());
             listener(event, detached.as_ref());
             true
-        }));
+        });
         self.cached = Some((revision, commit.clone()));
         commit
     }

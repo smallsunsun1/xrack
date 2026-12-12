@@ -3,6 +3,7 @@ mod dialog;
 mod game_file;
 mod scene_edit;
 mod scene_measure;
+mod timeline;
 mod windows;
 
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,14 @@ enum Request {
         paused: bool,
     },
     StepSimulation,
+    RecordSimulation {
+        enabled: bool,
+        revision: u32,
+    },
+    SeekSimulation {
+        index: usize,
+        revision: u32,
+    },
     LoadReplay {
         tokens: Vec<String>,
     },
@@ -495,6 +504,8 @@ struct SimulationSnapshot {
     steps: u64,
     clocks: Vec<GameClockSample>,
     values: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<timeline::Status>,
 }
 
 #[derive(Debug, Serialize)]
@@ -533,6 +544,7 @@ impl SimulationSnapshot {
         Self {
             paused,
             steps: windows.manual_steps(),
+            timeline: None,
             clocks,
             values,
         }
@@ -683,6 +695,8 @@ struct Preview {
     filename: String,
     component: String,
     scope: u64,
+    program: Program,
+    timeline: timeline::Timeline,
     instance: Instance,
     windows: Windows,
 }
@@ -826,6 +840,16 @@ impl Host {
             windows.release_restored_gamepads(&active.windows);
             windows.set_paused(active.windows.paused());
         }
+        let history = if matches!(mode, LoadMode::KeepGame)
+            && let Some(previous) = &self.active
+            && previous.timeline.is_recording()
+            && previous.windows.timeline_available()
+        {
+            windows.restore_paused_steps(previous.windows.manual_steps());
+            previous.timeline.clone()
+        } else {
+            timeline::Timeline::new(&instance)
+        };
         let initial_scene = instance.try_render().map_err(PreviewError::from)?;
         let png = if self.check {
             Vec::new()
@@ -878,6 +902,8 @@ impl Host {
             filename: filename.into(),
             component: selected,
             scope,
+            program,
+            timeline: history,
             instance,
             windows,
         });
@@ -961,6 +987,19 @@ impl Host {
         if !redraw {
             return Ok((Reply::default(), Vec::new()));
         }
+        if self.check {
+            instance.try_render()?;
+            return Ok((
+                Reply {
+                    simulation: self
+                        .debugger
+                        .is_none()
+                        .then(|| SimulationSnapshot::capture(instance, windows)),
+                    ..Reply::default()
+                },
+                Vec::new(),
+            ));
+        }
         let renderer = self
             .renderer
             .as_mut()
@@ -1036,6 +1075,9 @@ impl Host {
         value: Value,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         let accepted = game_file::load(self.game_file_instance()?, kind, value)?;
+        if accepted && let Some(preview) = &mut self.active {
+            preview.timeline.clear();
+        }
         let (mut reply, frame) = self.render_active(!self.check)?;
         match kind {
             game_file::GameFile::Replay => reply.replay_loaded = Some(accepted),
@@ -1066,7 +1108,41 @@ impl Host {
     }
 
     fn request(&mut self, request: Request) -> Result<(Reply, Vec<u8>), PreviewError> {
+        let staged = matches!(request, Request::Load { .. } | Request::LoadMlir { .. });
+        let sample = !matches!(
+            request,
+            Request::Frame
+                | Request::Scale { .. }
+                | Request::SeekSimulation { .. }
+                | Request::ViewportStatistics { .. }
+        );
+        let (mut reply, frame) = self.dispatch(request)?;
+        if let Some(simulation) = &mut reply.simulation {
+            let preview = if staged {
+                &mut self.pending
+            } else {
+                &mut self.active
+            };
+            if let Some(preview) = preview {
+                if !preview.windows.timeline_available() {
+                    preview.timeline.clear();
+                } else if !staged && sample {
+                    preview
+                        .timeline
+                        .observe(&preview.instance, &preview.windows);
+                }
+                simulation.timeline = preview.timeline.status(&preview.windows);
+            }
+        }
+        Ok((reply, frame))
+    }
+
+    fn dispatch(&mut self, request: Request) -> Result<(Reply, Vec<u8>), PreviewError> {
         match request {
+            Request::RecordSimulation { enabled, revision } => {
+                self.record_simulation(enabled, revision)
+            }
+            Request::SeekSimulation { index, revision } => self.seek_simulation(index, revision),
             Request::DebugBreakpoints { breakpoints } => {
                 self.debugger
                     .as_ref()
@@ -1199,6 +1275,9 @@ impl Host {
             }
             Request::ReloadStage { contents } => {
                 let accepted = game_file::reload_stage(self.game_file_instance()?, contents)?;
+                if accepted && let Some(preview) = &mut self.active {
+                    preview.timeline.clear();
+                }
                 let (mut reply, frame) = self.render_active(accepted && !self.check)?;
                 reply.stage_loaded = Some(accepted);
                 Ok((reply, frame))

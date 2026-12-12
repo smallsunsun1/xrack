@@ -9,12 +9,23 @@ use xrack_ir::{
 use xrack_syntax::builtins::{self, ItemKind};
 
 impl<'a> Index<'a> {
-    fn has_string_model(&self, scope: usize) -> bool {
-        self.combo_models.contains_key(&scope)
-            && matches!(
-                self.choice_model_item(scope).0,
-                Some(xrack_syntax::ast::Type::String)
-            )
+    fn choice_context(&self, scope: usize) -> schema::ChoiceModel {
+        use schema::ChoiceModel;
+        if self
+            .bound
+            .get(&scope)
+            .is_some_and(|bindings| bindings.contains_key("count"))
+        {
+            return ChoiceModel::Count;
+        }
+        if !self.combo_models.contains_key(&scope) {
+            return ChoiceModel::Unknown;
+        }
+        match self.choice_model_item(scope).0 {
+            Some(xrack_syntax::ast::Type::String) => ChoiceModel::Strings,
+            Some(xrack_syntax::ast::Type::Record(_)) => ChoiceModel::Records,
+            _ => ChoiceModel::Unknown,
+        }
     }
 
     pub(super) fn property_type(
@@ -69,6 +80,7 @@ pub(super) fn bindings(
 ) {
     let existing = index.bound.get(&scope);
     let has = |name: &str| existing.is_some_and(|v| v.contains_key(name));
+    let model = index.choice_context(scope);
     let role = std::cell::OnceCell::new();
     for property in &spec.properties {
         let name = property.name();
@@ -84,7 +96,7 @@ pub(super) fn bindings(
             continue;
         }
         if !property.access.bindable
-            || property.type_rule == PropertyType::ValueRole && index.has_string_model(scope)
+            || !model.permits_binding(spec.kind, name)
             || !anchor_completion_allowed(index, scope, name)
             || name == "parent-node" && !mesh_attachment_allowed && spec.kind.is_spatial_visual()
             || index.action_links.contains(&scope) && semantic::linked_action_owns_property(name)
@@ -114,7 +126,8 @@ pub(super) fn handlers(
     let Some(spec) = spec else { return };
     for event in &spec.events {
         let name = event.name;
-        if matches!(event.parameters, EventParameters::ChoiceValue) && index.has_string_model(scope)
+        if matches!(event.parameters, EventParameters::ChoiceValue)
+            && !index.choice_context(scope).permits_record()
         {
             continue;
         }
@@ -140,8 +153,11 @@ pub(super) fn handlers(
                 if !labels.is_empty()
                     && (spec.kind.is_timer()
                         || name == builtins::GAMEPAD_CHANGED
-                        || builtins::AREA_2D_EVENTS.contains(&name)
-                        || builtins::PHYSICS_TRANSITION_EVENTS.contains(&name)
+                        || matches!(
+                            event.route,
+                            xrack_syntax::item_schema::EventRoute::Area
+                                | xrack_syntax::item_schema::EventRoute::Spatial
+                        )
                         || matches!(event.parameters, EventParameters::SceneDelegate)) =>
             {
                 event.signature(types)
@@ -221,9 +237,10 @@ pub(super) fn receiver<'a>(
         }
         return;
     };
+    let model = index.choice_context(owner);
     let role = index.choice_value_type(owner);
     for p in &spec.properties {
-        if p.type_rule == PropertyType::ValueRole && index.has_string_model(owner) {
+        if !model.permits_read(spec.kind, p.name()) {
             continue;
         }
         let Some(read) = p.access.readable else {
@@ -232,6 +249,7 @@ pub(super) fn receiver<'a>(
         let name = p.name();
         let ty = completion_type_name(&p.ty);
         let detail = match read {
+            ReadKind::Input => ty.to_string(),
             ReadKind::Committed => format!("committed {ty}"),
             ReadKind::Offset => "effective length · supports two-way binding".into(),
             ReadKind::Effective if p.type_rule == PropertyType::ValueRole => {

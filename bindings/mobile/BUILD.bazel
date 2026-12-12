@@ -1,7 +1,7 @@
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
-load(":android_sdk.bzl", "android_universal_aar")
+load(":android_sdk.bzl", "android_sdk_library", "android_universal_aar")
 
 alias(
     name = "saved_state",
@@ -115,16 +115,23 @@ py_test(
     python_version = "3.11",
 )
 
+android_sdk_library(
+    name = "android_sdk_library",
+    runtime = ":xrack_mobile_runtime",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+)
+
 genrule(
     name = "android_sdk",
     srcs = [
-        ":xrack_mobile_runtime",
+        ":android_sdk_library",
         "//crates/xrack-platform-winit/android:activity.aar",
     ],
     outs = ["xrack-mobile.aar"],
     cmd = "$(location :assemble_aar) aar " +
           "--host $(location //crates/xrack-platform-winit/android:activity.aar) " +
-          "--library $(location :xrack_mobile_runtime) --out $@",
+          "--library $(location :android_sdk_library) --out $@",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
     tools = [":assemble_aar"],
@@ -136,7 +143,7 @@ android_universal_aar(
     out = "xrack-mobile-universal.aar",
     host = "//crates/xrack-platform-winit/android:activity.aar",
     packager = ":assemble_aar",
-    runtime = ":xrack_mobile_runtime",
+    runtime = ":android_sdk_library",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
 )

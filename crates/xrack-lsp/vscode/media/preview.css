@@ -74,7 +74,7 @@ select:disabled { opacity: .65; }
 
 .view-controls { display: flex; align-items: center; gap: 4px; }
 #game-file-controls { flex-wrap: wrap; }
-.toolbar button, .restore-window {
+.toolbar button, .history-controls button, .restore-window {
     min-height: 26px;
     padding: 2px 7px;
     border: 1px solid var(--vscode-button-border, var(--border));
@@ -85,15 +85,15 @@ select:disabled { opacity: .65; }
     font-size: 11px;
     cursor: pointer;
 }
-.toolbar button:hover, .restore-window:hover {
+.toolbar button:hover, .history-controls button:hover, .restore-window:hover {
     background: var(--vscode-button-secondaryHoverBackground, var(--panel));
 }
-.toolbar button[aria-pressed="true"] {
+.toolbar button[aria-pressed="true"], .history-controls button[aria-pressed="true"] {
     border-color: var(--vscode-focusBorder);
     background: var(--vscode-button-background);
     color: var(--vscode-button-foreground);
 }
-.toolbar button:focus-visible, .restore-window:focus-visible {
+.toolbar button:focus-visible, .history-controls button:focus-visible, .restore-window:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: 2px;
 }
@@ -150,6 +150,12 @@ select:disabled { opacity: .65; }
 
 #simulation-state { margin: 6px 10px 0; padding: 6px 9px; }
 #simulation-summary { font-variant-numeric: tabular-nums; font-size: 12px; }
+#game-timeline { margin: 7px 0; }
+.history-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.history-controls button:disabled { opacity: .5; cursor: default; }
+#history-range { flex: 1 1 75px; min-width: 56px; margin: 0 3px; accent-color: var(--accent); }
+#history-counter { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#history-notice { margin-top: 4px; color: var(--vscode-descriptionForeground); font-size: 11px; }
 #simulation-values {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));

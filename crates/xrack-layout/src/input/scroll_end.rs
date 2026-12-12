@@ -8,13 +8,26 @@ impl Interaction {
         point: Point,
         now: Instant,
     ) -> ScrollGestureEnd {
+        self.end_scroll_gesture_sample(scene, layout, point, now, now)
+    }
+
+    /// Measure the release against the last input sample. Animations start when
+    /// the host processes the release, after any delay in its input queue.
+    pub fn end_scroll_gesture_sample(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        point: Point,
+        sampled_at: Instant,
+        now: Instant,
+    ) -> ScrollGestureEnd {
         self.cancel_touch_button_hold();
         if !point.x.is_finite() || !point.y.is_finite() {
             self.cancel_scroll_gesture();
             self.cancel_scroll_table_drag();
             return ScrollGestureEnd::default();
         }
-        let scrolled = self.move_scroll_gesture(scene, layout, point, now);
+        let scrolled = self.move_scroll_gesture(scene, layout, point, sampled_at);
         if self.scroll_table_drag_claimed() {
             let touch = self.touch_table_drag_claimed();
             let control = if self.scroll_table_selection_claimed() {
@@ -88,7 +101,7 @@ impl Interaction {
             }
             let target = drag.target.clone();
             if !self.reduce_motion {
-                let velocity = gesture.motion.measured_release_velocity(now);
+                let velocity = gesture.motion.measured_release_velocity(sampled_at);
                 match drag.settle(scene, layout, velocity, now, self.scroll_frame_interval()) {
                     Ok(flick) => {
                         self.set_focus(Some(target));
@@ -157,7 +170,7 @@ impl Interaction {
                 scene,
                 layout,
                 gesture.motion.position(),
-                gesture.motion.measured_release_velocities(now),
+                gesture.motion.measured_release_velocities(sampled_at),
             );
             if control.is_some()
                 && let Some(motion) = &self.swipe_page_motion
@@ -203,12 +216,18 @@ impl Interaction {
         }
         let interval = self.scroll_frame_interval();
         let rebounded = self.overscroll.return_to_bounds(now, None, interval);
-        self.scroll_fling = gesture.motion.finish(now, axes).map(|motion| ScrollFling {
-            route: gesture.route,
-            host_axes: std::array::from_fn(|i| gesture.host_axes[i] && motion.velocity()[i] != 0.0),
-            motion,
-            transformed,
-        });
+        self.scroll_fling =
+            gesture
+                .motion
+                .finish(sampled_at, now, axes)
+                .map(|motion| ScrollFling {
+                    route: gesture.route,
+                    host_axes: std::array::from_fn(|i| {
+                        gesture.host_axes[i] && motion.velocity()[i] != 0.0
+                    }),
+                    motion,
+                    transformed,
+                });
         if self.scroll_fling.is_some() {
             if !transformed {
                 self.viewport_motion.retain_axes(axes);

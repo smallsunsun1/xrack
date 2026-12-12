@@ -4,6 +4,7 @@ use super::*;
 
 mod animation;
 mod asset_paths;
+mod builtin_contract;
 mod campaign;
 mod capture_targets;
 mod captures;

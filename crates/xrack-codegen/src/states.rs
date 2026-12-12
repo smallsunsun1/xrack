@@ -128,10 +128,11 @@ impl<'a> Generator<'a> {
             } else {
                 value
             };
+            let storage_key = super::render::property_key(key);
             let set = if instance {
-                quote!(#node.set_instance_layout_property(#key, value);)
+                quote!(#node.set_instance_layout_property(#storage_key, value);)
             } else {
-                quote!(#node.properties.insert(#key, value);)
+                quote!(#node.properties.insert(#storage_key, value);)
             };
             out.extend(quote! {
                 if let Some(value) = #value {

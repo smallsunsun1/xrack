@@ -12,6 +12,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{
     ChangeSignal, Component, MountedItemId, Node, Property, RoutedEvent, RowKey, SceneFeature,
 };
@@ -139,7 +140,7 @@ impl PreparedFrame {
             return false;
         };
         let rect = item.layout.bounds;
-        let Some(Value::SceneObjects(model)) = item.node.properties.get("model") else {
+        let Some(Value::SceneObjects(model)) = item.node.properties.get(Prop::MODEL) else {
             return false;
         };
         if item.node.kind != xrack_runtime::ItemKind::SceneView3D

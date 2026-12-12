@@ -7,10 +7,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use xrack_ir::ownership::{Access, blocked_write, operand_reachability};
 use xrack_ir::semantic::{
     LOADER_ASYNC, LOADER_REPEAT_ITEM, LOADER_SELECTED, LOADER_SOURCE, dependency_cycle,
-    is_reserved_identifier, item_animation_target_error, item_builtin_event, item_builtin_property,
-    item_control_binding_conflict, item_event_parameters, item_event_return_type,
-    item_relative_size, item_state_property, item_visual_state_target, qualify_global_dependency,
-    rust_name,
+    is_reserved_identifier, item_animation_target_error, item_builtin_property,
+    item_control_binding_conflict, item_event_return_type, item_relative_size, item_state_property,
+    item_visual_state_target, qualify_global_dependency, rust_name,
 };
 use xrack_syntax::ast::{Parameter, Type};
 use xrack_syntax::builtins::ItemKind;
@@ -313,19 +312,15 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         handler: OperationRef<'_>,
     ) -> Result<(), String> {
         let name = handler.attr("name")?;
-        if !item_builtin_event(kind, name) {
-            return Err(at(handler, &format!("unknown event `{kind}.{name}`")));
-        }
+        use xrack_syntax::item_schema::EventParameters;
+        let event = kind
+            .declaration()
+            .event(name)
+            .ok_or_else(|| at(handler, &format!("unknown event `{kind}.{name}`")))?;
         let params = verify_parameters(handler)?;
-        if !matches!(
-            (kind, name),
-            (
-                ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView,
-                "value-selected"
-            )
-        ) {
+        if !matches!(event.parameters, EventParameters::ChoiceValue) {
             let delegate_types;
-            let expected = if kind == ItemKind::Repeater3D {
+            let expected = if matches!(event.parameters, EventParameters::SceneDelegate) {
                 let delegate = element
                     .children()
                     .find(|child| child.kind() == OperationKind::Instance)
@@ -333,13 +328,10 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 delegate_types =
                     xrack_syntax::builtins::scene_repeater_event_types(delegate.attr("component")?);
                 delegate_types.as_slice()
-            } else if let Some(types) =
-                xrack_syntax::builtins::area_2d_crossing_parameters(kind.name(), name, params.len())
-            {
-                types
             } else {
-                item_event_parameters(kind, name, None, handler.span())
-                    .map_err(|error| at(handler, &error.message))?
+                event
+                    .fixed_parameters(params.len())
+                    .ok_or_else(|| at(handler, "missing intrinsic event signature"))?
             };
             if !params.iter().map(|param| &param.ty).eq(expected) {
                 let types: Vec<_> = expected.iter().map(Type::name).collect();
@@ -1473,12 +1465,30 @@ impl<'m> TablePasteRef<'m> {
     }
 }
 
-/// Repeats with an explicit position use an overlay instead of a vertical layout.
+/// An explicit position on the row or its component root selects an overlay.
+/// Resolve the root once during loading/code generation, even for empty models.
 pub fn repeat_is_positioned(element: OperationRef<'_>) -> bool {
-    element.children().any(|op| {
-        matches!(op.kind(), OperationKind::Bind | OperationKind::LayoutBind)
-            && matches!(op.attribute("name"), Some("x" | "y"))
-    })
+    fn positioned(row: OperationRef<'_>) -> bool {
+        row.children().any(|op| {
+            matches!(op.kind(), OperationKind::Bind | OperationKind::LayoutBind)
+                && matches!(op.attribute("name"), Some("x" | "y"))
+        })
+    }
+    if positioned(element) {
+        return true;
+    }
+    let Some(name) = element.attribute("component") else {
+        return false;
+    };
+    let mut module = element;
+    while let Some(parent) = module.parent() {
+        module = parent;
+    }
+    module
+        .children_of(OperationKind::Component)
+        .find(|component| component.attribute("sym_name") == Some(name))
+        .and_then(|component| component.children_of(OperationKind::Element).next())
+        .is_some_and(positioned)
 }
 
 /// An expression cache planned by the native XR passes.

@@ -1510,6 +1510,7 @@ genrule(
         "declarative_ui/counter.xr",
         "declarative_ui/test-case.xr",
         "declarative_ui/tst_counter.xr",
+        "//crates/xrack:ui/test_case.xr",
     ],
     outs = ["declarative_ui_aot.rs"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location declarative_ui/tst_counter.xr) -o $@",
@@ -1528,6 +1529,30 @@ rust_test(
     ],
 )
 
+genrule(
+    name = "declarative_timeline_aot_source",
+    srcs = [
+        "declarative_ui/clock.xr",
+        "declarative_ui/tst_timeline.xr",
+        "//crates/xrack:ui/test_case.xr",
+    ],
+    outs = ["declarative_timeline_aot.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location declarative_ui/tst_timeline.xr) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "declarative_timeline_aot_test",
+    size = "small",
+    srcs = [":declarative_timeline_aot_source"],
+    crate_root = "declarative_timeline_aot.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 rust_test(
     name = "declarative_ui_cli_test",
     size = "small",
@@ -1537,6 +1562,9 @@ rust_test(
         "declarative_ui/counter.xrtest",
         "declarative_ui/test-case.xr",
         "declarative_ui/tst_counter.xr",
+        "declarative_ui/clock.xr",
+        "declarative_ui/tst_timeline.xr",
+        "//crates/xrack:ui/test_case.xr",
         "//crates/xrack-compiler:xrackc",
     ],
     edition = "2024",

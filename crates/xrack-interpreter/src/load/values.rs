@@ -4,8 +4,8 @@ use super::{
     default_combo_edit_text, invalid, unsupported,
 };
 use crate::{
-    BTreeMap, Binding, Control, ImageAsset, LiteralProperties, Rc, RecordList, RecordSchemas,
-    RecordValue, Result, Value, ValueType, Visual,
+    Binding, Control, ImageAsset, LiteralProperties, Rc, RecordList, RecordSchemas, RecordValue,
+    Result, Value, ValueType, Visual,
 };
 use xrack_syntax::property::PropertyId as Prop;
 
@@ -137,7 +137,7 @@ pub(super) fn prepare_literal_properties(
     else {
         return None;
     };
-    let values: BTreeMap<_, _> = bindings
+    let values: xrack_runtime::NodeProperties = bindings
         .iter()
         .enumerate()
         .filter_map(|(index, binding)| {
@@ -178,10 +178,7 @@ pub(super) fn prepare_literal_properties(
                 return None;
             }
             let value = binding.expression.fixed_literal()?;
-            Some((
-                binding.id.name(),
-                crate::evaluate::scene_value(value.clone()),
-            ))
+            Some((binding.id, crate::evaluate::scene_value(value.clone())))
         })
         .collect();
     if values.len() < 2 {
@@ -190,7 +187,7 @@ pub(super) fn prepare_literal_properties(
     // Keep the original bindings available for property reads and inspection.
     let mut paint_only = Vec::new();
     for binding in bindings {
-        if values.contains_key(binding.id.name()) {
+        if values.contains_key(binding.id) {
             binding.prepared_literal = true;
             if binding.paint_only {
                 paint_only.push(binding.id.name());

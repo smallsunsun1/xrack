@@ -863,6 +863,14 @@ fn spatial_traffic_has_typed_inputs_and_inherits_shared_slot_controls() {
     let uri = workspace_file_uri(&root.join("app.xr"));
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (code, label) in [
+        (
+            "nav := Fleet {} callback read() => { nav.rest| }",
+            "restore",
+        ),
+        (
+            "nav := Fleet {} callback save() => { nav.checkp| }",
+            "checkpoint",
+        ),
         ("nav := Fleet { ticks-per-sl| }", "ticks-per-slot"),
         ("nav := Fleet { spa| }", "spacing"),
         ("nav := Fleet { slot-comm| }", "slot-committed"),

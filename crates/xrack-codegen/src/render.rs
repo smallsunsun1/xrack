@@ -1,6 +1,17 @@
 use super::*;
 use xrack_syntax::property::PropertyId as Prop;
 
+/// Known keys compile to constants. Other declarations resolve their
+/// canonical ID at the Node boundary, without an extra codegen registry.
+pub(super) fn property_key(key: &str) -> TokenStream {
+    if let Some(symbol) = Prop::parse(key).and_then(Prop::symbol) {
+        let id = format_ident!("{}", symbol);
+        quote!(::xrack_runtime::PropertyId::#id)
+    } else {
+        quote!(#key)
+    }
+}
+
 impl<'a> Generator<'a> {
     pub(super) fn render_element(
         &self,
@@ -919,10 +930,11 @@ impl<'a> Generator<'a> {
                 }
                 _ => quote!(::xrack_runtime::Value::from(#value)),
             };
+            let storage_key = property_key(key);
             if binding_op == OperationKind::LayoutBind {
-                out.extend(quote!(#name.set_instance_layout_property(#key, #value);));
+                out.extend(quote!(#name.set_instance_layout_property(#storage_key, #value);));
             } else {
-                out.extend(quote!(#name.properties.insert(#key, #value);));
+                out.extend(quote!(#name.properties.insert(#storage_key, #value);));
             }
             if self.use_visual_plan && binding.update_effect().can_reuse_layout() {
                 out.extend(quote!(#name.mark_paint_only(#key);));
@@ -1599,6 +1611,17 @@ impl<'a> Generator<'a> {
                 #name.children.push(#receiver.#slot.render(&#source));
             });
         }
+        if kind == Some(ItemKind::Loader)
+            && element
+                .children_of(OperationKind::Handler)
+                .any(|handler| handler.attribute("name") == Some("unloaded"))
+        {
+            let slot = loader_slot(element_key(element)?);
+            let receiver = scope.receiver();
+            content.extend(quote! {
+                #receiver.#slot.lifecycle.watch_loader(&mut #name);
+            });
+        }
         if kind == Some(ItemKind::DynamicContainer) {
             let slot = dynamic_children(element_key(element)?);
             content.extend(quote!(#name.children.extend(self.__state.#slot.render());));
@@ -1692,7 +1715,7 @@ impl<'a> Generator<'a> {
             let events: Vec<_> = element
                 .children_of(OperationKind::Handler)
                 .filter_map(|handler| handler.attribute("name"))
-                .filter(|event| xrack_syntax::builtins::AREA_2D_EVENTS.contains(event))
+                .filter(|event| xrack_syntax::builtins::area_2d_event(ItemKind::Area2D, event))
                 .collect();
             if !events.is_empty() {
                 let method = area_2d_method(element_key(element)?);

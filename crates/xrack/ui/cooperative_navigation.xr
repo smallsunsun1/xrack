@@ -28,6 +28,15 @@ export component CooperativeNavigation3D inherits CooperativeMotion {
         root.planned-spacing = root.spacing;
     }
 
+    checkpoint-paths(starts, goals) => {
+        Navigation3D.plan-traffic(root.points, root.links, starts, goals, root.horizon, root.spacing, root.budget)
+    }
+
+    accept-map => {
+        root.displaced = false;
+        root.capture(root.points, root.links);
+    }
+
     request-paths(starts, goals, placing) => {
         root.displaced = false;
         if !placing {

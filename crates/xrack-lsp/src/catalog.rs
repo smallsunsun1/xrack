@@ -1,6 +1,4 @@
 //! Global syntax forms. Element members are resolved by xrack_ir::builtin_schema.
-#[cfg(test)]
-pub(crate) use xrack_ir::builtin_properties::builtin_property_names as property_names;
 pub(crate) use xrack_parser::builtins::{
     BuiltinSignature as BuiltinFunction, POSITION_CHILD_METHOD,
 };

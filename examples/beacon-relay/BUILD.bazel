@@ -2811,6 +2811,11 @@ rust_test(
     ],
 )
 
+exports_files(
+    ["passing-bay.xr", "passing-bay.xrtest"],
+    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+)
+
 _PASSING_BAY_SOURCES = [
     "//crates/xrack:ui/cooperative_grid.xr",
     "//crates/xrack:ui/cooperative_motion.xr",
@@ -2864,5 +2869,71 @@ rust_test(
     deps = [
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+exports_files(
+    ["prism-link.xr", "prism-link.xrtest", "prism-pieces.xr"],
+    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+)
+
+_PRISM_LINK_SOURCES = _ENTITY_HANGAR_SOURCES + _GAME_SAVE_SOURCES + [
+    "prism-pieces.xr",
+    "//crates/xrack:ui/spawn_save.xr",
+]
+
+xr_ui_library(
+    name = "prism_link_ui",
+    src = "prism-link.xr",
+    sources = _PRISM_LINK_SOURCES,
+)
+
+rust_binary(
+    name = "play_prism_link",
+    srcs = ["play_prism_link.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":prism_link_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+genrule(
+    name = "prism_link_playthrough_source",
+    srcs = _PRISM_LINK_SOURCES + ["prism-link.xr", "prism-link.xrtest"],
+    outs = ["prism_link_playthrough.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location prism-link.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "prism_link_playthrough_test",
+    srcs = [":prism_link_playthrough_source"],
+    crate_root = "prism_link_playthrough.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "prism_link_gpu_test",
+    size = "medium",
+    srcs = ["prism_link_gpu_test.rs"],
+    compile_data = ["prism-link.xr"],
+    data = _PRISM_LINK_SOURCES,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":prism_link_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
     ],
 )

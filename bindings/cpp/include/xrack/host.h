@@ -214,6 +214,10 @@ int xrack_bitmap_read(const xrack_bitmap *bitmap, uint32_t *width, uint32_t *hei
 int xrack_view_pointer(xrack_view *view, uint32_t phase, float x, float y);
 /* Touch phases are begin, move, end, and cancel. Keep IDs stable within each contact. */
 int xrack_view_touch(xrack_view *view, uint32_t phase, uint64_t id, float x, float y);
+/* age_seconds is the time since the OS sampled this touch on a monotonic clock.
+ * Optional velocity outputs receive the parent scroll velocity at end, zero otherwise. */
+int xrack_view_touch_sample(xrack_view *view, uint32_t phase, uint64_t id, float x, float y,
+                            double age_seconds, float *velocity_x, float *velocity_y);
 /* Check after begin. -1 allows interception, 0 keeps the touch in XRack, and
  * positive values are scroll axes (1 horizontal, 2 vertical). */
 int xrack_view_touch_scroll_policy(xrack_view *view, uint64_t id);

@@ -9,14 +9,27 @@ def compilerScript = configurations.detachedConfiguration(dependencies.create("$
 apply from: compilerScript.singleFile
 
 android {
-    namespace 'dev.xrack.consumer'
+    namespace = 'dev.xrack.consumer'
     compileSdk 36
     buildToolsVersion '36.0.0'
     defaultConfig {
         applicationId 'dev.xrack.consumer'
+        versionCode = 1
+        versionName = '1.0'
         minSdk 26
         targetSdk 36
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            // Only sign the verification app for local emulator runs.
+            if (providers.gradleProperty('xrackTestSigning').orNull == 'true') {
+                signingConfig = signingConfigs.debug
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

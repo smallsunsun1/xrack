@@ -1087,7 +1087,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 }
                 return
             }
-            let height = view.heightAnchor.constraint(equalToConstant: contactAutofill ? 400 : 300)
+            let packagedSDK = Bundle.main.object(forInfoDictionaryKey: "XRackPackagedSDKFixture") as? Bool == true
+            let height = view.heightAnchor.constraint(equalToConstant: packagedSDK ? 200 : (contactAutofill ? 400 : 300))
             height.isActive = true
             view.onFirstFrame = {
                 status.text = "XRack rendered in UIKit"
@@ -1095,8 +1096,10 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             view.onRenderError = { error in status.text = error.localizedDescription }
             content.addArrangedSubview(view)
-            if appearance {
+            if packagedSDK || appearance {
                 status.heightAnchor.constraint(equalToConstant: status.intrinsicContentSize.height).isActive = true
+            }
+            if appearance {
                 let change = UIButton(type: .system)
                 change.setTitle("Change host traits", for: .normal)
                 change.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -1199,6 +1202,14 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     status.text = "XRack count set to 10"
                 } catch { status.text = error.localizedDescription }
             }, for: .touchUpInside)
+            if packagedSDK {
+                let check = voiceOutputButton(status: status)
+                for button in [read, set, check] {
+                    button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+                    content.addArrangedSubview(button)
+                }
+                return
+            }
             let resize = UIButton(type: .system)
             resize.setTitle("Resize XRack view", for: .normal)
             resize.addAction(UIAction { _ in
@@ -1316,6 +1327,42 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         } catch {
             status.text = error.localizedDescription
         }
+    }
+
+    private func voiceOutputButton(status: UILabel) -> UIButton {
+        let check = UIButton(type: .system)
+        check.setTitle("Check voice output", for: .normal)
+        check.addAction(UIAction { [weak check] _ in
+            guard let check, let scene = check.window?.windowScene else { return }
+            check.isEnabled = false
+            Task { @MainActor in
+                defer { check.isEnabled = true }
+                do {
+                    let output = try XRackVoicePlayback.start(in: scene)
+                    defer { output.stop() }
+                    let silence = [Float](repeating: 0, count: XRackVoiceCapture.samplesPerFrame)
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    var sequence: UInt64 = 0
+                    while try output.playedSamples() == 0 {
+                        let frame = XRackVoiceFrame(sequence: sequence, samples: silence)
+                        if try output.enqueue(frame) == .stopped {
+                            status.text = "Voice output stopped"
+                            return
+                        }
+                        if ContinuousClock.now >= deadline {
+                            status.text = "No voice samples played"
+                            return
+                        }
+                        sequence += 1
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    status.text = "Voice samples played"
+                } catch {
+                    status.text = error.localizedDescription
+                }
+            }
+        }, for: .touchUpInside)
+        return check
     }
 
     private func addKeyboardOcclusionProbe(

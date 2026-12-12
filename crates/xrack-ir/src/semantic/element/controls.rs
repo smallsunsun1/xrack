@@ -36,7 +36,11 @@ impl<'a> MemberContext<'a, '_> {
             return Ok(true);
         }
         if matches!(kind, "Tumbler" | "PathView") {
-            if b.name == "current-value" && combo.is_none() {
+            if combo.is_none()
+                && builtins::ItemKind::from_name(kind).is_some_and(|item| {
+                    !crate::builtin_schema::ChoiceModel::Count.permits_binding(item, &b.name)
+                })
+            {
                 return fail(
                     b.span,
                     format!("current-value requires a record {kind} model"),

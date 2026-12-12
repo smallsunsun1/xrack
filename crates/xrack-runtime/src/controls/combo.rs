@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{ChangeSignal, ControlAction, InputRoute, Node, Property, RowKey, Value, VecModel};
 use std::{
     any::Any,
@@ -399,9 +400,10 @@ impl ComboItems {
     /// Use the selection already read for the scene when projecting record options.
     #[doc(hidden)]
     pub fn populate_scene(&self, node: &mut Node) {
-        let index = node.int("current-index").unwrap_or(0);
-        let snapshot = self.snapshot(index, node.properties.get("current-value"));
-        node.properties.insert("model", Value::ComboModel(snapshot));
+        let index = node.int(Prop::CURRENT_INDEX).unwrap_or(0);
+        let snapshot = self.snapshot(index, node.properties.get(Prop::CURRENT_VALUE));
+        node.properties
+            .insert(Prop::MODEL, Value::ComboModel(snapshot));
     }
 }
 
@@ -434,7 +436,7 @@ impl PartialEq for ComboModel {
 }
 
 fn model(node: &Node) -> Option<&ComboModel> {
-    match node.properties.get("model") {
+    match node.properties.get(Prop::MODEL) {
         Some(Value::ComboModel(model)) => Some(model),
         _ => None,
     }
@@ -444,11 +446,11 @@ pub fn combo_index(node: &Node) -> Option<usize> {
     if let Some(model) = model(node) {
         return model.selected.as_ref().map(|(index, _)| *index);
     }
-    let model = node.strings("model");
-    if let Some(value) = node.text("current-value") {
+    let model = node.strings(Prop::MODEL);
+    if let Some(value) = node.text(Prop::CURRENT_VALUE) {
         model.iter().position(|item| item == value)
     } else {
-        let index = usize::try_from(node.int("current-index").unwrap_or(0)).ok()?;
+        let index = usize::try_from(node.int(Prop::CURRENT_INDEX).unwrap_or(0)).ok()?;
         (index < model.len()).then_some(index)
     }
 }
@@ -538,12 +540,12 @@ pub fn combo_text(node: &Node) -> &str {
     if let Some(model) = model(node) {
         return model.selected.as_ref().map_or("", |(_, label)| label);
     }
-    combo_index(node).map_or("", |index| node.strings("model")[index].as_str())
+    combo_index(node).map_or("", |index| node.strings(Prop::MODEL)[index].as_str())
 }
 
 pub fn combo_count(node: &Node) -> usize {
     model(node).map_or_else(
-        || node.strings("model").len(),
+        || node.strings(Prop::MODEL).len(),
         |model| model.items.rows.len(),
     )
 }
@@ -552,7 +554,7 @@ pub fn combo_label(node: &Node, index: usize) -> Option<Cow<'_, str>> {
     match model(node) {
         Some(model) => model.items.rows.label(index).map(Cow::Owned),
         None => node
-            .strings("model")
+            .strings(Prop::MODEL)
             .get(index)
             .map(|label| Cow::Borrowed(label.as_str())),
     }
@@ -565,7 +567,7 @@ pub fn combo_labels(node: &Node, range: Range<usize>) -> Cow<'_, [String]> {
                 .filter_map(|index| model.items.rows.label(index))
                 .collect(),
         ),
-        None => Cow::Borrowed(&node.strings("model")[range]),
+        None => Cow::Borrowed(&node.strings(Prop::MODEL)[range]),
     }
 }
 
@@ -578,7 +580,7 @@ pub fn combo_find_label(node: &Node, mut predicate: impl FnMut(&str) -> bool) ->
                 .find_label(0..model.items.rows.len(), false, &mut predicate)
         }
         None => node
-            .strings("model")
+            .strings(Prop::MODEL)
             .iter()
             .position(|text| predicate(text)),
     }
@@ -597,7 +599,7 @@ pub fn combo_find_enabled_label(
             model.items.rows.find_label(range, true, &mut predicate)
         } else {
             let start = range.start;
-            node.strings("model")[range]
+            node.strings(Prop::MODEL)[range]
                 .iter()
                 .position(|text| predicate(text))
                 .map(|offset| start + offset)
@@ -629,7 +631,9 @@ pub fn combo_submission(node: &Node) -> Option<ComboSubmission> {
         }
         index
     } else {
-        node.strings("model").iter().position(|item| item == draft)
+        node.strings(Prop::MODEL)
+            .iter()
+            .position(|item| item == draft)
     };
     Some(ComboSubmission {
         text: draft.to_owned(),
@@ -1000,7 +1004,7 @@ pub fn choice_enabled(node: &Node, index: usize) -> bool {
         return crate::search_suggestion(node, index).is_some();
     }
     model(node).map_or_else(
-        || index < node.strings("model").len(),
+        || index < node.strings(Prop::MODEL).len(),
         |model| model.items.rows.enabled(index),
     )
 }
@@ -1065,7 +1069,7 @@ impl Node {
     #[doc(hidden)]
     pub fn set_string_combo_model(&mut self, source: VecModel<String>) {
         self.standard_list_stamp = Some(source.edit_stamp());
-        self.properties.insert("model", source.into());
+        self.properties.insert(Prop::MODEL, source.into());
     }
 }
 

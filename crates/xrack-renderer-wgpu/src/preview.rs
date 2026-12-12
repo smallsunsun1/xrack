@@ -1727,6 +1727,16 @@ impl PreviewScene {
     }
 
     pub fn press_contact(&mut self, contact: PointerContact, point: Point, pan: bool) -> bool {
+        self.press_contact_at(contact, point, pan, Instant::now())
+    }
+
+    pub(crate) fn press_contact_at(
+        &mut self,
+        contact: PointerContact,
+        point: Point,
+        pan: bool,
+        sampled_at: Instant,
+    ) -> bool {
         self.host_fling_contact = None;
         self.input.cancel_host_fling_handoff();
         if self.touch_scale_rotate(contact, point, TouchPhase::Started) {
@@ -1754,7 +1764,7 @@ impl PreviewScene {
                         scene,
                         layout,
                         point,
-                        Instant::now(),
+                        sampled_at,
                         ScrollGestureKind::Touch,
                     )
                 {
@@ -1868,9 +1878,9 @@ impl PreviewScene {
         }
     }
 
-    pub(crate) fn host_scroll_fling(&self, id: u64) -> [f32; 2] {
+    pub(crate) fn host_scroll_fling(&self, id: u64, sampled_at: Instant) -> [f32; 2] {
         if self.widget_contact == Some(id) {
-            self.input.host_scroll_fling(Instant::now())
+            self.input.host_scroll_fling(sampled_at)
         } else {
             [0.0; 2]
         }
@@ -1895,12 +1905,21 @@ impl PreviewScene {
     }
 
     pub fn move_contact(&mut self, contact: PointerContact, point: Point) -> bool {
+        self.move_contact_at(contact, point, Instant::now())
+    }
+
+    pub(crate) fn move_contact_at(
+        &mut self,
+        contact: PointerContact,
+        point: Point,
+        sampled_at: Instant,
+    ) -> bool {
         if self.touch_scale_rotate(contact, point, TouchPhase::Moved)
             || self.move_drag_contact(contact, point)
         {
             return true;
         }
-        let mut changed = contact.primary && self.move_pointer(point);
+        let mut changed = contact.primary && self.move_pointer_at(point, sampled_at);
         if !contact.event.is_touch {
             changed |= self.hover(point);
         }
@@ -1924,6 +1943,17 @@ impl PreviewScene {
         point: Point,
         click: bool,
         canceled: bool,
+    ) -> bool {
+        self.finish_contact_at(contact, point, click, canceled, Instant::now())
+    }
+
+    pub(crate) fn finish_contact_at(
+        &mut self,
+        contact: PointerContact,
+        point: Point,
+        click: bool,
+        canceled: bool,
+        sampled_at: Instant,
     ) -> bool {
         let phase = if canceled {
             TouchPhase::Cancelled
@@ -1956,6 +1986,7 @@ impl PreviewScene {
                     click && contact.event.button == PointerButton::Primary,
                     contact.event.modifiers,
                     contact.event.is_touch,
+                    sampled_at,
                 )
             };
         }
@@ -1963,7 +1994,7 @@ impl PreviewScene {
             self.last_button_click = None;
         }
         if !canceled && contact.primary {
-            self.move_pointer(point);
+            self.move_pointer_at(point, sampled_at);
             if !contact.event.is_touch {
                 self.hover(point);
             }
@@ -1994,9 +2025,13 @@ impl PreviewScene {
                 self.input.cancel_scroll_gesture();
                 false
             } else {
-                let end = self
-                    .input
-                    .end_scroll_gesture(scene, layout, point, Instant::now());
+                let end = self.input.end_scroll_gesture_sample(
+                    scene,
+                    layout,
+                    point,
+                    sampled_at,
+                    Instant::now(),
+                );
                 if let Some(ControlInput { path, action }) = end.control {
                     self.component.control_at(scene, &path, action);
                 }
@@ -2394,6 +2429,10 @@ impl PreviewScene {
     }
 
     pub fn move_pointer(&mut self, point: Point) -> bool {
+        self.move_pointer_at(point, Instant::now())
+    }
+
+    fn move_pointer_at(&mut self, point: Point, sampled_at: Instant) -> bool {
         match self.pointer_capture {
             Some(PointerCapture::Split) => self.move_split_drag(point),
             Some(PointerCapture::ScrollGesture) => self
@@ -2401,9 +2440,9 @@ impl PreviewScene {
                 .as_ref()
                 .map(PreparedFrame::parts)
                 .is_some_and(|(scene, layout)| {
-                    let moved =
-                        self.input
-                            .move_scroll_gesture(scene, layout, point, Instant::now());
+                    let moved = self
+                        .input
+                        .move_scroll_gesture(scene, layout, point, sampled_at);
                     moved || self.input.has_pending_swipe_events()
                 }),
             Some(PointerCapture::ScrollBar { touch }) => {
@@ -2512,7 +2551,7 @@ impl PreviewScene {
     }
 
     pub fn release_pointer(&mut self, point: Point, click: bool) -> bool {
-        self.release_pointer_with_modifiers(point, click, Default::default(), false)
+        self.release_pointer_with_modifiers(point, click, Default::default(), false, Instant::now())
     }
 
     fn release_pointer_with_modifiers(
@@ -2521,6 +2560,7 @@ impl PreviewScene {
         click: bool,
         modifiers: xrack_runtime::KeyModifiers,
         touch: bool,
+        sampled_at: Instant,
     ) -> bool {
         let previous = self.last_button_click.take();
         if matches!(self.pointer_capture, Some(PointerCapture::ScrollGesture)) {
@@ -2530,9 +2570,13 @@ impl PreviewScene {
             };
             let _scroll = self.scroll.enter();
             let _focus = self.focus.enter();
-            let end = self
-                .input
-                .end_scroll_gesture(scene, layout, point, Instant::now());
+            let end = self.input.end_scroll_gesture_sample(
+                scene,
+                layout,
+                point,
+                sampled_at,
+                Instant::now(),
+            );
             if let Some(ControlInput { path, action }) = end.control {
                 self.component.control_at(scene, &path, action);
             } else if end.tap {

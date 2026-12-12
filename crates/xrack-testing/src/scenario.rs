@@ -1,7 +1,10 @@
 use crate::{ActivationKey, EditAction, Point, PointerStep, Size, UiDriver};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use xrack_runtime::{Component, GamepadEvent, KeyEvent, Value, Vector3D};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -75,6 +78,18 @@ pub enum Step {
     AdvanceFrames {
         frames: u32,
         milliseconds: u64,
+    },
+    AdvanceTicks {
+        ticks: u32,
+    },
+    Checkpoint {
+        name: String,
+    },
+    RestoreCheckpoint {
+        name: String,
+    },
+    ExpectCheckpoint {
+        name: String,
     },
     ExpectProperty {
         name: String,
@@ -159,7 +174,30 @@ impl Scenario {
         if self.steps.is_empty() {
             return Err("scenario has no steps".into());
         }
-        for step in &self.steps {
+        let mut checkpoints = BTreeSet::new();
+        for (index, step) in self.steps.iter().enumerate() {
+            let number = index + 1;
+            match step {
+                Step::AdvanceTicks { ticks: 0 } => {
+                    return Err(format!(
+                        "step {number}: advance_ticks requires a positive tick count"
+                    ));
+                }
+                Step::Checkpoint { name } => {
+                    if name.trim().is_empty() {
+                        return Err(format!("step {number}: checkpoint needs a name"));
+                    }
+                    if !checkpoints.insert(name) {
+                        return Err(format!("step {number}: duplicate checkpoint {name:?}"));
+                    }
+                }
+                Step::RestoreCheckpoint { name } | Step::ExpectCheckpoint { name }
+                    if !checkpoints.contains(name) =>
+                {
+                    return Err(format!("step {number}: unknown checkpoint {name:?}"));
+                }
+                _ => {}
+            }
             if let Step::AdvanceFrames { frames: 0, .. } = step {
                 return Err("advance_frames requires a positive frame count".into());
             }
@@ -212,19 +250,60 @@ impl Scenario {
         read: impl Fn(&C, &str) -> Result<Json, String>,
         take_error: impl Fn(&C) -> Option<String>,
     ) -> Result<Report, String> {
+        self.run_with_saves(
+            component,
+            backend,
+            read,
+            take_error,
+            |_| Err("checkpoint requires an export-save handler".into()),
+            |_| Err("restore_checkpoint requires an import-save handler".into()),
+        )
+    }
+
+    /// Run with the game's by-value save hooks. Restore must construct a new
+    /// component and import before it is mounted. Focus, held contacts and
+    /// non-game timers belong to the discarded instance.
+    pub fn run_with_saves<C: Component>(
+        &self,
+        component: C,
+        backend: &'static str,
+        read: impl Fn(&C, &str) -> Result<Json, String>,
+        take_error: impl Fn(&C) -> Option<String>,
+        export: impl Fn(&mut C) -> Result<Vec<String>, String>,
+        restore: impl Fn(&[String]) -> Result<C, String>,
+    ) -> Result<Report, String> {
         self.validate()?;
+        let mut last_use = BTreeMap::new();
+        for (index, step) in self.steps.iter().enumerate() {
+            if let Step::RestoreCheckpoint { name } | Step::ExpectCheckpoint { name } = step {
+                last_use.insert(name.as_str(), index);
+            }
+        }
+        let mut saves = BTreeMap::new();
         let mut report = Report {
             component: self.component.clone(),
             backend,
             completed_steps: 0,
             failure: None,
         };
-        let mut ui = UiDriver::headless(component, Size::new(self.viewport[0], self.viewport[1]));
+        let viewport = Size::new(self.viewport[0], self.viewport[1]);
+        let mut ui = UiDriver::headless(component, viewport);
         if let Some(error) = take_error(ui.component()) {
             return Err(format!("failed to prepare the initial frame: {error}"));
         }
         for (index, action) in self.steps.iter().enumerate() {
-            let result = apply(&mut ui, action, &read);
+            let result = apply(
+                &mut ui, action, &read, viewport, &mut saves, &export, &restore,
+            );
+            if let Step::Checkpoint { name }
+            | Step::RestoreCheckpoint { name }
+            | Step::ExpectCheckpoint { name } = action
+                && last_use
+                    .get(name.as_str())
+                    .is_none_or(|last| *last == index)
+            {
+                saves.remove(name.as_str());
+            }
             let result = match take_error(ui.component()) {
                 Some(error) => Err(error.into()),
                 None => result,
@@ -286,6 +365,10 @@ fn apply<C: Component>(
     ui: &mut UiDriver<C>,
     action: &Step,
     read: &impl Fn(&C, &str) -> Result<Json, String>,
+    viewport: Size,
+    saves: &mut BTreeMap<String, Vec<String>>,
+    export: &impl Fn(&mut C) -> Result<Vec<String>, String>,
+    restore: &impl Fn(&[String]) -> Result<C, String>,
 ) -> Result<(), FailedStep> {
     let target_error = |error: crate::TargetError| error.to_string();
     match action {
@@ -373,6 +456,54 @@ fn apply<C: Component>(
             }
             for _ in 0..*frames {
                 ui.advance_frame(elapsed);
+            }
+        }
+        Step::AdvanceTicks { ticks } => {
+            for completed in 0..*ticks {
+                if !ui.advance_tick() {
+                    return Err(
+                        format!("no active GameClock after {completed} of {ticks} ticks").into(),
+                    );
+                }
+            }
+        }
+        Step::Checkpoint { name } => {
+            let tokens = export(&mut ui.component)?;
+            if tokens.is_empty() {
+                return Err(
+                    format!("checkpoint {name:?}: export-save returned an empty save").into(),
+                );
+            }
+            saves.insert(name.clone(), tokens);
+        }
+        Step::RestoreCheckpoint { name } => {
+            let tokens = saves
+                .get(name)
+                .ok_or_else(|| format!("unknown checkpoint {name:?}"))?;
+            let component =
+                restore(tokens).map_err(|message| format!("checkpoint {name:?}: {message}"))?;
+            *ui = UiDriver::headless(component, viewport);
+        }
+        Step::ExpectCheckpoint { name } => {
+            let expected = saves
+                .get(name)
+                .ok_or_else(|| format!("unknown checkpoint {name:?}"))?;
+            let actual = export(&mut ui.component)?;
+            if expected != &actual {
+                let difference = expected
+                    .iter()
+                    .zip(&actual)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or_else(|| expected.len().min(actual.len()));
+                // A save can contain application secrets. Report only the
+                // location and lengths, never the contents of either save.
+                return Err(format!(
+                    "checkpoint {name:?} differs at token {} (expected {} tokens, got {})",
+                    difference + 1,
+                    expected.len(),
+                    actual.len()
+                )
+                .into());
             }
         }
         Step::ExpectProperty { name, value } => {

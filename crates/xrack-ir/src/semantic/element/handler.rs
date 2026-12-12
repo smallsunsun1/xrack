@@ -1,9 +1,9 @@
 //! Validate allowed member kinds and resolve handler parameter scopes.
 use super::super::{
-    BTreeSet, Diagnostic, LoweredMember, Member, Result, Scope, Type, ast, builtin_event, builtins,
-    check_name, control_event, discarded_call, event_parameters, event_return_type, expression_as,
-    fail, ir, is_window, linked_action_owns_handler, named_binding, native_dialog,
-    non_exclusive_group, scene_repeater_delegate, statement_block,
+    BTreeSet, Diagnostic, LoweredMember, Member, Result, Scope, Type, ast, builtins, check_name,
+    control_event, discarded_call, event_parameters, event_return_type, expression_as, fail, ir,
+    is_window, linked_action_owns_handler, named_binding, native_dialog, non_exclusive_group,
+    scene_repeater_delegate, statement_block,
 };
 use super::MemberContext;
 impl<'a> MemberContext<'a, '_> {
@@ -131,9 +131,11 @@ impl<'a> MemberContext<'a, '_> {
         if has_action && linked_action_owns_handler(&h.name) {
             return fail(h.span, "activation handler belongs to the linked Action");
         }
-        if !builtin_event(kind, &h.name) {
+        let Some(event) =
+            builtins::ItemKind::from_name(kind).and_then(|kind| kind.declaration().event(&h.name))
+        else {
             return fail(h.span, format!("unknown event `{kind}.{}`", h.name));
-        }
+        };
         let close_requested = is_window(kind) && h.name == "close-requested";
         let gamepad_changed = is_window(kind) && h.name == builtins::GAMEPAD_CHANGED;
         let application_state_changed =
@@ -206,7 +208,10 @@ impl<'a> MemberContext<'a, '_> {
                 "elements with handlers require an id (`name := Button { ... }`)",
             );
         }
-        let scene_parameters = if kind == "Repeater3D" {
+        let scene_parameters = if matches!(
+            event.parameters,
+            xrack_syntax::item_schema::EventParameters::SceneDelegate
+        ) {
             let delegate = scene_repeater_delegate(members).ok_or_else(|| Diagnostic {
                 span: h.span,
                 message: "invalid Repeater3D delegate".into(),
@@ -217,9 +222,7 @@ impl<'a> MemberContext<'a, '_> {
         };
         let parameter_types = if let Some(types) = &scene_parameters {
             types.as_slice()
-        } else if let Some(types) =
-            builtins::area_2d_crossing_parameters(kind, &h.name, h.parameters.len())
-        {
+        } else if let Some(types) = event.fixed_parameters(h.parameters.len()) {
             types
         } else {
             event_parameters(

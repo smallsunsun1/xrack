@@ -1,0 +1,29 @@
+// The UI test compiler records these calls in run() and replays them on source.
+export component UiTestCase inherits Rectangle {
+    in property <string> source;
+    in property <string> component-name;
+    in property <length> viewport-width: 640px;
+    in property <length> viewport-height: 480px;
+
+    callback click(id: string);
+    callback fill(id: string, text: string);
+    callback tab(reverse: bool);
+    callback activate(key: string);
+    callback key-event(key: string, pressed: bool);
+    callback pointer-event(contact: int, device: string, phase: string, x: length, y: length, button: string);
+    callback gamepad(device: int, connected: bool, left-stick: vector3d, right-stick: vector3d, buttons: int, left-trigger: float, right-trigger: float);
+    callback scroll(id: string, dx: length, dy: length);
+    callback advance-time(milliseconds: int);
+    callback advance-frames(frames: int, milliseconds: int);
+    callback advance-ticks(ticks: int);
+    callback checkpoint(name: string);
+    callback restore-checkpoint(name: string);
+    callback expect-checkpoint(name: string);
+    callback expect(property-name: string, json: string);
+    callback expect-int(property-name: string, value: int);
+    callback expect-text(property-name: string, value: string);
+    callback expect-bool(property-name: string, value: bool);
+    callback expect-node(id: string, property-name: string, json: string);
+    callback expect-focus(id: string);
+    callback run();
+}

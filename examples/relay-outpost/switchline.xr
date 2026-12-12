@@ -1,19 +1,73 @@
 import { NavigationPoint3D, NavigationLink3D } from "../../crates/xrack/ui/game3d.xr";
 import { DynamicNavigationGrid3D } from "../../crates/xrack/ui/navigation_grid.xr";
 import { GridPlanStatus, GridTrafficRequest } from "../../crates/xrack/ui/cooperative_grid.xr";
-import { GridTrafficGoal } from "../../crates/xrack/ui/cooperative_motion.xr";
+import { GridTrafficGoal, TrafficCheckpoint, TrafficReservation, TrafficArchive } from "../../crates/xrack/ui/cooperative_motion.xr";
 import { CooperativeNavigation3D } from "../../crates/xrack/ui/cooperative_navigation.xr";
 
 struct RailLight { unlit: bool }
 struct RailPod { name: string, location: point3d, tint: color, yaw: float }
+
+struct RailNetwork {
+    valid: bool, raised: bool, closed: bool, bay: int, west: int, east: int,
+    points: [NavigationPoint3D], roads: [NavigationLink3D],
+}
+
+// Build independent graph values. A failed import must not change a live
+// signal, trigger a replan or move a train.
+component RailDeck inherits Rectangle {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 30);
+    private property <[NavigationPoint3D]> points;
+    private property <[NavigationLink3D]> roads;
+    private property <int> gate;
+    private property <bool> built;
+    visible: false;
+
+    grid := DynamicNavigationGrid3D {
+        world <- root.world; columns: 7; rows: 2; origin: Point3D.new(0, 2, 0);
+        radius: 0.2; segment-height: 0.12; clearance: 0.02; ground-mask: 1; obstacle-mask: 2;
+    }
+
+    callback scan(raised: bool, closed: bool) -> RailNetwork => {
+        if !root.built {
+            Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 1.5), Vector3D.new(7, 0.2, 1.02), 0, 0.5, 0);
+            Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 0.5), Vector3D.new(1, 0.2, 1.02), 0, 0.5, 0);
+            root.built = true;
+        }
+        if closed && root.gate == 0 {
+            root.gate = Physics3D.add-box(root.world, Point3D.new(3.5, 0.32, 1), Vector3D.new(0.76, 0.64, 0.12), 0, 0.5, 0);
+            Physics3D.set-collision-filter(root.world, root.gate, 1, 0);
+        } else if !closed && root.gate > 0 {
+            Physics3D.remove(root.world, root.gate);
+            root.gate = 0;
+        }
+        let ok = grid.sync() && Model.count(grid.points) == 8 && Model.count(grid.links) == (closed ? 6 : 7);
+        root.points = []; root.roads = [];
+        if ok {
+            for node in grid.points { Model.append(root.points, node); }
+            for link in grid.links { Model.append(root.roads, link); }
+            // The crossing shares no vertex with the main line.
+            for end in 2 {
+                Model.append(root.points, NavigationPoint3D {
+                    position: Point3D.new(1, 0.28 + (raised ? 0.95 : 0), end * 3),
+                });
+            }
+            Model.append(root.roads, NavigationLink3D { from-node: 8, to-node: 9, enabled: true, two-way: true, penalty: 0 });
+        }
+        let bay = grid.node-at(3.5, 0.5);
+        let west = grid.node-at(0.5, 1.5);
+        let east = grid.node-at(6.5, 1.5);
+        RailNetwork { valid: ok && bay >= 0 && west >= 0 && east >= 0, raised: raised, closed: closed,
+            points: root.points, roads: root.roads, bay: bay, west: west, east: east }
+    }
+}
 
 export component Switchline inherits Window {
     title: "XRack · Switchline"; width: 988px; height: 556px; background: #0d1623;
     in property <bool> realtime: true;
     in property <int> search-budget: 200000;
     out property <bool> ready <- !Model.is-empty(traffic.actors);
-    out property <bool> raised: false;
-    out property <bool> closed <- root.gate > 0;
+    out property <bool> raised <- root.board.raised;
+    out property <bool> closed <- root.board.closed;
     out property <bool> reserved <- traffic.reserved(root.bay);
     out property <bool> running: false;
     out property <bool> returning: false;
@@ -23,7 +77,7 @@ export component Switchline inherits Window {
     out property <int> slot <- traffic.completed-slots;
     out property <float> progress <- traffic.progress;
     out property <int> waits <- traffic.waits;
-    out property <int> revision <- grid.revision;
+    out property <int> revision;
     out property <int> frames;
     out property <int> commits;
     out property <bool> exhausted <- traffic.status == GridPlanStatus::BudgetExceeded;
@@ -33,16 +87,18 @@ export component Switchline inherits Window {
     out property <point3d> gold <- traffic.position("gold");
     out property <point3d> coral <- traffic.position("coral");
     out property <float> nearest: 10;
-    out property <int> nodes <- Model.count(grid.points);
-    out property <int> links <- Model.count(grid.links);
-    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 30);
-    private property <int> gate;
-    private property <int> bay <- grid.node-at(3.5, 0.5);
-    private property <int> west <- grid.node-at(0.5, 1.5);
-    private property <int> east <- grid.node-at(6.5, 1.5);
+    out property <int> nodes <- Math.max(0, Model.count(root.board.points) - 2);
+    out property <int> links <- Math.max(0, Model.count(root.board.roads) - 1);
+    private property <RailNetwork> board;
+    private property <RailNetwork> trial;
+    private property <RailNetwork> selected <- root.loading ? root.trial : root.board;
+    private property <bool> loading;
+    private property <int> trial-revision;
+    private property <bool> planned-closed;
+    private property <int> bay <- root.board.bay;
+    private property <int> west <- root.board.west;
+    private property <int> east <- root.board.east;
     private property <float> lift <- root.raised ? 0.95 : 0;
-    private property <[NavigationPoint3D]> points;
-    private property <[NavigationLink3D]> roads;
     private property <RailLight> glow: RailLight { unlit: true };
     private property <[RailPod]> pods <- [
         RailPod { name: "blue", location: root.blue, tint: #52dafa, yaw: 0 },
@@ -50,76 +106,51 @@ export component Switchline inherits Window {
         RailPod { name: "coral", location: root.coral, tint: #ff859b, yaw: -90 },
     ];
 
-    // Grid points remain stable. Only the thin door between them changes.
-    grid := DynamicNavigationGrid3D {
-        world <- root.world; columns: 7; rows: 2; origin: Point3D.new(0, 2, 0);
-        radius: 0.2; segment-height: 0.12; clearance: 0.02; ground-mask: 1; obstacle-mask: 2;
-    }
+    builder := RailDeck {}
     traffic := CooperativeNavigation3D {
-        points <- root.points; links <- root.roads; revision <- grid.revision;
+        points <- root.selected.points; links <- root.selected.roads;
+        revision <- root.loading ? root.trial-revision : root.revision;
         horizon: 12; ticks-per-slot: 15; spacing: 0.46; budget <- root.search-budget;
         slot-committed(slot) => { root.commits += 1; }
     }
 
-    callback scan() -> bool => {
-        let ok = grid.sync() && root.nodes == 8 && root.west >= 0 && root.east >= 0 && root.bay >= 0;
-        if ok {
-            root.points = [];
-            root.roads = [];
-            for node in grid.points { Model.append(root.points, node); }
-            for link in grid.links { Model.append(root.roads, link); }
-            // The cross-track shares no vertex with the main line. At grade
-            // the solver must reserve the crossing between two nodes.
-            for end in 2 {
-                Model.append(root.points, NavigationPoint3D {
-                    position: Point3D.new(1, 0.28 + root.lift, end * 3),
-                });
+    callback update-track(raised: bool, closed: bool) -> bool => {
+        let map = builder.scan(raised, closed);
+        if map.valid {
+            if !root.board.valid || root.raised != raised || root.closed != closed {
+                root.revision = root.revision == 9223372036854775807 ? 1 : root.revision + 1;
             }
-            Model.append(root.roads, NavigationLink3D { from-node: 8, to-node: 9, enabled: true, two-way: true, penalty: 0 });
+            root.board = map;
         }
-        ok
+        map.valid
     }
     callback place() -> bool => {
-        let ok = root.scan() && traffic.place([
+        let ok = traffic.place([
             GridTrafficRequest { id: "blue", start: root.west, goal: root.east },
             GridTrafficRequest { id: "gold", start: root.east, goal: root.west },
             GridTrafficRequest { id: "coral", start: 8, goal: 9 },
         ]);
         if ok {
             root.frames = 0; root.commits = 0; root.nearest = 10;
-            root.running = false; root.returning = false;
+            root.running = false; root.returning = false; root.planned-closed = root.closed; root.seed = 0;
         }
         ok
     }
-    callback retry() -> bool => { traffic.replan() }
+    callback retry() -> bool => {
+        let ok = traffic.replan();
+        if !traffic.pending { root.planned-closed = root.closed; }
+        ok
+    }
     callback reset() -> bool => {
-        let cleared = traffic.clear();
-        if cleared {
-            root.gate = 0;
-            Physics3D.clear(root.world);
-            Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 1.5), Vector3D.new(7, 0.2, 1.02), 0, 0.5, 0);
-            Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 0.5), Vector3D.new(1, 0.2, 1.02), 0, 0.5, 0);
-        }
-        cleared && root.place()
+        root.update-track(root.raised, false) && traffic.clear() && root.place()
     }
     callback toggle() -> bool => {
-        let ok = root.ready && !root.reserved;
-        if ok {
-            if root.closed {
-                Physics3D.remove(root.world, root.gate);
-                root.gate = 0;
-            } else {
-                root.gate = Physics3D.add-box(root.world, Point3D.new(3.5, 0.32, 1), Vector3D.new(0.76, 0.64, 0.12), 0, 0.5, 0);
-                Physics3D.set-collision-filter(root.world, root.gate, 1, 0);
-            }
-            if root.scan() && !traffic.replan() { root.running = false; }
-        }
+        let ok = root.ready && !root.reserved && root.update-track(root.raised, !root.closed);
+        if ok && !root.retry() { root.running = false; }
         ok
     }
     callback change-height() -> bool => {
-        let ok = root.ready && !root.moving && root.slot == 0;
-        if ok { root.raised = !root.raised; root.place(); }
-        ok
+        root.ready && !root.moving && root.slot == 0 && root.update-track(!root.raised, root.closed) && root.place()
     }
     callback reverse() -> bool => {
         let back = !root.returning;
@@ -129,6 +160,7 @@ export component Switchline inherits Window {
             GridTrafficGoal { id: "blue", goal: back ? root.west : root.east },
         ]);
         if ok { root.returning = back; }
+        if !traffic.pending { root.planned-closed = root.closed; }
         ok
     }
     pure function separation(a: point3d, b: point3d) -> float {
@@ -136,6 +168,7 @@ export component Switchline inherits Window {
     }
     callback advance() -> bool => {
         let moved = traffic.step();
+        if !traffic.pending { root.planned-closed = root.closed; }
         if moved {
             root.frames += 1;
             root.nearest = Math.min(root.nearest, Math.min(root.separation(root.blue, root.gold),
@@ -151,7 +184,79 @@ export component Switchline inherits Window {
             if root.slot == before && (root.pending || root.passable && !root.arrived) { root.advance(); }
         }
     }
+    archive := TrafficArchive {}
+    private property <TrafficReservation> absent;
+    private property <int> seed;
+
+    callback export-save() -> [string] => {
+        archive.encode-after([
+            "switchline/1", root.running ? "run" : "pause", root.raised ? "bridge" : "level",
+            root.closed ? "closed" : "open", root.planned-closed ? "closed" : "open",
+            Strings.format("{}", root.revision), Strings.format("{}", root.nearest),
+        ], traffic.checkpoint())
+    }
+
+    pure function valid-trains(saved: TrafficCheckpoint, map: RailNetwork, live-closed: bool) -> bool {
+        let blue = Model.at(saved.actors, 0, root.absent);
+        let gold = Model.at(saved.actors, 1, root.absent);
+        let coral = Model.at(saved.actors, 2, root.absent);
+        let back = blue.goal == map.west;
+        let requested-back = blue.requested == map.west;
+        Model.count(saved.actors) == 3 && blue.id == "blue" && gold.id == "gold" && coral.id == "coral"
+            && blue.start >= 0 && blue.start < 8 && gold.start >= 0 && gold.start < 8
+            && (coral.start == 8 || coral.start == 9)
+            && blue.goal == (back ? map.west : map.east) && gold.goal == (back ? map.east : map.west)
+            && coral.goal == (back ? 8 : 9)
+            && blue.requested == (requested-back ? map.west : map.east)
+            && gold.requested == (requested-back ? map.east : map.west) && coral.requested == (requested-back ? 8 : 9)
+            && (!map.closed || (blue.start != map.bay && gold.start != map.bay))
+            && (!live-closed || (blue.current != map.bay && gold.current != map.bay
+                && blue.next != map.bay && gold.next != map.bay))
+    }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let mode = Model.at(tokens, 1, "");
+        let track = Model.at(tokens, 2, "");
+        let gate = Model.at(tokens, 3, "");
+        let planned = Model.at(tokens, 4, "");
+        let revision = Strings.to-int(Model.at(tokens, 5, ""), -1);
+        let nearest = Strings.to-float(Model.at(tokens, 6, ""), -1);
+        let valid = Model.at(tokens, 0, "") == "switchline/1"
+            && (mode == "run" || mode == "pause") && (track == "level" || track == "bridge")
+            && (gate == "closed" || gate == "open") && (planned == "closed" || planned == "open")
+            && revision > 0 && nearest >= 0.46 && nearest <= 10;
+        let saved = archive.decode-at(tokens, 7);
+        let accepted = valid && saved.status != GridPlanStatus::Invalid
+            && saved.completed >= 0 && saved.completed < 9223372036854775807 / traffic.ticks-per-slot
+            && (saved.tick == 0 || saved.duration == traffic.ticks-per-slot)
+            && (saved.pending || gate == planned);
+        if accepted {
+            root.trial = builder.scan(track == "bridge", planned == "closed");
+            root.trial-revision = revision;
+            root.loading = true;
+        }
+        let displayed = accepted && gate != planned ? builder.scan(track == "bridge", gate == "closed") : root.trial;
+        let ok = accepted && root.trial.valid && displayed.valid && root.valid-trains(saved, root.trial, gate == "closed")
+            && traffic.restore(saved);
+        if ok {
+            let train = Model.at(saved.actors, 0, root.absent);
+            root.board = displayed;
+            root.revision = revision;
+            root.planned-closed = planned == "closed";
+            root.returning = train.requested == displayed.west;
+            root.commits = saved.completed;
+            root.frames = saved.completed * traffic.ticks-per-slot + saved.tick;
+            root.nearest = nearest;
+            root.running = mode == "run";
+            root.seed = root.frames;
+            clock.restart();
+        }
+        root.loading = false;
+        ok
+    }
+
     clock := GameClock {
+        initial-tick <- root.seed;
         steps-per-second: 30;
         running <- !root.ready || root.realtime && root.running;
         step(delta, elapsed, tick) => {
@@ -319,6 +424,10 @@ export component Switchline inherits Window {
         }
         Text { x: 21px; y: 202px; color <- root.gate-color; font-size: 22px; font-weight: 680; text <- root.headline; }
         Text { x: 21px; y: 237px; color: #bbd0e3; font-size: 13px; text <- root.hint; }
+        Rectangle { x: 21px; y: 261px; width: 245px; height: 4px; background: #2d405a; border-radius: 2px;
+            Rectangle { width <- root.progress * 245px; height: 4px; border-radius: 2px;
+                background <- root.pending ? #ffc361 : root.gate-color; }
+        }
         gate-button := Button { x: 21px; y: 276px; width: 245px; height: 42px;
             enabled <- !root.reserved; background <- root.closed ? #833d48 : #236163;
             text <- root.closed ? "Open siding" : root.reserved ? "Siding in use" : "Close siding";

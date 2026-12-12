@@ -427,6 +427,7 @@ fn exercise_external<C: Component>(
     set_source: impl Fn(&mut C, &str),
     status: impl Fn(&C) -> String,
     loads: impl Fn(&C) -> i64,
+    unloads: impl Fn(&C) -> i64,
     item: impl Fn(&C) -> Option<xrack_runtime::LoaderItem<xrack_interpreter::Instance>>,
     source: &str,
 ) {
@@ -442,6 +443,7 @@ fn exercise_external<C: Component>(
     }
     assert_eq!(status(driver.component()), "error");
     assert_eq!(loads(driver.component()), 0);
+    assert_eq!(unloads(driver.component()), 0);
     assert!(item(driver.component()).is_none());
     driver.update(|ui| set_source(ui, source));
     assert_eq!(status(driver.component()), "loading");
@@ -462,6 +464,7 @@ fn exercise_external<C: Component>(
     assert_eq!(mounted.get("count").unwrap(), Value::Int(1));
     driver.update(|ui| set_source(ui, ""));
     assert!(handle.upgrade().is_none());
+    assert_eq!(unloads(driver.component()), 1);
     assert_eq!(status(driver.component()), "null");
     assert!(driver.scene().find("remote-button").is_none());
     driver.update(|ui| assert!(!ui.dispatch_at(&previous, &path, "clicked")));
@@ -485,6 +488,7 @@ fn aot_loader_mounts_a_runtime_file() {
         |ui, source| ui.set_address(source.into()),
         |ui| ui.get_load_state(),
         |ui| ui.get_loads(),
+        |ui| ui.get_unloads(),
         |ui| ui.loader_item::<xrack_interpreter::Instance>("external"),
         &format!("{}#RemotePanel", location.display()),
     );
@@ -531,8 +535,106 @@ fn interpreter_loader_mounts_an_http_source() {
             };
             value
         },
+        |ui| {
+            let Value::Int(value) = ui.get("unloads").unwrap() else {
+                panic!("expected unload count")
+            };
+            value
+        },
         |ui| ui.loader_item("external"),
         &format!("http://{address}/panel.xr"),
     );
     server.join().unwrap();
+}
+
+#[test]
+fn visual_and_spatial_prefabs_report_only_committed_transitions() {
+    let preview = xrack_compiler::prepare_preview(SOURCE, "loader.xr", Default::default()).unwrap();
+    let live = Program::from_module(&preview.module)
+        .unwrap()
+        .create("PrefabLifecycle")
+        .unwrap();
+    let size = Size::new(480., 270.);
+    let mut aot = UiDriver::new(loader_ui::PrefabLifecycle::new(), Text, size);
+    let mut interpreter = UiDriver::new(live, Text, size);
+    for (name, deferred, redirect, finish, expected, status) in [
+        ("", false, false, false, "", "null"),
+        ("a", true, false, false, "", "loading"),
+        ("", false, false, true, "", "null"),
+        ("a", false, false, false, "a", "ready"),
+        ("a", false, false, false, "a", "ready"),
+        ("b", false, false, false, "a-b", "ready"),
+        ("bad", false, false, false, "a-b-", "error"),
+        ("", false, false, false, "a-b-", "null"),
+        ("b", true, false, true, "a-b-b", "ready"),
+        ("a", true, false, false, "a-b-b-", "loading"),
+        ("b", true, false, true, "a-b-b-b", "ready"),
+        ("a", false, false, false, "a-b-b-b-a", "ready"),
+        ("b", false, true, false, "a-b-b-b-a-a", "ready"),
+        ("", false, false, false, "a-b-b-b-a-a-", "null"),
+    ] {
+        aot.update(|ui| {
+            ui.set_redirect(redirect);
+            ui.set_deferred(deferred);
+            ui.set_panel(name.into());
+            ui.set_scene_key(name.into());
+        });
+        interpreter.update(|ui| {
+            ui.set("redirect", redirect.into()).unwrap();
+            ui.set("deferred", deferred.into()).unwrap();
+            ui.set("panel", Value::String(name.into())).unwrap();
+            ui.set("scene-key", Value::String(name.into())).unwrap();
+        });
+        // Each handler mutates visible text. Run through the resulting scene
+        // commits as the native window would, including extra idle redraws.
+        for _ in 0..12 {
+            if finish {
+                aot.finish_loader_frame();
+                interpreter.finish_loader_frame();
+            }
+            aot.update(|_| {});
+            interpreter.update(|_| {});
+        }
+        let exits = expected.matches('-').count() as i64;
+        let app = aot.component();
+        let live = interpreter.component();
+        assert_eq!(live.take_error(), None);
+        for (property, actual, wanted) in [
+            ("panel-events", app.get_panel_events(), expected),
+            ("scene-events", app.get_scene_events(), expected),
+            ("panel-status", app.get_panel_status(), status),
+            ("scene-status", app.get_scene_status(), status),
+        ] {
+            assert_eq!(actual, wanted, "AOT {property}, source={name}");
+            assert_eq!(
+                live.get(property).unwrap(),
+                Value::String(wanted.into()),
+                "interpreter {property}, source={name}"
+            );
+        }
+        assert_eq!(app.get_exits(), exits, "unload-only listener");
+        assert_eq!(live.get("exits").unwrap(), Value::Int(exits));
+    }
+}
+
+#[test]
+fn loader_unload_takes_no_payload_in_source_or_mlir() {
+    for kind in ["Loader", "Loader3D"] {
+        let source = format!(
+            r#"component Part inherits SceneView3D {{}}
+            export component App inherits Window {{
+                view := {kind} {{ unloaded => {{ }} Part {{}} }}
+            }}"#
+        );
+        let bad = source.replace("unloaded =>", "unloaded(item) =>");
+        assert!(xrack_compiler::compile(&bad, "bad.xr").is_err());
+        let program = xrack_compiler::compile(&source, "lifetime.xr").unwrap();
+        assert!(program.mlir.contains("unloaded"));
+        let bad = program.mlir.replace(
+            r#"name = "unloaded", parameters = "[]""#,
+            r#"name = "unloaded", parameters = "[{\22name\22:\22item\22,\22ty\22:\22int\22}]""#,
+        );
+        assert_ne!(program.mlir, bad);
+        assert!(xrack_compiler::mlir::Module::parse(&bad).is_err());
+    }
 }

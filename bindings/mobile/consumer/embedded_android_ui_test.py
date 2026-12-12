@@ -921,7 +921,7 @@ def verify_photo_library(device: Device) -> None:
     device.find("Gallery copy verified")
 
 
-def verify_gradle_consumer(device: Device, apk: Path) -> None:
+def verify_gradle_consumer(device: Device, apk: Path, *, voice_pcm: bool) -> None:
     package: str = "dev.xrack.consumer"
     with ZipFile(apk) as archive:
         for member in (
@@ -935,7 +935,17 @@ def verify_gradle_consumer(device: Device, apk: Path) -> None:
     device.call("install", "-r", str(apk))
     try:
         device.call("shell", "am", "force-stop", package)
-        device.call("shell", "am", "start", "-W", "-n", f"{package}/.MainActivity")
+        device.call(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-n",
+            f"{package}/.MainActivity",
+            "--ez",
+            "xrack-test-output",
+            "true" if voice_pcm else "false",
+        )
         device.find("Native Kotlin host")
         device.find("XRack SDK Canvas")
         device.find("Count: 10")
@@ -943,6 +953,11 @@ def verify_gradle_consumer(device: Device, apk: Path) -> None:
         device.find("Count: 11")
         device.tap("Read XRack count")
         device.find("XRack count: 11")
+        if voice_pcm:
+            device.tap("Check voice output")
+            device.find("Voice samples played")
+            device.tap("Read XRack count")
+            device.find("XRack count: 11")
     finally:
         device.call("shell", "am", "force-stop", package)
         device.call("shell", "rm", "-f", device.dump)
@@ -2183,7 +2198,7 @@ def main() -> None:
         parser.error("this test requires a dedicated Android emulator")
     device = Device(args.adb, args.serial)
     if args.gradle_consumer:
-        verify_gradle_consumer(device, args.apk.resolve())
+        verify_gradle_consumer(device, args.apk.resolve(), voice_pcm=args.voice_pcm)
         return
     if args.voice_note_standalone_apk is not None:
         package = "dev.xrack.mobile_voice"

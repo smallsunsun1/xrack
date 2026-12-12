@@ -6,7 +6,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     rc::{Rc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use xrack_layout::{
     AutofillField, AutofillForm, EditAction, FontScale, Interaction, Point, PreparedFrame, Rect,
@@ -588,6 +588,18 @@ impl EmbeddedView {
 
     /// Route a touch contact using host-local coordinates and an ID stable until its terminal event.
     pub fn touch(&mut self, id: u64, phase: EmbeddedTouchPhase, point: Point) -> bool {
+        self.touch_at(id, phase, point, Instant::now())
+    }
+
+    /// Use the native sample time for motion, even when the UI thread processes
+    /// several queued events in the same frame.
+    pub fn touch_at(
+        &mut self,
+        id: u64,
+        phase: EmbeddedTouchPhase,
+        point: Point,
+        sampled_at: Instant,
+    ) -> bool {
         let _ = self.scene.take_touch_keyboard_request();
         if !self.scene.window_status().active || !point.x.is_finite() || !point.y.is_finite() {
             return false;
@@ -635,11 +647,15 @@ impl EmbeddedView {
                 if primary {
                     self.finish_native_preedit_for_pointer(point);
                 }
-                self.scene.press_contact(contact, point, false)
+                self.scene
+                    .press_contact_at(contact, point, false, sampled_at)
             }
-            EmbeddedTouchPhase::Move => self.scene.move_contact(contact, point),
-            EmbeddedTouchPhase::End => self.scene.finish_contact(contact, point, true, false),
-            EmbeddedTouchPhase::Cancel => self.scene.finish_contact(contact, point, false, true),
+            EmbeddedTouchPhase::Move => self.scene.move_contact_at(contact, point, sampled_at),
+            EmbeddedTouchPhase::End | EmbeddedTouchPhase::Cancel => {
+                let canceled = phase == EmbeddedTouchPhase::Cancel;
+                self.scene
+                    .finish_contact_at(contact, point, !canceled, canceled, sampled_at)
+            }
         }
     }
 
@@ -678,7 +694,12 @@ impl EmbeddedView {
 
     #[doc(hidden)]
     pub fn host_scroll_fling(&self, id: u64) -> [f32; 2] {
-        self.scene.host_scroll_fling(id)
+        self.host_scroll_fling_at(id, Instant::now())
+    }
+
+    #[doc(hidden)]
+    pub fn host_scroll_fling_at(&self, id: u64, sampled_at: Instant) -> [f32; 2] {
+        self.scene.host_scroll_fling(id, sampled_at)
     }
 
     #[doc(hidden)]

@@ -53,6 +53,10 @@ Window presentation commands update the preview component's window state inside 
 
 Use **Pause clocks** in Live Preview to freeze game, frame and timer callbacks while you interact with the scene. **Step** advances to the next active game tick and highlights changes in cached public properties. You can watch enum variants, positions, rotations and 2D or 3D transforms. When no fixed clock is running, each step advances by about 1/60 second. **Resume clocks** continues from the displayed time. In `examples/relay-outpost/chain-drill.xr`, pause the clocks, click **Light** and **Heavy**, then select `hits` and choose **Next change** to stop at the first hit. Choose it again to reach the second. Each search runs up to 120 steps. **Stop** ends it after the current step.
 
+To rewind a game with `export-save` and `import-save`, choose **Pause clocks** and **Record history**. In **Switchline**, use **Next change** on `reserved`, then `arrived`. Drag the slider back to the siding, try **Reverse** and continue stepping. **Back** and **Forward** restore game saves. A different input replaces later states when it changes the save. **Keep game** preserves history across compatible edits.
+
+History is local to the paused preview. It retains up to 256 states within an 8 MiB budget. **Clear history** and **Resume clocks** discard the recording. Use **Save Game…** to keep a state across sessions. Include all gameplay state in your save hooks. Transient pointer and focus effects are reset on restore.
+
 In the interpreter preview, open **Inspect** to see the rendered element tree and the component's public property declarations. Select an element to highlight its visible bounds. The tree shows which element has focus and which elements are disabled.
 
 In a 3D preview, turn on **3D Edit** and select a model in the image or a node in the **3D scene tree**. The tree groups nodes by viewport and shows cameras, lights, probes, and spatial panels. Selecting a declared node shows its properties and can navigate to its source, including an imported component. **Go to source** reveals the matching declaration. In the current file, edit explicit transform literals and choose **Apply to source** to update the unsaved editor buffer and redraw the preview. Expressions and inherited values stay read-only. A selection outline shows its clipped viewport bounds, including individual instances and mounted 2D panels. Use **Frame selected** to bring the selection into view, then **Reset camera** to return to the authored camera. Framing is scoped to the preview window. After framing, turn on **Navigate** to orbit by dragging, pan with Shift-drag and move the camera with the wheel. Alt + wheel zooms the preview image.
@@ -66,6 +70,8 @@ For static mesh references, **Reveal asset** locates the file in Explorer. **Rep
 Open `examples/relay-outpost/vector-stride.xr` to try a shared 2D sprite and 3D animation cycle. The editor completes clip names in inline `AnimationBlendPoint2D` records by following the corresponding `AnimationBlendPose3D.sample` binding to the glTF source. **Keep game** preserves the direction, contact count and animation phase while editing.
 
 In **Switchline**, compare the first slot on a level crossing with the bridge raised. Try **Reverse** during motion or close the siding from the map. The `CooperativeNavigation3D` controller keeps the trains on their current links until the slot finishes. Use completion and signature help for `Navigation3D.plan-traffic` and `traffic.position`.
+
+**Switchline** and **Passing Bay** support **Keep game** across compatible edits, plus **Save Game…** and **Open Game Save…**. In Switchline, pause the preview clocks and watch `reserved` while the trains run. Click **Reverse** during the crossing, then edit the title. The next step continues from the same position with the new destination queued. In Passing Bay, try **Send back** mid-move to test the same behavior on a tile map.
 
 Try `examples/relay-outpost/lane-shift.xr` for two-way traffic on a live navigation grid. Launch both couriers, close both lanes and reopen one. The preview shows `waiting`, `replans` and `diversions`. Turn on **Keep game** to restore poses and gate states after an edit. Type `grid.ground-` for route completion or jump to the implementation of `DynamicNavigationGrid3D`.
 
@@ -85,9 +91,23 @@ The interpreter preview shows these controls when the root component exposes `im
 
 Open `examples/beacon-relay/outpost-traverse.xr` to try **Save Game…** and **Open Game Save…**. These controls use the component's `export-save() -> [string]` and `import-save(tokens: [string]) -> bool` callbacks. The example restores the player position and hatch state after the destination sector loads.
 
+### Match pieces across 2D and 3D
+
+Choose **Prism Link** in **XRack: Create 2D/3D Game Project…**. Select the first turquoise block on the 3D board and its twin at the bottom right of the 2D map. The same six slots power both views through all three stages. A repeated tap deselects a single piece. Pause the game clock before selecting the second piece, then step through the 12 ticks until both slots are released.
+
+The generated project includes `prism-pieces.xr`. **Go to Definition** on `PrismTile` or `PrismPiece` opens its implementation. The first draws a touch target at the 2D coordinates declared by the component. The second provides a 3D subtree for `Repeater3D`. Both repeat over `pool.instances`. Each piece keeps its own tap counter while other pieces disappear. Reusing a slot creates a fresh component for the new ticket.
+
+Open `prism-link.xrtest` and choose **XRack: Run UI Test** to replay all three stages. The `in-flight` checkpoint saves a pair five ticks into its animation. Completion and signature help cover `GameSpawnPool.spawn-batch`, `queue-release`, `cancel-release`, `flush-releases` and the typed lifecycle handlers.
+
+### Testing alternate routes
+
+Open `switchline.xrtest` or `passing-bay.xrtest` from a generated game and choose **XRack: Run UI Test**. In Switchline, `advance_ticks` stops at tick 53. The test takes a `checkpoint` called `siding`, runs to arrival, restores the siding and checks the same arrival with `expect_checkpoint`. It then restores the siding again and queues a reversal.
+
+Type inside the `name` string of `restore_checkpoint` or `expect_checkpoint` for earlier saves. **Go to Definition** opens the corresponding step. The Problems panel reports duplicate names and references without an earlier save. Use `import { UiTestCase } from "xrack/ui/test_case.xr";` in a separate `.xr` test to write the same steps with callback completion and signature help.
+
 ### Stage files
 
-Use **XRack: Create 2D/3D Game Project…** and select **Lane Shift** or **Switchline** for a portable preview and playthrough. Select **Switchyard** to create a Cargo project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
+Use **XRack: Create 2D/3D Game Project…** and select **Prism Link**, **Lane Shift**, **Switchline** or **Passing Bay** for a portable preview and playthrough. Select **Switchyard** to create a Cargo project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
 
 Add `// xrack: play "./game.xr" GameLevel` to an `.xrstage` file to preview its draft through an exported game component. Follow the relative file link to edit the game. The component receives the draft as `stage-text` and implements `load-stage() -> bool` and `reload-stage(contents: string) -> bool`. Return `false` to keep the current run, with an optional `stage-error` string for feedback.
 

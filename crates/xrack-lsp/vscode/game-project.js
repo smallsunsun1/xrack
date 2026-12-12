@@ -1,10 +1,10 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-function previewTemplate(id, label, description) {
+function previewTemplate(id, label, description, example = 'relay-outpost', modules = []) {
     return {
         id, label, description, entry: id + '.xr',
-        directories: [], files: [id + '.xr', id + '.xrtest'], example: true,
+        directories: [], files: [id + '.xr', id + '.xrtest', ...modules], example,
     };
 }
 
@@ -20,6 +20,8 @@ const templates = [
     },
     previewTemplate('lane-shift', 'Lane Shift', 'Live Preview · dynamic navigation and crowd steering'),
     previewTemplate('switchline', 'Switchline', 'Live Preview · coordinated rail traffic and overpasses'),
+    previewTemplate('prism-link', 'Prism Link', 'Live Preview · reusable 2D and 3D pieces', 'beacon-relay', ['prism-pieces.xr']),
+    previewTemplate('passing-bay', 'Passing Bay', 'Live Preview · tile reservations and rerouting', 'beacon-relay'),
 ];
 
 async function readTemplate(template, file) {
@@ -28,7 +30,7 @@ async function readTemplate(template, file) {
     } catch (error) {
         // An unpackaged development host runs directly from the source tree.
         if (!template.example || error.code !== 'ENOENT') throw error;
-        const source = path.resolve(__dirname, '../../../examples/relay-outpost', file);
+        const source = path.resolve(__dirname, '../../../examples', template.example, file);
         return (await fs.readFile(source, 'utf8')).replaceAll('../../crates/xrack/ui/', 'xrack/ui/');
     }
 }

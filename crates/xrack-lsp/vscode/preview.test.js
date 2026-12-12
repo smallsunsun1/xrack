@@ -178,6 +178,71 @@ test('preview watches stop at changes, at the step limit and on view replacement
     assert.equal(commands.length, 129);
 });
 
+test('paused timeline guards obsolete cursors and preserves watches across Back', () => {
+    const elements = {
+        'simulation-values': { children: [], replaceChildren(...items) { this.children = items; } },
+    };
+    const element = () => ({
+        dataset: {},
+        append(...children) { this.lastElementChild = children.at(-1); },
+        setAttribute(key, value) { this[key] = value; },
+    });
+    const document = { getElementById: id => elements[id] ??= element(), createElement: element };
+    let view = 17;
+    const sent = [];
+    const controls = createSimulationControls(document, message => sent.push(message), () => view);
+    const record = elements['record-simulation'], back = elements['history-back'];
+    const forward = elements['history-forward'], range = elements['history-range'];
+    const sample = (steps, timeline) => controls.show({
+        paused: true, steps, clocks: [], values: [['count', String(steps)]], timeline,
+    });
+    sample(0, undefined);
+    assert.equal(elements['game-timeline'].hidden, true);
+    sample(0, { recording: false, count: 0, index: 0, revision: 0 });
+    assert.equal(elements['game-timeline'].hidden, false);
+    assert.equal(back.hidden, true);
+    record.onclick();
+    assert.deepEqual(sent.pop(), { type: 'record_simulation', enabled: true, inputView: 17, revision: 0 });
+    sample(2, { recording: true, count: 3, index: 2, revision: 7 });
+    assert.equal(record.textContent, 'Clear history');
+    assert.equal(range.max, '2');
+    assert.equal(range.value, '2');
+    assert.equal(forward.disabled, true);
+    assert.equal(back.disabled, false);
+    elements['simulation-values'].children[0].onclick();
+    back.onclick();
+    assert.deepEqual(sent.pop(), { type: 'seek_simulation', index: 1, inputView: 17, revision: 7 });
+    sample(1, { recording: true, count: 3, index: 1, revision: 8 });
+    assert.equal(elements['simulation-values'].children[0]['aria-pressed'], 'true');
+    forward.onclick();
+    assert.equal(sent.pop().index, 2);
+    range.value = '0';
+    range.oninput();
+    assert.equal(elements['history-counter'].textContent, '1 / 3');
+    assert.equal(sent.length, 0);
+    range.onchange();
+    assert.equal(range.value, '1');
+    assert.deepEqual(sent.pop(), { type: 'seek_simulation', index: 0, inputView: 17, revision: 8 });
+    for (const value of ['-1', '9', 'NaN', '0.25']) { range.value = value; range.onchange(); }
+    assert.equal(sent.length, 0);
+    elements['watch-simulation'].onclick();
+    assert(back.disabled && forward.disabled && range.disabled && record.disabled);
+    assert.equal(sent.pop().type, 'step_simulation');
+    controls.cancel();
+    assert.equal(back.disabled, false);
+    controls.showNotice('Rejected save');
+    assert.equal(elements['history-notice'].textContent, 'Rejected save');
+    assert.equal(elements['history-notice'].hidden, false);
+    view = 18;
+    back.onclick();
+    assert.equal(sent.length, 0);
+    sample(0, { recording: false, count: 0, index: 0, revision: 9, notice: 'History cleared' });
+    assert(range.hidden);
+    assert.equal(elements['history-notice'].textContent, 'History cleared');
+    controls.show({ paused: false });
+    assert.equal(elements['game-timeline'].hidden, true);
+});
+
 test('keeps the activated frame interactive when a newer edit fails', { timeout: 5000 }, async () => {
     const events = new EventEmitter();
     const messages = [];
@@ -253,6 +318,16 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     return {};
                 case 'select_window':
                     return { image: 'selected-window', size: [140, 80], window: message.window, simulation };
+                case 'record_simulation':
+                case 'seek_simulation':
+                    clockActions.push(message.type);
+                    return {
+                        image: 'history-' + clockActions.length, size: [140, 80],
+                        simulation: {
+                            ...simulation, values: [], timeline: { count: 2, index: message.index ?? 1,
+                                revision: message.revision + 1, recording: true },
+                        },
+                    };
                 case 'pause_simulation':
                 case 'step_simulation':
                     clockActions.push(message.type);
@@ -260,7 +335,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     if (message.type === 'step_simulation') simulation.steps++;
                     return {
                         image: 'clock-' + clockActions.length, size: [140, 80],
-                        simulation: { ...simulation, values: [['hits', String(simulation.steps)]] },
+                        simulation: { ...simulation, values: [['hits', String(simulation.steps)]],
+                            timeline: { recording: false, index: 0, count: 0, revision: 0 } },
                     };
                 case 'scale':
                     if (message.scale === 3) return { image: 'resized', size: [140, 80] };
@@ -580,6 +656,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         const [activateReload, locator] = await reloading;
         assert.deepEqual(locator, { viewport_path: [0], row: 4, id: 'side-eye', node_reference: undefined });
         activateReload({
+            game_save_files: { load: true, save: true },
             scene_measurement: reading.sceneMeasurement,
             scene_object: {
                 id: 'side-eye', kind: 'Camera3D', viewport_path: [1], row: 7, camera_available: true,
@@ -689,10 +766,22 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         const secondStep = await waitForImage('clock-3');
         assert.deepEqual(secondStep.simulation.values, [['hits', '2']]);
         assert.equal(secondStep.simulation.steps, 2);
+        events.emit('incoming', { type: 'record_simulation', enabled: 'true', inputView, revision: 0 });
+        events.emit('incoming', { type: 'record_simulation', enabled: true, inputView, revision: 0 });
+        const history = await waitForImage('history-4');
+        assert.equal(history.simulation.timeline.recording, true);
+        for (const [view, revision, index] of [[childWindow.inputView, 1, 0], [inputView, 0, 0],
+            [inputView, 1, -1], [inputView, 1, 0.5], [inputView, 1, 2], [inputView, 1, 1]]) {
+            events.emit('incoming', { type: 'seek_simulation', inputView: view, revision, index });
+        }
+        events.emit('incoming', { type: 'seek_simulation', inputView, revision: 1, index: 0 });
+        // Queued against an older cursor. Validate again just before dispatch.
+        events.emit('incoming', { type: 'seek_simulation', inputView, revision: 1, index: 0 });
+        assert.equal((await waitForImage('history-5')).simulation.timeline.index, 0);
         events.emit('incoming', { type: 'pause_simulation', inputView, paused: false });
-        assert.equal((await waitForImage('clock-4')).simulation.paused, false);
+        assert.equal((await waitForImage('clock-6')).simulation.paused, false);
         assert.deepEqual(clockActions, [
-            'pause_simulation', 'step_simulation', 'step_simulation', 'pause_simulation',
+            'pause_simulation', 'step_simulation', 'step_simulation', 'record_simulation', 'seek_simulation', 'pause_simulation',
         ]);
 
         const closed = once(events, 'Preview window closed');

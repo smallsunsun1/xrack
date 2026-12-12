@@ -7,14 +7,21 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.WindowCompat
 import dev.xrack.platform.XRackSdk
 import dev.xrack.platform.XRackSurfaceView
+import dev.xrack.platform.XRackVoiceCapture
+import dev.xrack.platform.XRackVoiceFrame
+import dev.xrack.platform.XRackVoicePlayback
+import dev.xrack.platform.XRackVoicePlaybackWrite
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : Activity() {
     private val scope = MainScope()
@@ -32,9 +39,29 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(status)
             addView(read)
+            if (intent.getBooleanExtra("xrack-test-output", false)) {
+                addView(Button(this@MainActivity).apply {
+                    text = "Check voice output"
+                    setOnClickListener {
+                        isEnabled = false
+                        scope.launch {
+                            try {
+                                checkVoiceOutput()
+                                status.text = "Voice samples played"
+                            } catch (failure: CancellationException) {
+                                throw failure
+                            } catch (failure: Exception) {
+                                status.text = failure.message ?: "Voice output failed"
+                            } finally {
+                                isEnabled = true
+                            }
+                        }
+                    }
+                })
+            }
         }
         if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
+            WindowCompat.setDecorFitsSystemWindows(window, false)
             content.setOnApplyWindowInsetsListener { view, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
@@ -63,6 +90,23 @@ class MainActivity : Activity() {
                 rack = null
                 status.text = failure.message ?: "Could not open the XRack UI"
             }
+        }
+    }
+
+    // Exercise the AAR's JNI lookups under R8 without recording or playing a tone.
+    private suspend fun checkVoiceOutput() {
+        val silence = FloatArray(XRackVoiceCapture.SAMPLES_PER_FRAME)
+        XRackVoicePlayback.start(this).use { output ->
+            val played = withTimeoutOrNull(5000) {
+                var sequence = 0L
+                while (output.playedSamples() == 0L) {
+                    val result = output.enqueue(XRackVoiceFrame(sequence++, silence))
+                    check(result != XRackVoicePlaybackWrite.Stopped) { "Voice output stopped" }
+                    delay(10)
+                }
+                true
+            }
+            check(played == true) { "No voice samples played" }
         }
     }
 

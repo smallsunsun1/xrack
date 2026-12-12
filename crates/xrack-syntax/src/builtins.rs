@@ -20,7 +20,7 @@ pub fn item_button_group_member(kind: ItemKind) -> bool {
 // are intentionally excluded from the language's built-in vocabulary.
 macro_rules! item_kinds {
     (@delegate $internal:ident $base:ident) => {Self::$internal};
-    (builtins [$($builtin:ident = $id:literal $(=> $decl:ident)?),+ $(,)?], internal [$($internal:ident $(=> $base:ident)?),+ $(,)?] $(,)?) => {
+    (builtins [$($builtin:ident = $id:literal => $decl:ident),+ $(,)?], internal [$($internal:ident $(=> $base:ident : $alias:ident)?),+ $(,)?] $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum ItemKind {
             $($builtin,)+
@@ -47,8 +47,9 @@ macro_rules! item_kinds {
 
             pub const fn declaration(self) -> &'static crate::item_schema::Declaration {
                 match self {
-                    $($(Self::$builtin => &crate::item_schema::$decl,)?)+
-                    _ => &crate::item_schema::DEFAULT,
+                    $(Self::$builtin => &crate::item_schema::$decl,)+
+                    $($(Self::$internal => &crate::item_schema::$alias,)?)+
+                    _ => &crate::item_schema::INTERNAL,
                 }
             }
 
@@ -94,195 +95,195 @@ macro_rules! item_kinds {
 
 item_kinds! {
     builtins [
-        Action = 1,
-        ActionGroup = 2,
-        AnimatedImage = 3,
-        ApplicationWindow = 4,
-        BusyIndicator = 5,
-        Button = 6,
-        ButtonContent = 7,
-        ButtonGroup = 8,
-        Calendar = 9,
-        CheckBox = 10,
-        ColorPickerPopup = 11,
-        CustomRender = 12,
-        CustomItem = 13,
-        SceneView3D = 14,
-        MeshLoader3D = 15,
-        ComboBox = 16,
-        ComboContent = 17,
-        ComboIndicator = 18,
-        ComboOption = 19,
-        ComboPopup = 20,
-        ContextMenuArea = 21,
-        ControlFrame = 22,
-        DatePickerPopup = 23,
-        DayCell = 24,
-        DayOfWeekRow = 25,
-        DelayButton = 26,
-        Dial = 27,
-        Dialog = 28,
-        DialogButton = 29,
-        DialogButtonBox = 30,
-        DoubleSpinBox = 31,
-        DragArea = 32,
-        Drawer = 33,
-        DropArea = 34,
-        FileDialog = 35,
-        FlexboxLayout = 36,
-        EmptyState = 37,
-        Expander = 38,
-        Flickable = 39,
-        FlowLayout = 40,
-        FocusScope = 41,
-        FontPickerPopup = 42,
-        GridLayout = 43,
-        GridView = 44,
-        GroupBox = 45,
-        HorizontalBox = 46,
-        HorizontalLayout = 47,
-        HoverHandler = 48,
-        Image = 49,
-        Label = 50,
-        LineEdit = 51,
-        ListView = 52,
-        Loader = 53,
-        MediaPlayer = 54,
-        SoundEffect = 55,
-        Menu = 56,
-        MenuBar = 57,
-        MenuItem = 58,
-        MenuSeparator = 59,
-        MessageDialog = 60,
-        MonthGrid = 61,
-        Page = 62,
-        PageFooter = 63,
-        PageHeader = 64,
+        Action = 1 => ACTION,
+        ActionGroup = 2 => ACTION_GROUP,
+        AnimatedImage = 3 => ANIMATED_IMAGE,
+        ApplicationWindow = 4 => APPLICATION_WINDOW,
+        BusyIndicator = 5 => BUSY_INDICATOR,
+        Button = 6 => BUTTON,
+        ButtonContent = 7 => BUTTON_CONTENT,
+        ButtonGroup = 8 => BUTTON_GROUP,
+        Calendar = 9 => CALENDAR,
+        CheckBox = 10 => CHECK_BOX,
+        ColorPickerPopup = 11 => COLOR_PICKER_POPUP,
+        CustomRender = 12 => CUSTOM_RENDER,
+        CustomItem = 13 => CUSTOM_ITEM,
+        SceneView3D = 14 => SCENE_VIEW_3D,
+        MeshLoader3D = 15 => MESH_LOADER_3D,
+        ComboBox = 16 => COMBO_BOX,
+        ComboContent = 17 => COMBO_CONTENT,
+        ComboIndicator = 18 => COMBO_INDICATOR,
+        ComboOption = 19 => COMBO_OPTION,
+        ComboPopup = 20 => COMBO_POPUP,
+        ContextMenuArea = 21 => CONTEXT_MENU_AREA,
+        ControlFrame = 22 => CONTROL_FRAME,
+        DatePickerPopup = 23 => DATE_PICKER_POPUP,
+        DayCell = 24 => DAY_CELL,
+        DayOfWeekRow = 25 => DAY_OF_WEEK_ROW,
+        DelayButton = 26 => DELAY_BUTTON,
+        Dial = 27 => DIAL,
+        Dialog = 28 => DIALOG,
+        DialogButton = 29 => DIALOG_BUTTON,
+        DialogButtonBox = 30 => DIALOG_BUTTON_BOX,
+        DoubleSpinBox = 31 => DOUBLE_SPIN_BOX,
+        DragArea = 32 => DRAG_AREA,
+        Drawer = 33 => DRAWER,
+        DropArea = 34 => DROP_AREA,
+        FileDialog = 35 => FILE_DIALOG,
+        FlexboxLayout = 36 => FLEXBOX_LAYOUT,
+        EmptyState = 37 => EMPTY_STATE,
+        Expander = 38 => EXPANDER,
+        Flickable = 39 => FLICKABLE,
+        FlowLayout = 40 => FLOW_LAYOUT,
+        FocusScope = 41 => FOCUS_SCOPE,
+        FontPickerPopup = 42 => FONT_PICKER_POPUP,
+        GridLayout = 43 => GRID_LAYOUT,
+        GridView = 44 => GRID_VIEW,
+        GroupBox = 45 => GROUP_BOX,
+        HorizontalBox = 46 => HORIZONTAL_BOX,
+        HorizontalLayout = 47 => HORIZONTAL_LAYOUT,
+        HoverHandler = 48 => HOVER_HANDLER,
+        Image = 49 => IMAGE,
+        Label = 50 => LABEL,
+        LineEdit = 51 => LINE_EDIT,
+        ListView = 52 => LIST_VIEW,
+        Loader = 53 => LOADER,
+        MediaPlayer = 54 => MEDIA_PLAYER,
+        SoundEffect = 55 => SOUND_EFFECT,
+        Menu = 56 => MENU,
+        MenuBar = 57 => MENU_BAR,
+        MenuItem = 58 => MENU_ITEM,
+        MenuSeparator = 59 => MENU_SEPARATOR,
+        MessageDialog = 60 => MESSAGE_DIALOG,
+        MonthGrid = 61 => MONTH_GRID,
+        Page = 62 => PAGE,
+        PageFooter = 63 => PAGE_FOOTER,
+        PageHeader = 64 => PAGE_HEADER,
         PageIndicator = 65 => PAGE_INDICATOR,
-        Pane = 66,
-        Path = 67,
-        PathView = 68,
-        PathViewOption = 69,
-        PopupWindow = 70,
-        ProgressFill = 71,
-        ProgressIndicator = 72,
-        ProgressTrack = 73,
-        RadioButton = 74,
-        RadioGroup = 75,
-        RangeLowerHandle = 76,
-        RangeSlider = 77,
-        RangeUpperHandle = 78,
-        Rectangle = 79,
-        RoundButton = 80,
-        Row = 81,
-        ScaleRotateGestureHandler = 82,
-        ScrollBar = 83,
-        ScrollIndicator = 84,
-        ScrollTrack = 85,
-        ScrollThumb = 86,
-        ScrollView = 87,
-        SearchField = 88,
-        SelectionEndHandle = 89,
-        SelectionStartHandle = 90,
-        SecondaryWindow = 91,
-        SectionHeader = 92,
+        Pane = 66 => PANE,
+        Path = 67 => PATH,
+        PathView = 68 => PATH_VIEW,
+        PathViewOption = 69 => PATH_VIEW_OPTION,
+        PopupWindow = 70 => POPUP_WINDOW,
+        ProgressFill = 71 => PROGRESS_FILL,
+        ProgressIndicator = 72 => PROGRESS_INDICATOR,
+        ProgressTrack = 73 => PROGRESS_TRACK,
+        RadioButton = 74 => RADIO_BUTTON,
+        RadioGroup = 75 => RADIO_GROUP,
+        RangeLowerHandle = 76 => RANGE_LOWER_HANDLE,
+        RangeSlider = 77 => RANGE_SLIDER,
+        RangeUpperHandle = 78 => RANGE_UPPER_HANDLE,
+        Rectangle = 79 => RECTANGLE,
+        RoundButton = 80 => ROUND_BUTTON,
+        Row = 81 => ROW,
+        ScaleRotateGestureHandler = 82 => SCALE_ROTATE_GESTURE_HANDLER,
+        ScrollBar = 83 => SCROLL_BAR,
+        ScrollIndicator = 84 => SCROLL_INDICATOR,
+        ScrollTrack = 85 => SCROLL_TRACK,
+        ScrollThumb = 86 => SCROLL_THUMB,
+        ScrollView = 87 => SCROLL_VIEW,
+        SearchField = 88 => SEARCH_FIELD,
+        SelectionEndHandle = 89 => SELECTION_END_HANDLE,
+        SelectionStartHandle = 90 => SELECTION_START_HANDLE,
+        SecondaryWindow = 91 => SECONDARY_WINDOW,
+        SectionHeader = 92 => SECTION_HEADER,
         Shortcut = 93 => SHORTCUT,
-        Slider = 94,
-        SliderHandle = 95,
-        SpinBox = 96,
-        SpinDownIndicator = 97,
-        SpinUpIndicator = 98,
-        Spinner = 99,
-        SplitHandle = 100,
-        SplitView = 101,
-        StackItem = 102,
-        StackLayout = 103,
+        Slider = 94 => SLIDER,
+        SliderHandle = 95 => SLIDER_HANDLE,
+        SpinBox = 96 => SPIN_BOX,
+        SpinDownIndicator = 97 => SPIN_DOWN_INDICATOR,
+        SpinUpIndicator = 98 => SPIN_UP_INDICATOR,
+        Spinner = 99 => SPINNER,
+        SplitHandle = 100 => SPLIT_HANDLE,
+        SplitView = 101 => SPLIT_VIEW,
+        StackItem = 102 => STACK_ITEM,
+        StackLayout = 103 => STACK_LAYOUT,
         StackPage = 104 => STACK_PAGE,
         StackView = 105 => STACK_VIEW,
-        StandardButton = 106,
-        StandardListView = 107,
-        StandardTableView = 108,
-        StyledText = 109,
-        SwipeContent = 110,
-        SwipeDelegate = 111,
-        SwipeGestureHandler = 112,
-        SwipeLeft = 113,
-        SwipePage = 114,
-        SwipeRight = 115,
-        SwipeView = 116,
-        Switch = 117,
-        SwitchThumb = 118,
-        SystemTrayIcon = 119,
-        Tab = 120,
-        TabBar = 121,
-        TabButton = 122,
-        TabWidget = 123,
-        TableCell = 124,
-        TableColumn = 125,
-        TableRow = 126,
-        TableView = 127,
-        Text = 128,
-        TextArea = 129,
-        TextEdit = 130,
-        TextInput = 131,
-        TimePicker = 132,
-        TimePickerPopup = 133,
+        StandardButton = 106 => STANDARD_BUTTON,
+        StandardListView = 107 => STANDARD_LIST_VIEW,
+        StandardTableView = 108 => STANDARD_TABLE_VIEW,
+        StyledText = 109 => STYLED_TEXT,
+        SwipeContent = 110 => SWIPE_CONTENT,
+        SwipeDelegate = 111 => SWIPE_DELEGATE,
+        SwipeGestureHandler = 112 => SWIPE_GESTURE_HANDLER,
+        SwipeLeft = 113 => SWIPE_LEFT,
+        SwipePage = 114 => SWIPE_PAGE,
+        SwipeRight = 115 => SWIPE_RIGHT,
+        SwipeView = 116 => SWIPE_VIEW,
+        Switch = 117 => SWITCH,
+        SwitchThumb = 118 => SWITCH_THUMB,
+        SystemTrayIcon = 119 => SYSTEM_TRAY_ICON,
+        Tab = 120 => TAB,
+        TabBar = 121 => TAB_BAR,
+        TabButton = 122 => TAB_BUTTON,
+        TabWidget = 123 => TAB_WIDGET,
+        TableCell = 124 => TABLE_CELL,
+        TableColumn = 125 => TABLE_COLUMN,
+        TableRow = 126 => TABLE_ROW,
+        TableView = 127 => TABLE_VIEW,
+        Text = 128 => TEXT,
+        TextArea = 129 => TEXT_AREA,
+        TextEdit = 130 => TEXT_EDIT,
+        TextInput = 131 => TEXT_INPUT,
+        TimePicker = 132 => TIME_PICKER,
+        TimePickerPopup = 133 => TIME_PICKER_POPUP,
         Timer = 134 => TIMER,
         FrameAnimation = 135 => FRAME_ANIMATION,
-        ToggleIndicator = 136,
-        ToolBar = 137,
-        ToolButton = 138,
-        ToolSeparator = 139,
-        Tooltip = 140,
-        TouchArea = 141,
-        TreeCell = 142,
-        TreeDisclosure = 143,
-        TreeRow = 144,
-        TreeView = 145,
-        Tumbler = 146,
-        TumblerOption = 147,
-        VerticalBox = 148,
-        DynamicContainer = 149,
-        VerticalLayout = 150,
-        WeekNumberColumn = 151,
-        WheelHandler = 152,
-        Window = 153,
-        WindowMoveArea = 154,
-        Repeater3D = 155,
-        Loader3D = 156,
-        Node3D = 157,
-        Model3D = 158,
-        Camera3D = 159,
-        Item2D = 160,
-        Light3D = 161,
-        ReflectionProbe3D = 162,
-        RigidBody3D = 163,
-        CollisionShape3D = 164,
-        PhysicsJoint3D = 165,
-        ParticleSystem3D = 166,
-        ParticleEmitter3D = 167,
-        ParticleAffector3D = 168,
-        CharacterController3D = 169,
-        Trigger3D = 170,
-        FogVolume3D = 171,
-        SectionPlane3D = 172,
-        Path3D = 173,
-        PathFollower3D = 174,
-        Decal3D = 175,
-        PlanarReflection3D = 176,
+        ToggleIndicator = 136 => TOGGLE_INDICATOR,
+        ToolBar = 137 => TOOL_BAR,
+        ToolButton = 138 => TOOL_BUTTON,
+        ToolSeparator = 139 => TOOL_SEPARATOR,
+        Tooltip = 140 => TOOLTIP,
+        TouchArea = 141 => TOUCH_AREA,
+        TreeCell = 142 => TREE_CELL,
+        TreeDisclosure = 143 => TREE_DISCLOSURE,
+        TreeRow = 144 => TREE_ROW,
+        TreeView = 145 => TREE_VIEW,
+        Tumbler = 146 => TUMBLER,
+        TumblerOption = 147 => TUMBLER_OPTION,
+        VerticalBox = 148 => VERTICAL_BOX,
+        DynamicContainer = 149 => DYNAMIC_CONTAINER,
+        VerticalLayout = 150 => VERTICAL_LAYOUT,
+        WeekNumberColumn = 151 => WEEK_NUMBER_COLUMN,
+        WheelHandler = 152 => WHEEL_HANDLER,
+        Window = 153 => WINDOW,
+        WindowMoveArea = 154 => WINDOW_MOVE_AREA,
+        Repeater3D = 155 => REPEATER_3D,
+        Loader3D = 156 => LOADER_3D,
+        Node3D = 157 => NODE_3D,
+        Model3D = 158 => MODEL_3D,
+        Camera3D = 159 => CAMERA_3D,
+        Item2D = 160 => ITEM_2D,
+        Light3D = 161 => LIGHT_3D,
+        ReflectionProbe3D = 162 => REFLECTION_PROBE_3D,
+        RigidBody3D = 163 => RIGID_BODY_3D,
+        CollisionShape3D = 164 => COLLISION_SHAPE_3D,
+        PhysicsJoint3D = 165 => PHYSICS_JOINT_3D,
+        ParticleSystem3D = 166 => PARTICLE_SYSTEM_3D,
+        ParticleEmitter3D = 167 => PARTICLE_EMITTER_3D,
+        ParticleAffector3D = 168 => PARTICLE_AFFECTOR_3D,
+        CharacterController3D = 169 => CHARACTER_CONTROLLER_3D,
+        Trigger3D = 170 => TRIGGER_3D,
+        FogVolume3D = 171 => FOG_VOLUME_3D,
+        SectionPlane3D = 172 => SECTION_PLANE_3D,
+        Path3D = 173 => PATH_3D,
+        PathFollower3D = 174 => PATH_FOLLOWER_3D,
+        Decal3D = 175 => DECAL_3D,
+        PlanarReflection3D = 176 => PLANAR_REFLECTION_3D,
         GameClock = 177 => GAME_CLOCK,
-        Sprite2D = 178,
-        TileMap2D = 179,
-        Camera2D = 180,
-        Area2D = 181,
+        Sprite2D = 178 => SPRITE_2D,
+        TileMap2D = 179 => TILE_MAP_2D,
+        Camera2D = 180 => CAMERA_2D,
+        Area2D = 181 => AREA_2D,
     ],
     internal [
         CalendarCells,
         Column,
-        ItemDelegate => Button,
-        CheckDelegate => CheckBox,
-        RadioDelegate => RadioButton,
-        SwitchDelegate => Switch,
+        ItemDelegate => Button : ITEM_DELEGATE,
+        CheckDelegate => CheckBox : CHECK_DELEGATE,
+        RadioDelegate => RadioButton : RADIO_DELEGATE,
+        SwitchDelegate => Switch : SWITCH_DELEGATE,
         ScrollBarTrack,
         ScrollBarThumb,
         ColorPlane,
@@ -307,14 +308,8 @@ pub const SPRITE_FRAME_PROPERTIES: &[(&str, Type)] = &[
 
 impl ItemKind {
     pub const fn is_timer(self) -> bool {
-        let mut capabilities = self.declaration().capabilities;
-        while let [cap, rest @ ..] = capabilities {
-            if matches!(cap, crate::item_schema::Capability::Clock) {
-                return true;
-            }
-            capabilities = rest;
-        }
-        false
+        self.declaration()
+            .has(crate::item_schema::Capability::Clock)
     }
 
     pub const fn is_frame_clock(self) -> bool {
@@ -375,7 +370,8 @@ impl ItemKind {
     }
 
     pub const fn is_push_button(self) -> bool {
-        matches!(self, Self::Button | Self::ToolButton | Self::RoundButton)
+        self.declaration()
+            .has(crate::item_schema::Capability::Clickable)
     }
 
     pub const fn is_navigation_group(self) -> bool {
@@ -1120,14 +1116,6 @@ pub const SCENE_NODE_POSE_METHODS: &[SpatialPoseMethod] = &[
     ),
 ];
 
-pub fn spatial_pose_methods(enabled: bool) -> impl Iterator<Item = &'static BuiltinSignature> {
-    enabled
-        .then_some(SCENE_NODE_POSE_METHODS)
-        .into_iter()
-        .flatten()
-        .map(|method| &method.signature)
-}
-
 pub const CAMERA_VIEWPORT_METHODS: &[SpatialPoseMethod] = &[
     spatial_pose_method(
         "map-to-viewport",
@@ -1145,14 +1133,6 @@ pub fn camera_viewport_method(name: &str) -> Option<&'static SpatialPoseMethod> 
     CAMERA_VIEWPORT_METHODS
         .iter()
         .find(|method| method.signature.name == name)
-}
-
-pub fn camera_viewport_methods(enabled: bool) -> impl Iterator<Item = &'static BuiltinSignature> {
-    enabled
-        .then_some(CAMERA_VIEWPORT_METHODS)
-        .into_iter()
-        .flatten()
-        .map(|method| &method.signature)
 }
 
 pub const SCENE_TEXTURE_SIZE_PROPERTIES: [&str; 2] =
@@ -1182,16 +1162,6 @@ pub const SCENE_HIT_TOUCH_METHOD: BuiltinSignature = BuiltinSignature {
     result: None,
     documentation: "Sends a programmatic touch to the 2D surface of a hit with item-input enabled. A hit without an input target cancels the contact. Release on another surface does not activate either control.",
 };
-
-pub fn scene_view_methods(kind: &str) -> impl Iterator<Item = &'static BuiltinSignature> {
-    (kind == "SceneView3D")
-        .then_some(SCENE_VIEW_METHODS)
-        .into_iter()
-        .flatten()
-        .map(|method| &method.signature)
-        .chain((kind == "SceneView3D").then_some(&SCENE_TOUCH_METHOD))
-        .chain((kind == "SceneView3D").then_some(&SCENE_HIT_TOUCH_METHOD))
-}
 
 const COMPONENT_IS_MOUNTED: BuiltinSignature = BuiltinSignature {
     name: "is-mounted",
@@ -1436,8 +1406,6 @@ pub const SCENE_REPEATER_ACCESS_MODES: &[(&str, &str)] = &[
     ),
 ];
 
-pub const SCENE_REPEATER_EVENTS: &[&str] = &["object-added", "object-removed"];
-
 pub fn scene_repeater_event_types(delegate: &str) -> [Type; 2] {
     [Type::Int, Type::Record(format!("{delegate}Handle").into())]
 }
@@ -1468,42 +1436,6 @@ pub const SCENE_LOADER_METHODS: &[BuiltinSignature] = &[
     COMPONENT_CALL,
 ];
 
-pub fn dynamic_component_methods(kind: &str) -> &'static [BuiltinSignature] {
-    match kind {
-        "DynamicContainer" => DYNAMIC_CONTAINER_METHODS,
-        "Repeater3D" => SCENE_REPEATER_METHODS,
-        "Loader3D" => SCENE_LOADER_METHODS,
-        _ => &[],
-    }
-}
-
-/// Public commands accepted by each media object.
-pub fn timer_methods(kind: &str) -> &'static [BuiltinSignature] {
-    if !ItemKind::from_name(kind).is_some_and(ItemKind::is_timer) {
-        return &[];
-    }
-    &[
-        BuiltinSignature {
-            name: "start",
-            parameters: &[],
-            result: None,
-            documentation: "Starts the clock if it is stopped.",
-        },
-        BuiltinSignature {
-            name: "stop",
-            parameters: &[],
-            result: None,
-            documentation: "Stops the clock.",
-        },
-        BuiltinSignature {
-            name: "restart",
-            parameters: &[],
-            result: None,
-            documentation: "Restarts the clock from its initial state.",
-        },
-    ]
-}
-
 pub const CAMERA_2D_METHODS: &[BuiltinSignature] = &[
     BuiltinSignature {
         name: "map-to-world",
@@ -1519,86 +1451,11 @@ pub const CAMERA_2D_METHODS: &[BuiltinSignature] = &[
     },
 ];
 
-pub fn camera_2d_methods(enabled: bool) -> &'static [BuiltinSignature] {
-    if enabled { CAMERA_2D_METHODS } else { &[] }
-}
-
 pub const GAME_ACTION_FIELDS: &[(&str, Type)] = &[("action", Type::String), ("key", Type::String)];
 
 pub const GAMEPAD_CHANGED: &str = "gamepad-changed";
 pub const APPLICATION_STATE_PROPERTY: &str = "application-state";
 pub const APPLICATION_STATE_CHANGED: &str = "application-state-changed";
-pub const GAMEPAD_PARAMETER_NAMES: &[&str] = &[
-    "device",
-    "connected",
-    "left-stick",
-    "right-stick",
-    "buttons",
-    "left-trigger",
-    "right-trigger",
-];
-pub const GAMEPAD_PARAMETER_TYPES: &[Type] = &[
-    Type::Int,
-    Type::Bool,
-    Type::Vector3D,
-    Type::Vector3D,
-    Type::Int,
-    Type::Float,
-    Type::Float,
-];
-
-pub fn game_action_methods(kind: &str) -> &'static [BuiltinSignature] {
-    if kind != "FocusScope" {
-        return &[];
-    }
-    &[
-        BuiltinSignature {
-            name: "action-pressed",
-            parameters: &["action: string"],
-            result: Some("bool"),
-            documentation: "Returns true while any key mapped to the game action is held.",
-        },
-        BuiltinSignature {
-            name: "action-press-count",
-            parameters: &["action: string"],
-            result: Some("int"),
-            documentation: "Counts transitions to pressed, including short taps between simulation ticks.",
-        },
-        BuiltinSignature {
-            name: "action-release-count",
-            parameters: &["action: string"],
-            result: Some("int"),
-            documentation: "Counts transitions to released, including release on losing game input focus.",
-        },
-        BuiltinSignature {
-            name: "action-axis",
-            parameters: &["negative: string", "positive: string"],
-            result: Some("int"),
-            documentation: "Returns −1, 0, or 1 from the two actions. Opposite inputs cancel out.",
-        },
-    ]
-}
-
-pub fn scroll_bar_methods(kind: &str) -> &'static [BuiltinSignature] {
-    if kind != "ScrollBar" {
-        return &[];
-    }
-    &[
-        BuiltinSignature {
-            name: "increase",
-            parameters: &[],
-            result: None,
-            documentation: "Moves toward the logical end by one configured step.",
-        },
-        BuiltinSignature {
-            name: "decrease",
-            parameters: &[],
-            result: None,
-            documentation: "Moves toward the logical start by one configured step.",
-        },
-    ]
-}
-
 pub const VIEWPORT_MOVE_METHODS: &[BuiltinSignature] = &[
     BuiltinSignature {
         name: "scroll-to",
@@ -1620,14 +1477,6 @@ pub const MOVE_NAVIGATION_ITEM: BuiltinSignature = BuiltinSignature {
     result: None,
     documentation: "Moves the original row in the writable navigation model. Indices are zero-based. Selection follows the moved records.",
 };
-
-pub fn navigation_move_methods(kind: &str) -> &'static [BuiltinSignature] {
-    if navigation_move_event(kind).is_some() {
-        &[MOVE_NAVIGATION_ITEM]
-    } else {
-        &[]
-    }
-}
 
 pub fn navigation_move_event(kind: &str) -> Option<&'static str> {
     ItemKind::from_name(kind).and_then(item_navigation_move_event)
@@ -1690,60 +1539,6 @@ pub const SOUND_DISTANCE_MODELS: &[(&str, &str)] = &[
     ("manual", "Use manual-attenuation independently of distance"),
 ];
 
-pub fn media_methods(kind: &str) -> &'static [BuiltinSignature] {
-    match kind {
-        "MediaPlayer" => MEDIA_METHODS,
-        "SoundEffect" => &[
-            BuiltinSignature {
-                name: "play",
-                parameters: &[],
-                result: None,
-                documentation: "Plays the WAV from the start for the configured number of loops, starting when preload is ready.",
-            },
-            BuiltinSignature {
-                name: "stop",
-                parameters: &[],
-                result: None,
-                documentation: "Stops the current playback or cancels a play requested during preload.",
-            },
-        ],
-        _ => &[],
-    }
-}
-
-const MEDIA_METHODS: &[BuiltinSignature] = &[
-    BuiltinSignature {
-        name: "go-live",
-        parameters: &[],
-        result: None,
-        documentation: "Jumps to the current HLS live edge and starts playback.",
-    },
-    BuiltinSignature {
-        name: "stop",
-        parameters: &[],
-        result: None,
-        documentation: "Stops playback and rewinds seekable media.",
-    },
-    BuiltinSignature {
-        name: "play",
-        parameters: &[],
-        result: None,
-        documentation: "Starts or resumes playback. After the end, starts again from the beginning.",
-    },
-    BuiltinSignature {
-        name: "pause",
-        parameters: &[],
-        result: None,
-        documentation: "Pauses audio and video at the current playback position.",
-    },
-    BuiltinSignature {
-        name: "seek",
-        parameters: &["position: float"],
-        result: None,
-        documentation: "Seeks to a position in seconds and preserves whether playback was paused.",
-    },
-];
-
 pub const TEXT_SELECTION_PROPERTIES: &[&str] = &[
     "cursor-offset",
     "selection-start-offset",
@@ -1769,102 +1564,6 @@ pub fn text_selection_kind(kind: &str) -> bool {
 
 pub fn item_text_selection_kind(kind: ItemKind) -> bool {
     item_text_editor(kind) || kind == ItemKind::StyledText
-}
-
-pub fn text_editor_methods(kind: &str) -> &'static [BuiltinSignature] {
-    const METHODS: &[BuiltinSignature] = &[
-        BuiltinSignature {
-            name: "select-all",
-            parameters: &[],
-            result: None,
-            documentation: "Selects all text in the focused editor.",
-        },
-        BuiltinSignature {
-            name: "select-word",
-            parameters: &[],
-            result: None,
-            documentation: "Selects the Unicode word segment at the caret. Password fields select the entire value.",
-        },
-        BuiltinSignature {
-            name: "clear-selection",
-            parameters: &[],
-            result: None,
-            documentation: "Collapses the selection at the caret.",
-        },
-        BuiltinSignature {
-            name: "set-selection-offsets",
-            parameters: &["anchor: int", "focus: int"],
-            result: None,
-            documentation: "Sets the anchor and caret in UTF-8 bytes, clamped to grapheme boundaries.",
-        },
-        BuiltinSignature {
-            name: "copy",
-            parameters: &[],
-            result: None,
-            documentation: "Copies selected text to the clipboard. Password fields do not copy text.",
-        },
-        BuiltinSignature {
-            name: "undo",
-            parameters: &[],
-            result: None,
-            documentation: "Undoes the last committed text edit.",
-        },
-        BuiltinSignature {
-            name: "redo",
-            parameters: &[],
-            result: None,
-            documentation: "Restores the last undone text edit.",
-        },
-        BuiltinSignature {
-            name: "cut",
-            parameters: &[],
-            result: None,
-            documentation: "Copies the selection to the clipboard and removes it from a writable field.",
-        },
-        BuiltinSignature {
-            name: "paste",
-            parameters: &[],
-            result: None,
-            documentation: "Inserts clipboard text, replacing any selection.",
-        },
-        BuiltinSignature {
-            name: "insert-text",
-            parameters: &["offset: int", "text: string"],
-            result: None,
-            documentation: "Queues an undoable insertion at a UTF-8 byte offset.",
-        },
-        BuiltinSignature {
-            name: "replace-text",
-            parameters: &["start: int", "end: int", "text: string"],
-            result: None,
-            documentation: "Queues an undoable replacement between two UTF-8 byte offsets.",
-        },
-        BuiltinSignature {
-            name: "remove-text",
-            parameters: &["start: int", "end: int"],
-            result: None,
-            documentation: "Queues an undoable removal between two UTF-8 byte offsets.",
-        },
-        BuiltinSignature {
-            name: "append-text",
-            parameters: &["text: string"],
-            result: None,
-            documentation: "Queues an undoable insertion at the end of the editor's current text.",
-        },
-        BuiltinSignature {
-            name: "clear-text",
-            parameters: &[],
-            result: None,
-            documentation: "Queues an undoable removal of all text.",
-        },
-    ];
-    if kind == "StyledText" {
-        &METHODS[..5]
-    } else if text_editor(kind) {
-        METHODS
-    } else {
-        &[]
-    }
 }
 
 /// Bindings used by a text editor's final submission status.
@@ -4705,28 +4404,6 @@ pub fn spatial_physics_parents(kind: &str) -> &'static [&'static str] {
     }
 }
 
-pub const PHYSICS_TRANSITION_EVENTS: &[&str] = &[
-    "trigger-entered",
-    "trigger-exited",
-    "contact-entered",
-    "contact-exited",
-    "body-contact",
-    "entered-trigger-body",
-    "exited-trigger-body",
-    "shape-hit",
-];
-
-pub const AREA_2D_EVENTS: &[&str] = &["area-entered", "area-exited", "area-crossed"];
-pub const AREA_2D_CROSSING_PARAMETERS: &[Type] = &[Type::String, Type::Int, Type::Float];
-
-pub fn area_2d_crossing_parameters(
-    kind: &str,
-    event: &str,
-    arity: usize,
-) -> Option<&'static [Type]> {
-    (kind == "Area2D" && event == "area-crossed" && arity == AREA_2D_CROSSING_PARAMETERS.len())
-        .then_some(AREA_2D_CROSSING_PARAMETERS)
-}
 pub const AREA_2D_OCCUPANCY_FIELDS: &[(&str, Type)] = &[
     ("overlap-count", Type::Int),
     ("overlap-handles", Type::IntList),
@@ -4751,204 +4428,16 @@ pub const AREA_2D_SHAPES: &[(&str, &str)] = &[
 ];
 
 pub fn area_2d_event(kind: ItemKind, name: &str) -> bool {
-    kind == ItemKind::Area2D && AREA_2D_EVENTS.contains(&name)
+    kind.declaration()
+        .event(name)
+        .is_some_and(|decl| decl.route == crate::item_schema::EventRoute::Area)
+}
+pub fn spatial_physics_event(kind: ItemKind, name: &str) -> bool {
+    kind.declaration()
+        .event(name)
+        .is_some_and(|decl| decl.route == crate::item_schema::EventRoute::Spatial)
 }
 
-pub fn spatial_physics_event(kind: ItemKind, event: &str) -> bool {
-    match event {
-        "shape-hit" => kind == ItemKind::CharacterController3D,
-        "trigger-entered" | "trigger-exited" => {
-            matches!(kind, ItemKind::RigidBody3D | ItemKind::Trigger3D)
-        }
-        "contact-entered"
-        | "contact-exited"
-        | "body-contact"
-        | "entered-trigger-body"
-        | "exited-trigger-body" => matches!(
-            kind,
-            ItemKind::RigidBody3D | ItemKind::CharacterController3D
-        ),
-        _ => false,
-    }
-}
-
-pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
-    "lod-switch",
-    "lod-camera",
-    "lod-fade-distance",
-    "lod-min-distance",
-    "lod-max-size",
-    "lod-of",
-    "lod-bias",
-    "camera-lod-bias",
-    "frustum-culling",
-    "material-variant",
-    "imported-camera-overrides",
-    "imported-light-overrides",
-    "animation-layers",
-    "animation-node-overrides",
-    "skin-joints",
-    "parent-node",
-    "look-at",
-    "look-at-up",
-    "look-at-point",
-    "path-points",
-    "closed",
-    "interpolation",
-    "path",
-    "progress",
-    "orient-to-path",
-    "path-up",
-    "sweep-profile",
-    "sweep-width",
-    "sweep-up",
-    "sweep-sides",
-    "sweep-capped",
-    "decal-target",
-    "reflection-clip-bias",
-    "normal-angle",
-    "surface-offset",
-    "camera-kind",
-    "camera-fov-axis",
-    "orthographic-width",
-    "camera-left",
-    "camera-right",
-    "camera-bottom",
-    "camera-top",
-    "camera-clip-normal",
-    "camera-projection",
-    "camera-clip-space",
-    "camera-reverse-depth",
-    "time",
-    "body-kind",
-    "target-position",
-    "target-orientation",
-    "target-pivot",
-    "is-kinematic",
-    "gravity-enabled",
-    "gravity-scale",
-    "linear-damping",
-    "angular-damping",
-    "linear-axis-lock",
-    "angular-axis-lock",
-    "segment-height",
-    "movement",
-    "gravity",
-    "mid-air-control",
-    "inherit-platform-velocity",
-    "wall-slide-speed",
-    "wall-jump-speed",
-    "wall-jump-lock-seconds",
-    "air-jumps",
-    "air-jump-speed",
-    "step-height",
-    "snap-distance",
-    "max-slope",
-    "push-mass",
-    "report-hits",
-    "mass",
-    "mass-mode",
-    "physics-material",
-    "filter-group",
-    "filter-ignore-groups",
-    "simulation-enabled",
-    "send-contact-reports",
-    "receive-contact-reports",
-    "send-trigger-reports",
-    "receive-trigger-reports",
-    "center-of-mass-position",
-    "center-of-mass-orientation",
-    "inertia-tensor",
-    "inertia-matrix",
-    "friction",
-    "restitution",
-    "shape",
-    "size",
-    "normal",
-    "cap-color",
-    "joint-kind",
-    "first",
-    "second",
-    "first-anchor",
-    "second-anchor",
-    "first-rotation",
-    "second-rotation",
-    "min",
-    "max",
-    "position",
-    "pivot",
-    "orientation",
-    "scale",
-    "visible",
-    "opacity",
-    "layers",
-    "mesh",
-    "mesh-asset",
-    "scene-model",
-    "color",
-    "pickable",
-    "casts-shadow",
-    "receives-shadow",
-    "collidable",
-    "trigger",
-    "field-of-view",
-    "near-clip",
-    "far-clip",
-    "orthographic-height",
-    "units-per-pixel",
-    "billboard-mode",
-    "panel-origin",
-    "controller-input",
-    "material",
-    "material-slots",
-    "kind",
-    "intensity",
-    "range",
-    "inner-angle",
-    "outer-angle",
-    "box-size",
-    "box-offset",
-    "clear-color",
-    "capture-skybox",
-    "capture-sections",
-    "capture-size",
-    "density",
-    "capture-revision",
-    "time-slicing",
-    "refresh-mode",
-    "parallax-correction",
-    "texture",
-    "source",
-    "debug-view",
-    "casts-reflections",
-    "receives-reflections",
-    "geometry",
-    "instance-table",
-    "instance-start-index",
-    "random-instances",
-    "instance-of",
-    "instance-root",
-    "instance-template",
-    "instance-data",
-    "instance-shadow-bounds-min",
-    "instance-shadow-bounds-max",
-    "instancing-lod-min",
-    "instancing-lod-max",
-    "instancing-lod-factor",
-    "instance-count-override",
-    "instance-depth-sorting",
-    "instance-has-transparency",
-    "animation",
-    "animation-time",
-    "animation-loop",
-    "animation-to",
-    "animation-to-time",
-    "animation-to-loop",
-    "animation-blend",
-    "morph-weights",
-];
-
-/// Viewport properties that can be supplied by a reusable environment.
 pub const SCENE_ENVIRONMENT_FIELDS: &[(&str, Type)] = &[
     ("scene-background", Type::Color),
     ("depth-test", Type::Bool),
@@ -4977,339 +4466,6 @@ pub const SCENE_ENVIRONMENT_FIELDS: &[(&str, Type)] = &[
     ("scene-exposure", Type::Float),
     ("scene-tone-map", Type::SceneToneMap),
 ];
-
-fn spatial_model_render_property(name: &str) -> bool {
-    matches!(
-        name,
-        "lightmap" | "bake-role" | "depth-bias" | "motion-vector-enabled" | "motion-vector-scale"
-    ) || name.starts_with("lightmap-")
-        || name.starts_with("model-blend-")
-}
-
-pub fn spatial_property_names() -> impl Iterator<Item = &'static str> {
-    SPATIAL_PROPERTY_NAMES.iter().copied().chain(
-        SCENE_PARTICLE_FIELDS
-            .iter()
-            .chain(SCENE_PARTICLE_OPTIONAL_FIELDS)
-            .chain(SCENE_PARTICLE_AFFECTOR_FIELDS)
-            .chain(SCENE_PARTICLE_AFFECTOR_OPTIONAL_FIELDS)
-            .chain(
-                SCENE_OBJECT_OPTIONAL_FIELDS
-                    .iter()
-                    .filter(|(name, _)| spatial_model_render_property(name)),
-            )
-            .chain(
-                SCENE_LIGHT_OPTIONAL_FIELDS
-                    .iter()
-                    .filter(|(name, _)| *name != "parent"),
-            )
-            .chain(
-                SCENE_FOG_VOLUME_OPTIONAL_FIELDS
-                    .iter()
-                    .filter(|(name, _)| name.starts_with("fog-")),
-            )
-            .map(|(name, _)| *name),
-    )
-}
-
-pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
-    if matches!(
-        kind,
-        ItemKind::RigidBody3D | ItemKind::Trigger3D | ItemKind::CharacterController3D
-    ) {
-        match name {
-            "simulation-enabled" => return Some(Type::Bool),
-            "filter-group" | "filter-ignore-groups" => return Some(Type::Int),
-            "physics-material" if kind != ItemKind::Trigger3D => {
-                return Some(Type::Record("PhysicsMaterial3D".into()));
-            }
-            "send-contact-reports"
-            | "receive-contact-reports"
-            | "send-trigger-reports"
-            | "receive-trigger-reports"
-                if kind != ItemKind::Trigger3D =>
-            {
-                return Some(Type::Bool);
-            }
-            _ => {}
-        }
-    }
-    if kind.is_spatial_visual() {
-        match name {
-            "parent-node" | "look-at" => return Some(Type::String),
-            "lod-min-distance" => return Some(Type::Float),
-            "look-at-point" => return Some(Type::Point3D),
-            "look-at-up" => return Some(Type::Vector3D),
-            _ => {}
-        }
-    }
-    let transform = || match name {
-        "position" | "pivot" => Some(Type::Point3D),
-        "orientation" => Some(Type::Quaternion3D),
-        "scale" => Some(Type::Vector3D),
-        "visible" => Some(Type::Bool),
-        "layers" => Some(Type::Int),
-        _ => None,
-    };
-    match kind {
-        ItemKind::ParticleSystem3D => {
-            return match name {
-                "time" => Some(Type::Float),
-                "enabled" => Some(Type::Bool),
-                "seed" => Some(Type::Int),
-                "particle-emitters" => Some(Type::RecordList("ParticleEmitter3D".into())),
-                "particle-affectors" => Some(Type::RecordList("ParticleAffector3D".into())),
-                _ => transform(),
-            };
-        }
-        ItemKind::ParticleEmitter3D | ItemKind::ParticleAffector3D => {
-            let (required, optional) = if kind == ItemKind::ParticleEmitter3D {
-                (SCENE_PARTICLE_FIELDS, SCENE_PARTICLE_OPTIONAL_FIELDS)
-            } else {
-                (
-                    SCENE_PARTICLE_AFFECTOR_FIELDS,
-                    SCENE_PARTICLE_AFFECTOR_OPTIONAL_FIELDS,
-                )
-            };
-            return transform().or_else(|| {
-                required
-                    .iter()
-                    .chain(optional)
-                    .find_map(|(property, ty)| (*property == name).then(|| ty.clone()))
-            });
-        }
-        ItemKind::RigidBody3D => {
-            return Some(match name {
-                "body-kind" | "mass-mode" => Type::String,
-                "position" | "target-position" | "center-of-mass-position" => Type::Point3D,
-                "orientation" | "target-orientation" | "center-of-mass-orientation" => {
-                    Type::Quaternion3D
-                }
-                "inertia-tensor" | "target-pivot" => Type::Vector3D,
-                "inertia-matrix" => Type::Record("PhysicsInertiaMatrix".into()),
-                "visible" | "gravity-enabled" | "is-kinematic" => Type::Bool,
-                "mass" | "density" | "friction" | "restitution" | "gravity-scale"
-                | "linear-damping" | "angular-damping" => Type::Float,
-                "linear-axis-lock" | "angular-axis-lock" => Type::Int,
-                _ => return None,
-            });
-        }
-        ItemKind::Trigger3D => {
-            return Some(match name {
-                "position" => Type::Point3D,
-                "orientation" => Type::Quaternion3D,
-                "visible" => Type::Bool,
-                _ => return None,
-            });
-        }
-        ItemKind::CharacterController3D => {
-            return Some(match name {
-                "position" => Type::Point3D,
-                "air-jumps" => Type::Int,
-                "movement" | "gravity" => Type::Vector3D,
-                "visible" | "mid-air-control" | "inherit-platform-velocity" | "report-hits" => {
-                    Type::Bool
-                }
-                "radius"
-                | "segment-height"
-                | "step-height"
-                | "snap-distance"
-                | "max-slope"
-                | "push-mass"
-                | "wall-slide-speed"
-                | "wall-jump-speed"
-                | "air-jump-speed"
-                | "wall-jump-lock-seconds" => Type::Float,
-                _ => return None,
-            });
-        }
-        ItemKind::CollisionShape3D => {
-            return Some(match name {
-                "shape" | "mesh" => Type::String,
-                "position" => Type::Point3D,
-                "orientation" => Type::Quaternion3D,
-                "size" => Type::Vector3D,
-                "visible" => Type::Bool,
-                _ => return None,
-            });
-        }
-        ItemKind::PhysicsJoint3D => {
-            return Some(match name {
-                "joint-kind" | "first" | "second" => Type::String,
-                "first-anchor" | "second-anchor" => Type::Point3D,
-                "first-rotation" | "second-rotation" => Type::Vector3D,
-                "min" | "max" => Type::Float,
-                "visible" => Type::Bool,
-                _ => return None,
-            });
-        }
-        kind if !kind.is_spatial() => return None,
-        _ => {}
-    }
-    Some(match name {
-        "position" | "pivot" => Type::Point3D,
-        "orientation" => Type::Quaternion3D,
-        "scale" => Type::Vector3D,
-        "visible" => Type::Bool,
-        "opacity" => Type::Float,
-        "layers" => Type::Int,
-        "lod-switch" | "collidable" | "trigger"
-            if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) =>
-        {
-            Type::Bool
-        }
-        "lod-camera" if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) => Type::String,
-        "lod-fade-distance" | "lod-bias"
-            if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) =>
-        {
-            Type::Float
-        }
-        "lod-of" if kind == ItemKind::Model3D => Type::String,
-        "lod-max-size" if kind == ItemKind::Model3D => Type::Length,
-        "camera-lod-bias" if matches!(kind, ItemKind::Camera3D | ItemKind::Model3D) => Type::Float,
-        "frustum-culling" if kind == ItemKind::Camera3D => Type::Bool,
-        name if kind == ItemKind::Model3D && spatial_model_render_property(name) => {
-            return SCENE_OBJECT_OPTIONAL_FIELDS
-                .iter()
-                .find_map(|(field, ty)| (*field == name).then(|| ty.clone()));
-        }
-        "scene-model" if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) => Type::SceneModel3D,
-        "mesh" if kind == ItemKind::Model3D => Type::String,
-        "mesh-asset" if kind == ItemKind::Model3D => Type::MeshAsset3D,
-        "material-variant" if kind == ItemKind::Model3D => Type::String,
-        "imported-camera-overrides" if kind == ItemKind::Model3D => {
-            Type::RecordList("ImportedCameraOverride3D".into())
-        }
-        "imported-light-overrides" if kind == ItemKind::Model3D => {
-            Type::RecordList("ImportedLightOverride3D".into())
-        }
-        "geometry" if kind == ItemKind::Model3D => Type::Record("SceneGeometry3D".into()),
-        "animation-layers" if kind == ItemKind::Model3D => {
-            Type::RecordList("SceneAnimationLayer3D".into())
-        }
-        "animation-node-overrides" if kind == ItemKind::Model3D => {
-            Type::RecordList("SceneAnimationNodeOverride3D".into())
-        }
-        "skin-joints" if kind == ItemKind::Model3D => Type::RecordList("SceneSkinJoint3D".into()),
-        "morph-weights" if kind == ItemKind::Model3D => Type::Record("SceneMorphWeights3D".into()),
-        "instance-of" | "instance-root" if kind == ItemKind::Model3D => Type::String,
-        "instance-template" if kind == ItemKind::Model3D => Type::Bool,
-        "instance-data" if kind == ItemKind::Model3D => Type::Record("SceneInstanceData3D".into()),
-        "instance-shadow-bounds-min" | "instance-shadow-bounds-max"
-            if kind == ItemKind::Model3D =>
-        {
-            Type::Vector3D
-        }
-        "instancing-lod-min" | "instancing-lod-max" | "instancing-lod-factor"
-            if kind == ItemKind::Model3D =>
-        {
-            Type::Float
-        }
-        "random-instances" if kind == ItemKind::Model3D => {
-            Type::Record("SceneRandomInstanceSettings3D".into())
-        }
-        "instance-table" if kind == ItemKind::Model3D => Type::InstanceTable3D,
-        "instance-start-index" | "instance-count-override" if kind == ItemKind::Model3D => {
-            Type::Int
-        }
-        "instance-depth-sorting"
-        | "instance-has-transparency"
-        | "animation-loop"
-        | "animation-to-loop"
-            if kind == ItemKind::Model3D =>
-        {
-            Type::Bool
-        }
-        "animation" | "animation-to" if kind == ItemKind::Model3D => Type::String,
-        "animation-time" | "animation-to-time" | "animation-blend" if kind == ItemKind::Model3D => {
-            Type::Float
-        }
-        "material" | "material-slots" if kind == ItemKind::Model3D => {
-            Type::Record("SceneMaterial3D".into())
-        }
-        "color" if matches!(kind, ItemKind::Model3D | ItemKind::Light3D) => Type::Color,
-        "pickable" | "receives-shadow" | "casts-reflections" | "receives-reflections"
-            if kind == ItemKind::Model3D =>
-        {
-            Type::Bool
-        }
-        "casts-shadow" if matches!(kind, ItemKind::Model3D | ItemKind::Light3D) => Type::Bool,
-        "kind" if kind == ItemKind::Light3D => Type::String,
-        "range" | "inner-angle" | "outer-angle" if kind == ItemKind::Light3D => Type::Float,
-        "intensity" if matches!(kind, ItemKind::Light3D | ItemKind::ReflectionProbe3D) => {
-            Type::Float
-        }
-        "box-size" | "box-offset" if kind == ItemKind::ReflectionProbe3D => Type::Vector3D,
-        "capture-size" | "capture-revision" if kind == ItemKind::ReflectionProbe3D => Type::Int,
-        "clear-color" if kind == ItemKind::ReflectionProbe3D => Type::Color,
-        "capture-skybox" | "capture-sections" | "parallax-correction" | "debug-view"
-            if kind == ItemKind::ReflectionProbe3D =>
-        {
-            Type::Bool
-        }
-        "source" | "texture" | "refresh-mode" | "time-slicing"
-            if kind == ItemKind::ReflectionProbe3D =>
-        {
-            Type::String
-        }
-        name if kind == ItemKind::Camera3D && SCENE_CAMERA_LENS_FLOATS.contains(&name) => {
-            Type::Float
-        }
-        "camera-kind" | "camera-fov-axis" | "camera-clip-space" if kind == ItemKind::Camera3D => {
-            Type::String
-        }
-        "camera-clip-normal" if kind == ItemKind::Camera3D => Type::Vector3D,
-        "camera-reverse-depth" if kind == ItemKind::Camera3D => Type::Bool,
-        "camera-projection" if kind == ItemKind::Camera3D => {
-            Type::Record("CameraProjection3D".into())
-        }
-        "path-points" if kind == ItemKind::Path3D => Type::RecordList("PathWaypoint3D".into()),
-        "closed" | "debug-view" | "sweep-capped" | "pickable" | "casts-shadow"
-        | "receives-shadow"
-            if kind == ItemKind::Path3D =>
-        {
-            Type::Bool
-        }
-        "sweep-profile" if kind == ItemKind::Path3D => Type::String,
-        "sweep-width" if kind == ItemKind::Path3D => Type::Float,
-        "sweep-up" if kind == ItemKind::Path3D => Type::Vector3D,
-        "sweep-sides" if kind == ItemKind::Path3D => Type::Int,
-        "material" if kind == ItemKind::Path3D => Type::Record("SceneMaterial3D".into()),
-        "color" if kind == ItemKind::Path3D => Type::Color,
-        "interpolation" if kind == ItemKind::Path3D => Type::String,
-        "reflection-clip-bias" if kind == ItemKind::PlanarReflection3D => Type::Float,
-        "decal-target" if kind == ItemKind::Decal3D => Type::String,
-        "size" if kind == ItemKind::Decal3D => Type::Vector3D,
-        "normal-angle" | "surface-offset" if kind == ItemKind::Decal3D => Type::Float,
-        "color" if kind == ItemKind::Decal3D => Type::Color,
-        "material" if kind == ItemKind::Decal3D => Type::Record("SceneMaterial3D".into()),
-        "path" if kind == ItemKind::PathFollower3D => Type::String,
-        "progress" if kind == ItemKind::PathFollower3D => Type::Float,
-        "orient-to-path" if kind == ItemKind::PathFollower3D => Type::Bool,
-        "path-up" if kind == ItemKind::PathFollower3D => Type::Vector3D,
-        "scope" if kind == ItemKind::SectionPlane3D => Type::String,
-        "normal" if kind == ItemKind::SectionPlane3D => Type::Vector3D,
-        "cap-color" if kind == ItemKind::SectionPlane3D => Type::Color,
-        "size" if kind == ItemKind::FogVolume3D => Type::Vector3D,
-        "density" if kind == ItemKind::FogVolume3D => Type::Float,
-        "color" if kind == ItemKind::FogVolume3D => Type::Color,
-        name if kind == ItemKind::FogVolume3D && name.starts_with("fog-") => {
-            return SCENE_FOG_VOLUME_OPTIONAL_FIELDS
-                .iter()
-                .find_map(|(field, ty)| (*field == name).then(|| ty.clone()));
-        }
-        "units-per-pixel" if kind == ItemKind::Item2D => Type::Float,
-        "billboard-mode" if kind == ItemKind::Item2D => Type::String,
-        "panel-origin" if kind == ItemKind::Item2D => Type::Point2D,
-        "controller-input" | "pickable" if kind == ItemKind::Item2D => Type::Bool,
-        name if kind == ItemKind::Light3D && name != "parent" => {
-            return SCENE_LIGHT_OPTIONAL_FIELDS
-                .iter()
-                .find_map(|(field, ty)| (*field == name).then(|| ty.clone()));
-        }
-        _ => return None,
-    })
-}
 
 pub const SCENE_MOUNT_PROPERTIES: &[(&str, Type)] = &[
     ("position", Type::Point3D),

@@ -457,89 +457,9 @@ pub(super) fn focus_target_kind(kind: &str) -> bool {
 }
 
 fn item_focus_target_kind(kind: ItemKind) -> bool {
-    let kind = item_delegate_base(kind).unwrap_or(kind);
-    if kind
-        .declaration()
-        .capabilities
-        .contains(&xrack_syntax::item_schema::Capability::Focusable)
-    {
-        return true;
-    }
-    item_text_input(kind)
-        || kind == ItemKind::StyledText
-        || item_toggle(kind)
-        || matches!(
-            kind,
-            ItemKind::FocusScope
-                | ItemKind::Loader
-                | ItemKind::Button
-                | ItemKind::ToolButton
-                | ItemKind::RoundButton
-                | ItemKind::DelayButton
-                | ItemKind::DialogButton
-                | ItemKind::StandardButton
-                | ItemKind::Slider
-                | ItemKind::ScrollBar
-                | ItemKind::Dial
-                | ItemKind::SpinBox
-                | ItemKind::DoubleSpinBox
-                | ItemKind::ComboBox
-                | ItemKind::Calendar
-                | ItemKind::MonthGrid
-                | ItemKind::RadioButton
-                | ItemKind::RadioGroup
-                | ItemKind::Tab
-                | ItemKind::TabButton
-                | ItemKind::SwipeView
-                | ItemKind::SwipeDelegate
-                | ItemKind::StackView
-                | ItemKind::ListView
-                | ItemKind::GridView
-                | ItemKind::StandardListView
-                | ItemKind::TreeView
-                | ItemKind::TableView
-                | ItemKind::StandardTableView
-                | ItemKind::GroupBox
-                | ItemKind::Expander
-                | ItemKind::Tumbler
-                | ItemKind::PathView
-        )
-}
-
-pub(super) fn item_toggle(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::CheckBox | ItemKind::Switch)
-}
-
-pub(super) fn item_has_font(kind: ItemKind) -> bool {
-    item_text_input(kind)
-        || item_toggle(kind)
-        || matches!(
-            kind,
-            ItemKind::Text
-                | ItemKind::Button
-                | ItemKind::ToolButton
-                | ItemKind::RoundButton
-                | ItemKind::DelayButton
-                | ItemKind::DialogButton
-                | ItemKind::GroupBox
-                | ItemKind::Expander
-                | ItemKind::Dialog
-                | ItemKind::Drawer
-                | ItemKind::TableCell
-                | ItemKind::TreeCell
-                | ItemKind::Tooltip
-                | ItemKind::SpinBox
-                | ItemKind::DoubleSpinBox
-                | ItemKind::ComboBox
-                | ItemKind::RadioButton
-                | ItemKind::RadioGroup
-                | ItemKind::Calendar
-                | ItemKind::DatePickerPopup
-                | ItemKind::Tumbler
-                | ItemKind::PathView
-                | ItemKind::Menu
-                | ItemKind::MenuItem
-        )
+    use xrack_syntax::item_schema::Capability;
+    let declaration = kind.declaration();
+    declaration.has(Capability::Focusable) || declaration.has(Capability::ForwardFocus)
 }
 
 pub(super) fn picker_popup(kind: &str) -> bool {
@@ -554,10 +474,6 @@ pub(super) fn item_picker_popup(kind: ItemKind) -> bool {
             | ItemKind::ColorPickerPopup
             | ItemKind::FontPickerPopup
     )
-}
-
-pub(super) fn item_time_picker(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::TimePicker | ItemKind::TimePickerPopup)
 }
 
 pub(super) fn table_view(kind: &str) -> bool {
@@ -605,30 +521,20 @@ pub fn navigation_active_property(kind: &str, property: &str) -> bool {
 }
 
 pub fn numeric_control_property(kind: &str, property: &str) -> Option<Type> {
-    match (kind, property) {
-        ("Slider" | "Dial" | "DoubleSpinBox", "value")
-        | ("RangeSlider", "lower-value" | "upper-value") => Some(Type::Float),
-        ("SpinBox", "value") => Some(Type::Int),
-        _ => None,
-    }
+    let decl = ItemKind::from_name(kind)?
+        .declaration()
+        .property(property)?;
+    (decl.read == Some(xrack_syntax::item_schema::ReadKind::Committed)).then(|| decl.ty())
 }
 
 pub fn combo_state_property(kind: &str, property: &str) -> Option<Type> {
-    if matches!(kind, "Tumbler" | "PathView") {
-        return match property {
-            "count" | "current-index" => Some(Type::Int),
-            "current-text" | "current-value" => Some(Type::String),
-            _ => None,
-        };
-    }
-    if kind != "ComboBox" {
+    use xrack_syntax::item_schema::{Capability, ReadKind};
+    let decl = ItemKind::from_name(kind)?.declaration();
+    if !decl.has(Capability::ComboPopup) && !decl.has(Capability::WheelChoice) {
         return None;
     }
-    match property {
-        "count" | "current-index" => Some(Type::Int),
-        "current-text" | "current-value" | "edit-text" => Some(Type::String),
-        _ => None,
-    }
+    let field = decl.property(property)?;
+    (field.read == Some(ReadKind::Effective)).then(|| field.ty())
 }
 
 pub fn combo_popup_property(kind: &str, property: &str) -> Option<Type> {

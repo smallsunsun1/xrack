@@ -576,7 +576,11 @@ impl<'a> Index<'a> {
     }
 
     fn choice_value_type(&self, scope: usize) -> Option<Type> {
-        let (Some(mut ty @ Type::Record(_)), _) = self.choice_model_item(scope) else {
+        let item = self.choice_model_item(scope).0;
+        if self.combo_models.contains_key(&scope) && matches!(item, Some(Type::String)) {
+            return Some(Type::String);
+        }
+        let Some(mut ty @ Type::Record(_)) = item else {
             return None;
         };
         let field = self
@@ -3372,11 +3376,6 @@ fn qualified<'a>(
             };
             if matches!(index.scopes[owner].role, Role::Component { .. }) {
                 builtin::receiver(index, owner, kind, in_handler, items);
-            }
-            if matches!(kind, "Loader3D" | "Repeater3D" | "MeshLoader3D") {
-                for (name, ty) in builtins::SCENE_MOUNT_PROPERTIES {
-                    items.add(name, PROPERTY, &ty.name());
-                }
             }
             return;
         };

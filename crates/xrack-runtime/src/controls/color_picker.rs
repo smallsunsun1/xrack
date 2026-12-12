@@ -1,4 +1,5 @@
 use crate::ItemKind;
+use crate::PropertyId as Prop;
 use crate::{
     Brush, Color, DialogRole, GradientStop, InputRoute, Length, Node, Orientation, RangeAction,
     SliderRange, SpinAction, TextVerticalAlignment,
@@ -145,12 +146,12 @@ impl ColorPopupState {
         };
         dialog
             .properties
-            .entry("title")
+            .entry(Prop::TITLE)
             .or_insert_with(|| "Select color".to_owned().into());
         let rgba = draft.color.0.to_be_bytes();
         let show_alpha = dialog.boolean("show-alpha", false);
         let mut picker = Node::new("VerticalLayout", None);
-        picker.properties.insert("spacing", Length(6.0).into());
+        picker.properties.insert(Prop::SPACING, Length(6.0).into());
         let label = if editable_hex {
             draft.hex_text(show_alpha)
         } else {
@@ -163,9 +164,10 @@ impl ColorPopupState {
             hex.properties.insert(HEX, show_alpha.into());
             hex.properties.insert("maximum-length", 9_i64.into());
             if !draft.hex_valid(show_alpha) {
-                hex.properties.insert("border-width", Length(2.0).into());
                 hex.properties
-                    .insert("border-color", Color(0xe45e60ff).into());
+                    .insert(Prop::BORDER_WIDTH, Length(2.0).into());
+                hex.properties
+                    .insert(Prop::BORDER_COLOR, Color(0xe45e60ff).into());
                 hex.properties.insert(
                     "accessible-description",
                     if show_alpha {
@@ -181,24 +183,27 @@ impl ColorPopupState {
         picker.children.push(preview);
         for (channel, label) in NAMES.iter().enumerate().take(channel_count(show_alpha)) {
             let mut row = Node::new("HorizontalLayout", None);
-            row.properties.insert("spacing", Length(8.0).into());
+            row.properties.insert(Prop::SPACING, Length(8.0).into());
 
             let mut caption = Node::new("Text", None);
             caption
                 .properties
-                .insert("text", (*label).to_owned().into());
-            caption.properties.insert("width", Length(62.0).into());
-            caption
-                .properties
-                .insert("vertical-alignment", TextVerticalAlignment::Center.into());
+                .insert(Prop::TEXT, (*label).to_owned().into());
+            caption.properties.insert(Prop::WIDTH, Length(62.0).into());
+            caption.properties.insert(
+                Prop::VERTICAL_ALIGNMENT,
+                TextVerticalAlignment::Center.into(),
+            );
 
             let value = rgba[channel];
             let mut slider = Node::new("Slider", None);
-            slider.properties.insert("value", f64::from(value).into());
-            slider.properties.insert("maximum", 255.0_f64.into());
             slider
                 .properties
-                .insert("horizontal-stretch", 1.0_f64.into());
+                .insert(Prop::VALUE, f64::from(value).into());
+            slider.properties.insert(Prop::MAXIMUM, 255.0_f64.into());
+            slider
+                .properties
+                .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
             slider
                 .properties
                 .insert("__slider-track", channel_gradient(rgba, channel).into());
@@ -207,9 +212,9 @@ impl ColorPopupState {
                 .insert("accessible-name", format!("{label} slider").into());
 
             let mut spin = Node::new("SpinBox", None);
-            spin.properties.insert("value", i64::from(value).into());
-            spin.properties.insert("maximum", 255_i64.into());
-            spin.properties.insert("width", Length(82.0).into());
+            spin.properties.insert(Prop::VALUE, i64::from(value).into());
+            spin.properties.insert(Prop::MAXIMUM, 255_i64.into());
+            spin.properties.insert(Prop::WIDTH, Length(82.0).into());
             spin.properties
                 .insert("accessible-name", (*label).to_owned().into());
 
@@ -233,22 +238,22 @@ impl ColorPopupState {
                 .last_mut()
                 .and_then(|footer| footer.children.get_mut(1))
         {
-            button.properties.insert("enabled", false.into());
+            button.properties.insert(Prop::ENABLED, false.into());
         }
         Ok(())
     }
 
     fn color_plane(&self, hsv: Hsv) -> Node {
         let mut row = Node::new("HorizontalLayout", None);
-        row.properties.insert("height", Length(132.0).into());
-        row.properties.insert("spacing", Length(6.0).into());
+        row.properties.insert(Prop::HEIGHT, Length(132.0).into());
+        row.properties.insert(Prop::SPACING, Length(6.0).into());
 
         let mut plane = Node::new("ColorPlane", None);
         self.0.stamp(&mut plane);
-        plane.properties.insert("height", Length(132.0).into());
+        plane.properties.insert(Prop::HEIGHT, Length(132.0).into());
         plane
             .properties
-            .insert("horizontal-stretch", 1.0_f64.into());
+            .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
         plane.properties.insert("hue", hsv.hue.into());
         plane.properties.insert("saturation", hsv.saturation.into());
         plane.properties.insert("brightness", hsv.value.into());
@@ -270,13 +275,13 @@ impl ColorPopupState {
 
         let mut hue = Node::new("Slider", None);
         self.0.stamp(&mut hue);
-        hue.properties.insert("height", Length(132.0).into());
+        hue.properties.insert(Prop::HEIGHT, Length(132.0).into());
         hue.properties.insert(HUE, true.into());
-        hue.properties.insert("width", Length(44.0).into());
+        hue.properties.insert(Prop::WIDTH, Length(44.0).into());
         hue.properties
-            .insert("orientation", Orientation::Vertical.into());
-        hue.properties.insert("value", hsv.hue.into());
-        hue.properties.insert("maximum", 360.0_f64.into());
+            .insert(Prop::ORIENTATION, Orientation::Vertical.into());
+        hue.properties.insert(Prop::VALUE, hsv.hue.into());
+        hue.properties.insert(Prop::MAXIMUM, 360.0_f64.into());
         hue.properties
             .insert("accessible-name", "Hue".to_owned().into());
         let stops: Vec<_> = (0..=6)
@@ -322,7 +327,7 @@ impl ColorPopupState {
                 }
             }
             (ItemKind::Slider, action)
-                if node.boolean(HUE, false) && node.number("value") == Some(hsv.hue) =>
+                if node.boolean(HUE, false) && node.number(Prop::VALUE) == Some(hsv.hue) =>
             {
                 let Some(hue) = SliderRange::from_node(node).apply(action) else {
                     return false;
@@ -347,7 +352,7 @@ impl ColorPopupState {
         };
         if node.kind != ItemKind::TextInput
             || node.properties.get(HEX) != Some(&show_alpha.into())
-            || node.text("text") != Some(draft.hex_text(show_alpha).as_str())
+            || node.text(Prop::TEXT) != Some(draft.hex_text(show_alpha).as_str())
         {
             return false;
         }
@@ -442,8 +447,8 @@ impl ColorPopupState {
         };
         let mut rgba = draft.color.0.to_be_bytes();
         let displayed = node
-            .number("value")
-            .or_else(|| node.int("value").map(|value| value as f64));
+            .number(Prop::VALUE)
+            .or_else(|| node.int(Prop::VALUE).map(|value| value as f64));
         if channel >= channel_count(show_alpha) || displayed != Some(f64::from(rgba[channel])) {
             return false;
         }
@@ -509,25 +514,29 @@ fn parse_hex(text: &str, show_alpha: bool, alpha: u8) -> Option<Color> {
 
 fn preview(color: Color, label: String, editable: bool) -> Node {
     let mut row = Node::new("HorizontalLayout", None);
-    row.properties.insert("spacing", Length(12.0).into());
-    row.properties.insert("height", Length(32.0).into());
+    row.properties.insert(Prop::SPACING, Length(12.0).into());
+    row.properties.insert(Prop::HEIGHT, Length(32.0).into());
     let mut swatch = Node::new("ColorPreview", None);
-    swatch.properties.insert("color", color.into());
+    swatch.properties.insert(Prop::COLOR, color.into());
     swatch
         .properties
-        .insert("horizontal-stretch", 1.0_f64.into());
-    swatch.properties.insert("min-width", Length(80.0).into());
+        .insert(Prop::HORIZONTAL_STRETCH, 1.0_f64.into());
+    swatch
+        .properties
+        .insert(Prop::MIN_WIDTH, Length(80.0).into());
     let mut hex = Node::new(if editable { "TextInput" } else { "Text" }, None);
-    hex.properties.insert("text", label.into());
-    hex.properties.insert("width", Length(118.0).into());
+    hex.properties.insert(Prop::TEXT, label.into());
+    hex.properties.insert(Prop::WIDTH, Length(118.0).into());
     if editable {
         hex.properties
             .insert("accessible-name", "Hex color".to_owned().into());
         hex.properties
-            .insert("font-family", "monospace".to_owned().into());
+            .insert(Prop::FONT_FAMILY, "monospace".to_owned().into());
     }
-    hex.properties
-        .insert("vertical-alignment", TextVerticalAlignment::Center.into());
+    hex.properties.insert(
+        Prop::VERTICAL_ALIGNMENT,
+        TextVerticalAlignment::Center.into(),
+    );
     row.children.extend([swatch, hex]);
     row
 }

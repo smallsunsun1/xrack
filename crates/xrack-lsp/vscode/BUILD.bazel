@@ -31,7 +31,10 @@ js_test(
 js_library(
     name = "vscode_dependencies",
     visibility = ["//tools:__pkg__"],
-    deps = [":node_modules/vscode-languageclient"],
+    deps = [
+        ":node_modules/jsonc-parser",
+        ":node_modules/vscode-languageclient",
+    ],
 )
 
 rust_binary(
@@ -53,15 +56,31 @@ genrule(
 )
 
 # Package the same sources exercised by the native playthroughs.
+_PREVIEW_GAMES = {
+    "lane-shift": "relay-outpost",
+    "passing-bay": "beacon-relay",
+    "prism-link": "beacon-relay",
+    "switchline": "relay-outpost",
+}
+
+_PREVIEW_EXTRAS = {
+    "prism-link": ["prism-pieces.xr"],
+}
+
+_PREVIEW_FILES = {
+    (game, source): package
+    for game, package in _PREVIEW_GAMES.items()
+    for source in [game + ".xr", game + ".xrtest"] + _PREVIEW_EXTRAS.get(game, [])
+}
+
 [
     expand_template(
-        name = game.replace("-", "_") + "_" + ext,
-        out = "templates/{0}/{0}.{1}".format(game, ext),
+        name = source.replace("-", "_").replace(".", "_"),
+        out = "templates/{}/{}".format(game, source),
         substitutions = {"../../crates/xrack/ui/": "xrack/ui/"},
-        template = "//examples/relay-outpost:{}.{}".format(game, ext),
+        template = "//examples/{}:{}".format(package, source),
     )
-    for game in ["lane-shift", "switchline"]
-    for ext in ["xr", "xrtest"]
+    for (game, source), package in _PREVIEW_FILES.items()
 ]
 
 filegroup(
@@ -80,10 +99,9 @@ filegroup(
         "README.md",
         "preview-host.rs",
         ":xrack_grammar",
-        ":lane_shift_xr",
-        ":lane_shift_xrtest",
-        ":switchline_xr",
-        ":switchline_xrtest",
+    ] + [
+        ":" + source.replace("-", "_").replace(".", "_")
+        for _, source in _PREVIEW_FILES
     ],
     visibility = ["//tools:__pkg__"],
 )
@@ -96,7 +114,7 @@ exports_files(
 [
     js_test(
         name = name + "_test",
-        data = [":vscode_sources"],
+        data = [":vscode_sources"] + ([":node_modules/jsonc-parser"] if name == "game_project" else []),
         entry_point = source,
         patch_node_fs = False,
         tags = ["manual"],

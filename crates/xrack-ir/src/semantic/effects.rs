@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::{item_schema::Capability, item_schema::methods::methods_for};
 
 impl<'a> Scope<'a> {
     pub(super) fn effect_call(&self, call: &ast::Call, current: &str) -> Result<ir::Statement> {
@@ -487,7 +488,7 @@ impl<'a> Scope<'a> {
             if let Some(target) = self.owners.get(owner)
                 && !target.instance
                 && !target.callbacks.contains_key(method)
-                && builtins::scroll_bar_methods(&target.kind)
+                && methods_for(&target.kind, &[Capability::ScrollBar])
                     .iter()
                     .any(|entry| entry.name == method)
             {
@@ -591,9 +592,12 @@ impl<'a> Scope<'a> {
             if let Some(target) = self.owners.get(owner)
                 && !target.instance
                 && !target.callbacks.contains_key(method)
-                && (builtins::text_editor_methods(&target.kind)
-                    .iter()
-                    .any(|editor_method| editor_method.name == method)
+                && (methods_for(
+                    &target.kind,
+                    &[Capability::TextEditing, Capability::SelectableText],
+                )
+                .iter()
+                .any(|editor_method| editor_method.name == method)
                     || table_view(&target.kind) && matches!(method, "edit-cell" | "cancel-edit"))
             {
                 if !self.effects_allowed {
@@ -792,7 +796,7 @@ impl<'a> Scope<'a> {
                 });
             }
             if owner == "root"
-                && crate::builtin_schema::methods::window_methods(&self.owners["root"].kind)
+                && methods_for(&self.owners["root"].kind, &[Capability::Window])
                     .iter()
                     .any(|command| command.name == method)
                 && !self.owners["root"].callbacks.contains_key(method)
@@ -867,7 +871,7 @@ impl<'a> Scope<'a> {
                 }));
             }
             if let Some(target) = self.owners.get(owner)
-                && builtins::media_methods(&target.kind)
+                && methods_for(&target.kind, &[Capability::Media, Capability::Sound])
                     .iter()
                     .any(|command| command.name == method)
             {
@@ -893,7 +897,7 @@ impl<'a> Scope<'a> {
                 }));
             }
             if self.owners.get(owner).is_some_and(|target| {
-                builtins::timer_methods(&target.kind)
+                methods_for(&target.kind, &[Capability::Clock])
                     .iter()
                     .any(|command| command.name == method)
             }) {

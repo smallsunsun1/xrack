@@ -301,6 +301,82 @@
           },
           {
             "type": "object",
+            "description": "Step to the next active GameClock boundary once per tick, including fractional time and time scale.",
+            "required": [
+              "type",
+              "ticks"
+            ],
+            "properties": {
+              "type": {
+                "const": "advance_ticks"
+              },
+              "ticks": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Save the current game state under a new, nonblank name using export-save().",
+            "required": [
+              "type",
+              "name"
+            ],
+            "properties": {
+              "type": {
+                "const": "checkpoint"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Create a new game and load a previously named save using import-save(tokens).",
+            "required": [
+              "type",
+              "name"
+            ],
+            "properties": {
+              "type": {
+                "const": "restore_checkpoint"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Compare the current export-save() tokens to a previously named checkpoint in order.",
+            "required": [
+              "type",
+              "name"
+            ],
+            "properties": {
+              "type": {
+                "const": "expect_checkpoint"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
             "required": [
               "type",
               "name",

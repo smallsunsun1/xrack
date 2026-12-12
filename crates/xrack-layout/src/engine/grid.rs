@@ -4,6 +4,7 @@ use crate::{
     participates_in_flow,
 };
 use xrack_runtime::ItemKind;
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{GridCellSlot, GridPlanner, GridTrackInput, Node};
 
 struct Cell<'a> {
@@ -54,10 +55,10 @@ fn cells(node: &Node) -> Vec<Cell<'_>> {
             return;
         }
         let input = GridTrackInput {
-            row: node.int("row"),
-            col: node.int("col"),
-            rowspan: node.int("rowspan"),
-            colspan: node.int("colspan"),
+            row: node.int(Prop::ROW),
+            col: node.int(Prop::COL),
+            rowspan: node.int(Prop::ROWSPAN),
+            colspan: node.int(Prop::COLSPAN),
         };
         if let Some(position) = planner.place(input) {
             cells.push(Cell::from_slot(
@@ -72,7 +73,7 @@ fn cells(node: &Node) -> Vec<Cell<'_>> {
     };
     for (index, child) in node.children.iter().enumerate() {
         if child.kind == ItemKind::Row {
-            if !child.boolean("visible", true) {
+            if !child.boolean(Prop::VISIBLE, true) {
                 continue;
             }
             planner.begin_row();
@@ -230,7 +231,7 @@ pub(crate) fn children(
         .children
         .iter()
         .map(|child| {
-            if child.kind == ItemKind::Row && child.boolean("visible", true) {
+            if child.kind == ItemKind::Row && child.boolean(Prop::VISIBLE, true) {
                 Placement {
                     bounds: inner,
                     row_children: Some(RowPlacements::Cells(

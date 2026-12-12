@@ -531,7 +531,8 @@ fn control_bodies_complete_every_writable_builtin_property_in_context() {
             .filter(|item| item["kind"] == 10)
             .filter_map(|item| item["label"].as_str())
             .collect();
-        let missing: Vec<_> = catalog::property_names()
+        let missing: Vec<_> = xrack_syntax::property::PropertyId::public()
+            .map(xrack_syntax::property::PropertyId::name)
             .filter(|name| {
                 builtin_property_info(kind.name(), name).is_some_and(|info| info.writable)
                     && (!is_anchor_property(name)
@@ -1192,7 +1193,6 @@ fn callback_templates_use_named_parameters_and_valid_return_placeholders() {
 fn builtin_members_respect_access_conflicts_and_the_edit_site() {
     for (source, unavailable) in [
         ("StackView { | }", "has-focus"),
-        (r#"ComboBox { model: ["a"]; | }"#, "current-value"),
         (r#"ComboBox { model: ["a"]; | }"#, "value-selected"),
         ("SplitView { fill-pane: area; | }", "fill-pane"),
         ("ScrollBar { target: view; | }", "target"),

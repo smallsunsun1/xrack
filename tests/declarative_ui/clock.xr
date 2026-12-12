@@ -1,0 +1,40 @@
+export component ClockGame inherits Window {
+    out property <int> ticks;
+    out property <int> score;
+    private property <int> seed;
+
+    clock := GameClock {
+        running: true;
+        initial-tick <- root.seed;
+        steps-per-second: 30;
+        time-scale: 0.5;
+        step(delta, elapsed, tick) => {
+            root.ticks = tick;
+            root.score += 1;
+        }
+    }
+
+    bonus := Button {
+        width: 96px;
+        height: 48px;
+        text: "Bonus";
+        clicked => { root.score += 10; }
+    }
+
+    callback export-save() -> [string] => {
+        [Strings.format("{}", root.ticks), Strings.format("{}", root.score)]
+    }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let tick = Strings.to-int(Model.at(tokens, 0, ""), -1);
+        let score = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        let ok = tick >= 0 && score >= 0;
+        if ok {
+            root.ticks = tick;
+            root.score = score;
+            root.seed = tick;
+            clock.restart();
+        }
+        ok
+    }
+}

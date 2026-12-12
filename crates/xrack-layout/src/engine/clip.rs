@@ -1,6 +1,7 @@
 use crate::{Point, Rect, Transform2D, WindowSpace, transform::TransformSpace};
 use std::rc::Rc;
 use xrack_runtime::ItemKind;
+use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{Node, is_button, is_pane, is_text_input};
 
 /// A child clip in its owner's layout coordinates, with radii from the top left.
@@ -30,7 +31,7 @@ impl RoundedClip {
     #[doc(hidden)]
     pub fn content_box(node: &Node, bounds: Rect) -> Self {
         let border = node
-            .length("border-width")
+            .length(Prop::BORDER_WIDTH)
             .unwrap_or(if node.kind == ItemKind::ControlFrame {
                 1.0
             } else {
@@ -360,7 +361,7 @@ pub fn corner_radii(node: &Node, bounds: Rect) -> [f32; 4] {
     let radius = (node.kind == ItemKind::RoundButton)
         .then(|| node.length("radius"))
         .flatten()
-        .or_else(|| node.length("border-radius"))
+        .or_else(|| node.length(Prop::BORDER_RADIUS))
         .unwrap_or(if node.kind == ItemKind::Dialog {
             12.0
         } else if is_pane(node.kind) {

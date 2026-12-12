@@ -231,3 +231,204 @@ fn changing_geometry_does_not_teleport_actors_to_renumbered_points() -> TestResu
     assert_eq!(live.take_error(), None);
     Ok(())
 }
+
+fn check_save(app: &mut Switchline, live: &Instance) -> TestResult<Vec<String>> {
+    let saved = app.invoke_export_save();
+    assert_eq!(saved.len(), 33);
+    assert_eq!(
+        live.invoke("export-save", &[])?,
+        Some(Value::StringList(saved.clone()))
+    );
+    Ok(saved)
+}
+
+fn reload(saved: &[String]) -> TestResult<(Switchline, Instance)> {
+    let mut native = Switchline::new();
+    let live = instance(include_str!("switchline.xr"), "switchline.xr", "Switchline")?;
+    assert!(native.invoke_import_save(saved.to_vec()));
+    assert_eq!(
+        live.invoke("import-save", &[Value::StringList(saved.to_vec())])?,
+        Some(true.into())
+    );
+    compare(&native, &live)?;
+    assert_eq!(check_save(&mut native, &live)?, saved);
+    Ok((native, live))
+}
+
+#[test]
+fn a_mid_siding_save_keeps_the_reserved_edge_pending_order_and_next_commit() -> TestResult {
+    let (mut game, live) = game()?;
+    game.invoke_play();
+    live.invoke("play", &[])?;
+    advance(&mut game, &live, 53)?;
+    assert!(game.get_reserved() && game.get_moving());
+    assert!(game.invoke_reverse());
+    assert_eq!(live.invoke("reverse", &[])?, Some(true.into()));
+    let saved = check_save(&mut game, &live)?;
+    let (mut cold, reopened) = reload(&saved)?;
+    assert!(cold.get_pending() && cold.get_reserved() && cold.get_running());
+    assert_eq!(cold.get_commits(), 3);
+    toggle(&mut cold, &reopened, false)?;
+    for frame in 54..=120 {
+        advance(&mut game, &live, 1)?;
+        advance(&mut cold, &reopened, 1)?;
+        compare(&game, &reopened)?;
+        assert_eq!(cold.get_commits(), frame / 15);
+        assert_eq!(cold.get_pending(), frame <= 60);
+        assert_eq!(cold.get_nearest(), game.get_nearest());
+    }
+    assert!(cold.get_arrived() && cold.get_returning() && !cold.get_running());
+    let final_save = check_save(&mut cold, &reopened)?;
+    let (mut finished, restored) = reload(&final_save)?;
+    assert!(finished.get_arrived());
+    assert!(!finished.invoke_advance());
+    assert_eq!(restored.invoke("advance", &[])?, Some(false.into()));
+    assert_eq!(finished.get_commits(), 8);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_validation_is_atomic_for_bad_rows_conflicts_and_changed_topology() -> TestResult {
+    let (mut game, live) = game()?;
+    advance(&mut game, &live, 53)?;
+    let saved = check_save(&mut game, &live)?;
+    let mut failures = vec![
+        saved[..32].to_vec(),
+        vec![],
+        [saved.clone(), vec![String::new()]].concat(),
+    ];
+    // Header, slot phase, impossible counter, actor ordering, fabricated
+    // current/next reservations, pending goal without a queued order.
+    for (i, field) in [
+        (0, "other"),
+        (1, "skip"),
+        (2, "sky"),
+        (3, "closed"),
+        (4, "closed"),
+        (5, "0"),
+        (6, "nan"),
+        (7, "traffic/2"),
+        (8, "blocked"),
+        (9, "64"),
+        (10, "15"),
+        (11, "16"),
+        (12, "2"),
+        (13, "0"),
+        (14, "none"),
+        (15, "gold"),
+        (16, "9"),
+        (17, "1"),
+        (18, "2"),
+        (19, "0"),
+        (20, "1"),
+        (21, "blue"),
+        (24, "5"),
+        (25, "5"),
+        (27, "unknown"),
+        (31, "-1"),
+    ] {
+        let mut invalid = saved.clone();
+        invalid[i] = field.into();
+        failures.push(invalid);
+    }
+    let mut gate = saved.clone();
+    gate[3] = "closed".into();
+    gate[14] = "pending".into();
+    failures.push(gate);
+    for invalid in failures {
+        assert!(
+            !game.invoke_import_save(invalid.clone()),
+            "accepted {invalid:?}"
+        );
+        assert_eq!(
+            live.invoke("import-save", &[Value::StringList(invalid)])?,
+            Some(false.into())
+        );
+        assert_eq!(check_save(&mut game, &live)?, saved);
+        compare(&game, &live)?;
+    }
+    advance(&mut game, &live, 67)?;
+    assert!(game.get_arrived());
+    Ok(())
+}
+
+#[test]
+fn a_closed_signal_can_be_restored_while_waiting_or_before_the_active_slot_ends() -> TestResult {
+    let (mut game, live) = game()?;
+    assert!(game.invoke_change_height());
+    assert_eq!(live.invoke("change-height", &[])?, Some(true.into()));
+    advance(&mut game, &live, 6)?;
+    toggle(&mut game, &live, true)?;
+    for time in [6, 15] {
+        let saved = check_save(&mut game, &live)?;
+        let (mut cold, reopened) = reload(&saved)?;
+        assert!(cold.get_closed() && cold.get_pending() && cold.get_raised());
+        assert!(!cold.get_running());
+        advance(&mut cold, &reopened, 15 - time)?;
+        assert!(!cold.invoke_advance());
+        assert_eq!(reopened.invoke("advance", &[])?, Some(false.into()));
+        assert!(cold.get_blocked());
+        let blocked = check_save(&mut cold, &reopened)?;
+        let (mut stopped, restored) = reload(&blocked)?;
+        toggle(&mut stopped, &restored, true)?;
+        for _ in 0..180 {
+            if stopped.get_arrived() {
+                break;
+            }
+            advance(&mut stopped, &restored, 1)?;
+        }
+        assert!(stopped.get_arrived());
+        if time == 6 {
+            advance(&mut game, &live, 9)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn traffic_preflight_reads_the_current_map_without_overwriting_live_reservations() -> TestResult {
+    let mut game = TrafficGraphProbe::new();
+    let live = instance(
+        include_str!("traffic-graph-probe.xr"),
+        "traffic-graph-probe.xr",
+        "TrafficGraphProbe",
+    )?;
+    assert!(game.invoke_start());
+    live.invoke("start", &[])?;
+    assert!(game.invoke_tick());
+    live.invoke("tick", &[])?;
+    let saved = game.invoke_save();
+    let payload = Value::StringList(saved.clone());
+    assert_eq!(live.invoke("save", &[])?, Some(payload.clone()));
+    assert!(game.invoke_tick());
+    live.invoke("tick", &[])?;
+    let current = game.invoke_save();
+    assert_ne!(saved, current);
+    for open in [true, false, true] {
+        game.set_open(open);
+        live.set("open", open.into())?;
+        assert_eq!(game.invoke_compatible(saved.clone()), open);
+        assert_eq!(
+            live.invoke("compatible", std::slice::from_ref(&payload))?,
+            Some(open.into())
+        );
+        if !open {
+            assert!(!game.invoke_resume(saved.clone()));
+            assert_eq!(
+                live.invoke("resume", std::slice::from_ref(&payload))?,
+                Some(false.into())
+            );
+        }
+        assert_eq!(game.invoke_save(), current);
+        assert_eq!(
+            live.invoke("save", &[])?,
+            Some(Value::StringList(current.clone()))
+        );
+    }
+    assert!(game.invoke_resume(saved));
+    assert_eq!(live.invoke("resume", &[payload])?, Some(true.into()));
+    assert_eq!(game.get_courier(), Point3D::new(-0.5, 0., 0.));
+    assert_eq!(live.get("courier")?, Value::Point3D(game.get_courier()));
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
