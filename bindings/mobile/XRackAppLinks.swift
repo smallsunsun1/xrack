@@ -17,10 +17,7 @@ public enum XRackAppLinks {
 
     /// Returns whether iOS accepted the launch. Call from a user interaction.
     public static func openExternalURL(_ value: String) async throws -> Bool {
-        let excluded = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
-        guard value.rangeOfCharacter(from: excluded) == nil,
-              let url = URL(string: value, encodingInvalidCharacters: false),
-              let external = incomingURL(url) else { throw Error.invalidURL }
+        guard let external = parseAbsoluteURL(value) else { throw Error.invalidURL }
         return await UIApplication.shared.open(external)
     }
 
@@ -32,7 +29,9 @@ public enum XRackAppLinks {
 
     /// Read the link that connected this scene, including a browsing user activity.
     public static func incomingURLs(from options: UIScene.ConnectionOptions) -> [URL] {
-        Array(Set(incomingURLs(from: options.urlContexts) + options.userActivities.compactMap { incomingURL(from: $0) }))
+        let shortcut = options.shortcutItem.flatMap { XRackAppShortcuts.route(from: $0) }
+        return Array(Set(incomingURLs(from: options.urlContexts)
+            + options.userActivities.compactMap { incomingURL(from: $0) } + [shortcut].compactMap { $0 }))
             .sorted { $0.absoluteString < $1.absoluteString }
     }
 
@@ -55,5 +54,12 @@ public enum XRackAppLinks {
               url.baseURL == nil else { return nil }
         if (scheme == "https" || scheme == "http") && (url.host()?.isEmpty ?? true) { return nil }
         return url
+    }
+
+    static func parseAbsoluteURL(_ value: String) -> URL? {
+        let excluded = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        guard value.rangeOfCharacter(from: excluded) == nil,
+              let url = URL(string: value, encodingInvalidCharacters: false) else { return nil }
+        return incomingURL(url)
     }
 }

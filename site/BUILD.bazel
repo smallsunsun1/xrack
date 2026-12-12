@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_binary(
     name = "reference_generator",
@@ -64,6 +64,83 @@ genrule(
     tools = ["@bazel_tools//tools/zip:zipper"],
 )
 
+_GAME_STARTER_PATH = "//crates/xrack-lsp/vscode:templates/switchyard/"
+_GAME_STARTER_FILES = [
+    "Cargo.toml",
+    "README.md",
+    "build.rs",
+    "src/main.rs",
+    "switchyard.xrtest",
+    "ui/dock.xrstage",
+    "ui/ridge.xrstage",
+    "ui/switchyard.xr",
+]
+_GAME_STARTER = [_GAME_STARTER_PATH + file for file in _GAME_STARTER_FILES]
+
+genrule(
+    name = "game_starter",
+    srcs = _GAME_STARTER,
+    outs = ["xrack-switchyard-starter.zip"],
+    cmd = "$(location @bazel_tools//tools/zip:zipper) c $@ " + " ".join([
+        file + "=$(location " + _GAME_STARTER_PATH + file + ")"
+        for file in _GAME_STARTER_FILES
+    ]),
+    tools = ["@bazel_tools//tools/zip:zipper"],
+)
+
+genrule(
+    name = "game_starter_aot_source",
+    srcs = _GAME_STARTER + ["//crates/xrack:ui_modules"],
+    outs = ["switchyard_test.rs"],
+    cmd = "XRACK_IMPORT_PATH=\"$${PWD}/crates\" $(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location " +
+          _GAME_STARTER_PATH + "switchyard.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "game_starter_aot_test",
+    srcs = [":game_starter_aot_source"],
+    crate_root = "switchyard_test.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+genrule(
+    name = "switchyard_stage_source",
+    srcs = _GAME_STARTER + ["//crates/xrack:ui_modules"],
+    outs = ["switchyard_stage.rs"],
+    cmd = "XRACK_IMPORT_PATH=\"$${PWD}/crates\" $(location //crates/xrack-compiler:xrackc) --emit rust $(location " +
+          _GAME_STARTER_PATH + "ui/switchyard.xr) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_library(
+    name = "switchyard_stage",
+    srcs = [":switchyard_stage_source"],
+    crate_root = "switchyard_stage.rs",
+    edition = "2024",
+    tags = ["no-clippy"],
+    deps = ["//crates/xrack-runtime:xrack_runtime"],
+)
+
+rust_test(
+    name = "switchyard_stage_edit_test",
+    srcs = ["switchyard_stage_edit_test.rs"],
+    compile_data = _GAME_STARTER,
+    data = _GAME_STARTER + ["//crates/xrack:ui_modules"],
+    edition = "2024",
+    deps = [
+        ":switchyard_stage",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 genrule(
     name = "pages",
     srcs = [
@@ -81,6 +158,7 @@ genrule(
         "theme.css",
         ":python_starter",
         ":rust_starter",
+        ":game_starter",
     ],
     outs = ["xrack-pages.zip"],
     cmd = """
@@ -93,6 +171,7 @@ genrule(
             theme.css=$(location theme.css) \\
             starters/xrack-python-starter.zip=$(location :python_starter) \\
             starters/xrack-rust-starter.zip=$(location :rust_starter) \\
+            starters/xrack-switchyard-starter.zip=$(location :game_starter) \\
             assets/xrack.png=$(location assets/xrack.png) \\
             assets/live-preview.png=$(location assets/live-preview.png) \\
             assets/primitive-meshes.webp=$(location assets/primitive-meshes.webp) \\

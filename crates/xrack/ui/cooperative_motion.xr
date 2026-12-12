@@ -1,0 +1,238 @@
+import { CooperativeGridPlan, GridPlanStatus, GridTrafficRequest } from "cooperative_grid.xr";
+import { GridRoutePose } from "grid_route.xr";
+import { GridMove, GridMoveIntent, GridMoveStatus, GridTraffic } from "grid_traffic.xr";
+
+export struct GridTrafficGoal { id: string, goal: int }
+export struct GridTrafficActor { id: string, cell: int, goal: int }
+
+export component CooperativeGridMotion inherits Rectangle {
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> columns: 1;
+    in property <int> horizon: 12;
+    in property <int> budget: 200000;
+    in property <int> ticks-per-slot: 12;
+
+    out property <[GridTrafficActor]> actors;
+    out property <GridPlanStatus> status <- root.rejected ? GridPlanStatus::Invalid : planner.status;
+    out property <bool> moving;
+    out property <bool> pending;
+    out property <bool> arrived;
+    out property <int> completed-slots;
+    out property <int> waits;
+    out property <float> progress <- root.moving ? root.slot-tick / (root.duration * 1.0) : 0;
+
+    private property <[GridTrafficActor]> staged;
+    private property <[GridTrafficGoal]> staged-goals;
+    private property <[GridTrafficGoal]> queued;
+    private property <[GridTrafficRequest]> requests;
+    private property <[GridMoveIntent]> intents;
+    private property <[GridMove]> reserved-moves;
+    private property <GridTrafficActor> absent: GridTrafficActor { id: "", cell: -1, goal: -1 };
+    private property <GridTrafficGoal> absent-goal: GridTrafficGoal { id: "", goal: -1 };
+    private property <GridMove> absent-move: GridMove { id: "", from: -1, requested: -1, cell: -1, status: GridMoveStatus::Stayed };
+    private property <int> plan-slot;
+    private property <int> slot-tick;
+    private property <int> duration;
+    private property <bool> valid;
+    private property <bool> rejected;
+    private property <bool> stepping;
+    private property <bool> notifying;
+
+    visible: false;
+
+    planner := CooperativeGridPlan {
+        tiles <- root.tiles; blocking <- root.blocking; columns <- root.columns;
+        horizon <- root.horizon; budget <- root.budget;
+    }
+    traffic := GridTraffic {
+        columns <- root.columns; cell-count <- Model.count(root.tiles); allow-rotation: true;
+        can-enter(intent, cell) => { root.walkable(cell) }
+    }
+
+    callback slot-committed(slot: int);
+
+    pure function actor(id: string) -> GridTrafficActor {
+        Model.at(root.actors, Model.index-of(root.actors, "id", id), root.absent)
+    }
+
+    pure function walkable(cell: int) -> bool {
+        let available = root.columns > 0 && cell >= 0 && Model.at(root.tiles, cell, -1) >= 0;
+        available && Tiles2D.box-clear(root.tiles, root.columns, 1px, 1px,
+            Point2D.new((cell % root.columns + 0.5) * 1px, (cell / root.columns + 0.5) * 1px),
+            Vector2D.new(0.25px, 0.25px), root.blocking)
+    }
+
+    pure function pose(id: string) -> GridRoutePose {
+        let actor = root.actor(id);
+        let row = root.moving ? Model.index-of(root.reserved-moves, "id", id) : -1;
+        let movement = Model.at(root.reserved-moves, row, root.absent-move);
+        GridRoutePose { from: actor.cell, to: row >= 0 ? movement.cell : actor.cell,
+            progress: row >= 0 ? root.progress : 0 }
+    }
+
+    pure function reserved(cell: int) -> bool {
+        let actor = Model.at(root.actors, Model.nearest-index(root.actors, "cell", cell), root.absent);
+        let move = Model.at(root.reserved-moves, Model.nearest-index(root.reserved-moves, "cell", cell), root.absent-move);
+        cell >= 0 && (actor.cell == cell || root.moving && move.cell == cell)
+    }
+
+    callback update-arrival() => {
+        root.arrived = !Model.is-empty(root.actors);
+        for actor in root.actors { root.arrived = root.arrived && actor.cell == actor.goal; }
+    }
+
+    callback refresh-plan() -> bool => {
+        let ready = !root.moving && !root.notifying && !Model.is-empty(root.actors);
+        if ready {
+            let replace = !Model.is-empty(root.queued);
+            for actor[index] in root.actors {
+                let goal = Model.at(root.queued, index, root.absent-goal);
+                if replace && actor.goal != goal.goal {
+                    Model.set(root.actors, index, GridTrafficActor { goal: goal.goal, ..actor });
+                }
+                Model.append(root.requests, GridTrafficRequest {
+                    id: actor.id, start: actor.cell, goal: replace ? goal.goal : actor.goal,
+                });
+            }
+            planner.plan(root.requests);
+            root.requests = [];
+            root.queued = [];
+            root.pending = false;
+            root.rejected = false;
+            root.plan-slot = 0;
+            root.update-arrival();
+        }
+        ready && planner.status == GridPlanStatus::Ready
+    }
+
+    callback place(requests: [GridTrafficRequest]) -> bool => {
+        let count = Model.count(requests);
+        let ready = !root.moving && !root.stepping && count > 0 && count <= 16;
+        root.valid = ready;
+        if ready {
+            for request in requests {
+                if root.valid {
+                    let same-cell = Model.at(root.staged,
+                        Model.nearest-index(root.staged, "cell", request.start), root.absent);
+                    let same-goal = Model.at(root.staged,
+                        Model.nearest-index(root.staged, "goal", request.goal), root.absent);
+                    root.valid = request.id != "" && root.walkable(request.start) && root.walkable(request.goal)
+                        && Model.index-of(root.staged, "id", request.id) < 0
+                        && same-cell.cell != request.start && same-goal.goal != request.goal;
+                    if root.valid {
+                        Model.append(root.staged, GridTrafficActor {
+                            id: request.id, cell: request.start, goal: request.goal,
+                        });
+                    }
+                }
+            }
+            if root.valid {
+                root.actors = root.staged;
+                root.queued = [];
+                root.completed-slots = 0;
+                root.waits = 0;
+                root.refresh-plan();
+            }
+            root.staged = [];
+        }
+        root.valid
+    }
+
+    callback replan() -> bool => {
+        let ready = !Model.is-empty(root.actors);
+        if ready && (root.moving || root.stepping) { root.pending = true; }
+        let immediate = ready && !root.moving && !root.stepping;
+        ready && (!immediate || root.refresh-plan())
+    }
+
+    callback reroute(goals: [GridTrafficGoal]) -> bool => {
+        root.valid = !Model.is-empty(root.actors) && Model.count(goals) == Model.count(root.actors);
+        if root.valid {
+            for actor in root.actors {
+                if root.valid {
+                    let target = Model.at(goals, Model.index-of(goals, "id", actor.id), root.absent-goal);
+                    let same = Model.at(root.staged-goals, Model.nearest-index(root.staged-goals, "goal", target.goal), root.absent-goal);
+                    root.valid = target.id != "" && root.walkable(target.goal) && same.goal != target.goal;
+                    if root.valid { Model.append(root.staged-goals, target); }
+                }
+            }
+            if root.valid {
+                root.queued = root.staged-goals;
+                root.replan();
+            }
+            root.staged-goals = [];
+        }
+        root.valid
+    }
+
+    callback open-slot() -> bool => {
+        let ready = root.stepping && !root.notifying && !root.moving
+            && root.status == GridPlanStatus::Ready && !root.arrived
+            && root.plan-slot < planner.planned-horizon && root.ticks-per-slot > 0
+            && root.completed-slots < 9223372036854775807;
+        let next = root.plan-slot + 1;
+        root.valid = ready;
+        if ready {
+            for actor in root.actors {
+                let cell = planner.cell-at(actor.id, next);
+                root.valid = root.valid && root.walkable(actor.cell) && cell >= 0;
+                Model.append(root.intents, GridMoveIntent { id: actor.id, from: actor.cell, to: cell, priority: 0 });
+            }
+            root.valid = root.valid && traffic.resolve(root.intents);
+            if root.valid {
+                for move in traffic.moves { root.valid = root.valid && move.cell == move.requested; }
+            }
+            if root.valid {
+                root.reserved-moves = traffic.moves;
+                root.slot-tick = 0;
+                root.duration = root.ticks-per-slot;
+                root.moving = true;
+            }
+            root.intents = [];
+        }
+        root.valid
+    }
+
+    callback commit-slot() => {
+        if root.stepping && root.moving && root.slot-tick == root.duration {
+            for actor[index] in root.actors {
+                let move = Model.at(root.reserved-moves, index, root.absent-move);
+                if move.cell != actor.cell {
+                    Model.set(root.actors, index, GridTrafficActor { cell: move.cell, ..actor });
+                } else if move.cell != actor.goal && root.waits < 9223372036854775807 { root.waits += 1; }
+            }
+            root.plan-slot += 1;
+            root.completed-slots += 1;
+            root.moving = false;
+            root.reserved-moves = [];
+            root.update-arrival();
+            root.notifying = true;
+            root.slot-committed(root.completed-slots);
+            root.notifying = false;
+        }
+    }
+
+    callback step() -> bool => {
+        let ready = !root.stepping && !Model.is-empty(root.actors);
+        let before = root.completed-slots;
+        if ready {
+            root.stepping = true;
+            if !root.moving {
+                if root.pending { root.refresh-plan(); }
+                if root.status == GridPlanStatus::Ready && !root.arrived && root.ticks-per-slot > 0 {
+                    if !root.open-slot() && root.refresh-plan() && !root.arrived && !root.open-slot() {
+                        root.rejected = true;
+                    }
+                }
+            }
+            let accepted = root.moving;
+            if accepted {
+                root.slot-tick += 1;
+                if root.slot-tick == root.duration { root.commit-slot(); }
+            }
+            root.stepping = false;
+        }
+        ready && (root.moving || root.completed-slots > before)
+    }
+}

@@ -13,9 +13,22 @@ export component CounterScenario inherits UiTestCase {
         root.expect-focus("increment");
         root.activate("enter");
         root.expect-int("count", 2);
+        root.key-event("ArrowRight", true);
+        root.expect-bool("key-held", true);
+        root.key-event("ArrowRight", false);
+        root.expect-bool("key-held", false);
+        root.gamepad(1, true, Vector3D.new(0.5, 0, 0), Vector3D.new(0, -0.25, 0), 64, 0.25, 0.5);
+        root.expect-int("pad-score", 104);
+        root.gamepad(1, false, Vector3D.new(0, 0, 0), Vector3D.new(0, 0, 0), 64, 0, 0);
+        root.expect-int("pad-score", 0);
+        root.pointer-event(1, "touch", "down", 200px, 20px, "primary");
+        root.pointer-event(1, "touch", "move", 235px, 50px, "primary");
+        root.pointer-event(1, "touch", "up", 235px, 50px, "primary");
+        root.expect-int("pointer-code", 123);
         root.tab(false);
         root.expect-focus("editor");
         root.fill("editor", "hello");
         root.expect-text("draft", "hello");
+        root.advance-frames(2, 17);
     }
 }

@@ -4515,10 +4515,17 @@ exports_files(
         "models/draco-card-animation.bin",
         "models/draco-card-compressed.bin",
         "models/draco-card-external.gltf",
-        "models/draco-card-reference.glb",
         "models/draco-card-required.glb",
     ],
     visibility = ["//tests:__pkg__"],
+)
+
+exports_files(
+    ["models/draco-card-reference.glb"],
+    visibility = [
+        "//examples/relay-outpost:__pkg__",
+        "//tests:__pkg__",
+    ],
 )
 
 xr_ui_library(
@@ -5300,5 +5307,24 @@ rust_binary(
     deps = [
         ":surface_anchor_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+genrule(
+    name = "orbit_replay_source",
+    srcs = ASSETS + ["puzzle.xr", "orbit.xrtest"],
+    outs = ["orbit_replay.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location orbit.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "orbit_replay_test",
+    srcs = [":orbit_replay_source"],
+    crate_root = "orbit_replay.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
     ],
 )

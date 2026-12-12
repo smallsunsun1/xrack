@@ -7,6 +7,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { PreviewQueue } = require('./preview-queue');
 const { PreviewProcess } = require('./preview-process');
+const { stageLink } = require('./stage-link');
 const { readGameFile, validateStageText, writeGameFile } = require('./game-file');
 
 const gameFileFormats = {
@@ -1095,8 +1096,10 @@ function cancelComposition() {
     }
 }
 const isMac = navigator.platform.startsWith('Mac');
+const forwardedKeys = new Map();
+const keyIdentity = event => event.code || event.key;
 const sendKey = (event, pressed, text = '') => vscode.postMessage({
-    type: 'key', key: event.key, pressed, text, repeat: event.repeat,
+    type: 'key', key: event.key, pressed, text, repeat: pressed && event.repeat,
     control: event.ctrlKey, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey,
     primary: isMac ? event.metaKey : event.ctrlKey, macos: isMac,
 });
@@ -1116,14 +1119,27 @@ editor.addEventListener('keydown', event => {
             && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)) {
         event.preventDefault();
     }
-    if (event.key !== 'Tab' || !modified) sendKey(event, true, text);
+    if (event.key !== 'Tab' || !modified) {
+        forwardedKeys.set(keyIdentity(event), event);
+        sendKey(event, true, text);
+    }
 });
 editor.addEventListener('keyup', event => {
-    if (dynamic && !event.isComposing && composition === undefined) sendKey(event, false);
+    const forwarded = forwardedKeys.delete(keyIdentity(event));
+    if (dynamic && (forwarded || !event.isComposing && composition === undefined)) sendKey(event, false);
 });
-editor.addEventListener('blur', () => {
+function releasePreviewKeys() {
     cancelComposition();
-    if (dynamic) vscode.postMessage({ type: 'delay_key', key: null, pressed: false });
+    if (dynamic) {
+        for (const event of forwardedKeys.values()) sendKey(event, false);
+        vscode.postMessage({ type: 'delay_key', key: null, pressed: false });
+    }
+    forwardedKeys.clear();
+}
+editor.addEventListener('blur', releasePreviewKeys);
+window.addEventListener('blur', releasePreviewKeys);
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releasePreviewKeys();
 });
 editor.addEventListener('beforeinput', event => {
     if (event.isComposing) return;
@@ -1685,6 +1701,18 @@ function stagePreview(document) {
     const filename = document.uri.fsPath;
     const name = path.basename(filename);
     const text = document.getText();
+    const link = stageLink(text);
+    if (link) {
+        return {
+            filename: path.join(path.dirname(filename), '.' + name + '.xr'),
+            source: 'import { ' + link.component + ' as LinkedStageGame } from ' + JSON.stringify(link.entry) + ';\n'
+                + 'export component StagePlay inherits LinkedStageGame { '
+                + 'stage-text: @text-file(' + JSON.stringify('./' + name) + '); }\n',
+            startup: 'load-stage',
+            rejectedDraft: 'The linked game kept its current run. Check the stage and its game rules.',
+            draft: text,
+        };
+    }
     const turns = text.split(/\r?\n/).some(line => line.trim() === '// xrack: turn-grid');
     const component = turns ? 'GridTurnGame' : 'TileStagePlayer';
     const module = turns ? 'grid_turn_game.xr' : 'stage_player.xr';
@@ -2126,7 +2154,7 @@ function registerPreview(context, sceneObjectSource) {
                     const requestedScale = scale;
                     const reply = await renderer.request({
                         type: 'load', filename: stage?.filename ?? document.uri.fsPath,
-                        text: stage?.source ?? document.getText(), buffers, component,
+                        text: stage?.source ?? document.getText(), buffers, component: stage ? 'StagePlay' : component,
                         startup: stage?.startup, scale: requestedScale,
                     });
                     if (!isCurrent()) return;

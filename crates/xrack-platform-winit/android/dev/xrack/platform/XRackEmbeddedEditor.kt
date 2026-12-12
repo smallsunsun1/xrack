@@ -80,8 +80,9 @@ internal class XRackEmbeddedEditor(
     private var advertisedOptions: Int? = null
     private var advertisedType: Int? = null
     private var scrollDismissedSession: Long? = null
+    private var keyboardBeforePause: Boolean? = null
     val active: Boolean get() = state != null
-    val composing: Boolean get() = markedStart >= 0
+    private val composing: Boolean get() = markedStart >= 0
 
     private fun manager() = view.context.getSystemService(InputMethodManager::class.java)
     private val anchor get() = Selection.getSelectionStart(value)
@@ -91,6 +92,8 @@ internal class XRackEmbeddedEditor(
 
     fun sync(next: XRackEditorState?, discardMarked: Boolean = false, notify: Boolean = true) {
         val previous = state
+        val showKeyboard = keyboardBeforePause ?: true
+        keyboardBeforePause = null
         if (previous == null && next == null) return
         val changed = previous?.session != next?.session
         state = next
@@ -121,10 +124,28 @@ internal class XRackEmbeddedEditor(
         }
         if (changed) view.requestFocus()
         if (restart) manager()?.restartInput(view)
-        if (changed) {
-            if (showSoftInputOnFocus()) manager()?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+        if (changed && showKeyboard && showSoftInputOnFocus()) {
+            manager()?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
         }
         if (notify && (changed || previous != next || discardMarked)) updateSelection()
+    }
+
+    fun pauseInput() {
+        if (state == null) return
+        val keyboardWasVisible = XRackWindowGeometry.sample(view).keyboard != null
+        sync(null)
+        // Restoring the editor after a surface resize can create a new input session.
+        keyboardBeforePause = keyboardWasVisible
+    }
+
+    fun finishCompositionForHardwareKey(): Boolean {
+        val current = state ?: return true
+        if (!composing) return true
+        BaseInputConnection.removeComposingSpans(value)
+        val (_, next) = publishEdit(current)
+        sync(next, discardMarked = true)
+        // An edited callback can replace the component or move focus to another field.
+        return next?.session == current.session
     }
 
     fun connection(info: EditorInfo): InputConnection? {
@@ -146,9 +167,8 @@ internal class XRackEmbeddedEditor(
         hideXrackKeyboard(view)
     }
 
-    fun showKeyboardAfterScroll() {
-        val session = state?.session ?: return
-        if (scrollDismissedSession != session || !showSoftInputOnFocus()) return
+    fun showKeyboardForEditorTap() {
+        if (state == null || !showSoftInputOnFocus()) return
         scrollDismissedSession = null
         manager()?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
@@ -156,6 +176,9 @@ internal class XRackEmbeddedEditor(
     private fun updateSelection() {
         manager()?.updateSelection(view, anchor, caret, markedStart, markedEnd)
     }
+
+    private fun publishEdit(current: XRackEditorState): Pair<Boolean, XRackEditorState?> =
+        publish(current, value.toString(), anchor, caret, markedStart, markedEnd)
 
     private inner class Connection(private val token: Long) : BaseInputConnection(view, true) {
         private var batches = 0
@@ -166,7 +189,7 @@ internal class XRackEmbeddedEditor(
         private fun changed(result: Boolean): Boolean {
             if (!result || !valid()) return false
             val current = state ?: return false
-            val (accepted, next) = publish(current, value.toString(), anchor, caret, markedStart, markedEnd)
+            val (accepted, next) = publishEdit(current)
             if (accepted && next?.session == current.session && markedStart >= 0) {
                 state = next
             } else {

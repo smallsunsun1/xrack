@@ -14,6 +14,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulator", required=True)
     parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--document-editor", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="xrack-folder-source-") as root:
         app = Path(root) / "XRack Folder Source.app"
@@ -50,6 +51,12 @@ def main() -> None:
     (notes / "field-note.txt").write_text(
         "Field report from authorized directory", encoding="utf-8"
     )
+    if args.document_editor:
+        for host in ("aot", "swift"):
+            original = notes.parent / f"field-editor-{host}.txt"
+            original.write_text(
+                "Original text from the external file provider", encoding="utf-8"
+            )
 
 
 if __name__ == "__main__":

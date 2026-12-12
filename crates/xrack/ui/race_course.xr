@@ -1,0 +1,257 @@
+export struct RaceGate3D {
+    id: string,
+    center: point3d,
+    forward: vector3d,
+    up: vector3d,
+    half-width: float,
+    half-height: float,
+}
+
+export struct RaceGate2D { id: string, center: point2d, forward: vector2d, half-width: length }
+
+export struct RaceSplit {
+    gate: string,
+    lap: int,
+    elapsed: float,
+    lap-time: float,
+    lap-ended: bool,
+    finished: bool,
+}
+
+struct RaceGateFrame {
+    id: string, center: point3d, forward: vector3d, right: vector3d, up: vector3d,
+    half-width: float, half-height: float,
+}
+
+export component RaceCourse3D inherits Rectangle {
+    out property <int> gate-count <- Model.count(root.course);
+    out property <string> next-gate <- root.running ? root.expected.id : "";
+    out property <int> completed-laps;
+    out property <bool> running;
+    out property <bool> finished;
+    out property <bool> wrong-way;
+    out property <float> elapsed <- root.now - root.started;
+    out property <float> last-lap;
+    out property <float> best-lap;
+    out property <float> best-time;
+    out property <RaceSplit> last-split;
+
+    private property <[RaceGateFrame]> course;
+    private property <[RaceGateFrame]> staging;
+    private property <[RaceSplit]> notifications;
+    private property <RaceGateFrame> missing-gate;
+    private property <RaceGateFrame> expected <- root.at(root.cursor);
+    private property <RaceSplit> missing-split;
+    private property <point3d> previous;
+    private property <float> started;
+    private property <float> lap-start;
+    private property <float> now;
+    private property <int> lap-count;
+    private property <int> cursor;
+    private property <bool> valid;
+    private property <bool> busy;
+    private property <bool> scanning;
+    private property <float> latest-crossing;
+
+    visible: false;
+
+    callback crossed(split: RaceSplit);
+
+    pure function at(index: int) -> RaceGateFrame { Model.at(root.course, index, root.missing-gate) }
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function unit(axis: vector3d) -> vector3d {
+        let size = Math.hypot(Math.hypot(axis.x, axis.y), axis.z);
+        Math.is-finite(size) && size > 0 ? Vector3D.new(axis.x / size, axis.y / size, axis.z / size)
+            : Vector3D.new(0, 0, 0)
+    }
+
+    pure function offset(from: point3d, to: point3d) -> vector3d {
+        Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
+    }
+
+    // Positive fractions are forward crossings. Negative fractions are backward crossings.
+    pure function intersection(gate: RaceGateFrame, from: point3d, to: point3d) -> float {
+        let a = root.offset(gate.center, from);
+        let b = root.offset(gate.center, to);
+        let first = Vector3D.dot(a, gate.forward);
+        let second = Vector3D.dot(b, gate.forward);
+        let forward = first < 0 && second >= 0;
+        let reverse = first > 0 && second <= 0;
+        let span = second - first;
+        let eligible = (forward || reverse) && Math.is-finite(span);
+        let t = eligible ? -first / span : 0;
+        let lateral = Vector3D.dot(a, gate.right) * (1 - t) + Vector3D.dot(b, gate.right) * t;
+        let height = Vector3D.dot(a, gate.up) * (1 - t) + Vector3D.dot(b, gate.up) * t;
+        eligible && Math.abs(lateral) <= gate.half-width && Math.abs(height) <= gate.half-height
+            ? (forward ? t : -t) : 0
+    }
+
+    callback configure(gates: [RaceGate3D], laps: int) -> bool => {
+        let configurable = !root.busy && laps > 0 && !Model.is-empty(gates);
+        if configurable {
+            root.valid = true;
+            for gate in gates {
+                if root.valid {
+                    let forward = root.unit(gate.forward);
+                    let side = Vector3D.cross(root.unit(gate.up), forward);
+                    root.valid = gate.id != "" && Model.index-of(root.staging, "id", gate.id) < 0
+                        && root.finite(gate.center) && Vector3D.dot(side, side) > 0.000000000001
+                        && Math.is-finite(gate.half-width) && gate.half-width > 0
+                        && Math.is-finite(gate.half-height) && gate.half-height > 0;
+                    if root.valid {
+                        let right = root.unit(side);
+                        Model.append(root.staging, RaceGateFrame {
+                            id: gate.id, center: gate.center, forward: forward, right: right,
+                            up: Vector3D.cross(forward, right), half-width: gate.half-width, half-height: gate.half-height,
+                        });
+                    }
+                }
+            }
+            if root.valid {
+                root.course = root.staging;
+                root.lap-count = laps;
+                root.running = false;
+                root.finished = false;
+                root.wrong-way = false;
+                root.started = 0;
+                root.now = 0;
+                root.completed-laps = 0;
+                root.last-lap = 0;
+                root.last-split = root.missing-split;
+                root.best-lap = 0;
+                root.best-time = 0;
+            }
+            root.staging = [];
+        }
+        configurable && root.valid
+    }
+
+    callback start(position: point3d, time: float) -> bool => {
+        let accepted = !root.busy && root.gate-count > 0 && root.finite(position) && Math.is-finite(time) && time >= 0;
+        if accepted {
+            root.previous = position;
+            root.started = time;
+            root.lap-start = time;
+            root.now = time;
+            root.cursor = 0;
+            root.completed-laps = 0;
+            root.last-lap = 0;
+            root.last-split = root.missing-split;
+            root.finished = false;
+            root.wrong-way = false;
+            root.running = true;
+        }
+        accepted
+    }
+
+    callback relocate(position: point3d, time: float) -> bool => {
+        let accepted = !root.busy && root.running && root.finite(position) && Math.is-finite(time) && time >= root.now;
+        if accepted {
+            root.previous = position;
+            root.now = time;
+            root.wrong-way = false;
+        }
+        accepted
+    }
+
+    callback sample(position: point3d, time: float) -> bool => {
+        let accepted = !root.busy && root.running && root.finite(position) && Math.is-finite(time) && time > root.now;
+        if accepted {
+            root.busy = true;
+            root.scanning = true;
+            root.latest-crossing = 0;
+            let before = root.now;
+            root.now = time;
+            for gate-index in root.gate-count {
+                if root.scanning {
+                    let gate = root.at(root.cursor);
+                    let fraction = root.intersection(gate, root.previous, position);
+                    if fraction > root.latest-crossing {
+                        let at = before + (time - before) * fraction;
+                        let end-of-lap = root.cursor + 1 == root.gate-count;
+                        let final-crossing = end-of-lap && root.completed-laps + 1 == root.lap-count;
+                        let split = RaceSplit {
+                            gate: gate.id, lap: root.completed-laps + 1, elapsed: at - root.started,
+                            lap-time: at - root.lap-start, lap-ended: end-of-lap, finished: final-crossing,
+                        };
+                        root.latest-crossing = fraction;
+                        root.last-split = split;
+                        root.wrong-way = false;
+                        root.cursor = end-of-lap ? 0 : root.cursor + 1;
+                        if end-of-lap {
+                            root.lap-start = at;
+                            root.completed-laps += 1;
+                            root.last-lap = split.lap-time;
+                            if root.best-lap == 0 || split.lap-time < root.best-lap { root.best-lap = split.lap-time; }
+                        }
+                        if final-crossing {
+                            root.now = at;
+                            root.finished = true;
+                            root.running = false;
+                            root.scanning = false;
+                            if root.best-time == 0 || split.elapsed < root.best-time { root.best-time = split.elapsed; }
+                        }
+                        Model.append(root.notifications, split);
+                    } else {
+                        if fraction < -root.latest-crossing { root.wrong-way = true; }
+                        root.scanning = false;
+                    }
+                }
+            }
+            root.previous = position;
+            for split in root.notifications { root.crossed(split); }
+            root.notifications = [];
+            root.busy = false;
+        }
+        accepted
+    }
+}
+
+export component RaceCourse2D inherits Rectangle {
+    out property <int> gate-count <- course.gate-count;
+    out property <string> next-gate <- course.next-gate;
+    out property <int> completed-laps <- course.completed-laps;
+    out property <bool> running <- course.running;
+    out property <bool> finished <- course.finished;
+    out property <bool> wrong-way <- course.wrong-way;
+    out property <float> elapsed <- course.elapsed;
+    out property <float> last-lap <- course.last-lap;
+    out property <float> best-lap <- course.best-lap;
+    out property <float> best-time <- course.best-time;
+    out property <RaceSplit> last-split <- course.last-split;
+
+    private property <[RaceGate3D]> staging;
+
+    visible: false;
+
+    callback crossed(split: RaceSplit);
+
+    course := RaceCourse3D { crossed(split) => { root.crossed(split); } }
+
+    pure function point(position: point2d) -> point3d {
+        Point3D.new(position.x / 1px, 0, position.y / 1px)
+    }
+
+    callback configure(gates: [RaceGate2D], laps: int) -> bool => {
+        for gate in gates {
+            Model.append(root.staging, RaceGate3D {
+                id: gate.id, center: root.point(gate.center),
+                forward: Vector3D.new(gate.forward.x / 1px, 0, gate.forward.y / 1px),
+                up: Vector3D.new(0, 1, 0), half-width: gate.half-width / 1px, half-height: 1,
+            });
+        }
+        let accepted = course.configure(root.staging, laps);
+        root.staging = [];
+        accepted
+    }
+
+    callback start(position: point2d, time: float) -> bool => { course.start(root.point(position), time) }
+
+    callback relocate(position: point2d, time: float) -> bool => { course.relocate(root.point(position), time) }
+
+    callback sample(position: point2d, time: float) -> bool => { course.sample(root.point(position), time) }
+}

@@ -2,12 +2,12 @@ use super::{native_dialog::ModalQueue, notifications::ResponseRouter};
 use crate::{
     ApplicationState, desktop::DesktopEvent, mobile_navigation, native_dialog::until_canceled,
 };
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use objc2::{
     ClassType, DeclaredClass, declare_class, msg_send_id,
     mutability::MainThreadOnly,
     rc::Retained,
-    runtime::{AnyObject, NSObject, NSObjectProtocol},
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol},
 };
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSLocale, NSSet, NSString, NSURL, NSUserActivity,
@@ -16,7 +16,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     UIApplication, UIApplicationOpenNotificationSettingsURLString,
     UIApplicationOpenSettingsURLString, UIOpenURLContext, UIScene, UISceneConnectionOptions,
-    UISceneDelegate, UISceneSession,
+    UISceneDelegate, UISceneSession, UIWindowScene, UIWindowSceneDelegate,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -57,6 +57,7 @@ pub(crate) fn install(
 ) -> Registration {
     // UIKit resolves the name in SceneInfo.plist when creating the first scene.
     let _ = ApplicationSceneDelegate::class();
+    super::downloads::prepare_application();
     let notification_responses = ResponseRouter::new(proxy.clone());
     let notifications = super::notifications::install(notification_responses.clone());
     EVENTS.with(|events| {
@@ -199,8 +200,20 @@ declare_class!(
     }
 
     unsafe impl NSObjectProtocol for ApplicationSceneDelegate {}
+    unsafe impl UIWindowSceneDelegate for ApplicationSceneDelegate {}
 
+    #[allow(non_snake_case)]
     unsafe impl ApplicationSceneDelegate {
+        #[method(windowScene:performActionForShortcutItem:completionHandler:)]
+        fn perform_shortcut(&self, _: &UIWindowScene, item: &AnyObject, completion: &Block<dyn Fn(Bool)>) {
+            let route = super::app_shortcuts::route(item);
+            let handled = route.is_some();
+            if let Some(url) = route {
+                notify(DesktopEvent::OpenUrl(url));
+            }
+            completion.call((Bool::new(handled),));
+        }
+
         // UIKit can pass nil on a fresh scene. Register the selector with
         // a nullable argument so Objective-C never constructs a null Rust reference.
         #[method(scene:restoreInteractionStateWithUserActivity:)]
@@ -209,11 +222,6 @@ declare_class!(
                 restore_activity(activity);
             }
         }
-    }
-
-
-    #[allow(non_snake_case)]
-    unsafe impl UISceneDelegate for ApplicationSceneDelegate {
         #[method(scene:willConnectToSession:options:)]
         fn scene_willConnectToSession_options(
             &self,
@@ -232,6 +240,10 @@ declare_class!(
             // bindings declare these getters non-null.
             // SAFETY: These public selectors return objects held by the scene options.
             unsafe {
+                let shortcut: Option<Retained<AnyObject>> = msg_send_id![options, shortcutItem];
+                if let Some(url) = shortcut.as_deref().and_then(super::app_shortcuts::route) {
+                    notify(DesktopEvent::OpenUrl(url));
+                }
                 let urls: Option<Retained<NSSet<UIOpenURLContext>>> =
                     msg_send_id![options, URLContexts];
                 if let Some(urls) = urls {
@@ -306,3 +318,7 @@ declare_class!(
         }
     }
 );
+
+// SAFETY: UIWindowSceneDelegate adopts UISceneDelegate. The class registers the
+// derived protocol with UIKit and implements its scene selectors above.
+unsafe impl UISceneDelegate for ApplicationSceneDelegate {}

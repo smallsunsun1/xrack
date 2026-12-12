@@ -1,0 +1,60 @@
+import { RaceDriver2D, RaceDriver3D, RaceDriverWaypoint2D, RaceDriverWaypoint3D } from "../../crates/xrack/ui/race_driver.xr";
+
+export component RaceDriverProbe inherits Window {
+    out property <string> state <- match depth.state {
+        Idle => "Idle", Following => "Following", OffLine => "OffLine", Arrived => "Arrived",
+    };
+    out property <string> flat-state <- match flat.state {
+        Idle => "Idle", Following => "Following", OffLine => "OffLine", Arrived => "Arrived",
+    };
+    out property <int> segment <- depth.segment;
+    out property <int> flat-segment <- flat.segment;
+    out property <int> loops <- depth.completed-loops;
+    out property <int> flat-loops <- flat.completed-loops;
+    out property <float> progress <- depth.progress;
+    out property <float> speed <- depth.target-speed;
+    out property <float> flat-speed <- flat.target-speed / 1px;
+    out property <float> target-x <- depth.target.x;
+    out property <float> target-z <- depth.target.z;
+    out property <float> target-y <- depth.target.y;
+    out property <float> flat-x <- flat.target.x / 1px;
+    out property <float> flat-y <- flat.target.y / 1px;
+    out property <float> steering <- depth.steering;
+    out property <float> throttle <- depth.throttle;
+    out property <float> brake <- depth.brake;
+    out property <float> flat-brake <- flat.brake;
+
+    depth := RaceDriver3D { look-ahead: 2; reaction-time: 0; }
+    flat := RaceDriver2D {
+        look-ahead: 2px; reaction-time: 0;
+        line-width: 2px; braking-deceleration: 3px; stop-radius: 0.15px;
+    }
+
+    pure function point3(x: float, y: float, z: float) -> RaceDriverWaypoint3D {
+        RaceDriverWaypoint3D { position: Point3D.new(x, y, z), speed: 6 }
+    }
+
+    pure function point2(x: float, y: float) -> RaceDriverWaypoint2D {
+        RaceDriverWaypoint2D { position: Point2D.new(x * 1px, y * 1px), speed: 6px }
+    }
+
+    callback configure(looped: bool, broken: bool) -> bool => {
+        let middle = broken ? 0 : 10;
+        let a = depth.configure([
+            root.point3(0, 0, 0), root.point3(0, 2, middle),
+            root.point3(10, 3, 10), root.point3(10, 0, 0),
+        ], looped);
+        let b = flat.configure([
+            root.point2(0, 0), root.point2(0, middle), root.point2(10, 10), root.point2(10, 0),
+        ], looped);
+        a && b
+    }
+
+    callback reset(segment: int) -> bool => { depth.reset(segment) && flat.reset(segment) }
+
+    callback advance(x: float, z: float, fx: float, fz: float, speed: float) -> bool => {
+        let a = depth.update(Point3D.new(x, 9, z), Vector3D.new(fx, 0, fz), speed);
+        let b = flat.update(Point2D.new(x * 1px, z * 1px), Vector2D.new(fx * 1px, fz * 1px), speed * 1px);
+        a && b
+    }
+}

@@ -1,0 +1,31 @@
+export component DocumentPreviewSample inherits Window {
+    title: "Document preview";
+    width: 390px;
+    height: 500px;
+    color-scheme: system;
+    background <- System.color-scheme() == ColorScheme.dark ? #101923 : #eef3f8;
+
+    in property <string> status: "Ready to preview";
+    in property <bool> previewing: false;
+    callback preview(bool);
+
+    VerticalLayout {
+        anchor-fill: parent;
+        alignment: start;
+        padding: 24px;
+        spacing: 16px;
+        Label { text: "Document preview"; font-size: 26px; font-weight: 700; }
+        preview-button := Button {
+            text: "Preview sample PDF";
+            primary: true;
+            enabled <- !root.previewing;
+            clicked => { root.preview(true); }
+        }
+        preview-note := Button {
+            text: "Preview sample note";
+            enabled <- !root.previewing;
+            clicked => { root.preview(false); }
+        }
+        Label { text <- root.status; wrap: word-wrap; }
+    }
+}

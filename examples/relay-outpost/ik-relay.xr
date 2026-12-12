@@ -1,0 +1,155 @@
+import { TwoBoneIK2D, TwoBoneIK3D, TwoBoneRotationOverride3D } from "../../crates/xrack/ui/two_bone_ik.xr";
+
+struct ArmModel {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, animation-node-overrides: [TwoBoneRotationOverride3D],
+}
+
+export component IKRelay inherits Window {
+    title: "XRack · IK Relay";
+    width: 720px; height: 438px; background: #111c29;
+
+    in-out property <bool> clockwise: true;
+    in-out property <float> depth: 0;
+    out property <bool> valid-2d <- planar.pose.valid;
+    out property <bool> valid-3d <- spatial.pose.valid;
+    out property <bool> reached-2d <- planar.pose.reached;
+    out property <bool> reached-3d <- spatial.pose.reached;
+    out property <point2d> elbow-2d <- planar.pose.joint;
+    out property <point2d> tip-2d <- planar.pose.end;
+    out property <point3d> elbow-3d <- spatial.pose.joint;
+    out property <point3d> tip-3d <- spatial.pose.end;
+    out property <bool> rig-tip-valid <- root.rig-tip.valid;
+    out property <point3d> rig-end <- root.rig-tip.origin;
+
+    private property <float> upper-length: 1.25;
+    private property <float> lower-length: 1.05;
+    private property <length> units: 62px;
+    private property <point2d> base: Point2D.new(154px, 133px);
+    private property <point2d> goal: Point2D.new(232px, 99px);
+    private property <point3d> target <- Point3D.new((root.goal.x - root.base.x) / root.units,
+        (root.base.y - root.goal.y) / root.units, root.depth);
+    private property <scenemodel3d> arm <- Scene3D.prepare([
+        ArmModel {
+            id: "rig", mesh: @mesh-url("assets/ik-arm.gltf"), x: 0, y: 0, z: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #ffffff,
+            animation-node-overrides: spatial.overrides,
+        },
+    ]);
+    private property <meshnode3d> rig-tip <- Scene3D.scene-node(root.arm, "rig", "Tip");
+
+    planar := TwoBoneIK2D {
+        anchor <- root.base;
+        target <- root.goal;
+        upper-length <- root.upper-length * root.units;
+        lower-length <- root.lower-length * root.units;
+        clockwise <- root.clockwise;
+    }
+
+    spatial := TwoBoneIK3D {
+        target <- root.target;
+        upper-length <- root.upper-length;
+        lower-length <- root.lower-length;
+        bend-direction <- root.bend();
+        upper-node: "Shoulder";
+        lower-node: "Elbow";
+    }
+
+    pure function bend() -> vector3d {
+        let side = root.clockwise ? 1 : -1;
+        let y = root.target.x == 0 && root.target.y == 0 ? -side : -root.target.x * side;
+        Vector3D.new(root.target.y * side, y, 0)
+    }
+
+    callback aim(x: float, y: float, z: float) => {
+        root.goal = Point2D.new(root.base.x + root.units * x, root.base.y - root.units * y);
+        root.depth = z;
+    }
+
+    Text { x: 20px; y: 12px; text: "IK Relay"; font-size: 28px; color: #ecf5ff; }
+    Text { x: 20px; y: 56px; text: "Drag the target in the 2D view, then adjust the bend or depth."; color: #a7c0d7; }
+
+    Rectangle {
+        x: 20px; y: 88px; width: 330px; height: 245px; background: #1a2f43; border-radius: 9px; clip: true;
+        Text { x: 13px; y: 8px; text: "2D JOINT CHAIN"; font-size: 13px; color: #9ec6dc; }
+        Rectangle { x: 18px; y <- root.base.y; width: 294px; height: 1px; background: #284759; }
+        Rectangle { x <- root.base.x; y: 37px; width: 1px; height: 181px; background: #284759; }
+        Rectangle {
+            x <- root.base.x; y <- root.base.y - 5px;
+            width <- planar.upper-length; height: 10px;
+            transform-origin-x: 0px; transform-origin-y: 5px;
+            transform-rotation <- planar.pose.upper-angle;
+            background: #e6a757; border-radius: 5px; visible <- planar.pose.valid;
+        }
+        Rectangle {
+            x <- planar.pose.joint.x; y <- planar.pose.joint.y - 5px;
+            width <- planar.lower-length; height: 10px;
+            transform-origin-x: 0px; transform-origin-y: 5px;
+            transform-rotation <- planar.pose.lower-angle;
+            background: #71d5b4; border-radius: 5px; visible <- planar.pose.valid;
+        }
+        Rectangle {
+            x <- root.base.x - 6px; y <- root.base.y - 6px; width: 12px; height: 12px;
+            background: #e3edf3; border-radius: 6px;
+        }
+        Rectangle {
+            x <- planar.pose.joint.x - 6px; y <- planar.pose.joint.y - 6px; width: 12px; height: 12px;
+            background: #e3edf3; border-radius: 6px; visible <- planar.pose.valid;
+        }
+        Rectangle {
+            x <- planar.pose.end.x - 5px; y <- planar.pose.end.y - 5px; width: 10px; height: 10px;
+            background: #71d5b4; border-radius: 5px; visible <- planar.pose.valid;
+        }
+        Rectangle {
+            x <- root.goal.x - 9px; y <- root.goal.y - 9px; width: 18px; height: 18px;
+            border-radius: 9px; border-color: #f38185; border-width: 2px;
+        }
+        Text {
+            x: 13px; y: 218px; color: #d5e9f8;
+            text <- root.reached-2d ? "2D reached" : "2D clamped";
+        }
+        target-input := TouchArea {
+            width: 100%; height: 100%; accepted-buttons: [primary]; cursor-shape: crosshair;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down
+                    || (event.kind == PointerEventKind.move && self.pressed) {
+                    root.goal = Point2D.new(Math.clamp(event.x, 10px, 320px),
+                        Math.clamp(event.y, 31px, 212px));
+                }
+            }
+        }
+    }
+    SceneView3D {
+        x: 370px; y: 88px; width: 330px; height: 245px; model <- root.arm; camera: "eye";
+        scene-background: #1a2f43; ambient-intensity: 0.78; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(2.8, 1.2, 5.8);
+            look-at-point: Point3D.new(0.35, 0, 0);
+            orthographic-height: 3.6;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45));
+        }
+        Model3D { mesh: "primitive:sphere"; scale: Vector3D.new(0.17, 0.17, 0.17); color: #f38185; position <- root.target; }
+    }
+    Text { x: 383px; y: 96px; text: "3D GLTF RIG"; font-size: 13px; color: #9ec6dc; }
+    Text {
+        x: 383px; y: 306px; color: #d5e9f8;
+        text <- root.reached-3d ? "3D reached" : "3D clamped";
+    }
+    flip-bend := Button {
+        x: 20px; y: 359px; width: 130px; height: 38px;
+        text: "Flip bend"; clicked => { root.clockwise = !root.clockwise; }
+    }
+    Text { x: 177px; y: 369px; text: "Depth"; color: #d5e9f8; }
+    depth-slider := Slider {
+        x: 237px; y: 360px; width: 285px; height: 36px;
+        minimum: -1.5; maximum: 1.5; value <-> root.depth;
+    }
+    reset-button := Button {
+        x: 551px; y: 359px; width: 149px; height: 38px;
+        text: "Reset"; clicked => { root.goal = Point2D.new(232px, 99px); root.depth = 0; root.clockwise = true; }
+    }
+}

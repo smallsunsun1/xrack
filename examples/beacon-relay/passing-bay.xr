@@ -1,0 +1,183 @@
+import { GridPlanStatus, GridTrafficRequest } from "../../crates/xrack/ui/cooperative_grid.xr";
+import { CooperativeGridMotion, GridTrafficGoal } from "../../crates/xrack/ui/cooperative_motion.xr";
+import { GridRoutePose } from "../../crates/xrack/ui/grid_route.xr";
+
+struct BayCourier { id: string, pose: GridRoutePose, tint: color }
+
+export component PassingBay inherits Window {
+    title: "XRack · Passing Bay"; width: 840px; height: 424px; background: #111b27;
+    in-out property <bool> realtime: true;
+    in property <int> search-budget: 200000;
+    out property <int> tick <- motion.completed-slots;
+    out property <int> waits <- motion.waits;
+    out property <bool> yielded <- root.waits > 0;
+    out property <bool> bay-open <- Model.at(root.tiles, 3, 1) == 0;
+    out property <bool> bay-reserved <- motion.reserved(3);
+    out property <int> azure-cell <- root.azure.pose.from;
+    out property <int> amber-cell <- root.amber.pose.from;
+    out property <float> motion-progress <- motion.progress;
+    out property <point3d> azure-position <- root.location(root.azure.pose, 0.16);
+    out property <point3d> amber-position <- root.location(root.amber.pose, 0.16);
+    out property <bool> moving <- motion.moving;
+    out property <bool> reroute-pending <- motion.pending;
+    out property <bool> delivered <- !root.returning && motion.arrived;
+    out property <bool> returned <- root.returning && motion.arrived;
+    out property <bool> running;
+    out property <string> status <- root.reroute-pending ? "Route change queued" : match motion.status {
+        Idle => "Ready to plan", Ready => root.returned ? "Both returned" : root.delivered ? "Both delivered" : "Route ready",
+        NoRoute => "No route in the horizon", BudgetExceeded => "Search limit reached", Invalid => "Invalid inputs",
+    };
+
+    private property <[int]> tiles: [
+        1, 1, 1, 0, 1, 1, 1,
+        1, 0, 0, 0, 0, 0, 1,
+        1, 1, 1, 1, 1, 1, 1,
+    ];
+    private property <bool> returning;
+    private property <BayCourier> azure <- BayCourier { id: "A", pose: motion.pose("A"), tint: #75e0d1 };
+    private property <BayCourier> amber <- BayCourier { id: "B", pose: motion.pose("B"), tint: #ffbf81 };
+
+    motion := CooperativeGridMotion { tiles <- root.tiles; columns: 7; horizon: 9; budget <- root.search-budget; }
+
+    pure function coordinate(cell: int, height: float) -> point3d {
+        Point3D.new(cell % 7 + 0.5, height, cell / 7 + 0.5)
+    }
+
+    pure function location(pose: GridRoutePose, height: float) -> point3d {
+        let from = root.coordinate(pose.from, height);
+        let to = root.coordinate(pose.to, height);
+        Point3D.new(from.x + (to.x - from.x) * pose.progress, height,
+            from.z + (to.z - from.z) * pose.progress)
+    }
+
+    pure function map-x(pose: GridRoutePose) -> length {
+        let position = root.location(pose, 0);
+        28px + (position.x - 0.5) * 52px
+    }
+
+    pure function map-y(pose: GridRoutePose) -> length {
+        let position = root.location(pose, 0);
+        57px + (position.z - 0.5) * 43px
+    }
+
+    callback reset() => {
+        if motion.place([
+            GridTrafficRequest { id: "A", start: 8, goal: 12 },
+            GridTrafficRequest { id: "B", start: 12, goal: 8 },
+        ]) {
+            root.running = false;
+            root.returning = false;
+        }
+    }
+
+    callback replan() -> bool => { motion.replan() }
+
+    callback reverse() -> bool => {
+        let next = !root.returning;
+        let accepted = motion.reroute([
+            GridTrafficGoal { id: "A", goal: next ? 8 : 12 },
+            GridTrafficGoal { id: "B", goal: next ? 12 : 8 },
+        ]);
+        if accepted { root.returning = next; }
+        accepted
+    }
+
+    callback toggle-bay() -> bool => {
+        let accepted = !root.bay-reserved;
+        if accepted {
+            Model.set(root.tiles, 3, root.bay-open ? 1 : 0);
+            root.replan();
+        }
+        accepted
+    }
+
+    callback frame() -> bool => {
+        let advanced = motion.step();
+        if !advanced || motion.arrived && !motion.pending { root.running = false; }
+        advanced
+    }
+
+    callback advance() -> bool => {
+        if Model.is-empty(motion.actors) { root.reset(); }
+        let before = root.tick;
+        root.running = false;
+        for frame in motion.ticks-per-slot {
+            if root.tick == before && (motion.moving || motion.pending || motion.status == GridPlanStatus::Ready && !motion.arrived) {
+                root.frame();
+            }
+        }
+        root.tick > before
+    }
+
+    clock := GameClock {
+        running <- root.realtime && (root.running || Model.is-empty(motion.actors));
+        steps-per-second: 60;
+        step(delta, elapsed, time) => {
+            if Model.is-empty(motion.actors) { root.reset(); }
+            else { root.frame(); }
+        }
+    }
+
+    Text { x: 24px; y: 14px; text: "Passing Bay"; font-size: 30px; color: #f3f7ff; }
+    Text { x: 25px; y: 58px; text: "Open the siding to let the couriers pass, or send them back while they move."; color: #aec2d7; }
+    Rectangle {
+        x: 22px; y: 96px; width: 389px; height: 251px; background: #1a2b3c; border-radius: 10px;
+        Text { x: 15px; y: 14px; text: "DISPATCH MAP"; font-size: 13px; color: #aac5dc; }
+        Text {
+            x: 15px; y: 204px; color: #e1eef8;
+            text <- Strings.format("{}   ·   Slot {}   ·   Waits {}", root.status, root.tick, root.waits);
+        }
+        for tile[cell] in root.tiles: Rectangle {
+            x <- 14px + cell % 7 * 52px; y <- 47px + cell / 7 * 43px;
+            width: 49px; height: 40px; border-radius: 4px;
+            background <- tile == 1 ? #243548 : cell == 3 ? #7c6949 : #36546b;
+            Rectangle {
+                x: 16px; y: 19px; width: 17px; height: 2px;
+                background <- tile == 0 ? #7295a6 : #243548;
+            }
+        }
+        for courier in [root.azure, root.amber]: Rectangle {
+            x <- root.map-x(courier.pose);
+            y <- root.map-y(courier.pose);
+            width: 21px; height: 21px; visible <- courier.pose.from >= 0;
+            background <- courier.tint; border-radius: 5px;
+            Text {
+                width: 100%; height: 100%; text <- courier.id; color: #1a2535;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+    }
+
+    scene := SceneView3D {
+        x: 425px; y: 96px; width: 394px; height: 251px;
+        camera: "overview"; scene-background: #1b3147; ambient-intensity: 0.82;
+        overview := Camera3D { position: Point3D.new(6.5, 6.5, 8); look-at-point: Point3D.new(3.5, 0, 1.4); orthographic-height: 5.7; }
+        Light3D { kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.8, -0.4)); }
+        for tile[cell] in root.tiles: Model3D {
+            mesh: "primitive:box"; position <- root.coordinate(cell, tile == 0 ? -0.08 : -0.02);
+            scale <- Vector3D.new(0.96, tile == 0 ? 0.14 : 0.06, 0.96);
+            color <- tile == 1 ? #26394c : cell == 3 ? #a1885f : #496c82;
+        }
+        for courier in [root.azure, root.amber]: Node3D {
+            position <- root.location(courier.pose, 0.16); visible <- courier.pose.from >= 0;
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.49, 0.34, 0.49); color <- courier.tint; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.20, 0);
+                scale: Vector3D.new(0.28, 0.16, 0.28); color: #e7f3ff; }
+        }
+    }
+
+    HorizontalLayout {
+        x: 22px; y: 364px; width: 796px; height: 43px; spacing: 8px;
+        plan-button := Button { text: "Plan routes"; clicked => { root.replan(); } }
+        step-button := Button { text: "Next slot"; clicked => { root.advance(); } }
+        run-button := Button { text <- root.running ? "Pause" : "Run";
+            clicked => { root.running = !root.running && (motion.moving || motion.pending
+                || motion.status == GridPlanStatus::Ready && !motion.arrived); } }
+        bay-button := Button { text <- root.bay-open ? "Close siding" : "Open siding";
+            enabled <- !root.bay-reserved; clicked => { root.toggle-bay(); } }
+        reverse-button := Button { text <- root.returning ? "Send outbound" : "Send back";
+            clicked => { root.reverse(); } }
+        reset-button := Button { text: "Reset"; enabled <- !root.moving; clicked => { root.reset(); } }
+    }
+}

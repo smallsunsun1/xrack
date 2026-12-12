@@ -1,0 +1,368 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "XRack UI test",
+  "type": "object",
+  "required": [
+    "version",
+    "source",
+    "component",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Scene path relative to this test file."
+    },
+    "component": {
+      "type": "string",
+      "minLength": 1
+    },
+    "viewport": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "id"
+            ],
+            "properties": {
+              "type": {
+                "const": "click"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "id",
+              "text"
+            ],
+            "properties": {
+              "type": {
+                "const": "fill"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "tab"
+              },
+              "backward": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "key"
+            ],
+            "properties": {
+              "type": {
+                "const": "activate"
+              },
+              "key": {
+                "enum": [
+                  "enter",
+                  "space"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Dispatch one press or release to the focused control and its FocusScope.",
+            "required": [
+              "type",
+              "key",
+              "pressed"
+            ],
+            "properties": {
+              "type": {
+                "const": "key_event"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "examples": [
+                  "ArrowRight",
+                  "w",
+                  "Space"
+                ]
+              },
+              "pressed": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Send a mouse or touch event to a scene TouchArea.",
+            "required": ["type", "contact", "device", "phase", "at"],
+            "properties": {
+              "type": { "const": "pointer_event" },
+              "contact": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Use the same contact ID from down to up or cancel."
+              },
+              "device": { "enum": ["mouse", "touch"] },
+              "phase": { "enum": ["down", "move", "up", "cancel"] },
+              "at": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "Viewport x and y in logical pixels."
+              },
+              "button": { "enum": ["primary", "secondary", "middle"], "default": "primary" }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Deliver one gamepad snapshot to the window gamepad-changed callback.",
+            "required": [
+              "type",
+              "device",
+              "connected"
+            ],
+            "properties": {
+              "type": {
+                "const": "gamepad"
+              },
+              "device": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "connected": {
+                "type": "boolean",
+                "description": "False delivers a neutral disconnect snapshot."
+              },
+              "left_stick": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 1
+                },
+                "default": [
+                  0,
+                  0
+                ],
+                "description": "Left stick [x, y], with right and down positive."
+              },
+              "right_stick": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 1
+                },
+                "default": [
+                  0,
+                  0
+                ],
+                "description": "Right stick [x, y], with right and down positive."
+              },
+              "buttons": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "Positional GamepadButtons bitmask."
+              },
+              "left_trigger": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "default": 0
+              },
+              "right_trigger": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "default": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "id",
+              "dx",
+              "dy"
+            ],
+            "properties": {
+              "type": {
+                "const": "scroll"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "dx": {
+                "type": "number"
+              },
+              "dy": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "milliseconds"
+            ],
+            "properties": {
+              "type": {
+                "const": "advance_time"
+              },
+              "milliseconds": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "frames",
+              "milliseconds"
+            ],
+            "properties": {
+              "type": {
+                "const": "advance_frames"
+              },
+              "frames": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "milliseconds": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "value"
+            ],
+            "properties": {
+              "type": {
+                "const": "expect_property"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {}
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "id",
+              "name",
+              "value"
+            ],
+            "properties": {
+              "type": {
+                "const": "expect_node"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {}
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "id"
+            ],
+            "properties": {
+              "type": {
+                "const": "expect_focus"
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  }
+}

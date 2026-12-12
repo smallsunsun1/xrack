@@ -68,7 +68,7 @@ use controls::{
 use diagnostics::{inspection, ui_log};
 use host::{
     child_window, event_loop, external_loader, image_animation, image_asset, loader, media,
-    native_dialog, timer, window_status,
+    native_dialog, system_appearance, timer, window_geometry, window_status,
 };
 use input::{
     drag, focus, hover, input_mask, input_pattern, keyboard, pointer, scale_rotate, styled_text,
@@ -307,12 +307,12 @@ pub use scene::custom_item::{
     CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
 };
 pub use scene::tiles::{
-    TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route, find_linked_tile_path,
-    find_stage_route, find_tile_path, find_tile_path_with_costs, move_tile_box,
-    move_tile_box_with_surfaces, move_tile_terrain_box, tile_box_clear, tile_cell, tile_cell_index,
-    tile_contact_cell, tile_contact_cell_with_surfaces, tile_flow_field, tile_fog_texture,
-    tile_line_of_sight, tile_map_cell_size, tile_reach_costs, tile_terrain_contact_cell,
-    tile_visibility_path, tile_visible_cells,
+    DEFAULT_TRAFFIC_BUDGET, TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route,
+    find_linked_tile_path, find_stage_route, find_tile_path, find_tile_path_with_costs,
+    move_tile_box, move_tile_box_with_surfaces, move_tile_terrain_box, plan_tile_traffic,
+    tile_box_clear, tile_cell, tile_cell_index, tile_contact_cell, tile_contact_cell_with_surfaces,
+    tile_flow_field, tile_fog_texture, tile_line_of_sight, tile_map_cell_size, tile_reach_costs,
+    tile_terrain_contact_cell, tile_visibility_path, tile_visible_cells,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -332,10 +332,11 @@ pub use scene3d::mesh::material_snapshot::{MeshMaterial3D, MeshMaterial3DData};
 pub use scene3d::mesh::nodes::MeshNode3D;
 #[doc(hidden)]
 pub use scene3d::physics::{
-    MAX_BUOYANCY_SAMPLES, MAX_PHYSICS_FORCE_FIELDS, MAX_PHYSICS_SIGHT_SAMPLES, PhysicsBodySpec,
-    PhysicsBuoyancySample3D, PhysicsCollider3D, PhysicsContact3D, PhysicsDebugLines,
-    PhysicsDebugVertex, PhysicsFluid3D, PhysicsForceField3D, PhysicsHit3D, PhysicsJointSpec,
-    PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec, PhysicsSightSample3D, PhysicsWorld3D,
+    MAX_BUOYANCY_SAMPLES, MAX_PHYSICS_FORCE_FIELDS, MAX_PHYSICS_SIGHT_SAMPLES, PhysicsBodyMotion3D,
+    PhysicsBodySpec, PhysicsBuoyancySample3D, PhysicsCollider3D, PhysicsContact3D,
+    PhysicsDebugLines, PhysicsDebugVertex, PhysicsFluid3D, PhysicsForceField3D, PhysicsHit3D,
+    PhysicsJointSpec, PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec, PhysicsSightSample3D,
+    PhysicsWorld3D,
 };
 pub use scene3d::render_stats::RenderStats3D;
 #[doc(hidden)]
@@ -361,6 +362,9 @@ pub use styled_text::{
     TextStyle,
 };
 pub use swipe_gesture::{SwipeHandle, SwipeSample};
+#[doc(hidden)]
+pub use system_appearance::SystemAppearanceBinding;
+pub use system_appearance::{SystemAppearance, SystemAppearanceContext};
 #[doc(hidden)]
 pub use table_clipboard::{
     TablePaste, TablePasteInput, paste_table_text, prepare_table_paste, table_paste_bool,
@@ -426,10 +430,13 @@ pub use viewport::{
     ScrollBarStep, ScrollCommand, ScrollCommandMethod, SourceScroll, ViewportTarget,
 };
 pub use visual_transform::{Point2D, Transform2D, Vector2D};
-pub use window_status::{WindowCommand, WindowStatus};
+pub use window_geometry::WindowGeometry;
+pub use window_status::{ApplicationState, WindowCommand, WindowStatus};
 #[doc(hidden)]
 pub use window_status::{WindowCommandMethod, WindowLifecycle, WindowMetric, WindowStatusBinding};
 pub use xrack_syntax::builtins::ItemKind;
+#[doc(hidden)]
+pub use xrack_syntax::builtins::WindowGeometryProperty;
 
 /// The backend-independent interface implemented by generated UI components.
 pub trait Component {
@@ -455,6 +462,10 @@ pub trait Component {
     /// Supply the language shared by the desktop hosting this component.
     #[doc(hidden)]
     fn set_locale_context(&self, _context: LocaleContext) {}
+
+    /// Connect the component to the reactive preferences of its native host.
+    #[doc(hidden)]
+    fn set_system_appearance_context(&self, _context: SystemAppearanceContext) {}
 
     /// Return the current scene. Reactive components may reuse a clean snapshot.
     fn render_shared(&self) -> Rc<Node> {
@@ -488,6 +499,12 @@ pub trait Component {
 
     /// Publish native state after reading it from the window backend.
     fn publish_window_status(&self, _status: WindowStatus) {}
+    /// Update the native host state before delivering its change handler. The host
+    /// can seed a replacement component without replaying an already delivered event.
+    fn publish_application_state(&mut self, _state: ApplicationState, _notify: bool) {}
+
+    #[doc(hidden)]
+    fn publish_window_geometry(&self, _geometry: WindowGeometry) {}
 
     /// Subscribes this window to gamepad events while it has native input focus.
     fn accepts_gamepad(&self) -> bool {
@@ -690,6 +707,9 @@ impl<T: Component + ?Sized> Component for Box<T> {
     fn set_locale_context(&self, context: LocaleContext) {
         (**self).set_locale_context(context);
     }
+    fn set_system_appearance_context(&self, context: SystemAppearanceContext) {
+        (**self).set_system_appearance_context(context);
+    }
     fn focus_event_at(&mut self, scene: &Node, path: &[usize], event: FocusEvent) -> bool {
         (**self).focus_event_at(scene, path, event)
     }
@@ -725,6 +745,12 @@ impl<T: Component + ?Sized> Component for Box<T> {
     }
     fn publish_window_status(&self, status: WindowStatus) {
         (**self).publish_window_status(status);
+    }
+    fn publish_application_state(&mut self, state: ApplicationState, notify: bool) {
+        (**self).publish_application_state(state, notify);
+    }
+    fn publish_window_geometry(&self, geometry: WindowGeometry) {
+        (**self).publish_window_geometry(geometry);
     }
 
     fn accepts_gamepad(&self) -> bool {
@@ -1992,6 +2018,7 @@ pub enum Value {
     PointerButton(PointerButton),
     PointerButtons(PointerButtons),
     ColorScheme(ColorScheme),
+    ApplicationState(ApplicationState),
     SceneToneMap(SceneToneMap),
     FileDialogMode(FileDialogMode),
     MessageLevel(MessageLevel),
@@ -2143,6 +2170,7 @@ value_from!(PointerEventKind, PointerEventKind);
 value_from!(PointerButton, PointerButton);
 value_from!(PointerButtons, PointerButtons);
 value_from!(ColorScheme, ColorScheme);
+value_from!(ApplicationState, ApplicationState);
 value_from!(SceneToneMap, SceneToneMap);
 value_from!(FileDialogMode, FileDialogMode);
 value_from!(MessageLevel, MessageLevel);
@@ -2599,6 +2627,7 @@ pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
             | "canvas-frame-result"
             | "close-requested"
             | xrack_syntax::builtins::GAMEPAD_CHANGED
+            | xrack_syntax::builtins::APPLICATION_STATE_CHANGED
             | "editing-finished"
             | "hit-test"
             | "pointer-event"
@@ -4356,6 +4385,15 @@ impl Node {
         self.children
             .iter()
             .find(|child| child.kind == kind && child.is_visible())
+    }
+
+    #[doc(hidden)]
+    pub fn allows_full_swipe(&self, side: SwipeSide) -> bool {
+        side.full_swipe_property()
+            .is_some_and(|name| self.boolean(name, false))
+            && self
+                .swipe_panel(side)
+                .is_some_and(|panel| panel.boolean("enabled", true))
     }
 
     pub fn drawer_edge(&self) -> DrawerEdge {

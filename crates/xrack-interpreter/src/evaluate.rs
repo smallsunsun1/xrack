@@ -292,6 +292,7 @@ pub(crate) struct State {
     calendars: RefCell<BTreeMap<String, Rc<calendar::State>>>,
     pickers: RefCell<BTreeMap<String, Rc<picker::State>>>,
     locale: xrack_runtime::LocaleBinding,
+    system_appearance: xrack_runtime::SystemAppearanceBinding,
     incoming: BTreeMap<Member, Rc<BoundInput>>,
     children: OnceCell<BTreeMap<String, Instance>>,
     values: PropertyBindings,
@@ -612,6 +613,11 @@ impl Program {
         if let Some(context) = initial_locale {
             locale.set_context(context);
         }
+        let system_appearance = owner
+            .as_ref()
+            .map_or_else(xrack_runtime::SystemAppearanceBinding::default, |owner| {
+                owner.system_appearance.clone()
+            });
         let window = match (&row, &owner) {
             (Some(_), Some(owner)) => owner.window.clone(),
             _ => Rc::default(),
@@ -737,6 +743,7 @@ impl Program {
                 calendars: RefCell::default(),
                 pickers: RefCell::default(),
                 locale,
+                system_appearance,
                 incoming: local,
                 children: OnceCell::new(),
                 values,
@@ -1205,7 +1212,7 @@ impl Instance {
             let Value::String(source) = arg(0)? else {
                 return Err(evaluation("expected component URL"));
             };
-            let id = children.mount_url(source);
+            let id = children.mount_url_with_system_appearance(source, &self.0.system_appearance);
             return Ok(dynamic_handle("ExternalComponent", id));
         }
         if matches!(verb.as_str(), "mount" | "mount-async") {
@@ -1348,7 +1355,11 @@ impl Instance {
             .external_loaders
             .borrow_mut()
             .entry(owner.into())
-            .or_default()
+            .or_insert_with(|| {
+                let loader = Rc::new(xrack_runtime::ExternalLoader::default());
+                loader.inherit_system_appearance(&self.0.system_appearance);
+                loader
+            })
             .clone()
     }
 
@@ -2946,6 +2957,7 @@ impl Instance {
                     "collisions" => Value::Int(handle.character_collisions()),
                     "grounded" => Value::Bool(handle.character_grounded()),
                     "support-body" => Value::Int(handle.character_support_body()),
+                    "carried-motion" => Value::Vector3D(handle.character_carried_motion()),
                     "air-jumps-left" => Value::Int(handle.character_air_jumps_left()),
                     "air-jump-count" => Value::Int(handle.character_air_jump_count()),
                     _ => {
@@ -3308,9 +3320,12 @@ impl Instance {
                 _ => Err(evaluation("invalid cast operand")),
             },
             MathFunction(kind, inputs) => math_function(*kind, &self.arguments(inputs, args)?),
-            PhysicsFunction(kind, inputs) => {
-                physics_function(*kind, &self.arguments(inputs, args)?, self.program())
-            }
+            PhysicsFunction(kind, inputs) => physics_function(
+                *kind,
+                &self.arguments(inputs, args)?,
+                self.program(),
+                &self.0.binding_lifetime,
+            ),
             GeometryFunction(kind, inputs) => {
                 geometry_function(*kind, &self.arguments(inputs, args)?, self.program())
             }
@@ -3567,6 +3582,16 @@ impl Instance {
             Locale => Ok(Value::String(
                 self.0.locale.locale(self.0.program.translations.as_deref()),
             )),
+            SystemAppearance(property) => {
+                use xrack_syntax::builtins::SystemAppearanceProperty::*;
+                let appearance = &self.0.system_appearance;
+                Ok(match property {
+                    ColorScheme => Value::ColorScheme(appearance.color_scheme()),
+                    LayoutDirection => Value::LayoutDirection(appearance.layout_direction()),
+                    IncreasedContrast => Value::Bool(appearance.increased_contrast()),
+                    ReduceMotion => Value::Bool(appearance.reduce_motion()),
+                })
+            }
             FormatNumber(input, decimals) => {
                 let input = self.evaluate(input, args)?;
                 let Value::Int(decimals) = self.evaluate(decimals, args)? else {
@@ -3745,6 +3770,11 @@ impl Instance {
             }
             NativeDialogRead(target, field) => self.native_dialog_read(target, *field),
             WindowRead(metric) => Ok(self.0.window.get(*metric).into()),
+            WindowGeometryRead(xrack_runtime::WindowGeometryProperty::KeyboardVisible) => {
+                Ok(self.0.window.keyboard_visible().into())
+            }
+            WindowGeometryRead(property) => Ok(self.0.window.geometry_length(*property).into()),
+            WindowApplicationState => Ok(self.0.window.application_state().into()),
             HoverRead(target, read) => {
                 let (owner, element) = self.element_owner(target)?;
                 Ok(read.read(&owner.hover_handle(element)))
@@ -7508,6 +7538,10 @@ impl Component for Instance {
         self.0.locale.set_context(context);
     }
 
+    fn set_system_appearance_context(&self, context: xrack_runtime::SystemAppearanceContext) {
+        self.0.system_appearance.set_context(context);
+    }
+
     fn render(&self) -> Node {
         self.render_shared().as_ref().clone()
     }
@@ -7553,6 +7587,23 @@ impl Component for Instance {
 
     fn publish_window_status(&self, status: xrack_runtime::WindowStatus) {
         self.0.window.publish(status);
+    }
+
+    fn publish_application_state(&mut self, state: xrack_runtime::ApplicationState, notify: bool) {
+        if self.0.window.publish_application_state(state)
+            && notify
+            && let Some(handler) = self
+                .definition()
+                .root
+                .handlers
+                .get("application-state-changed")
+        {
+            self.capture_result(self.execute(handler, &[state.into()], None));
+        }
+    }
+
+    fn publish_window_geometry(&self, geometry: xrack_runtime::WindowGeometry) {
+        self.0.window.publish_geometry(geometry);
     }
 
     fn accepts_gamepad(&self) -> bool {
@@ -8022,6 +8073,37 @@ impl Instance {
                 Ok(true)
             })(
             ),
+            ControlAction::FullSwipe { side, from } if node.kind == ItemKind::SwipeDelegate => {
+                (|| {
+                    if node.swipe_side() != from || !node.allows_full_swipe(side) {
+                        return Ok(false);
+                    }
+                    let Some((kind, property)) = side.panel().zip(side.full_swipe_property())
+                    else {
+                        return Ok(false);
+                    };
+                    let available = input.try_available(|| {
+                        let Some(panel) = element.children.iter().find(
+                            |child| matches!(child.visual, Visual::Builtin(name) if name == kind),
+                        ) else {
+                            return Ok(false);
+                        };
+                        let current = instance
+                            .control_value(element, "open-side")?
+                            .unwrap_or(Value::SwipeSide(xrack_runtime::SwipeSide::Closed));
+                        Ok(current == Value::SwipeSide(from)
+                            && instance
+                                .input_flag_value(element, property)?
+                                .unwrap_or(false)
+                            && instance.input_flag_value(panel, "visible")?.unwrap_or(true)
+                            && instance.input_flag_value(panel, "enabled")?.unwrap_or(true))
+                    })?;
+                    if available {
+                        instance.handler(element, "full-swiped", &[Value::SwipeSide(side)])?;
+                    }
+                    Ok(available)
+                })()
+            }
             ControlAction::CloseTab(request)
                 if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) =>
             {
@@ -8587,6 +8669,7 @@ impl ValueType {
                 | (Self::TextVerticalAlignment, Value::TextVerticalAlignment(_))
                 | (Self::TextOverflow, Value::TextOverflow(_))
                 | (Self::ColorScheme, Value::ColorScheme(_))
+                | (Self::ApplicationState, Value::ApplicationState(_))
                 | (Self::SceneToneMap, Value::SceneToneMap(_))
                 | (Self::InputType, Value::InputType(_))
                 | (Self::InputPurpose, Value::InputPurpose(_))
@@ -8789,11 +8872,64 @@ fn physics_function(
     kind: xrack_syntax::builtins::PhysicsFunction,
     inputs: &[Value],
     program: &Program,
+    lifetime: &ComponentLifetime,
 ) -> Result<Value> {
     use xrack_syntax::builtins::PhysicsFunction::*;
+    fn declaration_group(tail: &[Value]) -> Result<Option<&str>> {
+        match tail {
+            [] => Ok(None),
+            [Value::String(group)] => Ok(Some(group.as_str())),
+            _ => Err(evaluation("invalid physics group argument")),
+        }
+    }
     let value = match (kind, inputs) {
-        (SyncBodies, [Value::PhysicsWorld3D(world), Value::RecordList(bodies)]) => world
-            .sync_body_records(bodies, |key| program.scene_assets.meshes.get(key).cloned())
+        (CaptureGroupMotion, [Value::PhysicsWorld3D(world), Value::String(group)]) => {
+            Value::StringModel(world.capture_group_motion(group).into())
+        }
+        (RestoreGroupMotion, [Value::PhysicsWorld3D(world), Value::String(group), tokens]) => {
+            let tokens = match tokens {
+                Value::StringList(values) => std::borrow::Cow::Borrowed(values.as_slice()),
+                Value::StringModel(model) => std::borrow::Cow::Owned(model.snapshot()),
+                _ => return Err(evaluation("group motion requires [string] tokens")),
+            };
+            world.restore_group_motion(group, &tokens).into()
+        }
+        (
+            SyncOwnedBodies,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::RecordList(bodies),
+                Value::String(group),
+            ],
+        ) => lifetime
+            .sync_owned_body_records(world, bodies, group, |key| {
+                program.scene_assets.meshes.get(key).cloned()
+            })
+            .into(),
+        (
+            SyncOwnedScene,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::RecordList(bodies),
+                Value::RecordList(joints),
+                Value::String(group),
+            ],
+        ) => lifetime
+            .sync_owned_scene_records(world, bodies, joints, group, |key| {
+                program.scene_assets.meshes.get(key).cloned()
+            })
+            .into(),
+        (
+            SyncBodies,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::RecordList(bodies),
+                tail @ ..,
+            ],
+        ) => world
+            .sync_body_records(bodies, declaration_group(tail)?, |key| {
+                program.scene_assets.meshes.get(key).cloned()
+            })
             .into(),
         (
             SyncScene,
@@ -8801,18 +8937,35 @@ fn physics_function(
                 Value::PhysicsWorld3D(world),
                 Value::RecordList(bodies),
                 Value::RecordList(joints),
+                tail @ ..,
             ],
         ) => world
-            .sync_scene_records(bodies, joints, |key| {
+            .sync_scene_records(bodies, joints, declaration_group(tail)?, |key| {
                 program.scene_assets.meshes.get(key).cloned()
             })
             .into(),
         (JointById, [Value::PhysicsWorld3D(world), Value::String(id)]) => {
             world.joint_by_id(id).into()
         }
+        (
+            JointById,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::String(id),
+                Value::String(group),
+            ],
+        ) => world.joint_by_id_in_group(id, group).into(),
         (BodyById, [Value::PhysicsWorld3D(world), Value::String(id)]) => {
             world.body_by_id(id).into()
         }
+        (
+            BodyById,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::String(id),
+                Value::String(group),
+            ],
+        ) => world.body_by_id_in_group(id, group).into(),
         (
             kind @ (AddBody | AddKinematicBody | AddTrigger | ShapeCast | ShapeCastAll
             | ShapeOverlap),
@@ -9140,12 +9293,13 @@ fn physics_function(
             ],
         ) => world.set_contact_events(*body, *enabled).into(),
         (
-            kind @ (ContactBodies | ContactEntered | ContactExited),
+            kind @ (ContactBodies | ContactEntered | ContactExited | ContactEvents),
             [Value::PhysicsWorld3D(world), Value::Int(body)],
         ) => {
             let result = match kind {
                 ContactBodies => world.contact_bodies(*body),
                 ContactEntered => world.contact_entered(*body),
+                ContactEvents => world.contact_events(*body),
                 _ => world.contact_exited(*body),
             };
             Value::IntModel(result.into())
@@ -9184,6 +9338,7 @@ fn physics_function(
         (SimulationTime, [Value::PhysicsWorld3D(world)]) => world.simulation_time().into(),
         (Timestep, [Value::PhysicsWorld3D(world)]) => world.timestep().into(),
         (StepCount, [Value::PhysicsWorld3D(world)]) => world.step_count().into(),
+        (StepBatchId, [Value::PhysicsWorld3D(world)]) => world.step_batch_id().into(),
         (DroppedTime, [Value::PhysicsWorld3D(world)]) => world.dropped_time().into(),
         (InterpolationAlpha, [Value::PhysicsWorld3D(world)]) => world.interpolation_alpha().into(),
         (InterpolatedPosition, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
@@ -9198,6 +9353,12 @@ fn physics_function(
         }
         (Rotation, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.rotation(*body).into()
+        }
+        (Orientation, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.orientation(*body).into()
+        }
+        (IsDynamic, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.is_dynamic(*body).into()
         }
         (Velocity, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.velocity(*body).into()
@@ -9253,6 +9414,39 @@ fn physics_function(
                 Value::Vector3D(rotation),
             ],
         ) => world.reset_body(*body, *center, *rotation).into(),
+        (RestoreMotion, [Value::PhysicsWorld3D(world), Value::RecordList(bodies)]) => {
+            let motions = bodies
+                .model()
+                .snapshot()
+                .into_iter()
+                .map(|row| {
+                    let (
+                        Some(Value::Int(body)),
+                        Some(Value::Point3D(position)),
+                        Some(Value::Quaternion3D(orientation)),
+                        Some(Value::Vector3D(velocity)),
+                        Some(Value::Vector3D(angular_velocity)),
+                    ) = (
+                        row.field("body"),
+                        row.field("position"),
+                        row.field("orientation"),
+                        row.field("velocity"),
+                        row.field("angular-velocity"),
+                    )
+                    else {
+                        return Err(evaluation("invalid rigid body motion record"));
+                    };
+                    Ok(xrack_runtime::PhysicsBodyMotion3D {
+                        body: *body,
+                        position: *position,
+                        orientation: *orientation,
+                        velocity: *velocity,
+                        angular_velocity: *angular_velocity,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            world.restore_motion(&motions).into()
+        }
         (
             WarpBody,
             [
@@ -9592,6 +9786,9 @@ fn physics_function(
         }
         (CharacterSupport, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.character_support(*body).into()
+        }
+        (CharacterCarriedMotion, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_carried_motion(*body).into()
         }
         (CharacterJumpCount, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.character_jump_count(*body).into()
@@ -10530,6 +10727,32 @@ fn geometry_function(
                 tile_cells(blocking)?,
                 diagonal,
                 costs,
+            ))
+        }
+        (
+            TilePlanTraffic,
+            [
+                cells,
+                Value::Int(columns),
+                starts,
+                goals,
+                blocking,
+                Value::Int(horizon),
+                optional @ ..,
+            ],
+        ) if optional.len() <= 1 => {
+            let budget = match optional {
+                [] => xrack_runtime::DEFAULT_TRAFFIC_BUDGET,
+                [Value::Int(budget)] => *budget,
+                _ => return Err(evaluation("expected an optional traffic search budget")),
+            };
+            Value::IntModel(xrack_runtime::plan_tile_traffic(
+                tile_cells(cells)?,
+                *columns,
+                tile_cells(starts)?,
+                tile_cells(goals)?,
+                tile_cells(blocking)?,
+                [*horizon, budget],
             ))
         }
         (

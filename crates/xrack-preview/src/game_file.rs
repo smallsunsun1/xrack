@@ -121,7 +121,14 @@ pub(crate) fn reload_stage(instance: &Instance, contents: String) -> Result<bool
     {
         return Err(failure("This component does not reload stages in place."));
     }
-    invoke_import(instance, reload, value)
+    let accepted = invoke_import(instance, reload, value)?;
+    if !accepted
+        && let Ok(Value::String(message)) = instance.get("stage-error")
+        && !message.trim().is_empty()
+    {
+        return Err(failure(message));
+    }
+    Ok(accepted)
 }
 
 fn invoke_import(instance: &Instance, import: &str, value: Value) -> Result<bool, PreviewError> {

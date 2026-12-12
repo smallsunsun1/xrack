@@ -195,4 +195,39 @@ export component GameReplayAudit inherits Rectangle {
         }
         accepted
     }
+
+    pure function last-tick() -> int {
+        let sample = Model.at(root.expected, root.sample-count - 1, root.missing-sample);
+        root.sample-count > 0 ? sample.tick : -1
+    }
+
+    pure function has-current-sample() -> bool {
+        let sample = Model.at(root.expected, root.matched - 1, root.missing-sample);
+        let checking = root.mode == ReplayAuditMode::Checking || root.mode == ReplayAuditMode::Passed;
+        checking && root.matched > 0 && sample.tick == root.checked-tick
+    }
+
+    callback matches-current(fields: [CheckpointField]) -> bool => {
+        let sample = Model.at(root.expected, root.matched - 1, root.missing-sample);
+        let comparable = root.has-current-sample() && root.valid-fields(fields);
+        let difference = comparable ? root.compare(sample, fields) : root.no-difference;
+        comparable && difference.kind == ReplayDifferenceKind::None
+    }
+
+    callback branch(tick: int) -> bool => {
+        let checking = root.mode == ReplayAuditMode::Checking || root.mode == ReplayAuditMode::Passed;
+        let accepted = checking && root.matched > 0 && tick >= 0 && tick <= root.checked-tick;
+        if accepted {
+            root.staging = [];
+            for index in root.matched {
+                let sample = Model.at(root.expected, index, root.missing-sample);
+                if sample.tick <= tick { Model.append(root.staging, sample); }
+            }
+            root.expected = root.staging;
+            root.staging = [];
+            root.reset-check();
+            root.mode = ReplayAuditMode::Recording;
+        }
+        accepted
+    }
 }

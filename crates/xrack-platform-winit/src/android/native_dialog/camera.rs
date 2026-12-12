@@ -3,21 +3,42 @@ use crate::{
     PermissionStatus,
     android::directory::application_cache_dir,
     photo_capture::{CapturedPhoto, Request},
+    video_capture::{self, ANDROID_FILE_NAME, CapturedVideo, Limits},
 };
 use android_activity::AndroidApp;
-use tokio::sync::oneshot;
+use tempfile::TempDir;
 use xrack_runtime::{NativeDialogResult, StandardButtonKind};
 
 pub(crate) async fn capture_photo(request: Request, app: AndroidApp) {
-    let result = take_photo(&app, &request.reply).await;
+    let result = match open_camera(&app, || request.reply.is_closed(), None).await {
+        Ok(Some(directory)) => document_worker(move || CapturedPhoto::finish(directory))
+            .await
+            .map(Some),
+        result => result.map(|_| None),
+    };
     let _ = request.reply.send(result);
 }
 
-async fn take_photo(
+pub(crate) async fn record_video(request: video_capture::Request, app: AndroidApp) {
+    let result = match open_camera(&app, || request.reply.is_closed(), Some(&request.limits)).await
+    {
+        Ok(Some(directory)) => {
+            let max_bytes = request.limits.bytes as u64;
+            document_worker(move || CapturedVideo::finish(directory, ANDROID_FILE_NAME, max_bytes))
+                .await
+                .map(Some)
+        }
+        result => result.map(|_| None),
+    };
+    let _ = request.reply.send(result);
+}
+
+async fn open_camera(
     app: &AndroidApp,
-    reply: &oneshot::Sender<Result<Option<CapturedPhoto>, String>>,
-) -> Result<Option<CapturedPhoto>, String> {
-    if reply.is_closed() {
+    is_closed: impl Fn() -> bool,
+    limits: Option<&Limits>,
+) -> Result<Option<TempDir>, String> {
+    if is_closed() {
         return Ok(None);
     }
     let permission = "android.permission.CAMERA";
@@ -27,7 +48,7 @@ async fn take_photo(
     {
         return Err("Camera access is unavailable. Check the application's permissions.".into());
     }
-    if reply.is_closed() {
+    if is_closed() {
         return Ok(None);
     }
     let worker_app = app.clone();
@@ -38,7 +59,7 @@ async fn take_photo(
             .map_err(|error| format!("Cannot create a temporary camera directory: {error}"))
     })
     .await?;
-    if reply.is_closed() {
+    if is_closed() {
         return Ok(None);
     }
     let name = directory
@@ -47,14 +68,10 @@ async fn take_photo(
         .and_then(|name| name.to_str())
         .ok_or("The camera output directory name is unavailable.")?;
     // Keep the directory until Android reports completion, even when the awaiting caller drops.
-    let panel = open(app, Dialog::Camera(name)).await?;
+    let panel = open(app, Dialog::Camera(name, limits)).await?;
     match panel.result {
         NativeDialogResult::Canceled => Ok(None),
-        NativeDialogResult::Button(StandardButtonKind::Ok) => {
-            document_worker(move || CapturedPhoto::finish(directory))
-                .await
-                .map(Some)
-        }
+        NativeDialogResult::Button(StandardButtonKind::Ok) => Ok(Some(directory)),
         NativeDialogResult::Failed(error) => Err(error),
         _ => Err("The camera returned an unexpected result.".into()),
     }

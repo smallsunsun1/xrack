@@ -5,7 +5,7 @@ public enum XRackApplicationState: String, Sendable {
     case inactive
     case background
 
-    fileprivate init(_ state: UIScene.ActivationState) {
+    init(_ state: UIScene.ActivationState) {
         switch state {
         case .foregroundActive: self = .active
         case .foregroundInactive: self = .inactive

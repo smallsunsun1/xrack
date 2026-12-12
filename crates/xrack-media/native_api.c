@@ -39,6 +39,33 @@ XRACK_MEDIA_EXPORT const XrackMediaApi *xrack_media_api_v3(void) {
     return &api;
 }
 
+XRACK_MEDIA_EXPORT int xrack_hdr_to_srgb_v1(SwsContext **context,
+                                          const AVFrame *source,
+                                          uint8_t *rgba, int stride) {
+    if (!*context) {
+        *context = sws_alloc_context();
+        if (!*context)
+            return AVERROR(ENOMEM);
+        (*context)->threads = 0;
+    }
+    // The renderer consumes full-range sRGB. The dynamic scaler reads the
+    // input frame's transfer function, gamut and HDR metadata.
+    AVFrame output = {
+        .data = {rgba},
+        .linesize = {stride},
+        .width = source->width,
+        .height = source->height,
+        .format = AV_PIX_FMT_RGBA,
+        .color_range = AVCOL_RANGE_JPEG,
+        .color_primaries = AVCOL_PRI_BT709,
+        .color_trc = AVCOL_TRC_IEC61966_2_1,
+        .colorspace = AVCOL_SPC_RGB,
+        .chroma_location = AVCHROMA_LOC_UNSPECIFIED,
+    };
+    output.extended_data = output.data;
+    return sws_scale_frame(*context, &output, source);
+}
+
 #ifndef XRACK_STATIC_MEDIA
 static const char *voice_default_device(const AVDeviceInfoList *list) {
     const char *first = NULL;

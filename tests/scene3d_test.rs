@@ -6616,6 +6616,9 @@ fn combined_scene_keeps_source_rows_and_mounts_in_both_backends() -> TestResult 
             kind: "fixed".into(),
             position: moved,
             rotation: Vector3D::default(),
+            orientation: None,
+            collision: None,
+            axis_locks: None,
             shapes: vec![PhysicsShapeSpec {
                 shape: "box".into(),
                 position: Point3D::default(),

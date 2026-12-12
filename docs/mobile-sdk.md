@@ -239,7 +239,19 @@ Android uses `XRackNetworkMonitor(context)` to observe the default network, whic
 
 Swift starts observation with `XRackNetworkMonitor()` and receives updates through `for await status in monitor.updates` in `Task`. Keeps the viewer until after the subscription, the call `cancel()` will stop observing and end the stream. Both ends can write the status to the same group `.xr` attribute. [Example of network status](../examples/mobile-network/README.md)
 
+### Background downloads
+
+Use `XRackDownloads` for HTTP or HTTPS files that should continue downloading while a view or app is in the background. Save the returned ID with the item that requested the download. Read `status` after relaunch to recover progress or a completed file. `receivedBytes` works with an unknown `totalBytes`, and `file` is available after completion. `remove` cancels an active request or removes its managed file. Copy a completed file into your own durable storage if it should outlive the system's download entry.
+
+In Kotlin, construct `XRackDownloads(context)`, call `enqueue(uri)`, and query `status(id)` from a coroutine. The app must declare `android.permission.INTERNET`. Android's `DownloadManager` owns the transfer and reports its native failure reason, including HTTP status codes. [Android DownloadManager](https://developer.android.com/reference/android/app/DownloadManager)
+
+In Swift, use `XRackDownloads.shared.enqueue(url)` and `try await XRackDownloads.shared.status(id)`. Forward `application(_:handleEventsForBackgroundURLSession:completionHandler:)` to `handleBackgroundEvents(for:completionHandler:)`. The method returns `false` for identifiers owned by another service. The system can deliver background session events after resuming or relaunching the app. A user force-quit cancels background transfers on iOS. [Apple background URL sessions](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
+
+The [Offline downloads example](../examples/mobile-downloads/README.md) shows a shared `.xr` progress page with Kotlin and Swift hosts. Its local HTTP server is for simulator testing.
+
 ### Back and forth switch
+
+An embedded `.xr` page can read `Window.application-state` and use `application-state-changed(state)` without passing a status property from Kotlin or Swift. XRack connects it to the Activity or scene that hosts the view. Use the native observer when host logic needs the same lifecycle. [Shared page](../examples/mobile-lifecycle/README.md) · [Window lifecycle API](language.md#application-lifecycle)
 
 Kotlin and Swift hosts can use `XRackApplicationLifecycle` to observe the life cycle of the system on their page. The active state is suitable to refresh the page, suspend the rotation when the interaction is temporarily lost and save the draft when you enter the background. Subscriptions provide up-to-date status, with a possible consolidation of a continuous short switch. The time available for implementation upon entering the background is determined by the system. [A life-cycle portal for independent Rust applications](desktop.md#mobile-app-events)
 
@@ -387,6 +399,20 @@ The UIKit host can use `XRackAppLinks.incomingURLs(from: options)` to read acces
 
 The SDK example opens the order with a deep chain and displays the search parameters after decoded. Android passed SDK AAPK to `embedded_android_ui_test` and attached `--test_arg=--app-links`. iOS `make_ios_consumer.py --app-links` Generate projects and run `AppLinksUITests`. [Common.xr example](../bindings/mobile/consumer/app_links.xr)
 
+### App icon shortcuts
+
+Android hosts call the suspending `XRackAppShortcuts.replace(context, launcher, actions)` from a coroutine. Pass the `ComponentName` of the app's launcher activity. Read the shortcut's `ACTION_VIEW` route with `XRackAppLinks.incomingUrl(intent)` in `onCreate` and `onNewIntent`. A `false` result means the platform has throttled the update. [Android ShortcutManager](https://developer.android.com/reference/android/content/pm/ShortcutManager)
+
+Swift hosts call `try XRackAppShortcuts.replace(actions)` on the main actor. `XRackAppLinks.incomingURLs(from: connectionOptions)` includes a launch shortcut. In `windowScene(_:performActionFor:completionHandler:)`, use `XRackAppShortcuts.route(from:)` and complete with the result of routing. [UIKit Home Screen quick actions](https://developer.apple.com/documentation/uikit/add-home-screen-quick-actions)
+
+Each `XRackAppShortcut` has a unique ID, title, absolute app-link route and optional subtitle. Each call replaces the dynamic shortcuts for the entire app. Pass an empty list to remove them. Route only the destinations the app accepts, using the same handler as your external links. [Orders example and tests](../examples/mobile-quick-actions/README.md)
+
+### Browser authorization
+
+Create an `XRackBrowserAuthorization` with your provider's HTTPS authorization endpoint, public client ID, registered redirect URI and scopes. Open its URL using `XRackAppLinks` and forward app links to `receive`. Each request uses fresh state and a PKCE S256 challenge. On a matching response, copy the code and verifier into the application's token request to the configured provider. For multiple providers, use a distinct registered redirect for each issuer.
+
+Keep the pending authorization in the host while the browser is open. Android uses `close()` and Swift uses `cancel()` to abandon a transaction. A host process restart requires a fresh sign-in. Use Android App Links and iOS Universal Links when the provider and app use a verified HTTPS redirect. [Sample and device tests](../examples/mobile-browser-auth/README.md) · [OAuth for native apps](https://datatracker.ietf.org/doc/html/rfc8252) · [OAuth security guidance](https://datatracker.ietf.org/doc/html/rfc9700)
+
 ### Embedded Web
 
 `XRackSurfaceView.attachWebView(anchor, url, enableMessages = true)` and `XRackView.attachWebView(anchor:url:enableMessages:)` can place the original page on the.xr's famous rectangle. Android uses SurfaceView as a direct subview `FrameLayout` and SDK adds the web page to the same container. iOS directly hangs to the UIKit view. The anchor uses a fully visible, non-variable rectangle. The web page is temporarily hidden when the shell layer appears, the window enters the background and releases the original page and returns to the foreground for the last specified URL loading.
@@ -411,6 +437,12 @@ Swift transports the file URL `try await XRackOpenedDocuments.copy(from: urls, m
 
 Android `XRackOpenedDocuments.sharedText` contains the plain text or link accompanying a share. A pure text share has an empty `files` array. Declare the applicable SEND intent filters in the host manifest. The same byte budget covers UTF-8 text and copied files. [Android share intents](https://developer.android.com/training/sharing/receive)
 
+### Android share inbox
+
+Construct `XRackShareInbox(context)` in a share receiver Activity. In `onCreate` and `onNewIntent`, use `XRackShareInbox.accepts(intent)` to identify a share or document-open intent. Await `inbox.accept(intent, maxTotalBytes)` while the incoming URI grants are available. The inbox applies one byte limit to text and attachments and publishes the whole delivery at once. [Android temporary file grants](https://developer.android.com/training/secure-file-sharing/share-file)
+
+Read `inbox.pending()` after launch or when returning to the foreground. Each item contains a stable ID, optional text and private files in their original order. Call `inbox.acknowledge(item.id)` after importing or discarding it. A complete delivery survives Activity and process recreation. [Android sample](../examples/mobile-share-inbox/README.md)
+
 ### Receive shares through an iOS Share Extension
 
 Link the Swift package's **XRackShareInbox** product into the containing app and its Share Extension. Enable the same App Group on both targets. The extension passes its `NSExtensionItem` values to `try await inbox.accept(items, maxTotalBytes: limit)` while its item providers are in scope, then completes the extension request. The extension copies files by stream and publishes the batch atomically once copied. [Apple App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Apple Share Extensions](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Share.html)
@@ -424,6 +456,14 @@ After a user click, Kotlin can call `XRackDocumentPicker.pickFiles(activity, mim
 To save a file calling Kotlin `XRackDocumentPicker.exportFile(activity, file)` or Swift `try await XRackDocumentPicker.exportFile(url, from: controller)`. SDK first creates a private snapshot, then the user selects the location to save in the system file interface. Save returned returned `true`, cancelled by the user `false`. Android uses the system to save the file name as an interface, iOS exports a copy through the system file selector.
 
 Android's `EmbeddedActivity` can be started with `--ez xrack-document-picker true`. Returns the example run `embedded_android_ui_test` and enter `--test_arg=--document-picker`. iOS `make_ios_consumer.py --document-picker` Generate projects and run `DocumentPickerUITests`. Tests open the document through the system file interface, cancel, save a copy and read the exported file back. [Common `.xr` Example](../bindings/mobile/consumer/document_picker.xr)
+
+### Preview a local document
+
+Kotlin hosts call `XRackDocumentPreview.open(activity, file)` to launch an Android viewer from the focused Activity. UIKit hosts call `try await XRackDocumentPreview.preview(fileURL, from: controller)` to show Quick Look. Both present a read-only copy, so edits made by a receiving app do not replace the original. A false result means a compatible preview is unavailable. iOS releases its copy after dismissal. Android keeps the granted copy in its share cache while the viewer may still need to open it. [Example and test instructions](../examples/mobile-document-preview/README.md)
+
+### Print a local PDF
+
+Kotlin hosts call the suspending `XRackPdfPrinting.print(activity, file, title)`. UIKit hosts call `try await XRackPdfPrinting.print(fileURL, named: title, from: controller)` from a visible view controller. Both open the native print panel and preserve the PDF's original content. The result distinguishes acceptance by the system from user cancellation. Android's **Save as PDF** destination can write a selected range through the system file picker. [Sample and simulator tests](../examples/mobile-print-pdf/README.md)
 
 ### Remember directory selected by the user
 
@@ -447,13 +487,84 @@ let reports = try await folder.createDirectory(named: "reports")
 try await reports.createFile(named: "draft.txt", contents: Data("Draft report".utf8))
 ```
 
+### Edit an original document
+
+Use `XRackDocumentPicker.openDocument` to open a single file in its provider. Pick with `writable: true` for an editor. The handle can read a byte-limited snapshot and replace the original. Cancellation returns `null` or `nil`.
+
+```kotlin
+val document = XRackDocumentPicker.openDocument(activity, listOf("text/plain"), writable = true)
+if (document != null) {
+    val original = document.read(maxBytes = 1024 * 1024)
+    // Store document.bookmark and the access mode with your private app state.
+    document.replace(editedBytes)
+}
+```
+
+```swift
+if let document = try await XRackDocumentPicker.openDocument(
+    from: controller, contentTypes: [.plainText], writable: true
+) {
+    let original = try await document.read(maxBytes: 1024 * 1024)
+    let bookmark = try await document.bookmarkData()
+    try await document.replace(with: editedData)
+}
+```
+
+To reopen the document, pass the saved bookmark and access mode to `XRackOpenDocument.restore`. On Android, `releaseAccess` removes the saved provider grant. On iOS, discard the saved bookmark when forgetting the file. The SDK releases the security scope after each coordinated operation. A stale bookmark or revoked grant requires selecting the document again. [Android Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions) · [UIKit document picker](https://developer.apple.com/documentation/uikit/uidocumentpickerviewcontroller) · [Document editor example](../examples/mobile-document-editor/README.md)
+
 ### Select a contact field
 
 Kotlin apps can call `XRackContactPicker.pick(activity, XRackContactPicker.Field.Phone)`. Swift apps call `try await XRackContactPicker.pick(.phone, from: controller)`. Both APIs also support email and return the display name with the chosen value. Cancellation returns null or nil, so the form can retain its previous value.
 
 Android reads the selected row using the system picker's temporary URI grant. iOS receives the selected property through ContactsUI. The picker limits the app's access to the user's selection. [Android contact intents](https://developer.android.com/guide/components/intents-common#Contacts) · [iOS contact picker](https://developer.apple.com/documentation/contactsui/cncontactpickerviewcontroller)
 
-### Decode a barcode image
+### Select a date or time
+
+The Kotlin and Swift `XRackDateTimePicker` APIs open native controls. Call them from a user action with a focused Android `Activity` or a visible UIKit view controller. Supply the initial value and optional inclusive minimum and maximum. Confirmation returns the selected calendar fields, and cancellation returns `null` or `nil`. Time selection edits hours and minutes and keeps the initial seconds. [Android pickers](https://developer.android.com/develop/ui/views/components/pickers) · [UIKit date picker](https://developer.apple.com/documentation/uikit/uidatepicker)
+
+```kotlin
+val initial = (surface.getValue("selected-date") as XRackValue.Date).value
+XRackDateTimePicker.pickDate(activity, initial)?.let { date ->
+    surface.setValue("selected-date", XRackValue.Date(date))
+}
+```
+
+```swift
+if case .date(let initial) = try component.value("selected-date"),
+   let date = try await XRackDateTimePicker.pickDate(from: controller, initial: initial) {
+    try component.set("selected-date", to: .date(date))
+}
+```
+
+Kotlin `XRackValue.Date` and `XRackValue.Time` hold `LocalDate` and `LocalTime`. Swift `.date` and `.time` hold `DateComponents`. These types carry Gregorian date fields or a time of day without a time zone. The SDK accepts whole seconds. Include the property names in `saveState` to restore these values after the system recreates the app. See the [appointment example](../examples/mobile-schedule/README.md) for callbacks, range checks, and SDK tests.
+
+### Add an event to the system calendar
+
+Create an `XRackCalendarEvent` draft with a title, a time range and optional location and notes. In Kotlin, `timed` takes `Instant` values and `allDay` takes `LocalDate` values. In Swift, `timed` takes `Date` values and `allDay` takes Gregorian `DateComponents`. The end of an all-day range is exclusive.
+
+```kotlin
+val date = LocalDate.of(2030, 6, 15)
+val draft = XRackCalendarEvent.allDay(
+    "Field day", date, date.plusDays(1), location = "Studio 2"
+)
+val opened = XRackCalendar.editEvent(activity, draft)
+```
+
+```swift
+let draft = try XRackCalendarEvent.allDay(
+    title: "Field day",
+    start: DateComponents(year: 2030, month: 6, day: 15),
+    endExclusive: DateComponents(year: 2030, month: 6, day: 16),
+    location: "Studio 2"
+)
+let outcome = try await XRackCalendar.editEvent(draft, from: controller)
+```
+
+Call the Android API on the main thread with a focused activity. It returns whether Android opened a compatible calendar app. Call the Swift API with a visible, idle presenter. It waits for `.saved` or `.canceled`, and canceling the Swift task dismisses the editor. The platform editor handles contact with the user's calendar. XRack does not request calendar permissions. [Calendar example](../examples/mobile-calendar/README.md) · [Android Calendar intents](https://developer.android.com/identity/providers/calendar-provider#intents) · [Apple EventKit access](https://developer.apple.com/documentation/eventkit/accessing-the-event-store)
+
+### Scan barcodes
+
+Use `XRackBarcodeReader.scan(activity)` in Kotlin or `try await XRackBarcodeReader.scan(from: presenter)` in Swift to open the live scanner and return the first code. The result includes the format and text. Canceling returns `null` or `nil`. On Android, declare and grant CAMERA before calling the scanner. On iOS, supply `NSCameraUsageDescription` in Info.plist. [Mobile barcode example](../examples/mobile-barcodes/README.md)
 
 Kotlin apps can call `XRackBarcodeReader.decodeImage(file)`. Swift apps call `try await XRackBarcodeReader.decodeImage(from: url)`. These APIs read local photos on a worker and return distinct pairs of format and text. Use the file supplied by the camera or photo picker while its result is retained. [Barcode photo example](../examples/mobile-barcodes/README.md)
 
@@ -487,6 +598,10 @@ iOS host at Info.plist declaration `NSMicrophoneUsageDescription`. Use `XRackMed
 
 Activity or window scene automatically stops when you enter the background, and the business is restarted when you return to the foreground. Apply to pass the frame to the encoder, voice recognition or call transfer layer. Android's `embedded_android_ui_test --test_arg=--voice-capture` and iOS' `make_ios_consumer.py --voice-capture` reuses the same audio interface. Automation at both ends returns to the use of virtual audio equipment to cover frame transfer and stop the process. [Example of microphone](../examples/mobile-voice/voice.xr)
 
+### Record voice notes
+
+After obtaining microphone permission, call `XRackVoiceRecorder.start(activity, destination, maxSeconds)` in Kotlin or `XRackVoiceRecorder.start(in: scene, to: destination, maxSeconds: seconds)` in Swift. Pass a new local file path. The recorder writes 48 kHz, mono, 16-bit PCM WAV and stops when the activity or scene leaves the foreground. Call `stop()` to finish from a button and await `awaitRecording()` before playing or exporting the file. `status()` returns the sample count and indicates whether the file is ready. [Voice notes example](../examples/mobile-voice/README.md)
+
 ### Play Speech Frame
 
 Android Call `XRackVoicePlayback.start(activity)`, Swift Call `try XRackVoicePlayback.start(in: scene)`. The device is open on a workspace, and a network or audio task can be called `enqueue(frame)` into 48 kHz monochannel PCM. The device returns `Opening` during startup and returns `Accepted` when ready. A maximum of 12 frames will be retained in the ranks of the units, and priority will be given to keeping up-to-date data in the backlog. Read `playedSamples()` the number of mono-channel samples that have been consumed by the sound callback.
@@ -506,6 +621,14 @@ The SDK validation project of both ends loads the same `.xr`. Android is availab
 ### Select and play a video
 
 Call `XRackPhotoPicker.pickVideos(activity, limit, maxTotalBytes)` from Kotlin or `try await XRackPhotoPicker.pickVideos(from: controller, limit: limit, maxTotalBytes: budget)` from Swift. The picker shows videos and returns private copies in selection order. The default aggregate copy limit is 256 MiB. Keep the selection alive while passing its path to `MediaPlayer.source`. Android falls back to the system file picker filtered to video when the Photo Picker is unavailable. [Video library example](../examples/mobile-video-picker/README.md) · [Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
+
+### Save a video to the system album
+
+Call `XRackPhotoLibrary.saveVideo(context, file)` in Kotlin or `try await XRackPhotoLibrary.saveVideo(file)` in Swift. Kotlin returns the published content URI from the Movies collection. On Android 8 and 9, grant `WRITE_EXTERNAL_STORAGE` before calling it. Swift returns the Photos asset's local identifier and requires `NSPhotoLibraryAddUsageDescription` in the app's Info.plist. Keep the source file alive until the call completes. The standalone Rust host exposes `DesktopWindow::save_video_to_library`. [Android shared media storage](https://developer.android.com/training/data-storage/shared/media) · [Apple Photos video assets](https://developer.apple.com/documentation/photos/phassetchangerequest/creationrequestforassetfromvideo%28atfileurl%3A%29) · [Video library example](../examples/mobile-video-picker/README.md)
+
+### Record a video with the system camera
+
+Call `XRackCamera.recordVideo(activity, maxSeconds, maxBytes)` in Kotlin or `try await XRackCamera.recordVideo(from: controller, maxSeconds: seconds, maxBytes: bytes)` in Swift. Canceling returns `null` or `nil`. Keep the returned `XRackCapturedVideo` alive while using its `file`. In Kotlin, call `close()` once the file is no longer needed. A Swift app declares camera and microphone usage descriptions in Info.plist. An Android app that declares `CAMERA` must obtain that permission before opening the system camera. [Mobile video example](../examples/mobile-video-picker/README.md)
 
 ### Save pictures to the system album
 
@@ -622,6 +745,8 @@ Each Android Activity or iPadOS `UIWindowScene` can hold its own XRack component
 - **Android** Example open working area A with `--es xrack-window A`. Point **Open window B** opens another Activity with a document task, and the system displays both when supporting the partition. Run `accessibility_probe` It's... `embedded-windows` Add input parameters to A when using examples `--ez xrack-window-probe true`, the test is submitted by a genuine input connection and the host controls the display of the disk keyboard. [Android multi-window](https://developer.android.com/develop/ui/views/layout/support-multi-window-mode)
 - **iPadOS** Example started with `--windows`. Point **Show window B** Creates a second original scene, which is then replaced by a button between the two open scenes. Example `UISceneSession.userInfo` to find the existing scene and to save the respective drafts and count with the scene activity. [UIKit Multiple Window](https://developer.apple.com/documentation/uikit/supporting-multiple-windows-on-ipad)
 
+Use `AdaptiveListDetail` for a list and editor that need to share one view. Bind its `viewport-width` to the space available within the current window. The same `.xr` file can switch between one pane and two panes as the embedded view resizes, keeping the selected route and editor state. [Field Reports example](../examples/mobile-adaptive/README.md)
+
 ## Accessibility in embedded views
 
 `XRackSurfaceView` and `XRackView` use the same scene and layout for rendering and accessibility. They expose virtual nodes on Android and UIKit accessibility elements on iOS. Use `accessible-name` in `.xr` to label controls for screen readers. Accessibility focus, button activation, text edits, range adjustments, and scroll actions use the same component state as touch and keyboard input.
@@ -650,9 +775,13 @@ The Android and iOS SDK fixtures cover UTF-16 selection, marked text, and callba
 
 Set `dismiss-keyboard-on-drag: true;` on a scrolling viewport to reclaim space while reading. The native host hides the software keyboard while keeping the scene's editor focused. A draft update can arrive while the keyboard is hidden, and tapping the field opens it again. The shared `KeyboardScrollConsumer` fixture runs on Android with `--test_arg=--keyboard-scroll` or `--test_arg=--keyboard-scroll-standalone-apk=<apk>`. The SwiftPM consumer runs `ConsumerUITests.testEmbeddedScrollDismissesKeyboardAndKeepsEditorFocused`.
 
+On Android, a surface recreated during rotation keeps a dismissed keyboard closed when it restores the editor. Tap the focused field to open the keyboard again. [Rotation and editing example](../examples/mobile-adaptive/README.md)
+
 ### Hardware Keyboard
 
 External keyboard follows the focus of the original window and embedded view. When the focus is placed in XRack, the focus button can be activated in spaces by moving the text cursor with the arrow key, using Tab and Shift+Tab to switch the control. `.xr` for shortcuts `Primary` corresponds to Ctrl on Android and to Comand on iOS and iPadOS. Edit controls continue to process group text through system input.
+
+In an Android embedded editor, the system input method can consume hardware keys before they reach the view. When a key reaches XRack during composition, XRack commits the marked text before dispatching the key. Text validation and `edited` callbacks run at the composition commit, and the key applies only if the same editor session is still active.
 
 The SDK consumption example `HardwareKeyboardConsumer` validates text editing, focus switching and shortcuts. `--ez xrack-keyboard true`, iOS's `XRackConsumer` scheme is used `--keyboard` when Android starts `EmbeddedActivity`.
 
@@ -677,6 +806,8 @@ Android returns to use `embedded_android_ui_test --test_arg=--image-clipboard` a
 ### Safe Zone and Keyboard Refusal
 
 Embedded view converts the system bar, screen gap, and the area where the keyboard intersects to its own logical pixels. `.xr` content `Window` will be configured within the local security zone. If SwiftUI, UIKit or Android hosts have reserved space, XRack only handles parts that still cover embedded views.
+
+The embedded `.xr` window exposes those [view-local geometry values](language.md#window-geometry) as read-only properties. If the native host has already moved the embedded view above the keyboard, `keyboard-visible` is false for that view and its layout uses the available content size supplied by the host.
 
 The docking keyboard reduces the available content area. The input control `ScrollView` can bring the focus back to the visible area. When iOS floats the keyboard to block the input box, the applicable scrolling packaging may temporarily move the contents and retain the bound scroll position.
 
@@ -724,6 +855,8 @@ Android consumption example supports `--ez xrack-back true`, iOS `XRackConsumer`
 Embedded views are redrawn after the host configuration changes. `.xr` When a window is declared `color-scheme: system;`, the default colour follows the dark light of the host. The undeclared interface `layout-direction` uses the direction of the Android application language or the UIKit host view, and the local packagings can still indicate the direction. Android host should declare `android:supportsRtl="true"` in the application of Manifest, allowing native view to switch direction with language.
 
 The system font size of iOS for Dynamic Type and Android influence both text measurement and drawing. Android 14, XRack uses the sp conversion of the system to zoom in by word, and small words and titles become larger by their respective proportions. Early Android version scaled by scale, etc. iOS supports the enhancement of contrasts, bold text, switch labels, button shapes and colourless distinction settings. Android 12 supports system bold text, and Android 14 starts reading system contrast. When the system closes the animation or allows the reduced dynamic effect, the declared attribute animation and `StackView` transition directly to the final state. [Android font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling)
+
+Custom components can bind to `System.color-scheme()`, `System.layout-direction()`, `System.increased-contrast()`, and `System.reduce-motion()`. The SDK supplies the preferences of the containing native view. UIKit style and layout overrides are reflected in that view's bindings. A window with a fixed `color-scheme` can still consult the host preference when choosing an app-specific palette. [Reactive system preferences](language.md#system-appearance)
 
 Android's `--ez xrack-appearance true` and iOS' `--appearance` will open the same `AppearanceConsumer`. Independent Rust applications can also run this component, using primary settings to verify the same layout and animation. The theme, font size and animation preferences can be changed through system settings. You can check the difference between the direction of succession and the visible from left to right, and the point **Change width** can observe animations. The iOS example **Change host traits** allows you to switch the theme, font size and direction of the view within the application. [Independent application of examples and Android return commands](../examples/mobile-appearance/README.md)
 

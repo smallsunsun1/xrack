@@ -1,0 +1,255 @@
+import { RaceSplit } from "race_course.xr";
+
+export struct RaceGhostPose3D { position: point3d, orientation: quaternion3d }
+export struct RaceGhostPose2D { position: point2d, angle: float }
+export struct RaceGhostGap { available: bool, seconds: float }
+
+export struct RaceGhostFrame { time: float, pose: RaceGhostPose3D, cut: bool }
+export struct RaceGhostRecording { frames: [RaceGhostFrame], splits: [RaceSplit] }
+
+export component RaceGhost3D inherits Rectangle {
+    in property <int> max-frames: 65536;
+
+    out property <bool> recording;
+    out property <bool> has-best <- root.best-time > 0;
+    out property <float> best-time;
+    out property <bool> has-pose;
+    out property <RaceGhostPose3D> pose;
+    out property <RaceGhostGap> gap;
+
+    private property <[RaceGhostFrame]> pending;
+    private property <[RaceSplit]> pending-splits;
+    private property <[RaceGhostFrame]> best;
+    private property <[RaceSplit]> best-splits;
+    private property <RaceGhostFrame> empty;
+    private property <RaceGhostGap> unavailable;
+    private property <RaceSplit> missing-split;
+    private property <[RaceGhostFrame]> staged-frames;
+    private property <[RaceSplit]> staged-splits;
+    private property <bool> valid-recording;
+    private property <RaceGhostFrame> prior-frame;
+    private property <RaceSplit> prior-split;
+    private property <int> limit;
+    private property <bool> same-course;
+    private property <int> low;
+    private property <int> high;
+
+    visible: false;
+
+    pure function valid(pose: RaceGhostPose3D) -> bool {
+        Math.is-finite(pose.position.x) && Math.is-finite(pose.position.y) && Math.is-finite(pose.position.z)
+    }
+
+    pure function blend(left: RaceGhostFrame, right: RaceGhostFrame, time: float) -> RaceGhostPose3D {
+        let t = (time - left.time) / (right.time - left.time);
+        let a = left.pose;
+        let b = right.pose;
+        time == right.time ? b : right.cut || time == left.time ? a : RaceGhostPose3D {
+            position: Point3D.new(a.position.x * (1 - t) + b.position.x * t,
+                a.position.y * (1 - t) + b.position.y * t, a.position.z * (1 - t) + b.position.z * t),
+            orientation: Quaternion3D.slerp(a.orientation, b.orientation, t),
+        }
+    }
+
+    pure function valid-split(split: RaceSplit, prior: RaceSplit, finish-limit: float) -> bool {
+        let lap-ordered = prior.lap == 0 ? split.lap == 1
+            : split.lap >= prior.lap && split.lap - prior.lap == (prior.lap-ended ? 1 : 0);
+        split.gate != "" && lap-ordered && !prior.finished
+            && !(split.lap == prior.lap && split.gate == prior.gate)
+            && Math.is-finite(split.elapsed) && split.elapsed > 0
+            && split.elapsed >= prior.elapsed && split.elapsed <= finish-limit
+            && Math.is-finite(split.lap-time) && split.lap-time >= 0 && split.lap-time <= split.elapsed
+            && (!split.finished || split.lap-ended)
+    }
+
+    callback snapshot() -> RaceGhostRecording => {
+        for frame in root.best { Model.append(root.staged-frames, frame); }
+        for split in root.best-splits { Model.append(root.staged-splits, split); }
+        let record = RaceGhostRecording { frames: root.staged-frames, splits: root.staged-splits };
+        root.staged-frames = [];
+        root.staged-splits = [];
+        record
+    }
+
+    callback restore(record: RaceGhostRecording) -> bool => {
+        let frame-count = Model.count(record.frames);
+        let split-count = Model.count(record.splits);
+        root.valid-recording = frame-count >= 2 && frame-count <= root.max-frames && frame-count <= 65536
+            && split-count > 0 && split-count <= 65536;
+        if root.valid-recording {
+            root.prior-frame = root.empty;
+            for frame[index] in record.frames {
+                if root.valid-recording {
+                    root.valid-recording = root.valid(frame.pose) && Math.is-finite(frame.time)
+                        && (index == 0 ? frame.time == 0 && !frame.cut : frame.time > root.prior-frame.time);
+                    if root.valid-recording {
+                        root.prior-frame = frame;
+                        Model.append(root.staged-frames, frame);
+                    }
+                }
+            }
+            root.prior-split = root.missing-split;
+            for split[index] in record.splits {
+                if root.valid-recording {
+                    root.valid-recording = root.valid-split(split, root.prior-split, root.prior-frame.time)
+                        && (index == split-count - 1 ? split.finished && split.elapsed == root.prior-frame.time : !split.finished);
+                    if root.valid-recording {
+                        root.prior-split = split;
+                        Model.append(root.staged-splits, split);
+                    }
+                }
+            }
+            if root.valid-recording {
+                root.cancel();
+                root.best = root.staged-frames;
+                root.best-splits = root.staged-splits;
+                root.best-time = root.prior-frame.time;
+                root.seek(0);
+            }
+            root.staged-frames = [];
+            root.staged-splits = [];
+        }
+        root.valid-recording
+    }
+
+    callback begin(pose: RaceGhostPose3D) -> bool => {
+        let accepted = root.valid(pose) && root.max-frames >= 2 && root.max-frames <= 65536;
+        if accepted {
+            root.limit = root.max-frames;
+            root.same-course = true;
+            root.pending = [RaceGhostFrame { time: 0, pose: pose, cut: false }];
+            root.pending-splits = [];
+            root.gap = root.unavailable;
+            root.recording = true;
+        }
+        accepted
+    }
+
+    callback cancel() => {
+        root.recording = false;
+        root.pending = [];
+        root.pending-splits = [];
+        root.gap = root.unavailable;
+    }
+
+    callback clear() => {
+        root.cancel();
+        root.best = [];
+        root.best-splits = [];
+        root.best-time = 0;
+        root.has-pose = false;
+    }
+
+    callback capture(time: float, pose: RaceGhostPose3D, cut: bool) -> bool => {
+        let count = Model.count(root.pending);
+        let last = Model.at(root.pending, count - 1, root.empty);
+        let valid = root.recording && root.valid(pose) && Math.is-finite(time) && time > last.time;
+        let accepted = valid && count < root.limit;
+        if accepted { Model.append(root.pending, RaceGhostFrame { time: time, pose: pose, cut: cut }); }
+        else if valid { root.cancel(); }
+        accepted
+    }
+
+    callback mark(split: RaceSplit) -> bool => {
+        let frames = Model.count(root.pending);
+        let splits = Model.count(root.pending-splits);
+        let last = Model.at(root.pending, frames - 1, root.empty);
+        let previous = Model.at(root.pending, frames - 2, root.empty);
+        let prior = Model.at(root.pending-splits, splits - 1, root.missing-split);
+        let accepted = root.recording && splits < 65536 && root.valid-split(split, prior, last.time)
+            && (!split.finished || frames >= 2 && split.elapsed >= previous.time);
+        if accepted {
+            let reference = Model.at(root.best-splits, splits, root.missing-split);
+            root.same-course = root.same-course && (!root.has-best || reference.gate == split.gate
+                && reference.lap == split.lap && reference.lap-ended == split.lap-ended && reference.finished == split.finished);
+            root.gap = root.has-best && root.same-course
+                ? RaceGhostGap { available: true, seconds: split.elapsed - reference.elapsed } : root.unavailable;
+            Model.append(root.pending-splits, split);
+            if split.finished {
+                if root.same-course && (!root.has-best || split.elapsed < root.best-time) {
+                    if split.elapsed == previous.time { Model.remove(root.pending, frames - 1); }
+                    else if split.elapsed < last.time {
+                        let finish = root.blend(previous, last, split.elapsed);
+                        Model.set(root.pending, frames - 1, RaceGhostFrame { time: split.elapsed, pose: finish, cut: last.cut });
+                    }
+                    root.best = root.pending;
+                    root.best-splits = root.pending-splits;
+                    root.best-time = split.elapsed;
+                }
+                root.recording = false;
+                root.pending = [];
+                root.pending-splits = [];
+            }
+        }
+        accepted
+    }
+
+    // A bounded binary search allows arbitrary seeking without walking the tape.
+    callback seek(time: float) -> bool => {
+        root.has-pose = root.has-best && Math.is-finite(time) && time >= 0;
+        if root.has-pose {
+            let target = Math.min(time, root.best-time);
+            root.low = 0;
+            root.high = Model.count(root.best) - 1;
+            for iteration in 16 {
+                if root.high - root.low > 1 {
+                    let middle = root.low + (root.high - root.low) / 2;
+                    let candidate = Model.at(root.best, middle, root.empty);
+                    if candidate.time <= target { root.low = middle; }
+                    else { root.high = middle; }
+                }
+            }
+            root.pose = root.blend(Model.at(root.best, root.low, root.empty), Model.at(root.best, root.high, root.empty), target);
+        }
+        root.has-pose
+    }
+}
+
+export component RaceGhost2D inherits Rectangle {
+    in property <int> max-frames: 65536;
+
+    out property <bool> recording <- track.recording;
+    out property <bool> has-best <- track.has-best;
+    out property <float> best-time <- track.best-time;
+    out property <bool> has-pose <- track.has-pose;
+    out property <RaceGhostPose2D> pose <- root.project(track.pose);
+    out property <RaceGhostGap> gap <- track.gap;
+
+    private property <bool> planar;
+
+    track := RaceGhost3D { max-frames <- root.max-frames; }
+    visible: false;
+
+    pure function spatial(pose: RaceGhostPose2D) -> RaceGhostPose3D {
+        RaceGhostPose3D {
+            position: Point3D.new(pose.position.x / 1px, 0, pose.position.y / 1px),
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, -pose.angle, 0)),
+        }
+    }
+
+    pure function project(pose: RaceGhostPose3D) -> RaceGhostPose2D {
+        let rotation = pose.orientation;
+        let angle = -Math.to-degrees(Math.atan2(2 * (rotation.w * rotation.y + rotation.x * rotation.z),
+            1 - 2 * (rotation.y * rotation.y + rotation.z * rotation.z)));
+        RaceGhostPose2D { position: Point2D.new(pose.position.x * 1px, pose.position.z * 1px), angle: angle }
+    }
+
+    callback snapshot() -> RaceGhostRecording => { track.snapshot() }
+    callback restore(record: RaceGhostRecording) -> bool => {
+        root.planar = true;
+        for frame in record.frames {
+            let rotation = frame.pose.orientation;
+            root.planar = root.planar && frame.pose.position.y == 0 && rotation.x == 0 && rotation.z == 0;
+        }
+        root.planar && track.restore(record)
+    }
+
+    callback begin(pose: RaceGhostPose2D) -> bool => { Math.is-finite(pose.angle) && track.begin(root.spatial(pose)) }
+    callback cancel() => { track.cancel(); }
+    callback clear() => { track.clear(); }
+    callback capture(time: float, pose: RaceGhostPose2D, cut: bool) -> bool => {
+        Math.is-finite(pose.angle) && track.capture(time, root.spatial(pose), cut)
+    }
+    callback mark(split: RaceSplit) -> bool => { track.mark(split) }
+    callback seek(time: float) -> bool => { track.seek(time) }
+}

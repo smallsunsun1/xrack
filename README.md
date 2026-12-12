@@ -17,6 +17,8 @@ XRack is a declarative framework for native apps, inspired by Slint. Describe co
 
 In VS Code, install the [XRack extension](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack), open an `.xr` file, and run **XRack: Open Live Preview**. The preview follows the current editor buffer.
 
+Run **XRack: Create 2D/3D Game Project…** to start with Switchyard, a playable puzzle with editable `.xrstage` levels, a native Cargo build and a scripted playthrough. [Game starter workflow](docs/editor.md#start-a-2d3d-game-project)
+
 ### Add XRack to a Cargo project
 
 Add matching versions of the runtime and build helper to `Cargo.toml`.

@@ -15,6 +15,7 @@ export component GameCommandReplay inherits Rectangle {
     out property <CommandReplayMode> mode: CommandReplayMode::Idle;
     out property <int> cursor: 0;
     out property <int> total-ticks: 0;
+    out property <int> end-boundary <- root.last-boundary();
     out property <int> command-count: 0;
     out property <bool> full: false;
     out property <bool> interrupted: false;
@@ -34,6 +35,12 @@ export component GameCommandReplay inherits Rectangle {
     private property <bool> valid: false;
 
     visible: false;
+
+    pure function last-boundary() -> int {
+        let tail = Model.at(root.batches, Model.count(root.batches) - 1, root.missing);
+        root.total-ticks < 9223372036854775807 && tail.tick == root.total-ticks && !Model.is-empty(tail.commands)
+            ? root.total-ticks + 1 : root.total-ticks
+    }
 
     pure function valid-command(command: GameCommand) -> bool {
         command.name != "" && match command.value {

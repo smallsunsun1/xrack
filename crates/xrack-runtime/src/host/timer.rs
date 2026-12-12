@@ -831,6 +831,68 @@ mod tests {
     }
 
     #[test]
+    fn restored_fixed_tick_invalidates_the_old_batch_and_resumes_from_the_seed() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let slot = Rc::new(TimerSlot::frame());
+        let config = Rc::new(Cell::new(
+            TimerConfig::fixed_step(10, 4).with_initial_tick(20),
+        ));
+        let samples = Rc::new(RefCell::new(Vec::new()));
+        let register = || {
+            let (clock, config, samples) = (slot.clone(), config.clone(), samples.clone());
+            slot.register(config.get(), move |tick| {
+                clock.deliver(
+                    &tick,
+                    || Some(config.get()),
+                    || {},
+                    || {
+                        let frame = tick.frame.expect("fixed clock frame");
+                        samples
+                            .borrow_mut()
+                            .push((clock.fixed_tick(), frame.elapsed_time));
+                    },
+                )
+            })
+        };
+        let mut queue = TimerQueue::default();
+        queue.sync(at(0), [&register()]);
+        assert_eq!(slot.fixed_tick(), 20);
+        assert!(queue.frame_deliveries(at(0)).is_empty());
+        let mut old = queue.frame_deliveries(at(330)).into_iter();
+        assert_eq!(old.len(), 3);
+        assert!(old.next().unwrap().fire());
+        assert_eq!(slot.fixed_tick(), 21);
+
+        config.set(TimerConfig::scaled_fixed_step(10, 4, 0.0).with_initial_tick(5));
+        queue.sync(at(330), [&register()]);
+        assert_eq!(slot.fixed_tick(), 5);
+        for delivery in old {
+            assert!(!queue.frame_delivery_is_current(&delivery));
+            assert!(!delivery.fire());
+        }
+        assert!(queue.frame_deliveries(at(1000)).is_empty());
+        config.set(TimerConfig::fixed_step(10, 4).with_initial_tick(5));
+        queue.sync(at(1100), [&register()]);
+        assert!(queue.frame_deliveries(at(1100)).is_empty());
+        assert!(queue.frame_deliveries(at(1200)).pop().unwrap().fire());
+        assert_eq!(*samples.borrow(), [(21, 2.1), (6, 0.6)]);
+
+        slot.restart();
+        queue.sync(at(1250), [&register()]);
+        assert_eq!(slot.fixed_tick(), 5);
+        config.set(TimerConfig::fixed_step(10, 4).with_initial_tick(i64::MAX - 1));
+        queue.sync(at(1250), [&register()]);
+        assert!(queue.frame_deliveries(at(1250)).is_empty());
+        let last = queue.frame_deliveries(at(1750));
+        assert_eq!(last.len(), 1);
+        assert!(last.into_iter().next().unwrap().fire());
+        assert_eq!(slot.fixed_tick(), i64::MAX);
+        assert!(!queue.has_frame_animations());
+        assert!(queue.frame_deliveries(at(2000)).is_empty());
+    }
+
+    #[test]
     fn paused_game_clock_does_not_suspend_animation_time() {
         let wall = TimerSlot::frame();
         let game = TimerSlot::frame();

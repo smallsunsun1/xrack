@@ -31,6 +31,24 @@ uint32_t xrack_host_abi_version(void);
 const char *xrack_last_error(void);
 void xrack_set_error(xrack_bytes message);
 
+typedef struct xrack_browser_authorization xrack_browser_authorization;
+typedef struct xrack_authorization_response {
+    xrack_bytes code;
+    xrack_bytes verifier;
+    xrack_bytes redirect_uri;
+    xrack_bytes denial;
+} xrack_authorization_response;
+
+/* A single pending authorization. Copy returned text before disposing of the handle.
+   Receive returns 0 for an unrelated/invalid redirect, 1 for a code, 2 for provider
+   denial and -1 for API errors. Accepted redirects consume the pending state. */
+xrack_browser_authorization *xrack_browser_authorization_begin(
+    xrack_bytes endpoint, xrack_bytes client_id, xrack_bytes redirect_uri, xrack_bytes scope);
+int xrack_browser_authorization_url(const xrack_browser_authorization *flow, xrack_bytes *url);
+int xrack_browser_authorization_receive(xrack_browser_authorization *flow, xrack_bytes callback,
+                                        xrack_authorization_response *response);
+void xrack_browser_authorization_drop(xrack_browser_authorization *flow);
+
 xrack_component *xrack_open(xrack_bytes path, xrack_bytes name, xrack_bytes interface_json);
 xrack_component *xrack_open_with_state(xrack_bytes path, xrack_bytes name,
                                      xrack_bytes interface_json, xrack_bytes saved);
@@ -68,6 +86,44 @@ xrack_view *xrack_view_new(const xrack_component *component, uint32_t width,
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
+int xrack_ios_barcode_camera_available(void);
+#if defined(__OBJC__)
+@class NSString;
+@class UIViewController;
+@class UIView;
+@class NSURL;
+@class NSError;
+typedef void (^xrack_barcode_scan_completion)(NSString *_Nullable format, NSString *_Nullable text,
+                                                NSString *_Nullable error);
+UIViewController *_Nonnull xrack_ios_barcode_scanner_create(xrack_barcode_scan_completion _Nonnull completion)
+    __attribute__((ns_returns_retained));
+typedef void (^xrack_date_time_completion)(int32_t value);
+UIViewController *_Nullable xrack_ios_date_time_picker_create(
+    int32_t mode, int32_t initial, int32_t minimum, int32_t maximum,
+    xrack_date_time_completion _Nonnull completion) __attribute__((ns_returns_retained));
+/* Background transfers are main-thread operations. Status uses 0 for a missing
+   ID and 1 through 4 for queued, running, completed and failed, respectively. */
+typedef void (^xrack_ios_download_status_reply)(int32_t state, int64_t received, int64_t total,
+                                               int64_t error_code, NSString *_Nullable path,
+                                               NSError *_Nullable error);
+typedef void (^xrack_ios_download_remove_reply)(int32_t removed, NSError *_Nullable error);
+NSString *_Nullable xrack_ios_download_enqueue(NSURL *_Nonnull url, NSError *_Nullable *_Nonnull error);
+void xrack_ios_download_status(NSString *_Nonnull identifier, xrack_ios_download_status_reply _Nonnull reply);
+void xrack_ios_download_remove(NSString *_Nonnull identifier, xrack_ios_download_remove_reply _Nonnull reply);
+int32_t xrack_ios_download_background_events(NSString *_Nonnull identifier, void (^_Nonnull completion)(void));
+typedef void (^xrack_ios_pdf_print_reply)(int32_t accepted, NSString *_Nullable error);
+uint64_t xrack_ios_print_pdf(UIView *_Nonnull anchor, NSURL *_Nonnull file, NSString *_Nonnull title,
+                           xrack_ios_pdf_print_reply _Nonnull reply);
+void xrack_ios_cancel_pdf_print(uint64_t token);
+typedef void (^xrack_ios_document_preview_reply)(void);
+UIViewController *_Nullable xrack_ios_document_preview_create(
+    NSURL *_Nonnull file, xrack_ios_document_preview_reply _Nonnull reply) __attribute__((ns_returns_retained));
+typedef void (^xrack_ios_calendar_editor_reply)(int32_t saved);
+UIViewController *_Nullable xrack_ios_calendar_editor_create(
+    NSString *_Nonnull title, NSString *_Nonnull location, NSString *_Nonnull notes,
+    int64_t start, int64_t end, int32_t all_day,
+    xrack_ios_calendar_editor_reply _Nonnull reply) __attribute__((ns_returns_retained));
+#endif
 /* Microphone streams require media authorization before opening. Read waits up to 80ms
    on a worker and returns 1 for a frame, 2 on timeout, 0 on shutdown or -1 on error.
    Each frame holds 480 mono floats at 48 kHz. Read and stop can run on different
@@ -78,6 +134,14 @@ int xrack_ios_voice_read(const xrack_voice_capture *capture, float *samples,
                          size_t capacity, uint64_t *sequence);
 void xrack_ios_voice_stop(const xrack_voice_capture *capture);
 void xrack_ios_voice_drop(xrack_voice_capture *capture);
+/* Start writing a new WAV file. Status returns 0 while pending, 1 when the
+   file is published or -1 on error. Samples is a count at 48 kHz. */
+typedef struct xrack_voice_recorder xrack_voice_recorder;
+xrack_voice_recorder *xrack_ios_voice_recording_open(const uint8_t *path, size_t length,
+                                                     uint32_t max_seconds);
+int xrack_ios_voice_recording_status(const xrack_voice_recorder *recorder, uint64_t *samples);
+void xrack_ios_voice_recording_stop(const xrack_voice_recorder *recorder);
+void xrack_ios_voice_recording_drop(xrack_voice_recorder *recorder);
 /* The audio worker owns the output. Enqueue returns 1 if queued, 2 while opening,
    0 after stop or -1 on error. Samples counts mono input consumed by the device.
    The caller must keep the handle alive for concurrent enqueue, samples or stop calls. */
@@ -141,6 +205,8 @@ enum xrack_haptic_feedback {
 /* An empty locale restores the system preference. */
 int xrack_component_set_ios_locale(const xrack_component *component, xrack_bytes locale);
 void xrack_component_refresh_ios_languages(const xrack_component *component);
+/* Main thread. State codes are 0 active, 1 inactive, and 2 background. */
+void xrack_component_set_ios_application_state(const xrack_component *component, int32_t state, uint8_t notify);
 /* Main-thread UIView. Returns 1 if sent to UIKit, 0 if inactive, or -1 on error. */
 int xrack_ios_haptic_feedback(void *host, uint32_t feedback);
 /* UIKit main thread. A live request covers the UIView on scene inactivity or active capture. */
@@ -294,7 +360,7 @@ int xrack_post(xrack_job_fn job, void *context, xrack_drop_fn release);
 void xrack_value_drop(xrack_value *value);
 /* Scalar kinds are bool=1, int=2, float=3, and string=4. Other values return 0. */
 int xrack_scalar_kind(const xrack_value *value);
-/* Includes record=5, list=6, length=7, and color=8, in addition to scalar kinds. */
+/* Includes record=5, list=6, length=7, color=8, date=9, and time=10. */
 int xrack_value_kind(const xrack_value *value);
 xrack_value *xrack_bool(uint8_t value);
 xrack_value *xrack_int(int64_t value);
@@ -308,6 +374,21 @@ int xrack_read_int(const xrack_value *value, int64_t *out);
 int xrack_read_float(const xrack_value *value, double *out);
 int xrack_read_length(const xrack_value *value, double *out);
 int xrack_read_color(const xrack_value *value, uint32_t *out);
+/* Gregorian civil dates and times of day. They carry no time zone. */
+typedef struct xrack_date_fields {
+    int64_t year;
+    int64_t month;
+    int64_t day;
+} xrack_date_fields;
+typedef struct xrack_time_fields {
+    int64_t hour;
+    int64_t minute;
+    int64_t second;
+} xrack_time_fields;
+xrack_value *xrack_date(xrack_date_fields value);
+xrack_value *xrack_time(xrack_time_fields value);
+int xrack_read_date(const xrack_value *value, xrack_date_fields *out);
+int xrack_read_time(const xrack_value *value, xrack_time_fields *out);
 /* A returned string view is borrowed from value. */
 int xrack_read_string(const xrack_value *value, xrack_bytes *out);
 

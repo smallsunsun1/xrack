@@ -1,4 +1,4 @@
-use attack_probe_ui::AttackProbe;
+use attack_probe_ui::{AttackProbe, AttackSweepProbe};
 use motion_strike_ui::MotionStrike;
 use sparring_yard_ui::SparringYard;
 use xrack_interpreter::{Instance, Program};
@@ -250,6 +250,95 @@ fn marked_attacks_follow_the_selected_clip_and_never_reopen_after_close() -> Tes
     Ok(())
 }
 
+#[test]
+fn a_sweep_routes_collider_aliases_once_and_latches_cover_for_the_active_ticket() -> TestResult {
+    let mut attack = Attack::new()?;
+    let ticket = attack.begin([0.0, 1.0, 0.0], false)?;
+    for (id, blocker, after, hits, events, blocked_by) in [
+        (ticket + 1, 99, false, 0, 0, 0),
+        (ticket, 99, false, 1, 1, 99),
+        (ticket, 0, true, 0, 1, 99),
+    ] {
+        assert_eq!(attack.aot.invoke_submit_sweep(id, blocker, after), hits);
+        assert_eq!(
+            attack
+                .live
+                .invoke("submit-sweep", &[id.into(), blocker.into(), after.into()])?,
+            Some(hits.into())
+        );
+        assert_eq!(attack.aot.get_events(), events);
+        assert_eq!(attack.aot.get_blocked_by(), blocked_by);
+        compare(
+            &attack.live,
+            [
+                ("events", events.into()),
+                ("blocked-by", blocked_by.into()),
+                ("last-target", attack.aot.get_last_target().into()),
+            ],
+        )?;
+    }
+    assert_eq!(attack.aot.get_last_target(), "port");
+    attack.cancel(ticket, true)?;
+    let next = attack.begin([0.0, 1.0, 0.0], false)?;
+    assert_eq!(attack.aot.invoke_submit_sweep(next, 0, true), 1);
+    assert_eq!(
+        attack
+            .live
+            .invoke("submit-sweep", &[next.into(), 0_i64.into(), true.into()])?,
+        Some(1_i64.into())
+    );
+    assert_eq!(attack.aot.get_last_target(), "starboard");
+    compare(
+        &attack.live,
+        [
+            ("last-target", "starboard".to_owned().into()),
+            ("blocked-by", 0_i64.into()),
+        ],
+    )
+}
+
+#[test]
+fn shape_sweep_respects_travel_order_and_solid_cover_wins_at_equal_distance() -> TestResult {
+    let mut aot = AttackSweepProbe::new();
+    let live = interpreted(
+        include_str!("attack-probe.xr"),
+        "attack-probe.xr",
+        "AttackSweepProbe",
+    )?;
+    for (start, finish, ignore_near, sensors, contacts, blocked, fraction) in [
+        (0.0, 4.0, false, true, "near;", true, 0.465),
+        (4.0, 0.0, false, true, "far;", true, 0.465),
+        (1.0, 1.0, false, true, "near;", false, 1.0),
+        (2.0, 2.0, false, true, "", true, 0.0),
+        (0.0, 4.0, true, true, "", true, 0.465),
+        (0.0, 4.0, false, false, "", true, 0.465),
+        (f64::INFINITY, 4.0, false, true, "", false, 1.0),
+    ] {
+        aot.set_ignore_near(ignore_near);
+        aot.set_include_sensors(sensors);
+        live.set("ignore-near", ignore_near.into())?;
+        live.set("include-sensors", sensors.into())?;
+        aot.invoke_cast(start, finish);
+        live.invoke("cast", &[start.into(), finish.into()])?;
+        assert_eq!(aot.get_contacts(), contacts);
+        assert_eq!(aot.get_blocked(), blocked);
+        assert!((aot.get_fraction() - fraction).abs() < 0.001);
+        compare(
+            &live,
+            [
+                ("contacts", contacts.to_owned().into()),
+                ("blocked", blocked.into()),
+                ("fraction", aot.get_fraction().into()),
+            ],
+        )?;
+    }
+    for (angle, hit) in [(0.0, false), (90.0, true), (0.0, false)] {
+        assert_eq!(aot.invoke_cast_box(angle), hit);
+        assert_eq!(live.invoke("cast-box", &[angle.into()])?, Some(hit.into()));
+    }
+    Ok(())
+}
+
 fn check_yard(aot: &SparringYard, live: &Instance) -> TestResult {
     compare(
         live,
@@ -431,6 +520,8 @@ fn strike_tick(aot: &mut MotionStrike, live: &Instance, delta: f64) -> TestResul
             ("depth-overlap", aot.get_depth_overlap().into()),
             ("flat-hits", aot.get_flat_hits().into()),
             ("depth-hits", aot.get_depth_hits().into()),
+            ("flat-blocked", aot.get_flat_blocked().into()),
+            ("depth-blocked", aot.get_depth_blocked().into()),
             ("flat-sample", aot.get_flat_sample().into()),
             ("depth-sample", aot.get_depth_sample().into()),
         ],
@@ -461,5 +552,30 @@ fn sweeping_from_open_to_close_hits_a_thin_target_even_when_both_samples_miss() 
     strike_tick(&mut aot, &live, 0.5)?;
     assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (1, 1));
     assert!(!aot.get_running());
+    Ok(())
+}
+
+#[test]
+fn cover_blocks_the_same_animation_in_one_step_and_across_many_samples() -> TestResult {
+    let (mut aot, live) = motion_drill()?;
+    aot.set_cover(true);
+    live.set("cover", true.into())?;
+    for (delta, count) in [(1.0, 1), (0.125, 8)] {
+        aot.invoke_start();
+        live.invoke("start", &[])?;
+        for _ in 0..count {
+            strike_tick(&mut aot, &live, delta)?;
+        }
+        assert!(!aot.get_running());
+        assert!(aot.get_flat_blocked() && aot.get_depth_blocked());
+        assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (0, 0));
+    }
+    aot.set_cover(false);
+    live.set("cover", false.into())?;
+    aot.invoke_start();
+    live.invoke("start", &[])?;
+    strike_tick(&mut aot, &live, 1.0)?;
+    assert!(!aot.get_flat_blocked() && !aot.get_depth_blocked());
+    assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (1, 1));
     Ok(())
 }

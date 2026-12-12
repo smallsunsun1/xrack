@@ -433,6 +433,9 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
         Type::ColorScheme => {
             enumeration!(ColorScheme, "system" => System, "light" => Light, "dark" => Dark)
         }
+        Type::ApplicationState => {
+            enumeration!(ApplicationState, "active" => Active, "inactive" => Inactive, "background" => Background)
+        }
         Type::SceneToneMap => enumeration!(SceneToneMap,
             "none" => None, "linear" => Linear, "reinhard" => Reinhard,
             "aces" => Aces, "hejl-dawson" => HejlDawson, "filmic" => Filmic),

@@ -167,7 +167,9 @@ def picker_nodes(device: Device, label: re.Pattern[str]) -> list[tuple[int, int]
     raise AssertionError(f"Photo Picker has no match for {label.pattern!r}: {labels!r}")
 
 
-def verify_barcode_reader(device: Device, *, standalone: bool, camera: bool) -> None:
+def verify_barcode_reader(
+    device: Device, *, standalone: bool, camera: bool, live_fixture: str | None = None
+) -> None:
     activity = (
         "dev.xrack.mobile_barcodes/dev.xrack.platform.XRackActivity"
         if standalone
@@ -175,8 +177,31 @@ def verify_barcode_reader(device: Device, *, standalone: bool, camera: bool) -> 
     )
     extras = () if standalone else ("--ez", "xrack-barcode-reader", "true")
     expected = "code128: XRACK-042 | qr: https://example.org/票据"
-    device.call("shell", "am", "force-stop", activity.split("/", maxsplit=1)[0])
+    package = activity.split("/", maxsplit=1)[0]
+    device.call("shell", "am", "force-stop", package)
     device.call("shell", "am", "start", "-W", "-n", activity, *extras)
+    if live_fixture is not None:
+        device.call("shell", "pm", "grant", package, "android.permission.CAMERA")
+        if live_fixture == "blank":
+            for _ in range(2):
+                device.tap("Scan live")
+                device.find("Point the camera at a barcode")
+                time.sleep(1)
+                device.tap("Cancel")
+                device.find("Selection canceled")
+            print(
+                f"PASS {activity}: canceled and reopened the barcode scanner",
+                flush=True,
+            )
+        else:
+            device.tap("Scan live")
+            device.find("Barcodes decoded")
+            device.find("code128: XRACK-042")
+            print(
+                f"PASS {activity}: decoded rotated Code 128 from the live camera",
+                flush=True,
+            )
+        return
     device.tap("Read sample")
     device.find("Barcodes decoded")
     device.find(expected)
@@ -189,8 +214,18 @@ def verify_barcode_reader(device: Device, *, standalone: bool, camera: bool) -> 
     device.call("shell", "input", "tap", *map(str, photo))
     device.find("Barcodes decoded")
     device.find(expected)
-    print(f"PASS {activity}: read mixed codes from a sample and a system-selected photo", flush=True)
+    print(
+        f"PASS {activity}: read mixed codes from a sample and a system-selected photo",
+        flush=True,
+    )
     if camera:
+        device.call("shell", "pm", "grant", package, "android.permission.CAMERA")
+        device.tap("Read blank image")
+        device.find("No barcodes found")
+        device.tap("Scan live")
+        device.find("Barcodes decoded")
+        device.find("qr: https://example.org/票据")
+        print(f"PASS {activity}: decoded the QR code from the live camera", flush=True)
         device.tap("Read blank image")
         device.find("No barcodes found")
         device.tap("Take photo")
@@ -198,7 +233,62 @@ def verify_barcode_reader(device: Device, *, standalone: bool, camera: bool) -> 
         device.tap("Done")
         device.find("Barcodes decoded")
         device.find("qr: https://example.org/票据")
-        print(f"PASS {activity}: decoded the QR code from the completed camera capture", flush=True)
+        print(
+            f"PASS {activity}: decoded the QR code from the completed camera capture",
+            flush=True,
+        )
+
+
+def verify_native_schedule(device: Device, *, standalone: bool) -> None:
+    activity = (
+        "dev.xrack.mobile_schedule/dev.xrack.platform.XRackActivity"
+        if standalone
+        else ACTIVITY
+    )
+    extras = () if standalone else ("--ez", "xrack-native-schedule", "true")
+    package = activity.split("/", maxsplit=1)[0]
+    device.call("shell", "am", "force-stop", package)
+    device.call("shell", "am", "start", "-W", "-n", activity, *extras)
+    try:
+        device.find("Date 2028-02-28")
+        device.find("Time 14:37:28")
+        device.tap("Choose date")
+        device.find_label("26 February 2028", require_enabled=False)
+        root = ElementTree.fromstring(device.call("exec-out", "cat", device.dump))
+        day = next(
+            node for node in root.iter("node") if node.get("content-desc") == "26 February 2028"
+        )
+        assert day.get("enabled") == "false", "the day before the lower bound is selectable"
+        device.tap("29 February 2028")
+        device.tap("OK")
+        device.find("Date 2028-02-29")
+
+        device.tap("Choose time")
+        device.tap("37")
+        device.tap("00", "0", "0 minutes")
+        device.find_label("OK", require_enabled=False)
+        root = ElementTree.fromstring(device.call("exec-out", "cat", device.dump))
+        accept = next(
+            node for node in root.iter("node") if node.get("resource-id") == "android:id/button1"
+        )
+        assert accept.get("enabled") == "false", "an out-of-range time is selectable"
+        device.tap("35", "35 minutes")
+        device.tap("OK")
+        device.find("Time 14:35:28")
+
+        device.tap("Choose time")
+        device.tap("35")
+        device.tap("40", "40 minutes")
+        device.tap("Cancel")
+        device.find("Selection canceled")
+        device.find("Time 14:35:28")
+        print(
+            f"PASS {activity}: selected a leap day, enforced bounds, and retained seconds",
+            flush=True,
+        )
+    finally:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "rm", "-f", device.dump)
 
 
 def verify_photo_picker(device: Device) -> None:
@@ -775,6 +865,7 @@ def verify_app_links(device: Device) -> None:
 
 def verify_camera(device: Device) -> None:
     microphone: str = "android.permission.RECORD_AUDIO"
+    device.call("shell", "pm", "grant", PACKAGE, "android.permission.CAMERA")
     device.call("shell", "pm", "revoke", PACKAGE, microphone)
     device.call(
         "shell",
@@ -1022,24 +1113,13 @@ def verify_image_clipboard(device: Device, receiver_apk: Path) -> None:
     device.find("Clipboard image rendered")
 
 
-def wait_for_stopped_activity(device: Device, target: str) -> None:
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        activities = device.call("shell", "dumpsys", "activity", "activities")
-        if any(
-            target in record and re.search(r"\bstate=STOPPED\b", record)
-            for record in re.split(r"\* Hist +#", activities)[1:]
-        ):
-            return
-        time.sleep(0.2)
-    raise AssertionError(f"{target} did not reach Android's stopped state.")
-
-
 def verify_application_lifecycle(device: Device) -> None:
     target = f"{PACKAGE}/.ApplicationLifecycleActivity"
     device.call("shell", "am", "force-stop", PACKAGE)
     device.call("shell", "am", "start", "-W", "-n", target)
     device.find("Lifecycle: Active")
+    device.find("Scene: Active")
+    device.find("Page refreshes: 0")
     device.find("Activations: 1")
     device.find("Waiting for background")
     device.tap("Check current state")
@@ -1049,11 +1129,13 @@ def verify_application_lifecycle(device: Device) -> None:
     device.find("Native dialog")
     device.tap("Close dialog")
     device.find("Observed inactive")
+    device.find("Scene observed inactive")
+    device.find("Page refreshes: 0")
     device.find("Activations: 2")
     device.find("Waiting for background")
 
     device.call("shell", "input", "keyevent", "KEYCODE_HOME")
-    wait_for_stopped_activity(device, target)
+    device.wait_activity_stopped(target)
 
     device.call(
         "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", target
@@ -1061,6 +1143,8 @@ def verify_application_lifecycle(device: Device) -> None:
     device.find("Lifecycle: Active")
     device.find("Activations: 3")
     device.find("Observed background")
+    device.find("Scene: Active")
+    device.find("Page refreshes: 1")
 
 
 def verify_voice_capture(device: Device) -> None:
@@ -1091,12 +1175,78 @@ def verify_voice_capture(device: Device) -> None:
     device.tap("Start local loopback")
     device.find("Playing PCM")
     device.call("shell", "input", "keyevent", "KEYCODE_HOME")
-    wait_for_stopped_activity(device, target)
+    device.wait_activity_stopped(target)
     device.call(
         "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", target
     )
     device.find("Start microphone")
     device.find("Playback stopped")
+
+
+def verify_voice_note(
+    device: Device, package: str, component: str, virtual: bool
+) -> None:
+    target = f"{package}/{component}"
+    device.call("shell", "pm", "grant", package, "android.permission.RECORD_AUDIO")
+    extras = ("--ez", "xrack-virtual-audio", "true") if virtual else ()
+    device.call("shell", "am", "start", "-S", "-W", "-n", target, *extras)
+    device.find("Start microphone")
+    width, height = re.findall(r"(\d+)x(\d+)", device.call("shell", "wm", "size"))[-1]
+    x, length = int(width) // 2, int(height)
+
+    def scroll_to_note() -> None:
+        device.call(
+            "shell",
+            "input",
+            "swipe",
+            str(x),
+            str(length * 4 // 5),
+            str(x),
+            str(length // 4),
+            "350",
+        )
+
+    scroll_to_note()
+    device.tap("Record note")
+    device.find("Recording voice note")
+    time.sleep(11)
+    if virtual:
+        device.call("shell", "input", "keyevent", "KEYCODE_HOME")
+        device.wait_activity_stopped(target)
+        device.call(
+            "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", target
+        )
+    else:
+        device.tap("Stop recording")
+    device.find("Recording ready")
+    device.tap("Play note")
+    device.find_label("Playback finished", timeout=35)
+    before = set(device.call("shell", "ls", "-1", "/sdcard/Download").splitlines())
+    scroll_to_note()
+    device.tap("Export WAV")
+    device.tap("Show roots")
+    device.tap("Downloads")
+    device.tap("Save")
+    device.find("Recording exported")
+    after = set(device.call("shell", "ls", "-1", "/sdcard/Download").splitlines())
+    exported = sorted(
+        name for name in after - before if re.fullmatch(r"voice-note-[\w-]+\.wav", name)
+    )
+    assert len(exported) == 1, exported
+    path = f"/sdcard/Download/{exported[0]}"
+    try:
+        wav = subprocess.check_output(
+            [str(device.adb), "-s", device.serial, "exec-out", "cat", path], timeout=15
+        )
+        assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE"
+        assert struct.unpack_from("<HHIIHH", wav, 20) == (1, 1, 48000, 96000, 2, 16)
+        data_bytes = struct.unpack_from("<I", wav, 40)[0]
+        assert 960000 < data_bytes == len(wav) - 44, data_bytes
+        print(
+            f"PASS {package}: exported WAV with {data_bytes // 2} samples", flush=True
+        )
+    finally:
+        device.call("shell", "rm", "-f", path)
 
 
 def verify_web_view(device: Device) -> None:
@@ -1169,34 +1319,36 @@ def verify_record_models(device: Device) -> None:
 def verify_accessibility(device: Device, probe: Path, *, ime: bool) -> None:
     if ime:
         launch = (ACTIVITY, "--ez", "xrack-accessibility-ime", "true")
-        scenario = "embedded-accessibility-ime"
-        expected = "PASS accessibility embedded SDK commits marked text before accessibility click"
+        scenarios = (
+            ("embedded-accessibility-ime", "embedded SDK commits marked text before accessibility click"),
+            ("embedded-hardware-composition", "embedded SDK commits marked text and delivers hardware keys"),
+        )
     else:
         launch = (f"{PACKAGE}/.LiveStatusActivity",)
-        scenario = "embedded-live-status"
-        expected = "PASS accessibility embedded SDK live region"
+        scenarios = (("embedded-live-status", "embedded SDK live region"),)
     device.call("install", "-r", "-t", str(probe.resolve()))
     try:
-        device.call("shell", "am", "force-stop", PACKAGE)
-        device.call("shell", "am", "start", "-W", "-n", *launch)
-        if ime:
-            # Activity launch can finish before the embedded view publishes its first tree.
-            device.find("Embedded input")
-        result = device.call(
-            "shell",
-            "am",
-            "instrument",
-            "-w",
-            "-r",
-            "-e",
-            "scenario",
-            scenario,
-            "dev.xrack.accessibility_test/.ControlsProbe",
-            timeout=120.0,
-        )
-        print(result, flush=True)
-        assert expected in result, result
-        assert "INSTRUMENTATION_CODE: -1" in result.splitlines(), result
+        for scenario, coverage in scenarios:
+            device.call("shell", "am", "force-stop", PACKAGE)
+            device.call("shell", "am", "start", "-W", "-n", *launch)
+            if ime:
+                # Activity launch can finish before the embedded view publishes its first tree.
+                device.find("Embedded input")
+            result = device.call(
+                "shell",
+                "am",
+                "instrument",
+                "-w",
+                "-r",
+                "-e",
+                "scenario",
+                scenario,
+                "dev.xrack.accessibility_test/.ControlsProbe",
+                timeout=120.0,
+            )
+            print(result, flush=True)
+            assert f"PASS accessibility {coverage}" in result, result
+            assert "INSTRUMENTATION_CODE: -1" in result.splitlines(), result
     finally:
         device.call("uninstall", "dev.xrack.accessibility_test")
 
@@ -1461,43 +1613,38 @@ def verify_keyboard_form(device: Device) -> None:
     device.find("XRack form actions passed")
 
 
-def wait_keyboard_visible(device: Device, expected: bool) -> None:
-    deadline: float = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        state: str = device.call("shell", "dumpsys", "input_method")
-        shown = re.search(r"\bmInputShown=(true|false)\b", state)
-        if shown and (shown.group(1) == "true") == expected:
-            return
-        time.sleep(0.2)
-    raise AssertionError(f"Expected the Android keyboard to be {'visible' if expected else 'hidden'}.")
-
-
-def verify_keyboard_geometry(device: Device) -> None:
+def verify_keyboard_geometry(device: Device, standalone: bool = False) -> None:
+    package = "dev.xrack.mobile_window_geometry" if standalone else PACKAGE
+    activity = f"{package}/dev.xrack.platform.XRackActivity" if standalone else ACTIVITY
     positions: list[tuple[int, int]] = []
     try:
-        for host_pads_keyboard in (False, True):
-            device.call("shell", "am", "force-stop", PACKAGE)
-            device.call(
-                "shell", "am", "start", "-W", "-n", ACTIVITY,
+        for host_pads_keyboard in ((False,) if standalone else (False, True)):
+            device.call("shell", "am", "force-stop", package)
+            extras = () if standalone else (
                 "--ez", "xrack-geometry", "true",
                 "--ez", "xrack-geometry-padded", str(host_pads_keyboard).lower(),
                 "--ez", "xrack-geometry-keyboard-host", str(host_pads_keyboard).lower(),
             )
+            device.call("shell", "am", "start", "-W", "-n", activity, *extras)
+            device.find("Keyboard clear of view")
             _, bottom_before = device.find("Safe bottom")
             device.tap("Geometry input")
-            wait_keyboard_visible(device, True)
+            device.wait_keyboard_visible(True)
+            device.find("Keyboard clear of view" if host_pads_keyboard else "Keyboard overlaps view")
             _, bottom_open = device.find("Safe bottom")
             assert bottom_open < bottom_before - 80, (bottom_before, bottom_open)
             device.call("shell", "input", "keyevent", "KEYCODE_BACK")
-            wait_keyboard_visible(device, False)
+            device.wait_keyboard_visible(False)
+            device.find("Keyboard clear of view")
             _, bottom_closed = device.find("Safe bottom")
             assert abs(bottom_closed - bottom_before) <= 4, (bottom_before, bottom_closed)
             positions.append((bottom_before, bottom_open))
-        edge_to_edge, padded = positions
-        assert all(abs(a - b) <= 4 for a, b in zip(edge_to_edge, padded)), positions
-        print(f"PASS Android keyboard geometry matches native host padding {positions}", flush=True)
+        if not standalone:
+            edge_to_edge, padded = positions
+            assert all(abs(a - b) <= 4 for a, b in zip(edge_to_edge, padded)), positions
+        print(f"PASS {package}: keyboard occlusion and bottom anchor {positions}", flush=True)
     finally:
-        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call("shell", "am", "force-stop", package)
         device.call("shell", "rm", "-f", device.dump)
 
 
@@ -1754,7 +1901,7 @@ def verify_parent_scroll(device: Device) -> None:
             )
             device.find("Draft: [draft!]")
             device.tap("Reading note")
-            wait_keyboard_visible(device, True)
+            device.wait_keyboard_visible(True)
         print(
             "PASS native ScrollView intercepts passive XRack drags when enabled, "
             "leaves the XRack viewport and taps intact",
@@ -1775,21 +1922,21 @@ def verify_keyboard_scroll(device: Device, standalone_apk: Path | None) -> None:
     try:
         device.call("shell", "am", "start", "-W", "-n", activity, *extras)
         device.tap("Reading note")
-        wait_keyboard_visible(device, True)
+        device.wait_keyboard_visible(True)
         device.find("Draft: [draft]")
         x, y = device.find("Reading scroll area")
         density = int(re.findall(r"\d+", device.call("shell", "wm", "density"))[-1])
         distance = round(70 * density / 160)
         device.call("shell", "input", "swipe", *map(str, (x, y, x, y - distance, 420)))
         device.find("Reading moved")
-        wait_keyboard_visible(device, False)
+        device.wait_keyboard_visible(False)
         device.find("Draft: [draft]")
         device.find("Editor focused")
         device.tap("Append to draft")
         device.find("Draft: [draft!]")
-        wait_keyboard_visible(device, False)
+        device.wait_keyboard_visible(False)
         device.tap("Reading note")
-        wait_keyboard_visible(device, True)
+        device.wait_keyboard_visible(True)
         device.find("Draft: [draft!]")
     finally:
         device.call("shell", "am", "force-stop", package)
@@ -1943,6 +2090,9 @@ def main() -> None:
     parser.add_argument("--barcode-reader", action="store_true")
     parser.add_argument("--barcode-standalone-apk", type=Path)
     parser.add_argument("--barcode-camera", action="store_true")
+    parser.add_argument("--barcode-live-fixture", choices=("blank", "code128"))
+    parser.add_argument("--native-schedule", action="store_true")
+    parser.add_argument("--schedule-standalone-apk", type=Path)
     parser.add_argument("--share-sheet", action="store_true")
     parser.add_argument("--document-picker", action="store_true")
     parser.add_argument("--native-dialogs", action="store_true")
@@ -1962,6 +2112,7 @@ def main() -> None:
     parser.add_argument("--image-clipboard", action="store_true")
     parser.add_argument("--application-lifecycle", action="store_true")
     parser.add_argument("--voice-capture", action="store_true")
+    parser.add_argument("--voice-note-standalone-apk", type=Path)
     parser.add_argument("--web-view", action="store_true")
     parser.add_argument("--visual-values", action="store_true")
     parser.add_argument("--record-models", action="store_true")
@@ -1976,6 +2127,7 @@ def main() -> None:
     parser.add_argument("--render-memory-pressure", action="store_true")
     parser.add_argument("--keyboard-form", action="store_true")
     parser.add_argument("--keyboard-geometry", action="store_true")
+    parser.add_argument("--standalone-keyboard-geometry", action="store_true")
     parser.add_argument("--keyboard-scroll", action="store_true")
     parser.add_argument("--parent-scroll", action="store_true")
     parser.add_argument("--content-size", action="store_true")
@@ -2009,6 +2161,18 @@ def main() -> None:
     if args.gradle_consumer:
         verify_gradle_consumer(device, args.apk.resolve())
         return
+    if args.voice_note_standalone_apk is not None:
+        package = "dev.xrack.mobile_voice"
+        try:
+            device.call("install", "-r", str(args.voice_note_standalone_apk.resolve()))
+            verify_voice_note(
+                device, package, "dev.xrack.platform.XRackActivity", virtual=False
+            )
+        finally:
+            device.call("shell", "am", "force-stop", package)
+            device.call("shell", "rm", "-f", device.dump)
+        if not args.voice_capture:
+            return
     if args.compose_list:
         device.call("install", "-r", str(args.apk.resolve()))
         verify_compose_list(device)
@@ -2065,11 +2229,30 @@ def main() -> None:
                 )
             device.call("shell", "rm", "-f", device.dump)
         return
+    if args.native_schedule or args.schedule_standalone_apk is not None:
+        if args.native_schedule:
+            verify_native_schedule(device, standalone=False)
+        if args.schedule_standalone_apk is not None:
+            device.call("install", "-r", str(args.schedule_standalone_apk.resolve()))
+            verify_native_schedule(device, standalone=True)
+        return
     if args.barcode_reader or args.barcode_standalone_apk is not None:
         apk = args.barcode_standalone_apk
+        if args.barcode_reader:
+            verify_barcode_reader(
+                device,
+                standalone=False,
+                camera=args.barcode_camera,
+                live_fixture=args.barcode_live_fixture,
+            )
         if apk is not None:
             device.call("install", "-r", str(apk.resolve()))
-        verify_barcode_reader(device, standalone=apk is not None, camera=args.barcode_camera)
+            verify_barcode_reader(
+                device,
+                standalone=True,
+                camera=args.barcode_camera,
+                live_fixture=args.barcode_live_fixture,
+            )
         return
     if args.permission_observation:
         try:
@@ -2105,8 +2288,8 @@ def main() -> None:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)
         return
-    if args.keyboard_geometry:
-        verify_keyboard_geometry(device)
+    if args.keyboard_geometry or args.standalone_keyboard_geometry:
+        verify_keyboard_geometry(device, standalone=args.standalone_keyboard_geometry)
         return
     if args.parent_scroll:
         verify_parent_scroll(device)
@@ -2157,6 +2340,7 @@ def main() -> None:
     if args.voice_capture:
         try:
             verify_voice_capture(device)
+            verify_voice_note(device, PACKAGE, ".VoiceCaptureActivity", virtual=True)
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)

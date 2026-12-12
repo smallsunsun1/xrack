@@ -46,6 +46,11 @@ pub use image::{
 #[doc(hidden)]
 pub use input::autofill::{AutofillField, AutofillForm, AutofillKind};
 #[doc(hidden)]
+pub use input::direct_pointer::{
+    Captures as DirectPointerCaptures, Contact as DirectPointerContact,
+    Context as DirectPointerContext, Release as DirectPointerRelease,
+};
+#[doc(hidden)]
 pub use input::scale_rotate_gestures;
 pub use input::{
     ActivationKey, ControlInput, Interaction, NavigationKey, RangeInput, ScrollBarUpdate,
@@ -1977,6 +1982,49 @@ const WINDOW_SAFE_AREA: [&str; 4] = [
     "__safe-area-right",
     "__safe-area-bottom",
 ];
+
+/// Resolve native safe area and software keyboard overlap in drawable coordinates.
+#[doc(hidden)]
+pub fn resolve_window_geometry(
+    size: Size,
+    [left, top, right, bottom]: [f32; 4],
+    keyboard: Option<Rect>,
+) -> (xrack_runtime::WindowGeometry, Option<Rect>, bool) {
+    let left = left.min(size.width);
+    let top = top.min(size.height);
+    let right = right.min(size.width - left);
+    let bottom = bottom.min(size.height - top);
+    let safe_area = [left, top, right, bottom].map(f64::from);
+    let mut geometry = xrack_runtime::WindowGeometry {
+        size: [f64::from(size.width), f64::from(size.height)],
+        safe_area,
+        content_insets: safe_area,
+        keyboard: None,
+    };
+    let safe = Rect::new(
+        left,
+        top,
+        size.width - left - right,
+        size.height - top - bottom,
+    );
+    let Some(keyboard) = keyboard else {
+        return (geometry, None, false);
+    };
+    let clipped = keyboard.intersect(safe);
+    if clipped.width <= 0.0 || clipped.height <= 0.0 {
+        return (geometry, None, false);
+    }
+    let drawable = keyboard.intersect(Rect::new(0.0, 0.0, size.width, size.height));
+    geometry.keyboard =
+        Some([drawable.x, drawable.y, drawable.width, drawable.height].map(f64::from));
+    // A keyboard spanning the safe content can reserve its bottom edge.
+    let docked = clipped.width >= safe.width - 1.0
+        && clipped.y + clipped.height >= safe.y + safe.height - 1.0;
+    if docked {
+        geometry.content_insets[3] = f64::from(size.height - clipped.y);
+    }
+    (geometry, (!docked).then_some(clipped), docked)
+}
 
 /// Record host-provided insets on a window scene in logical pixels.
 #[doc(hidden)]

@@ -1,28 +1,53 @@
+struct CounterKey { action: string, key: string }
+
 export component TestCounter inherits Window {
     width: 240px;
     height: 180px;
     out property <int> count: 0;
     in-out property <string> draft: "";
-    increment := Button {
-        x: 0px;
-        y: 0px;
-        width: 120px;
-        height: 48px;
-        text: "Increment";
-        clicked => {
-            root.count += 1;
+    out property <bool> key-held <- keys.action-pressed("run");
+    out property <int> pad-score;
+    out property <int> pointer-code;
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        root.pad-score = buttons + Math.floor(100 * left-stick.x) + Math.floor(100 * right-stick.y)
+            + Math.floor(20 * left-trigger) + Math.floor(20 * right-trigger);
+    }
+
+    keys := FocusScope {
+        width: 100%;
+        height: 100%;
+        game-actions: [CounterKey { action: "run", key: "ArrowRight" }];
+
+        increment := Button {
+            x: 0px;
+            y: 0px;
+            width: 120px;
+            height: 48px;
+            text: "Increment";
+            clicked => {
+                root.count += 1;
+            }
         }
-    }
-    label := Label {
-        x: 0px;
-        y: 60px;
-        text <- "Count " + root.count;
-    }
-    editor := LineEdit {
-        x: 0px;
-        y: 100px;
-        width: 160px;
-        height: 32px;
-        text <-> root.draft;
+        label := Label {
+            x: 0px;
+            y: 60px;
+            text <- "Count " + root.count;
+        }
+        pointer-probe := TouchArea {
+            x: 170px; y: 10px; width: 64px; height: 40px;
+            pointer-event(event) => {
+                let digit = event.kind == PointerEventKind.down ? 1
+                    : event.kind == PointerEventKind.move ? 2 : event.kind == PointerEventKind.up ? 3 : 4;
+                root.pointer-code = root.pointer-code * 10 + digit;
+            }
+        }
+        editor := LineEdit {
+            x: 0px;
+            y: 100px;
+            width: 160px;
+            height: 32px;
+            text <-> root.draft;
+        }
     }
 }

@@ -87,6 +87,7 @@ test_suite(
     tags = ["manual"],
     tests = [
         "//crates/xrack-lsp/vscode:debugger_test",
+        "//crates/xrack-lsp/vscode:game_project_test",
         "//crates/xrack-lsp/vscode:preview_queue_test",
         "//crates/xrack-lsp/vscode:preview_test",
         "//crates/xrack-lsp/vscode:preview_gamepad_test",

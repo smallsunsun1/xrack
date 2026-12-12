@@ -21,6 +21,7 @@ def make_project(
     local_notifications: bool = False,
     location: bool = False,
     app_links: bool = False,
+    app_shortcuts: bool = False,
     restoration_links: bool = False,
     camera: bool = False,
     permission_observation: bool = False,
@@ -40,6 +41,13 @@ def make_project(
     contact_picker: bool = False,
     barcode_reader: bool = False,
     video_picker: bool = False,
+    native_schedule: bool = False,
+    open_document: bool = False,
+    downloads: bool = False,
+    browser_authorization: bool = False,
+    pdf_printing: bool = False,
+    document_preview: bool = False,
+    calendar_editor: bool = False,
 ) -> None:
     bundle_identifier = "dev.xrack.swift-consumer"
     if location:
@@ -48,6 +56,8 @@ def make_project(
         bundle_identifier += ".notifications"
     elif app_links:
         bundle_identifier += ".links"
+    elif app_shortcuts:
+        bundle_identifier += ".shortcuts"
     elif restoration_links:
         bundle_identifier += ".restoration-links"
     elif camera:
@@ -84,6 +94,20 @@ def make_project(
         bundle_identifier += ".contact-picker"
     elif barcode_reader:
         bundle_identifier += ".barcode-reader"
+    elif native_schedule:
+        bundle_identifier += ".native-schedule"
+    elif open_document:
+        bundle_identifier += ".open-document"
+    elif downloads:
+        bundle_identifier += ".downloads"
+    elif browser_authorization:
+        bundle_identifier += ".browser-authorization"
+    elif pdf_printing:
+        bundle_identifier += ".pdf-printing"
+    elif document_preview:
+        bundle_identifier += ".document-preview"
+    elif calendar_editor:
+        bundle_identifier += ".calendar-editor"
     elif video_picker:
         bundle_identifier += ".video-picker"
     signing: dict[str, str] = {}
@@ -96,8 +120,8 @@ def make_project(
         signing["CODE_SIGN_ENTITLEMENTS"] = entitlement
         signing["CURRENT_PROJECT_VERSION"] = "1"
         signing["MARKETING_VERSION"] = "1.0"
-    if credentials:
-        entitlement = "SimulatorKeychain.entitlements"
+    if credentials or downloads:
+        entitlement = "SimulatorKeychain.entitlements" if credentials else "SimulatorDownloads.entitlements"
         (output / entitlement).write_bytes(
             plistlib.dumps(
                 {"application-identifier": "XRACKSIM00.$(PRODUCT_BUNDLE_IDENTIFIER)"}
@@ -136,15 +160,24 @@ def make_project(
                 **face_id,
                 **(
                     {
-                        "NSCameraUsageDescription": "Take a photo to read its barcodes.",
+                        "NSCameraUsageDescription": "Scan a barcode with the camera or take its photo.",
                         "NSPhotoLibraryAddUsageDescription": "Save the sample barcode image.",
                     }
                     if barcode_reader
                     else {}
                 ),
                 **(
+                    {
+                        "NSPhotoLibraryAddUsageDescription": "Save a copy of a selected or recorded video to Photos.",
+                        "NSCameraUsageDescription": "Record a video using the camera.",
+                        "NSMicrophoneUsageDescription": "Record audio with the video.",
+                    }
+                    if video_picker
+                    else {}
+                ),
+                **(
                     {"NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}}
-                    if web_view
+                    if web_view or downloads
                     else {}
                 ),
                 **(
@@ -182,7 +215,22 @@ def make_project(
                             }
                         ],
                     }
-                    if app_links
+                    if app_links or app_shortcuts
+                    else {}
+                ),
+                **(
+                    {"CFBundleDisplayName": "XRack SDK Orders", "XRackAppShortcutsFixture": True}
+                    if app_shortcuts
+                    else {}
+                ),
+                **(
+                    {
+                        "CFBundleDisplayName": "XRack SDK Sign-in",
+                        "CFBundleURLTypes": [
+                            {"CFBundleTypeRole": "Viewer", "CFBundleURLSchemes": ["dev.xrack.oauth-sdk"]}
+                        ],
+                    }
+                    if browser_authorization
                     else {}
                 ),
                 **(
@@ -580,6 +628,11 @@ def main() -> None:
         help="Generate the external navigation and deep link fixture and its UI test.",
     )
     source.add_argument(
+        "--app-shortcuts",
+        action="store_true",
+        help="Generate the Home Screen quick actions fixture and UI tests.",
+    )
+    source.add_argument(
         "--camera",
         action="store_true",
         help="Generate the camera and microphone authorization fixture.",
@@ -665,6 +718,13 @@ def main() -> None:
         "--video-picker", action="store_true",
         help="Generate the media-library video selection and playback fixture.",
     )
+    source.add_argument("--native-schedule", action="store_true", help="Generate the native date and time picker fixture.")
+    source.add_argument("--open-document", action="store_true", help="Generate the in-place document editor fixture.")
+    source.add_argument("--downloads", action="store_true", help="Generate the background download fixture.")
+    source.add_argument("--browser-authorization", action="store_true", help="Generate the browser sign-in fixture.")
+    source.add_argument("--pdf-printing", action="store_true", help="Generate the PDF print panel fixture.")
+    source.add_argument("--document-preview", action="store_true", help="Generate the Quick Look preview fixture.")
+    source.add_argument("--calendar-editor", action="store_true", help="Generate the calendar editor fixture.")
     args = parser.parse_args()
     if args.local_package is not None:
         path = args.local_package.resolve()
@@ -694,6 +754,20 @@ def main() -> None:
         app_source = "BarcodeReaderApp.swift"
     elif args.video_picker:
         app_source = "VideoPickerApp.swift"
+    elif args.native_schedule:
+        app_source = "NativeScheduleApp.swift"
+    elif args.open_document:
+        app_source = "OpenDocumentApp.swift"
+    elif args.downloads:
+        app_source = "DownloadsApp.swift"
+    elif args.browser_authorization:
+        app_source = "BrowserAuthorizationApp.swift"
+    elif args.pdf_printing:
+        app_source = "PdfPrintingApp.swift"
+    elif args.document_preview:
+        app_source = "DocumentPreviewApp.swift"
+    elif args.calendar_editor:
+        app_source = "CalendarEditorApp.swift"
     elif args.share_inbox:
         app_source = "ShareInboxApp.swift"
         shutil.copy2(HERE / "ios/ShareInboxExtension.swift", args.out / "ShareInboxExtension.swift")
@@ -727,6 +801,8 @@ def main() -> None:
         tests = "LocalNotificationsUITests.swift"
     elif args.app_links:
         tests = "AppLinksUITests.swift"
+    elif args.app_shortcuts:
+        tests = "AppShortcutsUITests.swift"
     elif args.camera:
         tests = "CameraUITests.swift"
     elif args.photo_library:
@@ -759,6 +835,20 @@ def main() -> None:
         tests = "BarcodeReaderUITests.swift"
     elif args.video_picker:
         tests = "VideoPickerUITests.swift"
+    elif args.native_schedule:
+        tests = "NativeScheduleUITests.swift"
+    elif args.open_document:
+        tests = "OpenDocumentUITests.swift"
+    elif args.downloads:
+        tests = "DownloadsUITests.swift"
+    elif args.browser_authorization:
+        tests = "BrowserAuthorizationUITests.swift"
+    elif args.pdf_printing:
+        tests = "PdfPrintingUITests.swift"
+    elif args.document_preview:
+        tests = "DocumentPreviewUITests.swift"
+    elif args.calendar_editor:
+        tests = "CalendarEditorUITests.swift"
     elif args.share_inbox:
         tests = "ShareInboxUITests.swift"
     if args.location:
@@ -795,6 +885,22 @@ def main() -> None:
         shutil.copy2(HERE.parent / "consumer/share_sheet.xr", target / "UI/main.xr")
     elif args.document_picker:
         shutil.copy2(HERE.parent / "consumer/document_picker.xr", target / "UI/main.xr")
+    elif args.open_document:
+        example = HERE.parents[2] / "examples/mobile-document-editor/document.xr"
+        shutil.copy2(example, target / "UI/main.xr")
+    elif args.downloads:
+        shutil.copy2(HERE.parents[2] / "examples/mobile-downloads/transfer.xr", target / "UI/main.xr")
+    elif args.browser_authorization:
+        shutil.copy2(HERE.parents[2] / "examples/mobile-browser-auth/signin.xr", target / "UI/main.xr")
+    elif args.pdf_printing:
+        shutil.copy2(HERE.parents[2] / "examples/mobile-print-pdf/print.xr", target / "UI/main.xr")
+        shutil.copy2(HERE.parents[2] / "examples/pdf_viewer/sample.pdf", target / "sample.pdf")
+    elif args.document_preview:
+        shutil.copy2(HERE.parents[2] / "examples/mobile-document-preview/preview.xr", target / "UI/main.xr")
+        shutil.copy2(HERE.parents[2] / "examples/pdf_viewer/sample.pdf", target / "xrack-preview-sample.pdf")
+        shutil.copy2(HERE.parents[2] / "examples/mobile-document-preview/sample.txt", target / "xrack-preview-note.txt")
+    elif args.calendar_editor:
+        shutil.copy2(HERE.parents[2] / "examples/mobile-calendar/calendar.xr", target / "UI/main.xr")
     elif args.local_notifications:
         shutil.copy2(
             HERE.parent / "consumer/local_notifications.xr", target / "UI/main.xr"
@@ -802,7 +908,7 @@ def main() -> None:
     elif args.location:
         example = HERE.parents[2] / "examples/mobile-location/location.xr"
         shutil.copy2(example, target / "UI/main.xr")
-    elif args.app_links:
+    elif args.app_links or args.app_shortcuts:
         shutil.copy2(HERE.parent / "consumer/app_links.xr", target / "UI/main.xr")
     elif args.camera:
         shutil.copy2(HERE.parent / "consumer/camera.xr", target / "UI/main.xr")
@@ -843,13 +949,22 @@ def main() -> None:
     elif args.video_picker:
         example = HERE.parents[2] / "examples/mobile-video-picker"
         shutil.copy2(example / "player.xr", target / "UI/main.xr")
+    elif args.native_schedule:
+        example = HERE.parents[2] / "examples/mobile-schedule/schedule.xr"
+        shutil.copy2(example, target / "UI/main.xr")
     elif args.packaged_sdk:
         shutil.copytree(HERE / "sdk_ui", target / "UI", dirs_exist_ok=True)
     elif ui_source.is_dir():
         shutil.copytree(ui_source, target / "UI", dirs_exist_ok=True)
     else:
         shutil.copy2(ui_source, target / "UI/main.xr")
-    resources = 'resources: [.copy("BarcodeFixtures")],' if args.barcode_reader else ""
+    resources = ""
+    if args.barcode_reader:
+        resources = 'resources: [.copy("BarcodeFixtures")],'
+    elif args.pdf_printing:
+        resources = 'resources: [.copy("sample.pdf")],'
+    elif args.document_preview:
+        resources = 'resources: [.copy("xrack-preview-sample.pdf"), .copy("xrack-preview-note.txt")],'
     (root / "Package.swift").write_text(
         f'''// swift-tools-version: 6.0
 import PackageDescription
@@ -876,6 +991,9 @@ let package = Package(
 public enum UIResources {
     public static var module: URL? { Bundle.module.url(forResource: "ui", withExtension: "mlir") }
     public static var interface: URL? { Bundle.module.url(forResource: "ui", withExtension: "json") }
+    public static var printPdf: URL? { Bundle.module.url(forResource: "sample", withExtension: "pdf") }
+    public static var previewPdf: URL? { Bundle.module.url(forResource: "xrack-preview-sample", withExtension: "pdf") }
+    public static var previewNote: URL? { Bundle.module.url(forResource: "xrack-preview-note", withExtension: "txt") }
     public static func barcodeFixture(_ name: String) -> URL? {
         Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "BarcodeFixtures")
     }
@@ -892,6 +1010,7 @@ public enum UIResources {
         local_notifications=args.local_notifications,
         location=args.location,
         app_links=args.app_links,
+        app_shortcuts=args.app_shortcuts,
         restoration_links=args.restoration_links,
         camera=args.camera,
         permission_observation=args.permission_observation,
@@ -911,6 +1030,13 @@ public enum UIResources {
         contact_picker=args.contact_picker,
         barcode_reader=args.barcode_reader,
         video_picker=args.video_picker,
+        native_schedule=args.native_schedule,
+        open_document=args.open_document,
+        downloads=args.downloads,
+        browser_authorization=args.browser_authorization,
+        pdf_printing=args.pdf_printing,
+        document_preview=args.document_preview,
+        calendar_editor=args.calendar_editor,
     )
 
 

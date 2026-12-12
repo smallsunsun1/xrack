@@ -1,0 +1,67 @@
+import { RaceSplit } from "../../crates/xrack/ui/race_course.xr";
+import { RaceGhost2D, RaceGhost3D, RaceGhostPose2D, RaceGhostPose3D } from "../../crates/xrack/ui/race_ghost.xr";
+import { RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost_archive.xr";
+
+export component RaceGhostProbe inherits Window {
+    in-out property <int> capacity: 65536;
+    out property <bool> recording <- spatial.recording;
+    out property <bool> has-best <- spatial.has-best;
+    out property <bool> has-pose <- spatial.has-pose;
+    out property <float> best-time <- spatial.best-time;
+    out property <bool> comparable <- spatial.gap.available;
+    out property <float> gap <- spatial.gap.seconds;
+    out property <float> spatial-x <- spatial.pose.position.x;
+    out property <float> flat-x <- flat.pose.position.x / 1px;
+    out property <float> angle <- flat.pose.angle;
+    out property <vector3d> facing <- Quaternion3D.rotate(spatial.pose.orientation, Vector3D.new(1, 0, 0));
+
+    spatial := RaceGhost3D { max-frames <- root.capacity; }
+    flat := RaceGhost2D { max-frames <- root.capacity; }
+    archive := RaceGhostArchiveCodec {}
+
+    callback export-save() -> [string] => { archive.encode("test-course/1", spatial.snapshot()) }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let decoded = archive.decode("test-course/1", tokens);
+        let depth = decoded.valid && spatial.restore(decoded.recording);
+        depth && flat.restore(decoded.recording)
+    }
+
+    pure function make-flat(x: float, angle: float) -> RaceGhostPose2D {
+        RaceGhostPose2D { position: Point2D.new(x * 1px, 0px), angle: angle }
+    }
+
+    pure function make-spatial(x: float, angle: float) -> RaceGhostPose3D {
+        RaceGhostPose3D { position: Point3D.new(x, 0, 0),
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, -angle, 0)) }
+    }
+
+    callback begin(x: float, angle: float) -> bool => {
+        let depth = spatial.begin(root.make-spatial(x, angle));
+        let plane = flat.begin(root.make-flat(x, angle));
+        depth && plane
+    }
+
+    callback capture(time: float, x: float, angle: float, cut: bool) -> bool => {
+        let depth = spatial.capture(time, root.make-spatial(x, angle), cut);
+        let plane = flat.capture(time, root.make-flat(x, angle), cut);
+        depth && plane
+    }
+
+    callback split(gate: string, time: float, finish: bool) -> bool => {
+        let split = RaceSplit {
+            gate: gate, elapsed: time, lap: 1, lap-time: time, lap-ended: finish, finished: finish,
+        };
+        let depth = spatial.mark(split);
+        let plane = flat.mark(split);
+        depth && plane
+    }
+
+    callback seek(time: float) -> bool => {
+        let depth = spatial.seek(time);
+        let plane = flat.seek(time);
+        depth && plane
+    }
+
+    callback clear() => { spatial.clear(); flat.clear(); }
+}

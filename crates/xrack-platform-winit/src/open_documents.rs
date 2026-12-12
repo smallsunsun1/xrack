@@ -52,23 +52,45 @@ impl OpenedDocuments {
     }
 }
 
-pub(crate) type Inbox = SyncSender<(Documents, u64)>;
+#[derive(Clone, Copy)]
+pub(crate) enum DeliveryMode {
+    Temporary,
+    #[cfg(target_os = "android")]
+    ShareInbox,
+}
+
+pub(crate) enum Delivery {
+    Temporary(Result<OpenedDocuments, String>),
+    #[cfg(target_os = "android")]
+    Saved(Result<crate::ReceivedShare, String>),
+}
+
+pub(crate) type Inbox = SyncSender<(Documents, u64, DeliveryMode)>;
 
 pub(crate) fn start(
     proxy: EventLoopProxy<DesktopEvent>,
     #[cfg(target_os = "android")] app: android_activity::AndroidApp,
 ) -> Result<Inbox, String> {
-    let (send, receive) = mpsc::sync_channel::<(Documents, u64)>(8);
+    let (send, receive) = mpsc::sync_channel::<(Documents, u64, DeliveryMode)>(8);
     std::thread::Builder::new()
         .name("xrack-document-open".into())
         .spawn(move || {
-            while let Ok((sources, limit)) = receive.recv() {
-                #[cfg(target_os = "android")]
-                let result = crate::android::document_open::copy(&app, &sources, limit);
-                #[cfg(target_os = "ios")]
-                let result = crate::ios::document_open::copy(sources, limit);
+            while let Ok((sources, limit, mode)) = receive.recv() {
+                let delivery = match mode {
+                    DeliveryMode::Temporary => {
+                        #[cfg(target_os = "android")]
+                        let result = crate::android::document_open::copy(&app, &sources, limit);
+                        #[cfg(target_os = "ios")]
+                        let result = crate::ios::document_open::copy(sources, limit);
+                        Delivery::Temporary(result)
+                    }
+                    #[cfg(target_os = "android")]
+                    DeliveryMode::ShareInbox => {
+                        Delivery::Saved(crate::android::document_open::save(&app, &sources, limit))
+                    }
+                };
                 if proxy
-                    .send_event(DesktopEvent::DocumentsReady(result))
+                    .send_event(DesktopEvent::DocumentsReady(delivery))
                     .is_err()
                 {
                     break;

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "source": "input-relay.xr",
+  "component": "InputRelay",
+  "viewport": [596, 405],
+  "steps": [
+    {"type": "pointer_event", "contact": 1, "device": "touch", "phase": "down", "at": [69, 309]},
+    {"type": "pointer_event", "contact": 1, "device": "touch", "phase": "move", "at": [105, 309]},
+    {"type": "advance_frames", "frames": 4, "milliseconds": 17},
+    {"type": "expect_property", "name": "source", "value": "touch"},
+    {"type": "pointer_event", "contact": 2, "device": "touch", "phase": "down", "at": [167, 308]},
+    {"type": "advance_frames", "frames": 4, "milliseconds": 17},
+    {"type": "expect_property", "name": "pulses", "value": 1},
+    {"type": "expect_property", "name": "held", "value": 1},
+    {"type": "expect_property", "name": "source", "value": "touch"},
+    {"type": "pointer_event", "contact": 2, "device": "touch", "phase": "up", "at": [167, 308]},
+    {"type": "advance_frames", "frames": 4, "milliseconds": 17},
+    {"type": "expect_property", "name": "held", "value": 0},
+    {"type": "expect_property", "name": "source", "value": "touch"},
+    {"type": "pointer_event", "contact": 1, "device": "touch", "phase": "cancel", "at": [105, 309]},
+    {"type": "advance_frames", "frames": 4, "milliseconds": 17},
+    {"type": "expect_property", "name": "source", "value": ""},
+    {"type": "expect_property", "name": "pulses", "value": 1}
+  ]
+}

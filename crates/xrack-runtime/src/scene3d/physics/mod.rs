@@ -13,9 +13,8 @@ use rapier3d::{
     parry::partitioning::Bvh,
     prelude::{
         ActiveCollisionTypes, ActiveEvents, ActiveHooks, ColliderBuilder, ColliderSet,
-        CollisionEvent, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode,
-        PhysicsWorld, Pose, RigidBody, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, Rotation,
-        Vector,
+        CollisionEvent, ImpulseJointHandle, InteractionGroups, PhysicsWorld, Pose, RigidBody,
+        RigidBodyBuilder, RigidBodyHandle, RigidBodySet, Rotation, Vector,
     },
 };
 
@@ -50,6 +49,7 @@ mod mesh_shapes;
 mod query;
 mod settings;
 mod shapes;
+pub(crate) use authored::PhysicsBodyScope;
 use authored::{AuthoredBody, AuthoredJoint};
 pub(in crate::scene3d) use authored::{PhysicsBodyBindings, SpatialPhysicsLease};
 pub use authored::{PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec};
@@ -61,6 +61,7 @@ use contacts::{ContactReports, StepEvents};
 use debug::PhysicsDebugCache;
 pub use debug::{PhysicsDebugLines, PhysicsDebugVertex};
 use dynamics::Load;
+pub use dynamics::PhysicsBodyMotion3D;
 pub use force_fields::{MAX_PHYSICS_FORCE_FIELDS, PhysicsForceField3D};
 use joints::{BrokenJoint, JointEntry, JointImpulse};
 use kinematic::KinematicMotion;
@@ -104,6 +105,7 @@ impl BodyObservation {
 struct WorldState {
     state: RefCell<Simulation>,
     spatial_scopes: RefCell<BTreeMap<crate::MountedItemId, Weak<SpatialPhysicsLease>>>,
+    owned_groups: RefCell<BTreeSet<Rc<str>>>,
     changed: ChangeSignal,
     clock_changed: ChangeSignal,
     settings_changed: ChangeSignal,
@@ -272,6 +274,7 @@ impl PhysicsWorld3D {
                 next_id: 1,
             }),
             spatial_scopes: RefCell::default(),
+            owned_groups: RefCell::default(),
             changed: ChangeSignal::default(),
             clock_changed: ChangeSignal::default(),
             settings_changed: ChangeSignal::default(),
@@ -490,8 +493,10 @@ impl PhysicsWorld3D {
         colliders: impl IntoIterator<Item = ColliderBuilder>,
         character: Option<Character>,
     ) -> i64 {
-        self.update(|simulation| simulation.insert_physics_body(body, colliders, character))
-            .unwrap_or(0)
+        self.update(|simulation| {
+            simulation.insert_physics_body(body, colliders, character, InteractionGroups::default())
+        })
+        .unwrap_or(0)
     }
 
     pub fn remove(&self, body: i64) -> bool {
@@ -690,11 +695,11 @@ impl Simulation {
         body: RigidBodyBuilder,
         colliders: impl IntoIterator<Item = ColliderBuilder>,
         character: Option<Character>,
+        groups: InteractionGroups,
     ) -> Option<i64> {
         let mut colliders = colliders.into_iter();
         let first = colliders.next()?;
         let trigger = first.is_sensor;
-        let groups = InteractionGroups::new(Group::GROUP_1, Group::ALL, InteractionTestMode::And);
         let id = self.next_id;
         self.next_id = id.checked_add(1)?;
         let (handle, _) = self

@@ -6,5 +6,7 @@ pub(crate) mod image_asset;
 pub(crate) mod loader;
 pub(crate) mod media;
 pub(crate) mod native_dialog;
+pub(crate) mod system_appearance;
 pub(crate) mod timer;
+pub(crate) mod window_geometry;
 pub(crate) mod window_status;

@@ -49,6 +49,22 @@ pub(crate) async fn request_camera(
     .await
 }
 
+pub(crate) async fn request_microphone(
+    canceled: impl Future<Output = ()>,
+    queue: ModalQueue,
+) -> Result<PermissionStatus, String> {
+    // SAFETY: AVFoundation supplies this immutable media type string.
+    let media = unsafe { AVMediaTypeAudio };
+    media_permission(
+        media,
+        "NSMicrophoneUsageDescription",
+        Operation::Request,
+        canceled,
+        queue,
+    )
+    .await
+}
+
 async fn media_permission(
     media: &NSString,
     key: &str,

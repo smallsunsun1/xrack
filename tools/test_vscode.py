@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -18,6 +19,41 @@ def runfile(files: runfiles.Runfiles, name: str) -> Path:
     if not path:
         raise ValueError(f"Missing Bazel input {name}")
     return Path(path).absolute()
+
+
+def verify_game_starter(package: Path, directory: Path, suffix: str) -> None:
+    with zipfile.ZipFile(package) as archive:
+        archive.extractall(
+            directory,
+            (
+                path
+                for path in archive.namelist()
+                if path.startswith(
+                    ("extension/templates/switchyard/", "extension/share/xrack/ui/")
+                )
+            ),
+        )
+    root = directory / "extension"
+    compiler = root / "server" / f"xrackc{suffix}"
+    scenario = root / "templates/switchyard/switchyard.xrtest"
+    env = os.environ.copy()
+    env.pop("XRACK_IMPORT_PATH", None)
+    result = subprocess.run(
+        (compiler, "--emit", "ui-test", scenario),
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise ValueError(
+            f"{package}: Switchyard playthrough failed: {result.stdout}\n{result.stderr}"
+        )
+    report = json.loads(result.stdout)
+    steps = json.loads(scenario.read_text(encoding="utf-8"))["steps"]
+    if report["failure"] is not None or report["completed_steps"] != len(steps):
+        raise ValueError(f"{package}: incomplete Switchyard playthrough: {report}")
 
 
 def main() -> None:
@@ -35,6 +71,14 @@ def main() -> None:
             "node_modules/balanced-match/LICENSE.md",
             "node_modules/vscode-languageclient/node.js",
             "game-file.js",
+            "game-project.js",
+            "schemas/xrtest.schema.json",
+            "templates/switchyard/Cargo.toml",
+            "templates/switchyard/src/main.rs",
+            "templates/switchyard/switchyard.xrtest",
+            "templates/switchyard/ui/dock.xrstage",
+            "templates/switchyard/ui/ridge.xrstage",
+            "templates/switchyard/ui/switchyard.xr",
             "preview-sdk/crates/xrack-pdf/LICENSE-PDF-ASSETS",
             "preview-sdk/crates/xrack-renderer-wgpu/src/items/LICENSE-X11-RGB",
             "server/licenses/rust-library.html",
@@ -44,17 +88,30 @@ def main() -> None:
             "share/xrack/ui/campaign.xr",
             "share/xrack/ui/animation_timeline.xr",
             "share/xrack/ui/abilities.xr",
+            "share/xrack/ui/animation_blend3d.xr",
+            "share/xrack/ui/two_bone_ik.xr",
+            "share/xrack/ui/foot_plant.xr",
+            "share/xrack/ui/biped_gait.xr",
             "share/xrack/ui/animation_graph.xr",
             "share/xrack/ui/attack.xr",
+            "share/xrack/ui/attack_chain.xr",
             "share/xrack/ui/audio_mix.xr",
             "share/xrack/ui/audio_zones.xr",
             "share/xrack/ui/camera_sequence.xr",
             "share/xrack/ui/spawn_pool.xr",
+            "share/xrack/ui/spawn_bodies.xr",
+            "share/xrack/ui/spawn_save.xr",
             "share/xrack/ui/platform_stage_player.xr",
             "share/xrack/ui/platform_stage_objects.xr",
             "share/xrack/ui/split_screen.xr",
+            "share/xrack/ui/adaptive_list_detail.xr",
             "share/xrack/ui/game_maze.xr",
             "share/xrack/ui/physics_grab.xr",
+            "share/xrack/ui/race_course.xr",
+            "share/xrack/ui/race_driver.xr",
+            "share/xrack/ui/race_ghost.xr",
+            "share/xrack/ui/race_ghost_archive.xr",
+            "share/xrack/ui/vehicle3d.xr",
             "share/xrack/ui/game_circuit.xr",
             "share/xrack/ui/chunk_mesh.xr",
             "share/xrack/ui/chunk_save.xr",
@@ -77,6 +134,7 @@ def main() -> None:
             "share/xrack/ui/game_controls.xr",
             "share/xrack/ui/checkpoints.xr",
             "share/xrack/ui/command_replay.xr",
+            "share/xrack/ui/checkpoint_replay.xr",
             "share/xrack/ui/replay_archive.xr",
             "share/xrack/ui/replay_audit.xr",
             "share/xrack/ui/crafting.xr",
@@ -93,8 +151,11 @@ def main() -> None:
             "share/xrack/ui/physics_portal.xr",
             "share/xrack/ui/game_run.xr",
             "share/xrack/ui/scene_transition.xr",
+            "share/xrack/ui/room_travel.xr",
             "share/xrack/ui/player_profile.xr",
             "share/xrack/ui/health.xr",
+            "share/xrack/ui/hit_reaction.xr",
+            "share/xrack/ui/guard.xr",
             "share/xrack/ui/hearing.xr",
             "share/xrack/ui/impact_events.xr",
             "share/xrack/ui/input_commands.xr",
@@ -123,6 +184,8 @@ def main() -> None:
             "share/xrack/ui/breakable.xr",
             "share/xrack/ui/radial_pulse.xr",
             "share/xrack/ui/game_time.xr",
+            "share/xrack/ui/game_scheduler.xr",
+            "share/xrack/ui/physics_motion.xr",
             "share/xrack/ui/route_motion.xr",
             "share/xrack/ui/game_transit.xr",
             "share/xrack/ui/group_camera.xr",
@@ -130,6 +193,8 @@ def main() -> None:
             "share/xrack/ui/formation.xr",
             "share/xrack/ui/unit_orders.xr",
             "share/xrack/ui/grid_traffic.xr",
+            "share/xrack/ui/cooperative_grid.xr",
+            "share/xrack/ui/cooperative_motion.xr",
             "share/xrack/ui/game_history.xr",
             "share/xrack/ui/game_turns.xr",
             "share/xrack/ui/grid_route.xr",
@@ -154,6 +219,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as temporary:
         suffix = ".exe" if platform.startswith("win32-") else ""
         smoke_test(package, Path(temporary), suffix, runfile(files, args.sample))
+        verify_game_starter(package, Path(temporary), suffix)
 
 
 if __name__ == "__main__":

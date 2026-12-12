@@ -7,6 +7,8 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(["file_drop.xr"], visibility = ["//examples/mobile-file-drop:__pkg__"])
 exports_files(["directory.xr"], visibility = ["//examples/mobile-directory:__pkg__"])
+exports_files(["application_lifecycle.xr"], visibility = ["//examples/mobile-lifecycle:__pkg__"])
+exports_files(["app_links.xr"], visibility = ["//examples/mobile-quick-actions:__pkg__"])
 
 aar_import(
     name = "published_sdk",
@@ -31,6 +33,52 @@ genrule(
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
     tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "browser_authorization_module",
+    srcs = ["//examples/mobile-browser-auth:signin.xr"],
+    outs = ["assets/browser-authorization.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "pdf_printing_module",
+    srcs = ["//examples/mobile-print-pdf:print.xr"],
+    outs = ["assets/pdf-printing.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "document_preview_module",
+    srcs = ["//examples/mobile-document-preview:preview.xr"],
+    outs = ["assets/document-preview.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "calendar_editor_module",
+    srcs = ["//examples/mobile-calendar:calendar.xr"],
+    outs = ["assets/calendar-editor.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "document_preview_note",
+    srcs = ["//examples/mobile-document-preview:sample.txt"],
+    outs = ["assets/xrack-preview-note.txt"],
+    cmd = "cp $< $@",
+)
+
+genrule(
+    name = "pdf_printing_sample",
+    srcs = ["//examples/pdf_viewer:sample.pdf"],
+    outs = ["assets/print-sample.pdf"],
+    cmd = "cp $< $@",
 )
 
 genrule(
@@ -115,9 +163,44 @@ genrule(
 )
 
 genrule(
+    name = "share_inbox_module",
+    srcs = ["//examples/mobile-share-inbox:inbox.xr"],
+    outs = ["assets/share-inbox.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "offline_download_module",
+    srcs = ["//examples/mobile-downloads:transfer.xr"],
+    outs = ["assets/offline-download.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "video_picker_fixture",
+    srcs = ["//crates/xrack-media:tests/hevc-hlg.mov"],
+    outs = ["assets/video-picker/hevc-hlg.mov"],
+    cmd = "cp $< $@",
+    tags = ["manual"],
+)
+
+genrule(
     name = "barcode_reader_module",
     srcs = ["//examples/mobile-barcodes:reader.xr"],
     outs = ["assets/barcode-reader.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "native_schedule_module",
+    srcs = ["//examples/mobile-schedule:schedule.xr"],
+    outs = ["assets/native-schedule.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
     tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
@@ -159,6 +242,23 @@ genrule(
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
     tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "open_document_module",
+    srcs = ["//examples/mobile-document-editor:document.xr"],
+    outs = ["assets/open-document.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "field_reports_module",
+    srcs = ["//examples/mobile-adaptive:field_reports_mlir"],
+    outs = ["assets/field-reports.mlir"],
+    cmd = "cp $(SRCS) $@",
+    tags = ["manual"],
 )
 
 genrule(
@@ -371,10 +471,16 @@ genrule(
 kt_android_library(
     name = "consumer",
     srcs = [
+        "AdaptiveReportsActivity.kt",
         "AppLinksActivity.kt",
         "ApplicationLifecycleActivity.kt",
+        "BrowserAuthorizationActivity.kt",
+        "CalendarEditorActivity.kt",
         "CameraActivity.kt",
         "DirectoryActivity.kt",
+        "DocumentPreviewActivity.kt",
+        "DownloadsActivity.kt",
+        "PdfPrintingActivity.kt",
         "EmbeddedActivity.kt",
         "FixtureAutofillService.kt",
         "ImageClipboardActivity.kt",
@@ -382,6 +488,7 @@ kt_android_library(
         "LocationFixture.kt",
         "MainActivity.kt",
         "MotionFixture.kt",
+        "OpenDocumentActivity.kt",
         "VisualValuesActivity.kt",
         "VoiceCaptureActivity.kt",
         "WebViewActivity.kt",
@@ -390,6 +497,7 @@ kt_android_library(
         "PhotoLibraryActivity.kt",
         "RecordModelsActivity.kt",
         "ScreenAwakeActivity.kt",
+        "ShareInboxActivity.kt",
     ],
     manifest = "AndroidManifest.xml",
     tags = ["manual"],
@@ -404,14 +512,26 @@ android_binary(
         ":application_lifecycle_module",
         ":authentication_module",
         ":barcode_reader_module",
+        ":browser_authorization_module",
+        ":calendar_editor_module",
+        ":pdf_printing_module",
+        ":pdf_printing_sample",
+        ":document_preview_module",
+        ":document_preview_note",
+        ":native_schedule_module",
         ":video_picker_module",
+        ":video_picker_fixture",
         ":barcode_reader_samples",
         ":camera_module",
         ":compiled_module",
         ":contact_picker_module",
         ":credentials_module",
         ":directory_module",
+        ":field_reports_module",
         ":document_picker_module",
+        ":open_document_module",
+        ":offline_download_module",
+        ":share_inbox_module",
         ":file_drop_module",
         ":image_clipboard_module",
         ":live_status_module",
@@ -449,6 +569,7 @@ xr_ui_library(
     name = "consumer_aot",
     src = "consumer.xr",
     visibility = [
+        "//examples/mobile-window-geometry:__pkg__",
         "//examples/mobile-appearance:__pkg__",
         "//examples/mobile-autofill:__pkg__",
         "//examples/mobile-back:__pkg__",

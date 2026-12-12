@@ -5,7 +5,7 @@
     <key>CFBundleDisplayName</key><string>XRack Barcode Reader</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>NSCameraUsageDescription</key><string>Capture a photo to read its barcodes.</string>
+    <key>NSCameraUsageDescription</key><string>Scan a barcode with the camera or capture its photo.</string>
     <key>NSPhotoLibraryAddUsageDescription</key><string>Save the sample barcode image for testing the photo picker.</string>
     <key>UILaunchScreen</key><dict/>
 </dict>

@@ -974,6 +974,7 @@ pub const CHARACTER_STATE_PROPERTIES: &[(&str, Type)] = &[
     ("collisions", Type::Int),
     ("grounded", Type::Bool),
     ("support-body", Type::Int),
+    ("carried-motion", Type::Vector3D),
     ("air-jumps-left", Type::Int),
     ("air-jump-count", Type::Int),
 ];
@@ -1497,6 +1498,8 @@ pub fn camera_2d_methods(enabled: bool) -> &'static [BuiltinSignature] {
 pub const GAME_ACTION_FIELDS: &[(&str, Type)] = &[("action", Type::String), ("key", Type::String)];
 
 pub const GAMEPAD_CHANGED: &str = "gamepad-changed";
+pub const APPLICATION_STATE_PROPERTY: &str = "application-state";
+pub const APPLICATION_STATE_CHANGED: &str = "application-state-changed";
 pub const GAMEPAD_PARAMETER_NAMES: &[&str] = &[
     "device",
     "connected",
@@ -1910,6 +1913,7 @@ pub const NAMESPACES: &[&str] = &[
     "Dates",
     "Times",
     "I18n",
+    "System",
     "Log",
     "Point2D",
     "Point3D",
@@ -1966,6 +1970,7 @@ pub enum FunctionKind {
     TimeFormatIso,
     TimeInRange,
     Locale,
+    SystemAppearance(SystemAppearanceProperty),
     FormatNumber,
     ParseNumber,
     Format,
@@ -1975,7 +1980,7 @@ pub enum FunctionKind {
 
 macro_rules! operations {
     ($name:ident { $($variant:ident => $spelling:literal),+ $(,)? }) => {
-        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum $name { $($variant),+ }
 
         impl $name {
@@ -1998,6 +2003,65 @@ operations!(ModelEditKind {
     Move => "move",
     Clear => "clear",
 });
+
+operations!(SystemAppearanceProperty {
+    ColorScheme => "color-scheme",
+    LayoutDirection => "layout-direction",
+    IncreasedContrast => "increased-contrast",
+    ReduceMotion => "reduce-motion",
+});
+
+operations!(WindowGeometryProperty {
+    ContentWidth => "content-width",
+    ContentHeight => "content-height",
+    SafeAreaLeft => "safe-area-left",
+    SafeAreaTop => "safe-area-top",
+    SafeAreaRight => "safe-area-right",
+    SafeAreaBottom => "safe-area-bottom",
+    KeyboardX => "keyboard-x",
+    KeyboardY => "keyboard-y",
+    KeyboardWidth => "keyboard-width",
+    KeyboardHeight => "keyboard-height",
+    KeyboardVisible => "keyboard-visible",
+});
+
+impl WindowGeometryProperty {
+    pub const fn result(self) -> Type {
+        match self {
+            Self::KeyboardVisible => Type::Bool,
+            _ => Type::Length,
+        }
+    }
+}
+
+impl SystemAppearanceProperty {
+    pub const fn operation(self) -> &'static str {
+        match self {
+            Self::ColorScheme => "system_color_scheme",
+            Self::LayoutDirection => "system_layout_direction",
+            Self::IncreasedContrast => "system_increased_contrast",
+            Self::ReduceMotion => "system_reduce_motion",
+        }
+    }
+
+    pub fn from_operation(operation: &str) -> Option<Self> {
+        match operation {
+            "xr.system_color_scheme" => Some(Self::ColorScheme),
+            "xr.system_layout_direction" => Some(Self::LayoutDirection),
+            "xr.system_increased_contrast" => Some(Self::IncreasedContrast),
+            "xr.system_reduce_motion" => Some(Self::ReduceMotion),
+            _ => None,
+        }
+    }
+
+    pub const fn result(self) -> Type {
+        match self {
+            Self::ColorScheme => Type::ColorScheme,
+            Self::LayoutDirection => Type::LayoutDirection,
+            Self::IncreasedContrast | Self::ReduceMotion => Type::Bool,
+        }
+    }
+}
 
 operations!(GeometryFunction {
     Point => "point",
@@ -2083,6 +2147,7 @@ operations!(GeometryFunction {
     TileCheckStageRoute => "tile-check-stage-route",
     TileFindStageRoute => "tile-find-stage-route",
     TileFlowField => "tile-flow-field",
+    TilePlanTraffic => "tile-plan-traffic",
     TileReachCosts => "tile-reach-costs",
     FindNavigationPath3D => "find-navigation-path-3d",
     NearestReachableWaypoint3D => "nearest-reachable-waypoint-3d",
@@ -2233,6 +2298,7 @@ impl GeometryFunction {
             | Self::TileFindLinkedPath
             | Self::TileFindStageRoute
             | Self::TileFlowField
+            | Self::TilePlanTraffic
             | Self::TileReachCosts
             | Self::TileVisibleCells
             | Self::FindNavigationPath3D => Type::IntList,
@@ -2434,8 +2500,10 @@ operations!(PhysicsFunction {
     AddKinematicBody => "add-kinematic-body",
     AddTrigger => "add-trigger",
     SyncBodies => "sync-bodies",
+    SyncOwnedBodies => "sync-owned-bodies",
     BodyById => "body-by-id",
     SyncScene => "sync-scene",
+    SyncOwnedScene => "sync-owned-scene",
     JointById => "joint-by-id",
     SetCollisionFilter => "set-collision-filter",
     SetContactReports => "set-contact-reports",
@@ -2447,6 +2515,7 @@ operations!(PhysicsFunction {
     ContactBodies => "contact-bodies",
     ContactEntered => "contact-entered",
     ContactExited => "contact-exited",
+    ContactEvents => "contact-events",
     AddFixedJoint => "add-fixed-joint",
     AddSphericalJoint => "add-spherical-joint",
     AddRevoluteJoint => "add-revolute-joint",
@@ -2485,12 +2554,14 @@ operations!(PhysicsFunction {
     SimulationTime => "simulation-time",
     Timestep => "timestep",
     StepCount => "step-count",
+    StepBatchId => "step-batch-id",
     DroppedTime => "dropped-time",
     InterpolationAlpha => "interpolation-alpha",
     InterpolatedPosition => "interpolated-position",
     InterpolatedRotation => "interpolated-rotation",
     Position => "position",
     Rotation => "rotation",
+    Orientation => "orientation",
     Velocity => "velocity",
     ApplyImpulse => "apply-impulse",
     ApplyForce => "apply-force",
@@ -2505,6 +2576,10 @@ operations!(PhysicsFunction {
     SetLinearVelocity => "set-linear-velocity",
     SetAngularVelocity => "set-angular-velocity",
     ResetBody => "reset-body",
+    RestoreMotion => "restore-motion",
+    CaptureGroupMotion => "capture-group-motion",
+    RestoreGroupMotion => "restore-group-motion",
+    IsDynamic => "is-dynamic",
     WarpBody => "warp-body",
     SetGravityScale => "set-gravity-scale",
     SetDamping => "set-damping",
@@ -2561,6 +2636,7 @@ operations!(PhysicsFunction {
     CharacterHitCeiling => "character-hit-ceiling",
     CharacterCollisions => "character-collisions",
     CharacterSupport => "character-support",
+    CharacterCarriedMotion => "character-carried-motion",
     CharacterJumpCount => "character-jump-count",
     CharacterWallNormal => "character-wall-normal",
     CharacterWallSliding => "character-wall-sliding",
@@ -2604,6 +2680,7 @@ impl PhysicsFunction {
             | Self::CharacterWallJumpCount
             | Self::TriggerCount
             | Self::StepCount
+            | Self::StepBatchId
             | Self::Advance
             | Self::AdvanceRealtime
             | Self::CcdSubsteps => Type::Int,
@@ -2625,6 +2702,7 @@ impl PhysicsFunction {
             | Self::SoftCcd
             | Self::LengthUnit => Type::Float,
             Self::Contacts | Self::CharacterHits => Type::PhysicsContact3DList,
+            Self::CaptureGroupMotion => Type::StringList,
             Self::RayCast | Self::ShapeCast => Type::PhysicsHit3D,
             Self::RayCastAll | Self::ShapeCastAll => Type::PhysicsHit3DList,
             Self::TriggerBodies
@@ -2634,6 +2712,7 @@ impl PhysicsFunction {
             | Self::ShapeOverlap
             | Self::ContactBodies
             | Self::ContactEntered
+            | Self::ContactEvents
             | Self::BrokenJoints
             | Self::ContactExited => Type::IntList,
             Self::Position
@@ -2641,6 +2720,7 @@ impl PhysicsFunction {
             | Self::CenterOfMass
             | Self::LocalCenterOfMass
             | Self::InterpolatedPosition => Type::Point3D,
+            Self::Orientation => Type::Quaternion3D,
             Self::Rotation
             | Self::Velocity
             | Self::AngularVelocity
@@ -2649,10 +2729,13 @@ impl PhysicsFunction {
             | Self::InterpolatedRotation
             | Self::Gravity
             | Self::CharacterWallNormal
+            | Self::CharacterCarriedMotion
             | Self::CharacterGravity => Type::Vector3D,
             Self::TriggerOverlaps
             | Self::SyncBodies
+            | Self::SyncOwnedBodies
             | Self::SyncScene
+            | Self::SyncOwnedScene
             | Self::SetCollisionFilter
             | Self::SetContactReports
             | Self::SetContactEvents
@@ -2688,6 +2771,9 @@ impl PhysicsFunction {
             | Self::SetLinearVelocity
             | Self::SetAngularVelocity
             | Self::ResetBody
+            | Self::RestoreMotion
+            | Self::RestoreGroupMotion
+            | Self::IsDynamic
             | Self::WarpBody
             | Self::SetGravityScale
             | Self::SetDamping
@@ -2741,7 +2827,9 @@ impl PhysicsFunction {
                 | Self::AddKinematicBody
                 | Self::AddTrigger
                 | Self::SyncBodies
+                | Self::SyncOwnedBodies
                 | Self::SyncScene
+                | Self::SyncOwnedScene
                 | Self::SetCollisionFilter
                 | Self::SetContactReports
                 | Self::SetContactEvents
@@ -2793,6 +2881,8 @@ impl PhysicsFunction {
                 | Self::SetLinearVelocity
                 | Self::SetAngularVelocity
                 | Self::ResetBody
+                | Self::RestoreMotion
+                | Self::RestoreGroupMotion
                 | Self::WarpBody
                 | Self::SetGravityScale
                 | Self::SetDamping
@@ -2813,6 +2903,14 @@ impl PhysicsFunction {
                 | Self::Remove
                 | Self::Clear
         )
+    }
+
+    pub const fn syncs_body_declarations(self) -> bool {
+        matches!(self, Self::SyncBodies | Self::SyncOwnedBodies) || self.syncs_joint_declarations()
+    }
+
+    pub const fn syncs_joint_declarations(self) -> bool {
+        matches!(self, Self::SyncScene | Self::SyncOwnedScene)
     }
 
     pub const fn uses_shape_list(self) -> bool {
@@ -3422,6 +3520,11 @@ pub const SCENE_PHYSICS_BODY_FIELDS: &[(&str, Type)] = &[
 
 pub const SCENE_PHYSICS_BODY_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("rotation", Type::Vector3D),
+    ("orientation", Type::Quaternion3D),
+    ("collision-layer", Type::Int),
+    ("collision-mask", Type::Int),
+    ("linear-axis-lock", Type::Int),
+    ("angular-axis-lock", Type::Int),
     ("mass", Type::Float),
     ("friction", Type::Float),
     ("restitution", Type::Float),
@@ -4421,6 +4524,13 @@ pub const BUOYANCY_SAMPLE3D_FIELDS: &[(&str, Type)] = &[
     ("position", Type::Point3D),
     ("height", Type::Float),
     ("volume", Type::Float),
+];
+pub const PHYSICS_BODY_MOTION3D_FIELDS: &[(&str, Type)] = &[
+    ("body", Type::Int),
+    ("position", Type::Point3D),
+    ("orientation", Type::Quaternion3D),
+    ("velocity", Type::Vector3D),
+    ("angular-velocity", Type::Vector3D),
 ];
 pub const PHYSICS_FORCE_FIELD3D_FIELDS: &[(&str, Type)] = &[
     ("center", Type::Point3D),
@@ -5742,6 +5852,7 @@ const fn geometry(
         GeometryFunction::TileCheckStageRoute => ("Tiles2D", "check-stage-route", "int"),
         GeometryFunction::TileFindStageRoute => ("Tiles2D", "find-stage-route", "[int]"),
         GeometryFunction::TileFlowField => ("Tiles2D", "flow-field", "[int]"),
+        GeometryFunction::TilePlanTraffic => ("Tiles2D", "plan-traffic", "[int]"),
         GeometryFunction::TileReachCosts => ("Tiles2D", "reach-costs", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
         GeometryFunction::NearestReachableWaypoint3D => {
@@ -5936,6 +6047,7 @@ const PHYSICS_SHAPE_OVERLAP: &[Parameter] = &[
 ];
 const PHYSICS_MAX_STEPS: Parameter = Parameter::with_type("max-steps: int", &Type::Int);
 const PHYSICS_BODY: Parameter = Parameter::with_type("body: int", &Type::Int);
+const PHYSICS_GROUP: Parameter = Parameter::optional("group?: string", &Type::String);
 const PHYSICS_TRIGGER: Parameter = Parameter::with_type("trigger: int", &Type::Int);
 const PHYSICS_JOINT: Parameter = Parameter::with_type("joint: int", &Type::Int);
 const PHYSICS_FIRST: Parameter = Parameter::with_type("first: int", &Type::Int);
@@ -5998,6 +6110,7 @@ const fn physics(
         | PhysicsFunction::CharacterAirJumpCount
         | PhysicsFunction::TriggerCount
         | PhysicsFunction::StepCount
+        | PhysicsFunction::StepBatchId
         | PhysicsFunction::Advance
         | PhysicsFunction::AdvanceRealtime
         | PhysicsFunction::CcdSubsteps => "int",
@@ -6028,6 +6141,7 @@ const fn physics(
         | PhysicsFunction::ShapeOverlap
         | PhysicsFunction::ContactBodies
         | PhysicsFunction::ContactEntered
+        | PhysicsFunction::ContactEvents
         | PhysicsFunction::BrokenJoints
         | PhysicsFunction::ContactExited => "[int]",
         PhysicsFunction::Position
@@ -6035,6 +6149,7 @@ const fn physics(
         | PhysicsFunction::CenterOfMass
         | PhysicsFunction::LocalCenterOfMass
         | PhysicsFunction::InterpolatedPosition => "point3d",
+        PhysicsFunction::Orientation => "quaternion3d",
         PhysicsFunction::Rotation
         | PhysicsFunction::Velocity
         | PhysicsFunction::AngularVelocity
@@ -6042,6 +6157,7 @@ const fn physics(
         | PhysicsFunction::InertiaColumn
         | PhysicsFunction::InterpolatedRotation
         | PhysicsFunction::Gravity
+        | PhysicsFunction::CharacterCarriedMotion
         | PhysicsFunction::CharacterGravity => "vector3d",
         _ => "bool",
     };
@@ -6397,16 +6513,30 @@ pub const FUNCTIONS: &[Function] = &[
     ),
     physics(
         PhysicsFunction::SyncBodies,
-        &[PHYSICS_WORLD, Parameter::new("bodies: [record]")],
-        "Synchronize fixed, dynamic, kinematic and trigger bodies by ID. Unchanged rows keep their simulation state.",
+        &[
+            PHYSICS_WORLD,
+            Parameter::new("bodies: [record]"),
+            PHYSICS_GROUP,
+        ],
+        "Synchronize fixed, dynamic, kinematic and trigger bodies by ID. An optional group limits the update to its declarations.",
+    ),
+    physics(
+        PhysicsFunction::SyncOwnedBodies,
+        &[
+            PHYSICS_WORLD,
+            Parameter::new("bodies: [record]"),
+            Parameter::with_type("group: string", &Type::String),
+        ],
+        "Reconcile a named body group owned by the calling component instance. An empty list releases its group. Disposal releases it automatically.",
     ),
     physics(
         PhysicsFunction::BodyById,
         &[
             PHYSICS_WORLD,
             Parameter::with_type("id: string", &Type::String),
+            PHYSICS_GROUP,
         ],
-        "Return the handle of a declared body by ID, or zero if it is absent.",
+        "Return a declared body handle by ID, optionally scoped to a named group. Zero denotes a missing body.",
     ),
     physics(
         PhysicsFunction::SyncScene,
@@ -6414,14 +6544,43 @@ pub const FUNCTIONS: &[Function] = &[
             PHYSICS_WORLD,
             Parameter::new("bodies: [record]"),
             Parameter::new("joints: [record]"),
+            PHYSICS_GROUP,
         ],
         "Atomically synchronize named bodies and joints. Joint anchors and rotations are local to each endpoint. Unchanged constraints keep their handles and motors.",
+    ),
+    physics(
+        PhysicsFunction::SyncOwnedScene,
+        &[
+            PHYSICS_WORLD,
+            Parameter::new("bodies: [record]"),
+            Parameter::new("joints: [record]"),
+            Parameter::with_type("group: string", &Type::String),
+        ],
+        "Atomically synchronize a named body and joint group owned by the calling component. Unchanged constraints keep their motors. Disposal or two empty lists release the group.",
+    ),
+    physics(
+        PhysicsFunction::CaptureGroupMotion,
+        &[
+            PHYSICS_WORLD,
+            Parameter::with_type("group: string", &Type::String),
+        ],
+        "Capture named dynamic body poses, velocities and joint settings. An empty list means the group has no snapshot.",
+    ),
+    physics(
+        PhysicsFunction::RestoreGroupMotion,
+        &[
+            PHYSICS_WORLD,
+            Parameter::with_type("group: string", &Type::String),
+            Parameter::with_type("tokens: [string]", &Type::StringList),
+        ],
+        "Atomically restore a snapshot to a compatible authored group. Rejected data leaves the current group intact.",
     ),
     physics(
         PhysicsFunction::JointById,
         &[
             PHYSICS_WORLD,
             Parameter::with_type("id: string", &Type::String),
+            PHYSICS_GROUP,
         ],
         "Return the handle of a declared joint by ID, or zero if it is absent.",
     ),
@@ -6492,6 +6651,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::ContactExited,
         &[PHYSICS_WORLD, PHYSICS_BODY],
         "Read the solid bodies that separated from this body during the latest completed step batch.",
+    ),
+    physics(
+        PhysicsFunction::ContactEvents,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Read contact transitions in the latest step batch. Positive handles entered and negative handles exited.",
     ),
     physics(
         PhysicsFunction::AddFixedJoint,
@@ -6693,6 +6857,11 @@ pub const FUNCTIONS: &[Function] = &[
         "Read the number of fixed steps committed since the world was created or cleared.",
     ),
     physics(
+        PhysicsFunction::StepBatchId,
+        &[PHYSICS_WORLD],
+        "Read the latest physics batch ID. Each call that runs one or more steps advances it once. Clearing the world keeps the sequence.",
+    ),
+    physics(
         PhysicsFunction::DroppedTime,
         &[PHYSICS_WORLD],
         "Read the accumulated simulation time discarded by the fixed-step cap.",
@@ -6735,6 +6904,16 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::Rotation,
         &[PHYSICS_WORLD, PHYSICS_BODY],
         "Read yaw, pitch and roll in degrees in SceneView3D field order.",
+    ),
+    physics(
+        PhysicsFunction::Orientation,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Read the body's world orientation as a quaternion. Missing bodies yield identity.",
+    ),
+    physics(
+        PhysicsFunction::IsDynamic,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Check whether the handle refers to a dynamic rigid body in this world.",
     ),
     physics(
         PhysicsFunction::Velocity,
@@ -6835,6 +7014,11 @@ pub const FUNCTIONS: &[Function] = &[
             PHYSICS_ROTATION,
         ],
         "Move a dynamic body directly to a pose and clear its velocities, forces and torques.",
+    ),
+    physics(
+        PhysicsFunction::RestoreMotion,
+        &[PHYSICS_WORLD, Parameter::new("bodies: [record]")],
+        "Restore position, orientation and both velocities for all listed dynamic bodies. Invalid or duplicate handles reject the whole batch.",
     ),
     physics(
         PhysicsFunction::SetGravityScale,
@@ -7219,6 +7403,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::CharacterSupport,
         &[PHYSICS_WORLD, PHYSICS_BODY],
         "Read the body handle supporting the character, or zero when unsupported.",
+    ),
+    physics(
+        PhysicsFunction::CharacterCarriedMotion,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Read the collision-resolved displacement applied by moving supports in the latest completed physics step batch.",
     ),
     physics(
         PhysicsFunction::CharacterJumpCount,
@@ -8060,6 +8249,19 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::optional("costs?: [int]", &Type::IntList),
         ],
         "Build a shared minimum-cost next-cell field toward any walkable goal. Goals point to themselves. Blocked or unreachable cells use -1. Invalid or blocked goals are ignored. Positive costs weight entering a cell, and diagonal steps require both adjacent cells to be clear.",
+    ),
+    geometry(
+        GeometryFunction::TilePlanTraffic,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("starts: [int]", &Type::IntList),
+            Parameter::with_type("goals: [int]", &Type::IntList),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::with_type("horizon: int", &Type::Int),
+            Parameter::optional("budget?: int", &Type::Int),
+        ],
+        "Plan simultaneous grid moves and waits for up to 16 actors with distinct starts and distinct goals. Horizon is 1–64 ticks. Result starts with 1 and one row of horizon+1 cells per actor on success, 0 if no plan fits the horizon, -1 if the search budget is exhausted, or -2 for invalid input. Routes avoid shared cells and opposing edge swaps.",
     ),
     geometry(
         GeometryFunction::TileReachCosts,
@@ -9238,6 +9440,38 @@ pub const FUNCTIONS: &[Function] = &[
         ],
         result: Some("bool"),
         documentation: "Checks the inclusive time range used by TimePickerPopup. Reversed ranges contain no times.",
+    },
+    Function {
+        namespace: "System",
+        member: "color-scheme",
+        kind: FunctionKind::SystemAppearance(SystemAppearanceProperty::ColorScheme),
+        parameters: &[],
+        result: Some("ColorScheme"),
+        documentation: "Returns the host's current light or dark appearance. Returns ColorScheme.system when the host has not supplied a preference. Updates when the host appearance changes.",
+    },
+    Function {
+        namespace: "System",
+        member: "layout-direction",
+        kind: FunctionKind::SystemAppearance(SystemAppearanceProperty::LayoutDirection),
+        parameters: &[],
+        result: Some("LayoutDirection"),
+        documentation: "Returns the host's layout direction. Defaults to left-to-right. Updates when the host direction changes.",
+    },
+    Function {
+        namespace: "System",
+        member: "increased-contrast",
+        kind: FunctionKind::SystemAppearance(SystemAppearanceProperty::IncreasedContrast),
+        parameters: &[],
+        result: Some("bool"),
+        documentation: "Returns whether the host requests increased contrast. Updates when the host preference changes.",
+    },
+    Function {
+        namespace: "System",
+        member: "reduce-motion",
+        kind: FunctionKind::SystemAppearance(SystemAppearanceProperty::ReduceMotion),
+        parameters: &[],
+        result: Some("bool"),
+        documentation: "Returns whether the host requests reduced motion. Updates when the host preference changes.",
     },
     Function {
         namespace: "I18n",

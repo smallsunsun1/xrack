@@ -5,10 +5,14 @@ export component AppLinksConsumer inherits Window {
     in property <int> deliveries: 0;
     in property <string> status: "Ready to open a link";
     in property <bool> busy: false;
+    in property <bool> show-shortcuts: false;
+    in property <bool> show-link-actions: true;
     callback open-browser;
     callback open-settings;
     callback open-unhandled;
     callback open-blocked;
+    callback install-shortcuts;
+    callback clear-shortcuts;
 
     VerticalLayout {
         padding <- 16px;
@@ -18,19 +22,35 @@ export component AppLinksConsumer inherits Window {
         Label { text <- root.status; wrap <- word-wrap; }
         browser := Button {
             text <- "Open browser"; enabled <- !root.busy;
+            visible <- root.show-link-actions;
             clicked => { root.open-browser(); }
         }
         settings := Button {
             text <- "Open app settings"; enabled <- !root.busy;
+            visible <- root.show-link-actions;
             clicked => { root.open-settings(); }
         }
         unhandled := Button {
             text <- "Open unhandled link"; enabled <- !root.busy;
+            visible <- root.show-link-actions;
             clicked => { root.open-unhandled(); }
         }
         blocked := Button {
             text <- "Try blocked link"; enabled <- !root.busy;
+            visible <- root.show-link-actions;
             clicked => { root.open-blocked(); }
+        }
+        shortcuts := Button {
+            text: "Publish shortcuts";
+            visible <- root.show-shortcuts;
+            enabled <- !root.busy;
+            clicked => { root.install-shortcuts(); }
+        }
+        clear := Button {
+            text: "Remove shortcuts";
+            visible <- root.show-shortcuts;
+            enabled <- !root.busy;
+            clicked => { root.clear-shortcuts(); }
         }
         Rectangle { vertical-stretch <- 1; }
     }

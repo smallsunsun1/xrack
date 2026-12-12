@@ -10,9 +10,27 @@ void require(bool condition) {
     if (!condition) throw std::runtime_error("C++ binding test assertion failed");
 }
 
+void check_calendar_values() {
+    xrack::Value date(xrack_date({2028, 2, 29}));
+    xrack_date_fields day{};
+    require(xrack_value_kind(date.get()) == 9);
+    require(xrack_read_date(date.get(), &day) == 0);
+    require(day.year == 2028 && day.month == 2 && day.day == 29);
+    require(xrack_date({2027, 2, 29}) == nullptr);
+
+    xrack::Value time(xrack_time({14, 38, 28}));
+    xrack_time_fields clock{};
+    require(xrack_value_kind(time.get()) == 10);
+    require(xrack_read_time(time.get(), &clock) == 0);
+    require(clock.hour == 14 && clock.minute == 38 && clock.second == 28);
+    require(xrack_time({24, 0, 0}) == nullptr);
+    require(xrack_read_time(date.get(), &clock) == -1);
+}
+
 int main(int argc, char **argv) {
     try {
         require(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--embedded"));
+        check_calendar_values();
         probe::HostProbe ui(argv[1]);
         probe::SearchRow row{"XRack", {"Shenzhen", {"desktop", "UI"}}, 0.75};
         ui.set_rows({row});

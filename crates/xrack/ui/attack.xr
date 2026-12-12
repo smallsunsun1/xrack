@@ -13,21 +13,35 @@ export struct AttackAction {
     attacker: string, team: string, friendly-fire: bool, damage: int, damage-mode: DamageMode,
 }
 
+export struct AttackTickSpec {
+    action: AttackAction, windup: int, active-ticks: int, recovery: int,
+}
+
 export struct AttackMarkerTrack { clip: string, open-marker: string, close-marker: string }
 export struct AttackTarget { id: string, team: string }
+export struct AttackHitbox { body: int, target: AttackTarget }
 export struct AttackHit {
     ticket: int, attacker: string, target: AttackTarget, damage: int, damage-mode: DamageMode,
 }
 
+export struct AttackSweepResult { bodies: [int], blocker: int, fraction: float }
+export struct AttackSweepShape3D { shape: string, position: point3d, size: vector3d, yaw: float, pitch: float, roll: float }
+export enum AttackSweepShape2D { Circle(length), Box(vector2d) }
+
 struct AttackRun {
     ticket: int, action: AttackAction, windup: float, active-end: float, end: float,
+    tick-windup: int, tick-active-end: int, tick-end: int,
     track: AttackMarkerTrack, marked-phase: AttackPhase, marker-position: float,
 }
 
 export component GameAttack inherits Rectangle {
     out property <int> ticket <- root.current.ticket;
+    out property <int> blocked-by;
+    out property <int> elapsed-ticks;
     out property <AttackPhase> phase <- root.ticket == 0 ? AttackPhase::Idle
         : root.current.track.clip != "" ? root.current.marked-phase
+        : root.current.tick-end > 0 ? (root.elapsed-ticks < root.current.tick-windup ? AttackPhase::Windup
+            : root.elapsed-ticks < root.current.tick-active-end ? AttackPhase::Active : AttackPhase::Recovery)
         : root.elapsed < root.current.windup ? AttackPhase::Windup
         : root.elapsed < root.current.active-end ? AttackPhase::Active : AttackPhase::Recovery;
 
@@ -36,6 +50,9 @@ export component GameAttack inherits Rectangle {
     private property <AttackRun> current;
     private property <AttackRun> idle;
     private property <[AttackTarget]> touched;
+    private property <bool> delivering-sweep;
+    private property <bool> matched-body;
+    private property <int> sweep-hits;
 
     visible: false;
 
@@ -44,6 +61,35 @@ export component GameAttack inherits Rectangle {
     callback window-closing(ticket: int, position: float);
 
     pure function has-hit(id: string) -> bool { Model.index-of(root.touched, "id", id) >= 0 }
+
+    pure function valid-tick-spec(spec: AttackTickSpec) -> bool {
+        spec.action.attacker != "" && spec.action.damage > 0 && spec.windup >= 0 && spec.active-ticks > 0
+            && spec.recovery >= 0 && spec.active-ticks <= 9223372036854775807 - spec.windup
+            && spec.recovery <= 9223372036854775807 - spec.windup - spec.active-ticks
+    }
+
+    callback begin-ticked(spec: AttackTickSpec) -> int => {
+        let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && root.valid-tick-spec(spec);
+        if valid {
+            let active-end = spec.windup + spec.active-ticks;
+            root.sequence += 1;
+            root.current = AttackRun {
+                ticket: root.sequence, action: spec.action, tick-windup: spec.windup,
+                tick-active-end: active-end, tick-end: active-end + spec.recovery,
+                ..root.idle
+            };
+        }
+        valid ? root.sequence : 0
+    }
+
+    callback advance-ticks(ticks: int) -> bool => {
+        let accepted = root.ticket > 0 && root.current.tick-end > 0 && ticks > 0;
+        if accepted {
+            if ticks >= root.current.tick-end - root.elapsed-ticks { root.cancel(root.ticket); }
+            else { root.elapsed-ticks += ticks; }
+        }
+        accepted
+    }
 
     callback begin(spec: AttackSpec) -> int => {
         let active-end = spec.windup + spec.active-time;
@@ -65,10 +111,13 @@ export component GameAttack inherits Rectangle {
         valid ? root.sequence : 0
     }
 
+    pure function valid-marker-spec(action: AttackAction, track: AttackMarkerTrack) -> bool {
+        action.attacker != "" && action.damage > 0 && track.clip != ""
+            && track.open-marker != "" && track.close-marker != "" && track.open-marker != track.close-marker
+    }
+
     callback begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int => {
-        let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && action.attacker != "" && action.damage > 0
-            && track.clip != "" && track.open-marker != "" && track.close-marker != ""
-            && track.open-marker != track.close-marker;
+        let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && root.valid-marker-spec(action, track);
         if valid {
             root.sequence += 1;
             root.current = AttackRun {
@@ -112,13 +161,16 @@ export component GameAttack inherits Rectangle {
         if accepted {
             root.current = root.idle;
             root.elapsed = 0;
+            root.elapsed-ticks = 0;
             root.touched = [];
+            root.blocked-by = 0;
         }
         accepted
     }
 
     callback advance(seconds: float) => {
-        if root.ticket != 0 && root.current.track.clip == "" && seconds > 0 && Math.is-finite(seconds) {
+        if root.ticket != 0 && root.current.track.clip == "" && root.current.tick-end == 0
+            && seconds > 0 && Math.is-finite(seconds) {
             let elapsed = root.elapsed + seconds;
             if elapsed >= root.current.end { root.cancel(root.ticket); }
             else { root.elapsed = elapsed; }
@@ -141,5 +193,111 @@ export component GameAttack inherits Rectangle {
             });
         }
         result
+    }
+
+    callback contact-sweep(ticket: int, sweep: AttackSweepResult, hitboxes: [AttackHitbox]) -> int => {
+        let ready = !root.delivering-sweep && ticket > 0 && ticket == root.ticket
+            && root.phase == AttackPhase::Active && root.blocked-by == 0;
+        if ready {
+            root.delivering-sweep = true;
+            root.sweep-hits = 0;
+            root.blocked-by = Math.max(0, sweep.blocker);
+            for body in sweep.bodies {
+                root.matched-body = false;
+                for hitbox in hitboxes {
+                    if !root.matched-body && body > 0 && hitbox.body == body {
+                        root.matched-body = true;
+                        if root.contact(ticket, hitbox.target) == AttackContact::Accepted { root.sweep-hits += 1; }
+                    }
+                }
+            }
+            root.delivering-sweep = false;
+        }
+        ready ? root.sweep-hits : 0
+    }
+}
+
+export component AttackSweep3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <[AttackSweepShape3D]> shapes;
+    in property <vector3d> rotation;
+    in property <int> target-mask: 4294967295;
+    in property <int> blocker-mask: 0;
+    in property <int> ignore-body: 0;
+    in property <bool> include-sensors: true;
+
+    private property <[int]> collected;
+    private property <[int]> empty;
+    private property <physicshit3d> no-hit;
+
+    visible: false;
+
+    pure function overlap(center: point3d) -> AttackSweepResult {
+        let blockers = root.blocker-mask != 0 ? Physics3D.shape-overlap(root.world, center, root.rotation,
+            root.shapes, root.blocker-mask, root.ignore-body, false) : root.empty;
+        let blocker = Model.at(blockers, 0, 0);
+        let bodies = blocker == 0 && root.target-mask != 0 ? Physics3D.shape-overlap(root.world, center, root.rotation,
+            root.shapes, root.target-mask, root.ignore-body, root.include-sensors) : root.empty;
+        AttackSweepResult { bodies: bodies, blocker: blocker, fraction: blocker != 0 ? 0 : 1 }
+    }
+
+    callback cast(start: point3d, finish: point3d) -> AttackSweepResult => {
+        let direction = Vector3D.new(finish.x - start.x, finish.y - start.y, finish.z - start.z);
+        let distance = Math.hypot(Math.hypot(direction.x, direction.y), direction.z);
+        let stationary = distance == 0;
+        let valid = !stationary && Math.is-finite(distance);
+        let cover = valid && root.blocker-mask != 0 ? Physics3D.shape-cast(root.world, start, root.rotation,
+            root.shapes, direction, distance, root.blocker-mask, root.ignore-body, false) : root.no-hit;
+        let limit = cover.body > 0 ? cover.distance : distance;
+        if valid && root.target-mask != 0 && (cover.body == 0 || limit > 0) {
+            for hit in Physics3D.shape-cast-all(root.world, start, root.rotation, root.shapes,
+                direction, limit, root.target-mask, root.ignore-body, root.include-sensors) {
+                if cover.body == 0 || hit.distance < limit { Model.append(root.collected, hit.body); }
+            }
+        }
+        let result = AttackSweepResult {
+            bodies: root.collected, blocker: cover.body,
+            fraction: cover.body > 0 ? Math.clamp(limit / distance, 0, 1) : 1,
+        };
+        root.collected = [];
+        stationary ? root.overlap(start) : result
+    }
+}
+
+export component AttackSweep2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <AttackSweepShape2D> shape: AttackSweepShape2D::Circle(10px);
+    in property <float> angle: 0;
+    in property <int> target-mask: 4294967295;
+    in property <int> blocker-mask: 0;
+    in property <int> ignore-body: 0;
+    in property <bool> include-sensors: true;
+
+    private property <AttackSweepShape3D> origin;
+
+    visible: false;
+
+    spatial := AttackSweep3D {
+        world <- root.world; target-mask <- root.target-mask; blocker-mask <- root.blocker-mask;
+        ignore-body <- root.ignore-body; include-sensors <- root.include-sensors;
+        rotation <- Vector3D.new(0, 0, root.angle);
+        shapes <- [root.local-shape()];
+    }
+
+    pure function local-shape() -> AttackSweepShape3D {
+        match root.shape {
+            Circle(radius) => AttackSweepShape3D {
+                shape: "sphere", size: Vector3D.new(radius / 50px, radius / 50px, radius / 50px), ..root.origin
+            },
+            Box(size) => AttackSweepShape3D {
+                shape: "box", size: Vector3D.new(size.x / 100px, size.y / 100px, Math.max(size.x, size.y) / 50px), ..root.origin
+            },
+        }
+    }
+
+    pure function to-world(point: point2d) -> point3d { Point3D.new(point.x / 100px, point.y / 100px, 0) }
+
+    callback cast(start: point2d, finish: point2d) -> AttackSweepResult => {
+        spatial.cast(root.to-world(start), root.to-world(finish))
     }
 }

@@ -1,9 +1,7 @@
-import { GameLevel } from "../../crates/xrack/ui/campaign.xr";
-import { GameRun } from "../../crates/xrack/ui/game_run.xr";
-import { GameSceneTransition, SceneTransitionPhase, SceneTransitionResult } from "../../crates/xrack/ui/scene_transition.xr";
+import { GameRoom, GameRoomSnapshot, GameRoomTravel } from "../../crates/xrack/ui/room_travel.xr";
 
 component DockRoom inherits Rectangle {
-    private property <int> charges: 0;
+    in property <int> charges;
     callback charged(count: int);
     background: #254957;
 
@@ -15,12 +13,12 @@ component DockRoom inherits Rectangle {
     }
     charge-panel := Button {
         x: 18px; y: 146px; width: 150px; height: 39px; text: "Charge relay";
-        clicked => { root.charges += 1; root.charged(root.charges); }
+        clicked => { root.charged(root.charges + 1); }
     }
 }
 
 component RidgeRoom inherits Rectangle {
-    private property <int> signals: 0;
+    in property <int> signals;
     callback signalled(count: int);
     SceneView3D {
         anchor-fill: parent;
@@ -40,81 +38,102 @@ component RidgeRoom inherits Rectangle {
     Text { x: 18px; y: 14px; text: "3D  /  RIDGE STATION"; color: #b7d3e6; }
     signal-panel := Button {
         x: 18px; y: 146px; width: 150px; height: 39px; text: "Pulse beacon";
-        clicked => { root.signals += 1; root.signalled(root.signals); }
+        clicked => { root.signalled(root.signals + 1); }
     }
 }
 
 export component FadeRelay inherits Window {
-    title: "XRack · Fade Relay"; width: 710px; height: 403px; background: #142031;
+    title: "XRack · Fade Relay"; width: 710px; height: 449px; background: #142031;
 
     in property <bool> automatic: true;
+    in property <bool> reject-arrival;
     out property <bool> busy <- change.busy;
     out property <float> opacity-level <- change.curtain-opacity;
     out property <string> phase-name <- match change.phase {
         Idle => "Idle", Covering => "Covering", Loading => "Loading", Revealing => "Revealing",
     };
-    out property <string> room <- route.level.id;
-    out property <int> room-ticket <- route.ticket;
+    out property <string> room <- change.room;
+    out property <string> entrance <- change.entrance;
+    out property <int> room-ticket <- change.visit-ticket;
     out property <int> transitions: 0;
     out property <int> load-requests: 0;
     out property <int> scene-commits: 0;
     out property <int> docks: 0;
     out property <int> ridges: 0;
-    out property <int> dock-charge: 0;
-    out property <int> ridge-signal: 0;
+    out property <int> dock-charge <- root.room == "dock" ? root.progress : 0;
+    out property <int> ridge-signal <- root.room == "ridge" ? root.progress : 0;
     out property <string> last-result: "";
     out property <bool> held-under-cover: true;
+    out property <bool> saved-ready;
 
-    private property <string> pending: "";
-    private property <int> pending-ticket: 0;
+    private property <int> progress;
+    private property <[string]> saved;
 
-    route := GameRun {
-        levels: [GameLevel { id: "dock", title: "Recovery dock" },
-                 GameLevel { id: "ridge", title: "Ridge station" }];
+    callback go(target: string) -> int => {
+        change.travel(target, root.room == "" ? "arrival lift" : root.room == "dock" ? "dock bridge" : "ridge stair")
     }
-
-    callback go(target: string) -> int => { target == root.room ? 0 : change.request(target) }
     callback tick(seconds: float) => { change.advance(seconds); }
     callback cancel(ticket: int) -> bool => { change.cancel(ticket) }
     callback missing(ticket: int) -> bool => { change.fail(ticket) }
     callback confirm(ticket: int) -> bool => { change.ready(ticket) }
 
-    callback set-active(target: string) -> bool => {
-        if target == "dock" {
-            if root.room == "" { route.start(33) } else { route.play("dock") }
-        } else {
-            target == "ridge" && route.complete(route.ticket) && route.advance()
+    callback store-save(tokens: [string]) -> bool => { true }
+    callback read-save() -> [string] => { root.saved }
+    callback save-state() -> [string] => { change.save-state() }
+    callback load-state(tokens: [string]) -> int => { change.load-state(tokens) }
+
+    callback save-checkpoint() -> bool => {
+        let tokens = root.save-state();
+        let saved = !Model.is-empty(tokens) && root.store-save(tokens);
+        if saved {
+            root.saved = tokens;
+            root.saved-ready = true;
+            root.last-result = "Rooms saved";
         }
+        saved
+    }
+
+    callback restore-checkpoint() -> int => {
+        let ticket = root.load-state(root.read-save());
+        if ticket > 0 { root.saved-ready = true; }
+        ticket
+    }
+
+    pure function room-progress(tokens: [string]) -> int {
+        Strings.to-int(Model.at(tokens, 0, ""), -1)
     }
 
     Text { x: 24px; y: 15px; width: 470px; height: 45px; text: "Fade Relay"; color: #ecf9ff; font-size: 31px; }
     room-label := Text {
         x: 440px; y: 28px; width: 246px; height: 24px; horizontal-alignment: right;
-        text <- root.room == "" ? "Awaiting entry" : route.level.title; color: #addbdc;
+        text <- root.room == "" ? "Awaiting entry" : change.current-room.title; color: #addbdc;
     }
 
-    change := GameSceneTransition {
+    change := GameRoomTravel {
         x: 24px; y: 75px; width: 662px; height: 213px;
         automatic <- root.automatic; cover-seconds: 0.32; reveal-seconds: 0.34; load-timeout: 1.4;
-        covered(target, ticket) => {
+        world-id: "fade-relay/1";
+        rooms: [GameRoom { id: "dock", title: "Recovery dock" }, GameRoom { id: "ridge", title: "Ridge station" },
+            GameRoom { id: "missing", title: "Missing station" }];
+        capture-room(room) => { GameRoomSnapshot { valid: true, tokens: [Strings.format("{}", root.progress)] } }
+        valid-room-state(room, tokens) => { Model.count(tokens) == 1 && root.room-progress(tokens) >= 0 }
+        load-room(target, ticket) => {
             root.held-under-cover = root.held-under-cover && change.curtain-opacity == 1;
-            root.pending = target;
-            root.pending-ticket = ticket;
             root.load-requests += 1;
+            if target == root.room { change.ready(ticket); }
         }
-        commit(target, ticket) => {
+        apply-room(entry, ticket) => {
             root.scene-commits += 1;
             root.held-under-cover = root.held-under-cover && change.curtain-opacity == 1;
-            root.set-active(target)
-        }
-        settled(target, ticket, result) => {
-            root.pending = "";
-            root.pending-ticket = 0;
-            root.last-result = match result { Shown => "Scene ready", Failed => "Scene rejected",
-                TimedOut => "Load timed out", Cancelled => "Load cancelled" };
+            let mounted = entry.room == "dock" ? dock.status == "ready" : entry.room == "ridge" && ridge.status == "ready";
+            let accepted = mounted && !root.reject-arrival;
+            if accepted { root.progress = entry.saved ? root.room-progress(entry.tokens) : 0; }
+            accepted
         }
         finished(target, ticket, result) => {
             root.transitions += 1;
+            root.last-result = match result { Shown => "Scene ready", Failed => "Scene rejected",
+                TimedOut => "Load timed out", Cancelled => "Load cancelled" };
             if root.room == "dock" { dock.focus(); }
             if root.room == "ridge" { ridge.focus(); }
         }
@@ -122,33 +141,32 @@ export component FadeRelay inherits Window {
         dock := Loader {
             anchor-fill: parent;
             asynchronous: true;
-            active <- root.room == "dock" || root.pending == "dock";
-            visible <- root.room == "dock" || root.pending == "dock";
+            active <- root.room == "dock" || change.loading-room == "dock";
+            visible <- root.room == "dock" || change.loading-room == "dock";
             loaded => {
                 root.docks += 1;
-                root.dock-charge = 0;
-                if root.pending == "dock" { change.ready(root.pending-ticket); }
+                if change.loading-room == "dock" { change.ready(change.ticket); }
             }
-            dock-room := DockRoom { charged(count) => { root.dock-charge = count; } }
+            dock-room := DockRoom { charges <- root.dock-charge; charged(count) => { root.progress = count; } }
         }
         ridge := Loader {
             anchor-fill: parent;
             asynchronous: true;
-            active <- root.room == "ridge" || root.pending == "ridge";
-            visible <- root.room == "ridge" || root.pending == "ridge";
+            active <- root.room == "ridge" || change.loading-room == "ridge";
+            visible <- root.room == "ridge" || change.loading-room == "ridge";
             loaded => {
                 root.ridges += 1;
-                root.ridge-signal = 0;
-                if root.pending == "ridge" { change.ready(root.pending-ticket); }
+                if change.loading-room == "ridge" { change.ready(change.ticket); }
             }
-            ridge-room := RidgeRoom { signalled(count) => { root.ridge-signal = count; } }
+            ridge-room := RidgeRoom { signals <- root.ridge-signal; signalled(count) => { root.progress = count; } }
         }
     }
 
     status-label := Text {
         x: 24px; y: 299px; width: 662px; height: 26px; color: #afd0dc; font-size: 15px;
-        text <- Strings.format("{}  ·  Dock charges {}  ·  Tower signals {}", root.busy ? root.phase-name
-            : root.last-result == "" ? "Enter the dock to begin" : root.last-result, root.dock-charge, root.ridge-signal);
+        text <- root.busy ? root.phase-name : root.room == "" ? "Enter the dock to begin"
+            : Strings.format("{}  ·  {} {}  ·  Via {}", root.last-result,
+                root.room == "dock" ? "Dock charges" : "Tower signals", root.progress, root.entrance);
     }
     dock-button := Button { x: 24px; y: 346px; width: 127px; height: 36px; text: "Enter dock";
         enabled <- !root.busy && root.room != "dock"; clicked => { root.go("dock"); } }
@@ -158,4 +176,8 @@ export component FadeRelay inherits Window {
         enabled <- !root.busy && root.room != ""; clicked => { root.go("missing"); } }
     cancel-button := Button { x: 440px; y: 346px; width: 126px; height: 36px; text: "Cancel";
         enabled <- root.busy; clicked => { root.cancel(change.ticket); } }
+    save-button := Button { x: 24px; y: 393px; width: 127px; height: 36px; text: "Save rooms";
+        enabled <- !root.busy && root.room != ""; clicked => { root.save-checkpoint(); } }
+    restore-button := Button { x: 162px; y: 393px; width: 128px; height: 36px; text: "Restore rooms";
+        enabled <- !root.busy && root.saved-ready; clicked => { root.restore-checkpoint(); } }
 }

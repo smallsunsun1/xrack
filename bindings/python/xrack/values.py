@@ -4,6 +4,7 @@ from typing import TypeAlias
 
 from ._native import (
     AccessibleLive,
+    ApplicationState,
     Brush,
     ButtonDisplay,
     CheckState,
@@ -105,6 +106,7 @@ from ._native import (
 
 __all__ = [
     "AccessibleLive",
+    "ApplicationState",
     "Brush",
     "ButtonDisplay",
     "CheckState",
@@ -213,6 +215,7 @@ Value: TypeAlias = (
     | list[str]
     | list[int]
     | Brush
+    | ApplicationState
     | CheckState
     | Color
     | ColorScheme

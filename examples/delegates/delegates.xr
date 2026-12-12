@@ -52,28 +52,39 @@ export component DelegatesDemo inherits Window {
 }
 component MailRow inherits SwipeDelegate {
     in property <string> subject;
+    in property <bool> quick-actions;
     property <SwipeSide> revealed: closed;
     property <bool> archived: false;
     property <bool> pinned: false;
     property <int> clicks: 0;
+    private property <string> summary <- root.subject
+        + (root.archived ? " · 已归档" : root.pinned ? " · 已置顶" : "") + " · 点击 " + root.clicks;
     open-side <-> root.revealed;
-    accessible-name <- root.subject;
+    full-swipe-left <- root.quick-actions;
+    full-swipe-right <- root.quick-actions;
+    accessible-name <- root.summary;
     clicked() => { root.clicks += 1; }
+    full-swiped(side) => {
+        if side == SwipeSide.left { root.pin-message(); }
+        if side == SwipeSide.right { root.archive-message(); }
+    }
+    callback pin-message() => { root.pinned = !root.pinned; root.revealed = closed; }
+    callback archive-message() => { root.archived = true; root.revealed = closed; }
 
     SwipeLeft {
         width <- 96px;
         background <- #304966;
         pin-mail := Button {
             text <- "置顶"; width <- 96px;
-            clicked() => { root.pinned = !root.pinned; root.revealed = closed; }
+            clicked() => { root.pin-message(); }
         }
     }
     SwipeContent {
         background <- #263750;
         padding-left <- 14px;
         cross-axis-alignment <- center;
-        Text {
-            text <- root.subject + (root.archived ? " · 已归档" : root.pinned ? " · 已置顶" : "") + " · 点击 " + root.clicks;
+        mail-text := Text {
+            text <- root.summary;
         }
     }
     SwipeRight {
@@ -81,7 +92,7 @@ component MailRow inherits SwipeDelegate {
         background <- #355b50;
         archive := Button {
             text <- "归档"; width <- 96px; background <- #355b50;
-            clicked() => { root.archived = true; root.revealed = closed; }
+            clicked() => { root.archive-message(); }
         }
     }
 }
@@ -90,15 +101,23 @@ export component SwipeDemo inherits Window {
     title <- "XRack · 可滑动列表项";
     width <- 560px; height <- 370px;
     background <- #182331;
+    color-scheme: dark;
     in-out property <[string]> messages;
+    in property <bool> full-swipe-enabled: false;
 
     VerticalLayout {
         padding <- 16px; spacing <- 8px;
         Text { text <- "邮件 · 横向拖动露出操作"; font-size <- 22px; }
-        Text { text <- "也可聚焦后按左右方向键，Esc 收起"; color <- #acc0db; }
+        Text {
+            text <- root.full-swipe-enabled ? "滑过四分之三可直接操作" : "也可聚焦后按左右方向键，Esc 收起";
+            color <- #acc0db;
+        }
         mail := ListView {
             row-height <- 48px;
-            for subject in root.messages : MailRow { subject <- subject; }
+            for subject in root.messages : MailRow {
+                subject <- subject;
+                quick-actions <- root.full-swipe-enabled;
+            }
         }
     }
 }

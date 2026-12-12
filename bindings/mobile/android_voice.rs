@@ -2,7 +2,7 @@ use crate::android_view::jni_result;
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
-    objects::{JClass, JFloatArray, JLongArray},
+    objects::{JClass, JFloatArray, JLongArray, JString},
     sys::{jint, jlong},
 };
 use std::{
@@ -13,11 +13,13 @@ use std::{
     },
 };
 use xrack_mobile_voice::{
-    SAMPLES_PER_FRAME, VoiceCapture, VoicePlaybackWorker, VoiceRead, enqueue,
+    SAMPLES_PER_FRAME, VoiceCapture, VoicePlaybackWorker, VoiceRead, VoiceRecorder, enqueue,
 };
 
 static NEXT_CAPTURE: AtomicI64 = AtomicI64::new(1);
 static CAPTURES: Mutex<BTreeMap<i64, Arc<VoiceCapture>>> = Mutex::new(BTreeMap::new());
+static NEXT_RECORDER: AtomicI64 = AtomicI64::new(1);
+static RECORDERS: Mutex<BTreeMap<i64, VoiceRecorder>> = Mutex::new(BTreeMap::new());
 static NEXT_PLAYBACK: AtomicI64 = AtomicI64::new(1);
 static PLAYBACKS: Mutex<BTreeMap<i64, Arc<VoicePlaybackWorker>>> = Mutex::new(BTreeMap::new());
 
@@ -31,6 +33,72 @@ fn registry() -> std::sync::MutexGuard<'static, BTreeMap<i64, Arc<VoiceCapture>>
     CAPTURES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn recorders() -> std::sync::MutexGuard<'static, BTreeMap<i64, VoiceRecorder>> {
+    RECORDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackVoiceNative_openRecorder<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    path: JString<'local>,
+    max_seconds: jint,
+) -> jlong {
+    env.with_env(|env| -> jni::errors::Result<jlong> {
+        let path = path.try_to_string(env)?;
+        let max_seconds = jni_result(
+            env,
+            u32::try_from(max_seconds).map_err(|error| error.to_string()),
+        )?;
+        let recorder = jni_result(env, xrack_mobile_voice::start_recording(&path, max_seconds))?;
+        let token = NEXT_RECORDER.fetch_add(1, Ordering::Relaxed);
+        recorders().insert(token, recorder);
+        Ok(token)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackVoiceNative_recorderStatus<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    token: jlong,
+    samples: JLongArray<'local>,
+) -> jint {
+    env.with_env(|env| -> jni::errors::Result<jint> {
+        let result = recorders()
+            .get(&token)
+            .ok_or_else(|| "The voice recorder has been closed.".to_owned())
+            .and_then(xrack_mobile_voice::recording_status);
+        let (status, count) = jni_result(env, result)?;
+        samples.set_region(env, 0, &[count as i64])?;
+        Ok(status)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackVoiceNative_stopRecorder(
+    _: EnvUnowned<'_>,
+    _: JClass<'_>,
+    token: jlong,
+) {
+    if let Some(recorder) = recorders().get(&token) {
+        recorder.stop();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackVoiceNative_closeRecorder(
+    _: EnvUnowned<'_>,
+    _: JClass<'_>,
+    token: jlong,
+) {
+    drop(recorders().remove(&token));
 }
 
 #[unsafe(no_mangle)]

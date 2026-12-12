@@ -1,0 +1,9 @@
+// xrack: play "./switchyard.xr" Switchyard
+# # # # # # #
+# S . . . G #
+# . # # . . #
+# . . . . . #
+# # # # # # #
+[markers]
+pickup fuse 2 1 energy
+pickup relay 4 1 energy

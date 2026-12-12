@@ -2,6 +2,8 @@
 
 This standalone Rust app reuses the SDK's `AppearanceConsumer`. Increase the system font size on Android 14 or later to compare **Small type** and **Large type**. Switch the app language to Arabic to see **System direction** lay out from the right while **Explicit left to right** keeps its original direction. With system animations disabled, **Change width** moves the bar directly to its final width.
 
+The custom badge reads `System.color-scheme()` through an application global and shows a light or dark palette. It reads `System.reduce-motion()` inside the child component. Toggle system appearance while the bar is expanded to see the badge update while the form retains its state.
+
 ## Android
 
 ```sh

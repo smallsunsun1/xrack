@@ -24,7 +24,7 @@ const NAMES: &str = "
     anchor-vertical-center angular-axis-lock angular-damping angular-speed animated animation animation-blend animation-layers
     animation-loop animation-node-overrides animation-time animation-to animation-to-loop
     animation-to-time ao-bias ao-distance ao-dither ao-sample-rate ao-softness ao-strength asset
-    asynchronous at-live-edge attractor-extents attractor-fill attractor-mesh attractor-mesh-scale
+    application-state asynchronous at-live-edge attractor-extents attractor-fill attractor-mesh attractor-mesh-scale
     attractor-pitch attractor-point-randomize attractor-point-scale attractor-point-source
     attractor-roll attractor-samples attractor-scene-center attractor-scene-exclude
     attractor-scene-extents attractor-scene-root attractor-shape attractor-yaw audio-error
@@ -76,7 +76,7 @@ const NAMES: &str = "
     fog-noise-scale fog-shape fog-transmit-curve fog-transmit-enabled fog-volume-anisotropy
     fog-volume-density-samples fog-volume-samples fog-volume-scattering fog-volumes follow-burst-at
     filter-group filter-ignore-groups follow-current follow-emitter font font-family font-italic font-size font-weight forward
-    fragment-shader frame-count friction frozen-columns frustum-culling full-screen fxaa
+    fragment-shader frame-count friction frozen-columns frustum-culling full-screen full-swipe-left full-swipe-right fxaa
     fxaa-edge-threshold fxaa-min-threshold fxaa-search-steps fxaa-strength fxaa-subpixel geometry
     global-amount global-pace global-pace-start gravity gravity-enabled gravity-scale group handle-color handle-hit-size
     handle-size handle-swipe-down handle-swipe-left handle-swipe-right handle-swipe-up has-audio
@@ -92,7 +92,8 @@ const NAMES: &str = "
     instance-shadow-bounds-max instance-shadow-bounds-min instance-start-index instance-table
     instance-template instancing-lod-factor instancing-lod-max instancing-lod-min intensity
     interactive interpolation interval item-height item-width joint-kind key keyboard-capitalization
-    keyboard-navigation keys kind layer-mask layers layout-direction layout-height layout-order
+    keyboard-height keyboard-navigation keyboard-visible keyboard-width keyboard-x keyboard-y
+    keys kind layer-mask layers layout-direction layout-height layout-order
     layout-ready layout-width layout-x layout-y lens-flare lens-flare-apply-dirt-texture
     lens-flare-apply-starburst-texture lens-flare-aspect-corrected lens-flare-bloom-bias
     lens-flare-bloom-scale lens-flare-blur-amount lens-flare-blur-levels lens-flare-camera-direction
@@ -141,6 +142,7 @@ const NAMES: &str = "
     resizable-rows resize-border-width resizing restitution restore-focus return-key reversed
     revision right role root-key rotation row row-count row-header-field row-header-text
     row-header-width row-height row-height-field row-key-field row-visible-field rowspan running
+    safe-area-bottom safe-area-left safe-area-right safe-area-top
     scale scale-easing scale-mode scene-background scene-brightness scene-captures
     scene-color-capture scene-contrast scene-depth-capture scene-dithering scene-effect
     scene-effect-animate scene-effect-depth scene-effect-history-revision scene-effect-strength

@@ -15,6 +15,11 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name="dev.xrack.platform.XRackBarcodeScannerActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
         <receiver
             android:name="dev.xrack.platform.XRackNotifications"
             android:exported="false" />

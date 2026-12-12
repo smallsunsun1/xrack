@@ -1,0 +1,245 @@
+import { RaceCourse2D, RaceGate2D } from "../../crates/xrack/ui/race_course.xr";
+import { RaceGhost2D, RaceGhostPose2D } from "../../crates/xrack/ui/race_ghost.xr";
+import { RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost_archive.xr";
+import { RaceDriver2D, RaceDriverWaypoint2D } from "../../crates/xrack/ui/race_driver.xr";
+
+struct SprintKey { action: string, key: string }
+
+export component SwitchbackSprint inherits Window {
+    title: "XRack · Switchback Sprint";
+    width: 780px; height: 470px; background: #111b29;
+
+    out property <point2d> position: Point2D.new(64px, 76px);
+    out property <string> next-gate <- course.next-gate;
+    out property <bool> finished <- course.finished;
+    out property <bool> wrong-way <- course.wrong-way;
+    out property <float> elapsed <- course.elapsed;
+    out property <float> best-time <- ghost.best-time;
+    out property <bool> has-ghost <- ghost.has-best;
+    out property <bool> ghost-visible <- root.chasing && root.show-ghost && ghost.has-pose;
+    out property <bool> split-compared <- ghost.gap.available;
+    out property <float> split-gap <- ghost.gap.seconds;
+    in-out property <bool> show-ghost: true;
+    in property <bool> autosave-best: false;
+    in-out property <bool> rival-mode: false;
+    out property <bool> rival-finished <- root.rival-mode && opponent.finished;
+    out property <string> rival-next <- root.rival-mode ? opponent.next-gate : "";
+    out property <float> rival-time <- opponent.elapsed;
+    out property <string> result <- !root.rival-mode ? ""
+        : root.finished && root.rival-finished ? (root.elapsed < root.rival-time ? "You won" : root.elapsed > root.rival-time ? "Rival won" : "Tie")
+        : root.finished ? "You won" : root.rival-finished ? "Rival won" : "Rival next: " + root.rival-next;
+
+    private property <float> time;
+    private property <float> heading;
+    private property <point2d> rival-start: Point2D.new(64px, 91px);
+    private property <point2d> rival-position;
+    private property <vector2d> rival-heading;
+    private property <float> rival-angle;
+    private property <length> rival-speed;
+    private property <bool> rival-ready;
+    private property <bool> chasing;
+    private property <bool> armed;
+    private property <bool> ready;
+    private property <RaceGate2D> ridge: RaceGate2D {
+        id: "Ridge", center: Point2D.new(190px, 76px), forward: Vector2D.new(1px, 0px), half-width: 34px,
+    };
+    private property <RaceGate2D> bend: RaceGate2D {
+        id: "Bend", center: Point2D.new(335px, 170px), forward: Vector2D.new(0px, 1px), half-width: 35px,
+    };
+    private property <RaceGate2D> finish: RaceGate2D {
+        id: "Finish", center: Point2D.new(465px, 242px), forward: Vector2D.new(1px, 0px), half-width: 35px,
+    };
+
+    ghost := RaceGhost2D {}
+    pilot := RaceDriver2D {}
+    opponent := RaceCourse2D {}
+    archive := RaceGhostArchiveCodec {}
+    private property <string> track-key: "switchback-sprint/2d/v1";
+
+    course := RaceCourse2D {
+        crossed(split) => {
+            let previous = ghost.best-time;
+            if ghost.mark(split) && root.autosave-best && ghost.best-time != previous {
+                let tokens = root.export-save();
+                if !Model.is-empty(tokens) { root.store-best(tokens); }
+            }
+        }
+    }
+
+    callback store-best(tokens: [string]) -> bool => { false }
+
+    callback export-save() -> [string] => { archive.encode(root.track-key, ghost.snapshot()) }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let decoded = archive.decode(root.track-key, tokens);
+        let accepted = decoded.valid && ghost.restore(decoded.recording);
+        if accepted { root.reset(); }
+        accepted
+    }
+
+    pure function racer-pose() -> RaceGhostPose2D {
+        RaceGhostPose2D { position: root.position, angle: root.heading }
+    }
+
+    callback reset() => {
+        root.position = Point2D.new(64px, 76px);
+        root.time = 0;
+        root.heading = 0;
+        root.armed = false;
+        root.chasing = ghost.has-best;
+        ghost.seek(0);
+        ghost.begin(root.racer-pose());
+        root.ready = (course.gate-count > 0 || course.configure([root.ridge, root.bend, root.finish], 1))
+            && course.start(root.position, 0);
+        if root.rival-mode {
+            root.rival-position = root.rival-start;
+            root.rival-heading = Vector2D.new(1px, 0px);
+            root.rival-angle = 0;
+            root.rival-speed = 0px;
+            root.rival-ready = (opponent.gate-count > 0 || opponent.configure([root.ridge, root.bend, root.finish], 1))
+                && opponent.start(root.rival-position, 0)
+                && pilot.configure([
+                    RaceDriverWaypoint2D { position: root.rival-start, speed: 173px },
+                    RaceDriverWaypoint2D { position: Point2D.new(335px, 91px), speed: 148px },
+                    RaceDriverWaypoint2D { position: Point2D.new(335px, 253px), speed: 163px },
+                    RaceDriverWaypoint2D { position: Point2D.new(498px, 253px), speed: 163px },
+                ], false);
+        } else { root.rival-ready = false; }
+    }
+
+    pure function on-track(point: point2d) -> bool {
+        point.x >= 30px && point.x <= 370px && point.y >= 42px && point.y <= 110px
+            || point.x >= 300px && point.x <= 370px && point.y >= 110px && point.y <= 275px
+            || point.x >= 370px && point.x <= 502px && point.y >= 207px && point.y <= 277px
+    }
+
+    callback move-rival(delta: float) => {
+        if root.rival-ready && opponent.running
+            && pilot.update(root.rival-position, root.rival-heading, root.rival-speed) {
+            let direction = pilot.direction;
+            let limit = root.on-track(root.rival-position) ? pilot.target-speed : Math.min(pilot.target-speed, 80px);
+            root.rival-speed += Math.clamp(limit - root.rival-speed, -620px * delta, 470px * delta);
+            if direction != Vector2D.new(0px, 0px) {
+                root.rival-heading = direction;
+                root.rival-angle = Math.to-degrees(Math.atan2(direction.y / 1px, direction.x / 1px));
+                let travel = root.rival-speed * delta;
+                root.rival-position = Point2D.new(root.rival-position.x + direction.x / 1px * travel,
+                    root.rival-position.y + direction.y / 1px * travel);
+            }
+            opponent.sample(root.rival-position, root.time);
+        }
+    }
+
+    clock := GameClock {
+        running <- !root.finished || root.rival-ready && !root.rival-finished;
+        step(delta, elapsed, tick) => {
+            if !root.ready { root.reset(); }
+            let x = keys.action-axis("west", "east");
+            let y = keys.action-axis("north", "south");
+            let direction = Math.hypot(x, y);
+            if !root.finished && direction > 0 {
+                root.armed = true;
+                root.heading = Math.to-degrees(Math.atan2(y, x));
+                let travel = (root.on-track(root.position) ? 220px : 80px) * delta / direction;
+                root.position = Point2D.new(Math.clamp(root.position.x + x * travel, 16px, 514px),
+                    Math.clamp(root.position.y + y * travel, 16px, 306px));
+            }
+            if root.armed || root.rival-ready {
+                root.time += delta;
+                if !root.finished {
+                    if root.chasing { ghost.seek(root.time); }
+                    if ghost.recording { ghost.capture(root.time, root.racer-pose(), false); }
+                    course.sample(root.position, root.time);
+                }
+                root.move-rival(delta);
+            }
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- reset-button;
+        game-actions: [
+            SprintKey { action: "west", key: "ArrowLeft" }, SprintKey { action: "east", key: "ArrowRight" },
+            SprintKey { action: "north", key: "ArrowUp" }, SprintKey { action: "south", key: "ArrowDown" },
+            SprintKey { action: "west", key: "a" }, SprintKey { action: "east", key: "d" },
+            SprintKey { action: "north", key: "w" }, SprintKey { action: "south", key: "s" },
+        ];
+
+        Text { x: 24px; y: 13px; text: "Switchback Sprint"; font-size: 30px; color: #f0f7ff; }
+        Text { x: 25px; y: 56px; text: "Arrows or WASD · Follow the amber gate in order"; color: #acbfd4; }
+        Rectangle {
+            x: 22px; y: 91px; width: 530px; height: 322px; background: #17243a; border-radius: 10px;
+            Rectangle { x: 30px; y: 42px; width: 340px; height: 68px; background: #2c435c; border-radius: 8px; }
+            Rectangle { x: 300px; y: 101px; width: 70px; height: 174px; background: #2c435c; border-radius: 8px; }
+            Rectangle { x: 300px; y: 207px; width: 202px; height: 70px; background: #2c435c; border-radius: 8px; }
+            Rectangle { x: 34px; y: 75px; width: 301px; height: 2px; background: #526a80; }
+            Rectangle { x: 334px; y: 77px; width: 2px; height: 166px; background: #526a80; }
+            Rectangle { x: 335px; y: 241px; width: 160px; height: 2px; background: #526a80; }
+            Rectangle {
+                x <- root.ridge.center.x - 2px; y <- root.ridge.center.y - root.ridge.half-width;
+                width: 4px; height <- 2 * root.ridge.half-width;
+                background <- root.next-gate == root.ridge.id ? #ffcf83 : #5b899a;
+            }
+            Rectangle {
+                x <- root.bend.center.x - root.bend.half-width; y <- root.bend.center.y - 2px;
+                width <- 2 * root.bend.half-width; height: 4px;
+                background <- root.next-gate == root.bend.id ? #ffcf83 : #5b899a;
+            }
+            Rectangle {
+                x <- root.finish.center.x - 2px; y <- root.finish.center.y - root.finish.half-width;
+                width: 4px; height <- 2 * root.finish.half-width;
+                background <- root.next-gate == root.finish.id ? #ffcf83 : #5b899a;
+            }
+            if root.ghost-visible: ghost-kart := Rectangle {
+                x <- ghost.pose.position.x - 10px; y <- ghost.pose.position.y - 10px; width: 20px; height: 20px;
+                transform-rotation <- ghost.pose.angle; border-radius: 5px; border-width: 2px;
+                border-color: #8aacf1; background: #7398db88;
+                Rectangle { x: 12px; y: 7px; width: 4px; height: 6px; background: #b9d2ff; border-radius: 1px; }
+            }
+            if root.rival-ready: rival-kart := Rectangle {
+                x <- root.rival-position.x - 9px; y <- root.rival-position.y - 9px;
+                width: 18px; height: 18px; transform-rotation <- root.rival-angle;
+                border-radius: 4px; border-width: 2px; border-color: #ffdda4; background: #d79557;
+                Rectangle { x: 11px; y: 6px; width: 4px; height: 6px; background: #fff3c7; border-radius: 1px; }
+            }
+            player-kart := Rectangle {
+                x <- root.position.x - 10px; y <- root.position.y - 10px; width: 20px; height: 20px;
+                transform-rotation <- root.heading; border-radius: 5px; border-width: 2px; border-color: #aefdde; background: #3eaf97;
+                Rectangle { x: 12px; y: 7px; width: 4px; height: 6px; background: #d1ffee; border-radius: 1px; }
+            }
+            Text { x: 156px; y: 115px; text: "Ridge →"; color: #acbfd4; font-size: 13px; }
+            Text { x: 375px; y: 156px; text: "↓ Bend"; color: #acbfd4; font-size: 13px; }
+            Text { x: 419px; y: 282px; text: "Finish →"; color: #acbfd4; font-size: 13px; }
+        }
+        if root.rival-mode: Text {
+            x: 24px; y: 425px; text <- root.result; color: #ffdda4;
+        }
+        track-focus := TouchArea { x: 22px; y: 91px; width: 530px; height: 322px; clicked => { keys.focus(); } }
+        Rectangle {
+            x: 570px; y: 91px; width: 188px; height: 322px; background: #1b2d42; border-radius: 10px;
+            Text { x: 16px; y: 17px; text: "COURSE"; color: #a4c1dc; font-size: 12px; }
+            Text {
+                x: 16px; y: 46px; text <- root.finished ? "Finished" : root.wrong-way ? "Wrong way" : root.next-gate;
+                color <- root.wrong-way ? #ffbc9c : #ffcf83; font-size: 25px;
+            }
+            Text { x: 16px; y: 104px; text <- Strings.format("Time  {} s", Math.round(root.elapsed * 100) / 100); color: #def3ff; }
+            Text { x: 16px; y: 134px; text <- root.best-time > 0
+                ? Strings.format("Best  {} s", Math.round(root.best-time * 100) / 100) : "Best  —"; color: #abeece; }
+            Text {
+                x: 16px; y: 164px; color <- root.split-gap > 0 ? #ffc7a5 : #a5dfdc;
+                text <- root.split-compared ? Strings.format("{}{} s at gate", root.split-gap > 0 ? "+" : "",
+                    Math.round(root.split-gap * 100) / 100) : "Split  —";
+            }
+            ghost-toggle := CheckBox {
+                x: 16px; y: 189px; width: 156px; height: 34px;
+                text: "Best ghost"; checked <-> root.show-ghost; enabled <- root.has-ghost;
+            }
+            rival-toggle := Button {
+                x: 16px; y: 226px; width: 156px; height: 34px;
+                text <- root.rival-mode ? "Solo" : "Race rival";
+                clicked => { root.rival-mode = !root.rival-mode; root.reset(); }
+            }
+            reset-button := Button { x: 16px; y: 264px; width: 156px; height: 40px; text: "Restart"; clicked => { root.reset(); } }
+        }
+    }
+}

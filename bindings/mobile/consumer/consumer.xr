@@ -539,15 +539,30 @@ export component GeometryConsumer inherits Window {
     width <- 360px;
     height <- 300px;
     background <- #eef2f6;
+    color-scheme: light;
     in property <bool> show-viewport-steps: false;
     in property <int> viewport-shrinks: 0;
     in property <int> viewport-grows: 0;
+    out property <length> measured-content-width <- root.content-width;
+    out property <length> measured-content-height <- root.content-height;
+    out property <length> measured-safe-bottom <- root.safe-area-bottom;
+    out property <length> measured-keyboard-x <- root.keyboard-x;
+    out property <length> measured-keyboard-y <- root.keyboard-y;
+    out property <length> measured-keyboard-width <- root.keyboard-width;
+    out property <length> measured-keyboard-height <- root.keyboard-height;
+    out property <bool> keyboard-overlaps <- root.keyboard-visible;
 
     safe-top := Label {
         anchor-left: parent.left; anchor-top: parent.top;
         anchor-left-margin: 8px; anchor-top-margin: 8px;
         height <- 24px;
         text <- "Safe top";
+    }
+    keyboard-geometry := Label {
+        anchor-left: parent.left; anchor-top: parent.top;
+        anchor-left-margin: 12px; anchor-top-margin: 34px;
+        height: 22px;
+        text <- root.keyboard-visible ? "Keyboard overlaps view" : "Keyboard clear of view";
     }
     editor := LineEdit {
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 12px;
@@ -802,11 +817,42 @@ export component HardwareKeyboardConsumer inherits Window {
     Shortcut { sequence <- "Primary+Shift+K"; activated => { root.shortcuts += 1; } }
 }
 
+global AppearancePreferences {
+    out property <ColorScheme> scheme <- System.color-scheme();
+    out property <bool> contrast <- System.increased-contrast();
+}
+
+component AppearanceBadge inherits Rectangle {
+    background <- AppearancePreferences.scheme == ColorScheme.dark ? #213e5b : #dbeafe;
+    border-width <- AppearancePreferences.contrast ? 2px : 0px;
+    border-color <- AppearancePreferences.scheme == ColorScheme.dark ? #ffffff : #132e4b;
+    border-radius: 8px;
+    Label {
+        x: 8px;
+        y: 0px;
+        width: 148px;
+        height: 22px;
+        color <- AppearancePreferences.scheme == ColorScheme.dark ? #ffffff : #132e4b;
+        text <- AppearancePreferences.scheme == ColorScheme.dark ? "Dark appearance"
+            : AppearancePreferences.scheme == ColorScheme.light ? "Light appearance"
+            : "Default appearance";
+    }
+    Label {
+        x: 8px;
+        y: 22px;
+        width: 148px;
+        height: 22px;
+        color <- AppearancePreferences.scheme == ColorScheme.dark ? #ffffff : #132e4b;
+        text <- System.reduce-motion() ? "Reduced motion" : "Standard motion";
+    }
+}
+
 export component AppearanceConsumer inherits Window {
     width <- 360px;
     height <- 284px;
     in-out property <bool> fixed-light: false;
     in-out property <bool> expanded: false;
+    out property <LayoutDirection> system-direction <- System.layout-direction();
     color-scheme <- root.fixed-light ? ColorScheme.light : ColorScheme.system;
 
     HorizontalLayout {
@@ -838,6 +884,9 @@ export component AppearanceConsumer inherits Window {
         layout-direction <- LayoutDirection.left-to-right;
         Label { text <- "Small type"; font-size <- 12px; }
         Label { text <- "Large type"; font-size <- 30px; }
+    }
+    appearance-badge := AppearanceBadge {
+        x: 184px; y: 160px; width: 164px; height: 44px;
     }
 }
 

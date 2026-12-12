@@ -1,0 +1,40 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(
+    ["schedule.xr"],
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+xr_ui_library(
+    name = "schedule_ui",
+    src = "schedule.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_schedule",
+    display_name = "XRack Schedule",
+    ios_bundle_id = "dev.xrack.mobile-schedule",
+    deps = [
+        ":schedule_ui",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    compile_data = ["schedule.xr"],
+    edition = "2024",
+    deps = [
+        ":schedule_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)

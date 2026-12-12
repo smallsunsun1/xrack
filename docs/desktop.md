@@ -96,6 +96,10 @@ Android and iOS Bazel applications `--config=mobile-voice` enabled `xrack::voice
 
 Android application needs to be declared in Manifest `RECORD_AUDIO`,iOS applications need to `Info.plist` Provision `NSMicrophoneUsageDescription`. You can call `stop()` when you enter the background or release the collecting handle. Moveend Available `VoicePlaybackWorker::start()` Opens the default output path in the workspace, reuses it `push(&frame)` Play `VoiceFrame`. Back `Opening` during device startup, back `Accepted` when ready. Query `played_samples()` the number of one-channel samples that have been consumed for back-to-back sound. [Two Platforms Voice Example](../examples/mobile-voice/README.md)
 
+### Record voice notes on mobile
+
+Call `DesktopWindow::start_voice_recording(destination, max_seconds).await` from a user action. XRack requests microphone permission and writes mono 48 kHz, 16-bit PCM WAV to a new local file. Call `stop()` on a user action or when the app enters the background. Then `wait().await` returns the published file and its duration. The worker fills gaps between captured frames with silence to preserve the timeline. If an unfinished recorder is dropped before a stop request, its temporary file is removed. The destination must be absolute and its parent must already exist. [Voice notes example](../examples/mobile-voice/README.md)
+
 <a name="移动端拍照"></a>
 
 ## Capture photos on mobile
@@ -104,11 +108,15 @@ Android and iOS App can be called `window.capture_photo().await` from user opera
 
 Android gives the camera application to the system and grants access to the temporarily exported URI by this shot. XRack will handle this permission first if it is already in the Manifest declaration `CAMERA`. iOS uses the UIKit camera interface to request authorization when the camera is available and to request configuration `NSCameraUsageDescription` in Info.plist. [Android Camera](https://developer.android.com/guide/components/intents-common#Camera) · [UIKit Camera Interface](https://developer.apple.com/documentation/uikit/uiimagepickercontroller)
 
+### Record video on mobile
+
+Call `DesktopWindow::record_video().await` from a user action to open the system camera and record a movie with audio. A successful recording returns `Some(CapturedVideo)`. Dismissing the camera returns `None`. Keep `CapturedVideo` alive while using its private `path()` with `MediaPlayer`, file sharing, or the photo library. The default camera duration and file size limits are 60 seconds and 256 MiB. Use `record_video_with_limits(max_seconds, max_bytes)` to configure them. Android forwards duration to the camera app and XRack enforces the returned file size. iOS requires both `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`. [Mobile video example](../examples/mobile-video-picker/README.md) · [Android capture intent](https://developer.android.com/reference/android/provider/MediaStore#ACTION_VIDEO_CAPTURE) · [UIKit camera](https://developer.apple.com/documentation/uikit/uiimagepickercontroller)
+
 <a name="保存到系统相册"></a>
 
 ### Save to the system photo library
 
-`DesktopWindow::save_photo_to_library(path).await` Saves a local picture to the system album. Please keep the source file or hold it `CapturedPhoto`, `PhotoSelection` until the result is returned. Android 10 and above publish copies with MediaStore. Android 8 to 9 must be in the Manifest Declaration `WRITE_EXTERNAL_STORAGE` and set `maxSdkVersion` to 28, XRack will request this permission while saving. iOS shall declare `NSPhotoLibraryAddUsageDescription` and use the system to add only permissions. The error is returned when the authorization to refuse or save failed. [Android shared media](https://developer.android.com/training/data-storage/shared/media) · [iOS Add Photo Permissions](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media)
+`DesktopWindow::save_photo_to_library(path).await` saves a local image. `DesktopWindow::save_video_to_library(path).await` saves a local movie. Keep the file or its owning `CapturedPhoto`, `PhotoSelection`, or `VideoSelection` alive until the request completes. Android 10 and later publish through MediaStore. On Android 8 and 9, declare `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion="28"`. XRack requests that permission when saving. iOS uses add-only Photos access and requires `NSPhotoLibraryAddUsageDescription` in the app's Info.plist. The call returns an error if access is denied or the system fails to save the file. [Android shared media](https://developer.android.com/training/data-storage/shared/media) · [iOS add-only authorization](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media) · [Video library example](../examples/mobile-video-picker/README.md)
 
 <a name="移动端应用事件"></a>
 
@@ -139,6 +147,12 @@ When an app registers session restoration, launch URLs and document requests wai
 `desktop.watch_network()?` Subscription to the default network path currently applied. Read the latest state `current()` or circulate `next().await` in the `spawn_local` job. The initial state may be `Unknown` followed by system reporting `Available` or `Unavailable`. More than one update in a short period of time will be consolidated into the state of the art. Release `NetworkWatch` will stop primary observation.
 
 `metered` represents the billing properties of Android or the expensive path tips for iOS, and `constrained` represents the low data mode in iOS. Returns `None` when no valid value is available. Android applied to the Manifest declaration `android.permission.ACCESS_NETWORK_STATE`. Connectivity of operational services remains based on actual requests. [Example of network status](../examples/mobile-network/README.md) · [Android default network](https://developer.android.com/develop/connectivity/network-ops/reading-network-state) · [Apple Network.framework](https://developer.apple.com/documentation/network/nwpathmonitor)
+
+### Mobile background downloads
+
+Get a `MobileDownloads` handle from `desktop.downloads()?`. In a UI task, call `enqueue(url, title).await` and persist the returned identifier with your application's state. Call `status(&id).await` after relaunch to resume observation. The snapshot includes the download state, bytes received, the total if available, and the app-owned path after completion. `remove(&id).await` cancels an active transfer or deletes its completed file.
+
+Android runs the transfer in `DownloadManager` and requires the `INTERNET` permission. iOS uses a background URL session and processes completion through the standalone app delegate. An explicit iOS force quit from the app switcher cancels the system's active background transfers. [Offline downloads example](../examples/mobile-downloads/README.md) · [DownloadManager](https://developer.android.com/reference/android/app/DownloadManager) · [Background URL sessions](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background(withidentifier:))
 
 <a name="移动端屏幕常亮"></a>
 
@@ -172,6 +186,14 @@ Use the `Desktop::on_open_url` registration link entry in the same start-up clos
 
 Android uses `XRackActivity` as links statements `VIEW`, `DEFAULT` and `BROWSABLE` on the Activity of Manifest. Single window application `singleTop` to pass the new entrance to the existing Activity on the top of the stack. iOS merges XRack 's `SceneInfo.plist` to the App 's Info. list and declares a custom protocol by `CFBundleURLTypes`. The HTTPS link uses the system configured Android App Links or iOS Universal Links. [Android Deep Links](https://developer.android.com/guide/navigation/design/deep-link) · [iOS Universal Links](https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app)
 
+### App icon shortcuts
+
+Call `desktop.set_app_shortcuts(&actions).await?` from a UI task to replace the app's dynamic shortcuts. Each `AppShortcut` has a unique `id`, a `title`, an absolute app-link `route`, and an optional `subtitle`. Pass an empty slice to clear the dynamic shortcuts. Register `desktop.on_open_url` in setup to handle routes both when an action launches the app and when an existing window receives it. [Orders example](../examples/mobile-quick-actions/README.md) · [Embedded SDK APIs](mobile-sdk.md#app-icon-shortcuts)
+
+### Mobile browser authorization
+
+`xrack::platform::oauth::BrowserAuthorization::begin` prepares an OAuth authorization-code request and generates its state and PKCE S256 challenge. Open `authorization_url()` using `window.open_external_url` and pass links from `desktop.on_open_url` to `receive`. An exact redirect with the matching state yields a code and its verifier once, or the provider's denial. Exchange the code at your configured token endpoint. Use a distinct redirect URI for each issuer when the app connects to multiple providers. [Browser sign-in example](../examples/mobile-browser-auth/README.md) · [SDK APIs](mobile-sdk.md#browser-authorization) · [OAuth for native apps](https://datatracker.ietf.org/doc/html/rfc8252) · [OAuth security guidance](https://datatracker.ietf.org/doc/html/rfc9700)
+
 <a name="移动端接收文档"></a>
 
 ### Receive documents on mobile
@@ -193,6 +215,10 @@ Opens the system settings for the current application with `DesktopWindow::open_
 Android SEND intents can provide text along with files. Read `OpenedDocuments::shared_text()` inside the existing `on_open_documents` handler. Use the same byte budget for the text and paths.
 
 A standalone iOS Rust app can open `IosShareInbox::new(app_group)` to read batches written by the Swift Share Extension product. List batches with `pending()` on app activation and acknowledge each ID after import. The extension and app need the same App Group entitlement. [Share inbox example](../examples/mobile-documents/README.md#ios-share-extension)
+
+### Android share inbox
+
+Open `desktop.share_inbox()` and register `desktop.on_open_documents_inbox(limit, handler)` during setup. The import worker saves the full batch before the handler receives a `ReceivedShare` on the UI thread. Read `pending()` after a cold launch and use `acknowledge(id)` after copying the content into the application's own records. Register the Android share or document-open intent filters in the application manifest. Use the inbox's filesystem methods off the UI thread when importing content. [Android sample](../examples/mobile-share-inbox/README.md)
 
 ### Mobile location
 
@@ -312,6 +338,20 @@ Both platforms can send notes and summaries to the same sharing panel using the 
 `DesktopWindow::export_files(paths).await` Enables the user to specify a target directory through the System File Selector and to copy a local file in the background. The path list must be non-empty, and all paths must point to the absolute path file that already exists. The caller needs to keep the source file until the end. Returns all copies after writing `Ok(true)` and returns `Ok(false)` when deselecting the directory. When a document of the same name is encountered, a copy adds a number suffix. If the file provider fails to write midway, `Err` contains the error information, the previously successfully saved file will remain in the selected directory.
 
 Pocket Tasks of both platforms can export original notes and abstracts from **Notes → Export bundle**. Waits for the result in `spawn_local` to update the interface status. Android uses the directory given by the system. URI writes, iOS uses the coordinated access provided by Files.
+
+### Add an event to the system calendar
+
+Call `DesktopWindow::edit_calendar_event(draft).await` from a UI task on Android or iOS. Create the draft with `CalendarEvent::timed(title, start, end)` using Unix milliseconds, or with `CalendarEvent::all_day(title, start, end_exclusive)` using Gregorian `xrack_runtime::Date` values. For a single all-day event, use the next date as the exclusive end. Set `location` and `notes` if available.
+
+On Android, `Opened` confirms that Android accepted the request to launch a calendar app, and `Unavailable` means no app handles the request. The calendar app owns the save or cancel interaction. On iOS, `Saved` and `Canceled` report the result returned by the system editor. Both platforms let the user review and change the draft without granting XRack calendar access. [Calendar example](../examples/mobile-calendar/README.md) · [Android Calendar intents](https://developer.android.com/identity/providers/calendar-provider#intents) · [Apple EventKit access](https://developer.apple.com/documentation/eventkit/accessing-the-event-store)
+
+### Preview local documents on Android and iOS
+
+Call `window.preview_file(path).await` from a UI task with an existing local file. iOS opens Quick Look and completes when the preview closes. Android hands a read-only `content://` snapshot to the viewer registered for the file type and completes when the launch is accepted. A false result means a compatible preview is unavailable. [Document preview sample](../examples/mobile-document-preview/README.md) · [Quick Look](https://developer.apple.com/documentation/QuickLook/QLPreviewController) · [Android file viewing](https://developer.android.com/training/package-visibility/use-cases)
+
+### Print PDFs on Android and iOS
+
+Call `window.print_pdf(path, title).await` in a UI task to open the system print panel for an existing local PDF. The system displays the preview and page selection. The future returns `Ok(true)` when the system accepts the document for printing or, on Android, saves it as a PDF. It returns `Ok(false)` when the user dismisses the panel. [Two-page sample](../examples/mobile-print-pdf/README.md) · [Android PrintManager](https://developer.android.com/reference/android/print/PrintManager) · [UIKit Printing](https://developer.apple.com/documentation/uikit/uiprintinteractioncontroller)
 
 ### System Tray
 

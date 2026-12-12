@@ -4862,6 +4862,67 @@ fn pull_to_refresh_has_boolean_properties_and_a_zero_argument_handler() {
 }
 
 #[test]
+fn full_swipe_requires_a_swipe_delegate_and_typed_handler() {
+    let source = r#"
+        export component App inherits Window {
+            row := SwipeDelegate {
+                full-swipe-right <- true;
+                full-swiped(side) => { if side == SwipeSide.right {} }
+                SwipeContent {}
+                SwipeRight { width <- 80px; }
+            }
+        }
+    "#;
+    let compiled = compile(source, "full-swipe.xr").unwrap();
+    assert!(compiled.mlir.contains("full-swipe-right"));
+    assert!(compiled.mlir.contains("full-swiped"));
+    let invalid_flag = source.replace("full-swipe-right <- true", "full-swipe-right <- 1");
+    assert!(compile(&invalid_flag, "full-swipe.xr").is_err());
+    let invalid_event = source.replace(
+        "full-swiped(side) => { if side == SwipeSide.right {} }",
+        "full-swiped() => {}",
+    );
+    assert!(compile(&invalid_event, "full-swipe.xr").is_err());
+    let invalid_parent =
+        lower(source, "full-swipe.xr").replace("name = \"width\"", "name = \"full-swipe-left\"");
+    assert!(
+        mlir::process(&invalid_parent)
+            .unwrap_err()
+            .contains("full-swipe flags")
+    );
+}
+
+#[test]
+fn window_application_state_is_typed_and_read_only() {
+    let source = r#"
+        export component LifecyclePage inherits Window {
+            out property <ApplicationState> current <- root.application-state;
+            out property <int> changes: 0;
+            application-state-changed(state) => {
+                if state == ApplicationState.active { root.changes += 1; }
+            }
+        }
+    "#;
+    let compilation = compile(source, "lifecycle.xr").unwrap();
+    assert!(compilation.mlir.contains("xr.window_application_state"));
+    assert!(compilation.mlir.contains("!xr.applicationstate"));
+    let invalid = source.replace(
+        "application-state-changed(state)",
+        "application-state-changed()",
+    );
+    assert!(compile(&invalid, "lifecycle.xr").is_err());
+    let readonly = "export component LifecyclePage inherits Window { application-state: ApplicationState.active; }";
+    assert!(compile(readonly, "lifecycle.xr").is_err());
+
+    let legacy = r#"export component OldPage inherits Window {
+        in property <string> application-state: "old";
+        out property <string> state <- root.application-state;
+    }"#;
+    let old = compile(legacy, "legacy-lifecycle.xr").unwrap();
+    assert!(!old.mlir.contains("xr.window_application_state"));
+}
+
+#[test]
 fn dismiss_keyboard_on_drag_requires_a_boolean_on_a_viewport() {
     let source = r#"export component App inherits Window {
         ScrollView { width <- 200px; dismiss-keyboard-on-drag <- true; }
@@ -15464,4 +15525,28 @@ fn loader3d_keeps_static_grid_and_paint_order_plans() {
     .expect("Loader3D preserves static layout plans");
     assert!(output.mlir.contains("xr.static_grid = \"true\""));
     assert!(output.mlir.contains("xr.static_z_order = array<i64: 1, 0>"));
+}
+
+#[test]
+fn native_window_geometry_preserves_declared_properties() {
+    let window = compile(
+        r#"
+        export component Main inherits Window {
+            in property <length> content-height: 42px;
+            out property <length> declared-height <- root.content-height;
+            out property <length> inset <- root.safe-area-bottom;
+            out property <bool> covered <- root.keyboard-visible;
+        }
+        "#,
+        "window-geometry.xr",
+    )
+    .expect("declared and native window properties compile together");
+    let reads: Vec<_> = window
+        .mlir
+        .lines()
+        .filter(|line| line.contains("xr.window_geometry_read"))
+        .collect();
+    assert!(reads.iter().any(|line| line.contains("safe-area-bottom")));
+    assert!(reads.iter().any(|line| line.contains("keyboard-visible")));
+    assert!(!reads.iter().any(|line| line.contains("content-height")));
 }

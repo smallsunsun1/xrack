@@ -4,7 +4,8 @@ use xrack_interpreter::{HostValue, load_mlir};
 use xrack_runtime::Component;
 use xrack_testing::{Size, UiDriver};
 
-const ACTIONS: [(&str, &str); 5] = [
+const ACTIONS: [(&str, &str); 6] = [
+    ("live", "scan-live"),
     ("take", "take-photo"),
     ("choose", "choose-photo"),
     ("sample", "scan-sample"),
@@ -17,9 +18,9 @@ fn exercise<C: Component>(component: C, start: impl FnOnce(&mut C), finish: impl
     let mut ui = UiDriver::headless(component, Size::new(390.0, 540.0));
     assert_eq!(
         ui.node("status-label").text("text"),
-        Some("Choose an image")
+        Some("Scan live or choose an image")
     );
-    ui.click("take");
+    ui.click("live");
     ui.update(start);
     for (id, _) in ACTIONS {
         assert!(
@@ -46,6 +47,7 @@ fn actions_and_decode_result_match_in_both_backends() -> Result<(), Box<dyn std:
         move || actions.borrow_mut().push(name)
     };
     let mut aot = BarcodeReaderDemo::new();
+    aot.on_scan_live(record("scan-live"));
     aot.on_take_photo(record("take-photo"));
     aot.on_choose_photo(record("choose-photo"));
     aot.on_scan_sample(record("scan-sample"));

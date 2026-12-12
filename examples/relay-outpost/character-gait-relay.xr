@@ -1,0 +1,234 @@
+import { CharacterGait2D, CharacterGait3D } from "../../crates/xrack/ui/biped_gait.xr";
+import { FootPlantState } from "../../crates/xrack/ui/foot_plant.xr";
+import { PhysicsWorld2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { TwoBoneIK2D, TwoBoneIK3D } from "../../crates/xrack/ui/two_bone_ik.xr";
+import { Leg2D, Leg3D } from "biped-gait-relay.xr";
+
+struct WalkKey { action: string, key: string }
+
+export component CharacterGaitRelay inherits Window {
+    title: "XRack · Character Gait Relay";
+    width: 760px; height: 436px; background: #111c29;
+
+    in-out property <bool> running: false;
+    in-out property <bool> backwards: false;
+    out property <bool> flat-grounded <- planar-body.on-floor;
+    out property <bool> depth-grounded <- root.body > 0 && Physics3D.character-grounded(root.world, root.body);
+    out property <bool> flat-walking <- planar.walking;
+    out property <bool> depth-walking <- spatial.walking;
+    out property <float> flat-x <- planar-body.position.x / 100px;
+    out property <float> depth-x <- root.center.x;
+    out property <float> flat-height <- (160px - root.flat-anchor.y) / 100px;
+    out property <float> depth-height <- root.depth-anchor.y;
+    out property <float> flat-phase <- planar.phase;
+    out property <float> depth-phase <- spatial.phase;
+    out property <string> flat-state <- root.state-label(root.flat-grounded, planar.walking, planar.left.state, planar.right.state);
+    out property <string> depth-state <- root.state-label(root.depth-grounded, spatial.walking, spatial.left.state, spatial.right.state);
+    out property <int> flat-left-support <- planar.left.support;
+    out property <int> flat-right-support <- planar.right.support;
+    out property <int> depth-left-support <- spatial.left.support;
+    out property <int> depth-right-support <- spatial.right.support;
+
+    private property <bool> ready: false;
+    private property <bool> driving: false;
+    private property <bool> queued-jump: false;
+    private property <int> jump-seen: 0;
+    private property <int> body: 0;
+    private property <float> seconds: 1 / 60.0;
+    private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), root.seconds);
+    private property <point3d> center <- root.body > 0
+        ? Physics3D.position(root.world, root.body) : Point3D.new(0.65, 0.566, 0);
+    private property <point2d> flat-anchor <- Point2D.new(planar-body.position.x, planar-body.position.y + 56px);
+    private property <point2d> flat-hip <- Point2D.new(planar-body.position.x, planar-body.position.y - 39px);
+    private property <point3d> depth-anchor <- Point3D.new(root.center.x, root.center.y - 0.56, root.center.z);
+    private property <point3d> left-hip <- Point3D.new(root.center.x, root.center.y + 0.39, -0.13);
+    private property <point3d> right-hip <- Point3D.new(root.center.x, root.center.y + 0.39, 0.13);
+
+    planar-world := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    planar-body := TileCharacter2D {
+        map-columns: 12;
+        tile-width: 40px; tile-height: 20px;
+        tiles: [
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1,
+            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        ];
+        visible: false;
+        position: Point2D.new(65px, 104px);
+        body-width: 34px; body-height: 112px;
+        speed: 120px; gravity: 981px; jump-speed: 290px; step-height: 28px;
+    }
+
+    planar := CharacterGait2D {
+        world <- planar-world.physics-world; anchor <- root.flat-anchor; locomoting <- root.driving;
+        stride: 84px; sole-offset: 2px;
+    }
+    spatial := CharacterGait3D {
+        world <- root.world; anchor <- root.depth-anchor; locomoting <- root.driving;
+        stride: 0.84; step-width: 0.26; sole-offset: 0.02; min-travel: 0.00025; ignore-body <- root.body;
+    }
+
+    left2 := TwoBoneIK2D {
+        anchor <- root.flat-hip; target <- planar.left.position;
+        upper-length: 72px; lower-length: 65px; clockwise: false;
+    }
+    right2 := TwoBoneIK2D {
+        anchor <- root.flat-hip; target <- planar.right.position;
+        upper-length: 72px; lower-length: 65px; clockwise: false;
+    }
+    left3 := TwoBoneIK3D {
+        anchor <- root.left-hip; target <- spatial.left.position;
+        upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
+    }
+    right3 := TwoBoneIK3D {
+        anchor <- root.right-hip; target <- spatial.right.position;
+        upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
+    }
+
+    pure function state-label(grounded: bool, stepping: bool, left: FootPlantState, right: FootPlantState) -> string {
+        !grounded ? "Airborne" : stepping ? "Walking"
+            : left == FootPlantState::Planted && right == FootPlantState::Planted ? "Both feet planted" : "Seeking ground"
+    }
+
+    callback reset() -> bool => {
+        Physics3D.clear(planar-world.physics-world);
+        Physics3D.clear(root.world);
+        let ground2 = planar-world.add-box(Point2D.new(240px, 170px), Vector2D.new(480px, 20px), 0, 0.6, 0);
+        let deck2 = planar-world.add-box(Point2D.new(260px, 150px), Vector2D.new(120px, 20px), 0, 0.6, 0);
+        let ground3 = Physics3D.add-box(root.world, Point3D.new(2.4, -0.10, 0), Vector3D.new(4.8, 0.20, 2), 0, 0.6, 0);
+        let deck3 = Physics3D.add-box(root.world, Point3D.new(2.6, 0.10, 0), Vector3D.new(1.2, 0.20, 1.4), 0, 0.6, 0);
+        let near = Physics3D.add-box(root.world, Point3D.new(0.2, 0.8, 0), Vector3D.new(0.4, 1.6, 2), 0, 0.6, 0);
+        let far = Physics3D.add-box(root.world, Point3D.new(4.6, 0.8, 0), Vector3D.new(0.4, 1.6, 2), 0, 0.6, 0);
+        root.body = Physics3D.add-character(root.world, Point3D.new(0.65, 0.566, 0), 0.17, 0.78);
+        let options = Physics3D.set-character-options(root.world, root.body, 0.28, 0.24, 45, 0);
+        planar-body.position = Point2D.new(65px, 104px);
+        planar-body.velocity = Vector2D.new(0px, 0px);
+        root.running = false;
+        root.backwards = false;
+        root.driving = false;
+        root.queued-jump = false;
+        root.ready = ground2 > 0 && deck2 > 0 && ground3 > 0 && deck3 > 0 && near > 0 && far > 0
+            && root.body > 0 && options;
+        if root.ready {
+            for frame in 6 {
+                planar-body.step(root.seconds, 0, false);
+                Physics3D.step(root.world);
+            }
+            planar.reset(root.flat-grounded);
+            spatial.reset(root.depth-grounded);
+        }
+        root.ready
+    }
+
+    callback tick(axis: float, jump: bool) -> bool => {
+        let valid = root.ready && Math.is-finite(axis);
+        let direction = Math.clamp(axis, -1, 1);
+        let moved = valid && Physics3D.set-character-movement(root.world, root.body, Vector3D.new(1.2 * direction, 0, 0));
+        if moved {
+            root.driving = direction != 0;
+            planar-body.step(root.seconds, direction, jump);
+            if jump && root.depth-grounded { Physics3D.jump-character(root.world, root.body, 2.9); }
+            Physics3D.step(root.world);
+            planar.observe(root.flat-grounded, Vector2D.new(0px, 0px));
+            spatial.observe(root.depth-grounded, Vector3D.new(0, 0, 0));
+        }
+        moved
+    }
+
+    clock := GameClock {
+        running <- !root.ready || root.running || root.driving || root.queued-jump
+            || keys.action-axis("left", "right") != 0 || keys.action-press-count("jump") != root.jump-seen
+            || !root.flat-grounded || !root.depth-grounded;
+        step(delta, elapsed, tick) => {
+            if !root.ready { root.reset(); }
+            else {
+                let key-axis = keys.action-axis("left", "right");
+                let jump = keys.action-press-count("jump");
+                root.tick(key-axis != 0 ? key-axis : root.running ? (root.backwards ? -1 : 1) : 0,
+                    root.queued-jump || jump != root.jump-seen);
+                root.jump-seen = jump;
+                root.queued-jump = false;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- walk-button;
+        game-actions: [
+            WalkKey { action: "left", key: "a" }, WalkKey { action: "left", key: "ArrowLeft" },
+            WalkKey { action: "right", key: "d" }, WalkKey { action: "right", key: "ArrowRight" },
+            WalkKey { action: "jump", key: "Space" }, WalkKey { action: "jump", key: " " },
+        ];
+
+        Text { x: 20px; y: 12px; text: "Character Gait Relay"; font-size: 28px; color: #ecf5ff; }
+        Text { x: 20px; y: 54px; text: "Walk with A / D or the arrow keys. Press Space to jump."; color: #a7c0d7; }
+
+        Rectangle {
+            x: 20px; y: 86px; width: 348px; height: 258px; background: #1a2f43; border-radius: 9px;
+            Text { x: 13px; y: 8px; text: "2D TILE CHARACTER"; font-size: 13px; color: #9ec6dc; }
+            Text {
+                x: 13px; y: 33px; color: #d5e9f8;
+                text <- Strings.format("2D {}  ·  x {} m", root.flat-state, Math.round(root.flat-x * 100) / 100.0);
+            }
+            Rectangle { x: 13px; y: 226px; width: 297.6px; height: 12.4px; background: #345568; border-radius: 2px; }
+            Rectangle { x: 137px; y: 213.6px; width: 74.4px; height: 12.4px; background: #526f86; border-radius: 2px; }
+            Rectangle { x: 13px; y: 127px; width: 24.8px; height: 99px; background: #526f86; border-radius: 2px; }
+            Rectangle { x: 285.8px; y: 127px; width: 24.8px; height: 99px; background: #526f86; border-radius: 2px; }
+            Rectangle {
+                x <- 13px + root.flat-hip.x * 0.62 - 11px;
+                y <- 126.8px + root.flat-hip.y * 0.62 - 12px;
+                width: 22px; height: 16px; background: #a9c7d8; border-radius: 5px;
+            }
+            Leg2D { origin: Point2D.new(13px, 126.8px); hip <- root.flat-hip; pose <- left2.pose; tone: #e6a757; }
+            Leg2D { origin: Point2D.new(13px, 126.8px); hip <- root.flat-hip; pose <- right2.pose; tone: #71d5b4; }
+        }
+        SceneView3D {
+            x: 388px; y: 86px; width: 352px; height: 258px; camera: "eye";
+            scene-background: #1a2f43; ambient-intensity: 0.85; scene-tone-map: none;
+            eye := Camera3D {
+                position: Point3D.new(2.45, 2.2, 7);
+                look-at-point: Point3D.new(2.35, 0.7, 0);
+                orthographic-height: 3.8;
+            }
+            Light3D { kind: "directional"; intensity: 1.1; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45)); }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(2.4, -0.10, 0); scale: Vector3D.new(4.8, 0.2, 2); color: #345568; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(2.6, 0.10, 0); scale: Vector3D.new(1.2, 0.2, 1.4); color: #526f86; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0.2, 0.8, 0); scale: Vector3D.new(0.4, 1.6, 2); color: #526f86; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(4.6, 0.8, 0); scale: Vector3D.new(0.4, 1.6, 2); color: #526f86; }
+            Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(root.center.x, root.center.y + 0.50, 0);
+                scale: Vector3D.new(0.31, 0.27, 0.40); color: #a9c7d8;
+            }
+            Leg3D { hip <- root.left-hip; pose <- left3.pose; tone: #e6a757; }
+            Leg3D { hip <- root.right-hip; pose <- right3.pose; tone: #71d5b4; }
+        }
+        Text { x: 401px; y: 94px; text: "3D CAPSULE CHARACTER"; font-size: 13px; color: #9ec6dc; }
+        Text {
+            x: 401px; y: 119px; color: #d5e9f8;
+            text <- Strings.format("3D {}  ·  x {} m", root.depth-state, Math.round(root.depth-x * 100) / 100.0);
+        }
+
+        walk-button := Button {
+            x: 20px; y: 372px; width: 151px; height: 38px;
+            text <- root.running ? "Stop" : "Walk"; clicked => { root.running = !root.running; }
+        }
+        direction-button := Button {
+            x: 183px; y: 372px; width: 151px; height: 38px;
+            text <- root.backwards ? "Direction ←" : "Direction →"; clicked => { root.backwards = !root.backwards; }
+        }
+        jump-button := Button {
+            x: 346px; y: 372px; width: 134px; height: 38px;
+            text: "Jump"; clicked => { root.queued-jump = true; }
+        }
+        reset-button := Button {
+            x: 492px; y: 372px; width: 132px; height: 38px;
+            text: "Reset"; clicked => { root.reset(); }
+        }
+    }
+}

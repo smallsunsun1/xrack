@@ -12,6 +12,7 @@ const MAX_SUBSTEPS: i64 = 128;
 pub(super) struct PhysicsClock {
     timestep: f64,
     committed_steps: u64,
+    completed_batches: i64,
     fraction: f64,
     alpha: f64,
     dropped_time: f64,
@@ -26,6 +27,7 @@ impl PhysicsClock {
         Self {
             timestep,
             committed_steps: 0,
+            completed_batches: 0,
             fraction: 0.0,
             alpha: 1.0,
             dropped_time: 0.0,
@@ -82,6 +84,7 @@ impl PhysicsClock {
 
     fn commit(&mut self, steps: u32) {
         self.committed_steps = self.committed_steps.saturating_add(u64::from(steps));
+        self.completed_batches = self.completed_batches.saturating_add(1);
         self.changed = true;
     }
 }
@@ -192,6 +195,11 @@ impl PhysicsWorld3D {
         self.read_clock(|clock| i64::try_from(clock.committed_steps).unwrap_or(i64::MAX))
     }
 
+    /// Identify the latest completed step batch. Clearing this world keeps the sequence.
+    pub fn step_batch_id(&self) -> i64 {
+        self.read_clock(|clock| clock.completed_batches)
+    }
+
     pub fn simulation_time(&self) -> f64 {
         self.read_clock(|clock| clock.committed_steps as f64 * clock.timestep)
     }
@@ -283,7 +291,7 @@ impl Simulation {
         self.triggers.begin_batch();
         self.contact_events.begin_batch(&mut self.transitions);
         self.broken_joints.clear();
-        self.clear_character_reports();
+        self.begin_character_batch();
         let report_contacts = self.transitions.has_body_contact_listener();
         let mut report_offset = 0;
         for _ in 0..steps {
@@ -349,6 +357,23 @@ mod tests {
         assert!(body > 0);
         assert!(world.set_linear_velocity(body, Vector3D::new(2.0, 0.0, 0.0)));
         (world, body)
+    }
+
+    #[test]
+    fn batch_id_identifies_completed_batches_across_world_clear() {
+        let (world, _) = moving_world(0.1);
+        assert_eq!(world.step_batch_id(), 0);
+        assert_eq!(world.advance(0.035, 5), 0);
+        assert_eq!(world.step_batch_id(), 0);
+        assert_eq!(world.advance(0.265, 5), 3);
+        assert_eq!(world.step_count(), 3);
+        assert_eq!(world.step_batch_id(), 1);
+        assert!(world.clear());
+        assert_eq!(world.step_count(), 0);
+        assert_eq!(world.step_batch_id(), 1);
+        assert!(world.step());
+        assert_eq!(world.step_count(), 1);
+        assert_eq!(world.step_batch_id(), 2);
     }
 
     #[test]

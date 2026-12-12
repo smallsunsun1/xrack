@@ -69,6 +69,10 @@ Open `examples/beacon-relay/outpost-traverse.xr` to try **Save Game…** and **O
 
 ### Stage files
 
+Use **XRack: Create 2D/3D Game Project…** to open Switchyard as a new project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
+
+Add `// xrack: play "./game.xr" GameLevel` to an `.xrstage` file to preview its draft through an exported game component. Follow the relative file link to edit the game. The component receives the draft as `stage-text` and implements `load-stage() -> bool` and `reload-stage(contents: string) -> bool`. Return `false` to keep the current run, with an optional `stage-error` string for feedback.
+
 Open `examples/beacon-relay/marker-workshop.xr` in Live Preview. Use **Open Stage…** to load an `.xrstage` file, edit the map, and choose **Save Stage…**. The native Marker Workshop can open the same file. If the selected file has unsaved editor changes, opening uses the draft and saving requires you to resolve the changes first.
 
 The root component exposes `import-stage(contents: string) -> bool` and `export-stage() -> string`. VS Code chooses the path and handles UTF-8 text up to 1 MiB, while the component validates and applies the level.

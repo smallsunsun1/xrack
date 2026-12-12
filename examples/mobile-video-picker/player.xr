@@ -4,16 +4,32 @@ export component LibraryVideo inherits Window {
     title: "Video from Photos";
     in property <string> video-source: "";
     in property <bool> picking: false;
+    in property <bool> saving: false;
     in property <string> selection-status: "Choose a video";
     callback choose-video();
+    callback record-video();
+    callback save-video();
 
     VerticalLayout {
         padding: 16px;
         spacing: 12px;
-        choose := Button {
-            text: "Choose video";
-            enabled <- !root.picking;
-            clicked => { root.choose-video(); }
+        HorizontalLayout {
+            spacing: 12px;
+            choose := Button {
+                text: "Choose video";
+                enabled <- !root.picking && !root.saving;
+                clicked => { root.choose-video(); }
+            }
+            record := Button {
+                text: "Record video";
+                enabled <- !root.picking && !root.saving;
+                clicked => { root.record-video(); }
+            }
+            save := Button {
+                text: "Save copy";
+                enabled <- player.ready && !root.picking && !root.saving;
+                clicked => { root.save-video(); }
+            }
         }
         status := Label {
             text <- root.selection-status;
@@ -27,8 +43,10 @@ export component LibraryVideo inherits Window {
         }
         media-status := Label {
             text <- player.error != "" ? player.error
+                : player.audio-error != "" ? player.audio-error
                 : player.playing ? "Playing video"
-                : player.ready ? (player.position >= 1.25 ? "Seek complete" : "Video ready") : "";
+                : player.ready ? (player.position >= 1.25 ? "Seek complete"
+                    : player.has-audio ? "Video ready" : "Video ready without audio") : "";
             wrap: word-wrap;
         }
         position := Slider {

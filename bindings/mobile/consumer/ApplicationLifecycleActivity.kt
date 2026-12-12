@@ -42,7 +42,7 @@ class ApplicationLifecycleActivity : Activity() {
         scope.launch {
             var activations = 0L
             lifecycle.state.collect { state ->
-                view.setValue("application-state", XRackValue.String(state.name))
+                view.setValue("native-state", XRackValue.String(state.name))
                 when (state) {
                     XRackApplicationState.Active -> {
                         activations += 1

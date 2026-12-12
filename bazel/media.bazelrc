@@ -31,6 +31,11 @@ build:media --@ffmpeg//:enable_rawvideo_decoder=true
 build:media --@ffmpeg//:enable_mov_demuxer=true
 build:media --@ffmpeg//:enable_h264_decoder=true
 build:media --@ffmpeg//:enable_h264_parser=true
+build:media --@ffmpeg//:enable_hevc_decoder=true
+build:media --@ffmpeg//:enable_hevc_parser=true
 build:media --@ffmpeg//:enable_aac_decoder=true
 build:media --@ffmpeg//:enable_aac_parser=true
+# Android camera apps can record AMR audio in MP4 files.
+build:media --@ffmpeg//:enable_amrnb_decoder=true
+build:media --@ffmpeg//:enable_amrwb_decoder=true
 build:media --@ffmpeg//:enable_mpeg4_decoder=true

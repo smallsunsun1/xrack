@@ -1,0 +1,443 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "XRack Root Motion Relay"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "Locomotion",
+      "children": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "name": "Cargo pod",
+      "mesh": 0,
+      "translation": [
+        0,
+        0.12,
+        0
+      ],
+      "scale": [
+        1.35,
+        0.64,
+        0.85
+      ]
+    },
+    {
+      "name": "Drive chassis",
+      "mesh": 1,
+      "translation": [
+        0,
+        -0.24,
+        0
+      ],
+      "scale": [
+        1.2,
+        0.24,
+        0.75
+      ]
+    },
+    {
+      "name": "Status strip",
+      "mesh": 2,
+      "translation": [
+        0,
+        0.18,
+        0.433
+      ],
+      "scale": [
+        0.98,
+        0.15,
+        0.018
+      ]
+    },
+    {
+      "name": "Beacon",
+      "mesh": 2,
+      "translation": [
+        0.37,
+        0.48,
+        0
+      ],
+      "scale": [
+        0.15,
+        0.15,
+        0.19
+      ]
+    },
+    {
+      "name": "Cap",
+      "mesh": 1,
+      "translation": [
+        -0.17,
+        0.47,
+        0
+      ],
+      "scale": [
+        0.45,
+        0.12,
+        0.59
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1
+          },
+          "indices": 2,
+          "material": 0
+        }
+      ]
+    },
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1
+          },
+          "indices": 2,
+          "material": 1
+        }
+      ]
+    },
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1
+          },
+          "indices": 2,
+          "material": 2
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "Amber shell",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.9,
+          0.61,
+          0.24,
+          1
+        ],
+        "metallicFactor": 0.12,
+        "roughnessFactor": 0.7
+      }
+    },
+    {
+      "name": "Slate chassis",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.1,
+          0.18,
+          0.25,
+          1
+        ],
+        "metallicFactor": 0.12,
+        "roughnessFactor": 0.7
+      }
+    },
+    {
+      "name": "Mint signal",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.23,
+          0.81,
+          0.64,
+          1
+        ],
+        "metallicFactor": 0.12,
+        "roughnessFactor": 0.7
+      }
+    }
+  ],
+  "animations": [
+    {
+      "name": "Walk",
+      "samplers": [
+        {
+          "input": 3,
+          "output": 4,
+          "interpolation": "LINEAR"
+        },
+        {
+          "input": 3,
+          "output": 5,
+          "interpolation": "LINEAR"
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 0,
+            "path": "translation"
+          }
+        },
+        {
+          "sampler": 1,
+          "target": {
+            "node": 1,
+            "path": "rotation"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Run",
+      "samplers": [
+        {
+          "input": 6,
+          "output": 7,
+          "interpolation": "LINEAR"
+        },
+        {
+          "input": 6,
+          "output": 8,
+          "interpolation": "LINEAR"
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 0,
+            "path": "translation"
+          }
+        },
+        {
+          "sampler": 1,
+          "target": {
+            "node": 1,
+            "path": "rotation"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Turn",
+      "samplers": [
+        {
+          "input": 9,
+          "output": 10,
+          "interpolation": "LINEAR"
+        },
+        {
+          "input": 9,
+          "output": 11,
+          "interpolation": "LINEAR"
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 0,
+            "path": "translation"
+          }
+        },
+        {
+          "sampler": 1,
+          "target": {
+            "node": 0,
+            "path": "rotation"
+          }
+        }
+      ]
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3",
+      "min": [
+        -0.5,
+        -0.5,
+        -0.5
+      ],
+      "max": [
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5123,
+      "count": 36,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 5,
+      "type": "SCALAR",
+      "min": [
+        0.0
+      ],
+      "max": [
+        1.0
+      ]
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 5,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 5,
+      "componentType": 5126,
+      "count": 5,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 6,
+      "componentType": 5126,
+      "count": 5,
+      "type": "SCALAR",
+      "min": [
+        0.0
+      ],
+      "max": [
+        0.75
+      ]
+    },
+    {
+      "bufferView": 7,
+      "componentType": 5126,
+      "count": 5,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 8,
+      "componentType": 5126,
+      "count": 5,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 9,
+      "componentType": 5126,
+      "count": 5,
+      "type": "SCALAR",
+      "min": [
+        0.0
+      ],
+      "max": [
+        0.75
+      ]
+    },
+    {
+      "bufferView": 10,
+      "componentType": 5126,
+      "count": 5,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 11,
+      "componentType": 5126,
+      "count": 5,
+      "type": "VEC4"
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 288,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 288,
+      "byteLength": 288,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 576,
+      "byteLength": 72,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 648,
+      "byteLength": 20
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 668,
+      "byteLength": 60
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 728,
+      "byteLength": 80
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 808,
+      "byteLength": 20
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 828,
+      "byteLength": 60
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 888,
+      "byteLength": 80
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 968,
+      "byteLength": 20
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 988,
+      "byteLength": 60
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1048,
+      "byteLength": 80
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 1128,
+      "uri": "data:application/octet-stream;base64,AAAAvwAAAL8AAAA/AAAAPwAAAL8AAAA/AAAAPwAAAD8AAAA/AAAAvwAAAD8AAAA/AAAAPwAAAL8AAAC/AAAAvwAAAL8AAAC/AAAAvwAAAD8AAAC/AAAAPwAAAD8AAAC/AAAAPwAAAL8AAAA/AAAAPwAAAL8AAAC/AAAAPwAAAD8AAAC/AAAAPwAAAD8AAAA/AAAAvwAAAL8AAAC/AAAAvwAAAL8AAAA/AAAAvwAAAD8AAAA/AAAAvwAAAD8AAAC/AAAAvwAAAD8AAAA/AAAAPwAAAD8AAAA/AAAAPwAAAD8AAAC/AAAAvwAAAD8AAAC/AAAAvwAAAL8AAAC/AAAAPwAAAL8AAAC/AAAAPwAAAL8AAAA/AAAAvwAAAL8AAAA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAABAAIAAAACAAMABAAFAAYABAAGAAcACAAJAAoACAAKAAsADAANAA4ADAAOAA8AEAARABIAEAASABMAFAAVABYAFAAWABcAAAAAAAAAgD4AAAA/AABAPwAAgD8AAAAAAAAAAAAAAAAAAAA/j8L1PQAAAAAAAIA/AAAAAAAAAAAAAMA/j8L1PQAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAADRnHU9Eop/PwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAANGcdb0Sin8/AAAAAAAAAAAAAAAAAACAPwAAAAAAAEA+AADAPgAAED8AAEA/AACAQAAAAAAAAAAAAACgQK5HYT4AAAAAAADAQAAAAAAAAAAAAADgQK5HYT4AAAAAAAAAQQAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAd1X/PasAfj8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAB3Vf+9qwB+PwAAAAAAAAAAAAAAAAAAgD8AAAAAAABAPgAAwD4AABA/AABAPwAAAEEAAAAAAAAAAHysA0HD0JA92xI7vcnJBkHNzMw9H/QzvofeCEHD0JA9wKO9vpqZCUFP6GEjmpkZvwAAAAAAAAAAAAAAgAAAgD+VfH89O15HPh9HS7yhkno/Rw+qPRMkwz7O4Qy9UY5rP1SXWD0l8A0/uLgQveNsVD9CxA8j8wQ1P0LED6PzBDU/"
+    }
+  ]
+}

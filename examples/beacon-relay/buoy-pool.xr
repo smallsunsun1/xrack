@@ -1,4 +1,5 @@
-import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSlot }
+import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSensors, GameSpawnSensorVolume,
+    GameSpawnSlot, GameSpawnSnapshot, GameSpawnSnapshotRow, SpawnSensorShape, SpawnSensorSpace }
     from "../../crates/xrack/ui/spawn_pool.xr";
 
 struct BuoyPart {
@@ -19,10 +20,30 @@ export component BuoyPool inherits Window {
     out property <int> expired: 0;
     out property <GameSpawnHandle> latest <- root.current;
     out property <bool> selected <- root.current-buoy.active;
+    out property <bool> checkpoint-ready;
+    out property <bool> sensors-ready: true;
+    out property <int> flat-sensor <- flat-sensors.sensor(root.current);
+    out property <int> depth-sensor <- depth-sensors.sensor(root.current);
+    out property <int> flat-entries;
+    out property <int> flat-exits;
+    out property <int> depth-entries;
+    out property <int> depth-exits;
+    out property <int> sensor-mode;
+    out property <bool> probe-filtered;
     out property <string> message: "Reserve slots to start the survey.";
     out property <scenemodel3d> buoys <- Scene3D.repeat-rows(root.buoy-kit, pool.slots);
     private property <GameSpawnHandle> current: GameSpawnHandle { slot: -1, ticket: 0 };
     private property <GameSpawnSlot> current-buoy <- pool.get(root.current);
+    private property <GameSpawnSnapshot> checkpoint;
+    private property <int> checkpoint-selection: -1;
+    private property <int> checkpoint-expired: 0;
+    private property <int> checkpoint-sensor-mode;
+    private property <bool> checkpoint-probe-filtered;
+    private property <physicsworld3d> flat-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <physicsworld3d> depth-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <int> flat-probe;
+    private property <int> depth-probe;
+    private property <bool> scanning;
     private property <scenemodel3d> buoy-kit <- Scene3D.fragment([
         BuoyPart { id: "body", parent: "", mesh: "primitive:box", color: #48b3a3,
             x: 0, y: 0.11, z: 0, scale-x: 0.78, scale-y: 0.24, scale-z: 0.65, yaw: 0, pitch: 0, roll: 0 },
@@ -31,6 +52,45 @@ export component BuoyPool inherits Window {
     ]);
 
     pool := GameSpawnPool {}
+    flat-sensors := GameSpawnSensors {
+        world: root.flat-world; group: "buoys"; slots: pool.slots;
+        space: SpawnSensorSpace::Planar;
+        volume-for(slot) => { root.sensor-volume(false) }
+        changed(event) => {
+            if event.body == root.flat-probe {
+                if event.entering { root.flat-entries += 1; }
+                else { root.flat-exits += 1; }
+            }
+        }
+    }
+    depth-sensors := GameSpawnSensors {
+        world: root.depth-world; group: "buoys"; slots: pool.slots;
+        volume-for(slot) => { root.sensor-volume(true) }
+        changed(event) => {
+            if event.body == root.depth-probe {
+                if event.entering { root.depth-entries += 1; }
+                else { root.depth-exits += 1; }
+            }
+        }
+    }
+
+    pure function sensor-volume(spatial: bool) -> GameSpawnSensorVolume {
+        let diameter = spatial ? 0.8 : 0.32;
+        let box-size = spatial ? Vector3D.new(1.7, 0.22, 0.5) : Vector3D.new(0.64, 0.20, 0.16);
+        let axis = spatial ? Vector3D.new(0, 1, 0) : Vector3D.new(0, 0, 1);
+        GameSpawnSensorVolume {
+            shape: root.sensor-mode == 0 ? SpawnSensorShape::Sphere : SpawnSensorShape::Box,
+            size: root.sensor-mode == 0 ? Vector3D.new(diameter, diameter, diameter) : box-size,
+            orientation: Quaternion3D.from-axis-angle(axis, root.sensor-mode == 2 ? 90 : 0),
+            collision-layer: 4, collision-mask: root.probe-filtered ? 1 : 4294967295,
+        }
+    }
+
+    callback sync-sensors() => {
+        let flat = flat-sensors.sync();
+        let depth = depth-sensors.sync();
+        root.sensors-ready = flat && depth;
+    }
 
     pure function pose(x: float, z: float) -> GameSpawnPose {
         GameSpawnPose { center: Point2D.new(170px + x * 39px, 122px + z * 39px), position: Point3D.new(x, 0, z),
@@ -49,6 +109,7 @@ export component BuoyPool inherits Window {
         let handle = pool.spawn(GameSpawnRequest { kind: kind, pose: root.pose(x, z), lifetime: lifetime });
         if handle.ticket > 0 {
             root.current = handle;
+            root.sync-sensors();
             root.message = "Deployed slot " + handle.slot + " · ticket " + handle.ticket;
         } else { root.message = "Cannot deploy another buoy."; }
         handle.ticket > 0
@@ -56,13 +117,18 @@ export component BuoyPool inherits Window {
 
     callback tow(slot: int, ticket: int, x: float, z: float) -> bool;
     tow(slot, ticket, x, z) => {
-        pool.move(GameSpawnHandle { slot: slot, ticket: ticket }, root.pose(x, z))
+        let moved = pool.move(GameSpawnHandle { slot: slot, ticket: ticket }, root.pose(x, z));
+        if moved { root.sync-sensors(); }
+        moved
     }
 
     callback recover(slot: int, ticket: int) -> bool;
     recover(slot, ticket) => {
         let accepted = pool.release(GameSpawnHandle { slot: slot, ticket: ticket });
-        if accepted { root.message = "Recovered slot " + slot; }
+        if accepted {
+            root.sync-sensors();
+            root.message = "Recovered slot " + slot;
+        }
         accepted
     }
 
@@ -71,13 +137,86 @@ export component BuoyPool inherits Window {
         let expired = pool.advance(ticks);
         let count = Model.count(expired);
         if count > 0 {
+            root.sync-sensors();
             root.expired += count;
             root.message = "Expired " + count + " · reclaimed " + root.expired;
         }
+        if root.flat-probe > 0 && root.depth-probe > 0 && ticks > 0 { root.step-sensors(); }
     }
 
     callback recall() -> int;
-    recall => { pool.clear() }
+    recall => {
+        let count = pool.clear();
+        if count > 0 { root.sync-sensors(); }
+        count
+    }
+
+    callback save-checkpoint() => {
+        root.checkpoint = pool.snapshot();
+        root.checkpoint-selection = root.selected ? root.latest.slot : -1;
+        root.checkpoint-expired = root.expired;
+        root.checkpoint-sensor-mode = root.sensor-mode;
+        root.checkpoint-probe-filtered = root.probe-filtered;
+        root.checkpoint-ready = true;
+        root.message = "Saved survey at tick " + root.clock + ".";
+    }
+
+    callback restore-checkpoint() -> bool => {
+        let restored = root.checkpoint-ready && pool.restore(root.checkpoint);
+        if restored {
+            root.sensor-mode = root.checkpoint-sensor-mode;
+            root.probe-filtered = root.checkpoint-probe-filtered;
+            root.sync-sensors();
+            root.current = pool.handle-at(root.checkpoint-selection);
+            root.expired = root.checkpoint-expired;
+            root.message = "Restored survey at tick " + root.clock + ".";
+        }
+        restored
+    }
+
+    callback detect-buoy(x: float, z: float, spatial: bool) -> int => {
+        let pose = root.pose(x, z);
+        let hit = spatial
+            ? Physics3D.ray-cast(root.depth-world, Point3D.new(x, -2, z), Vector3D.new(0, 1, 0), 4, 4294967295, 0, true)
+            : Physics3D.ray-cast(root.flat-world, Point3D.new(pose.center.x / 100px, pose.center.y / 100px, -2),
+                Vector3D.new(0, 0, 1), 4, 4294967295, 0, true);
+        hit.body
+    }
+
+    callback place-probe(world: physicsworld3d, body: int, position: point3d) -> int => {
+        if body > 0 { Physics3D.reset-body(world, body, position, Vector3D.new(0, 0, 0)); }
+        let handle = body > 0 ? body : Physics3D.add-sphere(world, position, 0.06, 1, 0, 0);
+        if body == 0 && handle > 0 { Physics3D.set-collision-filter(world, handle, 1, 0); }
+        handle
+    }
+
+    callback step-sensors() => {
+        if Physics3D.step(root.flat-world) { flat-sensors.deliver(); }
+        if Physics3D.step(root.depth-world) { depth-sensors.deliver(); }
+    }
+
+    callback toggle-scan() => {
+        let center = root.current-buoy;
+        let flat = root.scanning ? Point3D.new(-10, 0, 0)
+            : Point3D.new(center.center.x / 100px, center.center.y / 100px, 0);
+        let depth = root.scanning ? Point3D.new(-10, 0, 0) : center.position;
+        root.flat-probe = root.place-probe(root.flat-world, root.flat-probe, flat);
+        root.depth-probe = root.place-probe(root.depth-world, root.depth-probe, depth);
+        root.scanning = !root.scanning;
+        root.step-sensors();
+    }
+
+    callback cycle-sensor() => {
+        root.sensor-mode = (root.sensor-mode + 1) % 3;
+        root.sync-sensors();
+        if root.scanning { root.step-sensors(); }
+    }
+
+    callback toggle-probe-filter() => {
+        root.probe-filtered = !root.probe-filtered;
+        root.sync-sensors();
+        if root.scanning { root.step-sensors(); }
+    }
 
     expiry-clock := GameClock {
         running <- root.automatic && pool.active-count > 0;
@@ -87,14 +226,51 @@ export component BuoyPool inherits Window {
     }
 
     Text { x: 22px; y: 18px; text: "Buoy Pool"; font-size: 28px; color: #f0f9f7; }
-    Text { x: 22px; y: 57px; text: "2D SENSOR MAP"; font-size: 12px; color: #a4c8c8; }
-    Text { x: 393px; y: 57px; text: "3D SURVEY"; font-size: 12px; color: #a4c8c8; }
+    Text {
+        x: 207px; y: 29px; width: 190px; horizontal-alignment: right;
+        color: #a4c8c8;
+        text <- root.sensors-ready ? "Sensors synchronized" : "Sensor sync failed";
+    }
+    volume-button := Button {
+        x: 410px; y: 20px; width: 107px; height: 34px;
+        text <- root.sensor-mode == 0 ? "Sphere" : root.sensor-mode == 1 ? "Box" : "Box · 90°";
+        enabled <- root.active-count > 0;
+        clicked => { root.cycle-sensor(); }
+    }
+    filter-button := Button {
+        x: 524px; y: 20px; width: 114px; height: 34px;
+        text <- root.probe-filtered ? "Mask on" : "Mask off";
+        enabled <- root.active-count > 0;
+        clicked => { root.toggle-probe-filter(); }
+    }
+    scan-button := Button {
+        x: 645px; y: 20px; width: 101px; height: 34px;
+        text <- root.scanning ? "Withdraw" : "Scan buoy";
+        enabled <- root.selected || root.scanning;
+        clicked => { root.toggle-scan(); }
+    }
+    Text {
+        x: 22px; y: 57px; font-size: 12px; color: #a4c8c8;
+        text <- Strings.format("2D SENSOR MAP  ·  {} entered  {} exited", root.flat-entries, root.flat-exits);
+    }
+    Text {
+        x: 393px; y: 57px; font-size: 12px; color: #a4c8c8;
+        text <- Strings.format("3D SURVEY  ·  {} entered  {} exited", root.depth-entries, root.depth-exits);
+    }
 
     map := Camera2D {
         x: 22px; y: 79px; width: 353px; height: 250px; background: #1d3d46;
         center: Point2D.new(170px, 122px);
         for line in 12: Rectangle { x <- line * 34px; y: -8px; width: 1px; height: 274px; background: #3a5860; }
         for line in 9: Rectangle { x: -8px; y <- line * 34px; width: 364px; height: 1px; background: #3a5860; }
+        for buoy in pool.slots: Rectangle {
+            visible <- buoy.active && root.sensor-mode > 0;
+            width <- root.sensor-mode == 1 ? 64px : 20px;
+            height <- root.sensor-mode == 1 ? 20px : 64px;
+            x <- buoy.center.x - (root.sensor-mode == 1 ? 32px : 10px);
+            y <- buoy.center.y - (root.sensor-mode == 1 ? 10px : 32px);
+            border-color: #86cbd6; border-width: 1px;
+        }
         for buoy in pool.slots: Rectangle {
             x <- buoy.center.x - 16px; y <- buoy.center.y - 16px;
             width: 32px; height: 32px; border-radius: 16px;
@@ -110,6 +286,7 @@ export component BuoyPool inherits Window {
     water := SceneView3D {
         x: 393px; y: 79px; width: 353px; height: 250px; scene-background: #1d3d46;
         camera: "eye"; model <- root.buoys;
+        physics-world <- root.depth-world; physics-debug <- root.sensor-mode > 0;
         eye := Camera3D { position: Point3D.new(1, 5.3, 8); look-at-point: Point3D.new(0, 0, 0); field-of-view: 44; }
         Light3D {
             kind: "directional"; intensity: 2.2;
@@ -123,29 +300,163 @@ export component BuoyPool inherits Window {
 
     status := Text {
         x: 22px; y: 347px; width: 725px; height: 23px; color: #cce9e5;
-        text <- root.active-count + " / " + root.capacity + " active · " + root.message;
+        text <- root.active-count + " / " + root.capacity + " active · Tick " + root.clock + " · " + root.message;
     }
     reserve-button := Button {
-        x: 22px; y: 386px; width: 119px; height: 38px; text: "Reserve 4";
+        x: 22px; y: 386px; width: 103px; height: 38px; text: "Reserve 4";
         enabled <- root.capacity < 4; clicked => { root.reserve(4); }
     }
     deploy-button := Button {
-        x: 149px; y: 386px; width: 120px; height: 38px; text: "Deploy buoy";
+        x: 132px; y: 386px; width: 99px; height: 38px; text: "Deploy";
         enabled <- pool.available > 0;
         clicked => { root.deploy("survey", -2.5 + root.active-count * 1.65, 0, 120); }
     }
     tow-button := Button {
-        x: 277px; y: 386px; width: 120px; height: 38px; text: "Tow buoy";
+        x: 238px; y: 386px; width: 92px; height: 38px; text: "Tow";
         enabled <- root.selected;
         clicked => { let buoy = pool.get(root.current); root.tow(buoy.slot, buoy.ticket, buoy.position.x, -1.6); }
     }
     recover-button := Button {
-        x: 405px; y: 386px; width: 138px; height: 38px; text: "Recover buoy";
+        x: 337px; y: 386px; width: 102px; height: 38px; text: "Recover";
         enabled <- root.selected; clicked => { root.recover(root.latest.slot, root.latest.ticket); }
     }
+    save-button := Button {
+        x: 446px; y: 386px; width: 92px; height: 38px; text: "Save";
+        enabled <- root.capacity > 0;
+        clicked => { root.save-checkpoint(); }
+    }
+    restore-button := Button {
+        x: 545px; y: 386px; width: 93px; height: 38px; text: "Restore";
+        enabled <- root.checkpoint-ready;
+        clicked => { root.restore-checkpoint(); }
+    }
     clear-button := Button {
-        x: 624px; y: 386px; width: 122px; height: 38px; text: "Recall all";
+        x: 645px; y: 386px; width: 101px; height: 38px; text: "Recall all";
         enabled <- root.active-count > 0;
         clicked => { let recalled = root.recall(); root.message = "Recalled " + recalled; }
+    }
+}
+
+export component SpawnSnapshotProbe inherits Window {
+    pool := GameSpawnPool {}
+    private property <GameSpawnSnapshotRow> empty-row;
+    private property <GameSpawnPose> origin;
+    out property <int> active-count <- pool.active-count;
+    out property <int> clock <- pool.tick;
+    private property <GameSpawnHandle> handle <- pool.handle-at(0);
+    out property <int> ticket <- root.handle.ticket;
+
+    callback prepare() => {
+        pool.reserve(3);
+        pool.spawn(GameSpawnRequest { kind: "probe", pose: root.origin, lifetime: 8 });
+        pool.advance(3);
+    }
+
+    callback restore-with-free(free: [int]) -> bool => {
+        let original = pool.snapshot();
+        pool.restore(GameSpawnSnapshot { free: free, ..original })
+    }
+
+    callback restore-with-row(deadline: int, x: float) -> bool => {
+        let original = pool.snapshot();
+        let row = GameSpawnSnapshotRow {
+            kind: "probe", deadline: deadline, pose: GameSpawnPose { position: Point3D.new(x, 0, 0), ..root.origin },
+        };
+        pool.restore(GameSpawnSnapshot { rows: [row, root.empty-row, root.empty-row], ..original })
+    }
+}
+
+struct GroupProbeShape { shape: string, size: vector3d }
+struct GroupProbeBody { id: string, body-kind: string, position: point3d, shapes: [GroupProbeShape] }
+struct GroupProbeJoint {
+    id: string, joint-kind: string, first: string, second: string, first-anchor: point3d, second-anchor: point3d,
+}
+
+export component PhysicsGroupProbe inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <[GroupProbeShape]> shape: [GroupProbeShape { shape: "box", size: Vector3D.new(1, 1, 1) }];
+    private property <[GroupProbeBody]> empty-bodies;
+    private property <[GroupProbeJoint]> empty-joints;
+
+    callback configure(group: string) -> bool => {
+        Physics3D.sync-scene(root.world, [
+            GroupProbeBody { id: "rack", body-kind: "fixed", position: Point3D.new(0, 0, 0), shapes: root.shape },
+            GroupProbeBody { id: "panel", body-kind: "dynamic", position: Point3D.new(1, 0, 0), shapes: root.shape },
+        ], [
+            GroupProbeJoint { id: "latch", joint-kind: "fixed", first: "rack", second: "panel",
+                first-anchor: Point3D.new(0, 0, 0), second-anchor: Point3D.new(-1, 0, 0) },
+        ], group)
+    }
+
+    callback joint(group: string) -> int => { Physics3D.joint-by-id(root.world, "latch", group) }
+
+    callback clear(group: string) -> bool => {
+        Physics3D.sync-scene(root.world, root.empty-bodies, root.empty-joints, group)
+    }
+}
+
+export component PoolSensorEventProbe inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <int> visitor;
+    private property <GameSpawnHandle> second;
+    private property <bool> replace-next;
+    out property <int> second-ticket <- root.second.ticket;
+    out property <int> step <- Physics3D.step-count(root.world);
+    out property <int> event-batch;
+    out property <string> events;
+
+    pool := GameSpawnPool {}
+    sensors := GameSpawnSensors {
+        world: root.world; group: "event-probe"; slots: pool.slots; radius: 0.4;
+        changed(event) => {
+            root.events += Strings.format("{}.{}:{};", event.entity.slot, event.entity.ticket,
+                event.entering ? "in" : "out");
+            root.event-batch = event.batch;
+            if root.replace-next && event.entering && event.entity.slot == 0 {
+                root.replace-next = false;
+                pool.release(root.second);
+                root.second = pool.spawn(root.request("replacement", 0.5));
+                sensors.sync();
+            }
+        }
+    }
+
+    pure function request(kind: string, x: float) -> GameSpawnRequest {
+        GameSpawnRequest { kind: kind, lifetime: 0, pose: GameSpawnPose {
+            position: Point3D.new(x, 0, 0), center: Point2D.new(x * 100px, 0px),
+            orientation: Quaternion3D.identity(),
+        } }
+    }
+
+    callback prepare() => {
+        pool.reserve(2);
+        pool.spawn(root.request("first", 0));
+        root.second = pool.spawn(root.request("second", 0.5));
+        root.reset-world();
+    }
+
+    callback reset-world() => {
+        Physics3D.clear(root.world);
+        root.visitor = Physics3D.add-sphere(root.world, Point3D.new(3, 0, 0), 0.06, 1, 0, 0);
+        sensors.sync();
+    }
+
+    callback deliver() -> int => { sensors.deliver() }
+
+    callback step-at(x: float, replace-next: bool) -> int => {
+        root.events = "";
+        root.replace-next = replace-next;
+        Physics3D.reset-body(root.world, root.visitor, Point3D.new(x, 0, 0), root.zero);
+        Physics3D.step(root.world);
+        sensors.deliver()
+    }
+
+    callback run-crossing() -> int => {
+        root.events = "";
+        Physics3D.reset-body(root.world, root.visitor, Point3D.new(-1.5, 0, 0), root.zero);
+        Physics3D.set-linear-velocity(root.world, root.visitor, Vector3D.new(30, 0, 0));
+        Physics3D.advance(root.world, 0.15, 9);
+        sensors.deliver()
     }
 }

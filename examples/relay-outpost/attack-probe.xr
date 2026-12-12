@@ -1,8 +1,10 @@
-import { AttackAction, AttackContact, AttackMarkerTrack, AttackSpec, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { AttackAction, AttackContact, AttackHitbox, AttackMarkerTrack, AttackSpec, AttackSweep2D, AttackSweep3D,
+    AttackSweepResult, AttackSweepShape2D, AttackSweepShape3D, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
 import { DamageMode } from "../../crates/xrack/ui/health.xr";
 
 export component AttackProbe inherits Window {
     out property <int> ticket <- attack.ticket;
+    out property <int> blocked-by <- attack.blocked-by;
     out property <string> phase <- match attack.phase {
         Idle => "idle", Windup => "windup", Active => "active", Recovery => "recovery",
     };
@@ -10,6 +12,13 @@ export component AttackProbe inherits Window {
     out property <bool> hit-current: false;
     out property <bool> seen-before-event: false;
     out property <string> last-target: "";
+    private property <[AttackHitbox]> hitboxes: [
+        AttackHitbox { body: 11, target: AttackTarget { id: "port", team: "orange" } },
+        AttackHitbox { body: 12, target: AttackTarget { id: "port", team: "orange" } },
+        AttackHitbox { body: 13, target: AttackTarget { id: "wing", team: "blue" } },
+        AttackHitbox { body: 14, target: AttackTarget { id: "blade", team: "blue" } },
+        AttackHitbox { body: 15, target: AttackTarget { id: "starboard", team: "orange" } },
+    ];
 
     attack := GameAttack {
         hit(strike) => {
@@ -47,5 +56,65 @@ export component AttackProbe inherits Window {
             Accepted => "accepted", Stale => "stale", Closed => "closed", Invalid => "invalid",
             SelfHit => "self", Friendly => "friendly", Duplicate => "duplicate",
         }
+    }
+
+    callback submit-sweep(ticket: int, blocker: int, after: bool) -> int => {
+        let bodies: [int] = after ? [15] : [11, 12, 13, 14];
+        attack.contact-sweep(ticket, AttackSweepResult { bodies: bodies, blocker: blocker, fraction: blocker > 0 ? 0.5 : 1 }, root.hitboxes)
+    }
+}
+
+export component AttackSweepProbe inherits Window {
+    in-out property <bool> include-sensors: true;
+    in-out property <bool> ignore-near;
+    out property <string> contacts;
+    out property <bool> blocked;
+    out property <float> fraction;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <int> near;
+    private property <int> far;
+    private property <vector3d> rotation;
+    private property <float> angle;
+
+    sweep := AttackSweep3D {
+        world <- root.world; target-mask: 1; blocker-mask: 2;
+        ignore-body <- root.ignore-near ? root.near : 0;
+        include-sensors <- root.include-sensors;
+        shapes: [AttackSweepShape3D { shape: "sphere", position: Point3D.new(0, 0, 0),
+            size: Vector3D.new(0.2, 0.2, 0.2), yaw: 0, pitch: 0, roll: 0 }];
+    }
+    box-sweep := AttackSweep2D {
+        world <- root.world; target-mask: 1; blocker-mask: 2;
+        shape: AttackSweepShape2D::Box(Vector2D.new(80px, 20px)); angle <- root.angle;
+    }
+
+    callback prepare() => {
+        if root.near == 0 {
+            let size = Vector3D.new(0.08, 1, 1);
+            root.near = Physics3D.add-box-trigger(root.world, Point3D.new(1, 0, 0), size, root.rotation);
+            root.far = Physics3D.add-box-trigger(root.world, Point3D.new(3, 0, 0), size, root.rotation);
+            Physics3D.add-box-trigger(root.world, Point3D.new(2, 0, 0), size, root.rotation);
+            let wall = Physics3D.add-box(root.world, Point3D.new(2, 0, 0), size, 0, 0, 0);
+            Physics3D.set-collision-filter(root.world, wall, 1, 0);
+        }
+    }
+
+    callback cast(start: float, finish: float) => {
+        root.prepare();
+        let result = sweep.cast(Point3D.new(start, 0, 0), Point3D.new(finish, 0, 0));
+        root.contacts = "";
+        for body in result.bodies {
+            root.contacts += body == root.near ? "near;" : body == root.far ? "far;" : "other;";
+        }
+        root.blocked = result.blocker > 0;
+        root.fraction = result.fraction;
+    }
+
+    callback cast-box(angle: float) -> bool => {
+        root.prepare();
+        root.angle = angle;
+        let result = box-sweep.cast(Point2D.new(0px, 85px), Point2D.new(150px, 85px));
+        Model.at(result.bodies, 0, 0) == root.near
     }
 }

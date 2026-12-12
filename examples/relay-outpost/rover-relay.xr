@@ -1,0 +1,322 @@
+import { RaceCourse3D, RaceGate3D } from "../../crates/xrack/ui/race_course.xr";
+import { RaceGhost3D, RaceGhostPose3D } from "../../crates/xrack/ui/race_ghost.xr";
+import { RaycastVehicle3D, VehicleStep3D, VehicleWheel3D, VehicleWheelContact3D } from "../../crates/xrack/ui/vehicle3d.xr";
+import { RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost_archive.xr";
+import { RaceDriver3D, RaceDriverWaypoint3D } from "../../crates/xrack/ui/race_driver.xr";
+
+struct RoverShape { shape: string, position: point3d, size: vector3d }
+
+export component RoverRelay inherits Window {
+    title: "XRack · Rover Relay";
+    width: 860px; height: 508px; background: #0c1622;
+
+    in-out property <bool> realtime: true;
+    out property <int> chassis: 0;
+    out property <point3d> position <- root.chassis > 0 ? Physics3D.position(root.world, root.chassis) : root.start;
+    out property <vector3d> velocity <- Physics3D.velocity(root.world, root.chassis);
+    out property <point3d> deck-position <- Physics3D.position(root.world, root.deck);
+    out property <vector3d> rotation <- Physics3D.rotation(root.world, root.chassis);
+    out property <int> grounded <- rover.grounded-wheels;
+    out property <VehicleWheelContact3D> front-left <- Model.at(rover.contacts, 0, root.empty-contact);
+    out property <bool> reached <- course.finished;
+    out property <string> next-gate <- course.next-gate;
+    out property <float> race-time <- course.elapsed;
+    out property <float> best-time <- ghost.best-time;
+    out property <bool> has-ghost <- ghost.has-best;
+    out property <bool> ghost-visible <- root.chasing && root.show-ghost && ghost.has-pose;
+    out property <bool> split-compared <- ghost.gap.available;
+    out property <float> split-gap <- ghost.gap.seconds;
+    in-out property <bool> show-ghost: true;
+    in property <bool> autosave-best: false;
+    in-out property <bool> rival-mode: false;
+    out property <bool> rival-finished <- root.rival-body > 0 && opponent.finished;
+    out property <string> rival-next <- root.rival-body > 0 ? opponent.next-gate : "";
+    out property <float> rival-time <- opponent.elapsed;
+    out property <point3d> rival-position <- Physics3D.position(root.world, root.rival-body);
+    out property <string> result <- root.rival-body == 0 ? ""
+        : root.reached && root.rival-finished ? (root.race-time < root.rival-time ? "You won" : root.race-time > root.rival-time ? "Rival won" : "Tie")
+        : root.reached ? "You won" : root.rival-finished ? "Rival won" : "Rival next: " + root.rival-next;
+    out property <float> speed <- Math.hypot(root.velocity.x, root.velocity.z);
+    out property <int> ticks <- Physics3D.step-count(root.world);
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1 / 60.0);
+    private property <point3d> start: Point3D.new(0, 0.67, -3.8);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <VehicleWheelContact3D> empty-contact;
+    private property <int> deck: 0;
+    private property <int> rival-body;
+    private property <point3d> rival-start: Point3D.new(1.16, 0.67, -3.8);
+
+    private property <vector3d> rival-rotation <- Physics3D.rotation(root.world, root.rival-body);
+    private property <quaternion3d> rival-orientation <- Physics3D.orientation(root.world, root.rival-body);
+    private property <float> pedal: 0;
+    private property <bool> chasing;
+    private property <float> turn: 0;
+    private property <float> stopping: 1;
+    private property <bool> invalid-wheel: false;
+    private property <point3d> ramp-center: Point3D.new(0, 0.03, 1.4);
+    private property <vector3d> ramp-size: Vector3D.new(4, 0.16, 2.2);
+    private property <vector3d> ramp-axis: Vector3D.new(0, -9, 0);
+    private property <point3d> entry-gate: Point3D.new(0, 0.7, -0.6);
+    private property <point3d> finish-gate: Point3D.new(0, 0.7, 4.8);
+
+    ghost := RaceGhost3D {}
+    opponent := RaceCourse3D {}
+    pilot := RaceDriver3D { steering-angle: 29; }
+    archive := RaceGhostArchiveCodec {}
+    private property <string> track-key: "rover-relay/3d/v1";
+
+    course := RaceCourse3D {
+        crossed(split) => {
+            let previous = ghost.best-time;
+            if ghost.mark(split) && root.autosave-best && ghost.best-time != previous {
+                let tokens = root.export-save();
+                if !Model.is-empty(tokens) { root.store-best(tokens); }
+            }
+        }
+    }
+
+    callback store-best(tokens: [string]) -> bool => { false }
+
+    callback export-save() -> [string] => { archive.encode(root.track-key, ghost.snapshot()) }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let decoded = archive.decode(root.track-key, tokens);
+        let accepted = decoded.valid && ghost.restore(decoded.recording);
+        if accepted { root.reset(false); }
+        accepted
+    }
+
+    pure function racer-pose() -> RaceGhostPose3D {
+        RaceGhostPose3D { position: root.position, orientation: Physics3D.orientation(root.world, root.chassis) }
+    }
+
+    pure function gate(id: string, center: point3d) -> RaceGate3D {
+        RaceGate3D { id: id, center: center, forward: Vector3D.new(0, 0, 1), up: Vector3D.new(0, 1, 0),
+            half-width: 1.85, half-height: 1 }
+    }
+
+    pure function wheel(x: float, z: float, steer: float) -> VehicleWheel3D {
+        VehicleWheel3D {
+            mount: Point3D.new(x, -0.14, z), radius: root.invalid-wheel && steer == 0 ? 0 : 0.24,
+            rest-length: 0.34, spring: 340, damper: 18, grip: 1.35,
+            steering-angle: steer, driven: true,
+        }
+    }
+
+    rover := RaycastVehicle3D {
+        world <- root.world; chassis <- root.chassis; drive-speed: 3.4;
+        wheels <- [
+            root.wheel(-0.55, 0.64, 29), root.wheel(0.55, 0.64, 29),
+            root.wheel(-0.55, -0.64, 0), root.wheel(0.55, -0.64, 0),
+        ];
+    }
+
+    rival := RaycastVehicle3D {
+        world <- root.world; chassis <- root.rival-body; drive-speed <- pilot.target-speed;
+        wheels <- rover.wheels;
+    }
+
+    callback setup-chassis(body: int) => {
+        Physics3D.set-mass-properties(root.world, body, 6,
+            Point3D.new(0, -0.16, 0), Vector3D.new(1.8, 2.4, 0.7), root.zero);
+        Physics3D.set-damping(root.world, body, 0.15, 2);
+        Physics3D.set-body-ccd(root.world, body, true);
+    }
+
+    callback start-rival() -> bool => {
+        let ready = (opponent.gate-count > 0 || opponent.configure([
+            root.gate("Ramp entry", root.entry-gate), root.gate("Finish", root.finish-gate),
+        ], 1)) && opponent.start(root.rival-start, 0) && pilot.configure([
+            RaceDriverWaypoint3D { position: root.rival-start, speed: 2.65 },
+            RaceDriverWaypoint3D { position: Point3D.new(1.38, 0.7, 0.4), speed: 2.1 },
+            RaceDriverWaypoint3D { position: Point3D.new(1.14, 0.95, 5.45), speed: 2.1 },
+        ], false);
+        if ready {
+            root.rival-body = Physics3D.add-box(root.world, root.rival-start, Vector3D.new(0.96, 0.34, 1.68), 6, 0.48, 0.05);
+        }
+        if root.rival-body > 0 { root.setup-chassis(root.rival-body); }
+        root.rival-body > 0
+    }
+
+    callback reset(airborne: bool) -> bool => {
+        Physics3D.clear(root.world);
+        root.rival-body = 0;
+        root.pedal = 0;
+        root.turn = 0;
+        root.stopping = 1;
+        root.invalid-wheel = false;
+        let floor = Physics3D.add-box(root.world, Point3D.new(0, -0.16, 0),
+            Vector3D.new(6, 0.32, 13), 0, 0.75, 0);
+        let ramp = Physics3D.add-body(root.world, root.ramp-center, root.ramp-axis, [RoverShape {
+            shape: "box", position: Point3D.new(0, 0, 0), size: root.ramp-size,
+        }], 0, 0.85, 0);
+        let landing = Physics3D.add-box(root.world, Point3D.new(0, 0.115, 3.75),
+            Vector3D.new(4, 0.23, 2.75), 0, 0.85, 0);
+        root.deck = airborne ? Physics3D.add-box(root.world, Point3D.new(0, 0.48, -3.8),
+            Vector3D.new(1.9, 0.32, 1.9), 4, 0.65, 0) : 0;
+        if airborne { Physics3D.set-gravity-scale(root.world, root.deck, 0); }
+        let spawn = airborne ? Point3D.new(0, 2.3, -3.8) : root.start;
+        root.chassis = Physics3D.add-box(root.world, spawn, Vector3D.new(0.96, 0.34, 1.68), 6, 0.48, 0.05);
+        let configured = course.gate-count > 0 || course.configure([
+            root.gate("Ramp entry", root.entry-gate), root.gate("Finish", root.finish-gate),
+        ], 1);
+        let valid = floor > 0 && ramp > 0 && landing > 0 && root.chassis > 0 && configured && course.start(spawn, 0)
+            && (!root.rival-mode || airborne || root.start-rival());
+        if valid {
+            root.setup-chassis(root.chassis);
+            root.chasing = !airborne && ghost.has-best;
+            ghost.seek(0);
+            if airborne { ghost.cancel(); }
+            else { ghost.begin(root.racer-pose()); }
+            root.tick(0, 0, 1);
+        }
+        valid
+    }
+
+    callback set-invalid-wheel(invalid: bool) => { root.invalid-wheel = invalid; }
+
+    callback prepare(throttle: float, steer: float, brake: float) -> int => {
+        let status = rover.prepare(throttle, steer, brake);
+        status == VehicleStep3D::Prepared ? 1 : status == VehicleStep3D::AlreadyPrepared ? 2 : 0
+    }
+
+    callback physics-step() -> bool => { Physics3D.step(root.world) }
+
+    callback tick(throttle: float, steer: float, brake: float) -> bool => {
+        let accepted = rover.prepare(throttle, steer, brake) == VehicleStep3D::Prepared;
+        if accepted && root.rival-body > 0 {
+            let velocity = Physics3D.velocity(root.world, root.rival-body);
+            let heading = Quaternion3D.rotate(root.rival-orientation, Vector3D.new(0, 0, 1));
+            let steering = opponent.running && pilot.update(root.rival-position, heading, Math.hypot(velocity.x, velocity.z));
+            rival.prepare(steering ? pilot.throttle : 0, steering ? pilot.steering : 0, steering ? pilot.brake : 1);
+        }
+        let stepped = accepted && Physics3D.step(root.world);
+        if stepped && course.running {
+            let time = Physics3D.simulation-time(root.world);
+            if root.chasing { ghost.seek(time); }
+            if ghost.recording { ghost.capture(time, root.racer-pose(), false); }
+            course.sample(root.position, time);
+        }
+        if stepped && root.rival-body > 0 && opponent.running {
+            opponent.sample(root.rival-position, Physics3D.simulation-time(root.world));
+        }
+        stepped
+    }
+
+    clock := GameClock {
+        running <- root.realtime;
+        steps-per-second: 60;
+        step(delta, elapsed, frame) => {
+            if root.chassis == 0 { root.reset(false); }
+            else { root.tick(root.pedal, root.turn, root.stopping); }
+        }
+    }
+
+    Text { x: 24px; y: 13px; text: "Rover Relay"; font-size: 31px; color: #f5faff; }
+    Text { x: 25px; y: 56px; text: "Drive over the ramp and brake at the end of the proving ground."; color: #9cb7c9; }
+    rival-toggle := Button {
+        x: 550px; y: 37px; width: 129px; height: 36px;
+        text <- root.rival-mode ? "Solo" : "Race rival";
+        clicked => { root.rival-mode = !root.rival-mode; root.reset(false); }
+    }
+    ghost-toggle := CheckBox {
+        x: 688px; y: 37px; width: 148px; height: 36px;
+        text: "Best ghost"; checked <-> root.show-ghost; enabled <- root.has-ghost;
+    }
+    yard := SceneView3D {
+        x: 22px; y: 91px; width: 566px; height: 346px;
+        scene-background: #172d3b; ambient-intensity: 0.7; camera: "observer";
+        observer := Camera3D {
+            position: Point3D.new(6.5, 7.8, -6.8); look-at-point: Point3D.new(0, 0, 0.3);
+            orthographic-height: 9.9;
+        }
+        Light3D { kind: "directional"; intensity: 1.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.55, -0.8, 0.45)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.16, 0);
+            scale: Vector3D.new(6, 0.32, 13); color: #294655; }
+        Model3D { mesh: "primitive:box"; position <- root.ramp-center;
+            scale <- root.ramp-size; orientation <- Quaternion3D.from-euler(Vector3D.new(root.ramp-axis.y, 0, 0));
+            color: #44677a; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.115, 3.75);
+            scale: Vector3D.new(4, 0.23, 2.75); color: #466e7a; }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(0, 0.009, root.entry-gate.z);
+            scale: Vector3D.new(3.7, 0.012, 0.10); color <- root.next-gate == "Ramp entry" ? #e8c181 : #6b8a8c; }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(0, 0.235, root.finish-gate.z);
+            scale: Vector3D.new(3.7, 0.01, 0.12); color <- root.reached ? #ebffb2 : #77bea4; }
+        if root.deck > 0: Model3D { mesh: "primitive:box"; position <- root.deck-position;
+            scale: Vector3D.new(1.9, 0.32, 1.9); color: #a07349; }
+        if root.rival-body > 0: rival-display := Node3D {
+            rival-rover := Node3D {
+                position <- root.rival-position; orientation <- root.rival-orientation;
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.96, 0.34, 1.68); color: #bd9af6; }
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.22, 0.22);
+                    scale: Vector3D.new(0.73, 0.27, 0.6); color: #e1d9fa; }
+            }
+            for sample in rival.contacts: Node3D {
+                position <- sample.center;
+                orientation <- Quaternion3D.from-euler(Vector3D.new(root.rival-rotation.y, root.rival-rotation.x + sample.steering, 90));
+                Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.48, 0.18, 0.48); color: #263247; }
+            }
+        }
+        if root.ghost-visible: ghost-rover := Node3D {
+            position <- ghost.pose.position; orientation <- ghost.pose.orientation;
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.99, 0.35, 1.71);
+                color: #85baf3; opacity: 0.48; pickable: false; casts-shadow: false; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.22, 0.22);
+                scale: Vector3D.new(0.73, 0.27, 0.6); color: #c0ddff; opacity: 0.55; pickable: false; casts-shadow: false; }
+        }
+        frame := Node3D {
+            position <- root.position; orientation <- Physics3D.orientation(root.world, root.chassis);
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.96, 0.34, 1.68); color: #f0a057; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.22, 0.22);
+                scale: Vector3D.new(0.73, 0.27, 0.6); color: #b1dfdf; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.04, 0.85);
+                scale: Vector3D.new(0.72, 0.07, 0.035); color: #f5e9c3; }
+        }
+        for sample in rover.contacts: Node3D {
+            position <- sample.center;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(root.rotation.y, root.rotation.x + sample.steering, 90));
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.48, 0.18, 0.48);
+                color <- sample.body > 0 ? #1f3038 : #5a6572; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.24, 0.19, 0.24);
+                color <- sample.body > 0 ? #ffbc77 : #c8d4de; }
+        }
+    }
+
+    Rectangle {
+        x: 604px; y: 91px; width: 234px; height: 346px; background: #172939; border-radius: 12px;
+        Text { x: 16px; y: 14px; text: "SUSPENSION"; font-size: 14px; color: #a6d6d8; }
+        Text { x: 16px; y: 42px; text <- Strings.format("{} / 4 on ground", root.grounded);
+            font-size: 24px; color: #e9f6fa; }
+        Text { x: 16px; y: 81px; text <- Strings.format("Speed {} m/s",
+            Math.round(root.speed * 10) / 10); color: #bacfdd; }
+        for sample[index] in rover.contacts: Rectangle {
+            x: 15px; y <- 119px + index * 40px; width: 204px; height: 32px; background: #20374a; border-radius: 5px;
+            Rectangle { x: 36px; y: 24px; height: 3px; width <- Math.clamp(sample.compression / 0.34, 0, 1) * 153px;
+                background: #f4ab64; border-radius: 1px; }
+            Text { x: 9px; y: 4px; color: #d5e8ef;
+                text <- index == 0 ? "FL" : index == 1 ? "FR" : index == 2 ? "RL" : "RR"; }
+            Text { x: 36px; y: 3px; color <- sample.body > 0 ? #bfe6c9 : #c3d0db;
+                text <- sample.body > 0 ? Strings.format("{} N", Math.round(sample.load)) : "Airborne"; }
+        }
+        Text { x: 16px; y: 294px; color <- root.reached ? #b7ebac : #acc3d3;
+            text <- root.reached ? "Finish line reached" : course.wrong-way ? "Wrong way" : "Next: " + root.next-gate; }
+        Text { x: 16px; y: 318px; color: #acc3d3; font-size: 12px;
+            text <- root.rival-body > 0 ? root.result : root.split-compared
+                ? Strings.format("Time {} s   {}{} s", Math.round(root.race-time * 100) / 100,
+                    root.split-gap > 0 ? "+" : "", Math.round(root.split-gap * 100) / 100)
+                : Strings.format("Time {} s", Math.round(root.race-time * 100) / 100); }
+    }
+
+    HorizontalLayout {
+        x: 22px; y: 451px; width: 816px; height: 40px; spacing: 8px;
+        drive := Button { text: "Drive"; clicked => { root.pedal = 1; root.turn = 0; root.stopping = 0; } }
+        reverse := Button { text: "Reverse"; clicked => { root.pedal = -0.65; root.turn = 0; root.stopping = 0; } }
+        left := Button { text: "Steer left"; clicked => { root.turn = -0.65; } }
+        right := Button { text: "Steer right"; clicked => { root.turn = 0.65; } }
+        brake := Button { text: "Brake"; clicked => { root.pedal = 0; root.turn = 0; root.stopping = 1; } }
+        drop := Button { text: "Drop test"; enabled <- !root.rival-mode; clicked => { root.reset(true); } }
+        reset-button := Button { text: "Reset"; clicked => { root.reset(false); } }
+    }
+}

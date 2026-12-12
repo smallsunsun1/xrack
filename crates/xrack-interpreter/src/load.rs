@@ -293,6 +293,7 @@ fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
         Type::TextVerticalAlignment => ValueType::TextVerticalAlignment,
         Type::TextOverflow => ValueType::TextOverflow,
         Type::ColorScheme => ValueType::ColorScheme,
+        Type::ApplicationState => ValueType::ApplicationState,
         Type::SceneToneMap => ValueType::SceneToneMap,
         Type::InputType => ValueType::InputType,
         Type::InputPurpose => ValueType::InputPurpose,
@@ -2162,6 +2163,11 @@ impl<'m> Loader<'m> {
                     .ok_or_else(|| invalid(op, format_args!("unknown window metric {name}")))?;
                 Expression::WindowRead(metric)
             }
+            "xr.window_geometry_read" => Expression::WindowGeometryRead(
+                runtime::WindowGeometryProperty::parse(spelling()?)
+                    .ok_or_else(|| invalid(op, "unknown native window geometry property"))?,
+            ),
+            "xr.window_application_state" => Expression::WindowApplicationState,
             "xr.swipe_read" | "xr.scale_rotate_read" => {
                 let name = spelling()?;
                 let read = gesture::Metric::parse(op.name(), name)
@@ -2663,6 +2669,13 @@ impl<'m> Loader<'m> {
                 Expression::Literal(Value::String(directory))
             }
             "xr.locale" => Expression::Locale,
+            "xr.system_color_scheme"
+            | "xr.system_layout_direction"
+            | "xr.system_increased_contrast"
+            | "xr.system_reduce_motion" => Expression::SystemAppearance(
+                xrack_syntax::builtins::SystemAppearanceProperty::from_operation(op.name())
+                    .ok_or_else(|| invalid(op, "unknown system appearance operation"))?,
+            ),
             "xr.format_number" => Expression::FormatNumber(argument(self, 0)?, argument(self, 1)?),
             "xr.parse_number" => Expression::ParseNumber(argument(self, 0)?, argument(self, 1)?),
             "xr.format_fixed" => Expression::FormatFixed(
@@ -3030,6 +3043,7 @@ fn runtime_default(kind: &ValueType) -> Option<Value> {
         TextVerticalAlignment,
         TextOverflow,
         ColorScheme,
+        ApplicationState,
         SceneToneMap,
         InputType,
         InputPurpose,
@@ -3449,6 +3463,8 @@ const PROPERTIES: &[&str] = &[
     "handle-swipe-up",
     "handle-swipe-down",
     "open-side",
+    "full-swipe-left",
+    "full-swipe-right",
     "data",
     "renderer",
     "fragment-shader",

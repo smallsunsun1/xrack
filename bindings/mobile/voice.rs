@@ -4,7 +4,7 @@ use std::time::Duration;
 use xrack_media::voice::CaptureStatus;
 pub use xrack_media::voice::{
     SAMPLE_RATE, SAMPLES_PER_FRAME, VoiceCapture, VoiceFrame, VoicePlaybackWorker,
-    VoicePlaybackWrite,
+    VoicePlaybackWrite, VoiceRecorder,
 };
 
 pub enum VoiceRead {
@@ -21,6 +21,19 @@ pub fn read(capture: &VoiceCapture) -> Result<VoiceRead, String> {
         CaptureStatus::Opening | CaptureStatus::Capturing => Ok(VoiceRead::Pending),
         CaptureStatus::Stopping | CaptureStatus::Stopped => Ok(VoiceRead::Finished),
         CaptureStatus::Failed(message) => Err(message),
+    }
+}
+
+pub fn start_recording(path: &str, max_seconds: u32) -> Result<VoiceRecorder, String> {
+    let capture = VoiceCapture::start(None).map_err(|error| error.to_string())?;
+    VoiceRecorder::start(capture, path.into(), max_seconds).map_err(|error| error.to_string())
+}
+
+pub fn recording_status(recorder: &VoiceRecorder) -> Result<(i32, u64), String> {
+    match recorder.result_now() {
+        Some(Ok(recording)) => Ok((1, recording.samples())),
+        Some(Err(error)) => Err(error.to_string()),
+        None => Ok((0, recorder.samples())),
     }
 }
 

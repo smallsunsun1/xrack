@@ -9,6 +9,8 @@ final class ApplicationLifecycleUITests: XCTestCase {
         app.launch()
 
         XCTAssertTrue(app.staticTexts["Lifecycle: Active"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Scene: Active"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Page refreshes: 0"].exists)
         XCTAssertTrue(app.staticTexts["Activations: 1"].exists, app.debugDescription)
         XCTAssertTrue(app.staticTexts["Waiting for background"].exists, app.debugDescription)
         app.buttons["Check current state"].tap()
@@ -25,5 +27,7 @@ final class ApplicationLifecycleUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Lifecycle: Active"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Activations: 2"].exists, app.debugDescription)
         XCTAssertTrue(app.staticTexts["Observed background"].exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Scene: Active"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Page refreshes: 1"].exists, app.debugDescription)
     }
 }

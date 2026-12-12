@@ -12063,6 +12063,9 @@ fn declared_physics_reconciles_displayed_bodies_and_joints_across_backends() -> 
                 kind: "fixed".into(),
                 position: Point3D::new(0.0, -12.0, 0.0),
                 rotation: Vector3D::default(),
+                orientation: None,
+                collision: None,
+                axis_locks: None,
                 shapes: vec![PhysicsShapeSpec {
                     shape: "box".into(),
                     position: Point3D::default(),

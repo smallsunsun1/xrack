@@ -4,12 +4,15 @@ import android.Manifest
 import android.app.Activity
 import android.os.Bundle
 import android.system.Os
+import dev.xrack.platform.XRackDocumentPicker
 import dev.xrack.platform.XRackMediaPermissions
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackValue
 import dev.xrack.platform.XRackVoiceCapture
 import dev.xrack.platform.XRackVoicePlayback
+import dev.xrack.platform.XRackVoiceRecorder
 import java.io.File
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
@@ -22,6 +25,8 @@ class VoiceCaptureActivity : Activity() {
     private lateinit var view: XRackSurfaceView
     private var capture: XRackVoiceCapture? = null
     private var playback: XRackVoicePlayback? = null
+    private var recorder: XRackVoiceRecorder? = null
+    private var voiceNote: File? = null
     private var virtualAudio = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,7 +58,66 @@ class VoiceCaptureActivity : Activity() {
             capture?.close()
             null
         }
+        view.on("start-note") { recordNote(); null }
+        view.on("stop-note") { recorder?.stop(); null }
+        view.on("export-note") { exportNote(); null }
         setContentView(view)
+    }
+
+    private fun recordNote() {
+        if (capture != null || recorder != null) return
+        if (XRackMediaPermissions.status(this, XRackMediaPermissions.Permission.MICROPHONE) !=
+            XRackMediaPermissions.Status.GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+            view.setValue("note-status", XRackValue.String("Grant permission, then tap Record note"))
+            return
+        }
+        val file = File(cacheDir, "voice-note-${UUID.randomUUID()}.wav")
+        val input = try {
+            XRackVoiceRecorder.start(this, file)
+        } catch (error: Exception) {
+            view.setValue("note-status", XRackValue.String(error.message ?: "Recording failed"))
+            return
+        }
+        recorder = input
+        view.setValue("note-active", XRackValue.Bool(true))
+        view.setValue("note-status", XRackValue.String("Recording voice note"))
+        scope.launch {
+            try {
+                val recording = input.awaitRecording()
+                val milliseconds = input.status().samples * 1000 / XRackVoiceCapture.SAMPLE_RATE
+                view.setValue("note-source", XRackValue.String(recording.absolutePath))
+                voiceNote?.delete()
+                voiceNote = recording
+                view.setValue("note-duration", XRackValue.Int(milliseconds))
+                view.setValue("note-status", XRackValue.String("Recording ready"))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                view.setValue("note-status", XRackValue.String(error.message ?: "Recording failed"))
+            } finally {
+                input.close()
+                recorder = null
+                if (!isDestroyed) view.setValue("note-active", XRackValue.Bool(false))
+            }
+        }
+    }
+
+    private fun exportNote() {
+        val file = voiceNote ?: return
+        view.setValue("note-exporting", XRackValue.Bool(true))
+        scope.launch {
+            try {
+                val exported = XRackDocumentPicker.exportFile(this@VoiceCaptureActivity, file, "audio/wav")
+                view.setValue("note-status", XRackValue.String(if (exported) "Recording exported" else "Export canceled"))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                view.setValue("note-status", XRackValue.String(error.message ?: "Export failed"))
+            } finally {
+                if (!isDestroyed) view.setValue("note-exporting", XRackValue.Bool(false))
+            }
+        }
     }
 
     private fun startLoopback() {
@@ -125,6 +189,8 @@ class VoiceCaptureActivity : Activity() {
     override fun onDestroy() {
         playback?.close()
         capture?.close()
+        recorder?.close()
+        voiceNote?.delete()
         scope.cancel()
         view.close()
         super.onDestroy()

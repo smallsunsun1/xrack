@@ -159,6 +159,474 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(ui.get("distance"), 7.0)
             self.assertEqual(ui.get("angle"), 90.0)
 
+    def test_character_carried_motion_reports_actual_batch_displacement(self) -> None:
+        world = xrack.PhysicsWorld3D(xrack.Vector3D(0, -9.81, 0), 0.016)
+        platform = world.add_box(xrack.Point3D(0, -0.2, 0), xrack.Vector3D(3.2, 0.4, 2), 1, 0.5, 0)
+        self.assertTrue(world.set_kinematic(platform, True))
+        rider = world.add_character(xrack.Point3D(0.55, 0.606, 0), 0.2, 0.8)
+        self.assertGreater(rider, 0)
+        for _ in range(10):
+            self.assertTrue(world.step())
+        self.assertTrue(
+            world.set_kinematic_target(
+                platform, xrack.Point3D(0.2, -0.2, 0), xrack.Vector3D(90, 0, 0)
+            )
+        )
+        self.assertEqual(world.advance(0.032, 2), 2)
+        carried = world.character_carried_motion(rider)
+        self.assertAlmostEqual(carried.x, -0.35, places=5)
+        self.assertAlmostEqual(carried.z, -0.55, places=5)
+
+    def test_packaged_character_gait_subtracts_platform_carry(self) -> None:
+        source = """
+            import { CharacterGait2D } from "xrack/ui/biped_gait.xr";
+
+            export component Walker inherits Window {
+                private property <length> position-x: 0px;
+                in property <bool> locomoting: true;
+                gait := CharacterGait2D {
+                    anchor <- Point2D.new(root.position-x, 0px);
+                    locomoting <- root.locomoting;
+                }
+                out property <float> phase <- gait.phase;
+                callback reset() => { gait.reset(true); }
+                callback travel(distance: length, carried: length) => {
+                    root.position-x += distance;
+                    gait.observe(true, Vector2D.new(carried, 0px));
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "walker.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Walker")
+            ui.invoke("reset")
+            ui.invoke("travel", xrack.Length(10), xrack.Length(10))
+            self.assertEqual(ui.get("phase"), 0.0)
+            ui.invoke("travel", xrack.Length(8), xrack.Length(0))
+            self.assertAlmostEqual(ui.get("phase"), 0.1)
+            ui.set("locomoting", False)
+            ui.invoke("travel", xrack.Length(8), xrack.Length(0))
+            self.assertEqual(ui.get("phase"), 0.0)
+
+    def test_packaged_race_ghost_replays_the_finished_pose(self) -> None:
+        source = """
+            import { RaceSplit } from "xrack/ui/race_course.xr";
+            import { RaceGhost2D, RaceGhostPose2D } from "xrack/ui/race_ghost.xr";
+            import { RaceGhostArchiveCodec } from "xrack/ui/race_ghost_archive.xr";
+
+            export component Sprint inherits Window {
+                out property <float> position-x <- ghost.pose.position.x / 1px;
+                out property <float> best-time <- ghost.best-time;
+                ghost := RaceGhost2D {}
+                archive := RaceGhostArchiveCodec {}
+                callback save() -> [string] => { archive.encode("sprint/v1", ghost.snapshot()) }
+                callback opened(tokens: [string]) -> bool => {
+                    let decoded = archive.decode("sprint/v1", tokens);
+                    decoded.valid && ghost.restore(decoded.recording) && ghost.seek(0.4)
+                }
+                callback run() -> bool => {
+                    ghost.begin(RaceGhostPose2D { position: Point2D.new(0px, 0px), angle: 0 })
+                        && ghost.capture(1, RaceGhostPose2D { position: Point2D.new(100px, 0px), angle: 90 }, false)
+                        && ghost.mark(RaceSplit { gate: "Finish", lap: 1, elapsed: 0.8, lap-time: 0.8,
+                            lap-ended: true, finished: true })
+                        && ghost.seek(0.4)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "sprint-ghost.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Sprint")
+            self.assertTrue(ui.invoke("run"))
+            self.assertAlmostEqual(ui.get("position-x"), 40.0)
+            self.assertEqual(ui.get("best-time"), 0.8)
+            tokens = ui.invoke("save")
+            restored = xrack.load_file(app).create("Sprint")
+            self.assertTrue(restored.invoke("opened", tokens))
+            self.assertAlmostEqual(restored.get("position-x"), 40.0)
+            self.assertEqual(restored.get("best-time"), 0.8)
+
+    def test_packaged_marked_chain_waits_for_a_clip_marker(self) -> None:
+        source = """
+            import { AttackAction, AttackMarkerTrack } from "xrack/ui/attack.xr";
+            import { AttackChainMarkedMove, AttackChainMarkerLink, GameAttackChain } from "xrack/ui/attack_chain.xr";
+            import { DamageMode } from "xrack/ui/health.xr";
+
+            export component MarkedCombo inherits Window {
+                out property <string> move <- chain.move;
+                chain := GameAttackChain {}
+                pure function node(id: string) -> AttackChainMarkedMove {
+                    AttackChainMarkedMove { id: id,
+                        action: AttackAction { attacker: "tester", team: "green", friendly-fire: false,
+                            damage: 1, damage-mode: DamageMode::ShieldFirst },
+                        track: AttackMarkerTrack { clip: "swing", open-marker: "hit-on", close-marker: "hit-off" } }
+                }
+                callback queue() -> bool => {
+                    chain.configure-marked([root.node("jab"), root.node("surge")], [
+                        AttackChainMarkerLink { from: "", command: "light", to: "jab",
+                            open-marker: "", close-marker: "", require-hit: false },
+                        AttackChainMarkerLink { from: "jab", command: "heavy", to: "surge",
+                            open-marker: "chain-open", close-marker: "chain-close", require-hit: false },
+                    ]) && chain.request("light") && chain.request("heavy") && chain.step()
+                }
+                callback open() -> bool => {
+                    chain.animation-marker(chain.ticket, "swing", "chain-open", 0.25) && chain.step()
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "marked-combo.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("MarkedCombo")
+            self.assertTrue(ui.invoke("queue"))
+            self.assertEqual(ui.get("move"), "jab")
+            self.assertTrue(ui.invoke("open"))
+            self.assertEqual(ui.get("move"), "surge")
+
+    def test_packaged_attack_chain_releases_a_confirmed_followup(self) -> None:
+        source = """
+            import { AttackAction, AttackTarget, AttackTickSpec } from "xrack/ui/attack.xr";
+            import { AttackChainLink, AttackChainMove, GameAttackChain } from "xrack/ui/attack_chain.xr";
+            import { DamageMode } from "xrack/ui/health.xr";
+
+            export component Combo inherits Window {
+                out property <string> move <- chain.move;
+                out property <string> queued <- chain.buffered;
+                chain := GameAttackChain { hit(strike) => { chain.confirm-hit(strike.ticket); } }
+                pure function spec() -> AttackTickSpec {
+                    AttackTickSpec { windup: 0, active-ticks: 2, recovery: 1,
+                        action: AttackAction { attacker: "tester", team: "green", friendly-fire: false,
+                            damage: 1, damage-mode: DamageMode::ShieldFirst } }
+                }
+                callback queue() -> bool => {
+                    chain.configure([
+                        AttackChainMove { id: "jab", spec: root.spec() },
+                        AttackChainMove { id: "surge", spec: root.spec() },
+                    ], [
+                        AttackChainLink { from: "", command: "light", to: "jab", open-tick: 0, close-tick: 0, require-hit: false },
+                        AttackChainLink { from: "jab", command: "heavy", to: "surge", open-tick: 1, close-tick: 2, require-hit: true },
+                    ]) && chain.request("light") && chain.request("heavy")
+                }
+                callback confirm() => {
+                    chain.contact(chain.ticket, AttackTarget { id: "dummy", team: "orange" });
+                    chain.step();
+                    chain.step();
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "combo.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Combo")
+            self.assertTrue(ui.invoke("queue"))
+            self.assertEqual(ui.get("queued"), "heavy")
+            ui.invoke("confirm")
+            self.assertEqual(ui.get("move"), "surge")
+            self.assertEqual(ui.get("queued"), "")
+
+    def test_packaged_guard_parries_in_front_and_passes_a_rear_hit(self) -> None:
+        source = """
+            import { GameHealth } from "xrack/ui/health.xr";
+            import { GameGuard2D, GuardImpact, GuardOutcome } from "xrack/ui/guard.xr";
+
+            export component GuardTarget inherits Window {
+                out property <int> stamina <- guard.stamina;
+                health := GameHealth {}
+                guard := GameGuard2D {}
+                callback exercise() -> bool => {
+                    let raised = guard.raise();
+                    let strike = GuardImpact { damage: 3, chip: 1, cost: 2, parryable: true };
+                    let rear = guard.intercept(strike, Vector2D.new(-1px, 0px), health.state);
+                    let front = guard.intercept(strike, Vector2D.new(1px, 0px), health.state);
+                    raised && rear.outcome == GuardOutcome::Unblocked && rear.damage == 3
+                        && front.outcome == GuardOutcome::Parried && front.damage == 0
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "guard-target.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("GuardTarget")
+            self.assertTrue(ui.invoke("exercise"))
+            self.assertEqual(ui.get("stamina"), 5)
+
+    def test_packaged_hit_reaction_drains_poise_and_consumes_impulse(self) -> None:
+        source = """
+            import { DamageMode, GameHealth } from "xrack/ui/health.xr";
+            import { GameHitReaction2D, HitReactionSpec, HitReactionKind } from "xrack/ui/hit_reaction.xr";
+
+            export component Target inherits Window {
+                out property <bool> controlled <- reaction.controlled;
+                out property <bool> consumed;
+                health := GameHealth {}
+                reaction := GameHitReaction2D {}
+                callback hit() -> bool => {
+                    let damage = health.apply-damage(1, DamageMode::ShieldFirst, "training");
+                    let result = reaction.hit(damage, HitReactionSpec {
+                        poise-damage: 8, stagger-ticks: 2, stop-ticks: 1,
+                    }, Vector2D.new(100px, 0px));
+                    result.kind == HitReactionKind::Staggered && result.stop-ticks == 1
+                }
+                callback check-impulse() => {
+                    let first = reaction.take-impulse();
+                    let next = reaction.take-impulse();
+                    root.consumed = first.x == 100px && next.x == 0px;
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "target.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Target")
+            self.assertTrue(ui.invoke("hit"))
+            self.assertFalse(ui.get("controlled"))
+            ui.invoke("check-impulse")
+            self.assertTrue(ui.get("consumed"))
+
+    def test_packaged_cooperative_motion_queues_a_mid_slot_goal(self) -> None:
+        source = """
+            import { GridTrafficRequest } from "xrack/ui/cooperative_grid.xr";
+            import { CooperativeGridMotion, GridTrafficGoal } from "xrack/ui/cooperative_motion.xr";
+            import { GridRoutePose } from "xrack/ui/grid_route.xr";
+
+            export component Shuttle inherits Window {
+                out property <bool> queued <- motion.pending;
+                out property <bool> arrived <- motion.arrived;
+                out property <float> progress <- motion.progress;
+                out property <int> cell <- root.pose.from;
+                private property <GridRoutePose> pose <- motion.pose("A");
+                motion := CooperativeGridMotion {
+                    columns: 4; tiles: [0, 0, 0, 0]; ticks-per-slot: 4;
+                }
+                callback setup() -> bool => {
+                    motion.place([GridTrafficRequest { id: "A", start: 0, goal: 3 }])
+                }
+                callback frame() -> bool => { motion.step() }
+                callback reverse() -> bool => {
+                    motion.reroute([GridTrafficGoal { id: "A", goal: 0 }])
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "shuttle.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Shuttle")
+            self.assertTrue(ui.invoke("setup"))
+            for _ in range(2):
+                self.assertTrue(ui.invoke("frame"))
+            self.assertTrue(ui.invoke("reverse"))
+            self.assertTrue(ui.get("queued"))
+            self.assertEqual((ui.get("cell"), ui.get("progress")), (0, 0.5))
+            for _ in range(2):
+                self.assertTrue(ui.invoke("frame"))
+            self.assertEqual(ui.get("cell"), 1)
+            for _ in range(4):
+                self.assertTrue(ui.invoke("frame"))
+            self.assertTrue(ui.get("arrived"))
+            self.assertEqual(ui.get("cell"), 0)
+
+    def test_packaged_cooperative_grid_plans_a_passing_bay(self) -> None:
+        source = """
+            import { CooperativeGridPlan, GridTrafficRequest } from "xrack/ui/cooperative_grid.xr";
+
+            export component PassingBay inherits Window {
+                planner := CooperativeGridPlan {
+                    columns: 7; horizon: 9;
+                    tiles: [1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1];
+                }
+                callback plan() -> bool => {
+                    planner.plan([
+                        GridTrafficRequest { id: "A", start: 8, goal: 12 },
+                        GridTrafficRequest { id: "B", start: 12, goal: 8 },
+                    ])
+                }
+                out property <int> exit-a <- planner.cell-at("A", 9);
+                out property <int> exit-b <- planner.cell-at("B", 9);
+                out property <[int]> default-budget <- Tiles2D.plan-traffic([0, 0], 2, [0], [1], [], 2);
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "passing-bay.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("PassingBay")
+            self.assertTrue(ui.invoke("plan"))
+            self.assertEqual((ui.get("exit-a"), ui.get("exit-b")), (12, 8))
+            self.assertEqual(ui.get("default-budget"), [1, 0, 1, 1])
+
+    def test_packaged_race_driver_brakes_before_a_corner(self) -> None:
+        source = """
+            import { RaceDriver3D, RaceDriverWaypoint3D } from "xrack/ui/race_driver.xr";
+
+            export component Rival inherits Window {
+                out property <float> steer <- driver.steering;
+                out property <float> brake <- driver.brake;
+                driver := RaceDriver3D { look-ahead: 2; reaction-time: 0; }
+                callback corner() -> bool => {
+                    driver.configure([
+                        RaceDriverWaypoint3D { position: Point3D.new(0, 0, 0), speed: 6 },
+                        RaceDriverWaypoint3D { position: Point3D.new(0, 1, 10), speed: 6 },
+                        RaceDriverWaypoint3D { position: Point3D.new(10, 1, 10), speed: 6 },
+                    ], false)
+                    && driver.update(Point3D.new(0, 1, 9), Vector3D.new(0, 0, 1), 6)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "rival.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Rival")
+            self.assertTrue(ui.invoke("corner"))
+            steer = ui.get("steer")
+            brake = ui.get("brake")
+            assert isinstance(steer, float) and isinstance(brake, float)
+            self.assertGreater(steer, 0.0)
+            self.assertGreater(brake, 0.0)
+
+    def test_packaged_race_course_interpolates_a_finish(self) -> None:
+        source = """
+            import { RaceCourse2D, RaceGate2D } from "xrack/ui/race_course.xr";
+
+            export component Sprint inherits Window {
+                out property <bool> finished <- course.finished;
+                out property <float> seconds <- course.elapsed;
+                course := RaceCourse2D {}
+                callback run() -> bool => {
+                    course.configure([RaceGate2D { id: "Finish", center: Point2D.new(40px, 20px),
+                        forward: Vector2D.new(1px, 0px), half-width: 15px }], 1)
+                        && course.start(Point2D.new(0px, 20px), 0)
+                        && course.sample(Point2D.new(80px, 20px), 1)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "sprint.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Sprint")
+            self.assertTrue(ui.invoke("run"))
+            self.assertTrue(ui.get("finished"))
+            self.assertEqual(ui.get("seconds"), 0.5)
+
+    def test_packaged_vehicle_reports_suspension_load(self) -> None:
+        source = """
+            import { RaycastVehicle3D, VehicleStep3D, VehicleWheel3D, VehicleWheelContact3D } from "xrack/ui/vehicle3d.xr";
+
+            export component Rover inherits Window {
+                private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 0.016);
+                private property <int> chassis;
+                private property <VehicleWheelContact3D> empty;
+                out property <int> grounded <- rover.grounded-wheels;
+                private property <VehicleWheelContact3D> contact <- Model.at(rover.contacts, 0, root.empty);
+                out property <float> load <- root.contact.load;
+                rover := RaycastVehicle3D {
+                    world <- root.world; chassis <- root.chassis;
+                    wheels: [VehicleWheel3D { mount: Point3D.new(0, -0.1, 0), radius: 0.25,
+                        rest-length: 0.45, spring: 200, damper: 5, grip: 1, steering-angle: 0, driven: true }];
+                }
+                callback setup() -> bool => {
+                    Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(4, 0.2, 4), 0, 0.5, 0);
+                    root.chassis = Physics3D.add-box(root.world, Point3D.new(0, 0.6, 0), Vector3D.new(1, 0.2, 1), 2, 0.5, 0);
+                    rover.prepare(0, 0, 0) == VehicleStep3D::Prepared && Physics3D.step(root.world)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "rover.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Rover")
+            self.assertTrue(ui.invoke("setup"))
+            self.assertEqual(ui.get("grounded"), 1)
+            self.assertAlmostEqual(ui.get("load"), 40.0, places=4)
+
+    def test_packaged_biped_gait_advances_a_shared_phase(self) -> None:
+        source = """
+            import { BipedGait2D } from "xrack/ui/biped_gait.xr";
+
+            export component Walker inherits Window {
+                gait := BipedGait2D {}
+                out property <float> phase <- gait.phase;
+                callback advance() -> bool => { gait.advance(0.25) }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "walker.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Walker")
+            self.assertTrue(ui.invoke("advance"))
+            self.assertEqual(ui.get("phase"), 0.25)
+
+    def test_packaged_foot_plant_follows_the_target_without_a_support(self) -> None:
+        source = """
+            import { FootPlant2D } from "xrack/ui/foot_plant.xr";
+            import { PhysicsWorld2D } from "xrack/ui/game2d.xr";
+
+            export component Leg inherits Window {
+                planar := PhysicsWorld2D {}
+                foot := FootPlant2D {
+                    world <- planar.physics-world;
+                    target: Point2D.new(20px, 30px);
+                }
+                out property <length> foot-y <- foot.contact.position.y;
+                out property <int> support <- foot.contact.support;
+                callback plant() -> bool => { foot.step(true) }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "leg.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Leg")
+            self.assertFalse(ui.invoke("plant"))
+            self.assertEqual(ui.get("foot-y"), xrack.Length(30))
+            self.assertEqual(ui.get("support"), 0)
+
+    def test_packaged_two_bone_ik_clamps_a_target(self) -> None:
+        source = """
+            import { TwoBoneIK2D } from "xrack/ui/two_bone_ik.xr";
+
+            export component Rig inherits Window {
+                arm := TwoBoneIK2D {
+                    target: Point2D.new(60px, 0px);
+                    upper-length: 20px;
+                    lower-length: 10px;
+                }
+                out property <bool> reached <- arm.pose.reached;
+                out property <length> tip-x <- arm.pose.end.x;
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "rig.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Rig")
+            self.assertFalse(ui.get("reached"))
+            self.assertEqual(ui.get("tip-x"), xrack.Length(30))
+
+    def test_packaged_blended_root_motion_imports_its_timeline(self) -> None:
+        source = """
+            import { AnimationBlendPoint1D, AnimationBlendSpace1D } from "xrack/ui/animation_graph.xr";
+            import { AnimationBlendRootMotion3D } from "xrack/ui/animation_blend3d.xr";
+
+            export component Game inherits Window {
+                gait := AnimationBlendSpace1D {}
+                drive := AnimationBlendRootMotion3D { step <- gait.last-step; }
+                out property <float> phase <- gait.sample.phase;
+                out property <bool> valid-motion <- drive.sample.valid;
+
+                callback advance() -> bool => {
+                    gait.configure([
+                        AnimationBlendPoint1D { threshold: 0, clip: "Walk", cycle-seconds: 1 },
+                        AnimationBlendPoint1D { threshold: 1, clip: "Run", cycle-seconds: 0.5 },
+                    ]) && gait.advance(0.5, 0.375)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "game.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Game")
+            self.assertTrue(ui.invoke("advance"))
+            self.assertEqual(ui.get("phase"), 0.5)
+            self.assertFalse(ui.get("valid-motion"))
+
     def test_packaged_equipment_moves_an_item_and_updates_the_stat(self) -> None:
         source = """
             import { EquipmentItem, EquipmentResult, EquipmentSlot, GameEquipment } from "xrack/ui/equipment.xr";
@@ -1332,6 +1800,7 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(world.advance(0.64, 40), 40)
         self.assertEqual(world.contact_entered(ball), [wall])
         self.assertEqual(world.contact_exited(ball), [wall])
+        self.assertEqual(world.contact_events(ball), [wall, -wall])
         self.assertEqual(world.contact_bodies(ball), [])
         self.assertEqual(world.contacts(ball), [])
         self.assertTrue(world.set_contact_events(ball, False))
@@ -1440,8 +1909,60 @@ class BindingTest(unittest.TestCase):
         self.assertFalse(world.sync_bodies(xrack.RecordList("Body", [ball, ball])))
         self.assertEqual(world.body_by_id("ball"), body)
         self.assertEqual(world.position(body), position)
+        self.assertTrue(world.sync_bodies(xrack.RecordList("Body", [ball]), group="pool"))
+        grouped = world.body_by_id("ball", group="pool")
+        self.assertGreater(grouped, body)
         self.assertTrue(world.sync_bodies(xrack.RecordList("Body", [])))
         self.assertEqual(world.body_by_id("ball"), 0)
+        self.assertEqual(world.body_by_id("ball", group="pool"), grouped)
+        self.assertTrue(world.sync_bodies(xrack.RecordList("Body", []), group="pool"))
+        self.assertEqual(world.body_by_id("ball", group="pool"), 0)
+
+    def test_authored_sensor_quaternion_and_collision_masks(self) -> None:
+        zero = xrack.Vector3D(0.0, 0.0, 0.0)
+        world = xrack.PhysicsWorld3D(zero, 0.01)
+        shapes = xrack.RecordList(
+            "Shape",
+            [xrack.Record("Shape", {"shape": "box", "size": xrack.Vector3D(1.4, 0.26, 0.5)})],
+        )
+
+        def submit(degrees: float, layer: int) -> bool:
+            sensor = xrack.Record(
+                "Body",
+                {
+                    "id": "zone",
+                    "body-kind": "trigger",
+                    "position": xrack.Point3D(0.0, 0.0, 0.0),
+                    "orientation": xrack.Quaternion3D.from_axis_angle(
+                        xrack.Vector3D(0.0, 0.0, 1.0), degrees
+                    ),
+                    "collision-layer": layer,
+                    "collision-mask": 2,
+                    "shapes": shapes,
+                },
+            )
+            return world.sync_bodies(xrack.RecordList("Body", [sensor]), group="zones")
+
+        def query(x: float, y: float, mask: int) -> int:
+            return world.ray_cast(
+                xrack.Point3D(x, y, -2.0),
+                xrack.Vector3D(0.0, 0.0, 1.0),
+                4.0,
+                group_mask=mask,
+                include_sensors=True,
+            ).body
+
+        self.assertTrue(submit(0.0, 4))
+        handle = world.body_by_id("zone", group="zones")
+        self.assertGreater(handle, 0)
+        self.assertEqual(query(0.55, 0.0, 2), 0)
+        self.assertEqual(query(0.55, 0.0, 4), handle)
+        self.assertTrue(submit(90.0, 4))
+        self.assertEqual(world.body_by_id("zone", group="zones"), handle)
+        self.assertEqual(query(0.55, 0.0, 4), 0)
+        self.assertEqual(query(0.0, 0.55, 4), handle)
+        self.assertFalse(submit(0.0, -1))
+        self.assertEqual(query(0.0, 0.55, 4), handle)
 
     def test_physics_scene_reconciles_named_joint_replacement(self) -> None:
         zero = xrack.Vector3D(0.0, 0.0, 0.0)
@@ -1483,8 +2004,14 @@ class BindingTest(unittest.TestCase):
         self.assertNotEqual(world.joint_by_id("hinge"), handle)
         self.assertEqual(world.body_by_id("door"), door_id)
         self.assertFalse(world.remove_joint(handle))
+        self.assertTrue(
+            world.sync_scene(xrack.RecordList("Body", [mount(moved), door]), joints, group="doors")
+        )
+        grouped = world.joint_by_id("hinge", group="doors")
+        self.assertGreater(grouped, 0)
         self.assertTrue(world.remove(door_id))
         self.assertEqual(world.joint_by_id("hinge"), 0)
+        self.assertEqual(world.joint_by_id("hinge", group="doors"), grouped)
 
     def test_physics_material_edits_are_validated_and_observable(self) -> None:
         zero = xrack.Vector3D(0.0, 0.0, 0.0)
@@ -1559,7 +2086,9 @@ class BindingTest(unittest.TestCase):
         body = world.add_sphere(origin, 0.2, 1.0, 0.0, 0.0)
         self.assertTrue(world.set_linear_velocity(body, xrack.Vector3D(1.0, 0.0, 0.0)))
         self.assertTrue(world.set_pose_interpolation(body, True))
+        self.assertEqual(world.step_batch_id(), 0)
         self.assertEqual(world.advance(0.35, 2), 2)
+        self.assertEqual(world.step_batch_id(), 1)
         self.assertAlmostEqual(world.simulation_time(), 0.2)
         self.assertAlmostEqual(world.dropped_time(), 0.1)
         self.assertAlmostEqual(world.interpolation_alpha(), 0.5)

@@ -1100,6 +1100,7 @@ export component TileCharacter2D inherits Rectangle {
     in property <length> body-width: 20px;
     in property <length> body-height: 26px;
     in property <length> speed: 160px;
+    in property <length> step-height: 0px;
     in property <length> gravity: 900px;
     in property <length> jump-speed: 340px;
     in property <float> jump-cut-factor: 1;
@@ -1144,6 +1145,7 @@ export component TileCharacter2D inherits Rectangle {
     out property <string> climbing-ladder: "";
     out property <bool> climbing <- root.climbing-ladder != "";
     out property <string> supporting-platform: "";
+    out property <vector2d> carried-motion: Vector2D.new(0px, 0px);
     private property <int> solid-floor <- root.contact(root.position, Vector2D.new(0px, 1px));
     private property <int> surface-floor <- Model.count(root.one-way) == 0 ? root.solid-floor
         : Tiles2D.contact-cell(root.tiles, root.map-columns, root.tile-width,
@@ -1187,6 +1189,17 @@ export component TileCharacter2D inherits Rectangle {
     pure function sweep(at: point2d, motion: vector2d) -> point2d {
         Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
             at, root.half-size, motion, root.blocking, root.one-way, root.ignored-platform-row, root.rise-right, root.rise-left)
+    }
+
+    pure function step-over(from: point2d, flat: point2d, motion: vector2d) -> point2d {
+        let height = root.step-height;
+        let raised = root.sweep(from, Vector2D.new(0px, -height));
+        let across = root.sweep(raised, Vector2D.new(motion.x, 0px));
+        let down = Math.max(0px, from.y - across.y + motion.y);
+        let candidate = root.sweep(across, Vector2D.new(0px, down));
+        Math.abs(across.x - from.x - motion.x) <= 0.000001px
+            && candidate.y < from.y - 0.000001px
+            && root.contact(candidate, Vector2D.new(0px, 1px)) >= 0 ? candidate : flat
     }
 
     pure function platform(id: string) -> PlatformTop2D {
@@ -1334,6 +1347,7 @@ export component TileCharacter2D inherits Rectangle {
     callback teleport(destination: point2d);
     teleport(destination) => {
         root.position = destination;
+        root.carried-motion = root.no-platform-motion;
         root.velocity = Vector2D.new(0px, 0px);
         root.hit-wall = false;
         root.hit-ceiling = false;
@@ -1397,6 +1411,7 @@ export component TileCharacter2D inherits Rectangle {
 
     callback step-input(seconds: float, horizontal: float, vertical: float, jump: bool, jump-released: bool) => {
         if seconds > 0 && Math.is-finite(seconds) && Math.is-finite(horizontal) && Math.is-finite(vertical) {
+            root.carried-motion = root.no-platform-motion;
             if jump-released && !jump { root.release-jump(); }
             let factor = jump-released && jump ? root.cut-factor() : 1;
             if root.ignored-ladder != "" && (vertical == 0 || !root.touches-ladder(root.ladder(root.ignored-ladder), root.position)) {
@@ -1458,8 +1473,11 @@ export component TileCharacter2D inherits Rectangle {
         let carry = carrying ? Vector2D.new(support.position.x - root.supported-at.x,
             support.position.y - root.supported-at.y) : root.no-platform-motion;
         let from = carrying ? root.sweep(before, carry) : before;
-        let carried-x = (from.x - before.x) / seconds;
-        let carried-y = (from.y - before.y) / seconds;
+        let displacement = Vector2D.new(from.x - before.x, from.y - before.y);
+        let carried-x = displacement.x / seconds;
+        let carried-y = displacement.y / seconds;
+        root.carried-motion = carrying && Math.is-finite(displacement.x / 1px) && Math.is-finite(displacement.y / 1px)
+            ? displacement : root.no-platform-motion;
         let applied-carry = carrying && Math.is-finite(carried-x / 1px) && Math.is-finite(carried-y / 1px)
             ? Vector2D.new(carried-x, Math.min(0px, carried-y)) : root.no-platform-motion;
         let inherited = !root.inherit-platform-velocity || jumping-off-wall ? root.no-platform-motion
@@ -1475,7 +1493,11 @@ export component TileCharacter2D inherits Rectangle {
         let slide = root.wall-slide-enabled && !locked && side * horizontal > 0 && fall > 0px;
         let vy = slide ? Math.min(fall, root.wall-slide-speed) : fall;
         let motion = Vector2D.new(vx * seconds, vy * seconds);
-        let swept = root.sweep(from, motion);
+        let flat = root.sweep(from, motion);
+        let can-step = grounded && !jumping && vy >= 0px && vx != 0px
+            && root.step-height > 0px && Math.is-finite(root.step-height / 1px)
+            && Math.abs(flat.x - from.x - motion.x) > 0.000001px;
+        let swept = can-step ? root.step-over(from, flat, motion) : flat;
         root.find-landing(from, swept, carrying ? support.id : "", jumping ? support.id : "");
         let target = root.landing.position.y - root.half-size.y;
         let next = root.landing.id != "" ? root.sweep(swept, Vector2D.new(0px, target - swept.y)) : swept;
@@ -1563,6 +1585,7 @@ export component AnimatedSprite2D inherits Sprite2D {
     in property <[SpriteMarker2D]> markers;
     in property <bool> auto-clock: true;
     in property <float> rate: 1;
+    in property <float> sample-phase: -1;
     in-out property <string> animation: "";
 
     private property <SpriteClip2D> missing;
@@ -1575,8 +1598,10 @@ export component AnimatedSprite2D inherits Sprite2D {
     private property <int> playback-revision: 0;
     private property <SpritePlayback2D> playback;
     private property <bool> same-clip <- root.playback.name == root.active-clip;
-    private property <float> cursor <- root.active-clip == "" ? 0.0 : root.same-clip
-        ? Math.clamp(root.playback.cursor, 0.0, root.count) : root.start-cursor(root.count);
+    private property <bool> sampling-phase <- Math.is-finite(root.sample-phase) && root.sample-phase >= 0;
+    private property <float> cursor <- root.active-clip == "" ? 0.0
+        : root.sampling-phase ? Math.min(1, root.sample-phase) * root.count
+        : root.same-clip ? Math.clamp(root.playback.cursor, 0.0, root.count) : root.start-cursor(root.count);
 
     out property <string> active-clip <- root.duration > 0 ? root.selected.name : "";
     out property <float> duration <- root.duration-of(root.selected);
@@ -1584,7 +1609,7 @@ export component AnimatedSprite2D inherits Sprite2D {
     out property <int> frame <- root.active-clip != "" ? Math.min(root.count - 1, Math.floor(root.cursor)) : -1;
     out property <float> frame-progress <- root.frame >= 0 ? root.cursor - root.frame : 0;
     out property <int> atlas-frame <- Model.at(root.selected.frames, root.frame, -1);
-    out property <bool> playing <- root.running && root.active-clip != "" && !(root.same-clip && root.playback.ended);
+    out property <bool> playing <- !root.sampling-phase && root.running && root.active-clip != "" && !(root.same-clip && root.playback.ended);
     out property <bool> markers-truncated: false;
 
     source <- root.atlas;

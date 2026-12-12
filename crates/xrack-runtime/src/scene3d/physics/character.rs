@@ -111,6 +111,10 @@ impl super::BodyObservation {
         self.world().character_support(self.body)
     }
 
+    pub(crate) fn carried_motion(&self) -> Vector3D {
+        self.world().character_carried_motion(self.body)
+    }
+
     pub(crate) fn air_jumps_left(&self) -> i64 {
         self.world().character_air_jumps_left(self.body)
     }
@@ -129,6 +133,7 @@ pub(super) struct Character {
     airborne_movement: Vector,
     gravity_velocity: Vector,
     platform_velocity: Vector,
+    carried_motion: Vector3D,
     departure_velocity: Vector,
     inherit_platform_velocity: bool,
     mid_air_control: bool,
@@ -381,6 +386,7 @@ impl PhysicsWorld3D {
             character.gravity_velocity = Vector::ZERO;
             character.airborne_movement = character.movement;
             character.platform_velocity = Vector::ZERO;
+            character.carried_motion = Vector3D::default();
             character.departure_velocity = Vector::ZERO;
             character.flags = 0;
             character.support = 0;
@@ -437,6 +443,11 @@ impl PhysicsWorld3D {
     /// The body supporting this character after its last move, or zero.
     pub fn character_support(&self, body: i64) -> i64 {
         self.read_character(body, |character| character.support)
+    }
+
+    /// Motion applied by kinematic supports in the latest completed step batch.
+    pub fn character_carried_motion(&self, body: i64) -> Vector3D {
+        self.read_character(body, |character| character.carried_motion)
     }
 
     /// Number of jumps initiated since the character was created or teleported.
@@ -612,10 +623,11 @@ impl Simulation {
         Some(true)
     }
 
-    pub(super) fn clear_character_reports(&mut self) {
+    pub(super) fn begin_character_batch(&mut self) {
         for character in self.characters.values_mut() {
             self.character_hits_changed |= !character.reports.is_empty();
             character.reports.clear();
+            character.carried_motion = Vector3D::default();
         }
     }
 
@@ -725,6 +737,7 @@ impl Character {
                 airborne_movement: Vector::ZERO,
                 gravity_velocity: Vector::ZERO,
                 platform_velocity: Vector::ZERO,
+                carried_motion: Vector3D::default(),
                 departure_velocity: Vector::ZERO,
                 inherit_platform_velocity: false,
                 mid_air_control: true,
@@ -961,6 +974,7 @@ impl Character {
             self.controller
         };
         let mut stair_landing = None;
+        let mut carried = Vector3D::default();
         let mut next = {
             let queries = queries.as_ref();
             // KCC uses its dt for last-step platform velocity. Carry is computed
@@ -1049,7 +1063,13 @@ impl Character {
                                 self.hits.push(hit);
                             },
                         );
+                        let before_carry = next.translation;
                         next = next.append_translation(adjusted.translation);
+                        carried = Vector3D::new(
+                            f64::from(next.translation.x) - f64::from(before_carry.x),
+                            f64::from(next.translation.y) - f64::from(before_carry.y),
+                            f64::from(next.translation.z) - f64::from(before_carry.z),
+                        );
                         if carry.y < 0.0 && adjusted.translation.y - carry.y > self.skin {
                             self.flags &= !DOWN;
                             self.support = 0;
@@ -1114,6 +1134,12 @@ impl Character {
         }
         if !next.translation.is_finite() {
             next.translation = pose.translation;
+        } else {
+            self.carried_motion = Vector3D::new(
+                self.carried_motion.x + carried.x,
+                self.carried_motion.y + carried.y,
+                self.carried_motion.z + carried.z,
+            );
         }
         if self.flags & (SIDE | DOWN) != 0 {
             self.wall.stop_push();

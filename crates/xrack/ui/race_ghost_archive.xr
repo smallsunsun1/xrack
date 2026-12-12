@@ -1,0 +1,115 @@
+import { RaceSplit } from "race_course.xr";
+import { RaceGhostFrame, RaceGhostPose3D, RaceGhostRecording } from "race_ghost.xr";
+
+export struct RaceGhostArchive { valid: bool, recording: RaceGhostRecording }
+
+export component RaceGhostArchiveCodec inherits Rectangle {
+    private property <string> version: "xrack-race-ghost-1";
+    private property <[string]> encoded;
+    private property <[RaceGhostFrame]> frames;
+    private property <[RaceSplit]> splits;
+    private property <bool> valid;
+
+    visible: false;
+
+    pure function number(fields: [string], index: int, fallback: float) -> float {
+        Strings.to-float(Model.at(fields, index, ""), fallback)
+    }
+
+    pure function integer(fields: [string], index: int) -> int {
+        Strings.to-int(Model.at(fields, index, ""), -1)
+    }
+
+    pure function encode-frame(frame: RaceGhostFrame) -> string {
+        let p = frame.pose.position;
+        let q = frame.pose.orientation;
+        Strings.format("{} {} {} {} {} {} {} {} {}", frame.time, p.x, p.y, p.z,
+            q.x, q.y, q.z, q.w, frame.cut ? 1 : 0)
+    }
+
+    pure function decode-frame(row: string) -> RaceGhostFrame {
+        let fields = Strings.split(row, " ");
+        let time = root.number(fields, 0, -1);
+        let x = root.number(fields, 4, 2);
+        let y = root.number(fields, 5, 2);
+        let z = root.number(fields, 6, 2);
+        let w = root.number(fields, 7, 2);
+        let cut = root.integer(fields, 8);
+        let unit = Math.abs(x * x + y * y + z * z + w * w - 1) <= 0.000001;
+        let valid = Model.count(fields) == 9 && time >= 0 && unit && cut >= 0 && cut <= 1
+            && Strings.is-float(Model.at(fields, 1, "")) && Strings.is-float(Model.at(fields, 2, ""))
+            && Strings.is-float(Model.at(fields, 3, ""));
+        RaceGhostFrame {
+            time: valid ? time : -1, cut: cut == 1,
+            pose: RaceGhostPose3D {
+                position: Point3D.new(root.number(fields, 1, 0), root.number(fields, 2, 0), root.number(fields, 3, 0)),
+                orientation: Quaternion3D.new(x, y, z, w),
+            },
+        }
+    }
+
+    pure function decode-split(gate: string, row: string) -> RaceSplit {
+        let fields = Strings.split(row, " ");
+        let ended = root.integer(fields, 3);
+        let finished = root.integer(fields, 4);
+        let elapsed = root.number(fields, 1, -1);
+        let lap-time = root.number(fields, 2, -1);
+        let lap = root.integer(fields, 0);
+        let valid = Model.count(fields) == 5 && lap > 0 && elapsed >= 0 && lap-time >= 0
+            && (ended == 0 || ended == 1) && (finished == 0 || finished == 1);
+        RaceSplit { gate: valid ? gate : "", lap: lap, elapsed: elapsed, lap-time: lap-time,
+            lap-ended: ended == 1, finished: finished == 1 }
+    }
+
+    pure function valid-size(frames: int, splits: int) -> bool {
+        frames >= 2 && frames <= 65536 && splits > 0 && splits <= 65536
+            && 4 + frames + 2 * splits <= 131072
+    }
+
+    callback encode(track-key: string, recording: RaceGhostRecording) -> [string] => {
+        let frame-count = Model.count(recording.frames);
+        let split-count = Model.count(recording.splits);
+        if track-key != "" && root.valid-size(frame-count, split-count) {
+            root.encoded = [root.version, track-key, Strings.format("{}", frame-count), Strings.format("{}", split-count)];
+            for frame in recording.frames { Model.append(root.encoded, root.encode-frame(frame)); }
+            for split in recording.splits {
+                Model.append(root.encoded, split.gate);
+                Model.append(root.encoded, Strings.format("{} {} {} {} {}", split.lap, split.elapsed, split.lap-time,
+                    split.lap-ended ? 1 : 0, split.finished ? 1 : 0));
+            }
+        }
+        let tokens = root.encoded;
+        root.encoded = [];
+        tokens
+    }
+
+    callback decode(track-key: string, tokens: [string]) -> RaceGhostArchive => {
+        let frame-count = root.integer(tokens, 2);
+        let split-count = root.integer(tokens, 3);
+        root.valid = track-key != "" && Model.at(tokens, 0, "") == root.version && Model.at(tokens, 1, "") == track-key
+            && root.valid-size(frame-count, split-count) && Model.count(tokens) == 4 + frame-count + 2 * split-count;
+        if root.valid {
+            for index in frame-count {
+                if root.valid {
+                    let frame = root.decode-frame(Model.at(tokens, 4 + index, ""));
+                    root.valid = frame.time >= 0;
+                    if root.valid { Model.append(root.frames, frame); }
+                }
+            }
+            for index in split-count {
+                if root.valid {
+                    let offset = 4 + frame-count + 2 * index;
+                    let split = root.decode-split(Model.at(tokens, offset, ""), Model.at(tokens, offset + 1, ""));
+                    root.valid = split.gate != "";
+                    if root.valid { Model.append(root.splits, split); }
+                }
+            }
+        }
+        if !root.valid { root.frames = []; root.splits = []; }
+        let archive = RaceGhostArchive { valid: root.valid,
+            recording: RaceGhostRecording { frames: root.frames, splits: root.splits } };
+        root.frames = [];
+        root.splits = [];
+        archive
+    }
+}

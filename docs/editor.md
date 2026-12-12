@@ -75,6 +75,8 @@ The main interpreter preview displays the corresponding file button after the co
 
 [Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr) Supports reading or saving `.save.json` through **Open Game Save…** and **Save Game…**. Turns off the preview and reopens the archive to restore the player position and hatch status. The toolbar displays the corresponding operation by the turnback of the component `import-save(tokens: [string]) -> bool` and `export-save() -> [string]`. The file uses a series of JSON strings with a 1 MiB cap. [Partition Archive Usage](controls.md#division-world-archive-chunkworldsavecodec)
 
+**Switchback Sprint** and **Rover Relay** use the same save controls for their best ghosts. Finish a race, choose **Save Game…**, then close and reopen the preview. **Open Game Save…** restores the best route and timed splits and starts a new attempt with the ghost visible. Use the save for the matching course revision. [Ghost archive API](controls.md#raceghost2d-and-raceghost3d)
+
 <a name="在预览里编辑和保存关卡"></a>
 
 ### Edit and save stages in preview
@@ -86,6 +88,8 @@ In the level you can switch **Floor art** and **Canopy** to draw the decorations
 The language server checks unsaved `.xrstage` edits for uneven terrain and layer rows, invalid marker coordinates, duplicate IDs and invalid frame transforms. Use **Outline** to jump to a marker or art layer. Completion suggests section headers and marker kinds.
 
 **XRack: Open Stage Grid** opens a visual terrain editor beside the `.xrstage` file. Click a cell with **Inspect** to locate its source token. Choose **Floor** or **Wall**, then click or drag to edit the draft. Each stroke is one VS Code undo step. Entry, objective and marker cells are protected, and a stroke crossing any protected cell is rejected as a whole. **Live Preview** opens the same draft in the playable 2D and 3D views.
+
+To play a stage using your game's rules, add `// xrack: play "./game.xr" GameLevel` to the `.xrstage` file. The path is relative to the stage and opens as an editor link. **Live Preview** uses the named exported component with the current stage draft as its `stage-text: string` input. Implement `load-stage() -> bool` for startup and `reload-stage(contents: string) -> bool` for in-place edits. Validate the draft before changing the game, then return `false` to keep the current run. An optional `stage-error: string` output explains a rejected edit in the preview.
 
 In **Objects**, select an open cell to add a spawn, pickup, trigger or waypoint. Choose an existing marker to change its kind, ID or tag, move it to another cell, remove it, or reveal its declaration with **Go to source**. **Move entry** and **Move objective** let you pick a new floor cell for `S` or `G`. Each operation edits the draft in one undo step and retains comments and art layers. For a turn-grid stage, check **Problems** if moving a role breaks its route.
 
@@ -169,7 +173,55 @@ Choose **Center**, then **Add partner** to see both occupants in **Sensor Patrol
 
 In **Sensor Patrol**, select **Outside**, then **Dash**. The scout crosses the sensor between displayed poses. Watch the entry percentage for first contact along the dash and the crossing count. Choose **Teleport** to reposition it and retain the previous crossing count. [Area2D crossings](controls.md#2d-sensory-area)
 
+In **Tempo Relay**, choose **Save**, let the two bodies roll, then use **Pause menu** and **Retry**. The displayed game tick and each marker's position and angle return to the checkpoint. Close the menu to resume motion. [Tempo Relay](../examples/beacon-relay/tempo-relay.xr) · [Rigid-body checkpoints](controls.md#rigid-body-motion-checkpoints)
+
+In **Buoy Pool**, reserve slots, deploy a buoy and cycle **Sphere → Box → Box · 90°**. Use **Scan buoy**, then change **Mask off** to **Mask on** and back to see exit and entry counts in both views. **Save → Recall all → Restore** brings back the saved poses, sensors and remaining lifetimes. [Buoy Pool](../examples/beacon-relay/buoy-pool.xr)
+
+In **Entity Hangar**, mount the loader and synchronize the entity. Select the 3D bay and synchronize again, then unload the loader. The cargo body and sensor leave the shared worlds. Select **Reserved group** before synchronizing to also test an occupied destination. [Entity Hangar](../examples/beacon-relay/entity-hangar.xr) · [Physics groups owned by components](controls.md#physics-groups-owned-by-components)
+
+In **Rig Hangar**, mount and synchronize the rig, then open the gate and advance it with **Step 12**. A repeated synchronization keeps the motor running. Select the 3D bay and synchronize to rebuild the assembly there, or unload the rig to release the joint and its bodies. [Rig Hangar](../examples/beacon-relay/rig-hangar.xr) · [Component-owned joint assemblies](controls.md#component-owned-joint-assemblies)
+
+Choose **Save motion** while the gate moves. After mounting a new rig or migrating to the other bay, choose **Restore motion** and step again. The recreated joint drives the gate from the saved position. [Motion checkpoints for joint assemblies](controls.md#motion-checkpoints-for-joint-assemblies)
+
+In **Drift Yard**, **Launch** and **Step 24** move pucks through the planar and spatial physics worlds. Both hit counts increase when pucks reach the wall. **Save → Clear → Restore** recreates the bodies and brings back their saved positions and velocities. [Drift Yard](../examples/beacon-relay/drift-yard.xr)
+
+Use **Record**, then launch and push a puck while stepping the simulation. After **Stop → Replay**, step the recording again. **Replay matched** confirms that the recorded checkpoints and the physics state agreed. [Checkpoint replay](controls.md#checkpoint-replay-for-fixed-step-games)
+
+Choose **Run** to play Drift Yard in real time. Use WASD, arrow keys or the left stick to steer, and L or the gamepad's south button to launch. The preview releases held keys when its keyboard input loses focus or the view is hidden. A recorded run can be played back with **Replay → Run**, or inspected in batches with **Step 24**. [Drift Yard](../examples/beacon-relay/drift-yard.xr)
+
+Enter a boundary in the replay controls and choose **Seek** to inspect that point in the run. Choose **Branch** to resume recording from the selected point. **Stop → Replay** then verifies the new recording in both physics worlds.
+
+Choose **Queue launch** to launch a puck after 42 simulation ticks. Use **Step 24** to advance while paused, or **Save → Cancel next → Restore** to test restoring an unfinished countdown. [Fixed-step game scheduler](controls.md#fixed-step-game-scheduler)
+
+In **Motion Strike**, choose **Step 1 second** to sweep across a thin target in both viewports. Choose **Add cover** and repeat to see the hit volumes stop at the wall. [Motion Strike](../examples/relay-outpost/motion-strike.xr) · [Swept attack volumes and cover](controls.md#swept-attack-volumes-and-cover)
+
+In **Fade Relay**, charge the relay at the dock, enter the ridge station and return. The dock Loader mounts again with its saved charge count. Use **Save rooms** and **Restore rooms** to check that both rooms and the entrance are restored. [Fade Relay](../examples/beacon-relay/fade-relay.xr) · [Revisitable rooms](controls.md#revisitable-rooms-and-world-saves)
+
 In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `count`, `occupants` and `reported` to compare the declared trigger state with the physics query. Disable the sensor or remove a scout to watch the lists update. [Trigger Patrol](../examples/puzzle3d/trigger-patrol.xr)
+
+Open [Animation Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and select **BlendSpaceRelay**. Drag **Speed** to blend between adjacent clips on the 3D model. The 2D sprite follows the dominant clip at the same phase. Choose **Pause** to scrub **Phase** and inspect both poses together. Use **Step 0.25 s** to cross a contact marker and observe the shared contact counter. [AnimationBlendSpace1D](controls.md#animationblendspace1d)
+
+In the same [Animation Relay file](../examples/relay-outpost/animation-relay.xr), choose **RootMotionRelay** to drive a 2D tile character and a 3D capsule with motion extracted from a glTF clip. Use **Play** or **Step 0.25 s** to approach the wall. Adjust **Gait** to mix walk and run. Use **Turn 90°** and step the clip to redirect both actors toward the rail. The requested motion and each actor's actual position appear in the preview. [AnimationBlendRootMotion3D](controls.md#animationblendrootmotion3d)
+
+Open [IK Relay](../examples/relay-outpost/ik-relay.xr) and choose **XRack: Open Live Preview**. Drag the target in the 2D pane and use **Flip bend** to change the elbow side. **Depth** moves the 3D target out of the plane. Both arms preserve their bone lengths when the target is out of reach. [Two-bone IK](controls.md#twoboneik2d-and-twoboneik3d)
+
+Open [Foot Plant Relay](../examples/relay-outpost/foot-plant-relay.xr) to see both IK legs maintain a contact on a translating and tilting platform. **Shift actor** moves the animation target. **Remove deck** releases the saved contact, and **Lift → Plant** finds the floor below. [Foot planting](controls.md#footplant2d-and-footplant3d)
+
+Open [Biped Gait Relay](../examples/relay-outpost/biped-gait-relay.xr) and use **Walk** to watch the legs place alternate steps across the raised deck. **Stop** plants the free foot beneath the actor, and **Direction** reverses the walk. [Biped gait](controls.md#bipedgait2d-and-bipedgait3d)
+
+Open [Character Gait Relay](../examples/relay-outpost/character-gait-relay.xr) for collision-driven gait. Walk up the low step, keep walking into the taller wall and jump in place. The status shows when the tile and capsule characters are walking, planted or airborne. [Character gait](controls.md#charactergait2d-and-charactergait3d)
+
+Open [Platform Carry Relay](../examples/relay-outpost/platform-carry-relay.xr) and choose **Raise deck** to ride while planted. **Walk right** advances the gait relative to the moving platform. [Character gait and platform displacement](controls.md#charactergait2d-and-charactergait3d)
+
+Open [Input Relay's contact replay](../examples/beacon-relay/input-relay.xrtest) or [the 3D orbit replay](../examples/puzzle3d/orbit.xrtest) and run **XRack: Run UI Test**. The editor completes pointer phases and device types in `.xrtest` files. [Pointer replay steps](testing.md#declarative-ui-tests)
+
+### Start a 2D/3D game project
+
+Run **XRack: Create 2D/3D Game Project…**, choose a parent folder and name the project. VS Code creates a Switchyard project and opens its playable preview. Collect the energy cells, reach the exit and continue to the next level. Use WASD, the arrow keys, or the on-screen buttons.
+
+Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../crates/xrack-lsp/vscode/templates/switchyard) · [Declarative UI tests](testing.md#declarative-ui-tests)
+
+The two Switchyard stages link to the actual game. A valid edit keeps the rover's location, move count and collected pickups. A wall on the rover or a pickup reachable only through the locked exit rejects the draft. Undo the edit in the `.xrstage` editor to resume testing with the previous terrain.
 
 ### Step through .xr code
 

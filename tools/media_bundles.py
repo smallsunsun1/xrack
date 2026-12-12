@@ -147,6 +147,8 @@ def source_archive(external: Path, bin_dir: Path, destination: Path) -> None:
             "ffmpeg_hls_window.patch",
             "ffmpeg_capture_interrupt.patch",
             "ffmpeg_windows_probes.patch",
+            "media.MODULE.bazel",
+            "media.bazelrc",
             "openssl_windows_ssize_max.patch",
             "openssl_windows_winstore.patch",
         ):

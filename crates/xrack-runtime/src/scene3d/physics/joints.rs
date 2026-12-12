@@ -10,14 +10,14 @@ use crate::{Point3D, Vector3D};
 
 pub(super) struct JointEntry {
     pub(super) handle: ImpulseJointHandle,
-    kind: JointKind,
+    pub(super) kind: JointKind,
     name: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct JointImpulse {
-    linear: f64,
-    angular: f64,
+    pub(super) linear: f64,
+    pub(super) angular: f64,
 }
 
 pub(super) struct BrokenJoint {
@@ -73,11 +73,19 @@ impl JointKind {
         valid.then_some((axis, [min, max]))
     }
 
-    fn motor_axis(self) -> Option<JointAxis> {
+    pub(super) fn motor_axis(self) -> Option<JointAxis> {
         match self {
             Self::Revolute => Some(JointAxis::AngX),
             Self::Prismatic => Some(JointAxis::LinX),
             _ => None,
+        }
+    }
+
+    pub(super) fn limit_axis(self) -> Option<JointAxis> {
+        if self == Self::Distance {
+            Some(JointAxis::LinX)
+        } else {
+            self.motor_axis()
         }
     }
 
@@ -174,8 +182,7 @@ impl PhysicsWorld3D {
     }
 
     pub fn set_joint_limits(&self, joint: i64, min: f64, max: f64) -> bool {
-        let configure = || {
-            let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
+        self.update(|simulation| {
             let (handle, kind) = simulation
                 .joints
                 .get(&joint)
@@ -193,8 +200,8 @@ impl PhysicsWorld3D {
                 }
             }
             Some(())
-        };
-        configure().is_some()
+        })
+        .is_some()
     }
 
     /// Drive a revolute or prismatic joint toward a velocity. A zero force disables its motor.
@@ -203,8 +210,7 @@ impl PhysicsWorld3D {
         if !(max_force.is_finite() && max_force >= 0.0) {
             return false;
         }
-        let configure = || {
-            let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
+        self.update(|simulation| {
             let (handle, kind) = simulation
                 .joints
                 .get(&joint)
@@ -223,8 +229,8 @@ impl PhysicsWorld3D {
                 joint.data.set_motor_max_force(axis, max_force);
             }
             Some(())
-        };
-        configure().is_some()
+        })
+        .is_some()
     }
 
     /// Drive a hinge to an angle in degrees or a slider to signed world-unit travel.
@@ -248,8 +254,7 @@ impl PhysicsWorld3D {
         if max_force > 0.0 && stiffness == 0.0 {
             return false;
         }
-        let configure = || {
-            let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
+        self.update(|simulation| {
             let entry = simulation.joints.get(&joint)?;
             let (handle, kind) = (entry.handle, entry.kind);
             let axis = kind.motor_axis()?;
@@ -277,8 +282,8 @@ impl PhysicsWorld3D {
                     .set_motor_max_force(axis, max_force);
             }
             Some(())
-        };
-        configure().is_some()
+        })
+        .is_some()
     }
 
     /// Read the relative angle in degrees, slider travel, or distance between anchors.
@@ -586,20 +591,22 @@ impl Simulation {
             })
             .collect();
         for report in broken {
-            let Some(entry) = self.joints.get(&report.id) else {
-                continue;
-            };
-            if self.world.remove_impulse_joint(entry.handle).is_none() {
-                continue;
+            if self.detach_joint(report.id).is_some() {
+                self.broken_joints.push(report);
             }
-            if let Some(name) = self.forget_joint(report.id)
-                && let Some(declaration) = self.authored_joints.get_mut(&name)
-            {
-                declaration.handle = None;
-                self.authored_joints_changed = true;
-            }
-            self.broken_joints.push(report);
         }
+    }
+
+    pub(super) fn detach_joint(&mut self, id: i64) -> Option<()> {
+        let handle = self.joints.get(&id)?.handle;
+        self.world.remove_impulse_joint(handle)?;
+        if let Some(name) = self.forget_joint(id)
+            && let Some(declaration) = self.authored_joints.get_mut(&name)
+        {
+            declaration.handle = None;
+            self.authored_joints_changed = true;
+        }
+        Some(())
     }
 
     pub(super) fn align_distance_joints(&mut self) {

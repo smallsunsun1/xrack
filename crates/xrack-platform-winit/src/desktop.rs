@@ -27,6 +27,8 @@ use winit::{
 };
 use winit::{event::WindowEvent, event_loop::ControlFlow, window::WindowId};
 use xrack_renderer_wgpu::{RenderDevice, Renderer};
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+use xrack_runtime::ApplicationState;
 use xrack_runtime::{
     Component, EventLoopError, EventLoopRegistration, LocaleContext, LocaleId,
     SecondaryWindowRegistration,
@@ -36,26 +38,30 @@ type WindowKey = u64;
 type UiCallback = Box<dyn FnOnce() + Send>;
 const CALLBACK_CAPACITY: usize = 256;
 
-/// The operating system's current foreground state for a mobile application.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ApplicationState {
-    /// The application is visible and receives foreground input.
-    Active,
-    /// The application is visible or transitioning and does not receive input.
-    Inactive,
-    /// The application is offscreen and may be suspended by the OS.
-    #[default]
-    Background,
-}
-
 #[cfg(any(target_os = "android", target_os = "ios"))]
 type StateHandler = Rc<dyn Fn(ApplicationState)>;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 type UrlHandler = Rc<dyn Fn(&str)>;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-type DocumentsHandler = Rc<dyn Fn(Result<crate::OpenedDocuments, String>)>;
+#[derive(Clone)]
+enum DocumentsHandler {
+    Temporary(Rc<dyn Fn(Result<crate::OpenedDocuments, String>)>),
+    #[cfg(target_os = "android")]
+    ShareInbox(Rc<dyn Fn(Result<crate::ReceivedShare, String>)>),
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl DocumentsHandler {
+    fn delivery_mode(&self) -> crate::open_documents::DeliveryMode {
+        use crate::open_documents::DeliveryMode;
+        match self {
+            Self::Temporary(_) => DeliveryMode::Temporary,
+            #[cfg(target_os = "android")]
+            Self::ShareInbox(_) => DeliveryMode::ShareInbox,
+        }
+    }
+}
 
 pub(crate) enum DesktopEvent {
     Commands,
@@ -72,7 +78,7 @@ pub(crate) enum DesktopEvent {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     OpenDocuments(crate::open_documents::Documents),
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    DocumentsReady(Result<crate::OpenedDocuments, String>),
+    DocumentsReady(crate::open_documents::Delivery),
     #[cfg(target_os = "ios")]
     RestoreSessionState(Vec<u8>),
     Window(WindowKey, UserEvent),
@@ -265,6 +271,8 @@ pub(crate) trait HostedWindow {
     ) -> Result<WindowId, String>;
     fn suspend(&mut self);
     #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn publish_application_state(&mut self, state: ApplicationState, notify: bool);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn trim_render_caches(&mut self);
     #[cfg(target_os = "ios")]
     fn set_ios_application_active(&mut self, active: bool);
@@ -394,6 +402,56 @@ impl Desktop {
     pub fn application_state_store(&self) -> Result<crate::ApplicationStateStore, String> {
         self.application_data_dir()
             .map(crate::ApplicationStateStore::new)
+    }
+
+    /// Access background transfers associated with this application.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn downloads(&self) -> Result<crate::MobileDownloads, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        #[cfg(target_os = "ios")]
+        drop(commands);
+        Ok(crate::MobileDownloads {
+            #[cfg(target_os = "android")]
+            app: commands.android_app.clone(),
+        })
+    }
+
+    /// Restore a document from bytes previously returned by `MobileDocument::bookmark_data`.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn restore_document(
+        &self,
+        bookmark: Vec<u8>,
+        writable: bool,
+    ) -> Result<crate::MobileDocument, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        #[cfg(target_os = "android")]
+        let app = commands.android_app.clone();
+        drop(commands);
+        crate::native_dialog::file_worker(move || {
+            #[cfg(target_os = "android")]
+            return crate::MobileDocument::restore(app, &bookmark, writable)
+                .map_err(std::io::Error::other);
+            #[cfg(target_os = "ios")]
+            return crate::MobileDocument::restore(&bookmark, writable);
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    /// Release an Android document grant even if the original file has moved.
+    #[cfg(target_os = "android")]
+    pub async fn release_document_access(&self, bookmark: Vec<u8>) -> Result<(), String> {
+        let app = self
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .android_app
+            .clone();
+        crate::native_dialog::file_worker(move || {
+            crate::MobileDocument::forget(&app, &bookmark).map_err(std::io::Error::other)
+        })
+        .await
+        .map_err(|error| error.to_string())
     }
 
     /// Locate private, discardable storage for this Android or iOS application.
@@ -529,6 +587,25 @@ impl Desktop {
         Ok(())
     }
 
+    /// Replace the app's dynamic launcher actions from the UI thread. Shortcuts
+    /// are delivered to the same `on_open_url` handler as other app links.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn set_app_shortcuts(&self, actions: &[crate::AppShortcut]) -> Result<(), String> {
+        let actions = crate::app_shortcuts::validated(actions)?;
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        #[cfg(target_os = "android")]
+        {
+            let app = commands.android_app.clone();
+            drop(commands);
+            crate::app_shortcuts::replace_android(app, actions).await
+        }
+        #[cfg(target_os = "ios")]
+        {
+            drop(commands);
+            crate::ios::app_shortcuts::replace(&actions)
+        }
+    }
+
     /// Register during setup to capture and restore app-defined UI state.
     /// The operating system carries up to 64 KiB of opaque state between
     /// instances. Save callbacks run on the UI thread and should capture a
@@ -558,6 +635,41 @@ impl Desktop {
         max_total_bytes: u64,
         handler: impl Fn(Result<crate::OpenedDocuments, String>) + 'static,
     ) -> Result<(), String> {
+        self.set_document_handler(
+            max_total_bytes,
+            DocumentsHandler::Temporary(Rc::new(handler)),
+        )
+    }
+
+    /// Open Android's durable inbox for complete share and document-open deliveries.
+    #[cfg(target_os = "android")]
+    pub fn share_inbox(&self) -> Result<crate::ShareInbox, String> {
+        Ok(crate::ShareInbox::in_container(
+            &self.application_data_dir()?,
+        ))
+    }
+
+    /// During Android setup, register a document receiver that saves each batch
+    /// before invoking the UI-thread handler. This registers the application's
+    /// document receiver in place of `on_open_documents`.
+    #[cfg(target_os = "android")]
+    pub fn on_open_documents_inbox(
+        &self,
+        max_total_bytes: u64,
+        handler: impl Fn(Result<crate::ReceivedShare, String>) + 'static,
+    ) -> Result<(), String> {
+        self.set_document_handler(
+            max_total_bytes,
+            DocumentsHandler::ShareInbox(Rc::new(handler)),
+        )
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn set_document_handler(
+        &self,
+        max_total_bytes: u64,
+        handler: DocumentsHandler,
+    ) -> Result<(), String> {
         if max_total_bytes == 0 || i64::try_from(max_total_bytes).is_err() {
             return Err(
                 "Set a positive document byte limit within the 64-bit signed range.".into(),
@@ -566,7 +678,7 @@ impl Desktop {
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         commands
             .documents_handler
-            .replace(Some((max_total_bytes, Rc::new(handler))));
+            .replace(Some((max_total_bytes, handler)));
         Ok(())
     }
 
@@ -1052,6 +1164,39 @@ impl DesktopWindow {
             .map_err(|_| "the window closed before the camera finished")?
     }
 
+    /// Open the mobile system camera to record a private movie with audio.
+    /// The default limits are 60 seconds and a 256 MiB output file.
+    pub async fn record_video(&self) -> Result<Option<crate::CapturedVideo>, String> {
+        self.record_video_with_limits(
+            crate::video_capture::DEFAULT_MAX_SECONDS,
+            crate::video_capture::DEFAULT_MAX_BYTES,
+        )
+        .await
+    }
+
+    /// Set the camera's duration limit and the maximum accepted file size.
+    /// Android delegates recording limits to the system camera and enforces the
+    /// file size on return. iOS requires camera and microphone usage descriptions.
+    /// Returns `Ok(None)` when the user dismisses the camera.
+    pub async fn record_video_with_limits(
+        &self,
+        max_seconds: u32,
+        max_bytes: u64,
+    ) -> Result<Option<crate::CapturedVideo>, String> {
+        let limits = crate::video_capture::Limits::new(max_seconds, max_bytes)?;
+        let events = self.mobile_window_events()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::RecordVideo(crate::video_capture::Request {
+            limits,
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before recording finished")?
+    }
+
     /// Save a local image to the mobile system photo library after a user action.
     /// Keep the source file alive until the request completes. On iOS declare
     /// `NSPhotoLibraryAddUsageDescription` in the application's Info.plist.
@@ -1059,9 +1204,35 @@ impl DesktopWindow {
         &self,
         path: impl Into<std::path::PathBuf>,
     ) -> Result<(), String> {
-        let path = path.into();
+        self.save_media_to_library(path.into(), crate::media_selection::MediaKind::Photos)
+            .await
+    }
+
+    /// Add a local video to the system photo library. Keep the source file alive until completion.
+    /// On iOS declare `NSPhotoLibraryAddUsageDescription` in the application's Info.plist.
+    pub async fn save_video_to_library(
+        &self,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        self.save_media_to_library(path.into(), crate::media_selection::MediaKind::Videos)
+            .await
+    }
+
+    async fn save_media_to_library(
+        &self,
+        path: std::path::PathBuf,
+        kind: crate::media_selection::MediaKind,
+    ) -> Result<(), String> {
         if !path.is_absolute() || path.file_name().is_none() {
-            return Err("Provide an absolute local image path.".into());
+            let error = match kind {
+                crate::media_selection::MediaKind::Photos => {
+                    "Provide an absolute local image path."
+                }
+                crate::media_selection::MediaKind::Videos => {
+                    "Provide an absolute local video path."
+                }
+            };
+            return Err(error.into());
         }
         let events = self
             .desktop
@@ -1071,13 +1242,144 @@ impl DesktopWindow {
             .events(self.key);
         let (reply, result) = tokio::sync::oneshot::channel();
         if !events.post(UserEvent::SaveToPhotoLibrary(
-            crate::photo_library::Request { path, reply },
+            crate::photo_library::Request { path, kind, reply },
         )) {
             return Err("the XRack desktop is closed".into());
         }
         result
             .await
-            .map_err(|_| "the window closed before the photo was saved")?
+            .map_err(|_| "the window closed before the media file was saved")?
+    }
+
+    /// Open the system print panel for a local PDF. Returns true when the
+    /// system accepts the document and false if the user cancels.
+    pub async fn print_pdf(
+        &self,
+        path: impl Into<std::path::PathBuf>,
+        title: impl Into<String>,
+    ) -> Result<bool, String> {
+        let path = path.into();
+        let title = title.into();
+        if !path.is_absolute() || title.trim().is_empty() {
+            return Err("Printing requires an absolute PDF path and a job name.".into());
+        }
+        let events = self.mobile_window_events()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::PrintPdf(crate::native_dialog::PrintPdfRequest {
+            path,
+            title,
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "The window closed before the print dialog finished.")?
+    }
+
+    /// Preview a read-only snapshot of a local file. Returns false if a
+    /// suitable preview is unavailable. Android returns after launching the
+    /// viewer. iOS returns after Quick Look is dismissed.
+    pub async fn preview_file(&self, path: impl Into<std::path::PathBuf>) -> Result<bool, String> {
+        let path = path.into();
+        if !path.is_absolute() {
+            return Err("Document preview requires an absolute file path.".into());
+        }
+        let events = self.mobile_window_events()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::PreviewFile(
+            crate::native_dialog::PreviewFileRequest { path, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "The window closed before the document preview finished.")?
+    }
+
+    /// Present the system editor for a new event. The user chooses whether to
+    /// save it. Android reports handoff, while iOS reports the editor outcome.
+    pub async fn edit_calendar_event(
+        &self,
+        draft: crate::CalendarEvent,
+    ) -> Result<crate::CalendarEventOutcome, String> {
+        draft.validate_title()?;
+        let events = self.mobile_window_events()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::EditCalendarEvent(
+            crate::calendar_event::Request { draft, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "The window closed before the calendar editor finished.")?
+    }
+
+    /// Present the native mobile date picker. Canceling returns `None`.
+    pub async fn pick_date(
+        &self,
+        initial: xrack_runtime::Date,
+        range: std::ops::RangeInclusive<xrack_runtime::Date>,
+    ) -> Result<Option<xrack_runtime::Date>, String> {
+        let picker = crate::calendar_selection::Picker::date(initial, range)?;
+        self.pick_date_time(picker)
+            .await?
+            .map(|value| picker.selected_date(value))
+            .transpose()
+    }
+
+    /// Present the native mobile time picker and preserve the initial seconds.
+    /// The user selects hours and minutes within the inclusive range.
+    pub async fn pick_time(
+        &self,
+        initial: xrack_runtime::Time,
+        range: std::ops::RangeInclusive<xrack_runtime::Time>,
+    ) -> Result<Option<xrack_runtime::Time>, String> {
+        let picker = crate::calendar_selection::Picker::time(initial, range)?;
+        self.pick_date_time(picker)
+            .await?
+            .map(|value| picker.selected_time(value))
+            .transpose()
+    }
+
+    async fn pick_date_time(
+        &self,
+        picker: crate::calendar_selection::Picker,
+    ) -> Result<Option<i32>, String> {
+        let events = self.mobile_window_events()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::SelectDateTime(
+            crate::calendar_selection::Request { picker, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the date or time picker finished")?
+    }
+
+    /// Open a live camera scanner and return the first recognized textual barcode.
+    /// Canceling or dropping the request closes the scanner.
+    pub async fn scan_barcode(&self) -> Result<Option<crate::DecodedBarcode>, String> {
+        #[cfg(target_os = "android")]
+        if self
+            .request_permission(crate::MobilePermission::Camera)
+            .await?
+            != crate::PermissionStatus::Granted
+        {
+            return Err("Camera access is unavailable.".into());
+        }
+        let events = self.mobile_window_events()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::ScanBarcode(crate::barcode::ScanRequest {
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the barcode scanner finished")?
     }
 
     /// Pick one phone or email through the system contacts interface.
@@ -1258,6 +1560,19 @@ impl DesktopWindow {
             );
         }
         crate::voice::VoiceCapture::start(None).map_err(|error| error.to_string())
+    }
+
+    /// Record a new PCM WAV file from the current microphone after a user action.
+    /// Stop the recorder when the application goes into the background.
+    #[cfg(feature = "media")]
+    pub async fn start_voice_recording(
+        &self,
+        destination: impl Into<std::path::PathBuf>,
+        max_seconds: u32,
+    ) -> Result<crate::voice::VoiceRecorder, String> {
+        let capture = self.start_voice_capture().await?;
+        crate::voice::VoiceRecorder::start(capture, destination.into(), max_seconds)
+            .map_err(|error| error.to_string())
     }
 
     async fn permission_operation(
@@ -1584,6 +1899,44 @@ impl DesktopWindow {
 }
 
 impl DesktopWindow {
+    /// Open an original document through the Android or iOS file picker.
+    /// An empty list accepts all file types. Returns None on cancellation.
+    /// Call `MobileDocument::bookmark_data` on a worker thread to keep access.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn open_document(
+        &self,
+        extensions: impl IntoIterator<Item = impl Into<String>>,
+        writable: bool,
+    ) -> Result<Option<crate::MobileDocument>, String> {
+        let extensions = extensions.into_iter().map(Into::into).collect();
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        #[cfg(target_os = "android")]
+        let request =
+            UserEvent::AndroidSystem(crate::native_dialog::AndroidSystemRequest::OpenDocument {
+                reply,
+                extensions,
+                writable,
+            });
+        #[cfg(target_os = "ios")]
+        let request = UserEvent::IosOpenDocument(crate::native_dialog::OpenDocumentRequest {
+            reply,
+            extensions,
+            writable,
+        });
+        if !events.post(request) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the document picker finished")?
+    }
+
     /// Queue a native webpage mount at a named XRack layout element.
     pub fn attach_web_view(
         &self,
@@ -1947,11 +2300,14 @@ impl DesktopRuntime {
                 crate::ios::speech::stop();
             }
             let handler = self.commands.state_handler.borrow().clone();
-            if let Some(handler) = handler {
-                let _scope = self.tasks.enter();
-                handler(state);
-                self.refresh_windows();
+            let _scope = self.tasks.enter();
+            for window in self.windows.values_mut() {
+                window.publish_application_state(state, true);
             }
+            if let Some(handler) = handler {
+                handler(state);
+            }
+            self.refresh_windows();
         }
     }
 
@@ -1988,14 +2344,14 @@ impl DesktopRuntime {
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn enqueue_documents(&mut self, files: crate::open_documents::Documents) {
-        let limit = self
+        let delivery = self
             .commands
             .documents_handler
             .borrow()
             .as_ref()
-            .map(|(limit, _)| *limit);
-        if let Some((inbox, limit)) = self.document_inbox.as_ref().zip(limit)
-            && let Err(error) = inbox.try_send((files, limit))
+            .map(|(limit, handler)| (*limit, handler.delivery_mode()));
+        if let Some((inbox, (limit, mode))) = self.document_inbox.as_ref().zip(delivery)
+            && let Err(error) = inbox.try_send((files, limit, mode))
         {
             let message = match error {
                 std::sync::mpsc::TrySendError::Full(_) => {
@@ -2005,21 +2361,35 @@ impl DesktopRuntime {
                     "The document import worker has stopped."
                 }
             };
-            self.deliver_documents(Err(message.into()));
+            use crate::open_documents::{Delivery, DeliveryMode};
+            self.deliver_documents(match mode {
+                DeliveryMode::Temporary => Delivery::Temporary(Err(message.into())),
+                #[cfg(target_os = "android")]
+                DeliveryMode::ShareInbox => Delivery::Saved(Err(message.into())),
+            });
         }
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn deliver_documents(&mut self, outcome: Result<crate::OpenedDocuments, String>) {
+    fn deliver_documents(&mut self, outcome: crate::open_documents::Delivery) {
+        use crate::open_documents::Delivery;
         let handler = self
             .commands
             .documents_handler
             .borrow()
             .as_ref()
-            .map(|(_, callback)| Rc::clone(callback));
+            .map(|(_, handler)| handler.clone());
         if let Some(handler) = handler {
             let _scope = self.tasks.enter();
-            handler(outcome);
+            match (handler, outcome) {
+                (DocumentsHandler::Temporary(handler), Delivery::Temporary(result)) => {
+                    handler(result)
+                }
+                #[cfg(target_os = "android")]
+                (DocumentsHandler::ShareInbox(handler), Delivery::Saved(result)) => handler(result),
+                #[cfg(target_os = "android")]
+                _ => return,
+            }
             self.refresh_windows();
         }
     }
@@ -2096,6 +2466,11 @@ impl DesktopRuntime {
                 Command::Open(key, make) => {
                     let window = make(self.commands.events(key), self.clipboard.clone());
                     self.windows.insert(key, window);
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    if let Some(window) = self.windows.get_mut(&key) {
+                        let state = *self.commands.application_state.borrow();
+                        window.publish_application_state(state, false);
+                    }
                 }
                 Command::Close(key) => self.request_close(key),
                 #[cfg(any(target_os = "android", target_os = "ios"))]

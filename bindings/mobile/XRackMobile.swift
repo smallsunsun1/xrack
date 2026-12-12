@@ -235,6 +235,8 @@ public indirect enum XRackValue: Equatable, Sendable {
     case string(String)
     case length(XRackLength)
     case color(XRackColor)
+    case date(DateComponents)
+    case time(DateComponents)
     case record(type: String, fields: [String: XRackValue])
     case list(elementType: String, values: [XRackValue])
 
@@ -288,6 +290,14 @@ public indirect enum XRackValue: Equatable, Sendable {
             var rgba: UInt32 = 0
             guard xrack_read_color(pointer, &rgba) == 0 else { throw XRackError.runtime() }
             self = .color(XRackColor(rgba: rgba))
+        case 9:
+            var fields = xrack_date_fields()
+            guard xrack_read_date(pointer, &fields) == 0 else { throw XRackError.runtime() }
+            self = .date(DateComponents(year: Int(fields.year), month: Int(fields.month), day: Int(fields.day)))
+        case 10:
+            var fields = xrack_time_fields()
+            guard xrack_read_time(pointer, &fields) == 0 else { throw XRackError.runtime() }
+            self = .time(DateComponents(hour: Int(fields.hour), minute: Int(fields.minute), second: Int(fields.second)))
         case 0:
             throw XRackError(message: "Unsupported XRack value for the mobile SDK")
         default:
@@ -310,6 +320,16 @@ public indirect enum XRackValue: Equatable, Sendable {
         case .string(let input): value = withBytes(input) { xrack_string($0) }
         case .length(let input): value = xrack_length(input.pixels)
         case .color(let input): value = xrack_color(input.rgba)
+        case .date(let input):
+            guard let year = input.year, let month = input.month, let day = input.day else {
+                throw XRackError(message: "A date requires year, month and day.")
+            }
+            value = xrack_date(xrack_date_fields(year: Int64(year), month: Int64(month), day: Int64(day)))
+        case .time(let input):
+            guard let hour = input.hour, let minute = input.minute, (input.nanosecond ?? 0) == 0 else {
+                throw XRackError(message: "A time requires hour, minute and whole seconds.")
+            }
+            value = xrack_time(xrack_time_fields(hour: Int64(hour), minute: Int64(minute), second: Int64(input.second ?? 0)))
         case .record(let type, let fields):
             let ordered = fields.sorted { $0.key < $1.key }
             value = try withNativeValues(ordered.map(\.value)) { input in
@@ -1268,6 +1288,14 @@ public final class XRackView: UIView {
             NotificationCenter.default.addObserver(self, selector: #selector(hostWillDeactivate(_:)),
                 name: notification, object: nil)
         }
+        for notification in [UIScene.willEnterForegroundNotification, UIApplication.willEnterForegroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(hostWillEnterForeground(_:)),
+                name: notification, object: nil)
+        }
+        for notification in [UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification, UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(hostDidEnterBackground(_:)),
+                name: notification, object: nil)
+        }
         for notification in [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(trimRenderCaches),
                 name: notification, object: nil)
@@ -1482,10 +1510,12 @@ public final class XRackView: UIView {
         pauseDrawing()
         if let screenPrivacy { xrack_ios_privacy_refresh(screenPrivacy.pointer) }
         if window == nil {
+            publishApplicationState(.background, notify: false)
             component.detach(self)
             detach()
         } else {
             component.attach(self)
+            publishApplicationState(hostApplicationState, notify: false)
             if isHostActive { activate() } else { deactivate() }
         }
     }
@@ -1526,13 +1556,20 @@ public final class XRackView: UIView {
         requestFrame()
     }
 
-    private var isHostActive: Bool {
-        guard let window else { return false }
+    private var hostApplicationState: XRackApplicationState {
+        guard let window else { return .background }
         if let scene = window.windowScene {
-            return scene.activationState == .foregroundActive
+            return XRackApplicationState(scene.activationState)
         }
-        return UIApplication.shared.applicationState == .active
+        switch UIApplication.shared.applicationState {
+        case .active: return .active
+        case .inactive: return .inactive
+        case .background: return .background
+        @unknown default: return .background
+        }
     }
+
+    private var isHostActive: Bool { hostApplicationState == .active }
 
     private var acceptsWindowInput: Bool {
         isHostActive && window?.isKeyWindow == true
@@ -1547,11 +1584,32 @@ public final class XRackView: UIView {
     }
 
     @objc private func hostDidActivate(_ notification: Notification) {
-        if notificationIsForHost(notification) { activate() }
+        guard notificationIsForHost(notification) else { return }
+        activate()
+        publishApplicationState(.active)
     }
 
     @objc private func hostWillDeactivate(_ notification: Notification) {
-        if notificationIsForHost(notification) { deactivate() }
+        guard notificationIsForHost(notification) else { return }
+        deactivate()
+        publishApplicationState(.inactive)
+    }
+
+    @objc private func hostWillEnterForeground(_ notification: Notification) {
+        if notificationIsForHost(notification) { publishApplicationState(.inactive) }
+    }
+
+    @objc private func hostDidEnterBackground(_ notification: Notification) {
+        if notificationIsForHost(notification) { publishApplicationState(.background) }
+    }
+
+    private func publishApplicationState(_ state: XRackApplicationState, notify: Bool = true) {
+        let code: Int32 = switch state {
+        case .active: 0
+        case .inactive: 1
+        case .background: 2
+        }
+        xrack_component_set_ios_application_state(component.pointer, code, notify ? 1 : 0)
     }
 
     @objc private func hostWindowDidBecomeKey(_ notification: Notification) {

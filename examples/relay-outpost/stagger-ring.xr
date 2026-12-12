@@ -1,0 +1,235 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameTimeControl } from "../../crates/xrack/ui/game_time.xr";
+import { GameGuard2D, GameGuard3D, GuardImpact, GuardOutcome } from "../../crates/xrack/ui/guard.xr";
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { GameHitReaction2D, GameHitReaction3D, HitReactionKind, HitReactionResult, HitReactionSpec }
+    from "../../crates/xrack/ui/hit_reaction.xr";
+
+export component StaggerRing inherits Window {
+    title: "XRack · Stagger Ring"; width: 828px; height: 444px; background: #101b29;
+    in property <bool> realtime: true;
+
+    out property <int> flat-health <- flat-health.state.health;
+    out property <int> depth-health <- depth-health.state.health;
+    out property <int> flat-shield <- flat-health.state.shield;
+    out property <int> depth-shield <- depth-health.state.shield;
+    out property <int> flat-poise <- flat.poise;
+    out property <int> depth-poise <- depth.poise;
+    out property <int> stagger-left <- flat.stagger-left;
+    out property <int> depth-stagger-left <- depth.stagger-left;
+    out property <bool> controlled <- flat.controlled && depth.controlled;
+    out property <bool> defeated <- flat.defeated && depth.defeated;
+    out property <bool> stopped <- time.paused;
+    out property <int> unscaled-tick <- time.unscaled-tick;
+    out property <int> simulation-tick <- planar.step-count;
+    out property <int> depth-tick <- Physics3D.step-count(root.world);
+    out property <point2d> flat-position <- root.flat-body > 0 ? root.flat-body-pose.position : root.flat-start;
+    out property <point3d> depth-position <- root.depth-body > 0
+        ? Physics3D.position(root.world, root.depth-body) : root.depth-start;
+    out property <vector2d> flat-queued <- flat.queued-impulse;
+    out property <vector3d> depth-queued <- depth.queued-impulse;
+    out property <bool> knocked <- root.flat-position.x > root.flat-start.x + 2px;
+    out property <string> response: "Ready";
+    out property <bool> front-facing: true;
+    out property <bool> guarding <- flat-guard.held && depth-guard.held;
+    out property <bool> guard-broken <- flat-guard.broken && depth-guard.broken;
+    out property <int> flat-stamina <- flat-guard.stamina;
+    out property <int> depth-stamina <- depth-guard.stamina;
+    out property <int> parry-left <- flat-guard.parry-left;
+    out property <int> depth-parry-left <- depth-guard.parry-left;
+
+    private property <point2d> flat-start: Point2D.new(-118px, 0px);
+    private property <point3d> depth-start: Point3D.new(-1.18, 0.24, 0);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <physicsworld3d> world: Physics3D.new(root.zero, 1.0 / 60);
+    private property <int> flat-body;
+    private property <BodyPose2D> flat-body-pose <- planar.pose(root.flat-body);
+    private property <int> depth-body;
+    private property <color> flat-tint <- root.defeated ? #4d6976 : root.stopped ? #fff0af
+        : root.stagger-left > 0 ? #f2ae88 : #6adac8;
+    private property <color> depth-tint <- root.defeated ? #4d6976 : root.stopped ? #fff0af
+        : root.depth-stagger-left > 0 ? #f2ae88 : #a1bdf8;
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    time := GameTimeControl {}
+    flat-health := GameHealth { spawn-health: 6; spawn-shield: 2; hit-protection: 0.1; }
+    depth-health := GameHealth { spawn-health: 6; spawn-shield: 2; hit-protection: 0.1; }
+    flat := GameHitReaction2D {}
+    depth := GameHitReaction3D {}
+    flat-guard := GameGuard2D {
+        facing <- Vector2D.new(root.front-facing ? -1px : 1px, 0px); parry-ticks: 12;
+    }
+    depth-guard := GameGuard3D {
+        facing <- Vector3D.new(root.front-facing ? -1 : 1, 0, 0); parry-ticks: 12;
+    }
+
+    callback reset() => {
+        planar.clear();
+        Physics3D.clear(root.world);
+        time.reset();
+        flat-health.respawn();
+        depth-health.respawn();
+        flat.reset();
+        depth.reset();
+        flat-guard.reset();
+        depth-guard.reset();
+        root.front-facing = true;
+        root.flat-body = planar.add-circle(root.flat-start, 18px, 1, 0.55, 0);
+        planar.add-box(Point2D.new(102px, 0px), Vector2D.new(16px, 119px), 0, 0.6, 0);
+        root.depth-body = Physics3D.add-sphere(root.world, root.depth-start, 0.18, 1, 0.55, 0);
+        Physics3D.add-box(root.world, Point3D.new(1.02, 0.43, 0), Vector3D.new(0.16, 0.86, 1.19), 0, 0.6, 0);
+        Physics3D.set-damping(planar.physics-world, root.flat-body, 2.4, 0);
+        Physics3D.set-damping(root.world, root.depth-body, 2.4, 0);
+        root.response = "Ready";
+    }
+
+    pure function label(result: HitReactionResult) -> string {
+        match result.kind {
+            Ignored => "Ignored", Invalid => "Invalid hit", Shielded => "Shield absorbed",
+            Impact => result.shield-broken ? "Shield broken" : "Hit",
+            Staggered => "Poise broken", Defeated => "Defeated",
+        }
+    }
+
+    callback toggle-guard() -> bool => {
+        let lower = root.guarding;
+        let allowed = root.controlled && !root.stopped;
+        let a = lower ? flat-guard.lower() : allowed && flat-guard.raise();
+        let b = lower ? depth-guard.lower() : allowed && depth-guard.raise();
+        a && b
+    }
+
+    callback turn() => { root.front-facing = !root.front-facing; }
+
+    callback strike(heavy: bool) => {
+        if root.flat-body == 0 { root.reset(); }
+        let impact = GuardImpact { damage: heavy ? 3 : 1, chip: 0, cost: heavy ? 4 : 2, parryable: !heavy };
+        let a = flat-guard.intercept(impact, Vector2D.new(-1px, 0px), flat-health.state);
+        let b = depth-guard.intercept(impact, Vector3D.new(-1, 0, 0), depth-health.state);
+        if a.damage > 0 || b.damage > 0 {
+            let mode = heavy ? DamageMode::BypassShield : DamageMode::ShieldFirst;
+            let flat-hit = flat-health.apply-damage(a.damage, mode, "sparring");
+            let depth-hit = depth-health.apply-damage(b.damage, mode, "sparring");
+            let spec = HitReactionSpec {
+                poise-damage: heavy ? 8 : 2, stagger-ticks: 18, stop-ticks: heavy ? 9 : 5,
+            };
+            let response = flat.hit(flat-hit, spec, Vector2D.new(heavy ? 580px : 50px, 0px));
+            let alternate = depth.hit(depth-hit, spec, Vector3D.new(heavy ? 5.8 : 0.5, 0, 0));
+            let freeze = Math.max(response.stop-ticks, alternate.stop-ticks);
+            if freeze > 0 { time.acquire("stagger-ring", 0, freeze); }
+            if response.interrupted { flat-guard.lower(); }
+            if alternate.interrupted { depth-guard.lower(); }
+            root.response = a.outcome == GuardOutcome::Broken ? "Guard broken" : root.label(response);
+        } else {
+            root.response = match a.outcome {
+                Parried => "Parried", Blocked => "Blocked", Ignored => flat-health.alive ? "Protected" : "Defeated",
+                Invalid => "Invalid hit", Unblocked => "Ready", Broken => "Guard broken",
+            };
+        }
+    }
+
+    callback dash() -> bool => {
+        if root.flat-body == 0 { root.reset(); }
+        let allowed = root.controlled && !root.stopped && !root.guarding;
+        if allowed {
+            Physics3D.set-linear-velocity(planar.physics-world, root.flat-body, Vector3D.new(-1.4, 0, 0));
+            Physics3D.set-linear-velocity(root.world, root.depth-body, Vector3D.new(-1.4, 0, 0));
+        }
+        allowed
+    }
+
+    callback frame() => {
+        if root.flat-body == 0 { root.reset(); }
+        let paused = time.paused;
+        time.advance(time.unscaled-tick + 1);
+        if !paused {
+            let left = flat.take-impulse();
+            let right = depth.take-impulse();
+            if left != Vector2D.new(0px, 0px) {
+                planar.impulse(root.flat-body, left);
+            }
+            if right != root.zero { Physics3D.apply-impulse(root.world, root.depth-body, right); }
+            planar.step();
+            Physics3D.step(root.world);
+            flat-health.advance(1.0 / 60);
+            depth-health.advance(1.0 / 60);
+            flat.advance(1);
+            depth.advance(1);
+            flat-guard.advance(1);
+            depth-guard.advance(1);
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime; steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.frame(); }
+    }
+
+    Text { x: 24px; y: 11px; text: "Stagger Ring"; font-size: 31px; color: #eff7ff; }
+    Text { x: 25px; y: 54px; text: "Raise guard just before a jab, or face away to test an exposed side."; color: #a9bfd7; }
+    Rectangle {
+        x: 22px; y: 88px; width: 383px; height: 270px; border-radius: 10px; background: #1c3043;
+        Text { x: 16px; y: 13px; text: "2D TRAINING LANE"; font-size: 13px; color: #a8d9df; }
+        Rectangle { x: 18px; y: 94px; width: 347px; height: 105px; border-radius: 7px; background: #2b465a; }
+        Rectangle { x: 27px; y: 146px; width: 322px; height: 2px; background: #7390a1; }
+        Rectangle { x: 286px; y: 86px; width: 16px; height: 120px; background: #99acc3; border-radius: 3px; }
+        flat-token := Rectangle {
+            x <- 192px + root.flat-position.x - 18px; y: 127px; width: 36px; height: 36px;
+            border-radius: 18px; border-width: 2px; border-color: #d8edf3; background <- root.flat-tint;
+        }
+        if root.guarding: Rectangle {
+            x <- 192px + root.flat-position.x + (root.front-facing ? -26px : 19px);
+            y: 119px; width: 7px; height: 52px; border-radius: 3px;
+            background <- root.parry-left > 0 ? #d2f8ff : #85a4ed;
+        }
+        Text {
+            x: 16px; y: 223px; color: #d7eafa;
+            text <- Strings.format("Hull {}    Shield {}    Poise {}", root.flat-health, root.flat-shield, root.flat-poise);
+        }
+    }
+
+    scene := SceneView3D {
+        x: 420px; y: 88px; width: 386px; height: 270px;
+        camera: "overview"; scene-background: #1d3147; ambient-intensity: 0.82;
+        overview := Camera3D {
+            position: Point3D.new(2.0, 3.8, 6.3); look-at-point: Point3D.new(0, 0.1, 0); orthographic-height: 3.4;
+        }
+        Light3D { kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.9, -0.3)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.06, 0);
+            scale: Vector3D.new(3.4, 0.12, 1.19); color: #385565; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(1.02, 0.43, 0);
+            scale: Vector3D.new(0.16, 0.86, 1.19); color: #859fb5; }
+        depth-token := Model3D { mesh: "primitive:sphere"; position <- root.depth-position;
+            scale: Vector3D.new(0.36, 0.36, 0.36); color <- root.depth-tint; }
+        if root.guarding: Model3D { mesh: "primitive:box";
+            position <- Point3D.new(root.depth-position.x + (root.front-facing ? -0.23 : 0.23), root.depth-position.y, 0);
+            scale: Vector3D.new(0.045, 0.53, 0.49); pickable: false;
+            color <- root.depth-parry-left > 0 ? #d2f8ff : #85a4ed;
+        }
+    }
+    Text { x: 436px; y: 101px; text: "3D TRAINING LANE"; font-size: 13px; color: #b7d5ec; }
+    Text { x: 436px; y: 311px; color: #d7eafa;
+        text <- Strings.format("Hull {}    Shield {}    Poise {}", root.depth-health, root.depth-shield, root.depth-poise); }
+    Text { x: 24px; y: 364px; color: #e5eaf5;
+        text <- root.response + (root.stopped ? "   ·   Hit stop" : root.stagger-left > 0
+            ? Strings.format("   ·   Stagger {}", root.stagger-left) : ""); }
+
+    Text { x: 436px; y: 364px; font-size: 14px; color: #bbd1ee;
+        text <- Strings.format("Guard {} / 6   ·   {}", root.flat-stamina, root.parry-left > 0 ? "Parry window"
+            : root.guard-broken || !root.guarding && root.flat-stamina < 6 ? "Recovering" : root.front-facing ? "Facing source" : "Facing away"); }
+
+    HorizontalLayout {
+        x: 22px; y: 391px; width: 784px; height: 39px; spacing: 8px;
+        jab := Button { text: "Jab"; clicked => { root.strike(false); } }
+        heavy := Button { text: "Heavy strike"; clicked => { root.strike(true); } }
+        guard-button := Button {
+            text <- root.guarding ? "Lower guard" : "Raise guard";
+            enabled <- root.guarding || root.controlled && !root.stopped && !root.guard-broken && root.flat-stamina > 0;
+            clicked => { root.toggle-guard(); }
+        }
+        turn-button := Button { text <- root.front-facing ? "Face away" : "Face source"; clicked => { root.turn(); } }
+        dash-button := Button { text: "Dash left"; enabled <- root.controlled && !root.stopped && !root.guarding; clicked => { root.dash(); } }
+        reset-button := Button { text: "Reset"; clicked => { root.reset(); } }
+    }
+}

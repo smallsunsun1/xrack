@@ -1,3 +1,4 @@
+use super::HdrToSrgb;
 use crate::{
     MediaError,
     ff::{XrackMediaApi, XrackVoiceOpen},
@@ -7,6 +8,7 @@ use std::{path::PathBuf, sync::OnceLock};
 struct Native {
     library: libloading::Library,
     api: &'static XrackMediaApi,
+    hdr_to_srgb: Option<HdrToSrgb>,
 }
 
 static NATIVE: OnceLock<Result<Native, String>> = OnceLock::new();
@@ -138,7 +140,15 @@ fn initialize() -> Result<Native, String> {
                 path.display()
             ));
         }
-        Ok(Native { library, api })
+        let hdr_to_srgb = library
+            .get::<HdrToSrgb>(b"xrack_hdr_to_srgb_v1\0")
+            .ok()
+            .map(|symbol| *symbol);
+        Ok(Native {
+            library,
+            api,
+            hdr_to_srgb,
+        })
     }
 }
 
@@ -165,6 +175,10 @@ pub(crate) fn voice_open() -> Result<XrackVoiceOpen, MediaError> {
     .map_err(|_| {
         MediaError("the XRack media library does not provide desktop voice capture".into())
     })
+}
+
+pub(crate) fn hdr_to_srgb() -> Option<HdrToSrgb> {
+    NATIVE.get()?.as_ref().ok()?.hdr_to_srgb
 }
 
 #[expect(

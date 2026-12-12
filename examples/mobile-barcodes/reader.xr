@@ -3,9 +3,10 @@ export component BarcodeReaderDemo inherits Window {
     height <- 540px;
     title <- "XRack Barcode Reader";
     in property <bool> busy: false;
-    in property <string> status: "Choose an image";
+    in property <string> status: "Scan live or choose an image";
     in property <string> contents: "";
     callback take-photo;
+    callback scan-live;
     callback choose-photo;
     callback scan-sample;
     callback scan-blank;
@@ -14,8 +15,9 @@ export component BarcodeReaderDemo inherits Window {
     VerticalLayout {
         padding <- 16px;
         spacing <- 12px;
-        status-label := Label { text <- root.status; }
+        status-label := Label { text <- root.status; wrap <- word-wrap; }
         contents-label := Label { text <- root.contents; wrap <- word-wrap; }
+        live := Button { text <- "Scan live"; enabled <- !root.busy; clicked => { root.scan-live(); } }
         take := Button { text <- "Take photo"; enabled <- !root.busy; clicked => { root.take-photo(); } }
         choose := Button { text <- "Choose photo"; enabled <- !root.busy; clicked => { root.choose-photo(); } }
         sample := Button { text <- "Read sample"; enabled <- !root.busy; clicked => { root.scan-sample(); } }

@@ -1,0 +1,65 @@
+// The slots are mounted once. Only their viewport and visibility change on resize.
+export component AdaptiveListDetail inherits Rectangle {
+    in property <length> viewport-width: 0px;
+    in property <length> split-at: 720px;
+    in property <length> list-width: 264px;
+    in property <length> gap: 12px;
+    in property <string> back-text: "Back to list";
+
+    out property <bool> expanded <- root.viewport-width > 0px && root.viewport-width >= root.split-at;
+    out property <bool> detail-open <- navigation.current-page == "detail";
+
+    callback show-detail() => {
+        navigation.push("detail");
+    }
+    callback show-list() => {
+        navigation.pop();
+    }
+    callback leave-detail() -> bool => { true }
+
+    private property <length> leading-width <- Math.clamp(root.list-width, 0px, Math.max(0px, root.viewport-width * 0.45));
+    private property <length> gutter <- root.expanded
+        ? Math.clamp(root.gap, 0px, Math.max(0px, root.viewport-width * 0.2)) : 0px;
+
+    clip: true;
+    HorizontalLayout {
+        anchor-fill: parent;
+        spacing <- root.gutter;
+        list-pane := Rectangle {
+            visible <- root.expanded || !root.detail-open;
+            min-width: 0px;
+            preferred-width <- root.expanded ? root.leading-width : 0px;
+            horizontal-stretch <- root.expanded ? 0 : 1;
+            clip: true;
+            @slot(list);
+        }
+        navigation := StackView {
+            visible <- root.expanded || root.detail-open;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            initial-page: "list";
+            list := StackPage {
+                @slot(placeholder);
+            }
+            detail := StackPage {
+                leave-requested(destination, removing) => { root.leave-detail() }
+                VerticalLayout {
+                    anchor-fill: parent;
+                    spacing: 8px;
+                    if !root.expanded: back-button := Button {
+                        min-height: 44px;
+                        text <- root.back-text;
+                        clicked => { root.show-list(); }
+                    }
+                    Rectangle {
+                        min-height: 0px;
+                        vertical-stretch: 1;
+                        clip: true;
+                        @slot(detail);
+                    }
+                }
+            }
+        }
+    }
+}

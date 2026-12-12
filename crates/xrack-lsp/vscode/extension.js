@@ -3,8 +3,10 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { registerAttach } = require('./attach');
 const { registerDebugger } = require('./debugger');
+const { registerGameProject } = require('./game-project');
 const { registerPreview } = require('./preview');
 const { registerStageGrid } = require('./stage-grid');
+const { registerStageLinks } = require('./stage-link');
 const { registerTiledImport } = require('./tiled-import');
 const { registerUiTests } = require('./ui-test');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
@@ -44,7 +46,9 @@ async function activate(context) {
     registerStageGrid(context, params =>
         client?.isRunning() ? client.sendRequest('xrack/stageGrid', params) : undefined, openPreview, params =>
         client?.isRunning() ? client.sendRequest('xrack/stageEditObjects', params) : undefined);
+    registerStageLinks(context);
     registerDebugger(context, openPreview);
+    registerGameProject(context, openPreview);
     registerTiledImport(context, openPreview);
     registerAttach(context);
     registerUiTests(context);

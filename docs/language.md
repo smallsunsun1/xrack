@@ -264,7 +264,7 @@ Fills follow the caller 's `root`, element ID and callback fields. The slot para
 
 ## Built-in functions and values
 
-The normal internal functions are called by naming spaces `Math`, `Strings`, `Model`, `Colors`, `Dates`, `Times`, `I18n` and `Log`. `@` for special syntax `@tr`, `@image-url` etc. Limit the call to resolve the member of the control if an ID of the same name already exists in the field.
+Built-in functions use namespaces such as `Math`, `Strings`, `Model`, `Colors`, `Dates`, `Times`, `I18n`, `System` and `Log`. Special syntax such as `@tr` and `@image-url` uses `@`. A control ID in the same scope takes precedence over a built-in namespace.
 
 - **Math** preserves units of values `min`, `max`, `clamp`, `abs` and `mod` and the integer and floating point numbers can be used to mix. `clamp` Exchanges upside down borders. `mod` Calculates the balance of the Euclid, with a division of zero hours integer result of 0 and other values of NN. `round`, `floor` and `ceil` returns the integer number and saturates when it exceeds the integer range. `round` Round at the midpoint away from zero.
 - **Math** also provides `sign`, `sqrt`, `pow`, `exp`, `ln`, `log`, `hypot`, `is-finite`, and `pi`, `tau`, `e`. Triangular functions `sin`, `cos`, `tan` and counter-triangular functions `asin`, `acos`, `atan`, `atan2` are angles expressed in radians. Convert with `Math.to-radians(90)` and `Math.to-degrees(angle)`. `Math.atan2(y, x)` Returns an angle by coordinates.
@@ -278,6 +278,59 @@ The normal internal functions are called by naming spaces `Math`, `Strings`, `Mo
 - **Model** `append(model, value)`, `insert(model, index, value)`, `set(model, index, value)`, `remove(model, index)`, `move(model, from, to)` and `clear(model)` can edit the model in a by-effect callback. The first parameter must be a written list attribute, and the line value must match the type of element in the list. The index starts from zero, `insert` accepts the current number of rows as an additional position, `move` with the goal of moving the index after the line. Invalid index ignores.
 - **Colors** provides `rgb`, `rgba`, `with-alpha` and `mix`, for example, `Colors.rgba(30, 120, 200, 75%)`. The RGB channel is limited to 0 to 255 and the transparency and mixing coefficient is limited to 0 to 1. `mix` Linear interpolation values for four channels of RGBA.
 - **I18n.locale()** returns the language identification for consultation, for example, `"fr"`. Call will track UI language changes. Use default language matching language or language package when using a Fluent language package. Returns the language(s) that is either the preferred language to be used in a visible selection or the preferred language of the system when there is no language package, both of which returns `"und"` when they are missing. Word translation `@tr`.
+
+### Application lifecycle
+
+`Window.application-state` is a read-only `ApplicationState` for the host of the current page. Its values are `ApplicationState.active`, `ApplicationState.inactive`, and `ApplicationState.background`. On Android, it follows the hosting Activity. On iOS, it follows the UIWindowScene, or the application when there is no scene. `window-active` remains the property for the individual window's input focus.
+
+Use `application-state-changed(state)` on the component's root `Window` to react on the UI thread. The property already contains the new state when the handler starts. Mounting a page seeds the current value, and subsequent transitions deliver the handler even when there is no frame to render. Desktop windows and previews start with `ApplicationState.active`. [Refresh-on-return example](../examples/mobile-lifecycle/README.md)
+
+### Window geometry
+
+A root `Window` or `ApplicationWindow` exposes these reactive, read-only properties in logical pixels. Bind custom controls to the current viewport and keyboard overlap.
+
+| Properties | Meaning |
+| --- | --- |
+| `content-width`, `content-height` | Size inside the host's applied insets, before padding declared in `.xr`. A docked keyboard reduces this size. |
+| `safe-area-left`, `safe-area-top`, `safe-area-right`, `safe-area-bottom` | The view's system-bar and cutout insets. |
+| `keyboard-visible` | True when the host reports software keyboard overlap with this view. |
+| `keyboard-x`, `keyboard-y`, `keyboard-width`, `keyboard-height` | The reported occlusion rectangle relative to this view's top-left corner. The four lengths are zero when the keyboard is clear of the view. |
+
+```xr
+export component SearchWindow inherits Window {
+    LineEdit {
+        anchor-top: parent.top;
+        anchor-left: parent.left;
+        anchor-right: parent.right;
+    }
+    Label {
+        anchor-bottom: parent.bottom;
+        text <- root.keyboard-visible ? "Editing" : "Ready";
+    }
+}
+```
+
+Anchors and layout containers already use the inset viewport. Use the properties to choose layouts and respond to a floating keyboard. Embedded views receive the portion of the overlap within their own bounds.
+
+### System appearance
+
+Use these reactive functions in custom controls and theme bindings. Android and iOS update their values as the native window or embedded view receives new preferences.
+
+| Function | Value |
+| --- | --- |
+| `System.color-scheme()` | `ColorScheme.light` or `ColorScheme.dark`. Defaults to `ColorScheme.system` until the host supplies an appearance. |
+| `System.layout-direction()` | The host's `LayoutDirection`. Defaults to `LayoutDirection.left-to-right`. |
+| `System.increased-contrast()` | Whether the host requests higher contrast. Defaults to `false`. |
+| `System.reduce-motion()` | Whether the host requests reduced motion. Defaults to `false`. |
+
+```xr
+Rectangle {
+    background <- System.color-scheme() == ColorScheme.dark ? #213e5b : #dbeafe;
+    border-width <- System.increased-contrast() ? 2px : 0px;
+}
+```
+
+The functions describe the host's preferences. An explicit window `color-scheme` or item `layout-direction` applies to that window or item. In headless Rust tests, use `SystemAppearanceContext` to supply preferences. [Mobile appearance example](../examples/mobile-appearance/README.md)
 
 <a name="二维点向量和变换"></a>
 

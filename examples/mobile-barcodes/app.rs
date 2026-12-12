@@ -4,6 +4,7 @@ use xrack_platform_winit::{DecodedBarcode, Desktop, DesktopWindow, spawn_local};
 
 #[derive(Clone, Copy)]
 enum Source {
+    Live,
     Camera,
     Gallery,
     Sample,
@@ -73,6 +74,8 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
             ui.set_status(error.to_string());
         }
     });
+    let live = scan.clone();
+    ui.on_scan_live(move || live(Source::Live));
     let camera = scan.clone();
     ui.on_take_photo(move || camera(Source::Camera));
     let gallery = scan.clone();
@@ -93,6 +96,10 @@ async fn read(
     blank: PathBuf,
 ) -> Result<Option<Vec<DecodedBarcode>>, String> {
     match source {
+        Source::Live => window
+            .scan_barcode()
+            .await
+            .map(|code| code.map(|code| vec![code])),
         Source::Sample => desktop.decode_image_barcodes(sample).await.map(Some),
         Source::Blank => desktop.decode_image_barcodes(blank).await.map(Some),
         Source::Camera => {

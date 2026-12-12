@@ -98,6 +98,7 @@ def XR_ReturnKey : XR_Type<"ReturnKey", "returnkey">;
 def XR_AccessibleLive : XR_Type<"AccessibleLive", "accessiblelive">;
 def XR_CursorShape : XR_Type<"CursorShape", "cursorshape">;
 def XR_ColorScheme : XR_Type<"ColorScheme", "colorscheme">;
+def XR_ApplicationState : XR_Type<"ApplicationState", "applicationstate">;
 def XR_SceneToneMap : XR_Type<"SceneToneMap", "scenetonemap">;
 def XR_FileDialogMode : XR_Type<"FileDialogMode", "filedialogmode">;
 def XR_MessageLevel : XR_Type<"MessageLevel", "messagelevel">;
@@ -132,7 +133,7 @@ def XR_Value : AnyTypeOf<[XR_Int, XR_Float, XR_Bool, XR_String, XR_StyledText, X
                          XR_PointerEvent, XR_PointerEventKind, XR_PointerButton, XR_PointerButtons, XR_TouchPoint, XR_TouchPoints,
                          XR_Brush, XR_Image, XR_LogLevel, XR_ImageFit, XR_ImageTileMode,
                          XR_ImageHorizontalAlignment, XR_ImageVerticalAlignment, XR_ImageRendering, XR_ButtonDisplay, XR_LayoutAlignment, XR_CrossAxisAlignment,
-                         XR_Orientation, XR_FlickDirection, XR_FlickBoundsBehavior, XR_FlickBoundsMovement, XR_LayoutDirection, XR_FlexboxLayoutDirection, XR_FlexboxLayoutWrap, XR_DialInputMode, XR_ScrollBarPolicy, XR_ScrollSnapMode, XR_ScrollAlignment, XR_TextWrap, XR_MouseSelectionMode, XR_InputValidity, XR_TextHorizontalAlignment, XR_TextVerticalAlignment, XR_TextOverflow, XR_InputType, XR_InputPurpose, XR_KeyboardCapitalization, XR_ReturnKey, XR_AccessibleLive, XR_CursorShape, XR_ColorScheme, XR_SceneToneMap, XR_FileDialogMode, XR_MessageLevel, XR_MessageButtons, XR_CheckState, XR_DialogRole, XR_StandardButtonKind, XR_SwipeSide, XR_DragAction, XR_DrawerEdge, XR_PopupPlacement, XR_SelectionTarget, XR_SelectionGesture, XR_Date, XR_Time, XR_Font]>;
+                         XR_Orientation, XR_FlickDirection, XR_FlickBoundsBehavior, XR_FlickBoundsMovement, XR_LayoutDirection, XR_FlexboxLayoutDirection, XR_FlexboxLayoutWrap, XR_DialInputMode, XR_ScrollBarPolicy, XR_ScrollSnapMode, XR_ScrollAlignment, XR_TextWrap, XR_MouseSelectionMode, XR_InputValidity, XR_TextHorizontalAlignment, XR_TextVerticalAlignment, XR_TextOverflow, XR_InputType, XR_InputPurpose, XR_KeyboardCapitalization, XR_ReturnKey, XR_AccessibleLive, XR_CursorShape, XR_ColorScheme, XR_ApplicationState, XR_SceneToneMap, XR_FileDialogMode, XR_MessageLevel, XR_MessageButtons, XR_CheckState, XR_DialogRole, XR_StandardButtonKind, XR_SwipeSide, XR_DragAction, XR_DrawerEdge, XR_PopupPlacement, XR_SelectionTarget, XR_SelectionGesture, XR_Date, XR_Time, XR_Font]>;
 def XR_Stringifiable : AnyTypeOf<[XR_Int, XR_Float, XR_Bool, XR_Date, XR_Time]>;
 
 class XR_Op<string mnemonic, list<Trait> traits = []> : Op<Xrack_Dialect, mnemonic, traits>;
@@ -494,6 +495,10 @@ def XR_TranslateOp : XR_ExpressionOp<"translate",
 def XR_SourceDirectoryOp : XR_ExpressionOp<"source_directory", (ins), XR_String, [Pure]>;
 
 def XR_LocaleOp : XR_ExpressionOp<"locale", (ins), XR_String, [MemoryEffects<[MemRead]>]>;
+def XR_SystemColorSchemeOp : XR_ExpressionOp<"system_color_scheme", (ins), XR_ColorScheme, [MemoryEffects<[MemRead]>]>;
+def XR_SystemLayoutDirectionOp : XR_ExpressionOp<"system_layout_direction", (ins), XR_LayoutDirection, [MemoryEffects<[MemRead]>]>;
+def XR_SystemIncreasedContrastOp : XR_ExpressionOp<"system_increased_contrast", (ins), XR_Bool, [MemoryEffects<[MemRead]>]>;
+def XR_SystemReduceMotionOp : XR_ExpressionOp<"system_reduce_motion", (ins), XR_Bool, [MemoryEffects<[MemRead]>]>;
 def XR_FormatNumberOp : XR_ExpressionOp<"format_number",
     (ins AnyTypeOf<[XR_Int, XR_Float]>:$input, XR_Int:$decimals), XR_String, [MemoryEffects<[MemRead]>]>;
 def XR_ParseNumberOp : XR_ExpressionOp<"parse_number",
@@ -604,6 +609,14 @@ def XR_TextValidityOp : XR_ExpressionOp<"text_validity", (ins StrAttr:$owner), X
 def XR_WindowReadOp : XR_ExpressionOp<"window_read", (ins), XR_Bool, [Pure]> {
   let hasVerifier = 1;
 }
+def XR_WindowGeometryReadOp : XR_ExpressionOp<"window_geometry_read", (ins),
+    AnyTypeOf<[XR_Length, XR_Bool]>, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
+def XR_WindowApplicationStateOp : XR_ExpressionOp<"window_application_state", (ins),
+    XR_ApplicationState, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
 def XR_CheckGroupReadOp : XR_ExpressionOp<"check_group_read", (ins StrAttr:$owner), XR_CheckState>;
 def XR_ActionGroupReadOp : XR_ExpressionOp<"action_group_read", (ins StrAttr:$owner), XR_String>;
 def XR_MeshLoaderReadOp : XR_ExpressionOp<"mesh_loader_read", (ins Variadic<XR_Value>:$placement, StrAttr:$owner),
@@ -700,8 +713,8 @@ def XR_GeometryFunctionOp : XR_ExpressionOp<"geometry_function",
     AnyTypeOf<[XR_GeometryValue, XR_SceneModel3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_String, XR_Int, XR_IntList, XR_StringList, XR_Float, XR_Length, XR_Bool, XR_Color, XR_Brush]>,
     [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> { let hasVerifier = 1; }
 def XR_PhysicsFunctionOp : XR_ExpressionOp<"physics_function",
-    (ins Variadic<AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Int, XR_Float, XR_Bool, XR_String, XR_RecordList]>>:$inputs),
-    AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Int, XR_Float, XR_Bool, XR_IntList, XR_PhysicsContact3DList, XR_PhysicsHit3D, XR_PhysicsHit3DList]>,
+    (ins Variadic<AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Int, XR_Float, XR_Bool, XR_String, XR_StringList, XR_RecordList]>>:$inputs),
+    AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Int, XR_Float, XR_Bool, XR_IntList, XR_StringList, XR_PhysicsContact3DList, XR_PhysicsHit3D, XR_PhysicsHit3DList]>,
     [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> { let hasVerifier = 1; }
 def XR_PhysicsContact3DFieldOp : XR_ExpressionOp<"physics_contact3d_field", (ins XR_PhysicsContact3D:$input),
     AnyTypeOf<[XR_Int, XR_Float, XR_Point3D, XR_Vector3D]>, [Pure]> { let hasVerifier = 1; }

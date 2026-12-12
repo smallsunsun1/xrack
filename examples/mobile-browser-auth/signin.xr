@@ -1,0 +1,32 @@
+export component BrowserSignIn inherits Window {
+    title: "Browser authorization";
+    width: 390px;
+    height: 500px;
+    color-scheme: system;
+    background <- System.color-scheme() == ColorScheme.dark ? #101923 : #eef3f8;
+
+    in property <string> status: "Ready to sign in";
+    in property <bool> waiting: false;
+    callback begin();
+    callback cancel();
+
+    VerticalLayout {
+        anchor-fill: parent;
+        alignment: start;
+        padding: 24px;
+        spacing: 16px;
+        Label { text: "Browser authorization"; font-size: 26px; font-weight: 700; }
+        Label { text <- root.status; wrap: word-wrap; }
+        begin := Button {
+            text: "Open sign-in page";
+            primary: true;
+            enabled <- !root.waiting;
+            clicked => { root.begin(); }
+        }
+        cancel := Button {
+            text: "Cancel sign-in";
+            enabled <- root.waiting;
+            clicked => { root.cancel(); }
+        }
+    }
+}

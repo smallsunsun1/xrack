@@ -9,6 +9,7 @@
 }
 -keepclasseswithmembernames class dev.xrack.platform.XRackSurfaceView { native <methods>; }
 -keepclasseswithmembernames class dev.xrack.platform.XRackStateStore { native <methods>; }
+-keepclasseswithmembernames class dev.xrack.platform.XRackBrowserAuthorizationNative { native <methods>; }
 -keepclasseswithmembernames class dev.xrack.platform.XRackVoiceNative { native <methods>; }
 -keepclassmembers class dev.xrack.platform.XRackSurfaceView {
     void updateAccessibility(long, int, int[], float[], java.lang.String[]);
@@ -35,6 +36,18 @@
 -keep class dev.xrack.platform.XRackNativeColor {
     <init>(int);
     int getRgba();
+}
+-keep class dev.xrack.platform.XRackNativeDate {
+    <init>(int, int, int);
+    int getYear();
+    int getMonth();
+    int getDay();
+}
+-keep class dev.xrack.platform.XRackNativeTime {
+    <init>(int, int, int);
+    int getHour();
+    int getMinute();
+    int getSecond();
 }
 -keep class dev.xrack.platform.XRackNativeRecord {
     <init>(java.lang.String, java.lang.String[], java.lang.Object[]);

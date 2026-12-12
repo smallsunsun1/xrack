@@ -17,9 +17,22 @@ pub(crate) use crate::android::native_dialog::{
 pub use crate::ios::native_dialog::IosPhotoThumbnail;
 #[cfg(target_os = "ios")]
 pub(crate) use crate::ios::native_dialog::{
-    ColorRequest, DirectoryRequest, ImportedFolders, IosDialogResult, ModalQueue, Transfer,
-    TransferRequest, present,
+    ColorRequest, DirectoryRequest, ImportedFolders, IosDialogResult, ModalQueue,
+    OpenDocumentRequest, Transfer, TransferRequest, present,
 };
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) struct PrintPdfRequest {
+    pub path: PathBuf,
+    pub title: String,
+    pub reply: tokio::sync::oneshot::Sender<Result<bool, String>>,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) struct PreviewFileRequest {
+    pub path: PathBuf,
+    pub reply: tokio::sync::oneshot::Sender<Result<bool, String>>,
+}
 
 pub(super) struct ExportSnapshot {
     path: PathBuf,
@@ -34,7 +47,7 @@ impl ExportSnapshot {
     ) -> Result<Self, String> {
         let source = source.to_owned();
         let name = name.to_owned();
-        export_worker(move || {
+        file_worker(move || {
             if !source.metadata()?.is_file() {
                 return Err(io::Error::other("The export source must be a file."));
             }
@@ -67,7 +80,7 @@ impl ExportSnapshot {
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     async fn save(self, destination: PathBuf) -> Result<(), String> {
-        export_worker(move || {
+        file_worker(move || {
             let directory = destination
                 .parent()
                 .ok_or_else(|| io::Error::other("The selected path has no parent directory."))?;
@@ -85,18 +98,18 @@ impl ExportSnapshot {
     }
 }
 
-pub(super) async fn export_worker<T: Send + 'static>(
+pub(super) async fn file_worker<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     let (reply, result) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("xrack-file-export".into())
+        .name("xrack-files".into())
         .spawn(move || {
             let _ = reply.send(work());
         })?;
     result
         .await
-        .map_err(|_| io::Error::other("The file export worker stopped."))?
+        .map_err(|_| io::Error::other("The file worker stopped."))?
 }
 
 pub(super) async fn until_canceled<T>(

@@ -1,6 +1,8 @@
 //! Dynamic body controls shared by the interpreter and AOT runtime.
 
-use rapier3d::prelude::{LockedAxes, Pose, RigidBody, Rotation, Vector};
+use std::collections::BTreeSet;
+
+use rapier3d::prelude::{LockedAxes, Pose, RigidBody, RigidBodyHandle, Rotation, Vector};
 
 use super::{PhysicsWorld3D, Simulation, scene_pose, vector};
 use crate::{Point3D, Quaternion3D, Vector3D};
@@ -15,6 +17,74 @@ const ANGULAR_AXES: [LockedAxes; 3] = [
     LockedAxes::ROTATION_LOCKED_Y,
     LockedAxes::ROTATION_LOCKED_Z,
 ];
+
+/// Motion of a dynamic body in a particular world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicsBodyMotion3D {
+    pub body: i64,
+    pub position: Point3D,
+    pub orientation: Quaternion3D,
+    pub velocity: Vector3D,
+    pub angular_velocity: Vector3D,
+}
+
+pub(super) struct PreparedBodyMotion {
+    id: i64,
+    handle: RigidBodyHandle,
+    pose: Pose,
+    linear: Vector,
+    angular: Vector,
+}
+
+impl Simulation {
+    pub(super) fn prepare_body_motion(
+        &self,
+        motion: PhysicsBodyMotion3D,
+    ) -> Option<PreparedBodyMotion> {
+        let handle = *self.bodies.get(&motion.body)?;
+        let body = self.world.bodies.get(handle)?;
+        if !body.is_dynamic() {
+            return None;
+        }
+        let position = motion.position;
+        let center = vector([position.x, position.y, position.z])?;
+        let [x, y, z, w] = motion.orientation.components().map(|value| value as f32);
+        let pose = Pose::from_parts(center, Rotation::from_xyzw(x, y, z, w).normalize());
+        let locks = body.locked_axes();
+        let linear = unlocked_velocity(to_vector(motion.velocity)?, locks, LINEAR_AXES);
+        let angular = unlocked_velocity(to_vector(motion.angular_velocity)?, locks, ANGULAR_AXES);
+        Some(PreparedBodyMotion {
+            id: motion.body,
+            handle,
+            pose,
+            linear,
+            angular,
+        })
+    }
+
+    pub(super) fn install_body_motion(&mut self, prepared: Vec<PreparedBodyMotion>) {
+        if prepared.is_empty() {
+            return;
+        }
+        for PreparedBodyMotion {
+            id,
+            handle,
+            pose,
+            linear,
+            angular,
+        } in prepared
+        {
+            let body = &mut self.world.bodies[handle];
+            body.set_position(pose, false);
+            body.set_linvel(linear, false);
+            body.set_angvel(angular, false);
+            Load::default().install(body, true);
+            self.queued_loads.remove(&id);
+            self.snap_pose_history(id, pose);
+        }
+        self.invalidate_query_bvh();
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Load {
@@ -178,6 +248,38 @@ impl PhysicsWorld3D {
         self.body_velocity(body)
             .map(|velocity| super::contacts::as_vector(velocity.angvel))
             .unwrap_or_default()
+    }
+
+    pub fn is_dynamic(&self, body: i64) -> bool {
+        self.read(body, RigidBody::is_dynamic).unwrap_or(false)
+    }
+
+    pub fn orientation(&self, body: i64) -> Quaternion3D {
+        self.read(body, |body| {
+            let q = body.rotation();
+            Quaternion3D::new(q.x.into(), q.y.into(), q.z.into(), q.w.into())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Restore selected dynamic bodies atomically. Clears their forces and interpolation history.
+    pub fn restore_motion(&self, motions: &[PhysicsBodyMotion3D]) -> bool {
+        self.update_selectively(|simulation| {
+            let mut seen = BTreeSet::new();
+            let prepared = motions
+                .iter()
+                .map(|motion| {
+                    if !seen.insert(motion.body) {
+                        return None;
+                    }
+                    simulation.prepare_body_motion(*motion)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let changed = !prepared.is_empty();
+            simulation.install_body_motion(prepared);
+            Some(((), changed))
+        })
+        .is_some()
     }
 
     /// Move a dynamic body directly to a pose and reset its velocities and loads.
@@ -416,6 +518,91 @@ fn to_vector(value: Vector3D) -> Option<Vector> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_motion_validates_the_whole_batch_then_snaps_pose_and_clears_loads() {
+        let zero = Vector3D::default();
+        let origin = Point3D::default();
+        let world = PhysicsWorld3D::new(zero, 0.1);
+        let first = world.add_sphere(origin, 0.25, 1.0, 0.0, 0.0);
+        let second = world.add_sphere(Point3D::new(8.0, 0.0, 0.0), 0.25, 1.0, 0.0, 0.0);
+        let fixed = world.add_sphere(Point3D::new(-8.0, 0.0, 0.0), 0.25, 0.0, 0.0, 0.0);
+        let removed = world.add_sphere(Point3D::new(5.0, 0.0, 0.0), 0.25, 1.0, 0.0, 0.0);
+        assert!(world.remove(removed));
+        assert!(world.is_dynamic(first));
+        assert!(!world.is_dynamic(fixed));
+        assert!(!world.is_dynamic(removed));
+        assert!(world.set_pose_interpolation(first, true));
+        assert_eq!(world.advance(0.05, 1), 0);
+        let force = Vector3D::new(100.0, 0.0, 0.0);
+        assert!(world.set_continuous_load(first, force, force));
+        assert!(world.apply_force(first, force));
+        let motion = PhysicsBodyMotion3D {
+            body: first,
+            position: Point3D::new(3.0, 3.0, 0.0),
+            orientation: Quaternion3D::from_euler(Vector3D::new(12.0, 35.0, 85.0)),
+            velocity: Vector3D::new(2.0, 0.0, 0.0),
+            angular_velocity: Vector3D::new(0.0, 0.0, 1.0),
+        };
+        for invalid in [
+            motion,
+            PhysicsBodyMotion3D {
+                body: fixed,
+                ..motion
+            },
+            PhysicsBodyMotion3D {
+                body: removed,
+                ..motion
+            },
+            PhysicsBodyMotion3D {
+                body: second,
+                velocity: Vector3D::new(f64::NAN, 0.0, 0.0),
+                ..motion
+            },
+        ] {
+            assert!(!world.restore_motion(&[motion, invalid]));
+            assert_eq!(world.position(first), origin);
+            assert_eq!(world.velocity(first), zero);
+            assert_eq!(world.orientation(first), Quaternion3D::IDENTITY);
+        }
+        let ray = || {
+            world
+                .ray_cast(
+                    Point3D::new(3.0, 3.0, -2.0),
+                    Vector3D::new(0.0, 0.0, 1.0),
+                    4.0,
+                    0xffff_ffff,
+                    0,
+                    false,
+                )
+                .body
+        };
+        assert_eq!(ray(), 0);
+        let second_motion = PhysicsBodyMotion3D {
+            body: second,
+            position: Point3D::new(8.0, 3.0, 0.0),
+            ..motion
+        };
+        assert!(world.restore_motion(&[motion, second_motion]));
+        assert_eq!(world.position(second), second_motion.position);
+        assert_eq!(world.interpolated_position(first), motion.position);
+        assert_eq!(world.velocity(first), motion.velocity);
+        assert_eq!(world.angular_velocity(first), motion.angular_velocity);
+        for (actual, expected) in world
+            .orientation(first)
+            .components()
+            .into_iter()
+            .zip(motion.orientation.components())
+        {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        assert_eq!(ray(), first);
+        assert_eq!(world.step_count(), 0);
+        assert!(world.step());
+        assert_eq!(world.velocity(first), motion.velocity);
+        assert!((world.angular_velocity(first).z - 1.0).abs() < 1e-5);
+        assert!((world.position(first).x - 3.2).abs() < 1e-5);
+    }
 
     #[test]
     fn warp_checks_actual_placement_and_keeps_dynamics_and_history() {

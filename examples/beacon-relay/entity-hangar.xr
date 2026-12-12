@@ -1,0 +1,123 @@
+import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSensors, SpawnSensorSpace }
+    from "../../crates/xrack/ui/spawn_pool.xr";
+import { GameSpawnBodies } from "../../crates/xrack/ui/spawn_bodies.xr";
+
+component HangarEntities inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <string> group;
+    in property <bool> planar;
+    callback applied(accepted: bool, body: int, sensor: int);
+
+    private property <GameSpawnHandle> entity;
+    pool := GameSpawnPool {}
+    bodies := GameSpawnBodies { world <- root.world; group <- root.group; slots <- pool.slots; planar <- root.planar; }
+    sensors := GameSpawnSensors {
+        world <- root.world; group <- root.group + "-sensor"; slots <- pool.slots;
+        space <- root.planar ? SpawnSensorSpace::Planar : SpawnSensorSpace::Spatial;
+    }
+
+    sync-button := Button {
+        anchor-fill: parent;
+        text: "Synchronize";
+        clicked => {
+            if root.entity.ticket == 0 && pool.reserve(1) {
+                root.entity = pool.spawn(GameSpawnRequest { kind: "survey-crate", lifetime: 0, pose: GameSpawnPose {
+                    center: Point2D.new(0px, 50px), position: Point3D.new(0, 0.5, 0), orientation: Quaternion3D.identity(),
+                } });
+            }
+            let accepted = root.entity.ticket > 0 && bodies.sync() && sensors.sync();
+            root.applied(accepted, bodies.body(root.entity), sensors.sensor(root.entity));
+        }
+    }
+}
+
+struct HangarShape { shape: string, size: vector3d }
+struct HangarBody { id: string, body-kind: string, position: point3d, shapes: [HangarShape] }
+
+export component EntityHangar inherits Window {
+    title: "XRack · Entity Hangar";
+    width: 730px; height: 390px; background: #10232c;
+
+    out property <int> flat-body <- Physics3D.body-by-id(root.flat-world, "0:1", "cargo");
+    out property <int> flat-sensor <- Physics3D.body-by-id(root.flat-world, "0:1", "cargo-sensor");
+    out property <int> depth-body <- Physics3D.body-by-id(root.depth-world, "0:1", "cargo");
+    out property <int> depth-sensor <- Physics3D.body-by-id(root.depth-world, "0:1", "cargo-sensor");
+    out property <int> reserved-body <- Physics3D.body-by-id(root.depth-world, "wall", "reserved");
+    out property <int> reported-body;
+    out property <int> reported-sensor;
+    out property <bool> accepted;
+    out property <string> message: "Mount a loader to deploy the cargo entity.";
+
+    private property <bool> mounted;
+    private property <bool> spatial;
+    private property <bool> reserved;
+    private property <physicsworld3d> flat-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <physicsworld3d> depth-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+
+    callback toggle-mount() => {
+        root.mounted = !root.mounted;
+        root.message = root.mounted ? "Loader mounted. Synchronize to create the entity." : "Loader released. Both worlds stay alive.";
+    }
+
+    callback select-reserved() => {
+        if root.reserved-body == 0 {
+            Physics3D.sync-bodies(root.depth-world, [HangarBody { id: "wall", body-kind: "fixed",
+                position: Point3D.new(0.9, 0.3, 0), shapes: [HangarShape { shape: "box", size: Vector3D.new(0.23, 0.6, 1.0) }],
+            }], "reserved");
+        }
+        root.spatial = true;
+        root.reserved = true;
+    }
+
+    Text { x: 22px; y: 17px; text: "Entity Hangar"; font-size: 28px; color: #f0faf8; }
+    Text { x: 22px; y: 55px; text: "One component owns a rigid body and a sensor across two shared physics worlds.";
+        font-size: 14px; color: #a9c5c6; }
+    Rectangle {
+        x: 22px; y: 86px; width: 335px; height: 177px; background: #1a3842; border-radius: 8px;
+        Text { x: 14px; y: 9px; text: "2D  ·  PLANAR BAY"; color: #a9ced0; font-size: 12px; }
+        Rectangle { x: 19px; y: 108px; width: 297px; height: 1px; background: #587b85; }
+        Rectangle { x: 129px; y: 55px; width: 76px; height: 76px; border-radius: 38px;
+            visible <- root.flat-sensor > 0; border-width: 2px; border-color: #6fa7ca; }
+        Rectangle { x: 142px; y: 68px; width: 50px; height: 50px; border-radius: 25px;
+            visible <- root.flat-body > 0; background: #80cdb0; }
+        Text { x: 14px; y: 145px; text <- root.flat-body > 0 ? "Rigid body and sensor active" : "Bay empty"; color: #c3e1dd; }
+    }
+    SceneView3D {
+        x: 373px; y: 86px; width: 335px; height: 177px; scene-background: #1a3842;
+        camera: "eye"; ambient-intensity: 0.8; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(2.5, 2.8, 5); look-at-point: Point3D.new(0, 0.35, 0); orthographic-height: 2.9; }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.4)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.08, 0); scale: Vector3D.new(3.6, 0.16, 1.9); color: #4b747e; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(0, 0.5, 0); scale: Vector3D.new(0.7, 0.7, 0.7);
+            visible <- root.depth-body > 0; color: #80cdb0; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0.9, 0.3, 0); scale: Vector3D.new(0.23, 0.6, 1);
+            visible <- root.reserved-body > 0; color: #dda358; }
+    }
+    Text { x: 387px; y: 95px; text: "3D  ·  SPATIAL BAY"; color: #a9ced0; font-size: 12px; }
+    Text { x: 387px; y: 231px; text <- root.depth-body > 0 ? "Rigid body and sensor active" : "Cargo bay empty"; color: #c3e1dd; }
+    Text { x: 22px; y: 282px; text <- root.message; color: #c3e1dd; }
+    mount-button := Button { x: 22px; y: 329px; width: 132px; height: 37px;
+        text <- root.mounted ? "Unload entities" : "Mount loader"; clicked => { root.toggle-mount(); } }
+    to-planar := Button { x: 167px; y: 329px; width: 113px; height: 37px; text: "Select 2D";
+        enabled <- root.mounted; clicked => { root.spatial = false; root.reserved = false; } }
+    to-spatial := Button { x: 293px; y: 329px; width: 113px; height: 37px; text: "Select 3D";
+        enabled <- root.mounted; clicked => { root.spatial = true; root.reserved = false; } }
+    to-reserved := Button { x: 419px; y: 329px; width: 137px; height: 37px; text: "Reserved group";
+        enabled <- root.mounted; clicked => { root.select-reserved(); } }
+    entities := Loader {
+        x: 569px; y: 329px; width: 139px; height: 37px;
+        active <- root.mounted;
+        HangarEntities {
+            world <- root.spatial ? root.depth-world : root.flat-world;
+            group <- root.reserved ? "reserved" : "cargo";
+            planar <- !root.spatial;
+            applied(accepted, body, sensor) => {
+                root.accepted = accepted;
+                root.reported-body = body;
+                root.reported-sensor = sensor;
+                root.message = !accepted ? "Group occupied. The current entity stays in its bay."
+                    : root.spatial ? "Entity synchronized in the 3D bay." : "Entity synchronized in the 2D bay.";
+            }
+        }
+    }
+}

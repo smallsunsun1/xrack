@@ -1,27 +1,31 @@
 import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
-import { AttackAction, AttackMarkerTrack, AttackPhase, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { AttackAction, AttackHitbox, AttackMarkerTrack, AttackPhase, AttackSweep2D, AttackSweep3D, AttackSweepShape3D,
+    AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
 import { AnimatedSprite2D, PhysicsWorld2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
 import { DamageMode } from "../../crates/xrack/ui/health.xr";
-
-struct ProbeShape { shape: string, size: vector3d }
 
 export component MotionStrike inherits Window {
     title: "XRack · Motion Strike";
     width: 744px; height: 407px; background: #101923;
 
     in property <bool> realtime: true;
+    in-out property <bool> cover;
     out property <bool> running <- flat-attack.ticket > 0 || depth-attack.ticket > 0;
     out property <int> flat-hits: 0;
     out property <int> depth-hits: 0;
     out property <bool> flat-overlap: false;
     out property <bool> depth-overlap: false;
+    out property <bool> flat-blocked;
+    out property <bool> depth-blocked;
     out property <point2d> flat-sample: Point2D.new(62px, 110px);
     out property <point3d> depth-sample: Point3D.new(-0.5, 0.55, 0);
 
     private property <string> panel: @mesh-url("../puzzle3d/models/animated-panel.glb");
     private property <float> sprite-fps: 4;
     private property <physicsworld3d> spatial: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
-    private property <[ProbeShape]> probe: [ProbeShape { shape: "sphere", size: Vector3D.new(0.16, 0.16, 0.16) }];
+    private property <[AttackSweepShape3D]> probe: [AttackSweepShape3D {
+        shape: "sphere", position: Point3D.new(0, 0, 0), size: Vector3D.new(0.16, 0.16, 0.16), yaw: 0, pitch: 0, roll: 0,
+    }];
     private property <vector3d> no-rotation;
     private property <int> planar-target: 0;
     private property <int> spatial-target: 0;
@@ -29,6 +33,8 @@ export component MotionStrike inherits Window {
     private property <int> depth-ticket: 0;
     private property <bool> previous-depth: false;
     private property <AttackTarget> relay: AttackTarget { id: "relay", team: "target" };
+    private property <[AttackHitbox]> flat-hitboxes <- [AttackHitbox { body: root.planar-target, target: root.relay }];
+    private property <[AttackHitbox]> depth-hitboxes <- [AttackHitbox { body: root.spatial-target, target: root.relay }];
     private property <AttackAction> strike: AttackAction {
         attacker: "probe", team: "player", friendly-fire: false, damage: 1, damage-mode: DamageMode::ShieldFirst,
     };
@@ -36,6 +42,8 @@ export component MotionStrike inherits Window {
     private property <meshnode3d> displayed-socket <- root.attachment("Slide", depth-player.time, "#0");
 
     planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    flat-sweep := AttackSweep2D { world <- planar.physics-world; target-mask: 1; blocker-mask <- root.cover ? 2 : 0; }
+    depth-sweep := AttackSweep3D { world <- root.spatial; shapes <- root.probe; target-mask: 1; blocker-mask <- root.cover ? 2 : 0; }
 
     flat-attack := GameAttack {
         window-opened(ticket, position) => {
@@ -80,13 +88,12 @@ export component MotionStrike inherits Window {
     callback sample-flat(ticket: int, frame: float) => {
         let previous = root.flat-sample;
         let point = root.sprite-socket(frame);
-        let dx = point.x - previous.x;
-        let distance = Math.abs(dx / 1px) * 1px;
-        let direction = Vector2D.new(dx != 0px ? dx : 1px, 0px);
         root.flat-sample = point;
-        root.flat-overlap = root.flat-overlap || Model.count(planar.overlap-circle(point, 10px, 4294967295, 0, true)) > 0;
-        for hit in planar.sweep-circle-all(previous, 10px, direction, distance, 4294967295, 0, true) {
-            if hit.body == root.planar-target { flat-attack.contact(ticket, root.relay); }
+        root.flat-overlap = root.flat-overlap || Model.count(planar.overlap-circle(point, 10px, 1, 0, true)) > 0;
+        if flat-attack.blocked-by == 0 {
+            let sweep = flat-sweep.cast(previous, point);
+            flat-attack.contact-sweep(ticket, sweep, root.flat-hitboxes);
+            root.flat-blocked = flat-attack.blocked-by > 0;
         }
     }
 
@@ -95,18 +102,14 @@ export component MotionStrike inherits Window {
         if node.valid {
             let point = root.socket-world(node);
             let previous = root.previous-depth ? root.depth-sample : point;
-            let dx = point.x - previous.x;
-            let dy = point.y - previous.y;
-            let dz = point.z - previous.z;
-            let distance = Math.hypot(Math.hypot(dx, dy), dz);
-            let direction = distance > 0 ? Vector3D.new(dx, dy, dz) : Vector3D.new(1, 0, 0);
             root.depth-sample = point;
             root.previous-depth = true;
             root.depth-overlap = root.depth-overlap || Model.count(Physics3D.shape-overlap(root.spatial, point,
-                root.no-rotation, root.probe, 4294967295, 0, true)) > 0;
-            for hit in Physics3D.shape-cast-all(root.spatial, previous, root.no-rotation, root.probe,
-                direction, distance, 4294967295, 0, true) {
-                if hit.body == root.spatial-target { depth-attack.contact(ticket, root.relay); }
+                root.no-rotation, root.probe, 1, 0, true)) > 0;
+            if depth-attack.blocked-by == 0 {
+                let sweep = depth-sweep.cast(previous, point);
+                depth-attack.contact-sweep(ticket, sweep, root.depth-hitboxes);
+                root.depth-blocked = depth-attack.blocked-by > 0;
             }
         } else { root.previous-depth = false; }
     }
@@ -115,15 +118,23 @@ export component MotionStrike inherits Window {
         if !root.running {
             if root.planar-target == 0 {
                 root.planar-target = planar.add-box-sensor(Point2D.new(181px, 110px), Vector2D.new(8px, 52px), 0);
+                let wall = Physics3D.add-box(planar.physics-world, Point3D.new(1.22, 1.1, 0),
+                    Vector3D.new(0.08, 0.72, 1.44), 0, 0, 0);
+                planar.set-collision-filter(wall, 1, 0);
             }
             if root.spatial-target == 0 {
                 root.spatial-target = Physics3D.add-box-trigger(root.spatial, Point3D.new(0, 0.55, 0),
                     Vector3D.new(0.08, 0.68, 0.42), root.no-rotation);
+                let wall = Physics3D.add-box(root.spatial, Point3D.new(-0.26, 0.55, 0),
+                    Vector3D.new(0.04, 0.84, 0.56), 0, 0, 0);
+                Physics3D.set-collision-filter(root.spatial, wall, 1, 0);
             }
             root.flat-hits = 0;
             root.depth-hits = 0;
             root.flat-overlap = false;
             root.depth-overlap = false;
+            root.flat-blocked = false;
+            root.depth-blocked = false;
             root.flat-ticket = flat-attack.begin-marked(root.strike, AttackMarkerTrack {
                 clip: "swing", open-marker: "open", close-marker: "close",
             });
@@ -173,6 +184,10 @@ export component MotionStrike inherits Window {
             x: 177px; y: 84px; width: 8px; height: 52px; border-radius: 3px;
             background <- root.flat-hits > 0 ? #83eec9 : #d88e5d;
         }
+        Rectangle {
+            x: 118px; y: 74px; width: 8px; height: 72px; border-radius: 2px;
+            visible <- root.cover; background <- root.flat-blocked ? #ec7186 : #b2bbd3;
+        }
         flat-player := AnimatedSprite2D {
             x <- root.displayed-sprite.x - 19px;
             y: 91px; width: 38px; height: 38px;
@@ -188,7 +203,8 @@ export component MotionStrike inherits Window {
         }
         flat-result := Text {
             x: 13px; y: 173px; width: 310px; height: 28px; color: #c4daef; font-size: 14px;
-            text <- Strings.format("Endpoint overlap: {}    ·    Hits: {}", root.flat-overlap ? "yes" : "no", root.flat-hits);
+            text <- root.flat-blocked ? "Blocked by cover    ·    Hits: 0"
+                : Strings.format("Endpoint overlap: {}    ·    Hits: {}", root.flat-overlap ? "yes" : "no", root.flat-hits);
         }
     }
     SceneView3D {
@@ -204,6 +220,8 @@ export component MotionStrike inherits Window {
             scale: Vector3D.new(2.8, 0.12, 1.4); color: #334b64; }
         Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.55, 0);
             scale: Vector3D.new(0.08, 0.68, 0.42); color <- root.depth-hits > 0 ? #83eec9 : #d88e5d; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.26, 0.55, 0);
+            scale: Vector3D.new(0.04, 0.84, 0.56); visible <- root.cover; color <- root.depth-blocked ? #ec7186 : #b2bbd3; }
         Model3D { mesh <- root.panel; position: Point3D.new(-1, 0.55, 0); scale: Vector3D.new(1, 0.3, 0.5);
             color: #73bbe1; animation <- depth-player.active-clip; animation-time <- depth-player.time; }
         Model3D { mesh: "primitive:sphere"; position <- root.socket-world(root.displayed-socket);
@@ -212,7 +230,8 @@ export component MotionStrike inherits Window {
     Text { x: 391px; y: 96px; width: 246px; height: 28px; text: "3D  ·  ANIMATED GLTF NODE"; color: #a6c1d9; font-size: 13px; }
     depth-result := Text {
         x: 391px; y: 260px; width: 312px; height: 28px; color: #c4daef; font-size: 14px;
-        text <- Strings.format("Endpoint overlap: {}    ·    Hits: {}", root.depth-overlap ? "yes" : "no", root.depth-hits);
+        text <- root.depth-blocked ? "Blocked by cover    ·    Hits: 0"
+            : Strings.format("Endpoint overlap: {}    ·    Hits: {}", root.depth-overlap ? "yes" : "no", root.depth-hits);
     }
     replay-button := Button {
         x: 24px; y: 337px; width: 146px; height: 41px;
@@ -222,5 +241,10 @@ export component MotionStrike inherits Window {
         x: 183px; y: 337px; width: 156px; height: 41px;
         text: "Step 1 second"; enabled <- !root.running;
         clicked => { root.start(); root.advance(1); }
+    }
+    cover-toggle := Button {
+        x: 352px; y: 337px; width: 150px; height: 41px;
+        text <- root.cover ? "Remove cover" : "Add cover"; enabled <- !root.running;
+        clicked => { root.cover = !root.cover; }
     }
 }

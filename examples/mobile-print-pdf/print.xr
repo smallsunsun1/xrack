@@ -1,0 +1,27 @@
+export component PrintSample inherits Window {
+    title: "PDF printing";
+    width: 390px;
+    height: 500px;
+    color-scheme: system;
+    background <- System.color-scheme() == ColorScheme.dark ? #101923 : #eef3f8;
+
+    in property <string> status: "Ready to print";
+    in property <bool> printing: false;
+    callback print();
+
+    VerticalLayout {
+        anchor-fill: parent;
+        alignment: start;
+        padding: 24px;
+        spacing: 16px;
+        Label { text: "PDF printing"; font-size: 26px; font-weight: 700; }
+        Label { text: "Two-page sample document"; }
+        print-button := Button {
+            text: "Print sample PDF";
+            primary: true;
+            enabled <- !root.printing;
+            clicked => { root.print(); }
+        }
+        Label { text <- root.status; wrap: word-wrap; }
+    }
+}

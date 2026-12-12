@@ -41,7 +41,7 @@ fn json_and_xr_scenarios_replay_the_same_component() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["component"], "TestCounter");
         assert_eq!(report["backend"], "interpreter");
-        assert_eq!(report["completed_steps"], 10);
+        assert_eq!(report["completed_steps"], 23);
         assert!(report["failure"].is_null());
     }
 }
@@ -84,4 +84,40 @@ fn bad_targets_are_reported_without_aborting_the_test_driver() {
             .unwrap()
             .contains("missing")
     );
+}
+
+#[test]
+fn frame_sequences_reject_a_zero_frame_count() {
+    let (compiler, original) = locations();
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    scenario["steps"] =
+        serde_json::json!([{"type": "advance_frames", "frames": 0, "milliseconds": 17}]);
+    let test = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap()).join("zero-frames.xrtest");
+    fs::write(&test, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    let output = run(&compiler, &test);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("positive frame count"));
+}
+
+#[test]
+fn input_steps_reject_invalid_values() {
+    let (compiler, original) = locations();
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    let test = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap()).join("invalid-input.xrtest");
+    for (step, message) in [
+        (
+            serde_json::json!({"type": "key_event", "key": "", "pressed": true}),
+            "key_event requires a key name",
+        ),
+        (
+            serde_json::json!({"type": "gamepad", "device": 1, "connected": true, "left_stick": [1.2, 0]}),
+            "gamepad sticks must be in [-1, 1]",
+        ),
+    ] {
+        scenario["steps"] = Value::Array(vec![step]);
+        fs::write(&test, serde_json::to_vec(&scenario).unwrap()).unwrap();
+        let output = run(&compiler, &test);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
 }

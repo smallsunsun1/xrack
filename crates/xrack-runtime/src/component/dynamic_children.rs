@@ -1,7 +1,7 @@
 use crate::ItemKind;
 use crate::{
     ChangeSignal, Component, ExternalComponent, ExternalLoader, LoadedExternal, LoaderMount,
-    LoaderSlot, Node, Property, WeakComponent,
+    LoaderSlot, Node, Property, SystemAppearanceBinding, WeakComponent,
 };
 use std::{
     cell::RefCell,
@@ -176,10 +176,21 @@ impl DynamicChildren {
     }
 
     pub fn mount_url(&self, source: String) -> i64 {
-        self.insert(Content::External {
-            loader: ExternalLoader::default(),
-            source,
-        })
+        self.insert_external(source, ExternalLoader::default())
+    }
+
+    pub fn mount_url_with_system_appearance(
+        &self,
+        source: String,
+        appearance: &SystemAppearanceBinding,
+    ) -> i64 {
+        let loader = ExternalLoader::default();
+        loader.inherit_system_appearance(appearance);
+        self.insert_external(source, loader)
+    }
+
+    fn insert_external(&self, source: String, loader: ExternalLoader) -> i64 {
+        self.insert(Content::External { loader, source })
     }
 
     fn child(&self, id: i64) -> Option<Rc<Child>> {

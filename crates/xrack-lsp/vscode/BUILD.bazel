@@ -39,7 +39,9 @@ filegroup(
             "*.js",
             "*.json",
             "media/**",
+            "schemas/**",
             "syntaxes/**",
+            "templates/**",
         ],
         exclude = ["*.test.js"],
     ) + [
@@ -47,6 +49,11 @@ filegroup(
         "preview-host.rs",
     ],
     visibility = ["//tools:__pkg__"],
+)
+
+exports_files(
+    glob(["templates/switchyard/**"]),
+    visibility = ["//site:__pkg__"],
 )
 
 [
@@ -60,6 +67,7 @@ filegroup(
     )
     for name, source in [
         ("debugger", "debugger.test.js"),
+        ("game_project", "game-project.test.js"),
         ("preview", "preview.test.js"),
         ("preview_gamepad", "preview-gamepad.test.js"),
         ("preview_queue", "preview-queue.test.js"),

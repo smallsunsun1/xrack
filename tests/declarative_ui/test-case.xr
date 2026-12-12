@@ -8,8 +8,12 @@ export component UiTestCase inherits Rectangle {
     callback fill(string, string);
     callback tab(bool);
     callback activate(string);
+    callback key-event(string, bool);
+    callback pointer-event(int, string, string, length, length, string);
+    callback gamepad(int, bool, vector3d, vector3d, int, float, float);
     callback scroll(string, length, length);
     callback advance-time(int);
+    callback advance-frames(int, int);
     callback expect(string, string);
     callback expect-int(string, int);
     callback expect-text(string, string);

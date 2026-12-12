@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.xrack.browser_auth">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <application android:label="XRack Sign-in" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name="dev.xrack.platform.XRackActivity" android:exported="true" android:launchMode="singleTop"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="${xrackNativeLibrary}" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dev.xrack.oauth-demo" android:host="return" android:path="/sign-in" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

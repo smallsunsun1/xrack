@@ -50,9 +50,9 @@ void XrackDialect::initialize() {
 }
 
 bool isExpression(Operation &op) {
-  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, Camera2DQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, GameActionReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
+  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, Camera2DQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, WindowGeometryReadOp, WindowApplicationStateOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, GameActionReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              Area2DReadOp, Trigger3DReadOp, GameClockReadOp, ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
-             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, TextFileOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
+             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, TextFileOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, SystemColorSchemeOp, SystemLayoutDirectionOp, SystemIncreasedContrastOp, SystemReduceMotionOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
              ProjectedPoint3DFieldOp, SurfaceAnchor3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, MeshMaterial3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
@@ -218,6 +218,8 @@ static Type spatialPoseType(llvm::StringRef property, MLIRContext *ctx) {
 static Type characterStateType(llvm::StringRef name, MLIRContext *ctx) {
   if (name == "grounded")
     return BoolType::get(ctx);
+  if (name == "carried-motion")
+    return Vector3DType::get(ctx);
   if (name == "body-handle" || name == "collisions" || name == "support-body" ||
       name == "air-jumps-left" || name == "air-jump-count")
     return IntType::get(ctx);
@@ -372,6 +374,14 @@ static bool validPaneBinding(ItemKind kind, llvm::StringRef name, Type type) {
 static bool windowStatusProperty(llvm::StringRef name) {
   return llvm::StringSwitch<bool>(name)
       .Cases({"window-active", "minimized", "minimized-known", "maximized", "full-screen"}, true)
+      .Default(false);
+}
+
+static bool windowGeometryLength(llvm::StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"content-width", "content-height", "safe-area-left", "safe-area-top",
+              "safe-area-right", "safe-area-bottom", "keyboard-x", "keyboard-y",
+              "keyboard-width", "keyboard-height"}, true)
       .Default(false);
 }
 
@@ -2570,7 +2580,8 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("incorrect Area2D property type");
       if (name == "pressed" && isPushButton(kind))
         return child.emitOpError("button pressed state is read-only");
-      if (isWindow(kind) && windowStatusProperty(name))
+      if (isWindow(kind) && (windowStatusProperty(name) || windowGeometryLength(name)
+                            || name == "keyboard-visible"))
         return child.emitOpError("native window state is read-only");
       if (kind == ItemKind::FocusScope &&
           (name == "enabled" || name == "focus-on-click" ||
@@ -3447,6 +3458,9 @@ LogicalResult ElementOp::verify() {
             !isa<SwipeSideType>(bind.getInput().getType())) ||
            (name == "enabled" && !isa<BoolType>(bind.getInput().getType()))))
         return child.emitOpError("incorrect SwipeDelegate property type");
+      if ((name == "full-swipe-left" || name == "full-swipe-right") &&
+          (kind != ItemKind::SwipeDelegate || !isa<BoolType>(bind.getInput().getType())))
+        return child.emitOpError("full-swipe flags require bool values on SwipeDelegate");
       if (isWindowOverlay(kind) &&
           (bind.getName() == "open" || bind.getName() == "close-on-escape" ||
            bind.getName() == "close-on-outside") &&
@@ -4468,6 +4482,22 @@ LogicalResult WindowReadOp::verify() {
   return success();
 }
 
+LogicalResult WindowGeometryReadOp::verify() {
+  if (!hasRootWindow(*this))
+    return emitOpError("requires a geometry property on the root Window");
+  auto type = getResult().getType();
+  if (getValue() == "keyboard-visible" ? !isa<BoolType>(type)
+      : !windowGeometryLength(getValue()) || !isa<LengthType>(type))
+    return emitOpError("requires a window geometry property with its declared type");
+  return success();
+}
+
+LogicalResult WindowApplicationStateOp::verify() {
+  if (!hasRootWindow(*this) || getValue() != "application-state")
+    return emitOpError("requires application-state on the root Window");
+  return success();
+}
+
 LogicalResult WindowCommandOp::verify() {
   if (!hasRootWindow(*this))
     return emitOpError("requires a component with a root Window");
@@ -4812,6 +4842,12 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
       if (!args->empty() || !llvm::hasSingleElement(results) ||
           !isa<BoolType>((*results.begin()).getInput().getType()))
         return handler.emitOpError("close-requested requires no parameters and a bool result");
+    } else if (handler.getName() == "application-state-changed") {
+      auto *state = args->size() == 1 ? args->front().getAsObject() : nullptr;
+      if (!isWindow(kind) || !isa<ComponentOp>(element->getParentOp()) ||
+          !state || state->getString("ty") != "ApplicationState" ||
+          !state->getString("name") || !results.empty())
+        return handler.emitOpError("requires application-state-changed(ApplicationState) on the root Window");
     } else if (handler.getName() == "leave-requested") {
       auto *destination = args->size() == 2 ? args->front().getAsObject() : nullptr;
       auto *removing = args->size() == 2 ? args->back().getAsObject() : nullptr;
@@ -5067,9 +5103,12 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     if (kind == ItemKind::SwipeDelegate) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (!(handler.getName() == "clicked" && args->empty()) &&
-          !(handler.getName() == "changed" && arg && arg->getString("ty") == "SwipeSide" && arg->getString("name")))
-        return handler.emitOpError("SwipeDelegate requires clicked() or changed(SwipeSide)");
+          !((handler.getName() == "changed" || handler.getName() == "full-swiped") &&
+            arg && arg->getString("ty") == "SwipeSide" && arg->getString("name")))
+        return handler.emitOpError("SwipeDelegate requires clicked(), changed(SwipeSide), or full-swiped(SwipeSide)");
     }
+    if (handler.getName() == "full-swiped" && kind != ItemKind::SwipeDelegate)
+      return handler.emitOpError("full-swiped requires a SwipeDelegate");
     if (handler.getName() == "files-failed" && kind != ItemKind::DropArea)
       return handler.emitOpError("files-failed requires a DropArea");
     if (kind == ItemKind::DragArea || kind == ItemKind::DropArea) {
@@ -5298,7 +5337,8 @@ void GeometryFunctionOp::getEffects(
   // Asset catalogs and navigation paths return editable, detached model snapshots.
   if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" ||
       getValue() == "tile-find-linked-path" || getValue() == "tile-find-stage-route" ||
-      getValue() == "tile-flow-field" || getValue() == "tile-reach-costs" ||
+      getValue() == "tile-flow-field" || getValue() == "tile-plan-traffic" ||
+      getValue() == "tile-reach-costs" ||
       getValue() == "tile-visible-cells" ||
       getValue() == "find-navigation-path-3d")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
@@ -5329,10 +5369,20 @@ static bool physicsUsesShapeList(llvm::StringRef operation) {
          operation == "shape-cast-all" || operation == "shape-overlap";
 }
 
+static bool physicsSyncsJoints(llvm::StringRef operation) {
+  return operation == "sync-scene" || operation == "sync-owned-scene";
+}
+
+static bool physicsSyncsBodies(llvm::StringRef operation) {
+  return operation == "sync-bodies" || operation == "sync-owned-bodies" ||
+         physicsSyncsJoints(operation);
+}
+
 static bool writesPhysics(llvm::StringRef operation) {
   return llvm::StringSwitch<bool>(operation)
              .Cases({"add-box", "add-sphere", "add-kinematic-box", "add-box-trigger",
-                     "add-body", "add-kinematic-body", "add-trigger", "sync-bodies", "sync-scene",
+                     "add-body", "add-kinematic-body", "add-trigger", "sync-bodies", "sync-owned-bodies",
+                     "sync-scene", "sync-owned-scene",
                      "set-kinematic-target", "set-kinematic-target-with-pivot", "set-kinematic",
                      "set-collision-filter", "set-contact-reports", "set-contact-events", "set-kinematic-contact-reports",
                      "add-fixed-joint", "add-spherical-joint", "add-revolute-joint",
@@ -5345,7 +5395,8 @@ static bool writesPhysics(llvm::StringRef operation) {
                      "set-gravity", "use-character-world-gravity",
                      "apply-force", "apply-force-at", "apply-buoyancy", "set-force-fields", "apply-torque", "set-continuous-load",
                      "clear-forces", "apply-impulse-at", "apply-torque-impulse",
-                     "set-linear-velocity", "set-angular-velocity", "reset-body", "warp-body",
+                     "set-linear-velocity", "set-angular-velocity", "reset-body", "restore-motion",
+                     "restore-group-motion", "warp-body",
                      "set-gravity-scale", "set-damping", "set-axis-locks", "set-material",
                      "set-mass", "set-density", "use-default-density", "set-default-density",
                      "set-mass-properties", "set-inertia-matrix",
@@ -5363,9 +5414,10 @@ void PhysicsFunctionOp::getEffects(
   if (getValue() == "new")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   else if (writesPhysics(getValue())) {
-    if (physicsUsesShapeList(getValue()) || getValue() == "sync-bodies" ||
-        getValue() == "sync-scene" || getValue() == "apply-buoyancy" ||
-        getValue() == "set-force-fields" || getValue() == "warp-body")
+    if (physicsUsesShapeList(getValue()) || physicsSyncsBodies(getValue()) ||
+        getValue() == "apply-buoyancy" ||
+        getValue() == "set-force-fields" || getValue() == "restore-motion" ||
+        getValue() == "restore-group-motion" || getValue() == "warp-body")
       effects.emplace_back(MemoryEffects::Read::get());
     effects.emplace_back(MemoryEffects::Write::get());
   } else
@@ -5398,16 +5450,31 @@ LogicalResult PhysicsFunctionOp::verify() {
     result = integer;
   } else if (operation == "body-by-id" || operation == "joint-by-id") {
     expected = {world, StringType::get(getContext())};
+    if (getInputs().size() == 3)
+      expected.push_back(StringType::get(getContext()));
     result = integer;
-  } else if (operation == "sync-bodies") {
-    if (getInputs().size() != 2 || !isa<RecordListType>(getInputs()[1].getType()))
+  } else if (operation == "sync-bodies" || operation == "sync-owned-bodies") {
+    if (getInputs().size() < 2 || !isa<RecordListType>(getInputs()[1].getType()))
       return emitOpError("expected a body declaration record list");
     expected = {world, getInputs()[1].getType()};
-  } else if (operation == "sync-scene") {
-    if (getInputs().size() != 3 || !isa<RecordListType>(getInputs()[1].getType()) ||
+    if (operation == "sync-owned-bodies" || getInputs().size() == 3)
+      expected.push_back(StringType::get(getContext()));
+  } else if (operation == "restore-motion") {
+    if (getInputs().size() != 2 || !isa<RecordListType>(getInputs()[1].getType()))
+      return emitOpError("expected a rigid body motion record list");
+    expected = {world, getInputs()[1].getType()};
+  } else if (operation == "capture-group-motion") {
+    expected = {world, StringType::get(getContext())};
+    result = StringListType::get(getContext());
+  } else if (operation == "restore-group-motion") {
+    expected = {world, StringType::get(getContext()), StringListType::get(getContext())};
+  } else if (physicsSyncsJoints(operation)) {
+    if (getInputs().size() < 3 || !isa<RecordListType>(getInputs()[1].getType()) ||
         !isa<RecordListType>(getInputs()[2].getType()))
       return emitOpError("expected body and joint declaration record lists");
     expected = {world, getInputs()[1].getType(), getInputs()[2].getType()};
+    if (operation == "sync-owned-scene" || getInputs().size() == 4)
+      expected.push_back(StringType::get(getContext()));
   } else if (physicsUsesShapeList(operation)) {
     if (getInputs().size() < 4 || !isa<RecordListType>(getInputs()[3].getType()))
       return emitOpError("expected a collision shape record list");
@@ -5529,7 +5596,7 @@ LogicalResult PhysicsFunctionOp::verify() {
     result = IntListType::get(getContext());
   } else if (operation == "trigger-count" || operation == "trigger-bodies" || operation == "trigger-entered" ||
              operation == "trigger-exited" || operation == "trigger-events" || operation == "contact-bodies" ||
-             operation == "contact-entered" || operation == "contact-exited") {
+             operation == "contact-entered" || operation == "contact-exited" || operation == "contact-events") {
     expected = {world, integer};
     result = operation == "trigger-count" ? integer : Type(IntListType::get(getContext()));
   } else if (operation == "warp-body") {
@@ -5546,7 +5613,7 @@ LogicalResult PhysicsFunctionOp::verify() {
   } else if (operation == "advance-realtime") {
     expected = {world, integer};
     result = integer;
-  } else if (operation == "step-count") {
+  } else if (operation == "step-count" || operation == "step-batch-id") {
     expected = {world};
     result = integer;
   } else if (operation == "step" || operation == "clear" || operation == "is-running" ||
@@ -5573,6 +5640,9 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, integer, number};
   } else if (operation == "teleport-character") {
     expected = {world, integer, point};
+  } else if (operation == "orientation") {
+    expected = {world, integer};
+    result = Quaternion3DType::get(getContext());
   } else if (operation == "position" || operation == "interpolated-position" ||
              operation == "interpolated-rotation" || operation == "center-of-mass" ||
              operation == "local-center-of-mass" || operation == "principal-inertia" ||
@@ -5580,9 +5650,11 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "rotation" || operation == "velocity" ||
              operation == "angular-velocity" || operation == "remove" ||
              operation == "clear-forces" || operation == "is-sleeping" || operation == "is-kinematic" ||
+             operation == "is-dynamic" ||
              operation == "character-climbing" || operation == "character-grounded" || operation == "character-hit-wall" ||
              operation == "character-hit-ceiling" || operation == "character-collisions" ||
-             operation == "character-support" || operation == "character-jump-count" ||
+             operation == "character-support" || operation == "character-carried-motion" ||
+             operation == "character-jump-count" ||
              operation == "character-air-jumps-left" || operation == "character-air-jump-count" ||
              operation == "character-wall-normal" || operation == "character-wall-sliding" ||
              operation == "character-wall-jump-count") {
@@ -5593,7 +5665,7 @@ LogicalResult PhysicsFunctionOp::verify() {
     else if (operation == "rotation" || operation == "velocity" ||
              operation == "angular-velocity" || operation == "principal-inertia" ||
              operation == "interpolated-rotation" || operation == "character-gravity" ||
-             operation == "character-wall-normal")
+             operation == "character-wall-normal" || operation == "character-carried-motion")
       result = vector;
     else if (operation == "character-collisions" || operation == "character-support" ||
              operation == "character-jump-count" || operation == "character-wall-jump-count" ||
@@ -6049,6 +6121,13 @@ LogicalResult GeometryFunctionOp::verify() {
     auto integer = IntType::get(getContext());
     inputs = {list, integer, integer, integer, list, list, list};
     output = operation == "tile-find-stage-route" ? Type(list) : Type(integer);
+  } else if (operation == "tile-plan-traffic") {
+    auto list = IntListType::get(getContext());
+    auto integer = IntType::get(getContext());
+    inputs = {list, integer, list, list, list, integer};
+    if (getInputs().size() >= 7)
+      inputs.push_back(integer);
+    output = list;
   } else if (operation == "tile-reach-costs") {
     auto list = IntListType::get(getContext());
     auto integer = IntType::get(getContext());
@@ -6798,6 +6877,8 @@ LogicalResult LiteralOp::verify() {
     valid = spelling == "off" || spelling == "polite" || spelling == "assertive";
   } else if (isa<ColorSchemeType>(type)) {
     valid = spelling == "system" || spelling == "light" || spelling == "dark";
+  } else if (isa<ApplicationStateType>(type)) {
+    valid = spelling == "active" || spelling == "inactive" || spelling == "background";
   } else if (isa<SceneToneMapType>(type)) {
     valid = spelling == "none" || spelling == "linear" || spelling == "reinhard" ||
             spelling == "aces" || spelling == "hejl-dawson" || spelling == "filmic";
@@ -8689,7 +8770,7 @@ static bool recordScalarType(llvm::StringRef type) {
               "image", "LogLevel", "ImageFit", "ImageTileMode", "ImageHorizontalAlignment", "ImageVerticalAlignment", "ImageRendering", "ButtonDisplay",
               "LayoutAlignment", "CrossAxisAlignment",
               "Orientation", "FlickDirection", "FlickBoundsBehavior", "FlickBoundsMovement", "LayoutDirection", "FlexboxLayoutDirection", "FlexboxLayoutWrap", "DialInputMode", "ScrollBarPolicy", "ScrollSnapMode", "ScrollAlignment", "TextWrap", "MouseSelectionMode", "InputValidity",
-              "TextHorizontalAlignment", "TextVerticalAlignment", "TextOverflow", "InputType", "InputPurpose", "KeyboardCapitalization", "ReturnKey", "AccessibleLive", "CursorShape", "ColorScheme", "SceneToneMap", "FileDialogMode", "MessageLevel", "MessageButtons",
+              "TextHorizontalAlignment", "TextVerticalAlignment", "TextOverflow", "InputType", "InputPurpose", "KeyboardCapitalization", "ReturnKey", "AccessibleLive", "CursorShape", "ColorScheme", "ApplicationState", "SceneToneMap", "FileDialogMode", "MessageLevel", "MessageButtons",
               "DialogRole", "StandardButtonKind", "SwipeSide", "DragAction", "KeyEvent", "KeyModifiers", "WheelEvent", "PointerEvent", "PointerEventKind", "PointerButton", "PointerButtons", "TouchPoint", "EventResult", "FocusReason", "DrawerEdge", "PopupPlacement", "SelectionTarget", "SelectionGesture", "Date", "Time", "Font", "CheckState"},
              true)
       .Default(false);
@@ -9399,7 +9480,9 @@ static LogicalResult verifyPhysicsBodies(Operation *op, Type type, const Records
   if (failed(verifySceneRecords(
           op, type, records, enums, "3D body declarations",
           {{"id", "string"}, {"body-kind", "string"}, {"position", "point3d"}},
-          {{"rotation", "vector3d"}, {"mass", "float"}, {"friction", "float"},
+          {{"rotation", "vector3d"}, {"orientation", "quaternion3d"}, {"collision-layer", "int"},
+           {"collision-mask", "int"}, {"linear-axis-lock", "int"}, {"angular-axis-lock", "int"},
+           {"mass", "float"}, {"friction", "float"},
            {"restitution", "float"}})))
     return failure();
   auto bodies = dyn_cast<RecordListType>(type);
@@ -10256,10 +10339,16 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
                {"drag", "float"}, {"group-mask", "int"}, {"priority", "int"},
                {"replace-gravity", "bool"}}, {})))
         return WalkResult::interrupt();
-      if ((kind == "sync-bodies" || kind == "sync-scene") && inputs.size() >= 2 &&
+      if (kind == "restore-motion" && inputs.size() == 2 &&
+          failed(verifySceneRecords(op, inputs[1].getType(), records, enums,
+              "rigid body motion",
+              {{"body", "int"}, {"position", "point3d"}, {"orientation", "quaternion3d"},
+               {"velocity", "vector3d"}, {"angular-velocity", "vector3d"}}, {})))
+        return WalkResult::interrupt();
+      if (physicsSyncsBodies(kind) && inputs.size() >= 2 &&
           failed(verifyPhysicsBodies(op, inputs[1].getType(), records, enums)))
         return WalkResult::interrupt();
-      if (kind == "sync-scene" && inputs.size() == 3 &&
+      if (physicsSyncsJoints(kind) && inputs.size() >= 3 &&
           failed(verifySceneRecords(op, inputs[2].getType(), records, enums,
               "3D joint declarations",
               {{"id", "string"}, {"joint-kind", "string"}, {"first", "string"},

@@ -2,6 +2,36 @@ import XCTest
 
 final class VoiceCaptureUITests: XCTestCase {
     @MainActor
+    func testVoiceNoteFinalizesInTheBackgroundAndRemainsPlayable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--voice-capture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["XRACK_MEDIA_TEST_AUDIO"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["Start microphone"].waitForExistence(timeout: 16), app.debugDescription)
+        let record = app.buttons["Record note"]
+        for _ in 0..<3 where !record.isHittable { app.swipeUp() }
+        XCTAssertTrue(record.isHittable, app.debugDescription)
+        record.tap()
+        XCTAssertTrue(app.staticTexts["Recording voice note"].waitForExistence(timeout: 12), app.debugDescription)
+        Thread.sleep(forTimeInterval: 11)
+        XCUIDevice.shared.press(.home)
+        let background = NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: background, object: nil)], timeout: 10), .completed)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Recording ready"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.buttons["Play note"].isEnabled)
+        app.buttons["Play note"].tap()
+        XCTAssertTrue(app.staticTexts["Playing note"].waitForExistence(timeout: 3), app.debugDescription)
+        app.buttons["Export WAV"].tap()
+        let cancel = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 14), app.debugDescription)
+    }
+
+    @MainActor
     func testCapturesAndPlaysFramesAndStopsOnRequestOrBackground() {
         continueAfterFailure = false
         let app = XCUIApplication()

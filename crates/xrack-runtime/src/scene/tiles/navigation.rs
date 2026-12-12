@@ -255,7 +255,7 @@ fn stage_route(
     })
 }
 
-fn neighbors<'a>(
+pub(super) fn neighbors<'a>(
     grid: &'a TileGrid<'_>,
     cell: usize,
     diagonal: bool,

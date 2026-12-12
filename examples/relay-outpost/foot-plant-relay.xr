@@ -1,0 +1,221 @@
+import { FootPlant2D, FootPlant3D, FootPlantState } from "../../crates/xrack/ui/foot_plant.xr";
+import { PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { TwoBoneIK2D, TwoBoneIK3D } from "../../crates/xrack/ui/two_bone_ik.xr";
+
+export component FootPlantRelay inherits Window {
+    title: "XRack · Foot Plant Relay";
+    width: 760px; height: 442px; background: #111c29;
+
+    out property <string> flat-status <- root.label(foot2.contact.state);
+    out property <string> depth-status <- root.label(foot3.contact.state);
+    out property <point2d> flat-foot <- foot2.contact.position;
+    out property <point3d> depth-foot <- foot3.contact.position;
+    out property <point2d> flat-solved <- leg2.pose.end;
+    out property <point3d> depth-solved <- leg3.pose.end;
+    out property <vector3d> depth-normal <- foot3.contact.normal;
+    out property <int> flat-support <- foot2.contact.support;
+    out property <int> depth-support <- foot3.contact.support;
+
+    private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, 0, 0), 1 / 60.0);
+    private property <int> deck2: 0;
+    private property <int> deck3: 0;
+    private property <bool> ready: false;
+    private property <bool> stance: true;
+    private property <float> actor-x: 0;
+    private property <float> deck-x: 0;
+    private property <float> deck-angle: 0;
+    private property <point3d> hip <- Point3D.new(root.actor-x, 1.02, 0);
+    private property <point3d> desired <- Point3D.new(root.actor-x + 0.16, 0.10, 0);
+    private property <point2d> flat-hip <- root.project(root.hip);
+    private property <point2d> flat-target <- root.project(root.desired);
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    foot2 := FootPlant2D { world <- planar.physics-world; target <- root.flat-target; sole-offset: 2px; }
+    foot3 := FootPlant3D { world <- root.world; target <- root.desired; sole-offset: 0.02; }
+
+    leg2 := TwoBoneIK2D {
+        anchor <- root.flat-hip; target <- foot2.contact.position;
+        upper-length: 71px; lower-length: 63px;
+    }
+    leg3 := TwoBoneIK3D {
+        anchor <- root.hip; target <- foot3.contact.position;
+        upper-length: 0.71; lower-length: 0.63; bend-direction: Vector3D.new(1, 0, 0);
+    }
+
+    pure function project(point: point3d) -> point2d {
+        Point2D.new(157px + point.x * 100px, 190px - point.y * 100px)
+    }
+
+    pure function middle(a: point3d, b: point3d) -> point3d {
+        Point3D.new((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+    }
+
+    pure function label(state: FootPlantState) -> string {
+        match state {
+            Swing => "Swing", Seeking => "Seeking ground", Planted => "Planted", Lost => "Support lost",
+        }
+    }
+
+    callback sample(stance: bool) -> bool => {
+        root.stance = stance;
+        let flat = foot2.step(stance);
+        let depth = foot3.step(stance);
+        flat && depth
+    }
+
+    callback reset() -> bool => {
+        root.sample(false);
+        Physics3D.clear(planar.physics-world);
+        Physics3D.clear(root.world);
+        root.deck-x = 0;
+        root.deck-angle = 0;
+        root.actor-x = 0;
+        let flat-floor = planar.add-box(Point2D.new(157px, 222px), Vector2D.new(314px, 16px), 0, 0.6, 0);
+        let depth-floor = Physics3D.add-box(root.world, Point3D.new(0, -0.32, 0),
+            Vector3D.new(3.14, 0.16, 2.4), 0, 0.6, 0);
+        root.deck2 = planar.add-box(Point2D.new(157px, 199px), Vector2D.new(144px, 18px), 1, 0.6, 0);
+        root.deck3 = Physics3D.add-box(root.world, Point3D.new(0, -0.09, 0),
+            Vector3D.new(1.44, 0.18, 1.1), 1, 0.6, 0);
+        root.ready = flat-floor > 0 && depth-floor > 0 && root.deck2 > 0 && root.deck3 > 0
+            && Physics3D.set-kinematic(planar.physics-world, root.deck2, true)
+            && Physics3D.set-kinematic(root.world, root.deck3, true);
+        root.ready && root.sample(true)
+    }
+
+    callback shift-actor(x: float) => {
+        if Math.is-finite(x) {
+            root.actor-x = x;
+            root.sample(root.stance);
+        }
+    }
+
+    callback move-deck(x: float, angle: float) -> bool => {
+        let ready = root.deck2 > 0 && root.deck3 > 0 && Math.is-finite(x) && Math.is-finite(angle);
+        let flat = ready && Physics3D.set-kinematic-target(planar.physics-world, root.deck2,
+            Point3D.new(1.57 + x, 1.99, 0), Vector3D.new(0, 0, -angle));
+        let depth = ready && Physics3D.set-kinematic-target(root.world, root.deck3,
+            Point3D.new(x, -0.09, 0), Vector3D.new(0, 0, angle));
+        let moved = flat && depth && planar.step() && Physics3D.step(root.world);
+        if moved {
+            root.deck-x = x;
+            root.deck-angle = angle;
+            root.sample(root.stance);
+        }
+        moved
+    }
+
+    callback remove-deck() -> bool => {
+        let flat = planar.remove(root.deck2);
+        let depth = Physics3D.remove(root.world, root.deck3);
+        if flat { root.deck2 = 0; }
+        if depth { root.deck3 = 0; }
+        root.sample(root.stance);
+        flat && depth
+    }
+
+    clock := GameClock {
+        running <- !root.ready;
+        step(delta, elapsed, tick) => { root.reset(); }
+    }
+
+    Text { x: 20px; y: 12px; text: "Foot Plant Relay"; font-size: 28px; color: #ecf5ff; }
+    Text { x: 20px; y: 54px; text: "Plant the foot, then shift the actor or move the deck."; color: #a7c0d7; }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 348px; height: 258px; background: #1a2f43; border-radius: 9px;
+        Text { x: 13px; y: 8px; text: "2D LEG"; font-size: 13px; color: #9ec6dc; }
+        Rectangle { x: 13px; y: 214px; width: 314px; height: 16px; background: #284759; border-radius: 3px; }
+        Rectangle {
+            x <- 157px + root.deck-x * 100px - 72px; y: 190px; width: 144px; height: 18px;
+            visible <- root.deck2 > 0; transform-rotation <- -root.deck-angle;
+            background: #52768a; border-radius: 4px;
+        }
+        Rectangle {
+            x <- root.flat-hip.x; y <- root.flat-hip.y - 5px; width: 71px; height: 10px;
+            transform-origin-x: 0px; transform-origin-y: 5px; transform-rotation <- leg2.pose.upper-angle;
+            background: #e6a757; border-radius: 5px;
+        }
+        Rectangle {
+            x <- leg2.pose.joint.x; y <- leg2.pose.joint.y - 5px; width: 63px; height: 10px;
+            transform-origin-x: 0px; transform-origin-y: 5px; transform-rotation <- leg2.pose.lower-angle;
+            background: #71d5b4; border-radius: 5px;
+        }
+        Rectangle {
+            x <- leg2.pose.joint.x - 5px; y <- leg2.pose.joint.y - 5px; width: 10px; height: 10px;
+            background: #e3edf3; border-radius: 5px;
+        }
+        Rectangle {
+            x <- root.flat-target.x - 7px; y <- root.flat-target.y - 7px; width: 14px; height: 14px;
+            border-color: #f38185; border-width: 2px; border-radius: 7px;
+        }
+        shoe2 := Rectangle {
+            x <- leg2.pose.end.x - 9px; y <- leg2.pose.end.y - 2px; width: 18px; height: 4px;
+            transform-rotation <- Math.to-degrees(Math.atan2(foot2.contact.normal.x / 1px, -foot2.contact.normal.y / 1px));
+            background: #d7efa0; border-radius: 2px;
+        }
+        Text {
+            x: 13px; y: 233px; color: #d5e9f8;
+            text <- Strings.format("2D {}", root.flat-status);
+        }
+    }
+    SceneView3D {
+        x: 388px; y: 86px; width: 352px; height: 258px; camera: "eye";
+        scene-background: #1a2f43; ambient-intensity: 0.85; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(2.1, 1.5, 5.8); look-at-point: Point3D.new(0.3, 0.4, 0);
+            orthographic-height: 2.2;
+        }
+        Light3D { kind: "directional"; intensity: 1.1; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45)); }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.32, 0); scale: Vector3D.new(3.14, 0.16, 2.4);
+            color: #284759;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.deck-x, -0.09, 0);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.deck-angle);
+            scale: Vector3D.new(1.44, 0.18, 1.1);
+            visible <- root.deck3 > 0; color: #52768a;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.middle(root.hip, leg3.pose.joint);
+            orientation <- leg3.pose.upper-orientation; scale: Vector3D.new(0.10, 0.10, 0.71);
+            color: #e6a757;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.middle(leg3.pose.joint, leg3.pose.end);
+            orientation <- leg3.pose.lower-orientation; scale: Vector3D.new(0.10, 0.10, 0.63);
+            color: #71d5b4;
+        }
+        shoe3 := Model3D {
+            mesh: "primitive:box"; position <- leg3.pose.end;
+            orientation <- Quaternion3D.look-rotation(Vector3D.new(0, 0, -1), foot3.contact.normal);
+            scale: Vector3D.new(0.18, 0.035, 0.24); color: #d7efa0;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.desired; scale: Vector3D.new(0.085, 0.085, 0.085);
+            color: #f38185;
+        }
+    }
+    Text { x: 401px; y: 94px; text: "3D LEG"; font-size: 13px; color: #9ec6dc; }
+    Text { x: 401px; y: 319px; color: #d5e9f8; text <- Strings.format("3D {}", root.depth-status); }
+
+    stance-button := Button {
+        x: 20px; y: 369px; width: 125px; height: 38px; text <- root.stance ? "Lift" : "Plant";
+        clicked => { root.sample(!root.stance); }
+    }
+    shift-button := Button {
+        x: 156px; y: 369px; width: 132px; height: 38px; text: "Shift actor";
+        clicked => { root.shift-actor(root.actor-x == 0 ? 0.30 : 0); }
+    }
+    move-button := Button {
+        x: 299px; y: 369px; width: 132px; height: 38px; text: "Move deck"; enabled <- root.deck3 > 0;
+        clicked => { root.move-deck(root.deck-x == 0 ? 0.30 : 0, root.deck-x == 0 ? 18 : 0); }
+    }
+    remove-button := Button {
+        x: 442px; y: 369px; width: 145px; height: 38px; text: "Remove deck"; enabled <- root.deck3 > 0;
+        clicked => { root.remove-deck(); }
+    }
+    reset-button := Button {
+        x: 598px; y: 369px; width: 142px; height: 38px; text: "Reset"; clicked => { root.reset(); }
+    }
+}

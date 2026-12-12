@@ -4,7 +4,10 @@ use std::{
     collections::BTreeMap,
     rc::Rc,
 };
-use xrack_runtime::{Component, ComponentLifetime, LocaleContext, WeakComponent, WindowStatus};
+use xrack_runtime::{
+    Component, ComponentLifetime, LocaleContext, SystemAppearanceContext, WeakComponent,
+    WindowGeometry, WindowStatus,
+};
 
 /// A UI-thread component handle that can replace its interpreted implementation.
 ///
@@ -18,7 +21,10 @@ struct State {
     lifetime: ComponentLifetime,
     callbacks: RefCell<BTreeMap<String, Callback>>,
     locale: RefCell<Option<LocaleContext>>,
+    appearance: RefCell<Option<SystemAppearanceContext>>,
     window_status: Cell<WindowStatus>,
+    application_state: Cell<xrack_runtime::ApplicationState>,
+    window_geometry: Cell<WindowGeometry>,
     replaced: Cell<bool>,
     generation: Cell<u64>,
     #[cfg(all(feature = "live-reload", unix))]
@@ -32,7 +38,10 @@ impl ReloadableInstance {
             lifetime: ComponentLifetime::default(),
             callbacks: RefCell::default(),
             locale: RefCell::default(),
+            appearance: RefCell::default(),
             window_status: Cell::default(),
+            application_state: Cell::default(),
+            window_geometry: Cell::default(),
             replaced: Cell::default(),
             generation: Cell::default(),
             #[cfg(all(feature = "live-reload", unix))]
@@ -74,14 +83,19 @@ impl ReloadableInstance {
         program: &Program,
         is_current: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        let next = self.current().reloaded_instance(program)?;
+        let mut next = self.current().reloaded_instance(program)?;
         for (name, callback) in self.0.callbacks.borrow().iter() {
             next.on(name, callback.clone())?;
         }
         if let Some(context) = self.0.locale.borrow().clone() {
             next.set_locale_context(context);
         }
+        if let Some(context) = self.0.appearance.borrow().clone() {
+            next.set_system_appearance_context(context);
+        }
         next.publish_window_status(self.0.window_status.get());
+        next.publish_application_state(self.0.application_state.get(), false);
+        next.publish_window_geometry(self.0.window_geometry.get());
         next.try_render()?;
         if !is_current() {
             return Ok(false);
@@ -199,9 +213,24 @@ impl Component for ReloadableInstance {
         self.current().set_locale_context(context);
     }
 
+    fn set_system_appearance_context(&self, context: SystemAppearanceContext) {
+        self.0.appearance.replace(Some(context.clone()));
+        self.current().set_system_appearance_context(context);
+    }
+
     fn publish_window_status(&self, status: WindowStatus) {
         self.0.window_status.set(status);
         self.current().publish_window_status(status);
+    }
+
+    fn publish_application_state(&mut self, state: xrack_runtime::ApplicationState, notify: bool) {
+        self.0.application_state.set(state);
+        self.current().publish_application_state(state, notify);
+    }
+
+    fn publish_window_geometry(&self, geometry: WindowGeometry) {
+        self.0.window_geometry.set(geometry);
+        self.current().publish_window_geometry(geometry);
     }
 
     crate::__xr_forward_component_methods!(@forward self, current);

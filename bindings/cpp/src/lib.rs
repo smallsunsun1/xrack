@@ -1,5 +1,6 @@
 //! The C ABI behind the generated XRack C++ API. Values never expose Rust layout.
 mod application_state_store;
+mod browser_authorization;
 #[cfg(target_os = "ios")]
 mod ios_voice;
 
@@ -16,7 +17,7 @@ use std::{
 
 use xrack_interpreter::{Instance, RecordRowEdit, load_checked_mlir_file};
 use xrack_platform_winit::DesktopWindow;
-use xrack_runtime::{Color, Length, RecordList, RecordValue, Value};
+use xrack_runtime::{Color, Date, Length, RecordList, RecordValue, Time, Value};
 
 thread_local! {
     static ERROR: RefCell<CString> = RefCell::new(CString::default());
@@ -223,6 +224,23 @@ pub unsafe extern "C" fn xrack_component_refresh_ios_languages(component: *const
         unsafe { handle(component)? }
             .locale_context()
             .set_system_locales(xrack_platform_winit::ios_preferred_locales());
+        Ok(())
+    });
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_component_set_ios_application_state(
+    component: *const Handle<Instance>,
+    state: i32,
+    notify: u8,
+) {
+    use xrack_runtime::{ApplicationState, Component};
+
+    ffi((), || {
+        let mut instance = unsafe { handle(component)? }.clone();
+        let state = ApplicationState::from_mobile_code(state).ok_or("invalid application state")?;
+        instance.publish_application_state(state, notify != 0);
         Ok(())
     });
 }
@@ -452,6 +470,8 @@ pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
             | Value::RecordList(_) => 6,
             Value::Length(_) => 7,
             Value::Color(_) => 8,
+            Value::Date(_) => 9,
+            Value::Time(_) => 10,
             value => scalar_kind(value),
         })
     })
@@ -475,6 +495,76 @@ scalar!(
     Color,
     |v: Color| v.0
 );
+
+#[repr(C)]
+pub struct DateFields {
+    year: i64,
+    month: i64,
+    day: i64,
+}
+
+#[repr(C)]
+pub struct TimeFields {
+    hour: i64,
+    minute: i64,
+    second: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xrack_date(fields: DateFields) -> *mut Handle<Value> {
+    ffi(ptr::null_mut(), || {
+        let date =
+            Date::new(fields.year, fields.month, fields.day).ok_or("invalid Gregorian date")?;
+        Ok(Handle::new(Value::Date(date)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xrack_time(fields: TimeFields) -> *mut Handle<Value> {
+    ffi(ptr::null_mut(), || {
+        let time =
+            Time::new(fields.hour, fields.minute, fields.second).ok_or("invalid time of day")?;
+        Ok(Handle::new(Value::Time(time)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_read_date(value: *const Handle<Value>, out: *mut DateFields) -> i32 {
+    ffi(-1, || {
+        let Value::Date(date) = (unsafe { handle(value)? }) else {
+            return Err("expected XRack Date".into());
+        };
+        unsafe {
+            write(
+                out,
+                DateFields {
+                    year: date.year,
+                    month: date.month,
+                    day: date.day,
+                },
+            )
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_read_time(value: *const Handle<Value>, out: *mut TimeFields) -> i32 {
+    ffi(-1, || {
+        let Value::Time(time) = (unsafe { handle(value)? }) else {
+            return Err("expected XRack Time".into());
+        };
+        unsafe {
+            write(
+                out,
+                TimeFields {
+                    hour: time.hour,
+                    minute: time.minute,
+                    second: time.second,
+                },
+            )
+        }
+    })
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_string(value: Bytes) -> *mut Handle<Value> {

@@ -1,5 +1,6 @@
-import { AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
-import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AnimationBlendPoint1D, AnimationBlendSpace1D, AnimationPhaseMarker1D, AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationBlendRootMotion3D } from "../../crates/xrack/ui/animation_blend3d.xr";
+import { AnimationMarker3D, AnimationPlayer3D, AnimationRootMotion3D, RootMotionSample3D } from "../../crates/xrack/ui/animation3d.xr";
 import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
 
 export component AnimationRelay inherits Window {
@@ -230,5 +231,392 @@ export component AnimationRelay inherits Window {
     step-button := Button {
         x: 573px; y: 336px; width: 127px; height: 39px; enabled <- root.started && !root.automatic;
         text: "Step 0.25 s"; clicked => { root.advance(0.25); }
+    }
+}
+
+export component BlendSpaceRelay inherits Window {
+    title: "XRack · Blend Space Relay";
+    width: 720px; height: 462px; background: #111c29;
+
+    in-out property <bool> automatic: true;
+    in-out property <float> speed: 0.55;
+    in-out property <float> phase <-> gait.phase;
+    out property <float> phase-sampled <- gait.sample.phase;
+    out property <string> from-clip <- gait.sample.from-clip;
+    out property <string> to-clip <- gait.sample.to-clip;
+    out property <float> to-weight <- gait.sample.weight;
+    out property <float> cycle-seconds <- gait.sample.cycle-seconds;
+    out property <int> sprite-frame <- sprite.atlas-frame;
+    out property <float> from-time <- root.clip-time(root.from-clip);
+    out property <float> to-time <- root.clip-time(root.to-clip);
+    out property <int> contacts: 0;
+    out property <string> last-contact: "";
+
+    private property <bool> started;
+    private property <string> mesh: @mesh-url("../puzzle3d/models/animated-panel.glb");
+
+    gait := AnimationBlendSpace1D {
+        markers: [
+            AnimationPhaseMarker1D { name: "Left", phase: 0.25 },
+            AnimationPhaseMarker1D { name: "Right", phase: 0.75 },
+        ];
+        marker-reached(marker, reverse) => {
+            root.contacts += 1;
+            root.last-contact = marker.name;
+        }
+    }
+
+    callback configure(points: [AnimationBlendPoint1D]) -> bool => {
+        gait.configure(points)
+    }
+
+    callback start() -> bool => {
+        root.started = true;
+        root.contacts = 0;
+        root.last-contact = "";
+        let configured = root.configure([
+            AnimationBlendPoint1D { threshold: 0, clip: "Step", cycle-seconds: 2 },
+            AnimationBlendPoint1D { threshold: 0.5, clip: "Slide", cycle-seconds: 1 },
+            AnimationBlendPoint1D { threshold: 1, clip: "Turn", cycle-seconds: 0.5 },
+        ]);
+        configured && root.step(0)
+    }
+
+    pure function clip-time(clip: string) -> float {
+        clip == "" ? 0 : Scene3D.mesh-animation-duration(root.mesh, clip) * root.phase-sampled
+    }
+
+    callback step(seconds: float) -> bool => { gait.advance(root.speed, seconds) }
+    clock := GameClock {
+        running <- !root.started || root.automatic || root.speed != gait.axis;
+        step(delta, elapsed, tick) => {
+            if !root.started { root.start(); }
+            else { root.step(root.automatic ? delta : 0); }
+        }
+    }
+
+    Text { x: 20px; y: 12px; text: "Blend Space Relay"; font-size: 28px; color: #ecf5ff; }
+    Text { x: 20px; y: 56px; text: "Adjust speed to mix poses while the playback phase continues."; color: #a7c0d7; }
+
+    Rectangle {
+        x: 20px; y: 87px; width: 330px; height: 198px; background: #1a2f43; border-radius: 9px;
+        Text { x: 13px; y: 8px; text: "2D SPRITE"; color: #9ec6dc; font-size: 13px; }
+        sprite := AnimatedSprite2D {
+            x: 121px; y: 52px; width: 88px; height: 96px;
+            atlas: @image-url("../beacon-relay/runner-atlas.png");
+            columns: 3; rows: 2;
+            animation <- root.to-weight >= 0.5 ? root.to-clip : root.from-clip;
+            sample-phase <- root.phase-sampled;
+            clips: [
+                SpriteClip2D { name: "Step", frames: [0], fps: 1, looping: true },
+                SpriteClip2D { name: "Slide", frames: [1, 2], fps: 2, looping: true },
+                SpriteClip2D { name: "Turn", frames: [3, 4, 5, 4], fps: 8, looping: true },
+            ];
+        }
+        Text {
+            x: 13px; y: 162px; color: #d5e9f8;
+            text <- Strings.format("{} · frame {}", sprite.active-clip, sprite.atlas-frame);
+        }
+    }
+    SceneView3D {
+        x: 370px; y: 87px; width: 330px; height: 198px; camera: "eye";
+        scene-background: #1a2f43; ambient-intensity: 0.78; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(1.2, 3.0, 6.4); look-at-point: Point3D.new(0.45, 0.78, 0);
+            orthographic-height: 3.5;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.8, 0);
+            scale: Vector3D.new(6, 0.08, 3); color: #40617a;
+        }
+        actor := Model3D {
+            mesh <- root.mesh; color: #e5c478;
+            animation <- root.from-clip; animation-time <- root.from-time;
+            animation-to <- root.to-clip; animation-to-time <- root.to-time;
+            animation-blend <- root.to-weight;
+        }
+    }
+    Text { x: 383px; y: 95px; text: "3D MODEL"; color: #9ec6dc; font-size: 13px; }
+    Text {
+        x: 383px; y: 249px; color: #d5e9f8;
+        text <- root.to-clip == "" ? root.from-clip
+            : Strings.format("{} → {} · {}%", root.from-clip, root.to-clip, Math.round(root.to-weight * 100));
+    }
+
+    Text { x: 20px; y: 308px; text: "Speed"; color: #d5e9f8; }
+    speed-control := Slider {
+        x: 88px; y: 300px; width: 421px; height: 35px;
+        minimum: 0; maximum: 1; value <-> root.speed;
+    }
+    pause := Button {
+        x: 541px; y: 299px; width: 159px; height: 38px;
+        text <- root.automatic ? "Pause" : "Play"; clicked => { root.automatic = !root.automatic; }
+    }
+    Text { x: 20px; y: 365px; text: "Phase"; color: #d5e9f8; }
+    phase-control := Slider {
+        x: 88px; y: 357px; width: 421px; height: 35px;
+        minimum: 0; maximum: 0.999; value <-> root.phase; enabled <- !root.automatic;
+    }
+    Text {
+        x: 541px; y: 365px; color: #a7c0d7;
+        text <- Strings.format("{}% · {} ms", Math.round(root.phase-sampled * 100), Math.round(root.cycle-seconds * 1000));
+    }
+    Text {
+        x: 20px; y: 410px; color: #a7c0d7;
+        text <- root.contacts == 0 ? "Contact markers at 25% and 75%"
+            : Strings.format("Last contact: {}   ·   Contacts {}", root.last-contact, root.contacts);
+    }
+    phase-step := Button {
+        x: 541px; y: 402px; width: 159px; height: 38px;
+        text: "Step 0.25 s"; enabled <- !root.automatic; clicked => { root.step(0.25); }
+    }
+
+}
+
+export component RootMotionRelay inherits Window {
+    title: "XRack · Root Motion Relay";
+    width: 720px; height: 448px; background: #111c29;
+
+    in-out property <bool> automatic: false;
+    in-out property <bool> reverse: false;
+    in-out property <float> speed-blend: 0;
+    out property <float> desired-x: 0;
+    out property <float> blend-weight <- drive.sample.weight;
+    out property <float> phase <- gait.sample.phase;
+    out property <float> planar-x <- root.map-position.x / root.units;
+    out property <float> depth-x <- root.center.x;
+    out property <float> planar-z <- root.map-position.y / root.units;
+    out property <float> depth-z <- root.center.z;
+    out property <bool> turning: false;
+    out property <float> heading <- Math.to-degrees(Math.atan2(-root.forward.z, root.forward.x));
+    out property <bool> planar-blocked: false;
+    out property <bool> depth-blocked: false;
+    out property <float> pose-time <- root.turning ? root.turn-pose.time : drive.sample.from-time;
+
+    private property <string> mesh: @mesh-url("assets/motion-courier.gltf");
+    // Both receivers follow a fixed-height track with the same obstacle positions.
+    private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, 0, 0), 1 / 60.0);
+    private property <int> body: 0;
+    private property <point3d> center <- root.body > 0 ? Physics3D.position(root.world, root.body) : root.spawn;
+    private property <point3d> spawn: Point3D.new(1.35, 0.406, 2.5);
+    private property <point2d> map-position: Point2D.new(81px, 150px);
+    private property <length> units: 60px;
+    private property <float> actor-scale: 0.34;
+    private property <[int]> tiles: [
+        1, 1, 1, 1, 1, 1,
+        1, 0, 0, 1, 0, 0,
+        1, 0, 0, 1, 0, 0,
+        1, 0, 0, 1, 0, 0,
+        1, 1, 1, 1, 1, 1,
+    ];
+    private property <quaternion3d> facing: Quaternion3D.identity();
+    private property <vector3d> forward <- Quaternion3D.rotate(root.facing, Vector3D.new(1, 0, 0));
+    private property <RootMotionSample3D> turn-pose;
+    private property <RootMotionSample3D> empty-turn;
+    private property <float> tick-seconds: 1 / 60.0;
+
+    motion := AnimationRootMotion3D { source <- root.mesh; clip-name: "Walk"; looping: true; }
+    gait := AnimationBlendSpace1D {}
+    drive := AnimationBlendRootMotion3D { source <- root.mesh; step <- gait.last-step; extract-yaw: true; }
+    turn-motion := AnimationRootMotion3D { source <- root.mesh; clip-name: "Turn"; extract-yaw: true; }
+
+    pure callback sample(from: float, to: float) -> RootMotionSample3D => { motion.between(from, to) }
+
+    callback sample-speed() -> bool => { gait.advance(root.speed-blend, 0) }
+
+    callback reset() -> bool => {
+        Physics3D.clear(root.world);
+        let ground = Physics3D.add-box(root.world, Point3D.new(1.5, -0.1, 2.5), Vector3D.new(6, 0.2, 5), 0, 0.6, 0);
+        let wall = Physics3D.add-box(root.world, Point3D.new(3.5, 0.7, 2.5), Vector3D.new(1, 1.4, 3), 0, 0.6, 0);
+        let left-wall = Physics3D.add-box(root.world, Point3D.new(0.5, 0.7, 2.5),
+            Vector3D.new(1, 1.4, 3), 0, 0.6, 0);
+        let north = Physics3D.add-box(root.world, Point3D.new(3, 0.21, 0.5),
+            Vector3D.new(6, 0.42, 1), 0, 0.6, 0);
+        let south = Physics3D.add-box(root.world, Point3D.new(3, 0.21, 4.5),
+            Vector3D.new(6, 0.42, 1), 0, 0.6, 0);
+        root.body = Physics3D.add-character(root.world, root.spawn, 0.24, 0.32);
+        Physics3D.step(root.world);
+        root.map-position = Point2D.new(root.spawn.x * root.units, root.spawn.z * root.units);
+        root.desired-x = 0;
+        root.planar-blocked = false;
+        root.depth-blocked = false;
+        root.facing = Quaternion3D.identity();
+        root.turning = false;
+        root.turn-pose = root.empty-turn;
+        gait.phase = 0;
+        let configured = gait.configure([
+            AnimationBlendPoint1D { threshold: 0, clip: "Walk", cycle-seconds: 1 },
+            AnimationBlendPoint1D { threshold: 1, clip: "Run", cycle-seconds: 0.75 },
+        ]);
+        ground > 0 && wall > 0 && left-wall > 0 && north > 0 && south > 0 && root.body > 0
+            && configured && root.sample-speed() && drive.sample.valid
+    }
+
+    callback request-turn() -> bool => {
+        let ready = root.body > 0 && !root.turning && turn-motion.available;
+        if ready {
+            root.turn-pose = turn-motion.between(0, 0);
+            root.turning = true;
+        }
+        ready
+    }
+
+    callback step(backwards: bool) -> bool => {
+        let signed-time = backwards ? -root.tick-seconds : root.tick-seconds;
+        let turning = root.turning;
+        let cue = turning ? turn-motion.between(root.turn-pose.time, root.turn-pose.time + root.tick-seconds)
+            : root.empty-turn;
+        let advanced = root.body > 0 && (turning ? cue.valid : gait.advance(root.speed-blend, signed-time) && drive.sample.valid);
+        let stride = turning ? cue.displacement : drive.sample.displacement;
+        let turn = turning ? cue.rotation : drive.sample.rotation;
+        let move = Quaternion3D.rotate(root.facing,
+            Vector3D.new(stride.x * root.actor-scale, 0, stride.z * root.actor-scale));
+        let stepped = advanced
+            && Physics3D.set-character-movement(root.world, root.body,
+                Vector3D.new(move.x / root.tick-seconds, 0, move.z / root.tick-seconds))
+            && Physics3D.step(root.world);
+        if stepped {
+            let old = root.map-position;
+            let projected = Vector2D.new(move.x * root.units, move.z * root.units);
+            root.map-position = Tiles2D.move-box(root.tiles, 6, root.units, root.units,
+                old, Vector2D.new(0.24 * root.units, 0.24 * root.units), projected, [1]);
+            root.planar-blocked = Math.hypot((root.map-position.x - old.x - projected.x) / root.units,
+                (root.map-position.y - old.y - projected.y) / root.units) > 0.001;
+            root.depth-blocked = Physics3D.character-hit-wall(root.world, root.body);
+            root.desired-x += move.x;
+            root.facing = Quaternion3D.compose(turn, root.facing);
+            if turning {
+                root.turn-pose = cue;
+                root.turning = cue.time < turn-motion.duration;
+            }
+        }
+        stepped
+    }
+
+    clock := GameClock {
+        running <- root.body == 0 || root.automatic
+            || (Math.is-finite(root.speed-blend) && root.speed-blend != gait.axis);
+        step(delta, elapsed, tick) => {
+            if root.body == 0 { root.reset(); }
+            else if root.automatic { root.step(root.reverse); }
+            else { root.sample-speed(); }
+        }
+    }
+
+    Text { x: 20px; y: 12px; text: "Root Motion Relay"; font-size: 28px; color: #ecf5ff; }
+    Text { x: 20px; y: 56px; text: "Mix walk and run, then play an authored turn through both collision controllers."; color: #a7c0d7; }
+
+    Rectangle {
+        x: 20px; y: 87px; width: 330px; height: 204px; background: #1a2f43; border-radius: 9px; clip: true;
+        Text { x: 13px; y: 8px; text: "2D TILE COLLISION"; color: #9ec6dc; font-size: 13px; }
+        Rectangle { x: 15px; y: 50px; width: 300px; height: 101px; background: #224254; }
+        Rectangle { x: 35px; y: 99px; width: 252px; height: 2px; background: #447182; }
+        Rectangle { x: 15px; y: 50px; width: 60px; height: 101px; background: #477181; border-radius: 4px; }
+        Rectangle { x: 195px; y: 50px; width: 60px; height: 101px; background: #477181; border-radius: 4px; }
+        Rectangle { x: 15px; y: 39px; width: 300px; height: 11px; background: #477181; border-radius: 4px; }
+        Rectangle { x: 15px; y: 151px; width: 300px; height: 11px; background: #477181; border-radius: 4px; }
+        Sprite2D {
+            x <- 15px + root.map-position.x - 21px;
+            y <- 78px + (root.map-position.y - root.spawn.z * root.units) * 0.55;
+            width: 42px; height: 42px;
+            transform-rotation <- -root.heading;
+            source: @image-url("../beacon-relay/runner-atlas.png");
+            frame-columns: 3; frame-rows: 2; frame-index <- Math.floor(root.pose-time * 2) % 2 + 1;
+            image-rendering: pixelated;
+        }
+        Text {
+            x: 13px; y: 165px; color: #d5e9f8;
+            text <- Strings.format("x {}   z {} m   ·   {}", Math.round(root.planar-x * 100) / 100.0,
+                Math.round(root.planar-z * 100) / 100.0,
+                root.planar-blocked ? "At wall" : "Clear");
+        }
+    }
+    SceneView3D {
+        x: 370px; y: 87px; width: 330px; height: 204px; camera: "eye";
+        scene-background: #1a2f43; ambient-intensity: 0.78; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(2, 3.45, 9.4); look-at-point: Point3D.new(2, 0.56, 2.5);
+            orthographic-height: 3.6;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2.0, -0.06, 2.5);
+            scale: Vector3D.new(6, 0.12, 5); color: #315366;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(3.5, 0.7, 2.5);
+            scale: Vector3D.new(1, 1.4, 3); color: #477181;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0.5, 0.7, 2.5);
+            scale: Vector3D.new(1, 1.4, 3); color: #477181;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(3, 0.21, 0.5);
+            scale: Vector3D.new(6, 0.42, 1); color: #477181;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(3, 0.21, 4.5);
+            scale: Vector3D.new(6, 0.42, 1); color: #477181;
+        }
+        actor := Model3D {
+            mesh <- root.mesh; color: #e5c478; scale <- Vector3D.new(root.actor-scale, root.actor-scale, root.actor-scale);
+            position <- root.center; orientation <- root.facing;
+            animation <- root.turning ? "Turn" : drive.sample.from-clip;
+            animation-time <- root.pose-time;
+            animation-to <- root.turning ? "" : drive.sample.to-clip; animation-to-time <- drive.sample.to-time;
+            animation-blend <- root.turning ? 0 : drive.sample.weight;
+            animation-node-overrides <- root.turning ? turn-motion.in-place-pose(root.turn-pose) : drive.pose-overrides;
+        }
+    }
+    Text { x: 383px; y: 95px; text: "3D CAPSULE COLLISION"; color: #9ec6dc; font-size: 13px; }
+    Text {
+        x: 383px; y: 252px; color: #d5e9f8;
+        text <- Strings.format("x {}   z {} m   ·   {}", Math.round(root.depth-x * 100) / 100.0,
+            Math.round(root.depth-z * 100) / 100.0,
+            root.depth-blocked ? "At wall" : "Clear");
+    }
+    play := Button {
+        x: 20px; y: 312px; width: 112px; height: 38px;
+        text <- root.automatic ? "Pause" : "Play"; clicked => { root.automatic = !root.automatic; }
+    }
+    direction := Button {
+        x: 145px; y: 312px; width: 115px; height: 38px;
+        text <- root.reverse ? "Forward" : "Reverse"; clicked => { root.reverse = !root.reverse; }
+    }
+    step-button := Button {
+        x: 273px; y: 312px; width: 142px; height: 38px;
+        text: "Step 0.25 s"; enabled <- !root.automatic;
+        clicked => { for frame in 15 { root.step(root.reverse); } }
+    }
+    turn-button := Button {
+        x: 428px; y: 312px; width: 125px; height: 38px;
+        text <- root.turning ? "Turning" : "Turn 90°"; enabled <- root.body > 0 && !root.turning;
+        clicked => { root.request-turn(); }
+    }
+    reset-button := Button {
+        x: 566px; y: 312px; width: 134px; height: 38px;
+        text: "Reset"; clicked => { root.automatic = false; root.reverse = false; root.reset(); }
+    }
+    Text { x: 20px; y: 371px; text: "Gait"; color: #d5e9f8; }
+    gait-slider := Slider {
+        x: 92px; y: 361px; width: 388px; height: 38px;
+        minimum: 0; maximum: 1; value <-> root.speed-blend;
+    }
+    Text {
+        x: 500px; y: 371px; color: #a7c0d7;
+        text <- Strings.format("Run mix {}%", Math.round(root.speed-blend * 100));
+    }
+    Text {
+        x: 20px; y: 408px; color: #a7c0d7;
+        text <- Strings.format("Heading {}°   ·   Requested x motion {} m   ·   Clip time {} ms",
+            Math.round(root.heading), Math.round(root.desired-x * 100) / 100.0, Math.round(root.pose-time * 1000));
     }
 }

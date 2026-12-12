@@ -1,8 +1,10 @@
 use delegates_ui::{DelegatesDemo, SwipeDemo};
 
 fn main() -> std::process::ExitCode {
-    let result = if std::env::args().nth(1).as_deref() == Some("--swipe") {
+    let mode = std::env::args().nth(1);
+    let result = if matches!(mode.as_deref(), Some("--swipe" | "--full-swipe")) {
         let mut ui = SwipeDemo::new();
+        ui.set_full_swipe_enabled(mode.as_deref() == Some("--full-swipe"));
         ui.set_messages(
             (0..50_000)
                 .map(|index| format!("邮件 {index:05}"))

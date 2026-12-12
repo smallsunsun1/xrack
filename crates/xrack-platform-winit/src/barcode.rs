@@ -34,7 +34,6 @@ impl BarcodeFormat {
         }
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn from_wire(value: &str) -> Option<Self> {
         Some(match value {
             "aztec" => Self::Aztec,
@@ -57,6 +56,12 @@ impl BarcodeFormat {
 pub struct DecodedBarcode {
     pub format: BarcodeFormat,
     pub text: String,
+}
+
+pub(crate) type ScanResult = Result<Option<DecodedBarcode>, String>;
+
+pub(crate) struct ScanRequest {
+    pub(crate) reply: tokio::sync::oneshot::Sender<ScanResult>,
 }
 
 pub(crate) async fn decode(

@@ -2,6 +2,7 @@ use crate::item::menu::{MenuHeaderAction, MenuRole, menu_item, role as menu_role
 use xrack_runtime::ItemKind;
 pub(crate) mod autofill;
 mod contact_grab;
+pub(crate) mod direct_pointer;
 pub(crate) mod drag;
 pub(crate) mod edit;
 pub(crate) mod file_drop;
@@ -6713,7 +6714,7 @@ impl Interaction {
             };
         }
         if let Some(swipe) = gesture.swipe_delegate {
-            let control = swipe.finish(scene, layout);
+            let control = swipe.finish(scene, layout, point);
             if control.is_some() {
                 self.set_focus(Some(swipe.target.clone()));
             }

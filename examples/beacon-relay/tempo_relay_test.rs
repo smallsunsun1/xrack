@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tempo_relay_ui::{GameTimeProbe, TempoRelay};
+use tempo_relay_ui::{GameTimeProbe, MotionBatchProbe, TempoRelay};
 use xrack_interpreter::{Instance, Program};
 use xrack_layout::Size;
 use xrack_testing::UiDriver;
@@ -38,6 +38,8 @@ impl TimedRelay {
             ("flat-step", native.get_flat_step()),
             ("depth-step", native.get_depth_step()),
             ("unscaled-tick", native.get_unscaled_tick()),
+            ("play-tick", native.get_play_tick()),
+            ("checkpoint-tick", native.get_checkpoint_tick()),
             ("impacts-ended", native.get_impacts_ended()),
         ] {
             assert_eq!(live.get(name)?, value.into(), "{name}");
@@ -50,6 +52,15 @@ impl TimedRelay {
             assert_eq!(live.get(name)?, value.into(), "{name}");
         }
         assert_eq!(live.get("scale")?, native.get_scale().into());
+        assert_eq!(live.get("flat-pose")?, native.get_flat_pose().into());
+        assert_eq!(live.get("depth-pose")?, native.get_depth_pose().into());
+        assert_eq!(live.get("flat-angle")?, native.get_flat_angle().into());
+        assert_eq!(
+            live.get("depth-orientation")?,
+            native.get_depth_orientation().into()
+        );
+        assert_eq!(live.get("flat-spin")?, native.get_flat_spin().into());
+        assert_eq!(live.get("depth-spin")?, native.get_depth_spin().into());
         assert_eq!(live.take_error(), None);
         Ok(())
     }
@@ -107,6 +118,103 @@ fn menu_and_impact_pause_expire_independently_for_both_physics_worlds() -> TestR
     relay.frames(4)?;
     assert!(relay.native.component().get_flat_step() > 0);
     assert_eq!(relay.native.component().get_scale(), 1.0);
+    Ok(())
+}
+
+#[test]
+fn retry_restores_both_bodies_and_the_game_tick_while_the_menu_stays_paused() -> TestResult {
+    let mut relay = TimedRelay::new()?;
+    relay.frames(5)?;
+    relay.click("save-button")?;
+    let saved = relay.native.component();
+    let seed = saved.get_checkpoint_tick();
+    let flat = saved.get_flat_pose();
+    let depth = saved.get_depth_pose();
+    let flat_angle = saved.get_flat_angle();
+    let depth_orientation = saved.get_depth_orientation();
+    let spin = saved.get_depth_spin();
+    assert!(seed > 0);
+    assert_eq!(saved.get_play_tick(), seed);
+
+    relay.frames(8)?;
+    relay.click("menu-button")?;
+    let paused = relay.native.component();
+    let later = paused.get_play_tick();
+    let physical = paused.get_flat_step();
+    let wall = paused.get_unscaled_tick();
+    assert!(later > seed);
+    assert_ne!(paused.get_flat_pose(), flat);
+    assert_ne!(paused.get_depth_pose(), depth);
+    assert_ne!(paused.get_flat_angle(), flat_angle);
+    assert_ne!(paused.get_depth_orientation(), depth_orientation);
+    relay.click("impact-button")?;
+    assert!(relay.native.component().get_flat_spin() > spin);
+
+    relay.click("retry-button")?;
+    relay.frames(4)?;
+    let restored = relay.native.component();
+    assert!(restored.get_menu_open());
+    assert_eq!(restored.get_play_tick(), seed);
+    assert_eq!(restored.get_flat_pose(), flat);
+    assert_eq!(restored.get_depth_pose(), depth);
+    assert!((restored.get_flat_angle() - flat_angle).abs() < 1e-4);
+    for (actual, expected) in restored
+        .get_depth_orientation()
+        .components()
+        .into_iter()
+        .zip(depth_orientation.components())
+    {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+    assert!((restored.get_flat_spin() - spin).abs() < 1e-5);
+    assert!((restored.get_depth_spin() - spin).abs() < 1e-5);
+    assert_eq!(restored.get_flat_step(), physical);
+    assert!(restored.get_unscaled_tick() > wall);
+
+    relay.frames(20)?;
+    relay.click("menu-button")?;
+    relay.frames(4)?;
+    let playing = relay.native.component();
+    let new_ticks = playing.get_play_tick() - seed;
+    assert!(new_ticks > 0);
+    assert_eq!(playing.get_flat_step(), physical + new_ticks);
+    let expected_travel = new_ticks as f64 / 60.0;
+    assert!((playing.get_flat_pose().x - flat.x - expected_travel).abs() < 1e-5);
+    assert!((playing.get_depth_pose().x - depth.x - expected_travel).abs() < 1e-5);
+
+    relay.click("retry-button")?;
+    assert_eq!(relay.native.component().get_play_tick(), seed);
+    assert_eq!(relay.native.component().get_depth_pose(), depth);
+    relay.click("reset-button")?;
+    assert_eq!(relay.native.component().get_play_tick(), 0);
+    assert_eq!(relay.native.component().get_checkpoint_tick(), -1);
+    Ok(())
+}
+
+#[test]
+fn missing_body_rejects_a_multi_body_checkpoint_in_both_backends() -> TestResult {
+    let mut native = MotionBatchProbe::new();
+    let live = interpret("MotionBatchProbe")?;
+    native.invoke_start();
+    live.invoke("start", &[])?;
+    native.invoke_move();
+    live.invoke("move", &[])?;
+    assert!(native.invoke_retry());
+    assert_eq!(live.invoke("retry", &[])?, Some(true.into()));
+    assert_eq!(native.get_first_x(), -2.0);
+    assert_eq!(native.get_second_x(), 2.0);
+    assert_eq!(live.get("first-x")?, (-2.0).into());
+    assert_eq!(live.get("second-x")?, 2.0.into());
+
+    native.invoke_move();
+    live.invoke("move", &[])?;
+    native.invoke_remove_second();
+    live.invoke("remove-second", &[])?;
+    assert!(!native.invoke_retry());
+    assert_eq!(live.invoke("retry", &[])?, Some(false.into()));
+    assert_eq!(native.get_first_x(), -4.0);
+    assert_eq!(live.get("first-x")?, (-4.0).into());
+    assert_eq!(live.take_error(), None);
     Ok(())
 }
 

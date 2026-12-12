@@ -2,14 +2,14 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 
 def main() -> None:
-    fixture: Path = Path(__file__).with_name("fixtures") / "library-video.mov"
+    fixture: Path = Path(__file__).parents[2] / "crates/xrack-media/tests/hevc-hlg.mov"
     device: str = os.environ["SIMULATOR_UDID"]
     catalog: dict[str, list[dict[str, str]]] = json.loads(
         subprocess.check_output(["xcrun", "simctl", "list", "devices", "--json"])
@@ -28,7 +28,9 @@ def main() -> None:
         source.write_bytes(expected)
         command = ["xcrun", "simctl", "addmedia", device, str(source)]
         for attempt in range(6):
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
             if result.returncode == 0:
                 break
             if "3301" not in result.stderr or attempt == 5:
@@ -46,7 +48,9 @@ def main() -> None:
                 print(f"Imported {fixture.name} into simulator {device}", flush=True)
                 return
         sleep(0.3)
-    raise RuntimeError("The test video did not appear in the simulator's Photos library.")
+    raise RuntimeError(
+        "The test video did not appear in the simulator's Photos library."
+    )
 
 
 if __name__ == "__main__":

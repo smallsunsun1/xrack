@@ -1,0 +1,194 @@
+export struct VehicleWheel3D {
+    mount: point3d,
+    radius: float,
+    rest-length: float,
+    spring: float,
+    damper: float,
+    grip: float,
+    steering-angle: float,
+    driven: bool,
+}
+
+export struct VehicleWheelContact3D {
+    body: int,
+    center: point3d,
+    point: point3d,
+    normal: vector3d,
+    compression: float,
+    load: float,
+    steering: float,
+    speed: float,
+}
+
+export enum VehicleStep3D { Prepared, AlreadyPrepared, Invalid }
+
+struct VehicleWheelLoad3D { contact: VehicleWheelContact3D, force: vector3d }
+
+export component RaycastVehicle3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> chassis;
+    in property <[VehicleWheel3D]> wheels;
+    in property <int> ground-mask: 4294967295;
+    in property <float> drive-speed: 5;
+    in property <float> tire-response: 60;
+
+    out property <[VehicleWheelContact3D]> contacts;
+    out property <int> grounded-wheels;
+
+    private property <physicsworld3d> prepared-world;
+    private property <int> prepared-body;
+    private property <int> prepared-step: -1;
+    private property <[VehicleWheelLoad3D]> loads;
+    private property <VehicleWheelContact3D> empty-contact;
+    private property <int> grounded;
+    private property <bool> valid;
+    private property <bool> accepted;
+
+    visible: false;
+
+    pure function add(left: vector3d, right: vector3d) -> vector3d {
+        Vector3D.new(left.x + right.x, left.y + right.y, left.z + right.z)
+    }
+
+    pure function scale(value: vector3d, factor: float) -> vector3d {
+        Vector3D.new(value.x * factor, value.y * factor, value.z * factor)
+    }
+
+    pure function delta(from: point3d, to: point3d) -> vector3d {
+        Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
+    }
+
+    pure function shift(point: point3d, direction: vector3d, distance: float) -> point3d {
+        Point3D.new(point.x + direction.x * distance, point.y + direction.y * distance,
+            point.z + direction.z * distance)
+    }
+
+    pure function point-velocity(body: int, point: point3d) -> vector3d {
+        root.add(Physics3D.velocity(root.world, body), Vector3D.cross(
+            Physics3D.angular-velocity(root.world, body),
+            root.delta(Physics3D.center-of-mass(root.world, body), point)))
+    }
+
+    pure function finite-vector(value: vector3d) -> bool {
+        Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
+    }
+
+    pure function wheel-valid(wheel: VehicleWheel3D) -> bool {
+        Math.is-finite(wheel.mount.x) && Math.is-finite(wheel.mount.y) && Math.is-finite(wheel.mount.z)
+            && Math.is-finite(wheel.radius) && wheel.radius > 0
+            && Math.is-finite(wheel.rest-length) && wheel.rest-length > 0
+            && Math.is-finite(wheel.radius + wheel.rest-length)
+            && Math.is-finite(wheel.spring) && wheel.spring > 0
+            && Math.is-finite(wheel.damper) && wheel.damper >= 0
+            && Math.is-finite(wheel.grip) && wheel.grip >= 0
+            && Math.is-finite(wheel.steering-angle) && Math.abs(wheel.steering-angle) < 90
+    }
+
+    pure function traction(relative: vector3d, forward: vector3d, side: vector3d,
+                            wheel: VehicleWheel3D, throttle: float, brake: float, load: float) -> vector3d {
+        let speed = Vector3D.dot(relative, forward);
+        let drive = wheel.driven ? throttle : 0;
+        let longitudinal = brake > 0 ? -speed * root.tire-response * brake
+            : drive == 0 ? 0
+            : drive * Math.max(0, root.drive-speed - speed * (drive > 0 ? 1 : -1)) * root.tire-response;
+        let lateral = -Vector3D.dot(relative, side) * root.tire-response;
+        let requested = Math.hypot(longitudinal, lateral);
+        let limit = load * wheel.grip;
+        let ratio = requested > limit ? limit / requested : 1;
+        root.add(root.scale(forward, longitudinal * ratio), root.scale(side, lateral * ratio))
+    }
+
+    pure function sample(wheel: VehicleWheel3D, position: point3d, orientation: quaternion3d,
+                         throttle: float, steering: float, brake: float) -> VehicleWheelLoad3D {
+        let local = Vector3D.new(wheel.mount.x, wheel.mount.y, wheel.mount.z);
+        let mount = root.shift(position, Quaternion3D.rotate(orientation, local), 1);
+        let down = Quaternion3D.rotate(orientation, Vector3D.new(0, -1, 0));
+        let turn = wheel.steering-angle * steering;
+        let heading = Math.to-radians(turn);
+        let wheel-forward = Quaternion3D.rotate(orientation, Vector3D.new(Math.sin(heading), 0, Math.cos(heading)));
+        let hit = Physics3D.ray-cast(root.world, mount, down, wheel.rest-length + wheel.radius,
+            root.ground-mask, root.chassis, false);
+        let touches = hit.body > 0 && -Vector3D.dot(hit.normal, down) >= 0.25;
+        let extension = touches ? Math.max(0, hit.distance - wheel.radius) : wheel.rest-length;
+        let center = root.shift(mount, down, extension);
+        let free = VehicleWheelContact3D { center: center, steering: turn, ..root.empty-contact };
+        touches ? root.loaded(wheel, hit, free, wheel-forward, wheel.rest-length - extension, throttle, brake)
+            : VehicleWheelLoad3D { contact: free, force: Vector3D.new(0, 0, 0) }
+    }
+
+    pure function loaded(wheel: VehicleWheel3D, hit: physicshit3d, sample: VehicleWheelContact3D,
+                         heading: vector3d, compression: float, throttle: float, brake: float) -> VehicleWheelLoad3D {
+        let forward = Vector3D.normalized(root.add(heading,
+            root.scale(hit.normal, -Vector3D.dot(heading, hit.normal))));
+        let side = Vector3D.cross(hit.normal, forward);
+        let relative = root.add(root.point-velocity(root.chassis, hit.position),
+            root.scale(root.point-velocity(hit.body, hit.position), -1));
+        let load = Math.max(0, wheel.spring * compression - wheel.damper * Vector3D.dot(relative, hit.normal));
+        let force = load > 0 ? root.add(root.scale(hit.normal, load),
+            root.traction(relative, forward, side, wheel, throttle, brake, load)) : Vector3D.new(0, 0, 0);
+        VehicleWheelLoad3D {
+            contact: VehicleWheelContact3D {
+                body: hit.body, point: hit.position, normal: hit.normal, compression: compression,
+                load: load, speed: Vector3D.dot(relative, forward), ..sample,
+            },
+            force: force,
+        }
+    }
+
+    // Prepare exactly once before each Physics3D.step. Read all wheels before applying any loads.
+    callback prepare(throttle: float, steering: float, brake: float) -> VehicleStep3D => {
+        let step = Physics3D.step-count(root.world);
+        let attached = root.chassis > 0 && Physics3D.is-dynamic(root.world, root.chassis);
+        let duplicate = attached && root.prepared-world == root.world && root.prepared-body == root.chassis
+            && root.prepared-step == step;
+        root.valid = attached && !duplicate && Model.count(root.wheels) > 0
+            && root.ground-mask >= 0 && root.ground-mask <= 4294967295
+            && Math.is-finite(root.drive-speed) && root.drive-speed >= 0
+            && Math.is-finite(root.tire-response) && root.tire-response >= 0
+            && Math.is-finite(throttle) && Math.is-finite(steering) && Math.is-finite(brake);
+        root.accepted = false;
+        if root.valid {
+            let position = Physics3D.position(root.world, root.chassis);
+            let orientation = Physics3D.orientation(root.world, root.chassis);
+            root.grounded = 0;
+            for wheel in root.wheels {
+                if root.valid {
+                    root.valid = root.wheel-valid(wheel);
+                    if root.valid {
+                        let load = root.sample(wheel, position, orientation, Math.clamp(throttle, -1, 1),
+                            Math.clamp(steering, -1, 1), Math.clamp(brake, 0, 1));
+                        root.valid = root.finite-vector(load.force) && Math.is-finite(load.contact.load)
+                            && Math.is-finite(load.contact.speed);
+                        Model.append(root.loads, load);
+                    }
+                }
+            }
+            if root.valid {
+                root.prepared-world = root.world;
+                root.prepared-body = root.chassis;
+                root.prepared-step = step;
+                root.accepted = true;
+                for load[index] in root.loads {
+                    let contact = load.contact;
+                    if contact.body > 0 {
+                        root.grounded += 1;
+                        if contact.load > 0 {
+                            let applied = Physics3D.apply-force-at(root.world, root.chassis, load.force, contact.point);
+                            if applied && Physics3D.is-dynamic(root.world, contact.body) {
+                                Physics3D.apply-force-at(root.world, contact.body, root.scale(load.force, -1), contact.point);
+                            }
+                            root.accepted = root.accepted && applied;
+                        }
+                    }
+                    if index < Model.count(root.contacts) { Model.set(root.contacts, index, contact); }
+                    else { Model.append(root.contacts, contact); }
+                }
+                let count = Model.count(root.loads);
+                for extra in Math.max(0, Model.count(root.contacts) - count) { Model.remove(root.contacts, count); }
+                root.grounded-wheels = root.grounded;
+            }
+            root.loads = [];
+        }
+        duplicate ? VehicleStep3D::AlreadyPrepared : root.accepted ? VehicleStep3D::Prepared : VehicleStep3D::Invalid
+    }
+}

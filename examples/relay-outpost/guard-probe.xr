@@ -1,0 +1,37 @@
+import { GameHealthState } from "../../crates/xrack/ui/health.xr";
+import { GameGuard2D, GameGuard3D, GuardImpact, GuardOutcome } from "../../crates/xrack/ui/guard.xr";
+
+export component GuardProbe inherits Window {
+    out property <int> stamina <- depth.stamina;
+    out property <int> flat-stamina <- flat.stamina;
+    out property <int> parry-left <- depth.parry-left;
+    out property <int> break-left <- depth.break-left;
+    out property <int> refill-left <- depth.refill-left;
+    out property <bool> held <- depth.held;
+    out property <int> damage;
+    out property <string> result;
+
+    flat := GameGuard2D { half-angle: 60; parry-ticks: 3; parry-cost: 2; break-ticks: 4; refill-ticks: 3; }
+    depth := GameGuard3D {
+        facing: Vector3D.new(1, 0, 0); half-angle: 60; parry-ticks: 3; parry-cost: 2; break-ticks: 4; refill-ticks: 3;
+    }
+
+    callback raise() -> bool => { flat.raise() && depth.raise() }
+
+    callback lower() -> bool => { flat.lower() && depth.lower() }
+
+    callback advance(ticks: int) -> bool => { flat.advance(ticks) && depth.advance(ticks) }
+
+    callback strike(x: float, y: float, cost: int, parryable: bool, protection: float) -> bool => {
+        let attack = GuardImpact { damage: 3, chip: 1, cost: cost, parryable: parryable };
+        let state = GameHealthState { health: 10, max-health: 10, shield: 0, max-shield: 0, protection: protection };
+        let a = flat.intercept(attack, Vector2D.new(x * 1px, y * 1px), state);
+        let b = depth.intercept(attack, Vector3D.new(x, y, 0), state);
+        root.result = match b.outcome {
+            Invalid => "Invalid", Ignored => "Ignored", Unblocked => "Unblocked",
+            Blocked => "Blocked", Parried => "Parried", Broken => "Broken",
+        };
+        root.damage = b.damage;
+        a.outcome == b.outcome && a.damage == b.damage && a.spent == b.spent
+    }
+}

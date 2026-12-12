@@ -41,7 +41,7 @@ object XRackAppLinks {
     internal fun externalIntent(uri: Uri): Intent =
         Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
 
-    private fun externalUri(uri: Uri): Uri? {
+    internal fun externalUri(uri: Uri): Uri? {
         val scheme = uri.scheme ?: return null
         if (!absoluteScheme.matches(scheme) || uri.toString().any { it.isWhitespace() || it.isISOControl() }) {
             return null

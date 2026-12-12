@@ -63,10 +63,22 @@ internal class XRackAppearanceObserver(private val view: View, onChange: () -> U
     }
 
     private class DurationScaleObserver(onChange: () -> Unit) {
-        private val listener = ValueAnimator.DurationScaleChangeListener { onChange() }
+        private val main = Handler(Looper.getMainLooper())
+        private var attached = false
+        private val notifyChange = Runnable { if (attached) onChange() }
+        // WindowManager can deliver this listener on a Binder thread.
+        private val listener = ValueAnimator.DurationScaleChangeListener { main.post(notifyChange) }
 
-        fun attach() { ValueAnimator.registerDurationScaleChangeListener(listener) }
-        fun detach() { ValueAnimator.unregisterDurationScaleChangeListener(listener) }
+        fun attach() {
+            attached = true
+            ValueAnimator.registerDurationScaleChangeListener(listener)
+        }
+
+        fun detach() {
+            attached = false
+            ValueAnimator.unregisterDurationScaleChangeListener(listener)
+            main.removeCallbacks(notifyChange)
+        }
     }
 
     fun sample(): XRackSystemAppearance {

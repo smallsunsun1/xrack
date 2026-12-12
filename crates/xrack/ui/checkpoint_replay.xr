@@ -1,0 +1,246 @@
+import { CheckpointField } from "checkpoints.xr";
+import { CommandReplayMode, GameCommand, GameCommandReplay } from "command_replay.xr";
+import { GameReplayArchive, GameReplayArchiveCodec } from "replay_archive.xr";
+import { GameReplayAudit, ReplayAuditMode, ReplayDifference } from "replay_audit.xr";
+
+export component GameCheckpointReplay inherits Rectangle {
+    in property <string> context;
+    in property <int> steps-per-second: 60;
+
+    out property <CommandReplayMode> mode <- tape.mode;
+    out property <ReplayAuditMode> audit-mode <- audit.mode;
+    out property <int> cursor <- tape.cursor;
+    out property <int> total-ticks <- tape.total-ticks;
+    out property <int> boundary <- Math.max(0, audit.checked-tick);
+    out property <int> end-boundary <- tape.end-boundary;
+    out property <int> matched <- audit.matched;
+    out property <ReplayDifference> difference <- audit.difference;
+    out property <bool> can-replay <- root.complete && tape.can-play;
+    out property <string> error;
+
+    private property <[string]> initial;
+    private property <bool> complete;
+    private property <bool> commands-at-boundary;
+    private property <bool> busy;
+    private property <bool> frame-valid;
+    private property <bool> known-commands;
+    private property <bool> operation-succeeded;
+    private property <int> tick-limit: 4094;
+
+    visible: false;
+
+    tape := GameCommandReplay {
+        context <- root.context;
+        steps-per-second <- root.steps-per-second;
+        tick-capacity <- root.tick-limit;
+    }
+    audit := GameReplayAudit {}
+    archive := GameReplayArchiveCodec { tick-capacity <- root.tick-limit; }
+
+    callback capture-start() -> [string] => { [] }
+    callback validate-start(tokens: [string]) -> bool => { !Model.is-empty(tokens) }
+    callback restore-start(tokens: [string]) -> bool => { false }
+    pure callback accepts(command: GameCommand) -> bool => { false }
+    callback apply-command(command: GameCommand) -> bool => { false }
+    callback simulate-tick() -> bool => { false }
+    pure callback inspect-state() -> [CheckpointField] => { [] }
+
+    callback begin-recording() -> bool => {
+        let available = !root.busy && root.mode != CommandReplayMode::Recording
+            && root.mode != CommandReplayMode::Playing && root.mode != CommandReplayMode::Paused;
+        if available {
+            root.busy = true;
+            let initial = root.capture-start();
+            let fields = root.inspect-state();
+            let accepted = !Model.is-empty(initial) && root.validate-start(initial) && audit.valid-fields(fields);
+            if accepted {
+                root.initial = initial;
+                root.complete = false;
+                root.commands-at-boundary = false;
+                root.error = "";
+                tape.record();
+                audit.record();
+                audit.capture(0, fields);
+            } else { root.error = "Initial state could not be recorded."; }
+            root.operation-succeeded = accepted;
+            root.busy = false;
+        }
+        available && root.operation-succeeded
+    }
+
+    callback submit(command: GameCommand) -> bool => {
+        let recording = root.mode == CommandReplayMode::Recording;
+        let ready = !root.busy && (recording || root.mode == CommandReplayMode::Idle) && root.accepts(command);
+        if ready {
+            root.busy = true;
+            let applied = root.apply-command(command);
+            if applied && recording {
+                if tape.submit(command) { root.commands-at-boundary = true; }
+                else { tape.stop(); root.error = "Command could not be recorded."; }
+            }
+            root.operation-succeeded = applied;
+            root.busy = false;
+        }
+        ready && root.operation-succeeded
+    }
+
+    callback tick() -> bool => {
+        let recording = root.mode == CommandReplayMode::Recording;
+        let ready = !root.busy && (recording || root.mode == CommandReplayMode::Idle);
+        if ready {
+            root.busy = true;
+            let advanced = root.simulate-tick();
+            if advanced && recording {
+                if tape.record-tick() && audit.capture(tape.total-ticks, root.inspect-state()) {
+                    root.commands-at-boundary = false;
+                } else { tape.stop(); root.error = "Step could not be recorded."; }
+            }
+            root.operation-succeeded = advanced;
+            root.busy = false;
+        }
+        ready && root.operation-succeeded
+    }
+
+    callback end-recording() -> bool => {
+        let recording = !root.busy && root.mode == CommandReplayMode::Recording;
+        if recording {
+            let ready = tape.can-play && (!root.commands-at-boundary
+                || audit.capture(tape.total-ticks + 1, root.inspect-state()));
+            root.complete = ready;
+            root.error = ready ? "" : "Recording has no usable final state.";
+            tape.stop();
+        }
+        recording && root.complete
+    }
+
+    callback begin-replay() -> bool => {
+        let ready = !root.busy && root.can-replay && root.mode != CommandReplayMode::Recording;
+        if ready {
+            root.busy = true;
+            let restored = root.restore-start(root.initial);
+            let checking = restored && tape.play() && audit.check();
+            let matched = checking && audit.verify(0, root.inspect-state());
+            if matched {
+                tape.pause();
+                root.error = "";
+            } else {
+                tape.stop();
+                root.error = restored ? "Replay start differs." : "Initial state could not be restored.";
+            }
+            root.operation-succeeded = matched;
+            root.busy = false;
+        }
+        ready && root.operation-succeeded
+    }
+
+    callback resume-replay() -> bool => {
+        if !root.busy && root.mode == CommandReplayMode::Paused { tape.resume(); }
+        root.mode == CommandReplayMode::Playing
+    }
+
+    callback pause-replay() => {
+        if !root.busy { tape.pause(); }
+    }
+
+    callback step-replay() -> bool => {
+        let playing = root.mode == CommandReplayMode::Playing;
+        let ready = !root.busy && (playing || root.mode == CommandReplayMode::Paused);
+        if ready {
+            root.busy = true;
+            let frame = playing ? tape.next() : tape.step();
+            root.frame-valid = frame.available;
+            for command in frame.commands {
+                if root.frame-valid { root.frame-valid = root.accepts(command) && root.apply-command(command); }
+            }
+            if !root.frame-valid { root.error = "Replay command was rejected."; }
+            if root.frame-valid && frame.simulate && !root.simulate-tick() {
+                root.frame-valid = false;
+                root.error = "Replay simulation did not step.";
+            }
+            if root.frame-valid {
+                let boundary = frame.tick + 1;
+                root.frame-valid = audit.verify(boundary, root.inspect-state())
+                    && (tape.mode != CommandReplayMode::Finished || audit.finish(boundary));
+                if !root.frame-valid { root.error = "Replay state differs."; }
+            }
+            if !root.frame-valid { tape.stop(); }
+            root.busy = false;
+        }
+        ready && root.frame-valid
+    }
+
+    callback leave-replay() => {
+        if !root.busy && root.mode != CommandReplayMode::Recording {
+            tape.stop();
+            root.error = "";
+        }
+    }
+
+    callback seek(target: int) -> bool => {
+        let ready = !root.busy && root.can-replay && root.mode != CommandReplayMode::Recording
+            && target >= 0 && target <= root.end-boundary;
+        if ready {
+            let positioned = root.mode != CommandReplayMode::Idle;
+            let reuse = positioned && target >= root.boundary && audit.matches-current(root.inspect-state());
+            if reuse { root.pause-replay(); }
+            if reuse || root.begin-replay() {
+                for index in target - root.boundary { root.step-replay(); }
+            }
+        }
+        ready && root.boundary == target && (root.mode == CommandReplayMode::Paused || root.mode == CommandReplayMode::Finished)
+    }
+
+    callback branch() -> bool => {
+        let parked = root.mode == CommandReplayMode::Paused || root.mode == CommandReplayMode::Finished;
+        let verified = audit.mode == ReplayAuditMode::Checking || audit.mode == ReplayAuditMode::Passed;
+        let tick = root.cursor;
+        let terminal = root.boundary > tick;
+        let ready = !root.busy && parked && verified && root.can-replay;
+        if ready {
+            let fields = root.inspect-state();
+            let valid = audit.has-current-sample() ? audit.matches-current(fields) : audit.valid-fields(fields);
+            let branched = valid && tape.branch() && audit.branch(tick);
+            if branched {
+                // Preserve commands from the final frame at tick + 1 when it did not step physics.
+                if !terminal && audit.last-tick() < tick { audit.capture(tick, fields); }
+                root.commands-at-boundary = terminal;
+                root.complete = false;
+                root.error = "";
+            }
+        }
+        ready && root.mode == CommandReplayMode::Recording
+    }
+
+    callback export-replay() -> [string] => {
+        !root.busy && root.can-replay ? archive.encode(GameReplayArchive {
+            initial: root.initial, tape: tape.snapshot(), samples: audit.snapshot(),
+        }) : []
+    }
+
+    callback import-replay(tokens: [string]) -> bool => {
+        let ready = !root.busy && root.mode != CommandReplayMode::Recording;
+        if ready {
+            root.busy = true;
+            let result = archive.decode(tokens);
+            let recording = result.archive;
+            root.known-commands = result.valid && tape.can-load(recording.tape)
+                && audit.can-load(recording.samples) && root.validate-start(recording.initial);
+            if root.known-commands {
+                for batch in recording.tape.batches {
+                    for command in batch.commands {
+                        if !root.accepts(command) { root.known-commands = false; }
+                    }
+                }
+            }
+            let loaded = root.known-commands && tape.load(recording.tape) && audit.load(recording.samples);
+            if loaded {
+                root.initial = recording.initial;
+                root.complete = true;
+                root.error = "";
+            } else { root.error = "Replay file rejected."; }
+            root.operation-succeeded = loaded;
+            root.busy = false;
+        }
+        ready && root.operation-succeeded
+    }
+}

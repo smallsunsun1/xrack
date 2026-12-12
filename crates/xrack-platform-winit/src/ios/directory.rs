@@ -74,17 +74,7 @@ impl IosDirectory {
     pub fn bookmark_data(&self) -> io::Result<Vec<u8>> {
         autoreleasepool(|_| {
             let _scope = self.require_access()?;
-            // SAFETY: Use the picker URL while its security scope is active.
-            unsafe {
-                self.url
-                    .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
-                        NSURLBookmarkCreationOptions::NSURLBookmarkCreationMinimalBookmark,
-                        None,
-                        None,
-                    )
-            }
-            .map(|data| data.bytes().to_vec())
-            .map_err(|error| io::Error::other(error.localizedDescription().to_string()))
+            bookmark_data(&self.url)
         })
     }
 
@@ -102,23 +92,7 @@ impl IosDirectory {
 
     fn restore(data: &[u8], writable: bool) -> io::Result<Self> {
         autoreleasepool(|_| {
-            let data = NSData::with_bytes(data);
-            let mut stale = Bool::NO;
-            let options = NSURLBookmarkResolutionOptions::NSURLBookmarkResolutionWithoutUI
-                | NSURLBookmarkResolutionOptions::NSURLBookmarkResolutionWithoutImplicitStartAccessing;
-            // SAFETY: The immutable data and out parameter stay valid for this call.
-            let url = unsafe {
-                NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
-                    &data, options, None, &mut stale,
-                )
-            }
-            .map_err(|error| io::Error::other(error.localizedDescription().to_string()))?;
-            if stale.as_bool() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "The folder bookmark is stale",
-                ));
-            }
+            let url = resolve_bookmark(data, "The folder bookmark is stale")?;
             let directory = Self::with_mode(url, writable)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             directory.with_read_access("", |path| {
@@ -324,7 +298,38 @@ impl IosDirectory {
     }
 }
 
-fn local_path(url: &NSURL) -> io::Result<PathBuf> {
+pub(super) fn bookmark_data(url: &NSURL) -> io::Result<Vec<u8>> {
+    // SAFETY: The caller holds the security scope for this file URL.
+    unsafe {
+        url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+            NSURLBookmarkCreationOptions::NSURLBookmarkCreationMinimalBookmark,
+            None,
+            None,
+        )
+    }
+    .map(|data| data.bytes().to_vec())
+    .map_err(|error| io::Error::other(error.localizedDescription().to_string()))
+}
+
+pub(super) fn resolve_bookmark(data: &[u8], stale_message: &str) -> io::Result<Retained<NSURL>> {
+    let data = NSData::with_bytes(data);
+    let mut stale = Bool::NO;
+    let options = NSURLBookmarkResolutionOptions::NSURLBookmarkResolutionWithoutUI
+        | NSURLBookmarkResolutionOptions::NSURLBookmarkResolutionWithoutImplicitStartAccessing;
+    // SAFETY: The immutable data and out parameter stay valid for this call.
+    let url = unsafe {
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &data, options, None, &mut stale,
+        )
+    }
+    .map_err(|error| io::Error::other(error.localizedDescription().to_string()))?;
+    if stale.as_bool() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, stale_message));
+    }
+    Ok(url)
+}
+
+pub(super) fn local_path(url: &NSURL) -> io::Result<PathBuf> {
     // SAFETY: The retained or coordinator-borrowed URL is valid for this synchronous query.
     unsafe { url.path() }
         .map(|path| PathBuf::from(path.to_string()))
@@ -379,12 +384,13 @@ pub(crate) fn with_coordinated_file_url<T>(
     coordinated_access(url, Coordination::Read, read)
 }
 
-enum Coordination {
+pub(super) enum Coordination {
     Read,
     Write,
+    Replace,
 }
 
-fn coordinated_access<T>(
+pub(super) fn coordinated_access<T>(
     url: &NSURL,
     coordination: Coordination,
     access: impl FnOnce(&NSURL) -> io::Result<T>,
@@ -416,6 +422,13 @@ fn coordinated_access<T>(
                 Some(&mut error),
                 &accessor,
             ),
+            Coordination::Replace => coordinator
+                .coordinateWritingItemAtURL_options_error_byAccessor(
+                    url,
+                    NSFileCoordinatorWritingOptions::NSFileCoordinatorWritingForReplacing,
+                    Some(&mut error),
+                    &accessor,
+                ),
         }
     }
     drop(accessor);
@@ -429,10 +442,10 @@ fn coordinated_access<T>(
     }
 }
 
-struct SecurityScope<'a>(&'a NSURL);
+pub(super) struct SecurityScope<'a>(&'a NSURL);
 
 impl<'a> SecurityScope<'a> {
-    fn start(url: &'a NSURL) -> Option<Self> {
+    pub(super) fn start(url: &'a NSURL) -> Option<Self> {
         // SAFETY: The guard balances each successful acquisition on the same URL.
         unsafe { url.startAccessingSecurityScopedResource() }.then(|| Self(url))
     }

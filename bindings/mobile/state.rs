@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{Color, Length, LocaleContext, RecordList, RecordValue, Value};
+use xrack_runtime::{Color, Date, Length, LocaleContext, RecordList, RecordValue, Time, Value};
 
 type Result<T> = std::result::Result<T, String>;
 const VERSION: u32 = 1;
@@ -25,6 +25,8 @@ enum SavedValue {
     LengthBits(u64),
     Color(u32),
     String(String),
+    Date([i64; 3]),
+    Time([i64; 3]),
     IntList(Vec<i64>),
     StringList(Vec<String>),
     Record(SavedRecord),
@@ -52,14 +54,13 @@ impl SavedRecord {
         })
     }
 
-    fn into_value(self) -> RecordValue {
-        RecordValue::new(
-            self.name,
-            self.fields
-                .into_iter()
-                .map(|(name, value)| (name, value.into_value()))
-                .collect(),
-        )
+    fn into_value(self) -> Result<RecordValue> {
+        let fields = self
+            .fields
+            .into_iter()
+            .map(|(name, value)| Ok((name, value.into_value()?)))
+            .collect::<Result<_>>()?;
+        Ok(RecordValue::new(self.name, fields))
     }
 }
 
@@ -72,6 +73,10 @@ impl SavedValue {
             Value::Length(Length(pixels)) => Self::LengthBits(pixels.to_bits()),
             Value::Color(Color(rgba)) => Self::Color(*rgba),
             Value::String(value) => Self::String(value.clone()),
+            Value::Date(value) if value.valid() => Self::Date([value.year, value.month, value.day]),
+            Value::Time(value) if value.normalized() == *value => {
+                Self::Time([value.hour, value.minute, value.second])
+            }
             Value::IntList(values) => Self::IntList(values.clone()),
             Value::IntModel(values) => Self::IntList(values.snapshot()),
             Value::StringList(values) => Self::StringList(values.clone()),
@@ -90,22 +95,30 @@ impl SavedValue {
         })
     }
 
-    fn into_value(self) -> Value {
-        match self {
+    fn into_value(self) -> Result<Value> {
+        Ok(match self {
             Self::Bool(value) => Value::Bool(value),
             Self::Int(value) => Value::Int(value),
             Self::FloatBits(value) => Value::Float(f64::from_bits(value)),
             Self::LengthBits(value) => Value::Length(Length(f64::from_bits(value))),
             Self::Color(rgba) => Value::Color(Color(rgba)),
             Self::String(value) => Value::String(value),
+            Self::Date([year, month, day]) => {
+                Value::Date(Date::new(year, month, day).ok_or("invalid XRack saved date")?)
+            }
+            Self::Time([hour, minute, second]) => {
+                Value::Time(Time::new(hour, minute, second).ok_or("invalid XRack saved time")?)
+            }
             Self::IntList(values) => Value::IntList(values),
             Self::StringList(values) => Value::StringList(values),
-            Self::Record(record) => Value::Record(record.into_value()),
+            Self::Record(record) => Value::Record(record.into_value()?),
             Self::RecordList { name, rows } => Value::RecordList(RecordList::new(
                 name,
-                rows.into_iter().map(SavedRecord::into_value).collect(),
+                rows.into_iter()
+                    .map(SavedRecord::into_value)
+                    .collect::<Result<_>>()?,
             )),
-        }
+        })
     }
 }
 
@@ -155,11 +168,11 @@ pub fn decode(component: &str, saved: &[u8]) -> Result<BTreeMap<String, Value>> 
             state.component
         ));
     }
-    Ok(state
+    state
         .properties
         .into_iter()
-        .map(|(name, value)| (name, value.into_value()))
-        .collect())
+        .map(|(name, value)| Ok((name, value.into_value()?)))
+        .collect()
 }
 
 /// Restore before the instance is attached or made available to the native host.
@@ -186,4 +199,49 @@ pub fn open_with_locale(
         }
     }
     Ok(instance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_state_preserves_civil_date_and_time() {
+        let date = Date::new(2028, 2, 29).unwrap();
+        let time = Time::new(14, 38, 28).unwrap();
+        let snapshot = Snapshot {
+            version: VERSION,
+            component: "Schedule".into(),
+            properties: BTreeMap::from([
+                (
+                    "day".into(),
+                    SavedValue::capture(&Value::Date(date)).unwrap(),
+                ),
+                (
+                    "time".into(),
+                    SavedValue::capture(&Value::Time(time)).unwrap(),
+                ),
+            ]),
+        };
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        let restored = decode("Schedule", &bytes).unwrap();
+        assert!(matches!(restored["day"], Value::Date(value) if value == date));
+        assert!(matches!(restored["time"], Value::Time(value) if value == time));
+    }
+
+    #[test]
+    fn invalid_calendar_fields_are_rejected_when_decoding() {
+        let date =
+            br#"{"version":1,"component":"Schedule","properties":{"day":{"date":[2027,2,29]}}}"#;
+        let time =
+            br#"{"version":1,"component":"Schedule","properties":{"time":{"time":[24,0,0]}}}"#;
+        assert_eq!(
+            decode("Schedule", date).unwrap_err(),
+            "invalid XRack saved date"
+        );
+        assert_eq!(
+            decode("Schedule", time).unwrap_err(),
+            "invalid XRack saved time"
+        );
+    }
 }

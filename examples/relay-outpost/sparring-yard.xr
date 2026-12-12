@@ -1,10 +1,10 @@
 import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
-import { AttackAction, AttackMarkerResult, AttackMarkerTrack, AttackPhase, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { AttackAction, AttackMarkerResult, AttackMarkerTrack, AttackPhase, AttackSweep2D, AttackSweep3D,
+    AttackSweepShape2D, AttackSweepShape3D, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
 import { AnimatedSprite2D, PhysicsWorld2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
 import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
 
 struct YardHurtbox { target: AttackTarget, planar: int, spatial: int }
-struct YardProbe { shape: string, size: vector3d }
 
 component YardToken inherits Rectangle {
     in property <color> tint;
@@ -42,12 +42,17 @@ export component SparringYard inherits Window {
     private property <length> probe-x <- root.actor-x + 67px;
     private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
     private property <[YardHurtbox]> hurtboxes;
-    private property <[YardProbe]> volume: [YardProbe { shape: "box", size: Vector3D.new(110.0 / 56, 1.0, 62.0 / 56) }];
     private property <string> panel-mesh: @mesh-url("../puzzle3d/models/animated-panel.glb");
     private property <int> swing-ticket: 0;
     private property <float> speed <- Math.is-finite(root.playback-rate) ? Math.clamp(root.playback-rate, 0.25, 4) : 1;
 
     planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    flat-probe := AttackSweep2D { world <- planar.physics-world; shape: AttackSweepShape2D::Box(Vector2D.new(110px, 62px)); }
+    depth-probe := AttackSweep3D {
+        world <- root.world;
+        shapes: [AttackSweepShape3D { shape: "box", position: Point3D.new(0, 0, 0),
+            size: Vector3D.new(110.0 / 56, 1.0, 62.0 / 56), yaw: 0, pitch: 0, roll: 0 }];
+    }
     guard := GameHealth { spawn-health: 2; spawn-shield: 1; hit-protection: 0; }
     drone := GameHealth { spawn-health: 2; hit-protection: 0; }
     wing := GameHealth { spawn-health: 3; hit-protection: 0; }
@@ -133,16 +138,16 @@ export component SparringYard inherits Window {
 
     callback sample-contacts() => {
         if root.mode != "3D" {
-            let hits = planar.overlap-box(Point2D.new(root.probe-x, 113px), Vector2D.new(110px, 62px), 0,
-                4294967295, 0, true);
-            root.contacts-2d = Model.count(hits);
-            root.submit(hits, true);
+            let center = Point2D.new(root.probe-x, 113px);
+            let sweep = flat-probe.cast(center, center);
+            root.contacts-2d = Model.count(sweep.bodies);
+            root.submit(sweep.bodies, true);
         }
         if root.mode != "2D" {
-            let hits = Physics3D.shape-overlap(root.world, root.world-position(root.probe-x, 0.5),
-                Vector3D.new(0, 0, 0), root.volume, 4294967295, 0, true);
-            root.contacts-3d = Model.count(hits);
-            root.submit(hits, false);
+            let center = root.world-position(root.probe-x, 0.5);
+            let sweep = depth-probe.cast(center, center);
+            root.contacts-3d = Model.count(sweep.bodies);
+            root.submit(sweep.bodies, false);
         }
     }
 

@@ -128,8 +128,12 @@ fn load_definition(
         "fill",
         "tab",
         "activate",
+        "key-event",
+        "pointer-event",
+        "gamepad",
         "scroll",
         "advance-time",
+        "advance-frames",
         "expect",
         "expect-int",
         "expect-text",
@@ -203,12 +207,62 @@ fn step(name: &str, arguments: &[Value]) -> Result<Step, String> {
                 _ => return Err("activate accepts enter or space".into()),
             },
         },
+        ("key-event", [Value::String(key), Value::Bool(pressed)]) => Step::KeyEvent {
+            key: key.clone(),
+            pressed: *pressed,
+        },
+        (
+            "pointer-event",
+            [
+                Value::Int(contact),
+                Value::String(device),
+                Value::String(phase),
+                Value::Length(x),
+                Value::Length(y),
+                Value::String(button),
+            ],
+        ) => Step::PointerEvent(
+            serde_json::from_value(serde_json::json!({
+                "contact": contact, "device": device, "phase": phase,
+                "at": [x.0, y.0], "button": button,
+            }))
+            .map_err(|err| format!("invalid pointer-event: {err}"))?,
+        ),
+        (
+            "gamepad",
+            [
+                Value::Int(device),
+                Value::Bool(connected),
+                Value::Vector3D(left_stick),
+                Value::Vector3D(right_stick),
+                Value::Int(buttons),
+                Value::Float(left_trigger),
+                Value::Float(right_trigger),
+            ],
+        ) => {
+            if left_stick.z != 0.0 || right_stick.z != 0.0 {
+                return Err("gamepad stick vectors require z = 0".into());
+            }
+            Step::Gamepad {
+                device: *device,
+                connected: *connected,
+                left_stick: [left_stick.x, left_stick.y],
+                right_stick: [right_stick.x, right_stick.y],
+                buttons: *buttons,
+                left_trigger: *left_trigger,
+                right_trigger: *right_trigger,
+            }
+        }
         ("scroll", [Value::String(id), Value::Length(dx), Value::Length(dy)]) => Step::Scroll {
             id: id.clone(),
             dx: dx.0 as f32,
             dy: dy.0 as f32,
         },
         ("advance-time", [Value::Int(milliseconds)]) => Step::AdvanceTime {
+            milliseconds: (*milliseconds).try_into().map_err(|_| invalid())?,
+        },
+        ("advance-frames", [Value::Int(frames), Value::Int(milliseconds)]) => Step::AdvanceFrames {
+            frames: (*frames).try_into().map_err(|_| invalid())?,
             milliseconds: (*milliseconds).try_into().map_err(|_| invalid())?,
         },
         ("expect-int", [Value::String(property), Value::Int(value)]) => Step::ExpectProperty {

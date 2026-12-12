@@ -10,9 +10,22 @@
     { "type": "expect_focus", "id": "increment" },
     { "type": "activate", "key": "enter" },
     { "type": "expect_property", "name": "count", "value": 2 },
+    { "type": "key_event", "key": "ArrowRight", "pressed": true },
+    { "type": "expect_property", "name": "key-held", "value": true },
+    { "type": "key_event", "key": "ArrowRight", "pressed": false },
+    { "type": "expect_property", "name": "key-held", "value": false },
+    { "type": "gamepad", "device": 1, "connected": true, "left_stick": [0.5, 0], "right_stick": [0, -0.25], "buttons": 64, "left_trigger": 0.25, "right_trigger": 0.5 },
+    { "type": "expect_property", "name": "pad-score", "value": 104 },
+    { "type": "gamepad", "device": 1, "connected": false, "buttons": 64 },
+    { "type": "expect_property", "name": "pad-score", "value": 0 },
+    { "type": "pointer_event", "contact": 1, "device": "touch", "phase": "down", "at": [200, 20] },
+    { "type": "pointer_event", "contact": 1, "device": "touch", "phase": "move", "at": [235, 50] },
+    { "type": "pointer_event", "contact": 1, "device": "touch", "phase": "up", "at": [235, 50] },
+    { "type": "expect_property", "name": "pointer-code", "value": 123 },
     { "type": "tab" },
     { "type": "expect_focus", "id": "editor" },
     { "type": "fill", "id": "editor", "text": "hello" },
-    { "type": "expect_property", "name": "draft", "value": "hello" }
+    { "type": "expect_property", "name": "draft", "value": "hello" },
+    { "type": "advance_frames", "frames": 2, "milliseconds": 17 }
   ]
 }

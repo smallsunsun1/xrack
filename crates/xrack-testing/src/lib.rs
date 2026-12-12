@@ -5,16 +5,20 @@
 use std::time::{Duration, Instant};
 pub use xrack_layout::{ActivationKey, EditAction, Point, Size, TableEditCommit, TextMeasurer};
 use xrack_layout::{
-    ChoiceKey, EditSource, FrameCache, Interaction, LayoutNode, MenuKey, MenuPanel, MenuShortcut,
-    NavigationKey, PreparedFrame, ScrollBarUpdate, ViewportObservers, prepare_scene_with_input,
+    ChoiceKey, EditSource, FocusObservers, FrameCache, Interaction, LayoutNode, MenuKey, MenuPanel,
+    MenuShortcut, NavigationKey, PreparedFrame, ScrollBarUpdate, ViewportObservers,
+    prepare_scene_with_input,
 };
 use xrack_runtime::ItemKind;
 pub use xrack_runtime::RowKey;
 use xrack_runtime::{
-    Component, ControlAction, Node, RowSelection, ScrollRequests, TextCommand, TimerQueue,
+    Component, ControlAction, EventResult, KeyEvent, KeyPhase, Node, RowSelection, ScrollRequests,
+    TextCommand, TimerQueue,
 };
 
+mod pointer;
 mod scenario;
+pub use pointer::{ContactButton, ContactPhase, PointerDevice, PointerStep};
 pub use scenario::{Failure, Key, Report, Scenario, Step, value_json};
 
 /// Approximate text metrics independent of installed fonts.
@@ -51,8 +55,10 @@ pub struct UiDriver<C, T = FixedText> {
     scroll_requests: ScrollRequests,
     viewport_observers: ViewportObservers,
     focus_requests: xrack_runtime::FocusRequests,
+    focus_observers: FocusObservers,
     now: Instant,
     timers: TimerQueue,
+    pointers: pointer::PointerStream,
 }
 
 impl<C: Component> UiDriver<C> {
@@ -85,8 +91,10 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             scroll_requests: ScrollRequests::default(),
             viewport_observers,
             focus_requests: xrack_runtime::FocusRequests::default(),
+            focus_observers: FocusObservers::default(),
             now,
             timers: TimerQueue::default(),
+            pointers: Default::default(),
         };
         driver.dispatch_loader_events();
         if driver.component.scene_dirty() {
@@ -138,6 +146,13 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         self.now += elapsed;
         for _ in 0..64 {
             let Some(delivery) = self.timers.next_due(self.now) else {
+                if self
+                    .pointers
+                    .deadline()
+                    .is_some_and(|deadline| deadline <= self.now)
+                {
+                    self.refresh();
+                }
                 return;
             };
             self.update(|_| {
@@ -197,6 +212,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             self.frame.layout(),
             self.focus_requests.drain(),
         );
+        if self.sync_direct_pointers() {
+            self.prepare();
+        }
     }
 
     pub fn finish_loader_frame(&mut self) -> bool {
@@ -213,6 +231,42 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         let _scroll = self.scroll_requests.enter();
         update(&mut self.component);
         self.refresh();
+    }
+
+    /// Dispatch capture and bubble key events through the focused scene route.
+    pub fn dispatch_focus_key(&mut self, event: &KeyEvent, pressed: bool) -> EventResult {
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        self.focus_observers
+            .publish_frame(&mut self.input, &mut self.component, &self.frame, true);
+        let Some(route) = self
+            .input
+            .key_route(self.frame.scene(), self.frame.layout())
+        else {
+            return EventResult::Reject;
+        };
+        let (capture, bubble) = if pressed {
+            (KeyPhase::CapturePressed, KeyPhase::Pressed)
+        } else {
+            (KeyPhase::CaptureReleased, KeyPhase::Released)
+        };
+        let mut result = EventResult::Reject;
+        for phase in [capture, bubble] {
+            result = route
+                .dispatch(
+                    &mut self.component,
+                    self.frame.scene(),
+                    self.frame.layout(),
+                    phase,
+                    event,
+                )
+                .unwrap_or(EventResult::Reject);
+            if result == EventResult::Accept {
+                break;
+            }
+        }
+        self.refresh();
+        result
     }
 
     /// Re-layout the existing component in a new logical viewport.

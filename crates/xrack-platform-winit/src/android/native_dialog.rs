@@ -1,5 +1,7 @@
+mod barcode;
 mod camera;
 mod contact;
+mod date_time;
 mod documents;
 mod intent;
 mod message;
@@ -14,8 +16,10 @@ use crate::{
     photo_library,
 };
 use android_activity::AndroidApp;
-pub(crate) use camera::capture_photo;
+pub(crate) use barcode::scan_barcode;
+pub(crate) use camera::{capture_photo, record_video};
 pub(crate) use contact::select_contact;
+pub(crate) use date_time::select_date_time;
 pub(crate) use documents::ImportedFiles;
 use documents::Picker;
 use jni::{
@@ -60,7 +64,10 @@ enum DialogKind {
     Permission,
     Authentication,
     Camera,
-    SavePhoto,
+    SaveMedia,
+    PrintPdf,
+    PreviewFile,
+    CalendarEvent,
     ExternalTarget,
 }
 
@@ -73,8 +80,11 @@ enum Dialog<'a> {
     ShareFiles(&'a share::FileIntent),
     Permission(&'a str),
     Authentication(&'a str),
-    Camera(&'a str),
-    SavePhoto(&'a str),
+    Camera(&'a str, Option<&'a crate::video_capture::Limits>),
+    SaveMedia(&'a str, crate::media_selection::MediaKind),
+    PrintPdf(&'a str, &'a str),
+    PreviewFile(&'a share::FileIntent),
+    CalendarEvent(&'a crate::CalendarEvent),
     ExternalTarget(&'a mobile_navigation::Target),
 }
 
@@ -88,8 +98,11 @@ impl Dialog<'_> {
             Self::ShareText(_) | Self::ShareFiles(_) => DialogKind::Share,
             Self::Permission(_) => DialogKind::Permission,
             Self::Authentication(_) => DialogKind::Authentication,
-            Self::Camera(_) => DialogKind::Camera,
-            Self::SavePhoto(_) => DialogKind::SavePhoto,
+            Self::Camera(..) => DialogKind::Camera,
+            Self::SaveMedia(..) => DialogKind::SaveMedia,
+            Self::PrintPdf(..) => DialogKind::PrintPdf,
+            Self::PreviewFile(_) => DialogKind::PreviewFile,
+            Self::CalendarEvent(_) => DialogKind::CalendarEvent,
             Self::ExternalTarget(_) => DialogKind::ExternalTarget,
         }
     }
@@ -106,6 +119,55 @@ pub(crate) async fn mobile_navigation(request: mobile_navigation::Request, app: 
             NativeDialogResult::Canceled => Ok(false),
             NativeDialogResult::Failed(error) => Err(error),
             _ => Err("The Android activity returned an unexpected launch result.".into()),
+        });
+    let _ = request.reply.send(result);
+}
+
+pub(crate) async fn print_pdf(request: crate::native_dialog::PrintPdfRequest, app: AndroidApp) {
+    if request.reply.is_closed() {
+        return;
+    }
+    let result = match request.path.to_str() {
+        Some(path) => open(&app, Dialog::PrintPdf(path, &request.title))
+            .await
+            .and_then(|panel| match panel.result {
+                NativeDialogResult::Button(StandardButtonKind::Ok) => Ok(true),
+                NativeDialogResult::Canceled => Ok(false),
+                NativeDialogResult::Failed(error) => Err(error),
+                _ => Err("Android returned an unexpected print result.".into()),
+            }),
+        None => Err("The PDF path is not valid UTF-8.".into()),
+    };
+    let _ = request.reply.send(result);
+}
+
+pub(crate) async fn preview_file(
+    request: crate::native_dialog::PreviewFileRequest,
+    app: AndroidApp,
+) {
+    let result = handoff_files(
+        app,
+        vec![request.path],
+        &request.reply,
+        FileHandoff::Preview,
+    )
+    .await;
+    let _ = request.reply.send(result);
+}
+
+pub(crate) async fn edit_calendar_event(request: crate::calendar_event::Request, app: AndroidApp) {
+    use crate::CalendarEventOutcome::{Opened, Unavailable};
+
+    if request.reply.is_closed() {
+        return;
+    }
+    let result = open(&app, Dialog::CalendarEvent(&request.draft))
+        .await
+        .and_then(|panel| match panel.result {
+            NativeDialogResult::Button(StandardButtonKind::Ok) => Ok(Opened),
+            NativeDialogResult::Canceled => Ok(Unavailable),
+            NativeDialogResult::Failed(error) => Err(error),
+            _ => Err("Android returned an unexpected calendar editor result.".into()),
         });
     let _ = request.reply.send(result);
 }
@@ -185,7 +247,7 @@ pub(crate) async fn save_to_photo_library(mut request: photo_library::Request, a
         let path = request
             .path
             .to_str()
-            .ok_or("The image path is not valid UTF-8.")?;
+            .ok_or("The media path is not valid UTF-8.")?;
         if AndroidApp::sdk_version() < 29 {
             let name = "android.permission.WRITE_EXTERNAL_STORAGE";
             let granted = match runtime_permission_status(&app, name)? {
@@ -201,10 +263,13 @@ pub(crate) async fn save_to_photo_library(mut request: photo_library::Request, a
                 return Err("Photo library access denied.".into());
             }
         }
-        match open(&app, Dialog::SavePhoto(path)).await?.result {
+        match open(&app, Dialog::SaveMedia(path, request.kind))
+            .await?
+            .result
+        {
             NativeDialogResult::Button(StandardButtonKind::Ok) => Ok(()),
             NativeDialogResult::Failed(error) => Err(error),
-            _ => Err("Android did not finish saving the photo.".into()),
+            _ => Err("Android did not finish saving the media file.".into()),
         }
     };
     if let Some(result) = until_canceled(request.reply.closed(), save).await {
@@ -267,6 +332,11 @@ pub(crate) enum SystemRequest {
         reply: oneshot::Sender<Result<Option<crate::AndroidDirectory>, String>>,
         writable: bool,
     },
+    OpenDocument {
+        reply: oneshot::Sender<Result<Option<crate::MobileDocument>, String>>,
+        extensions: Vec<String>,
+        writable: bool,
+    },
 }
 
 impl SystemRequest {
@@ -279,7 +349,7 @@ impl SystemRequest {
                 let _ = reply.send(result);
             }
             Self::ShareFiles { paths, reply } => {
-                let result = share_files(app, paths, &reply).await;
+                let result = handoff_files(app, paths, &reply, FileHandoff::Share).await;
                 let _ = reply.send(result);
             }
             Self::ExportFile { path, reply } => {
@@ -297,6 +367,49 @@ impl SystemRequest {
                 });
                 let _ = reply.send(result);
             }
+            Self::OpenDocument {
+                mut reply,
+                extensions,
+                writable,
+            } => {
+                let result = until_canceled(
+                    reply.closed(),
+                    open(
+                        &app,
+                        Dialog::Document(Picker::InPlace { writable }, "", &extensions),
+                    ),
+                )
+                .await;
+                let Some(result) = result else { return };
+                let result = match result {
+                    Ok(Panel {
+                        result: NativeDialogResult::Files(uris),
+                        active,
+                        ..
+                    }) => {
+                        file_worker(active, move || {
+                            let mut uris = uris.into_iter();
+                            let uri = uris.next().ok_or("The picker returned no document.")?;
+                            if uris.next().is_some() {
+                                return Err("Choose a single document.".into());
+                            }
+                            crate::MobileDocument::selected(app, uri, writable).map(Some)
+                        })
+                        .await
+                    }
+                    Ok(Panel {
+                        result: NativeDialogResult::Canceled,
+                        ..
+                    }) => Ok(None),
+                    Ok(Panel {
+                        result: NativeDialogResult::Failed(error),
+                        ..
+                    })
+                    | Err(error) => Err(error),
+                    _ => Err("The Android file picker returned an unexpected result.".into()),
+                };
+                let _ = reply.send(result);
+            }
         }
     }
 }
@@ -310,10 +423,16 @@ fn share_result(panel: Panel) -> Result<bool, String> {
     }
 }
 
-async fn share_files(
+enum FileHandoff {
+    Share,
+    Preview,
+}
+
+async fn handoff_files(
     app: AndroidApp,
     paths: Vec<PathBuf>,
     reply: &oneshot::Sender<Result<bool, String>>,
+    handoff: FileHandoff,
 ) -> Result<bool, String> {
     if reply.is_closed() {
         return Ok(false);
@@ -328,7 +447,11 @@ async fn share_files(
     let result = if reply.is_closed() {
         Ok(false)
     } else {
-        open_panel(&app, active, Dialog::ShareFiles(&target))
+        let dialog = match handoff {
+            FileHandoff::Share => Dialog::ShareFiles(&target),
+            FileHandoff::Preview => Dialog::PreviewFile(&target),
+        };
+        open_panel(&app, active, dialog)
             .await
             .and_then(share_result)
     };
@@ -739,6 +862,48 @@ async fn open_panel(
                     &[JValue::Long(token), JValue::Int(count)],
                 )?;
             }
+            Dialog::PrintPdf(path, title) => {
+                let path = env.new_string(path)?;
+                let title = env.new_string(title)?;
+                env.call_method(
+                    activity,
+                    jni_str!("printXrackPdf"),
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Long(token),
+                        JValue::Object(path.as_ref()),
+                        JValue::Object(title.as_ref()),
+                    ],
+                )?;
+            }
+            Dialog::PreviewFile(target) => {
+                env.call_method(
+                    activity,
+                    jni_str!("previewXrackFile"),
+                    jni_sig!("(JLandroid/content/Intent;)V"),
+                    &[JValue::Long(token), JValue::Object(target.as_ref())],
+                )?;
+            }
+            Dialog::CalendarEvent(draft) => {
+                let title = env.new_string(&draft.title)?;
+                let location = env.new_string(&draft.location)?;
+                let notes = env.new_string(&draft.notes)?;
+                let (start, end, all_day) = draft.native_timing();
+                env.call_method(
+                    activity,
+                    jni_str!("editXrackCalendarEvent"),
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;JJZ)V"),
+                    &[
+                        JValue::Long(token),
+                        JValue::Object(title.as_ref()),
+                        JValue::Object(location.as_ref()),
+                        JValue::Object(notes.as_ref()),
+                        JValue::Long(start),
+                        JValue::Long(end),
+                        JValue::Bool(all_day),
+                    ],
+                )?;
+            }
             Dialog::ShareText(text) => {
                 let target = share::text_intent(env, text)?;
                 share::show(env, activity, &class, token, target.as_ref())?;
@@ -764,22 +929,34 @@ async fn open_panel(
                     &[JValue::Long(token), JValue::Object(reason.as_ref())],
                 )?;
             }
-            Dialog::Camera(directory) => {
+            Dialog::Camera(directory, limits) => {
                 let directory = env.new_string(directory)?;
+                let (seconds, bytes) =
+                    limits.map_or((0, 0), |limits| (limits.seconds, limits.bytes));
                 env.call_method(
                     activity,
                     jni_str!("showCamera"),
-                    jni_sig!("(JLjava/lang/String;)V"),
-                    &[JValue::Long(token), JValue::Object(directory.as_ref())],
+                    jni_sig!("(JLjava/lang/String;IJ)V"),
+                    &[
+                        JValue::Long(token),
+                        JValue::Object(directory.as_ref()),
+                        JValue::Int(seconds),
+                        JValue::Long(bytes),
+                    ],
                 )?;
             }
-            Dialog::SavePhoto(path) => {
+            Dialog::SaveMedia(path, kind) => {
                 let path = env.new_string(path)?;
+                let video = matches!(kind, crate::media_selection::MediaKind::Videos);
                 env.call_method(
                     activity,
-                    jni_str!("savePhotoToLibrary"),
-                    jni_sig!("(JLjava/lang/String;)V"),
-                    &[JValue::Long(token), JValue::Object(path.as_ref())],
+                    jni_str!("saveMediaToLibrary"),
+                    jni_sig!("(JLjava/lang/String;Z)V"),
+                    &[
+                        JValue::Long(token),
+                        JValue::Object(path.as_ref()),
+                        JValue::Bool(video),
+                    ],
                 )?;
             }
             Dialog::ExternalTarget(target) => {
@@ -875,18 +1052,26 @@ extern "system" fn finish_document_picker<'local>(
                     DialogKind::Photos | DialogKind::Document(Picker::Open { .. })
                 );
                 let selection = (|| {
-                    if matches!(
-                        kind,
-                        DialogKind::Document(Picker::Directory { writable: true })
-                    ) {
-                        const READ_WRITE: i32 = 3;
+                    let required = match kind {
+                        DialogKind::Document(
+                            Picker::Directory { writable: true }
+                            | Picker::InPlace { writable: true },
+                        ) => 3,
+                        DialogKind::Document(Picker::InPlace { writable: false }) => 1,
+                        _ => 0,
+                    };
+                    if required != 0 {
                         let flags = env
                             .call_method(&data, jni_str!("getFlags"), jni_sig!("()I"), &[])?
                             .i()?;
-                        if flags & READ_WRITE != READ_WRITE {
+                        if flags & required != required {
                             return Ok(NativeDialogResult::Failed(
-                                "The picker did not grant write access to the selected folder."
-                                    .into(),
+                                if matches!(kind, DialogKind::Document(Picker::Directory { .. })) {
+                                    "The picker did not grant write access to the selected folder."
+                                } else {
+                                    "The picker did not grant the requested document access."
+                                }
+                                .into(),
                             ));
                         }
                     }

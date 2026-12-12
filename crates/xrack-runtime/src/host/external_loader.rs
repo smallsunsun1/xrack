@@ -1,10 +1,10 @@
 use crate::{
     Component, LoaderFrame, LoaderItem, LoaderMount, LoaderSlot, Node, Property,
-    SceneLoaderRegistration, WeakComponent, loader_candidate_scene,
+    SceneLoaderRegistration, SystemAppearanceBinding, WeakComponent, loader_candidate_scene,
 };
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Stdio},
@@ -139,9 +139,24 @@ pub struct ExternalLoader {
     current: RefCell<Option<Selection>>,
     status: Property<&'static str>,
     progress: Property<f64>,
+    appearance: OnceCell<SystemAppearanceBinding>,
 }
 
 impl ExternalLoader {
+    pub fn inherit_system_appearance(&self, appearance: &SystemAppearanceBinding) {
+        self.appearance.get_or_init(|| appearance.clone());
+    }
+
+    fn ready(&self, component: Mounted, mount: LoaderMount) -> PreparedSource {
+        if let Some(appearance) = self.appearance.get() {
+            component
+                .borrow()
+                .ui
+                .set_system_appearance_context(appearance.context());
+        }
+        PreparedSource::Ready(component, mount)
+    }
+
     pub fn scene_model(&self, source: &str) -> Option<std::sync::Arc<crate::scene3d::SceneModel>> {
         self.read_scene_model(source, |scene, _| scene)
     }
@@ -287,7 +302,7 @@ impl ExternalLoader {
                 Ok(BuildAdvance::Finished(component)) => {
                     let mount = LoaderMount::default();
                     selection.content = Content::Ready(component.clone(), mount.clone());
-                    PreparedSource::Ready(component, mount)
+                    self.ready(component, mount)
                 }
                 Err(error) => {
                     self.status.set_if_changed("error");
@@ -295,9 +310,7 @@ impl ExternalLoader {
                     PreparedSource::Failed(error)
                 }
             },
-            Content::Ready(component, mount) => {
-                PreparedSource::Ready(component.clone(), mount.clone())
-            }
+            Content::Ready(component, mount) => self.ready(component.clone(), mount.clone()),
             Content::Failed(error) => {
                 self.status.set_if_changed("error");
                 PreparedSource::Failed(error.clone())
@@ -668,5 +681,59 @@ mod tests {
             }
         }
         assert!(waits >= 4, "{waits} frames before publication");
+    }
+
+    #[test]
+    fn external_component_observes_the_parent_appearance_after_mount() {
+        use crate::{ColorScheme, SystemAppearance, SystemAppearanceContext};
+
+        struct AppearanceProbe(SystemAppearanceBinding);
+
+        impl Component for AppearanceProbe {
+            fn render(&self) -> Node {
+                let mut node = Node::hidden();
+                node.properties
+                    .insert("appearance".into(), self.0.color_scheme().into());
+                node
+            }
+
+            fn dispatch(&mut self, _id: &str, _event: &str) -> bool {
+                false
+            }
+
+            fn set_system_appearance_context(&self, context: SystemAppearanceContext) {
+                self.0.set_context(context);
+            }
+        }
+
+        let binding = SystemAppearanceBinding::default();
+        let context = SystemAppearanceContext::default();
+        binding.set_context(context.clone());
+        let loader = ExternalLoader::default();
+        loader.inherit_system_appearance(&binding);
+        let component = Rc::new(RefCell::new(LoadedExternal {
+            ui: Box::new(AppearanceProbe(SystemAppearanceBinding::default())),
+            item: Box::new(()),
+        }));
+        loader.current.replace(Some(Selection {
+            source: "example.xr".into(),
+            content: Content::Ready(component.clone(), LoaderMount::default()),
+        }));
+        loader.render("example.xr");
+
+        let read = || match component.borrow().ui.render().properties.get("appearance") {
+            Some(crate::Value::ColorScheme(value)) => *value,
+            _ => panic!("missing appearance"),
+        };
+        context.update(SystemAppearance {
+            color_scheme: ColorScheme::Dark,
+            ..SystemAppearance::default()
+        });
+        assert_eq!(read(), ColorScheme::Dark);
+        context.update(SystemAppearance {
+            color_scheme: ColorScheme::Light,
+            ..SystemAppearance::default()
+        });
+        assert_eq!(read(), ColorScheme::Light);
     }
 }

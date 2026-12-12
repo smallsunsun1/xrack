@@ -11,7 +11,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var scanTask: Task<Void, Never>?
 
     private enum Source {
-        case camera, gallery, sample, blank, save
+        case live, camera, gallery, sample, blank, save
     }
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
@@ -27,7 +27,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             let component = try XRackComponent(module: module, interface: interface, exportedName: "BarcodeReaderDemo")
             let controller = XRackViewController(component: component)
             let callbacks: [(String, Source)] = [
-                ("take-photo", .camera), ("choose-photo", .gallery),
+                ("scan-live", .live), ("take-photo", .camera), ("choose-photo", .gallery),
                 ("scan-sample", .sample), ("scan-blank", .blank), ("save-sample", .save),
             ]
             for (name, source) in callbacks {
@@ -69,6 +69,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             do {
                 let codes: [XRackDecodedBarcode]?
                 switch source {
+                case .live:
+                    codes = try await XRackBarcodeReader.scan(from: controller).map { [$0] }
                 case .camera:
                     if let photo = try await XRackCamera.capturePhoto(from: controller) {
                         codes = try await XRackBarcodeReader.decodeImage(from: photo.file)

@@ -34,7 +34,7 @@ public final class ControlsProbe extends Instrumentation {
         super.onCreate(arguments);
         scenario = arguments.getString("scenario", "controls");
         packageName = switch (scenario) {
-            case "embedded-sdk", "embedded-accessibility-ime", "embedded-live-status", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
+            case "embedded-sdk", "embedded-accessibility-ime", "embedded-hardware-composition", "embedded-live-status", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
             case "anchored-file-drag" -> arguments.getString("source", "dev.xrack.sdk.consumer");
             case "inventory" -> "dev.xrack.android_table";
             case "text", "traversal" -> "dev.xrack.android_demo";
@@ -56,6 +56,10 @@ public final class ControlsProbe extends Instrumentation {
                 case "embedded-accessibility-ime" -> {
                     verifyEmbeddedAccessibilityIme();
                     coverage = "embedded SDK commits marked text before accessibility click";
+                }
+                case "embedded-hardware-composition" -> {
+                    verifyEmbeddedHardwareComposition();
+                    coverage = "embedded SDK commits marked text and delivers hardware keys";
                 }
                 case "standalone-accessibility-ime" -> {
                     AccessibilityServiceInfo service = automation.getServiceInfo();
@@ -246,13 +250,17 @@ public final class ControlsProbe extends Instrumentation {
         waitFor("Embedded input", node -> "a你好cd".contentEquals(node.getText()));
     }
 
-    private void verifyEmbeddedAccessibilityIme() {
+    private void stageEmbeddedComposition() {
         AccessibilityNodeInfo editor = waitFor("Embedded input", AccessibilityNodeInfo::isEditable);
         require(editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS), "could not focus SDK editor");
         waitFor("Embedded input", AccessibilityNodeInfo::isFocused);
         click(waitFor("Probe XRack input method", AccessibilityNodeInfo::isClickable));
         waitFor("XRack composition pending", node -> true);
         waitFor("Embedded input", node -> "ab🚀cd".contentEquals(node.getText()));
+    }
+
+    private void verifyEmbeddedAccessibilityIme() {
+        stageEmbeddedComposition();
         AccessibilityNodeInfo submit = waitFor("Increment", AccessibilityNodeInfo::isClickable);
         if (!submit.isAccessibilityFocused()) {
             require(submit.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS),
@@ -261,6 +269,13 @@ public final class ControlsProbe extends Instrumentation {
         click(submit);
         waitFor("Count: 1", node -> true);
         waitFor("a候選🚀cd", node -> !node.isEditable());
+    }
+
+    private void verifyEmbeddedHardwareComposition() {
+        stageEmbeddedComposition();
+        pressHardwareKey(KeyEvent.KEYCODE_X, 0);
+        pressHardwareKey(KeyEvent.KEYCODE_Y, 0);
+        waitFor("Embedded input", node -> node.isFocused() && "a候選🚀xycd".contentEquals(node.getText()));
     }
 
     private void verifyStandaloneAccessibilityIme() throws TimeoutException {

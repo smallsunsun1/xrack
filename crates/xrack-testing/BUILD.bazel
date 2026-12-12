@@ -2,7 +2,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 rust_library(
     name = "xrack_testing",
-    srcs = ["src/lib.rs", "src/scenario.rs"],
+    srcs = ["src/lib.rs", "src/pointer.rs", "src/scenario.rs"],
     crate_name = "xrack_testing",
     crate_root = "src/lib.rs",
     edition = "2024",

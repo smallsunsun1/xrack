@@ -58,7 +58,7 @@ export component GameSceneTransition inherits Rectangle {
     pure function duration(seconds: float) -> float { Math.is-finite(seconds) ? Math.max(0, seconds) : 0 }
 
     callback request(target: string) -> int => {
-        let valid = target != "" && !root.busy;
+        let valid = target != "" && !root.busy && root.ticket < 9223372036854775807;
         if valid {
             root.cover-time = root.duration(root.cover-seconds);
             root.reveal-time = root.duration(root.reveal-seconds);

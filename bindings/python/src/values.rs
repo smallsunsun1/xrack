@@ -1079,20 +1079,36 @@ impl PhysicsWorld3D {
         Self(rt::PhysicsWorld3D::new(gravity.into(), timestep))
     }
 
-    fn sync_bodies(&self, bodies: PyRef<'_, RecordList>) -> bool {
-        self.0.sync_body_records(&bodies.0, |_| None)
+    #[pyo3(signature = (bodies, group=None))]
+    fn sync_bodies(&self, bodies: PyRef<'_, RecordList>, group: Option<&str>) -> bool {
+        self.0.sync_body_records(&bodies.0, group, |_| None)
     }
 
-    fn body_by_id(&self, id: &str) -> i64 {
-        self.0.body_by_id(id)
+    #[pyo3(signature = (id, group=None))]
+    fn body_by_id(&self, id: &str, group: Option<&str>) -> i64 {
+        match group {
+            Some(group) => self.0.body_by_id_in_group(id, group),
+            None => self.0.body_by_id(id),
+        }
     }
 
-    fn sync_scene(&self, bodies: PyRef<'_, RecordList>, joints: PyRef<'_, RecordList>) -> bool {
-        self.0.sync_scene_records(&bodies.0, &joints.0, |_| None)
+    #[pyo3(signature = (bodies, joints, group=None))]
+    fn sync_scene(
+        &self,
+        bodies: PyRef<'_, RecordList>,
+        joints: PyRef<'_, RecordList>,
+        group: Option<&str>,
+    ) -> bool {
+        self.0
+            .sync_scene_records(&bodies.0, &joints.0, group, |_| None)
     }
 
-    fn joint_by_id(&self, id: &str) -> i64 {
-        self.0.joint_by_id(id)
+    #[pyo3(signature = (id, group=None))]
+    fn joint_by_id(&self, id: &str, group: Option<&str>) -> i64 {
+        match group {
+            Some(group) => self.0.joint_by_id_in_group(id, group),
+            None => self.0.joint_by_id(id),
+        }
     }
 
     fn add_body(
@@ -1245,6 +1261,10 @@ impl PhysicsWorld3D {
 
     fn contact_entered(&self, body: i64) -> Vec<i64> {
         self.0.contact_entered(body)
+    }
+
+    fn contact_events(&self, body: i64) -> Vec<i64> {
+        self.0.contact_events(body)
     }
 
     fn contact_exited(&self, body: i64) -> Vec<i64> {
@@ -1411,6 +1431,10 @@ impl PhysicsWorld3D {
 
     fn simulation_time(&self) -> f64 {
         self.0.simulation_time()
+    }
+
+    fn step_batch_id(&self) -> i64 {
+        self.0.step_batch_id()
     }
 
     fn dropped_time(&self) -> f64 {
@@ -1715,6 +1739,10 @@ impl PhysicsWorld3D {
 
     fn character_support(&self, body: i64) -> i64 {
         self.0.character_support(body)
+    }
+
+    fn character_carried_motion(&self, body: i64) -> Vector3D {
+        self.0.character_carried_motion(body).into()
     }
 
     fn set_character_hit_reports(&self, body: i64, enabled: bool) -> bool {
@@ -3202,6 +3230,7 @@ bridge_values! {
     }
     enums {
         AccessibleLive { Off, Polite, Assertive },
+        ApplicationState { Active, Inactive, Background },
         ButtonDisplay { IconOnly, TextOnly, TextBesideIcon, TextUnderIcon },
         CheckState { Unchecked, PartiallyChecked, Checked },
         ColorScheme { System, Light, Dark },

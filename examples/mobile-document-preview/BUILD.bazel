@@ -1,0 +1,33 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(["preview.xr", "sample.txt"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+
+xr_ui_library(
+    name = "preview_ui",
+    src = "preview.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.document_preview",
+    compile_data = ["sample.txt", "//examples/pdf_viewer:sample.pdf"],
+    display_name = "XRack Document Preview",
+    ios_bundle_id = "dev.xrack.document-preview",
+    deps = [":preview_ui"],
+)
+
+py_test(
+    name = "android_ui_test",
+    size = "medium",
+    srcs = ["android_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "android_ui_test.py",
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

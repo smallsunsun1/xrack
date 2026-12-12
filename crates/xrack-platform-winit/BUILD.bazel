@@ -1,6 +1,7 @@
 load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 exports_files(
@@ -27,6 +28,50 @@ cc_library(
     target_compatible_with = ["@platforms//os:ios"],
 )
 
+objc_library(
+    name = "ios_barcode_scanner",
+    srcs = ["ios/barcode_scan.m"],
+    linkopts = ["-Wl,-needed_framework,UIKit"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+objc_library(
+    name = "ios_date_time_picker",
+    srcs = ["ios/date_time_picker.m"],
+    linkopts = ["-Wl,-needed_framework,UIKit"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+objc_library(
+    name = "ios_calendar_editor",
+    srcs = ["ios/calendar_editor.m"],
+    linkopts = ["-Wl,-needed_framework,EventKit", "-Wl,-needed_framework,EventKitUI"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = ["//bindings/cpp:headers"],
+)
+
+objc_library(
+    name = "ios_downloads",
+    srcs = ["ios/downloads.m"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = ["//bindings/cpp:headers"],
+)
+
+objc_library(
+    name = "ios_pdf_printing",
+    srcs = ["ios/pdf_printing.m"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = ["//bindings/cpp:headers"],
+)
+
+objc_library(
+    name = "ios_document_preview",
+    srcs = ["ios/document_preview.m"],
+    linkopts = ["-Wl,-needed_framework,QuickLook"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = ["//bindings/cpp:headers"],
+)
+
 rust_library(
     name = "xrack_platform_winit",
     srcs = glob(["src/**/*.rs"]),
@@ -45,7 +90,15 @@ rust_library(
     crate_root = "src/lib.rs",
     edition = "2024",
     link_deps = select({
-        "@platforms//os:ios": [":ios_authorization_frameworks"],
+        "@platforms//os:ios": [
+            ":ios_authorization_frameworks",
+            ":ios_barcode_scanner",
+            ":ios_calendar_editor",
+            ":ios_date_time_picker",
+            ":ios_document_preview",
+            ":ios_downloads",
+            ":ios_pdf_printing",
+        ],
         "//conditions:default": [],
     }),
     version = "0.13.0",
@@ -72,4 +125,16 @@ rust_test(
     compile_data = ["test-data/accessibility.ttc"],
     crate = ":xrack_platform_winit",
     deps = ["@crates//:tokio"],
+)
+
+rust_test(
+    name = "video_capture_test",
+    size = "small",
+    srcs = ["src/video_capture.rs"],
+    crate_root = "src/video_capture.rs",
+    edition = "2024",
+    deps = [
+        "@crates//:tempfile",
+        "@crates//:tokio",
+    ],
 )

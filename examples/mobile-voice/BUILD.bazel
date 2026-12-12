@@ -1,3 +1,6 @@
+load("@rules_apple//apple:ios.bzl", "ios_ui_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -17,6 +20,7 @@ _VOICE_ENABLED = select({
 xr_mobile_application(
     name = "app",
     src = "app.rs",
+    srcs = ["note.rs"],
     android_application_id = "dev.xrack.mobile_voice",
     android_manifest = "AndroidManifest.xml",
     display_name = "XRack Voice",
@@ -24,7 +28,10 @@ xr_mobile_application(
     ios_infoplists = ["Info.plist"],
     ios_options = {"bundle_name": "VoiceDemo"},
     target_compatible_with = _VOICE_ENABLED,
-    deps = [":voice_ui"],
+    deps = [
+        ":voice_ui",
+        "@crates//:tempfile",
+    ],
 )
 
 rust_test(
@@ -41,4 +48,38 @@ rust_test(
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
     ],
+)
+
+objc_library(
+    name = "ios_note_test_src",
+    testonly = True,
+    srcs = ["ios_note_test.m"],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+ios_xctestrun_runner(
+    name = "ios_note_runner",
+    reuse_simulator = False,
+    tags = ["manual"],
+    xcodebuild_args = ["-parallel-testing-enabled", "NO"],
+)
+
+config_setting(
+    name = "note_playback_enabled",
+    flag_values = {"//crates/xrack-media:mobile_video": "true"},
+)
+
+ios_ui_test(
+    name = "ios_note_ui_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    runner = ":ios_note_runner",
+    tags = ["local", "manual"],
+    target_compatible_with = select({
+        ":note_playback_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    test_host = ":ios_app",
+    deps = [":ios_note_test_src"],
 )

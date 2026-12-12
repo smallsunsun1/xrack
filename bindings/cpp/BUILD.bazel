@@ -13,6 +13,7 @@ rust_static_library(
     name = "native",
     srcs = [
         "src/application_state_store.rs",
+        "src/browser_authorization.rs",
         "src/embedded.rs",
         "src/lib.rs",
     ] + select({
@@ -33,6 +34,7 @@ rust_shared_library(
     name = "xrack_cpp_runtime",
     srcs = [
         "src/application_state_store.rs",
+        "src/browser_authorization.rs",
         "src/embedded.rs",
         "src/lib.rs",
     ],

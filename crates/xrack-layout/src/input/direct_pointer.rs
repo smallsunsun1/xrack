@@ -1,7 +1,5 @@
+use crate::{Interaction, LayoutNode, Point, PointerSequence, Target, pointer_click_follows};
 use std::{collections::BTreeMap, time::Instant};
-use xrack_layout::{
-    Interaction, LayoutNode, Point, PointerSequence, Target, pointer_click_follows,
-};
 use xrack_runtime::{
     Component, Node, PointerButton, PointerEvent, PointerEventKind, PointerHandle, RowKey,
 };
@@ -13,11 +11,11 @@ pub struct Contact {
     pub event: PointerEvent,
 }
 
-pub(crate) struct Context<'a> {
-    pub(crate) input: &'a mut Interaction,
-    pub(crate) component: &'a mut Box<dyn Component>,
-    pub(crate) scene: &'a Node,
-    pub(crate) layout: &'a LayoutNode,
+pub struct Context<'a, C: Component> {
+    pub input: &'a mut Interaction,
+    pub component: &'a mut C,
+    pub scene: &'a Node,
+    pub layout: &'a LayoutNode,
 }
 
 struct Capture {
@@ -34,27 +32,28 @@ struct Click {
     time: Instant,
 }
 
-pub(crate) struct Release {
-    pub(crate) target: Option<Target>,
+pub struct Release {
+    pub target: Option<Target>,
 }
 
 #[derive(Default)]
-pub(crate) struct Captures {
+pub struct Captures {
     active: BTreeMap<u64, Capture>,
     last_click: Option<Click>,
     next_touch: i64,
 }
 
 impl Captures {
-    pub(crate) fn contains(&self, id: u64) -> bool {
+    pub fn contains(&self, id: u64) -> bool {
         self.active.contains_key(&id)
     }
 
-    pub(crate) fn begin(
+    pub fn begin(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, impl Component>,
         mut contact: Contact,
         point: Point,
+        now: Instant,
     ) -> bool {
         if self
             .active
@@ -74,13 +73,10 @@ impl Captures {
             };
             contact.event.touch_finger_id = id;
         }
-        let Some((mut sequence, delivery)) = cx.input.begin_pointer_sequence(
-            cx.scene,
-            cx.layout,
-            point,
-            contact.event,
-            Instant::now(),
-        ) else {
+        let Some((mut sequence, delivery)) =
+            cx.input
+                .begin_pointer_sequence(cx.scene, cx.layout, point, contact.event, now)
+        else {
             return false;
         };
         if contact.event.is_touch {
@@ -129,7 +125,12 @@ impl Captures {
         true
     }
 
-    pub(crate) fn advance(&mut self, cx: &mut Context<'_>, contact: Contact, point: Point) -> bool {
+    pub fn advance(
+        &mut self,
+        cx: &mut Context<'_, impl Component>,
+        contact: Contact,
+        point: Point,
+    ) -> bool {
         let Some(capture) = self.active.get_mut(&contact.id) else {
             return false;
         };
@@ -156,9 +157,9 @@ impl Captures {
         canceled
     }
 
-    pub(crate) fn release(
+    pub fn release(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, impl Component>,
         contact: Contact,
         point: Point,
         canceled: bool,
@@ -198,12 +199,13 @@ impl Captures {
         Some(Release { target })
     }
 
-    pub(crate) fn click(
+    pub fn click(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, impl Component>,
         target: &Target,
         contact: Contact,
         point: Point,
+        now: Instant,
     ) {
         let Some(handle) = cx
             .scene
@@ -212,7 +214,6 @@ impl Captures {
         else {
             return;
         };
-        let now = Instant::now();
         let double = self.last_click.take().is_some_and(|previous| {
             previous.handle == handle
                 && previous.row == target.row_key
@@ -234,7 +235,7 @@ impl Captures {
         }
     }
 
-    pub(crate) fn cancel(&mut self, cx: &mut Context<'_>, id: u64) {
+    pub fn cancel(&mut self, cx: &mut Context<'_, impl Component>, id: u64) {
         if self
             .active
             .get_mut(&id)
@@ -244,7 +245,7 @@ impl Captures {
         }
     }
 
-    pub(crate) fn cancel_all(&mut self, cx: &mut Context<'_>) -> bool {
+    pub fn cancel_all(&mut self, cx: &mut Context<'_, impl Component>) -> bool {
         let mut canceled = false;
         for capture in self.active.values_mut() {
             canceled |= cancel_capture(cx, capture);
@@ -255,23 +256,23 @@ impl Captures {
         canceled
     }
 
-    pub(crate) fn clear_click(&mut self) {
+    pub fn clear_click(&mut self) {
         self.last_click = None;
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.active.clear();
         self.last_click = None;
     }
 
-    pub(crate) fn deadline(&self) -> Option<Instant> {
+    pub fn deadline(&self) -> Option<Instant> {
         self.active
             .values()
             .filter_map(|capture| capture.sequence.as_ref()?.press_and_hold_deadline())
             .min()
     }
 
-    pub(crate) fn sync(&mut self, cx: &mut Context<'_>, now: Instant) -> bool {
+    pub fn sync(&mut self, cx: &mut Context<'_, impl Component>, now: Instant) -> bool {
         let mut changed = false;
         for capture in self.active.values_mut() {
             let Some(sequence) = &mut capture.sequence else {
@@ -301,7 +302,7 @@ impl Captures {
     }
 }
 
-fn cancel_capture(cx: &mut Context<'_>, capture: &mut Capture) -> bool {
+fn cancel_capture(cx: &mut Context<'_, impl Component>, capture: &mut Capture) -> bool {
     let Some(sequence) = capture.sequence.take() else {
         return false;
     };

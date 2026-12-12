@@ -1,12 +1,14 @@
 //! Reconcile authored body declarations with a running simulation.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
 };
 
 use rapier3d::prelude::{
-    ColliderBuilder, GenericJoint, GenericJointBuilder, Pose, RigidBodyBuilder, Vector,
+    ColliderBuilder, GenericJoint, GenericJointBuilder, Group, InteractionGroups,
+    InteractionTestMode, LockedAxes, Pose, RigidBodyBuilder, Rotation, Vector,
 };
 
 use super::{
@@ -15,12 +17,17 @@ use super::{
     body_settings::{BodySettings, PreparedBodySettings},
     character::Character,
     collider_material,
-    dynamics::install_axis_locks,
+    dynamics::{axis_locks, install_axis_locks},
     joints::{JointKind, distance_coupling, set_distance_axis},
-    scene_pose, sensor_collider,
+    scene_pose, sensor_collider, vector,
 };
 use crate::scene3d::hierarchy::CollisionShapeSpec;
-use crate::{MountedItemId, Point3D, RecordList, RecordValue, Value, Vector3D, scene3d::MeshAsset};
+use crate::{
+    MountedItemId, Point3D, Quaternion3D, RecordList, RecordValue, Value, Vector3D,
+    scene3d::MeshAsset,
+};
+
+mod group_motion;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicsShapeSpec {
@@ -37,6 +44,12 @@ pub struct PhysicsBodySpec {
     pub kind: String,
     pub position: Point3D,
     pub rotation: Vector3D,
+    /// An authored quaternion takes precedence over the Euler rotation.
+    pub orientation: Option<Quaternion3D>,
+    /// Membership and interaction masks, in that order.
+    pub collision: Option<(i64, i64)>,
+    /// World-space linear and angular lock masks, in that order.
+    pub axis_locks: Option<(i64, i64)>,
     pub shapes: Vec<PhysicsShapeSpec>,
     pub mass: f64,
     pub friction: f64,
@@ -57,8 +70,15 @@ pub struct PhysicsJointSpec {
     pub max: Option<f64>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum AuthoredOwner {
+    World,
+    Spatial(MountedItemId),
+    Group(Rc<str>),
+}
+
 pub(super) struct AuthoredJoint {
-    owner: Option<MountedItemId>,
+    owner: AuthoredOwner,
     pub(super) handle: Option<i64>,
     pub(super) endpoints: [i64; 2],
     spec: PhysicsJointSpec,
@@ -70,6 +90,7 @@ struct PreparedBody {
     pose: Pose,
     builder: RigidBodyBuilder,
     colliders: Vec<ColliderBuilder>,
+    groups: InteractionGroups,
     character: Option<Character>,
     control: Option<BodyControl>,
     input: Option<PreparedBodyControl>,
@@ -98,7 +119,7 @@ pub(in crate::scene3d) struct PhysicsBodyBindings<'a> {
 }
 
 pub(super) struct AuthoredBody {
-    owner: Option<MountedItemId>,
+    owner: AuthoredOwner,
     placement: Pose,
     pub(super) handle: i64,
     control: Option<BodyControl>,
@@ -108,6 +129,40 @@ pub(super) struct AuthoredBody {
 }
 
 impl PhysicsBodySpec {
+    fn pose(&self) -> Option<Pose> {
+        let Some(orientation) = self.orientation else {
+            return scene_pose(self.position, self.rotation);
+        };
+        let position = self.position;
+        let center = vector([position.x, position.y, position.z])?;
+        let [x, y, z, w] = orientation.components().map(|value| value as f32);
+        Some(Pose::from_parts(
+            center,
+            Rotation::from_xyzw(x, y, z, w).normalize(),
+        ))
+    }
+
+    fn collision_groups(&self) -> Option<InteractionGroups> {
+        let Some((layer, mask)) = self.collision else {
+            return Some(InteractionGroups::default());
+        };
+        Some(InteractionGroups::new(
+            Group::from_bits_retain(u32::try_from(layer).ok()?),
+            Group::from_bits_retain(u32::try_from(mask).ok()?),
+            InteractionTestMode::And,
+        ))
+    }
+
+    fn same_trigger_shape(&self, previous: &Self) -> bool {
+        self.kind == "trigger"
+            && self.kind == previous.kind
+            && self.shapes == previous.shapes
+            && self.axis_locks == previous.axis_locks
+            && self.mass == previous.mass
+            && self.friction == previous.friction
+            && self.restitution == previous.restitution
+    }
+
     fn from_record(row: &RecordValue) -> Option<Self> {
         let Value::String(id) = row.field("id")? else {
             return None;
@@ -125,6 +180,32 @@ impl PhysicsBodySpec {
             Some(Value::Vector3D(value)) => *value,
             None => Vector3D::default(),
             _ => return None,
+        };
+        let orientation = match row.field("orientation") {
+            Some(Value::Quaternion3D(value)) => Some(*value),
+            None => None,
+            _ => return None,
+        };
+        let mask = |name, default| match row.field(name) {
+            Some(Value::Int(value)) => Some(*value),
+            None => Some(default),
+            _ => None,
+        };
+        let collision =
+            if row.field("collision-layer").is_some() || row.field("collision-mask").is_some() {
+                Some((
+                    mask("collision-layer", 1)?,
+                    mask("collision-mask", i64::from(u32::MAX))?,
+                ))
+            } else {
+                None
+            };
+        let axis_locks = if row.field("linear-axis-lock").is_some()
+            || row.field("angular-axis-lock").is_some()
+        {
+            Some((mask("linear-axis-lock", 0)?, mask("angular-axis-lock", 0)?))
+        } else {
+            None
         };
         let number = |name, default| match row.field(name) {
             Some(Value::Float(value)) => Some(*value),
@@ -146,6 +227,9 @@ impl PhysicsBodySpec {
             kind: kind.clone(),
             position: *position,
             rotation,
+            orientation,
+            collision,
+            axis_locks,
             shapes: shapes.into_iter().collect::<Option<Vec<_>>>()?,
             mass: number("mass", 1.0)?,
             friction: number("friction", 0.5)?,
@@ -276,7 +360,7 @@ impl Simulation {
         specs: &[PhysicsJointSpec],
         body_ids: &BTreeSet<&str>,
         pending: &[PreparedBody],
-        owner: Option<MountedItemId>,
+        owner: &AuthoredOwner,
         placement: Pose,
     ) -> Option<JointChanges> {
         let pending: BTreeMap<_, _> = pending
@@ -324,7 +408,7 @@ impl Simulation {
             }
             let endpoints = [first, second];
             if let Some(current) = self.authored_joints.get(&spec.id) {
-                if current.owner != owner {
+                if &current.owner != owner {
                     return None;
                 }
                 if current.endpoints == endpoints && &current.spec == spec {
@@ -344,7 +428,7 @@ impl Simulation {
         for (name, joint) in self
             .authored_joints
             .iter()
-            .filter(|(name, joint)| joint.owner == owner && !retained.contains(name.as_str()))
+            .filter(|(name, joint)| &joint.owner == owner && !retained.contains(name.as_str()))
         {
             if let Some(handle) = joint.handle {
                 let entry = self.joints.get(&handle)?;
@@ -366,6 +450,14 @@ fn authored_by_id<'a, T>(entries: &'a BTreeMap<String, T>, id: &str) -> Option<&
     });
     let entry = matches.next()?;
     matches.next().is_none().then_some(entry)
+}
+
+fn grouped_id(group: &str, id: &str) -> Option<String> {
+    (valid_group_name(group) && valid_group_name(id)).then(|| format!("group\0{group}\0{id}"))
+}
+
+fn valid_group_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains('\0')
 }
 
 impl Simulation {
@@ -401,6 +493,141 @@ impl Drop for SpatialPhysicsLease {
     }
 }
 
+/// Holds one named physics group for a component instance.
+#[derive(Default)]
+pub(crate) struct PhysicsBodyScope(RefCell<Option<OwnedPhysicsGroup>>);
+
+struct OwnedPhysicsGroup {
+    world: PhysicsWorld3D,
+    name: Rc<str>,
+}
+
+impl OwnedPhysicsGroup {
+    fn claim(world: &PhysicsWorld3D, name: &str) -> Option<Self> {
+        if !valid_group_name(name) {
+            return None;
+        }
+        let state = world.0.as_ref()?;
+        let mut owners = state.owned_groups.borrow_mut();
+        if owners.contains(name) {
+            return None;
+        }
+        let simulation = state.state.try_borrow().ok()?;
+        let owner = AuthoredOwner::Group(Rc::from(name));
+        if simulation
+            .authored_bodies
+            .values()
+            .any(|body| body.owner == owner)
+            || simulation
+                .authored_joints
+                .values()
+                .any(|joint| joint.owner == owner)
+        {
+            return None;
+        }
+        let name = Rc::from(name);
+        owners.insert(Rc::clone(&name));
+        Some(Self {
+            world: world.clone(),
+            name,
+        })
+    }
+
+    fn sync(
+        &self,
+        bodies: Vec<PhysicsBodySpec>,
+        joints: Option<Vec<PhysicsJointSpec>>,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        self.world
+            .reconcile_group(bodies, joints, &self.name, imported)
+            .is_some()
+    }
+}
+
+impl Drop for OwnedPhysicsGroup {
+    fn drop(&mut self) {
+        let _ = self.sync(Vec::new(), Some(Vec::new()), |_| None);
+        if let Some(state) = &self.world.0 {
+            state.owned_groups.borrow_mut().remove(&self.name);
+        }
+    }
+}
+
+impl PhysicsBodyScope {
+    pub(crate) fn sync_records(
+        &self,
+        world: &PhysicsWorld3D,
+        bodies: &RecordList,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        body_specs(bodies).is_some_and(|bodies| self.sync(world, bodies, group, imported))
+    }
+
+    pub(crate) fn sync_scene_records(
+        &self,
+        world: &PhysicsWorld3D,
+        bodies: &RecordList,
+        joints: &RecordList,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        let (Some(bodies), Some(joints)) = (body_specs(bodies), joint_specs(joints)) else {
+            return false;
+        };
+        self.reconcile(world, bodies, Some(joints), group, imported)
+    }
+
+    pub(crate) fn sync(
+        &self,
+        world: &PhysicsWorld3D,
+        bodies: Vec<PhysicsBodySpec>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        self.reconcile(world, bodies, None, group, imported)
+    }
+
+    pub(crate) fn reconcile(
+        &self,
+        world: &PhysicsWorld3D,
+        bodies: Vec<PhysicsBodySpec>,
+        joints: Option<Vec<PhysicsJointSpec>>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        let Ok(mut current) = self.0.try_borrow_mut() else {
+            return false;
+        };
+        if bodies.is_empty() {
+            if joints.as_ref().is_some_and(|joints| !joints.is_empty()) {
+                return false;
+            }
+            let previous = current.take();
+            drop(current);
+            drop(previous);
+            return true;
+        }
+        if let Some(active) = current
+            .as_ref()
+            .filter(|active| &active.world == world && &*active.name == group)
+        {
+            return active.sync(bodies, joints, imported);
+        }
+        let Some(owner) = OwnedPhysicsGroup::claim(world, group) else {
+            return false;
+        };
+        if !owner.sync(bodies, joints, imported) {
+            return false;
+        }
+        let previous = current.replace(owner);
+        drop(current);
+        drop(previous);
+        true
+    }
+}
+
 impl PhysicsWorld3D {
     pub(in crate::scene3d) fn spatial_lease(
         &self,
@@ -425,7 +652,7 @@ impl PhysicsWorld3D {
         specs: Vec<PhysicsBodySpec>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        self.sync_authored(&specs, None, None, imported, None, None)
+        self.sync_authored(&specs, None, None, imported, AuthoredOwner::World, None)
             .is_some()
     }
 
@@ -436,8 +663,77 @@ impl PhysicsWorld3D {
         joints: Vec<PhysicsJointSpec>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        self.sync_authored(&bodies, Some(&joints), None, imported, None, None)
+        self.sync_authored(
+            &bodies,
+            Some(&joints),
+            None,
+            imported,
+            AuthoredOwner::World,
+            None,
+        )
+        .is_some()
+    }
+
+    /// Reconcile a named group without replacing world declarations or other groups.
+    pub fn sync_bodies_in_group(
+        &self,
+        bodies: Vec<PhysicsBodySpec>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        self.sync_group(bodies, None, group, imported).is_some()
+    }
+
+    pub fn sync_scene_in_group(
+        &self,
+        bodies: Vec<PhysicsBodySpec>,
+        joints: Vec<PhysicsJointSpec>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> bool {
+        self.sync_group(bodies, Some(joints), group, imported)
             .is_some()
+    }
+
+    fn sync_group(
+        &self,
+        bodies: Vec<PhysicsBodySpec>,
+        joints: Option<Vec<PhysicsJointSpec>>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> Option<bool> {
+        if self.0.as_ref()?.owned_groups.borrow().contains(group) {
+            return None;
+        }
+        self.reconcile_group(bodies, joints, group, imported)
+    }
+
+    fn reconcile_group(
+        &self,
+        mut bodies: Vec<PhysicsBodySpec>,
+        mut joints: Option<Vec<PhysicsJointSpec>>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> Option<bool> {
+        if !valid_group_name(group) {
+            return None;
+        }
+        for body in &mut bodies {
+            body.id = grouped_id(group, &body.id)?;
+        }
+        for joint in joints.iter_mut().flatten() {
+            joint.id = grouped_id(group, &joint.id)?;
+            joint.first = grouped_id(group, &joint.first)?;
+            joint.second = grouped_id(group, &joint.second)?;
+        }
+        self.sync_authored(
+            &bodies,
+            joints.as_deref(),
+            None,
+            imported,
+            AuthoredOwner::Group(Rc::from(group)),
+            None,
+        )
     }
 
     pub(in crate::scene3d) fn sync_spatial(
@@ -454,7 +750,7 @@ impl PhysicsWorld3D {
             Some(joints),
             bindings,
             imported,
-            Some(owner),
+            AuthoredOwner::Spatial(owner),
             placement,
         )
     }
@@ -465,7 +761,7 @@ impl PhysicsWorld3D {
         joints: Option<&[PhysicsJointSpec]>,
         bindings: Option<PhysicsBodyBindings<'_>>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
-        owner: Option<MountedItemId>,
+        owner: AuthoredOwner,
         placement: Option<Pose>,
     ) -> Option<bool> {
         let placement = placement.unwrap_or(Pose::IDENTITY);
@@ -473,6 +769,7 @@ impl PhysicsWorld3D {
             let mut seen = BTreeSet::new();
             let mut prepared = Vec::new();
             let mut relocated = Vec::new();
+            let mut updated_triggers = Vec::new();
             let mut updated_inputs = Vec::new();
             let mut updated_masses = Vec::new();
             let mut updated_settings = Vec::new();
@@ -480,6 +777,11 @@ impl PhysicsWorld3D {
                 if spec.id.trim().is_empty() || !seen.insert(spec.id.as_str()) {
                     return None;
                 }
+                let groups = spec.collision_groups()?;
+                let locks = match spec.axis_locks {
+                    Some((linear, angular)) => axis_locks(linear, angular)?,
+                    None => LockedAxes::empty(),
+                };
                 let control = bindings
                     .as_ref()
                     .and_then(|bindings| bindings.controls.get(&spec.id));
@@ -561,6 +863,24 @@ impl PhysicsWorld3D {
                         }
                         continue;
                     }
+                    if matches!(owner, AuthoredOwner::Group(_))
+                        && body.meshes == meshes
+                        && spec.same_trigger_shape(&body.spec)
+                    {
+                        let pose = if spec.position != body.spec.position
+                            || spec.orientation != body.spec.orientation
+                            || spec.rotation != body.spec.rotation
+                        {
+                            Some(spec.pose()?)
+                        } else {
+                            None
+                        };
+                        let handle = *simulation.bodies.get(&body.handle)?;
+                        simulation.world.bodies.get(handle)?;
+                        let groups = (spec.collision != body.spec.collision).then_some(groups);
+                        updated_triggers.push((spec, body.handle, handle, pose, groups));
+                        continue;
+                    }
                 }
                 let (builder, mut colliders, character) = match control {
                     Some(BodyControl::Character(control)) => {
@@ -587,7 +907,7 @@ impl PhysicsWorld3D {
                     Some(settings) => Some(settings.prepare()?),
                     None => None,
                 };
-                let pose = placement * scene_pose(spec.position, spec.rotation)?;
+                let pose = placement * spec.pose()?;
                 if !pose.translation.is_finite() {
                     return None;
                 }
@@ -595,8 +915,9 @@ impl PhysicsWorld3D {
                     spec: spec.clone(),
                     meshes,
                     pose,
-                    builder: builder.pose(pose),
+                    builder: builder.pose(pose).locked_axes(locks),
                     colliders,
+                    groups,
                     character,
                     control: control.cloned(),
                     input,
@@ -608,7 +929,7 @@ impl PhysicsWorld3D {
 
             let joints = match joints {
                 Some(joints) => simulation
-                    .prepare_authored_joints(joints, &seen, &prepared, owner, placement)?,
+                    .prepare_authored_joints(joints, &seen, &prepared, &owner, placement)?,
                 None => JointChanges::default(),
             };
             // Check allocations and removals before the first edit.
@@ -638,7 +959,25 @@ impl PhysicsWorld3D {
             }
             let bodies_changed = !prepared.is_empty() || !removed.is_empty();
             let joints_changed = !joints.add.is_empty() || !joints.remove.is_empty();
-            let poses_changed = !relocated.is_empty();
+            let mut inputs_changed = !updated_masses.is_empty();
+            let poses_changed = !relocated.is_empty()
+                || updated_triggers
+                    .iter()
+                    .any(|(_, _, _, pose, _)| pose.is_some());
+            for (spec, id, handle, pose, groups) in updated_triggers {
+                if let Some(pose) = pose {
+                    simulation.world.bodies[handle].set_position(pose, false);
+                    simulation.snap_pose_history(id, pose);
+                }
+                if let Some(groups) = groups {
+                    inputs_changed |= simulation.apply_collision_filter(id, groups)?;
+                }
+                let stored = &mut simulation.authored_bodies.get_mut(&spec.id)?.spec;
+                stored.position = spec.position;
+                stored.rotation = spec.rotation;
+                stored.orientation = spec.orientation;
+                stored.collision = spec.collision;
+            }
             for (id, body, handle, delta, pose) in relocated {
                 let rigid = simulation.world.bodies.get_mut(handle)?;
                 let next = delta * *rigid.next_position();
@@ -667,7 +1006,6 @@ impl PhysicsWorld3D {
             if poses_changed {
                 simulation.invalidate_query_bvh();
             }
-            let mut inputs_changed = !updated_masses.is_empty();
             for (body, mass) in updated_masses {
                 simulation.install_authored_mass(body, mass)?;
             }
@@ -699,6 +1037,7 @@ impl PhysicsWorld3D {
                 meshes,
                 builder,
                 colliders,
+                groups,
                 character,
                 control,
                 input,
@@ -711,7 +1050,8 @@ impl PhysicsWorld3D {
                 if let Some(existing) = simulation.authored_bodies.remove(&spec.id) {
                     simulation.remove_physics_body(existing.handle)?;
                 }
-                let handle = simulation.insert_physics_body(builder, colliders, character)?;
+                let handle =
+                    simulation.insert_physics_body(builder, colliders, character, groups)?;
                 if follows_default_density {
                     simulation.default_density_bodies.insert(handle);
                 }
@@ -725,7 +1065,7 @@ impl PhysicsWorld3D {
                 simulation.authored_bodies.insert(
                     id,
                     AuthoredBody {
-                        owner,
+                        owner: owner.clone(),
                         placement,
                         handle,
                         control,
@@ -751,7 +1091,7 @@ impl PhysicsWorld3D {
                 simulation.authored_joints.insert(
                     name,
                     AuthoredJoint {
-                        owner,
+                        owner: owner.clone(),
                         handle: Some(handle),
                         endpoints: joint.endpoints,
                         spec: joint.spec,
@@ -786,6 +1126,19 @@ impl PhysicsWorld3D {
         read().unwrap_or(0)
     }
 
+    pub fn body_by_id_in_group(&self, id: &str, group: &str) -> i64 {
+        let read = || {
+            let key = grouped_id(group, id)?;
+            let state = self.0.as_ref()?;
+            state.authored_changed.track();
+            let simulation = state.state.try_borrow().ok()?;
+            let body = simulation.authored_bodies.get(&key)?;
+            matches!(&body.owner, AuthoredOwner::Group(owner) if owner.as_ref() == group)
+                .then_some(body.handle)
+        };
+        read().unwrap_or(0)
+    }
+
     /// Resolve a declared joint by its authoring ID. Zero denotes a missing joint.
     pub fn joint_by_id(&self, id: &str) -> i64 {
         let read = || {
@@ -795,6 +1148,22 @@ impl PhysicsWorld3D {
             authored_by_id(&simulation.authored_joints, id).and_then(|joint| joint.handle)
         };
         read().unwrap_or_default()
+    }
+
+    pub fn joint_by_id_in_group(&self, id: &str, group: &str) -> i64 {
+        let read = || {
+            let key = grouped_id(group, id)?;
+            let state = self.0.as_ref()?;
+            state.authored_joints_changed.track();
+            let simulation = state.state.try_borrow().ok()?;
+            let joint = simulation.authored_joints.get(&key)?;
+            if matches!(&joint.owner, AuthoredOwner::Group(owner) if owner.as_ref() == group) {
+                joint.handle
+            } else {
+                None
+            }
+        };
+        read().unwrap_or(0)
     }
 
     pub(crate) fn scene_poses<'a>(
@@ -823,15 +1192,13 @@ impl PhysicsWorld3D {
     pub fn sync_body_records(
         &self,
         records: &RecordList,
+        group: Option<&str>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        let (_, specs) = records
-            .model()
-            .inspect_rows(0, usize::MAX, PhysicsBodySpec::from_record);
-        specs
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .is_some_and(|specs| self.sync_bodies(specs, imported))
+        body_specs(records).is_some_and(|specs| match group {
+            Some(group) => self.sync_bodies_in_group(specs, group, imported),
+            None => self.sync_bodies(specs, imported),
+        })
     }
 
     #[doc(hidden)]
@@ -839,22 +1206,31 @@ impl PhysicsWorld3D {
         &self,
         bodies: &RecordList,
         joints: &RecordList,
+        group: Option<&str>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        let (_, bodies) = bodies
-            .model()
-            .inspect_rows(0, usize::MAX, PhysicsBodySpec::from_record);
-        let (_, joints) = joints
-            .model()
-            .inspect_rows(0, usize::MAX, PhysicsJointSpec::from_record);
-        let (Some(bodies), Some(joints)) = (
-            bodies.into_iter().collect::<Option<Vec<_>>>(),
-            joints.into_iter().collect::<Option<Vec<_>>>(),
-        ) else {
+        let (Some(bodies), Some(joints)) = (body_specs(bodies), joint_specs(joints)) else {
             return false;
         };
-        self.sync_scene(bodies, joints, imported)
+        match group {
+            Some(group) => self.sync_scene_in_group(bodies, joints, group, imported),
+            None => self.sync_scene(bodies, joints, imported),
+        }
     }
+}
+
+fn body_specs(records: &RecordList) -> Option<Vec<PhysicsBodySpec>> {
+    let (_, specs) = records
+        .model()
+        .inspect_rows(0, usize::MAX, PhysicsBodySpec::from_record);
+    specs.into_iter().collect()
+}
+
+fn joint_specs(records: &RecordList) -> Option<Vec<PhysicsJointSpec>> {
+    let (_, specs) = records
+        .model()
+        .inspect_rows(0, usize::MAX, PhysicsJointSpec::from_record);
+    specs.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -867,6 +1243,9 @@ mod tests {
             kind: kind.into(),
             position: Point3D::new(x, 0.0, 0.0),
             rotation: Vector3D::default(),
+            orientation: None,
+            collision: None,
+            axis_locks: None,
             shapes: vec![PhysicsShapeSpec {
                 shape: "box".into(),
                 position: Point3D::default(),
@@ -878,6 +1257,327 @@ mod tests {
             friction: 0.3,
             restitution: 0.0,
         }
+    }
+
+    #[test]
+    fn owned_groups_reject_takeover_and_keep_the_old_world_on_failed_migration() {
+        let source = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let destination = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let scope = PhysicsBodyScope::default();
+        let other = PhysicsBodyScope::default();
+        let cargo = || vec![body("crate", "dynamic", 2.0)];
+        assert!(scope.sync(&source, cargo(), "cargo", |_| None));
+        let original = source.body_by_id_in_group("crate", "cargo");
+        assert!(original > 0);
+        assert!(!other.sync(&source, cargo(), "cargo", |_| None));
+        assert!(!source.sync_bodies_in_group(Vec::new(), "cargo", |_| None));
+
+        assert!(destination.sync_bodies_in_group(
+            vec![body("wall", "fixed", 0.0)],
+            "reserved",
+            |_| None
+        ));
+        let wall = destination.body_by_id_in_group("wall", "reserved");
+        assert!(!scope.sync(&destination, cargo(), "reserved", |_| None));
+        assert!(!scope.sync(
+            &destination,
+            vec![body("crate", "invalid", 2.0)],
+            "cargo",
+            |_| None
+        ));
+        assert_eq!(source.body_by_id_in_group("crate", "cargo"), original);
+        assert_eq!(destination.body_by_id_in_group("crate", "cargo"), 0);
+
+        assert!(scope.sync(&destination, cargo(), "cargo", |_| None));
+        assert_eq!(source.body_by_id_in_group("crate", "cargo"), 0);
+        assert!(destination.body_by_id_in_group("crate", "cargo") > 0);
+        drop(scope);
+        assert_eq!(destination.body_by_id_in_group("crate", "cargo"), 0);
+        assert_eq!(destination.body_by_id_in_group("wall", "reserved"), wall);
+        assert!(other.sync(&destination, cargo(), "cargo", |_| None));
+        assert!(other.sync(&source, Vec::new(), "another-group", |_| None));
+        assert_eq!(destination.body_by_id_in_group("crate", "cargo"), 0);
+    }
+
+    #[test]
+    fn owned_scene_validates_empty_and_missing_endpoints_before_releasing_links() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let scope = PhysicsBodyScope::default();
+        let bodies = || vec![body("post", "fixed", 0.0), body("gate", "dynamic", 1.0)];
+        let joint = PhysicsJointSpec {
+            id: "hinge".into(),
+            kind: "revolute".into(),
+            first: "post".into(),
+            second: "gate".into(),
+            first_anchor: Point3D::new(0.5, 0.0, 0.0),
+            second_anchor: Point3D::new(-0.5, 0.0, 0.0),
+            first_rotation: Vector3D::default(),
+            second_rotation: Vector3D::default(),
+            min: Some(0.0),
+            max: Some(90.0),
+        };
+        assert!(
+            scope.reconcile(&world, bodies(), Some(vec![joint.clone()]), "door", |_| {
+                None
+            })
+        );
+        let handle = world.joint_by_id_in_group("hinge", "door");
+        let gate = world.body_by_id_in_group("gate", "door");
+        assert!(handle > 0 && gate > 0);
+        assert!(scope.sync(&world, bodies(), "door", |_| None));
+        assert_eq!(world.joint_by_id_in_group("hinge", "door"), handle);
+        assert!(!scope.reconcile(
+            &world,
+            Vec::new(),
+            Some(vec![joint.clone()]),
+            "door",
+            |_| None
+        ));
+        assert!(!scope.reconcile(
+            &world,
+            bodies(),
+            Some(vec![PhysicsJointSpec {
+                second: "missing".into(),
+                ..joint
+            }]),
+            "door",
+            |_| None
+        ));
+        assert_eq!(world.body_by_id_in_group("gate", "door"), gate);
+        assert_eq!(world.joint_by_id_in_group("hinge", "door"), handle);
+        assert!(scope.reconcile(&world, bodies(), Some(Vec::new()), "door", |_| None));
+        assert_eq!(world.body_by_id_in_group("gate", "door"), gate);
+        assert_eq!(world.joint_by_id_in_group("hinge", "door"), 0);
+        assert!(scope.reconcile(&world, Vec::new(), Some(Vec::new()), "door", |_| None));
+        assert_eq!(world.body_by_id_in_group("gate", "door"), 0);
+    }
+
+    #[test]
+    fn group_snapshot_restores_hinge_configuration_and_keeps_detached_links_detached() {
+        let source = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let target = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let install = |world: &PhysicsWorld3D, group: &str| {
+            let hinge = PhysicsJointSpec {
+                id: "hinge".into(),
+                kind: "revolute".into(),
+                first: "post".into(),
+                second: "gate".into(),
+                first_anchor: Point3D::new(0.5, 0.0, 0.0),
+                second_anchor: Point3D::new(-0.5, 0.0, 0.0),
+                first_rotation: Vector3D::default(),
+                second_rotation: Vector3D::default(),
+                min: Some(-90.0),
+                max: Some(90.0),
+            };
+            assert!(world.sync_scene_in_group(
+                vec![body("post", "fixed", 0.0), body("gate", "dynamic", 1.0)],
+                vec![hinge],
+                group,
+                |_| None
+            ));
+            world.joint_by_id_in_group("hinge", group)
+        };
+        let original = install(&source, "origin");
+        let joint = install(&target, "destination");
+        assert!(source.set_joint_limits(original, -40.0, 55.0));
+        assert!(source.set_joint_motor(original, 24.0, 50.0));
+        assert!(source.set_joint_break_impulse(original, 100.0, 90.0));
+        let snapshot = source.capture_group_motion("origin");
+        assert!(!snapshot.is_empty());
+        assert!(target.restore_group_motion("destination", &snapshot));
+        assert_eq!(target.capture_group_motion("destination"), snapshot);
+        assert_eq!(target.joint_by_id_in_group("hinge", "destination"), joint);
+
+        assert!(
+            source
+                .update(|simulation| simulation.detach_joint(original))
+                .is_some()
+        );
+        let detached = source.capture_group_motion("origin");
+        assert!(target.restore_group_motion("destination", &detached));
+        assert_eq!(target.joint_by_id_in_group("hinge", "destination"), 0);
+        assert!(!target.joint_broken(joint));
+        assert!(!target.restore_group_motion("destination", &snapshot));
+        assert_eq!(target.capture_group_motion("destination"), detached);
+    }
+
+    #[test]
+    fn authored_axis_locks_apply_before_simulation_and_validate_the_batch() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let mut planar = body("disk", "dynamic", 0.0);
+        planar.axis_locks = Some((4, 3));
+        assert!(world.sync_bodies_in_group(vec![planar.clone()], "pool", |_| None));
+        let disk = world.body_by_id_in_group("disk", "pool");
+        let velocity = Vector3D::new(2.0, 1.0, 4.0);
+        assert!(world.set_linear_velocity(disk, velocity));
+        assert!(world.set_angular_velocity(disk, velocity));
+        assert_eq!(world.velocity(disk), Vector3D::new(2.0, 1.0, 0.0));
+        assert_eq!(world.angular_velocity(disk), Vector3D::new(0.0, 0.0, 4.0));
+        planar.axis_locks = Some((8, 3));
+        assert!(!world.sync_bodies_in_group(vec![planar], "pool", |_| None));
+        assert_eq!(world.body_by_id_in_group("disk", "pool"), disk);
+        assert!(world.step());
+        assert_eq!(world.position(disk).z, 0.0);
+        assert!(world.position(disk).x > 0.0);
+    }
+
+    #[test]
+    fn authored_trigger_applies_quaternion_and_masks_in_place() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let mut sensor = body("zone", "trigger", 0.0);
+        sensor.shapes[0].size = Vector3D::new(1.4, 0.26, 0.5);
+        sensor.collision = Some((4, 2));
+        assert!(world.sync_bodies_in_group(vec![sensor.clone()], "zones", |_| None));
+        let zone = world.body_by_id_in_group("zone", "zones");
+        let a = world.add_sphere(Point3D::new(0.0, 0.0, 0.1), 0.04, 1.0, 0.0, 0.0);
+        let b = world.add_sphere(Point3D::new(0.0, 0.0, -0.1), 0.04, 1.0, 0.0, 0.0);
+        assert!(world.set_collision_filter(a, 1, 0));
+        assert!(world.set_collision_filter(b, 2, 0));
+        assert!(world.step());
+        assert_eq!(world.trigger_bodies(zone), vec![a]);
+
+        let ray = |x, y, mask| {
+            world
+                .ray_cast(
+                    Point3D::new(x, y, -2.0),
+                    Vector3D::new(0.0, 0.0, 1.0),
+                    4.0,
+                    mask,
+                    0,
+                    true,
+                )
+                .body
+        };
+        assert_eq!(ray(0.55, 0.0, 2), 0);
+        assert_eq!(ray(0.55, 0.0, 4), zone);
+        sensor.orientation = Some(Quaternion3D::from_axis_angle(
+            Vector3D::new(0.0, 0.0, 1.0),
+            90.0,
+        ));
+        sensor.collision = Some((4, 4));
+        assert!(world.sync_bodies_in_group(vec![sensor.clone()], "zones", |_| None));
+        assert_eq!(world.body_by_id_in_group("zone", "zones"), zone);
+        assert_eq!(ray(0.55, 0.0, 4), 0);
+        assert_eq!(ray(0.0, 0.55, 4), zone);
+        assert!(world.step());
+        assert_eq!(world.trigger_exited(zone), vec![a]);
+        assert_eq!(world.trigger_entered(zone), vec![b]);
+
+        let invalid = PhysicsBodySpec {
+            collision: Some((4, i64::from(u32::MAX) + 1)),
+            position: Point3D::new(10.0, 0.0, 0.0),
+            ..sensor.clone()
+        };
+        assert!(!world.sync_bodies_in_group(vec![invalid], "zones", |_| None));
+        assert_eq!(world.body_by_id_in_group("zone", "zones"), zone);
+        assert_eq!(ray(0.0, 0.55, 4), zone);
+
+        sensor.orientation = Some(Quaternion3D::IDENTITY);
+        sensor.shapes[0].shape = "capsule".into();
+        sensor.shapes[0].size = Vector3D::new(0.4, 1.4, 0.4);
+        assert!(world.sync_bodies_in_group(vec![sensor], "zones", |_| None));
+        let capsule = world.body_by_id_in_group("zone", "zones");
+        assert!(capsule > zone);
+        assert_eq!(ray(0.0, 0.55, 4), capsule);
+        assert_eq!(ray(0.55, 0.0, 4), 0);
+    }
+
+    #[test]
+    fn named_groups_isolate_bodies_and_move_sensors_before_the_next_step() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let sync = |x, group| {
+            world.sync_bodies_in_group(vec![body("marker", "trigger", x)], group, |_| None)
+        };
+        assert!(world.sync_bodies(vec![body("marker", "fixed", -4.0)], |_| None));
+        assert!(sync(0.0, "left"));
+        assert!(sync(4.0, "right"));
+        let world_marker = world.body_by_id("marker");
+        let left = world.body_by_id_in_group("marker", "left");
+        let right = world.body_by_id_in_group("marker", "right");
+        assert!(0 < world_marker && world_marker < left && left < right);
+        let query = |x| {
+            world
+                .ray_cast(
+                    Point3D::new(x, 0.0, -2.0),
+                    Vector3D::new(0.0, 0.0, 1.0),
+                    4.0,
+                    0xffff_ffff,
+                    0,
+                    true,
+                )
+                .body
+        };
+        assert_eq!(query(0.0), left);
+        assert!(!world.sync_bodies_in_group(
+            vec![
+                body("marker", "trigger", 2.0),
+                body("marker", "trigger", 3.0)
+            ],
+            "left",
+            |_| None,
+        ));
+        assert!(!sync(2.0, ""));
+        assert!(!sync(2.0, "bad\0group"));
+        assert_eq!(query(0.0), left);
+        assert!(sync(2.0, "left"));
+        assert_eq!(world.body_by_id_in_group("marker", "left"), left);
+        assert_eq!(query(0.0), 0);
+        assert_eq!(query(2.0), left);
+        let visitor = world.add_sphere(Point3D::new(2.0, 0.0, 0.0), 0.2, 1.0, 0.0, 0.0);
+        assert!(world.step());
+        assert_eq!(world.trigger_entered(left), vec![visitor]);
+        assert!(sync(3.0, "left"));
+        assert!(world.step());
+        assert_eq!(world.trigger_exited(left), vec![visitor]);
+        assert!(world.remove(visitor));
+        assert!(world.sync_bodies_in_group(Vec::new(), "left", |_| None));
+        assert_eq!(query(2.0), 0);
+        assert_eq!(query(4.0), right);
+        assert!(world.sync_bodies(Vec::new(), |_| None));
+        assert_eq!(world.body_by_id("marker"), 0);
+        assert_eq!(world.body_by_id_in_group("marker", "right"), right);
+    }
+
+    #[test]
+    fn grouped_joints_use_local_endpoints_and_keep_their_handles() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let bodies = [body("rack", "fixed", 0.0), body("panel", "dynamic", 1.0)];
+        let latch = PhysicsJointSpec {
+            id: "latch".into(),
+            kind: "fixed".into(),
+            first: "rack".into(),
+            second: "panel".into(),
+            first_anchor: Point3D::default(),
+            second_anchor: Point3D::new(-1.0, 0.0, 0.0),
+            first_rotation: Vector3D::default(),
+            second_rotation: Vector3D::default(),
+            min: None,
+            max: None,
+        };
+        for group in ["one", "two"] {
+            assert!(
+                world.sync_scene_in_group(bodies.to_vec(), vec![latch.clone()], group, |_| None)
+            );
+        }
+        let first = world.joint_by_id_in_group("latch", "one");
+        let second = world.joint_by_id_in_group("latch", "two");
+        assert!(first > 0 && second > first);
+        assert!(!world.sync_scene_in_group(
+            vec![bodies[1].clone()],
+            vec![latch.clone()],
+            "one",
+            |_| None
+        ));
+        assert!(world.sync_scene_in_group(
+            bodies.into_iter().rev().collect(),
+            vec![latch],
+            "one",
+            |_| None
+        ));
+        assert_eq!(world.joint_by_id_in_group("latch", "one"), first);
+        assert!(world.sync_scene_in_group(Vec::new(), Vec::new(), "one", |_| None));
+        assert_eq!(world.joint_by_id_in_group("latch", "one"), 0);
+        assert_eq!(world.joint_by_id_in_group("latch", "two"), second);
     }
 
     #[test]

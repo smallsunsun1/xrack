@@ -272,7 +272,7 @@ rust_bindgen(
         "--allowlist-type",
         "XrackMediaApi|XrackVoiceOpen|AVStream|AVProgram|AVInputFormat|AVIOContext|AVIOInterruptCB|AVSampleFormat|SwsFlags",
         "--allowlist-function",
-        "xrack_media_api_v3|xrack_media_install_mobile_tls|xrack_android_verify_media_tls",
+        "xrack_media_api_v3|xrack_hdr_to_srgb_v1|xrack_media_install_mobile_tls|xrack_android_verify_media_tls",
         "--no-include-path-detection",
         "--no-layout-tests",
         "--no-doc-comments",
@@ -321,6 +321,7 @@ VOICE_SRCS = [
     "src/lib.rs",
     "src/sound.rs",
     "src/voice.rs",
+    "src/voice/recording.rs",
 ]
 
 FFMPEG_SRCS = [
@@ -333,6 +334,7 @@ FFMPEG_SRCS = [
 VOICE_DEPS = [
     ":xrack_audio_sys",
     "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:tempfile",
     "@crates//:tokio",
 ]
 
@@ -382,6 +384,7 @@ rust_library(
             ":xrack_ffmpeg_sys",
             "//crates/xrack-runtime:xrack_runtime",
             "@crates//:libloading",
+            "@crates//:tempfile",
             "@crates//:tokio",
             "@rules_rust//rust/runfiles",
         ],
@@ -408,7 +411,7 @@ rust_test(
         "@platforms//os:linux": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    deps = VOICE_DEPS + ["@crates//:tempfile"],
+    deps = VOICE_DEPS,
 )
 
 cc_binary(
@@ -450,6 +453,7 @@ rust_test(
     name = "media_test",
     size = "small",
     compile_data = glob([
+        "tests/*.mov",
         "tests/*.mp4",
         "tests/hls/**",
     ]),
@@ -460,6 +464,14 @@ rust_test(
     env = {"XRACK_MEDIA_TEST_AUDIO": "1"},
     rustc_env = {"XRACK_MEDIA_RUNFILE": "$(rlocationpath :native_payload)"},
     tags = ["manual"],
+)
+
+exports_files(
+    ["tests/hevc-hlg.mov"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//examples/mobile-video-picker:__pkg__",
+    ],
 )
 
 exports_files(

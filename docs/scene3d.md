@@ -101,6 +101,7 @@ The `play_*` target in the following table can be started `bazel run //examples/
 | Group transformation, cancellation, undo and redo following the box | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
 | Target with a name, automatic and custom lens, or check the lens for the preview scene tree **View through camera** | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
 | Smoothly switch direction with perspective cubes, zoom in the image and cursor fixed points under a positive and peri-view lens | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
+| Raycast suspension, ordered timing gates and a live 2D contact panel | [Rover Relay](../examples/relay-outpost/rover-relay.xr) | `play_rover_relay` |
 | Third person called camera shielding, camera relative movement and physical sensing endpoints. | [Relay Outpost](../examples/relay-outpost/outpost.xr) | `bazel run //examples/relay-outpost:play` |
 | Query for world encirclement boxes of specified sub-trees and automap them | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
 | Read and save node world position and convert local coordinates | [node_world_pose.xr](../examples/puzzle3d/node_world_pose.xr) | VS Code Preview |

@@ -8014,6 +8014,48 @@ fn swipe_delegate_paints_only_the_exposed_part_of_the_action_panel() {
     let settled = renderer.snapshot(&scene, 560, 370, 1.0, &input).unwrap();
     assert_eq!(settled.pixel(right - 60, y), Some([0x35, 0x5b, 0x50, 255]));
     assert!(settled.layout.at_path(&panel).unwrap().enabled);
+
+    assert!(ui.control_at(
+        &scene,
+        &path,
+        ControlAction::SwipeDelegate(SwipeSide::Closed)
+    ));
+    ui.set_full_swipe_enabled(true);
+    let (scene, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
+    let start = Point {
+        x: bounds.x + bounds.width - 36.0,
+        ..start
+    };
+    let moved = Point {
+        x: start.x - bounds.width * 0.84,
+        ..start
+    };
+    let now = now + Duration::from_millis(100);
+    assert!(input.begin_scroll_gesture(&scene, &layout, start, now, ScrollGestureKind::Touch));
+    assert!(input.move_scroll_gesture(&scene, &layout, moved, now + Duration::from_millis(20)));
+    let preview = renderer.snapshot(&scene, 560, 370, 1.0, &input).unwrap();
+    assert_eq!(preview.pixel(right - 200, y), Some([0x35, 0x5b, 0x50, 255]));
+    assert!(!preview.layout.at_path(&panel).unwrap().enabled);
+    let full = input
+        .end_scroll_gesture(
+            &scene,
+            &preview.layout,
+            moved,
+            now + Duration::from_millis(40),
+        )
+        .control
+        .unwrap();
+    assert_eq!(
+        full.action,
+        ControlAction::FullSwipe {
+            side: SwipeSide::Right,
+            from: SwipeSide::Closed
+        }
+    );
+    assert!(ui.control_at(&scene, &full.path, full.action));
+    let (scene, _) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
+    let settled = renderer.snapshot(&scene, 560, 370, 1.0, &input).unwrap();
+    assert_eq!(settled.pixel(right - 200, y), Some([0x26, 0x37, 0x50, 255]));
 }
 
 #[test]

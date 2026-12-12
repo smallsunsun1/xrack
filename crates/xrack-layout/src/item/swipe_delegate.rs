@@ -6,6 +6,7 @@ use xrack_runtime::{ControlAction, Node, RowKey, SwipeSide};
 pub struct SwipeDelegateGeometry {
     bounds: Rect,
     widths: [f32; 2],
+    full_swipe: [bool; 2],
     pub side: SwipeSide,
     offset: f32,
     preview: bool,
@@ -32,6 +33,8 @@ impl SwipeDelegateGeometry {
         let mut geometry = Self {
             bounds,
             widths,
+            full_swipe: [SwipeSide::Left, SwipeSide::Right]
+                .map(|side| node.allows_full_swipe(side)),
             side: SwipeSide::Closed,
             offset: 0.0,
             preview: false,
@@ -87,8 +90,31 @@ impl SwipeDelegateGeometry {
     }
 
     pub(crate) fn set_preview(&mut self, offset: f32) {
-        self.offset = offset.clamp(-self.widths[1], self.widths[0]);
+        self.offset = self.clamp_offset(offset);
         self.preview = true;
+    }
+
+    fn clamp_offset(&self, offset: f32) -> f32 {
+        let [left, right] = std::array::from_fn(|index| {
+            if self.full_swipe[index] && self.widths[index] > 0.0 {
+                self.bounds.width
+            } else {
+                self.widths[index]
+            }
+        });
+        offset.clamp(-right, left)
+    }
+
+    fn full_swipe_action(&self, start: f32, offset: f32) -> Option<SwipeSide> {
+        let index = usize::from(offset < 0.0);
+        if !self.full_swipe[index] || self.widths[index] <= 0.0 {
+            return None;
+        }
+        let extent = self.bounds.width;
+        let threshold = (extent * 0.75).max(self.widths[index] + 12.0);
+        let outward_travel = (offset - start) * offset.signum();
+        (offset.abs() >= threshold && outward_travel >= (extent * 0.1).min(24.0))
+            .then_some([SwipeSide::Left, SwipeSide::Right][index])
     }
 
     pub(crate) fn region(&self, kind: ItemKind) -> Region {
@@ -104,7 +130,7 @@ impl SwipeDelegateGeometry {
             ),
             ItemKind::SwipeLeft => (
                 Rect {
-                    width: self.widths[0],
+                    width: self.widths[0].max(self.offset),
                     ..bounds
                 },
                 Rect {
@@ -115,10 +141,11 @@ impl SwipeDelegateGeometry {
             ),
             ItemKind::SwipeRight => {
                 let right = bounds.x + bounds.width;
+                let width = self.widths[1].max(-self.offset);
                 (
                     Rect {
-                        x: right - self.widths[1],
-                        width: self.widths[1],
+                        x: right - width,
+                        width,
                         ..bounds
                     },
                     Rect {
@@ -166,8 +193,8 @@ impl SwipeDrag {
     }
 
     fn offset_at(&self, point: Point) -> f32 {
-        (self.geometry.position(self.geometry.side) + point.x - self.start.x)
-            .clamp(-self.geometry.widths[1], self.geometry.widths[0])
+        self.geometry
+            .clamp_offset(self.geometry.position(self.geometry.side) + point.x - self.start.x)
     }
 
     pub(crate) fn accepts_direction(&self, point: Point) -> bool {
@@ -182,6 +209,7 @@ impl SwipeDrag {
             && row == self.target.row_key
             && self.geometry.bounds == geometry.bounds
             && self.geometry.widths == geometry.widths
+            && self.geometry.full_swipe == geometry.full_swipe
     }
 
     fn is_current(&self, scene: &Node, layout: &LayoutNode) -> bool {
@@ -226,8 +254,38 @@ impl SwipeDrag {
         Some((&self.target.path, self.target.row_key, self.offset?))
     }
 
-    pub(crate) fn finish(&self, scene: &Node, layout: &LayoutNode) -> Option<ControlInput> {
-        let offset = self.offset?;
+    pub(crate) fn finish(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        release: Point,
+    ) -> Option<ControlInput> {
+        let preview = self.offset?;
+        if !self.is_current(scene, layout) {
+            return None;
+        }
+        let offset = if self.geometry.full_swipe.contains(&true) {
+            // The release can land inside the threshold without one last move event.
+            self.offset_at(
+                layout
+                    .at_path(&self.target.path)?
+                    .map_from_window(release)?,
+            )
+        } else {
+            preview
+        };
+        if let Some(side) = self
+            .geometry
+            .full_swipe_action(self.geometry.position(self.geometry.side), offset)
+        {
+            return Some(ControlInput {
+                path: self.target.path.clone(),
+                action: ControlAction::FullSwipe {
+                    side,
+                    from: self.initial,
+                },
+            });
+        }
         let side = if offset > 0.0 && offset >= self.geometry.widths[0] * 0.5 {
             SwipeSide::Left
         } else if offset < 0.0 && -offset >= self.geometry.widths[1] * 0.5 {
@@ -235,7 +293,7 @@ impl SwipeDrag {
         } else {
             SwipeSide::Closed
         };
-        (side != self.initial && self.is_current(scene, layout)).then(|| ControlInput {
+        (side != self.initial).then(|| ControlInput {
             path: self.target.path.clone(),
             action: ControlAction::SwipeDelegate(side),
         })

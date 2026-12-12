@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "source": "puzzle.xr",
+  "component": "Puzzle3D",
+  "viewport": [830, 560],
+  "steps": [
+    {"type": "expect_property", "name": "yaw", "value": 24.0},
+    {"type": "expect_property", "name": "pitch", "value": 24.0},
+    {"type": "pointer_event", "contact": 1, "device": "mouse", "phase": "down", "at": [300, 250]},
+    {"type": "pointer_event", "contact": 1, "device": "mouse", "phase": "move", "at": [350, 275]},
+    {"type": "expect_property", "name": "yaw", "value": 5.0},
+    {"type": "expect_property", "name": "pitch", "value": 32.0},
+    {"type": "pointer_event", "contact": 1, "device": "mouse", "phase": "up", "at": [350, 275]},
+    {"type": "expect_property", "name": "selected", "value": ""}
+  ]
+}

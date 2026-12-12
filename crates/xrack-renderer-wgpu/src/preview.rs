@@ -1,11 +1,9 @@
 //! Interactive offscreen scenes for editor previews.
 mod gamepad;
-pub use crate::preview_pointer::Contact as PointerContact;
 use crate::{
     EmbeddedEditor, EmbeddedEditorAction, EmbeddedKeyboard, EmbeddedKeyboardRequest,
     EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, PointerCaret,
     Renderer, TextSystem, TouchSelectionDrag,
-    preview_pointer::{Captures, Context as PointerContext},
 };
 pub use gamepad::GamepadInput;
 use std::{
@@ -13,6 +11,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+pub use xrack_layout::DirectPointerContact as PointerContact;
 use xrack_layout::{
     ActivationKey, ButtonClick, ChoiceKey, ControlInput, DragUpdate, EditAction, EditSource,
     FileDragInput, FocusObservers, HoverObservers, Interaction, LayoutNode, LayoutObservers,
@@ -23,6 +22,7 @@ use xrack_layout::{
     WindowStackBack,
     scale_rotate_gestures::{self, TouchPhase},
 };
+use xrack_layout::{DirectPointerCaptures as Captures, DirectPointerContext as PointerContext};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, ControlAction, DragAction, EventResult, FocusRequests, ImagePlaybackQueue,
@@ -120,6 +120,7 @@ pub struct PreviewScene {
     system_layout_direction: xrack_runtime::LayoutDirection,
     content_insets: [f32; 4],
     embedded_keyboard_visible: bool,
+    window_geometry: xrack_runtime::WindowGeometry,
     viewport_camera: Option<ViewportCameraOverride>,
     frame_cache: xrack_layout::FrameCache,
     png: Vec<u8>,
@@ -154,7 +155,10 @@ pub struct PreviewScene {
 }
 
 impl PreviewScene {
-    pub fn new(component: Box<dyn Component>) -> Self {
+    pub fn new(mut component: Box<dyn Component>) -> Self {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            component.publish_application_state(xrack_runtime::ApplicationState::Active, false);
+        }
         let window_status = xrack_runtime::WindowStatus {
             active: true,
             minimized: Some(false),
@@ -189,6 +193,7 @@ impl PreviewScene {
             system_layout_direction: xrack_runtime::LayoutDirection::LeftToRight,
             content_insets: [0.0; 4],
             embedded_keyboard_visible: false,
+            window_geometry: xrack_runtime::WindowGeometry::default(),
             viewport_camera: None,
             frame_cache: xrack_layout::FrameCache::default(),
             png: Vec::new(),
@@ -1837,7 +1842,9 @@ impl PreviewScene {
             scene,
             layout,
         };
-        self.direct_pointers.begin(&mut context, contact, point) || captured
+        self.direct_pointers
+            .begin(&mut context, contact, point, Instant::now())
+            || captured
     }
 
     pub(crate) fn touch_scroll_axes(&self, id: u64) -> Option<[bool; 2]> {
@@ -2017,7 +2024,7 @@ impl PreviewScene {
                 layout,
             };
             self.direct_pointers
-                .click(&mut context, &target, contact, point);
+                .click(&mut context, &target, contact, point, Instant::now());
             if contact.primary && contact.event.is_touch {
                 self.note_text_editor_tap(point);
             }
@@ -4087,23 +4094,35 @@ impl PreviewScene {
     }
 
     fn prepare_frame(&mut self, renderer: &mut Renderer, animated: bool) -> PreparedFrame {
-        let scene = self.scene(animated);
-        let dimension = |name, default| {
-            scene
-                .length(name)
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .unwrap_or(default)
-                .ceil()
-                .clamp(1.0, 2048.0) as u32
-        };
+        let mut intrinsic_scene = None;
         let size = self.embedded_viewport.unwrap_or_else(|| {
-            Size::new(
-                dimension("width", 640.0) as f32,
-                dimension("height", 480.0) as f32,
-            )
+            let scene = self.scene(animated);
+            let dimension = |name, default| {
+                scene
+                    .length(name)
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(default)
+                    .ceil()
+                    .clamp(1.0, 2048.0) as f32
+            };
+            let size = Size::new(dimension("width", 640.0), dimension("height", 480.0));
+            intrinsic_scene = Some(scene);
+            size
         });
-        let (insets, floating, docked) =
-            resolve_embedded_geometry(size, self.embedded_insets, self.embedded_keyboard);
+        let (geometry, floating, docked) = xrack_layout::resolve_window_geometry(
+            size,
+            self.embedded_insets,
+            self.embedded_keyboard,
+        );
+        if self.window_geometry != geometry {
+            self.window_geometry = geometry;
+            self.component.publish_window_geometry(geometry);
+            if self.component.scene_dirty() {
+                intrinsic_scene = None;
+            }
+        }
+        let scene = intrinsic_scene.unwrap_or_else(|| self.scene(animated));
+        let insets = geometry.content_insets.map(|inset| inset as f32);
         let resized = self
             .frame
             .as_ref()
@@ -4840,40 +4859,6 @@ fn embedded_text_offsets(text: &str, positions: [usize; 2]) -> Option<[usize; 2]
         (utf16 == position).then_some(text.len())
     };
     Some([byte(positions[0])?, byte(positions[1])?])
-}
-
-fn resolve_embedded_geometry(
-    size: Size,
-    [left, top, right, bottom]: [f32; 4],
-    keyboard: Option<Rect>,
-) -> ([f32; 4], Option<Rect>, bool) {
-    let left = left.min(size.width);
-    let top = top.min(size.height);
-    let right = right.min(size.width - left);
-    let bottom = bottom.min(size.height - top);
-    let mut insets = [left, top, right, bottom];
-    let safe = Rect::new(
-        left,
-        top,
-        size.width - left - right,
-        size.height - top - bottom,
-    );
-    let Some(keyboard) = keyboard
-        .map(|rect| rect.intersect(safe))
-        .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
-    else {
-        return (insets, None, false);
-    };
-    // A keyboard that spans this view's safe content can reserve its bottom edge.
-    // Partial overlap stays in view coordinates for the focused editor and popups.
-    if keyboard.width >= safe.width - 1.0
-        && keyboard.y + keyboard.height >= safe.y + safe.height - 1.0
-    {
-        insets[3] = size.height - keyboard.y;
-        (insets, None, true)
-    } else {
-        (insets, Some(keyboard), false)
-    }
 }
 
 impl Drop for PreviewScene {

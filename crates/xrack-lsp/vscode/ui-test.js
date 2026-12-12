@@ -10,15 +10,15 @@ function registerUiTests(context) {
         if (document?.uri.scheme !== 'file'
             || !/\.(xrtest|xr)$/i.test(document.fileName)) {
             void vscode.window.showInformationMessage('Open an .xrtest or .xr test file.');
-            return;
+            return false;
         }
-        if (document.isDirty && !await document.save()) return;
+        if (document.isDirty && !await document.save()) return false;
         const file = document.uri.fsPath;
         const compiler = compilerFor(context, document, findCheckout(path.dirname(file)));
         output.clear();
         output.appendLine(file);
         output.show(true);
-        await new Promise(resolve => {
+        return new Promise(resolve => {
             execFile(compiler, ['--emit', 'ui-test', file], {
                 cwd: path.dirname(file),
                 windowsHide: true,
@@ -33,7 +33,7 @@ function registerUiTests(context) {
                 } else {
                     void vscode.window.showInformationMessage('XRack UI test passed.');
                 }
-                resolve();
+                resolve(!error);
             });
         });
     }));

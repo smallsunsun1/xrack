@@ -15,6 +15,8 @@ pub(super) mod directory;
 #[cfg(target_os = "android")]
 pub(super) mod document_open;
 #[cfg(target_os = "android")]
+pub(super) mod downloads;
+#[cfg(target_os = "android")]
 pub(super) mod emoji;
 #[cfg(target_os = "android")]
 pub(super) mod file_drag;
@@ -34,6 +36,8 @@ pub(super) mod native_dialog;
 pub(super) mod network;
 #[cfg(target_os = "android")]
 pub(super) mod notifications;
+#[cfg(target_os = "android")]
+pub(super) mod open_document;
 #[cfg(target_os = "android")]
 pub(super) mod power;
 #[cfg(target_os = "android")]

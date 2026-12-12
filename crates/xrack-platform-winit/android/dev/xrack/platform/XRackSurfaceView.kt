@@ -132,6 +132,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private var geometryDirty = true
     private val appearance = XRackAppearanceObserver(this) { invalidateAppearance() }
     private var appearanceDirty = true
+    private var applicationLifecycle: XRackApplicationLifecycle? = null
     private data class ContentMeasure(val widthSpec: Int, val heightSpec: Int, val width: Int, val height: Int)
     private var contentMeasure: ContentMeasure? = null
     private var contentMeasureStyle: Pair<XRackSystemAppearance, FloatArray?>? = null
@@ -247,6 +248,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         val next = nativeOpen(module.absolutePath, exportedComponent, restoring, preferredLocaleTags(context))
         closeComponent()
         handle = next
+        applicationLifecycle?.state?.value?.let { publishApplicationState(it, notify = false) }
         if (sizeToContent) requestLayout()
         val frame = holder.surfaceFrame
         if (holder.surface.isValid && frame.width() > 0 && frame.height() > 0) {
@@ -501,6 +503,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         webViews.toList().forEach(XRackAnchoredWebView::close)
         clearScreenAwakeRequests()
         detachSurface()
+        editor.sync(null)
         if (handle != 0L) {
             nativeClose(handle)
             handle = 0
@@ -544,9 +547,18 @@ class XRackSurfaceView @JvmOverloads constructor(
         viewTreeObserver.addOnGlobalLayoutListener(geometryListener)
         imeInsets.attach()
         requestApplyInsets()
+        context.xrackHostActivity()?.takeUnless { it.isDestroyed }?.let { activity ->
+            val lifecycle = XRackApplicationLifecycle(activity)
+            applicationLifecycle = lifecycle
+            lifecycle.onStateChanged = { publishApplicationState(it) }
+            publishApplicationState(lifecycle.state.value, notify = false)
+        }
     }
 
     override fun onDetachedFromWindow() {
+        applicationLifecycle?.close()
+        applicationLifecycle = null
+        publishApplicationState(XRackApplicationState.Background, notify = false)
         imeInsets.detach()
         nativeDialogs.cancel()
         context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
@@ -611,9 +623,16 @@ class XRackSurfaceView @JvmOverloads constructor(
             clearHardwareKeys()
             finishTouchStream()
             textEditing.dismiss()
-            editor.sync(null)
+            editor.pauseInput()
             publishBackMode(0)
         }
+    }
+
+    private fun publishApplicationState(state: XRackApplicationState, notify: Boolean = true) {
+        val token = handle
+        if (token == 0L) return
+        nativeApplicationState(token, state.ordinal, notify)
+        if (handle == token) scheduleFrame()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -636,9 +655,7 @@ class XRackSurfaceView @JvmOverloads constructor(
             }
             return held == true
         }
-        if ((!pressed && held == null) || (pressed && editor.composing && !KeyEvent.isModifierKey(event.keyCode))) {
-            return held == true
-        }
+        if (!pressed && held == null) return false
 
         val raw = event.unicodeChar
         val accent = raw and KeyCharacterMap.COMBINING_ACCENT != 0
@@ -650,6 +667,12 @@ class XRackSurfaceView @JvmOverloads constructor(
         if (!pressed && accent) return held == true
         val base = printableCharacter(event.getUnicodeChar(0))
         val key = namedHardwareKey(event.keyCode) ?: base ?: return held == true
+        val token = handle
+        // dispatchKeyEvent receives the keys that Android's input method left unhandled.
+        if (pressed && !KeyEvent.isModifierKey(event.keyCode) && !editor.finishCompositionForHardwareKey()) {
+            if (token == handle && surfaceAttached && hasWindowFocus()) pressedHardwareKeys[id] = true
+            return true
+        }
         val text = if (pressed && !event.isMetaPressed && (!event.isCtrlPressed || event.isAltPressed)) {
             val printable = printableCharacter(raw)
             if (printable != null && (!event.isAltPressed || printable != base)) {
@@ -659,7 +682,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         val modifiers = (if (event.isShiftPressed) 1 else 0) or
             (if (event.isCtrlPressed) 2 else 0) or (if (event.isAltPressed) 4 else 0) or
             (if (event.isMetaPressed) 8 else 0)
-        val handled = nativeKey(handle, key, text, modifiers, pressed, event.repeatCount > 0)
+        val handled = nativeKey(token, key, text, modifiers, pressed, event.repeatCount > 0)
         if (pressed) pressedHardwareKeys[id] = held == true || handled
         scheduleFrame()
         return if (pressed) held == true || handled else held == true
@@ -866,7 +889,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         if (token == handle && surfaceAttached) {
             when (request) {
                 1 -> editor.dismissKeyboardForScroll()
-                2 -> editor.showKeyboardAfterScroll()
+                2 -> editor.showKeyboardForEditorTap()
             }
             if (scroll != null && parentScroll === scroll) {
                 when (phase) {
@@ -1070,7 +1093,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         surfaceAttached = false
         geometryDirty = true
         appearanceDirty = true
-        editor.sync(null)
+        editor.pauseInput()
         finishTouchStream()
         publishBackMode(0)
     }
@@ -1163,6 +1186,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeBackGesture(handle: Long, phase: Int)
     private external fun nativeHandleBack(handle: Long): Boolean
     private external fun nativeFocus(handle: Long, focused: Boolean)
+    private external fun nativeApplicationState(handle: Long, state: Int, notify: Boolean)
     private external fun nativeResetAccessibility(handle: Long)
     private external fun nativePublishAccessibility(handle: Long)
     private external fun nativeAccessibilityAction(handle: Long, id: Int, code: Int, value: String?, progress: Float): Boolean

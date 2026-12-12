@@ -330,6 +330,9 @@ impl PhysicsDeclarations {
                 kind: kind.to_owned(),
                 position: initial,
                 rotation,
+                orientation: None,
+                collision: None,
+                axis_locks: None,
                 shapes,
                 // Mass changes have a separate update plan for a retained body.
                 mass: 1.0,

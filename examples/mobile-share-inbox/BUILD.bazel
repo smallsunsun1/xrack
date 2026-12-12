@@ -1,0 +1,34 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(["inbox.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+
+xr_ui_library(name = "inbox_ui", src = "inbox.xr")
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_share_inbox",
+    android_manifest = "AndroidManifest.xml",
+    display_name = "XRack Share Inbox",
+    ios_bundle_id = "dev.xrack.mobile-share-inbox",
+    deps = [
+        ":inbox_ui",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:tokio",
+    ],
+)
+
+py_test(
+    name = "android_inbox_test",
+    size = "medium",
+    srcs = ["android_inbox_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "android_inbox_test.py",
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

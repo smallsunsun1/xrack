@@ -51,3 +51,28 @@ pub(crate) fn copy(
     })?;
     Ok(OpenedDocuments::new(directory, paths, shared_text))
 }
+
+pub(crate) fn save(
+    app: &AndroidApp,
+    intent: &Documents,
+    limit: u64,
+) -> Result<crate::ReceivedShare, String> {
+    let root = app
+        .internal_data_path()
+        .ok_or("Android application storage is unavailable")?;
+    let limit = i64::try_from(limit).map_err(|_| "The document byte limit is out of range.")?;
+    let id = super::directory::with_activity(app, |env, activity| {
+        let result = env
+            .call_method(
+                activity,
+                jni_str!("saveXrackOpenedContent"),
+                jni_sig!("(Landroid/content/Intent;J)Ljava/lang/String;"),
+                &[JValue::Object(intent), JValue::Long(limit)],
+            )?
+            .l()?;
+        env.cast_local::<JString>(result)?.try_to_string(env)
+    })?;
+    crate::ShareInbox::in_container(&root)
+        .delivery(&id)
+        .map_err(|error| error.to_string())
+}

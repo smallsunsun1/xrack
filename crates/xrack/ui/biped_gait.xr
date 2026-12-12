@@ -1,0 +1,353 @@
+import { FootContact2D, FootContact3D, FootPlant3D, FootPlantState } from "foot_plant.xr";
+
+struct GaitFrame3D {
+    world: physicsworld3d, anchor: point3d, up: vector3d, forward: vector3d, lateral: vector3d,
+    stride: float, width: float, lift: float, stance-fraction: float,
+    probe-above: float, probe-below: float, sole-offset: float, ground-mask: int, ignore-body: int,
+}
+
+component GaitFoot3D inherits Rectangle {
+    in property <GaitFrame3D> gait;
+    in property <float> side;
+    out property <FootContact3D> contact <- foot.contact;
+
+    private property <point3d> target;
+    private property <point3d> lift-off;
+
+    visible: false;
+
+    foot := FootPlant3D {
+        world <- root.gait.world;
+        target <- root.target;
+        up <- root.gait.up;
+        probe-above <- root.gait.probe-above;
+        probe-below <- root.gait.probe-below;
+        sole-offset <- root.gait.sole-offset;
+        ground-mask <- root.gait.ground-mask;
+        ignore-body <- root.gait.ignore-body;
+    }
+
+    pure function landing(lead: float) -> point3d {
+        let gait = root.gait;
+        let along = gait.stride * lead;
+        let across = gait.width * root.side / 2;
+        Point3D.new(
+            gait.anchor.x + gait.forward.x * along + gait.lateral.x * across,
+            gait.anchor.y + gait.forward.y * along + gait.lateral.y * across,
+            gait.anchor.z + gait.forward.z * along + gait.lateral.z * across,
+        )
+    }
+
+    pure function ankle(at: point3d) -> point3d {
+        let hit = foot.surface(at);
+        let normal = hit.normal;
+        let sole = root.gait.sole-offset;
+        hit.body > 0 ? Point3D.new(hit.position.x + normal.x * sole,
+            hit.position.y + normal.y * sole, hit.position.z + normal.z * sole) : at
+    }
+
+    pure function swing(phase: float) -> point3d {
+        let gait = root.gait;
+        let progress = (phase - gait.stance-fraction) / (1 - gait.stance-fraction);
+        let blend = progress * progress * (3 - 2 * progress);
+        let lift = gait.lift * Math.sin(progress * Math.pi);
+        let to = root.ankle(root.landing(1 - phase + gait.stance-fraction / 2));
+        let from = root.lift-off;
+        Point3D.new(
+            from.x + (to.x - from.x) * blend + gait.up.x * lift,
+            from.y + (to.y - from.y) * blend + gait.up.y * lift,
+            from.z + (to.z - from.z) * blend + gait.up.z * lift,
+        )
+    }
+
+    callback advance(phase: float, wrapped: bool) => {
+        if phase < root.gait.stance-fraction {
+            if wrapped { foot.step(false); }
+            root.target = root.landing(root.gait.stance-fraction / 2 - phase);
+            foot.step(true);
+        } else {
+            if foot.contact.state != FootPlantState::Swing || wrapped { root.lift-off = foot.contact.position; }
+            root.target = root.swing(phase);
+            foot.step(false);
+        }
+    }
+
+    callback refresh() => { foot.step(foot.contact.state != FootPlantState::Swing); }
+
+    callback release() => {
+        root.target = root.landing(0);
+        foot.step(false);
+        root.lift-off = foot.contact.position;
+    }
+
+    callback settle(reset: bool) => {
+        root.target = root.landing(0);
+        if reset || foot.contact.state == FootPlantState::Lost { foot.step(false); }
+        foot.step(true);
+        root.lift-off = foot.contact.position;
+    }
+}
+
+export component BipedGait3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point3d> anchor;
+    in property <vector3d> forward: Vector3D.new(1, 0, 0);
+    in property <vector3d> up: Vector3D.new(0, 1, 0);
+    in property <float> stride: 0.8;
+    in property <float> step-width: 0.24;
+    in property <float> step-lift: 0.14;
+    in property <float> stance-fraction: 0.60;
+    in property <float> probe-above: 0.30;
+    in property <float> probe-below: 0.44;
+    in property <float> sole-offset: 0;
+    in property <int> ground-mask: 4294967295;
+    in property <int> ignore-body: 0;
+
+    out property <float> phase: 0;
+    out property <FootContact3D> left <- left-foot.contact;
+    out property <FootContact3D> right <- right-foot.contact;
+
+    private property <bool> initialized: false;
+    private property <float> up-length <- root.magnitude(root.up);
+    private property <vector3d> basis-up <- root.unit(root.up, root.up-length, Vector3D.new(0, 1, 0));
+    private property <vector3d> projected <- root.off-axis(root.forward, root.basis-up);
+    private property <float> forward-length <- root.magnitude(root.projected);
+    private property <vector3d> basis-forward <- root.unit(root.projected, root.forward-length, Vector3D.new(1, 0, 0));
+    private property <GaitFrame3D> frame <- GaitFrame3D {
+        world: root.world, anchor: root.anchor, up: root.basis-up, forward: root.basis-forward,
+        lateral: Vector3D.cross(root.basis-forward, root.basis-up), stride: root.stride,
+        width: root.step-width, lift: root.step-lift, stance-fraction: root.stance-fraction,
+        probe-above: root.probe-above, probe-below: root.probe-below, sole-offset: root.sole-offset,
+        ground-mask: root.ground-mask, ignore-body: root.ignore-body,
+    };
+    private property <bool> usable <- root.up-length > 0 && Math.is-finite(root.up-length)
+        && root.forward-length > 0 && Math.is-finite(root.forward-length)
+        && Math.is-finite(root.anchor.x) && Math.is-finite(root.anchor.y) && Math.is-finite(root.anchor.z)
+        && Math.is-finite(root.stride) && root.step-width >= 0 && Math.is-finite(root.step-width)
+        && root.step-lift >= 0 && Math.is-finite(root.step-lift)
+        && root.stance-fraction > 0 && root.stance-fraction < 1;
+
+    visible: false;
+
+    left-foot := GaitFoot3D { gait <- root.frame; side: -1; }
+    right-foot := GaitFoot3D { gait <- root.frame; side: 1; }
+
+    pure function magnitude(axis: vector3d) -> float {
+        Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
+    }
+
+    pure function unit(axis: vector3d, length: float, fallback: vector3d) -> vector3d {
+        length > 0 && Math.is-finite(length) ? Vector3D.new(axis.x / length, axis.y / length, axis.z / length)
+            : fallback
+    }
+
+    pure function off-axis(axis: vector3d, normal: vector3d) -> vector3d {
+        let along = Vector3D.dot(axis, normal);
+        Vector3D.new(axis.x - normal.x * along, axis.y - normal.y * along, axis.z - normal.z * along)
+    }
+
+    callback place(reset: bool) => {
+        left-foot.settle(reset);
+        right-foot.settle(reset);
+        root.phase = 0;
+        root.initialized = true;
+    }
+
+    callback reset() => { if root.usable { root.place(true); } }
+    callback settle() => { if root.usable { root.place(!root.initialized); } }
+
+    callback release() => {
+        left-foot.release();
+        right-foot.release();
+        root.phase = 0;
+        root.initialized = false;
+    }
+
+    pure function travel(delta: vector3d) -> float {
+        root.usable ? Vector3D.dot(delta, root.basis-forward) : 0
+    }
+
+    callback advance(cycles: float) -> bool => {
+        let valid = root.usable && Math.is-finite(cycles) && cycles >= 0;
+        if valid {
+            if !root.initialized { root.place(true); }
+            let from = root.phase;
+            let other = Math.mod(from + 0.5, 1);
+            let step = Math.mod(cycles, 1);
+            let next = Math.mod(from + step, 1);
+            if cycles > 0 {
+                left-foot.advance(next, cycles >= 1 - from);
+                right-foot.advance(Math.mod(other + step, 1), cycles >= 1 - other);
+                root.phase = next;
+            } else {
+                left-foot.refresh();
+                right-foot.refresh();
+            }
+        }
+        valid
+    }
+}
+
+export component BipedGait2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point2d> anchor;
+    in property <vector2d> forward: Vector2D.new(1px, 0px);
+    in property <length> stride: 80px;
+    in property <length> step-lift: 14px;
+    in property <float> stance-fraction: 0.60;
+    in property <length> probe-above: 30px;
+    in property <length> probe-below: 44px;
+    in property <length> sole-offset: 0px;
+    in property <int> ground-mask: 4294967295;
+    in property <int> ignore-body: 0;
+
+    out property <float> phase <- gait.phase;
+    out property <FootContact2D> left <- root.project(gait.left);
+    out property <FootContact2D> right <- root.project(gait.right);
+
+    visible: false;
+
+    gait := BipedGait3D {
+        world <- root.world;
+        anchor <- Point3D.new(root.anchor.x / 100px, root.anchor.y / 100px, 0);
+        forward <- Vector3D.new(root.forward.x / 1px, root.forward.y / 1px, 0);
+        up: Vector3D.new(0, -1, 0);
+        stride <- root.stride / 100px;
+        step-width: 0;
+        step-lift <- root.step-lift / 100px;
+        stance-fraction <- root.stance-fraction;
+        probe-above <- root.probe-above / 100px;
+        probe-below <- root.probe-below / 100px;
+        sole-offset <- root.sole-offset / 100px;
+        ground-mask <- root.ground-mask;
+        ignore-body <- root.ignore-body;
+    }
+
+    pure function project(contact: FootContact3D) -> FootContact2D {
+        FootContact2D {
+            state: contact.state, position: Point2D.new(contact.position.x * 100px, contact.position.y * 100px),
+            normal: Vector2D.new(contact.normal.x * 1px, contact.normal.y * 1px), support: contact.support,
+        }
+    }
+
+    callback reset() => { gait.reset(); }
+    callback settle() => { gait.settle(); }
+    callback advance(cycles: float) -> bool => { gait.advance(cycles) }
+}
+
+export component CharacterGait3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <bool> locomoting: true;
+    in property <point3d> anchor;
+    in property <vector3d> forward: Vector3D.new(1, 0, 0);
+    in property <vector3d> up: Vector3D.new(0, 1, 0);
+    in property <float> stride: 0.8;
+    in property <float> step-width: 0.24;
+    in property <float> step-lift: 0.14;
+    in property <float> min-travel: 0.0001;
+    in property <float> sole-offset: 0;
+    in property <int> ground-mask: 4294967295;
+    in property <int> ignore-body: 0;
+
+    out property <float> phase <- gait.phase;
+    out property <bool> walking: false;
+    out property <FootContact3D> left <- gait.left;
+    out property <FootContact3D> right <- gait.right;
+
+    private property <point3d> previous;
+    private property <bool> grounded-before: false;
+    private property <float> direction: 1;
+
+    visible: false;
+
+    gait := BipedGait3D {
+        world <- root.world;
+        anchor <- root.anchor;
+        forward <- root.forward;
+        up <- root.up;
+        stride <- root.stride * root.direction;
+        step-width <- root.step-width;
+        step-lift <- root.step-lift;
+        sole-offset <- root.sole-offset;
+        ground-mask <- root.ground-mask;
+        ignore-body <- root.ignore-body;
+    }
+
+    callback reset(grounded: bool) => {
+        root.previous = root.anchor;
+        root.grounded-before = grounded;
+        root.walking = false;
+        root.direction = 1;
+        if grounded { gait.reset(); }
+        else { gait.release(); }
+    }
+
+    callback observe(grounded: bool, carried: vector3d) => {
+        let anchor = root.anchor;
+        let delta = Vector3D.new(anchor.x - root.previous.x - carried.x,
+            anchor.y - root.previous.y - carried.y, anchor.z - root.previous.z - carried.z);
+        let distance = gait.travel(delta);
+        let valid = Math.is-finite(distance) && root.stride > 0 && Math.is-finite(root.stride)
+            && root.min-travel >= 0 && Math.is-finite(root.min-travel);
+        if !grounded || !root.grounded-before || !valid {
+            root.reset(grounded);
+        } else if root.locomoting && Math.abs(distance) > root.min-travel {
+            let next-direction = distance < 0 ? -1 : 1;
+            if next-direction != root.direction { gait.settle(); }
+            root.direction = next-direction;
+            root.walking = gait.advance(Math.abs(distance) / root.stride);
+        } else {
+            if root.walking { gait.settle(); }
+            else { gait.advance(0); }
+            root.walking = false;
+        }
+        root.previous = anchor;
+    }
+}
+
+export component CharacterGait2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <bool> locomoting: true;
+    in property <point2d> anchor;
+    in property <vector2d> forward: Vector2D.new(1px, 0px);
+    in property <length> stride: 80px;
+    in property <length> step-lift: 14px;
+    in property <length> min-travel: 0.01px;
+    in property <length> sole-offset: 0px;
+    in property <int> ground-mask: 4294967295;
+    in property <int> ignore-body: 0;
+
+    out property <float> phase <- gait.phase;
+    out property <bool> walking <- gait.walking;
+    out property <FootContact2D> left <- root.project(gait.left);
+    out property <FootContact2D> right <- root.project(gait.right);
+
+    visible: false;
+
+    gait := CharacterGait3D {
+        world <- root.world;
+        locomoting <- root.locomoting;
+        anchor <- Point3D.new(root.anchor.x / 100px, root.anchor.y / 100px, 0);
+        forward <- Vector3D.new(root.forward.x / 1px, root.forward.y / 1px, 0);
+        up: Vector3D.new(0, -1, 0);
+        stride <- root.stride / 100px;
+        step-width: 0;
+        step-lift <- root.step-lift / 100px;
+        min-travel <- root.min-travel / 100px;
+        sole-offset <- root.sole-offset / 100px;
+        ground-mask <- root.ground-mask;
+        ignore-body <- root.ignore-body;
+    }
+
+    pure function project(contact: FootContact3D) -> FootContact2D {
+        FootContact2D {
+            state: contact.state, position: Point2D.new(contact.position.x * 100px, contact.position.y * 100px),
+            normal: Vector2D.new(contact.normal.x * 1px, contact.normal.y * 1px), support: contact.support,
+        }
+    }
+
+    callback reset(grounded: bool) => { gait.reset(grounded); }
+    callback observe(grounded: bool, carried: vector2d) => {
+        gait.observe(grounded, Vector3D.new(carried.x / 100px, carried.y / 100px, 0));
+    }
+}

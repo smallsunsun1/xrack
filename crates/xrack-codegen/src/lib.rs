@@ -2273,6 +2273,7 @@ fn ty(t: &Type) -> TokenStream {
         Type::AccessibleLive => quote!(::xrack_runtime::AccessibleLive),
         Type::CursorShape => quote!(::xrack_runtime::CursorShape),
         Type::ColorScheme => quote!(::xrack_runtime::ColorScheme),
+        Type::ApplicationState => quote!(::xrack_runtime::ApplicationState),
         Type::SceneToneMap => quote!(::xrack_runtime::SceneToneMap),
         Type::FileDialogMode => quote!(::xrack_runtime::FileDialogMode),
         Type::MessageLevel => quote!(::xrack_runtime::MessageLevel),
@@ -3529,6 +3530,7 @@ struct Generator<'a> {
     entry_file: &'a str,
     with_fonts: bool,
     with_locale: bool,
+    with_appearance: bool,
     globals: &'a [OperationRef<'a>],
     has_translation_catalog: bool,
 }
@@ -4267,6 +4269,7 @@ impl<'a> Generator<'a> {
                 let source = self.visual_value(source, &self.visuals)?;
                 let slot = external_loader_slot(owner);
                 prepare.extend(quote! {
+                    self.__state.__visuals.#slot.inherit_system_appearance(&self.__state.__appearance);
                     let #registration = self.__state.__visuals.#slot.prepare_scene(&(#source));
                 });
             } else {
@@ -4553,7 +4556,11 @@ impl<'a> Generator<'a> {
                 return Err("mount requires a component handle result".into());
             };
             let handle = ident(&handle);
-            return Ok(quote!(#handle { id: #dynamic_children.mount_url(#source) }));
+            return Ok(quote!(#handle {
+                id: #dynamic_children.mount_url_with_system_appearance(
+                    #source, &#receiver.__state.__appearance
+                )
+            }));
         }
         if matches!(*verb, "mount" | "mount-async") {
             let fields = members.iter().map(|name| property_field("root", name));
@@ -4564,6 +4571,12 @@ impl<'a> Generator<'a> {
             let inputs = format_ident!("__Inputs_{}", rust_name(component));
             let globals = (!self.globals.is_empty()).then(|| quote!(__globals: __xr_globals,));
             let locale = self.with_locale.then(|| quote!(__locale: __xr_locale,));
+            let appearance = self
+                .with_appearance
+                .then(|| quote!(__appearance: __xr_appearance,));
+            let capture_appearance = self
+                .with_appearance
+                .then(|| quote!(let __xr_appearance = #receiver.__state.__appearance.clone();));
             let capture_globals = (!self.globals.is_empty())
                 .then(|| quote!(let __xr_globals = #receiver.__state.__globals.clone();));
             let capture_locale = self
@@ -4580,7 +4593,7 @@ impl<'a> Generator<'a> {
                         input.set_if_changed_by(#captures, |_, _| false);
                         input
                     }),)*
-                    #globals #locale ..::core::default::Default::default()
+                    #globals #locale #appearance ..::core::default::Default::default()
                 });
                 let weak = __xr_item.as_weak();
             };
@@ -4596,6 +4609,7 @@ impl<'a> Generator<'a> {
                 #(let #captures = #values;)*
                 #capture_globals
                 #capture_locale
+                #capture_appearance
                 #handle { id: #mount }
             }));
         }
@@ -4793,6 +4807,16 @@ impl<'a> Generator<'a> {
                     let directory = ::xrack_runtime::canvas_source_directory(#source, #absolute);
                     directory
                 })
+            }
+            "xr.system_color_scheme"
+            | "xr.system_layout_direction"
+            | "xr.system_increased_contrast"
+            | "xr.system_reduce_motion" => {
+                let property =
+                    xrack_syntax::builtins::SystemAppearanceProperty::from_operation(op.name())
+                        .ok_or("unknown system appearance operation")?;
+                let method = ident(property.name());
+                quote!(#receiver.__state.__appearance.#method())
             }
             "xr.locale" | "xr.format_number" | "xr.parse_number" => {
                 let catalog = if self.has_translation_catalog {
@@ -5475,6 +5499,18 @@ impl<'a> Generator<'a> {
                 let metric = format_ident!("{metric:?}");
                 quote!(#receiver.__state.__window.get(::xrack_runtime::WindowMetric::#metric))
             }
+            "xr.window_application_state" => quote!(#receiver.__state.__window.application_state()),
+            "xr.window_geometry_read" => {
+                use xrack_runtime::WindowGeometryProperty;
+                let property = WindowGeometryProperty::parse(value)
+                    .ok_or("unknown native window geometry property")?;
+                if property == WindowGeometryProperty::KeyboardVisible {
+                    quote!(#receiver.__state.__window.keyboard_visible())
+                } else {
+                    let property = format_ident!("{property:?}");
+                    quote!(#receiver.__state.__window.geometry_length(::xrack_runtime::WindowGeometryProperty::#property))
+                }
+            }
             "xr.check_group_read" => {
                 let read = check_group_method(owner(op), "state");
                 quote!(#receiver.#read())
@@ -5863,10 +5899,22 @@ impl<'a> Generator<'a> {
                 let mut args = (0..op.operand_count())
                     .map(arg)
                     .collect::<Result<Vec<_>, _>>()?;
-                if matches!(
-                    kind,
-                    PhysicsFunction::SyncBodies | PhysicsFunction::SyncScene
-                ) {
+                let group_index = match (kind, args.len()) {
+                    (PhysicsFunction::SyncScene | PhysicsFunction::SyncOwnedScene, 4) => Some(3),
+                    (
+                        PhysicsFunction::SyncBodies
+                        | PhysicsFunction::SyncOwnedBodies
+                        | PhysicsFunction::BodyById
+                        | PhysicsFunction::JointById,
+                        3,
+                    ) => Some(2),
+                    _ => None,
+                };
+                if let Some(index) = group_index {
+                    let group = &args[index];
+                    args[index] = quote!(&(#group));
+                }
+                if kind.syncs_body_declarations() {
                     let ty = value_type(self.operand(op, 1)?)?;
                     let fields = self.scene_record_fields(&ty);
                     let shapes = fields
@@ -5882,6 +5930,33 @@ impl<'a> Generator<'a> {
                         "row",
                         quote!(::xrack_runtime::Vector3D::default()),
                     );
+                    let has_field = |name| fields.iter().any(|field| field.name == name);
+                    let orientation = if has_field("orientation") {
+                        quote!(::core::option::Option::Some(row.orientation))
+                    } else {
+                        quote!(::core::option::Option::None)
+                    };
+                    let optional_pair = |first, second, first_default, second_default| {
+                        if has_field(first) || has_field(second) {
+                            let first = scene_field(fields, first, "row", first_default);
+                            let second = scene_field(fields, second, "row", second_default);
+                            quote!(::core::option::Option::Some((#first, #second)))
+                        } else {
+                            quote!(::core::option::Option::None)
+                        }
+                    };
+                    let collision = optional_pair(
+                        "collision-layer",
+                        "collision-mask",
+                        quote!(1i64),
+                        quote!(4294967295i64),
+                    );
+                    let axis_locks = optional_pair(
+                        "linear-axis-lock",
+                        "angular-axis-lock",
+                        quote!(0i64),
+                        quote!(0i64),
+                    );
                     let mass = scene_field(fields, "mass", "row", quote!(1.0));
                     let friction = scene_field(fields, "friction", "row", quote!(0.5));
                     let restitution = scene_field(fields, "restitution", "row", quote!(0.0));
@@ -5892,6 +5967,9 @@ impl<'a> Generator<'a> {
                             kind: row.#body_kind.clone(),
                             position: row.position,
                             rotation: #rotation,
+                            orientation: #orientation,
+                            collision: #collision,
+                            axis_locks: #axis_locks,
                             shapes: row.shapes.inspect_rows(0, ::core::primitive::usize::MAX, |shape| {
                                 ::xrack_runtime::PhysicsShapeSpec {
                                     shape: shape.shape.clone(),
@@ -5906,7 +5984,7 @@ impl<'a> Generator<'a> {
                             restitution: #restitution,
                         }
                     }).1);
-                    if kind == PhysicsFunction::SyncScene {
+                    if kind.syncs_joint_declarations() {
                         let ty = value_type(self.operand(op, 2)?)?;
                         let fields = self.scene_record_fields(&ty);
                         let joint_kind = ident("joint-kind");
@@ -6013,6 +6091,20 @@ impl<'a> Generator<'a> {
                             )
                         }
                     })
+                } else if kind == PhysicsFunction::RestoreMotion {
+                    quote!({
+                        let (__xr_world, __xr_bodies) = (#(#args),*);
+                        let __xr_motions: ::std::vec::Vec<_> = __xr_bodies.snapshot().into_iter().map(|row| {
+                            ::xrack_runtime::PhysicsBodyMotion3D {
+                                body: row.body,
+                                position: row.position,
+                                orientation: row.orientation,
+                                velocity: row.velocity,
+                                angular_velocity: row.angular_velocity,
+                            }
+                        }).collect();
+                        __xr_world.restore_motion(&__xr_motions)
+                    })
                 } else if kind == PhysicsFunction::SetForceFields {
                     quote!({
                         let (__xr_world, __xr_fields) = (#(#args),*);
@@ -6029,11 +6121,31 @@ impl<'a> Generator<'a> {
                                 }),
                             )
                     })
+                } else if kind == PhysicsFunction::CaptureGroupMotion {
+                    let [world, group] = args.as_slice() else {
+                        return Err("invalid group motion capture arguments".into());
+                    };
+                    quote!(::xrack_runtime::VecModel::from((#world).capture_group_motion(&(#group))))
+                } else if kind == PhysicsFunction::RestoreGroupMotion {
+                    let [world, group, tokens] = args.as_slice() else {
+                        return Err("invalid group motion restore arguments".into());
+                    };
+                    quote!((#world).restore_group_motion(&(#group), &(#tokens).snapshot()))
                 } else if kind == PhysicsFunction::New {
                     quote!(::xrack_runtime::PhysicsWorld3D::new(#(#args),*))
+                } else if kind == PhysicsFunction::SyncOwnedBodies {
+                    let (world, inputs) =
+                        args.split_first().ok_or("missing owned physics world")?;
+                    quote!(#receiver.__state.__binding_lifetime.sync_owned_bodies(&(#world), #(#inputs),*))
+                } else if kind == PhysicsFunction::SyncOwnedScene {
+                    let (world, inputs) =
+                        args.split_first().ok_or("missing owned physics world")?;
+                    quote!(#receiver.__state.__binding_lifetime.sync_owned_scene(&(#world), #(#inputs),*))
                 } else {
                     let (world, inputs) = args.split_first().ok_or("missing physics world")?;
-                    let method = if kind == PhysicsFunction::WarpBody && inputs.len() == 4 {
+                    let method = if group_index.is_some() {
+                        ident(&format!("{}_in_group", kind.name().replace('-', "_")))
+                    } else if kind == PhysicsFunction::WarpBody && inputs.len() == 4 {
                         ident("warp_body_through")
                     } else {
                         ident(&kind.name().replace('-', "_"))
@@ -6578,6 +6690,29 @@ impl<'a> Generator<'a> {
                             ::xrack_runtime::TileCells::Model(&(#tiles)), #columns,
                             ::xrack_runtime::TileCells::Model(&(#goals)),
                             ::xrack_runtime::TileCells::Model(&(#blocking)), #diagonal, #costs,
+                        ))
+                    }
+                    (
+                        TilePlanTraffic,
+                        [
+                            tiles,
+                            columns,
+                            starts,
+                            goals,
+                            blocking,
+                            horizon,
+                            optional @ ..,
+                        ],
+                    ) if optional.len() <= 1 => {
+                        let budget = optional
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| quote!(::xrack_runtime::DEFAULT_TRAFFIC_BUDGET));
+                        quote!(::xrack_runtime::plan_tile_traffic(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns,
+                            ::xrack_runtime::TileCells::Model(&(#starts)),
+                            ::xrack_runtime::TileCells::Model(&(#goals)),
+                            ::xrack_runtime::TileCells::Model(&(#blocking)), [#horizon, #budget],
                         ))
                     }
                     (TileReachCosts, [tiles, columns, start, budget, blocking, optional @ ..])
@@ -8452,17 +8587,27 @@ impl<'a> Generator<'a> {
         let capture_locale = self
             .with_locale
             .then(|| quote!(let __locale = __locale.clone();));
+        let appearance = self
+            .with_appearance
+            .then(|| quote!(__appearance: __appearance.clone(),));
+        let init_appearance = self
+            .with_appearance
+            .then(|| quote!(let __appearance = #receiver.__state.__appearance.clone();));
+        let capture_appearance = self
+            .with_appearance
+            .then(|| quote!(let __appearance = __appearance.clone();));
         for (_, delegate) in &repeat.delegates {
             let component = delegate.attr("component")?;
             let name = ident(component);
             let inputs = format_ident!("__Inputs_{}", rust_name(component));
             let bindings = self.instance_inputs(*delegate, Some(model), table)?;
-            let instance = quote!(#name::__new(#inputs { #bindings #locale #globals ..::core::default::Default::default() }));
+            let instance = quote!(#name::__new(#inputs { #bindings #locale #appearance #globals ..::core::default::Default::default() }));
             if repeat.table {
                 instances.extend(quote!({
                     let __context = __context.clone();
                     let __parent = __parent.clone();
                     #capture_locale
+                    #capture_appearance
                     #capture_globals
                     ::std::cell::LazyCell::new(
                         ::std::boxed::Box::new(move || #instance) as ::std::boxed::Box<dyn FnOnce() -> #name>
@@ -8474,6 +8619,7 @@ impl<'a> Generator<'a> {
         }
         Ok(quote!(|__context| {
             #init_locale
+            #init_appearance
             #init_globals
             let __parent = ::std::rc::Rc::downgrade(&#receiver.__state);
             (#instances)
@@ -14191,7 +14337,10 @@ impl<'a> Generator<'a> {
             let source = self.visual_value(source, scope)?;
             let slot = external_loader_slot(element_key(element)?);
             let receiver = scope.receiver();
-            content.extend(quote!(#name.children.push(#receiver.#slot.render(&#source));));
+            content.extend(quote! {
+                #receiver.#slot.inherit_system_appearance(&self.__state.__appearance);
+                #name.children.push(#receiver.#slot.render(&#source));
+            });
         }
         if kind == Some(ItemKind::DynamicContainer) {
             let slot = dynamic_children(element_key(element)?);
@@ -16506,20 +16655,41 @@ impl<'a> Generator<'a> {
                 let current = self.control_value(element, "open-side", Type::SwipeSide)?;
                 let set = self.set_control(element, &quote!(__xr_side))?;
                 let changed = self.typed_event(element, "changed", &quote!(__xr_side))?;
+                let full_swiped = self.typed_event(element, "full-swiped", &quote!(__xr_side))?;
                 let receiver = quote!(self);
                 let projection = TableProjection::for_input(&receiver);
                 let mut panels = TokenStream::new();
+                let mut full_panels = TokenStream::new();
                 for panel in scene_children(element) {
                     let kind = panel.require_item_kind()?;
                     if matches!(kind, ItemKind::SwipeLeft | ItemKind::SwipeRight) {
                         let visible =
                             self.row_binding_or(panel, "visible", quote!(true), &projection)?;
+                        let enabled =
+                            self.row_binding_or(panel, "enabled", quote!(true), &projection)?;
+                        let flag = if kind == ItemKind::SwipeLeft {
+                            "full-swipe-left"
+                        } else {
+                            "full-swipe-right"
+                        };
+                        let full =
+                            self.row_binding_or(element, flag, quote!(false), &projection)?;
                         let variant = format_ident!("{}", kind.name());
                         panels.extend(quote!(::xrack_runtime::ItemKind::#variant => #visible,));
+                        full_panels.extend(quote!(::xrack_runtime::ItemKind::#variant => (#visible) && (#enabled) && (#full),));
                     }
                 }
                 out.extend(quote! {
                     [#(#path),*] => {
+                        if let ::xrack_runtime::ControlAction::FullSwipe { side: __xr_side, from } = action {
+                            if node.swipe_side() != from || !node.allows_full_swipe(__xr_side)
+                                || !input.available(|| #current == from && __xr_side.panel().is_some_and(|panel| match panel { #full_panels _ => false }))
+                            {
+                                return false;
+                            }
+                            #full_swiped
+                            return true;
+                        }
                         let ::xrack_runtime::ControlAction::SwipeDelegate(__xr_side) = action else { return false; };
                         if !::xrack_runtime::prepare_swipe_side(
                             node, __xr_side, input, || #current,
@@ -18039,6 +18209,9 @@ impl<'a> Generator<'a> {
                 let locale = self
                     .with_locale
                     .then(|| quote!(__locale: self.__state.__locale.clone(),));
+                let appearance = self
+                    .with_appearance
+                    .then(|| quote!(__appearance: self.__state.__appearance.clone(),));
                 let public = if global.attribute("exported") == Some("true") {
                     quote!(pub)
                 } else {
@@ -18057,12 +18230,18 @@ impl<'a> Generator<'a> {
                         let global = registry.#cell.get_or_init(|| #ty::#allocate(#inputs {
                             __globals: registry.clone(),
                             #locale
+                            #appearance
                             ..::core::default::Default::default()
                         }));
                         #handle
                     }
                 });
             }
+        }
+        if self.with_appearance {
+            fields.extend(quote!(__appearance: ::xrack_runtime::SystemAppearanceBinding,));
+            defaults.extend(quote!(__appearance: __inputs.__appearance.clone(),));
+            input_fields.extend(quote!(__appearance: ::xrack_runtime::SystemAppearanceBinding,));
         }
         if self.with_locale {
             fields.extend(quote!(__locale: ::xrack_runtime::LocaleBinding,));
@@ -19299,6 +19478,9 @@ impl<'a> Generator<'a> {
         let locale = self
             .with_locale
             .then(|| quote!(__locale: __inputs.__locale.clone(),));
+        let appearance = self
+            .with_appearance
+            .then(|| quote!(__appearance: __inputs.__appearance.clone(),));
         for (&key, &instance) in &self.instances {
             let field = instance_field(key);
             let component_name = instance.attr("component")?;
@@ -19311,6 +19493,7 @@ impl<'a> Generator<'a> {
                     let __xr_child_inputs = #child_inputs {
                         #bindings
                         #locale
+                        #appearance
                         #globals
                         ..::core::default::Default::default()
                     };
@@ -19544,6 +19727,8 @@ impl<'a> Generator<'a> {
             } else {
                 quote!(true)
             };
+            let application_state_event =
+                self.typed_event(root, "application-state-changed", &quote!(__xr_state))?;
             let gamepad = if let Some(handler) = children(root, "xr.handler")
                 .find(|handler| handler.attr("name") == Ok(GAMEPAD_CHANGED))
             {
@@ -19596,6 +19781,16 @@ impl<'a> Generator<'a> {
 
                 fn publish_window_status(&self, status: ::xrack_runtime::WindowStatus) {
                     self.__state.__window.publish(status);
+                }
+
+                fn publish_application_state(&mut self, __xr_state: ::xrack_runtime::ApplicationState, notify: ::core::primitive::bool) {
+                    if self.__state.__window.publish_application_state(__xr_state) && notify {
+                        #application_state_event
+                    }
+                }
+
+                fn publish_window_geometry(&self, geometry: ::xrack_runtime::WindowGeometry) {
+                    self.__state.__window.publish_geometry(geometry);
                 }
             }
         } else {
@@ -19981,6 +20176,13 @@ impl<'a> Generator<'a> {
         let mut delegate_events = TokenStream::new();
         let mut delegates = TokenStream::new();
         self.delegate_event_arms(root, &mut Vec::new(), &mut delegate_events, &mut delegates)?;
+        let set_appearance_context = self.with_appearance.then(|| {
+            quote! {
+                fn set_system_appearance_context(&self, context: ::xrack_runtime::SystemAppearanceContext) {
+                    self.__state.__appearance.set_context(context);
+                }
+            }
+        });
         let set_locale_context = self.with_locale.then(|| {
             quote! {
                 fn set_locale_context(&self, context: ::xrack_runtime::LocaleContext) {
@@ -20315,6 +20517,7 @@ impl<'a> Generator<'a> {
             impl ::xrack_runtime::Component for #name {
                 #exported_scene
                 #set_locale_context
+                #set_appearance_context
                 #window_lifecycle
                 #secondary_windows
 
@@ -20647,6 +20850,18 @@ fn uses_locale(op: OperationRef<'_>) -> bool {
     ) || op.children().any(uses_locale)
 }
 
+fn uses_system_appearance(op: OperationRef<'_>) -> bool {
+    xrack_syntax::builtins::SystemAppearanceProperty::from_operation(op.name()).is_some()
+        || op.name() == "xr.element"
+            && op.item_kind().is_some_and(|kind| {
+                kind == ItemKind::DynamicContainer
+                    || kind.is_component_loader()
+                        && children(op, "xr.bind")
+                            .any(|bind| bind.attribute("name") == Some("source-url"))
+            })
+        || op.children().any(uses_system_appearance)
+}
+
 fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
     op.name() == "xr.element" && op.item_kind() == Some(ItemKind::SceneView3D)
         || op.name() == "xr.bind" && op.attribute("name") == Some("preload-meshes")
@@ -20668,13 +20883,7 @@ fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
             && op
                 .attribute("value")
                 .and_then(PhysicsFunction::parse)
-                .is_some_and(|kind| {
-                    kind.uses_shape_list()
-                        || matches!(
-                            kind,
-                            PhysicsFunction::SyncBodies | PhysicsFunction::SyncScene
-                        )
-                })
+                .is_some_and(|kind| kind.uses_shape_list() || kind.syncs_body_declarations())
         || op.children().any(uses_scene_meshes)
 }
 
@@ -21856,6 +22065,7 @@ fn generate_with_resources(
         .filter(|op| op.attribute("global") == Some("true"))
         .collect();
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
+    let with_appearance = module.operations().any(uses_system_appearance);
     let mut out = quote! {
         const _: () = assert!(
             ::xrack_runtime::CODEGEN_ABI_VERSION == 117,
@@ -22284,6 +22494,7 @@ fn generate_with_resources(
             entry_file,
             with_fonts: !fonts.is_empty(),
             with_locale,
+            with_appearance,
             globals: &globals,
             has_translation_catalog: translations.is_some(),
         };

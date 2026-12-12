@@ -5,6 +5,8 @@ use xrack_platform_winit::{
     voice::{VoiceCapture, VoicePlaybackWorker},
 };
 
+mod note;
+
 xrack_platform_winit::mobile_main!(setup);
 
 #[derive(Default)]
@@ -19,6 +21,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let weak = ui.as_weak();
     let window = desktop.open(ui)?;
     let mut ui = weak.upgrade().ok_or("The voice window was released.")?;
+    let stop_recording = note::attach(desktop, &window, &mut ui)?;
     let session = Rc::new(RefCell::new(Session::default()));
     let stop = {
         let session = session.clone();
@@ -46,6 +49,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     desktop.on_application_state_changed(move |state| {
         if state == ApplicationState::Background {
             stop();
+            stop_recording();
         }
     })?;
 

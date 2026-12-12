@@ -17,6 +17,7 @@ class CameraActivity : Activity() {
     private val scope = MainScope()
     private lateinit var view: XRackSurfaceView
     private var photo: XRackCapturedPhoto? = null
+    private var captureAfterPermission: Long? = null
     private val microphone = XRackMediaPermissions.Permission.MICROPHONE
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +54,12 @@ class CameraActivity : Activity() {
     }
 
     private fun takePhoto(maxBytes: Long) {
+        val camera = XRackMediaPermissions.Permission.CAMERA
+        if (XRackMediaPermissions.status(this, camera) != XRackMediaPermissions.Status.GRANTED) {
+            captureAfterPermission = maxBytes
+            requestPermissions(arrayOf(camera.manifestPermission), CAMERA)
+            return
+        }
         view.setValue("busy", XRackValue.Bool(true))
         scope.launch {
             try {
@@ -81,6 +88,15 @@ class CameraActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == MICROPHONE) reportMicrophone()
+        if (requestCode == CAMERA) {
+            val budget = captureAfterPermission
+            captureAfterPermission = null
+            if (budget != null && grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                takePhoto(budget)
+            } else {
+                status("Camera access is unavailable.")
+            }
+        }
     }
 
     private fun reportMicrophone() {
@@ -99,5 +115,8 @@ class CameraActivity : Activity() {
         super.onDestroy()
     }
 
-    private companion object { const val MICROPHONE = 619 }
+    private companion object {
+        const val MICROPHONE = 619
+        const val CAMERA = 620
+    }
 }

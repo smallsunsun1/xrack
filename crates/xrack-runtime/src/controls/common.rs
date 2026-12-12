@@ -443,6 +443,10 @@ pub enum ControlAction {
     Drawer(bool),
     Popup(bool),
     SwipeDelegate(SwipeSide),
+    FullSwipe {
+        side: SwipeSide,
+        from: SwipeSide,
+    },
     DelayButton(bool),
     StackBack {
         revision: u64,
@@ -907,6 +911,15 @@ impl SwipeSide {
             Self::Closed => None,
             Self::Left => Some(ItemKind::SwipeLeft),
             Self::Right => Some(ItemKind::SwipeRight),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn full_swipe_property(self) -> Option<&'static str> {
+        match self {
+            Self::Closed => None,
+            Self::Left => Some("full-swipe-left"),
+            Self::Right => Some("full-swipe-right"),
         }
     }
 }

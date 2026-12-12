@@ -1,0 +1,693 @@
+import { GameSpawnPool, GameSpawnHandle, GameSpawnPose, GameSpawnRequest, GameSpawnSlot }
+    from "../../crates/xrack/ui/spawn_pool.xr";
+import { GameSpawnBodies, GameSpawnBodyProfile, SpawnBodyShape }
+    from "../../crates/xrack/ui/spawn_bodies.xr";
+import { GameSpawnMotionSection, GameSpawnSave, GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
+import { GameCheckpointReplay } from "../../crates/xrack/ui/checkpoint_replay.xr";
+import { CheckpointField, CheckpointValue } from "../../crates/xrack/ui/checkpoints.xr";
+import { CommandReplayMode, GameCommand, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
+import { GameSaveCodec, GameSaveSection } from "../../crates/xrack/ui/game_save.xr";
+import { GameScheduleState, GameScheduledAction, GameTickScheduler } from "../../crates/xrack/ui/game_scheduler.xr";
+import { GameInput, GameInputFrame, GameInputSource, GamepadButtonBinding, GamepadButtons, GamepadInputMapper }
+    from "../../crates/xrack/ui/replay.xr";
+
+struct DriftKey { action: string, key: string }
+struct DriftSave { valid: bool, physics: GameSpawnSave, queue: GameScheduleState }
+
+struct DriftMesh {
+    id: string, mesh: string, color: color, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float,
+}
+
+export component DriftYard inherits Window {
+    title: "XRack · Drift Yard";
+    width: 768px; height: 572px; background: #122531;
+
+    out property <physicsworld3d> planar-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    out property <physicsworld3d> spatial-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    out property <[GameSpawnSlot]> planar-poses <- planar.poses;
+    out property <[GameSpawnSlot]> spatial-poses <- spatial.poses;
+    out property <int> planar-body <- planar.body(root.current);
+    out property <int> spatial-body <- spatial.body(root.current);
+    out property <int> active-count <- pool.active-count;
+    out property <int> clock <- pool.tick;
+    out property <int> planar-hits;
+    out property <int> spatial-hits;
+    out property <bool> checkpoint-ready;
+    out property <CommandReplayMode> replay-mode <- replay.mode;
+    out property <int> replay-cursor <- replay.cursor;
+    out property <int> replay-boundary <- replay.boundary;
+    out property <int> replay-end <- replay.end-boundary;
+    out property <int> pending-launches <- launches.pending-count;
+    out property <int> next-launch-tick <- launches.next.due;
+    out property <bool> running;
+    out property <string> input-source <- input.movement-source;
+    out property <string> replay-status <- replay.error != "" ? replay.error : match replay.mode {
+        Idle => replay.can-replay ? "Recording ready" : "Live",
+        Recording => "Recording", Playing => "Replaying", Paused => "Replay paused", Finished => "Replay matched",
+    };
+    out property <string> message: "Launch a puck to start the simulation.";
+
+    in-out property <int> seek-target;
+    private property <bool> ready;
+    private property <int> launch-presses;
+    private property <int> planar-wall;
+    private property <int> spatial-wall;
+    private property <GameSpawnHandle> current: GameSpawnHandle { slot: -1, ticket: 0 };
+    private property <[string]> saved;
+    private property <[string]> queue-tokens;
+    private property <[GameScheduledAction]> queue-rows;
+    private property <GameSpawnSlot> absent-slot;
+    private property <bool> live-controls <- replay.mode == CommandReplayMode::Idle || replay.mode == CommandReplayMode::Recording;
+    private property <GameSpawnBodyProfile> puck: GameSpawnBodyProfile {
+        shape: SpawnBodyShape::Sphere, size: Vector3D.new(0.3, 0.3, 0.3),
+        mass: 1, friction: 0, restitution: 0.9, collision-layer: 1, collision-mask: 4294967295,
+    };
+    private property <scenemodel3d> puck-mesh <- Scene3D.fragment([
+        DriftMesh { id: "puck", mesh: "primitive:sphere", color: #71dac4,
+            x: 0, y: 0, z: 0, scale-x: 0.3, scale-y: 0.3, scale-z: 0.3,
+            yaw: 0, pitch: 0, roll: 0 },
+    ]);
+    private property <point3d> planar-position <- Physics3D.position(root.planar-world, root.planar-body);
+    private property <point3d> spatial-position <- Physics3D.position(root.spatial-world, root.spatial-body);
+
+    pool := GameSpawnPool {}
+    archive := GameSpawnSaveCodec {}
+    save-bundle := GameSaveCodec {}
+    launches := GameTickScheduler {
+        capacity: 3;
+        fired(action) => {
+            if !root.apply-action(action.command) { root.message = "Queued launch skipped. All docks are occupied."; }
+        }
+    }
+    input := GamepadInputMapper {
+        default-bindings: [GamepadButtonBinding { button: GamepadButtons.south, action: 1 }];
+    }
+    game-clock := GameClock {
+        running <- root.running; steps-per-second: 60; max-steps-per-frame: 8;
+        step(delta, elapsed, tick) => { root.realtime-step(); }
+    }
+    replay := GameCheckpointReplay {
+        context: "drift-yard-command-2"; steps-per-second: 60;
+        capture-start() => { root.save-state() }
+        validate-start(tokens) => { root.valid-state(tokens) }
+        restore-start(tokens) => { root.apply-state(tokens) }
+        accepts(command) => { root.known-command(command) }
+        apply-command(command) => { root.apply-action(command) }
+        simulate-tick() => {
+            let prior = root.clock;
+            root.advance(1);
+            root.clock > prior
+        }
+        inspect-state() => { root.replay-fields() }
+    }
+    planar := GameSpawnBodies {
+        world: root.planar-world; group: "pucks"; slots: pool.slots; planar: true; profile: root.puck; watch-contacts: true;
+        contact-changed(event) => {
+            if event.entering && event.other-body == root.planar-wall { root.planar-hits += 1; }
+        }
+    }
+    spatial := GameSpawnBodies {
+        world: root.spatial-world; group: "pucks"; slots: pool.slots; profile: root.puck; watch-contacts: true;
+        contact-changed(event) => {
+            if event.entering && event.other-body == root.spatial-wall { root.spatial-hits += 1; }
+        }
+    }
+
+    callback prepare() => {
+        if !root.ready {
+            let size = Vector3D.new(0.12, 1.8, 2.4);
+            root.planar-wall = Physics3D.add-box(root.planar-world, Point3D.new(1.25, 0, 0), size, 0, 0, 0.9);
+            root.spatial-wall = Physics3D.add-box(root.spatial-world, Point3D.new(1.25, 0, 0), Vector3D.new(0.12, 0.35, 2.4), 0, 0, 0.9);
+            pool.reserve(3);
+            root.ready = true;
+        }
+    }
+
+    callback sync-bodies() -> bool => {
+        let flat-ready = planar.sync();
+        let depth-ready = spatial.sync();
+        flat-ready && depth-ready
+    }
+
+    callback launch(lifetime: int) -> bool => {
+        root.prepare();
+        let lane = root.active-count * 0.40 - 0.4;
+        let entity = pool.spawn(GameSpawnRequest {
+            kind: "puck", lifetime: lifetime, pose: GameSpawnPose {
+                center: Point2D.new(-125px, lane * 100px), position: Point3D.new(-1.25, 0, lane),
+                orientation: Quaternion3D.identity(),
+            },
+        });
+        let accepted = entity.ticket > 0 && root.sync-bodies();
+        if accepted {
+            root.current = entity;
+            let speed = Vector3D.new(1.2, 0, 0);
+            Physics3D.set-linear-velocity(root.planar-world, root.planar-body, speed);
+            Physics3D.set-linear-velocity(root.spatial-world, root.spatial-body, speed);
+            root.message = Strings.format("Launched puck {}.", entity.slot + 1);
+        } else if entity.ticket > 0 {
+            pool.release(entity);
+            root.sync-bodies();
+            root.message = "Puck could not be launched.";
+        }
+        accepted
+    }
+
+    callback advance(ticks: int) => {
+        if ticks > 0 && ticks <= 240 && ticks <= 9223372036854775807 - root.clock && root.ready {
+            for index in ticks {
+                Physics3D.step(root.planar-world);
+                Physics3D.step(root.spatial-world);
+                let expired = pool.advance(1);
+                if Model.count(expired) > 0 { root.sync-bodies(); }
+                planar.deliver-contacts();
+                spatial.deliver-contacts();
+                launches.advance(root.clock);
+            }
+            planar.sample();
+            spatial.sample();
+        }
+    }
+
+    callback store-save(tokens: [string]) -> bool => { true }
+    callback read-save() -> [string] => { root.saved }
+
+    pure function launch-command() -> GameCommand { GameCommand { name: "launch", value: GameCommandValue::Index(600) } }
+
+    callback encode-queue(state: GameScheduleState) -> [string] => {
+        root.queue-tokens = ["drift-launches-1", Strings.format("{}", state.sequence)];
+        for action in state.actions {
+            Model.append(root.queue-tokens, Strings.format("{}", action.ticket));
+            Model.append(root.queue-tokens, Strings.format("{}", action.due));
+        }
+        let tokens = root.queue-tokens;
+        root.queue-tokens = [];
+        tokens
+    }
+
+    callback decode-queue(tokens: [string], tick: int) -> GameScheduleState => {
+        let size = Model.count(tokens);
+        let valid = size >= 2 && size <= 8 && size % 2 == 0 && Model.at(tokens, 0, "") == "drift-launches-1";
+        let sequence = valid ? Strings.to-int(Model.at(tokens, 1, ""), -1) : -1;
+        if valid {
+            for index in (size - 2) / 2 {
+                let start = 2 + index * 2;
+                Model.append(root.queue-rows, GameScheduledAction {
+                    ticket: Strings.to-int(Model.at(tokens, start, ""), 0),
+                    due: Strings.to-int(Model.at(tokens, start + 1, ""), -1),
+                    interval: 0, command: root.launch-command(),
+                });
+            }
+        }
+        let state = GameScheduleState { tick: tick, sequence: sequence, actions: root.queue-rows };
+        root.queue-rows = [];
+        state
+    }
+
+    callback save-state() -> [string] => {
+        let current = pool.get(root.current);
+        let physics = archive.encode("drift-yard-1", pool.snapshot(), current.active ? current.slot : -1, [
+            GameSpawnMotionSection { id: "planar", bodies: planar.capture() },
+            GameSpawnMotionSection { id: "spatial", bodies: spatial.capture() },
+        ]);
+        launches.sequence > 0 && !Model.is-empty(physics) ? save-bundle.encode([
+            GameSaveSection { id: "physics", tokens: physics },
+            GameSaveSection { id: "launch-queue", tokens: root.encode-queue(launches.snapshot()) },
+        ]) : physics
+    }
+
+    callback save-checkpoint() => {
+        let tokens = root.save-state();
+        if !Model.is-empty(tokens) && root.store-save(tokens) {
+            root.saved = tokens;
+            root.checkpoint-ready = true;
+            root.message = Strings.format("Saved at tick {}.", root.clock);
+        } else { root.message = "Checkpoint could not be saved."; }
+    }
+
+    callback valid-archive(saved: GameSpawnSave) -> bool => {
+        let flat = archive.world(saved, "planar");
+        let depth = archive.world(saved, "spatial");
+        let count = Model.count(saved.pool.rows) - Model.count(saved.pool.free);
+        saved.valid && Model.count(saved.pool.rows) == 3 && Model.count(saved.worlds) == 2
+            && flat.id == "planar" && depth.id == "spatial"
+            && Model.count(flat.bodies) == count && Model.count(depth.bodies) == count
+            && pool.validate-snapshot(saved.pool)
+    }
+
+    callback decode-state(tokens: [string]) -> DriftSave => {
+        let bundle = save-bundle.decode(tokens);
+        let physics = save-bundle.section(bundle, "physics");
+        let queued = save-bundle.section(bundle, "launch-queue");
+        let legacy = physics.id == "" && queued.id == "";
+        let saved = archive.decode("drift-yard-1", legacy ? tokens : physics.tokens);
+        let state = legacy ? GameScheduleState { tick: saved.pool.tick, sequence: 0, actions: [] }
+            : root.decode-queue(queued.tokens, saved.pool.tick);
+        DriftSave {
+            valid: bundle.valid && (legacy || Model.count(bundle.sections) == 2)
+                && root.valid-archive(saved) && launches.can-restore(state),
+            physics: saved, queue: state,
+        }
+    }
+
+    callback valid-state(tokens: [string]) -> bool => {
+        let save = root.decode-state(tokens);
+        save.valid
+    }
+
+    callback apply-state(tokens: [string]) -> bool => {
+        let decoded = root.decode-state(tokens);
+        let saved = decoded.physics;
+        let flat = archive.world(saved, "planar");
+        let depth = archive.world(saved, "spatial");
+        let valid = decoded.valid;
+        if valid { root.prepare(); }
+        let restored = valid && pool.restore(saved.pool) && root.sync-bodies()
+            && planar.restore(flat.bodies) && spatial.restore(depth.bodies) && launches.restore(decoded.queue);
+        if restored {
+            root.current = pool.handle-at(saved.selected-slot);
+            root.planar-hits = 0;
+            root.spatial-hits = 0;
+        }
+        restored
+    }
+
+    callback load-state(tokens: [string]) -> bool => {
+        let restored = root.apply-state(tokens);
+        if restored {
+            root.saved = tokens;
+            root.checkpoint-ready = true;
+            root.message = Strings.format("Restored at tick {}.", root.clock);
+        } else { root.message = "Checkpoint could not be loaded."; }
+        restored
+    }
+
+    callback restore-checkpoint() -> bool => { root.load-state(root.read-save()) }
+
+    callback recall() => {
+        pool.clear();
+        root.sync-bodies();
+        root.message = "Cleared all pucks.";
+    }
+
+    pure function known-command(command: GameCommand) -> bool {
+        match command.value {
+            Index(arg) => command.name == "launch" && arg >= 0 || command.name == "push" && (arg == -1 || arg == 1)
+                || command.name == "queue-launch" && arg > 0 && arg <= 240,
+            None => command.name == "clear" || command.name == "cancel-launch",
+            At3D(point) => command.name == "drive" && Math.abs(point.x) <= 1 && point.y == 0 && Math.abs(point.z) <= 1,
+            Text(_) => false, At2D(_) => false,
+        }
+    }
+
+    callback push(direction: int) -> bool => {
+        let body = root.planar-body;
+        let depth = root.spatial-body;
+        let impulse = Vector3D.new(direction * 0.8, 0, 0);
+        Physics3D.is-dynamic(root.planar-world, body) && Physics3D.is-dynamic(root.spatial-world, depth)
+            && Physics3D.apply-impulse(root.planar-world, body, impulse)
+            && Physics3D.apply-impulse(root.spatial-world, depth, impulse)
+    }
+
+    callback drive(direction: point3d) -> bool => {
+        let body = root.planar-body;
+        let depth = root.spatial-body;
+        Physics3D.is-dynamic(root.planar-world, body) && Physics3D.is-dynamic(root.spatial-world, depth)
+            && Physics3D.apply-impulse(root.planar-world, body, Vector3D.new(direction.x * 0.065, direction.z * 0.065, 0))
+            && Physics3D.apply-impulse(root.spatial-world, depth, Vector3D.new(direction.x * 0.065, 0, direction.z * 0.065))
+    }
+
+    callback clear-action() -> bool => {
+        let occupied = root.active-count > 0;
+        if occupied { root.recall(); }
+        occupied
+    }
+
+    callback apply-action(command: GameCommand) -> bool => {
+        match command.value {
+            Index(value) => command.name == "launch" ? root.launch(value) : command.name == "push" ? root.push(value)
+                : command.name == "queue-launch" && root.queue-launch(value),
+            None => command.name == "clear" ? root.clear-action() : command.name == "cancel-launch" && launches.cancel(launches.next.ticket),
+            At3D(direction) => command.name == "drive" && root.drive(direction),
+            Text(_) => false, At2D(_) => false,
+        }
+    }
+
+    callback queue-launch(delay: int) -> bool => {
+        root.prepare();
+        launches.schedule(root.launch-command(), delay, 0) > 0
+    }
+
+    pure function launch-sample(index: int) -> CheckpointValue {
+        let action = launches.at(index);
+        CheckpointValue::Text(Strings.format("{}:{}", action.ticket, action.due))
+    }
+
+    pure function quantize(value: float) -> float { Math.round(value * 10000) / 10000.0 }
+
+    pure function pose-sample(row: GameSpawnSlot) -> CheckpointValue {
+        row.active ? CheckpointValue::Position3D(Point3D.new(
+            root.quantize(row.position.x), root.quantize(row.position.y), root.quantize(row.position.z)))
+            : CheckpointValue::Flag(false)
+    }
+
+    pure function velocity-sample(row: GameSpawnSlot, depth: bool) -> CheckpointValue {
+        let handle = GameSpawnHandle { slot: row.slot, ticket: row.ticket };
+        let velocity = depth ? Physics3D.velocity(root.spatial-world, spatial.body(handle))
+            : Physics3D.velocity(root.planar-world, planar.body(handle));
+        row.active ? CheckpointValue::Position3D(Point3D.new(
+            root.quantize(velocity.x), root.quantize(velocity.y), root.quantize(velocity.z)))
+            : CheckpointValue::Flag(false)
+    }
+
+    pure function replay-fields() -> [CheckpointField] {
+        let p0 = Model.at(root.planar-poses, 0, root.absent-slot);
+        let p1 = Model.at(root.planar-poses, 1, root.absent-slot);
+        let p2 = Model.at(root.planar-poses, 2, root.absent-slot);
+        let s0 = Model.at(root.spatial-poses, 0, root.absent-slot);
+        let s1 = Model.at(root.spatial-poses, 1, root.absent-slot);
+        let s2 = Model.at(root.spatial-poses, 2, root.absent-slot);
+        let selected = pool.get(root.current);
+        [
+            CheckpointField { key: "tick", value: CheckpointValue::Count(root.clock) },
+            CheckpointField { key: "active", value: CheckpointValue::Count(root.active-count) },
+            CheckpointField { key: "selected", value: CheckpointValue::Count(selected.slot) },
+            CheckpointField { key: "launch.sequence", value: CheckpointValue::Count(launches.sequence) },
+            CheckpointField { key: "launch.0", value: root.launch-sample(0) },
+            CheckpointField { key: "launch.1", value: root.launch-sample(1) },
+            CheckpointField { key: "launch.2", value: root.launch-sample(2) },
+            CheckpointField { key: "planar.0", value: root.pose-sample(p0) },
+            CheckpointField { key: "planar.1", value: root.pose-sample(p1) },
+            CheckpointField { key: "planar.2", value: root.pose-sample(p2) },
+            CheckpointField { key: "spatial.0", value: root.pose-sample(s0) },
+            CheckpointField { key: "spatial.1", value: root.pose-sample(s1) },
+            CheckpointField { key: "spatial.2", value: root.pose-sample(s2) },
+            CheckpointField { key: "0.deadline", value: CheckpointValue::Count(p0.deadline) },
+            CheckpointField { key: "1.deadline", value: CheckpointValue::Count(p1.deadline) },
+            CheckpointField { key: "2.deadline", value: CheckpointValue::Count(p2.deadline) },
+            CheckpointField { key: "planar.0.velocity", value: root.velocity-sample(p0, false) },
+            CheckpointField { key: "planar.1.velocity", value: root.velocity-sample(p1, false) },
+            CheckpointField { key: "planar.2.velocity", value: root.velocity-sample(p2, false) },
+            CheckpointField { key: "spatial.0.velocity", value: root.velocity-sample(s0, true) },
+            CheckpointField { key: "spatial.1.velocity", value: root.velocity-sample(s1, true) },
+            CheckpointField { key: "spatial.2.velocity", value: root.velocity-sample(s2, true) },
+        ]
+    }
+
+    callback record-replay() -> bool => { root.prepare(); replay.begin-recording() }
+    callback end-recording() -> bool => { replay.end-recording() }
+    callback begin-replay() -> bool => {
+        let accepted = replay.begin-replay();
+        if accepted { root.running = false; root.discard-input(); root.seek-target = 0; }
+        accepted
+    }
+    callback seek-replay(target: int) -> bool => {
+        let ready = replay.can-replay && target >= 0 && target <= replay.end-boundary;
+        if ready { root.running = false; root.discard-input(); }
+        let accepted = ready && replay.seek(target);
+        if accepted { root.seek-target = target; }
+        accepted
+    }
+    callback branch-replay() -> bool => {
+        let accepted = replay.branch();
+        if accepted {
+            root.running = false;
+            root.discard-input();
+            root.message = Strings.format("Branch recording from tick {}.", root.clock);
+        }
+        accepted
+    }
+    callback export-replay() -> [string] => { replay.export-replay() }
+    callback import-replay(tokens: [string]) -> bool => { replay.import-replay(tokens) }
+    callback submit-launch(lifetime: int) -> bool => {
+        replay.submit(GameCommand { name: "launch", value: GameCommandValue::Index(lifetime) })
+    }
+    callback submit-push(direction: int) -> bool => {
+        replay.submit(GameCommand { name: "push", value: GameCommandValue::Index(direction) })
+    }
+    callback submit-clear() -> bool => { replay.submit(GameCommand { name: "clear", value: GameCommandValue::None }) }
+    callback submit-queue-launch(delay: int) -> bool => {
+        replay.submit(GameCommand { name: "queue-launch", value: GameCommandValue::Index(delay) })
+    }
+    callback submit-cancel-launch() -> bool => { replay.submit(GameCommand { name: "cancel-launch", value: GameCommandValue::None }) }
+
+    callback advance-actions(ticks: int) => {
+        if !root.running && ticks > 0 && ticks <= 240 {
+            let playback = root.replay-mode == CommandReplayMode::Paused;
+            if playback { for index in ticks { replay.step-replay(); } }
+            else if root.replay-mode == CommandReplayMode::Recording { for index in ticks { replay.tick(); } }
+            else if root.replay-mode == CommandReplayMode::Idle { root.advance(ticks); }
+        }
+    }
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        input.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+        if !root.running || !root.live-controls { input.consume(); }
+    }
+
+    callback discard-input() => {
+        root.launch-presses = keys.action-press-count("launch");
+        input.consume();
+    }
+
+    callback sample-controls() => {
+        let presses = keys.action-press-count("launch");
+        input.submit(GameInputSource { id: "keyboard", dead-zone: 0, input: GameInputFrame {
+            movement: Vector3D.new(keys.action-axis("west", "east"), 0, keys.action-axis("north", "south")),
+            look: Vector3D.new(0, 0, 0), held: keys.action-pressed("launch") ? 1 : 0,
+            pressed: presses > root.launch-presses ? 1 : 0, released: 0,
+        } });
+        root.launch-presses = presses;
+        let snapshot = input.consume();
+        if GameInput.has(snapshot.pressed, 1) { root.submit-launch(600); }
+        let x = Math.round(snapshot.movement.x * 256) / 256.0;
+        let z = Math.round(snapshot.movement.z * 256) / 256.0;
+        if root.active-count > 0 && (x != 0 || z != 0) {
+            replay.submit(GameCommand { name: "drive", value: GameCommandValue::At3D(Point3D.new(x, 0, z)) });
+        }
+    }
+
+    callback realtime-step() => {
+        if root.running {
+            if root.replay-mode == CommandReplayMode::Playing {
+                let advanced = replay.step-replay();
+                if !advanced || root.replay-mode == CommandReplayMode::Finished { root.running = false; }
+            } else if root.live-controls {
+                root.sample-controls();
+                if !replay.tick() { root.running = false; }
+            } else { root.running = false; }
+        }
+    }
+
+    callback toggle-running() => {
+        if root.running {
+            root.running = false;
+            replay.pause-replay();
+        } else if root.replay-mode == CommandReplayMode::Paused {
+            root.running = replay.resume-replay();
+        } else if root.live-controls {
+            root.prepare();
+            root.running = true;
+        }
+        root.discard-input();
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%;
+        initial-focus <- run-button;
+        game-enabled <- root.running && root.live-controls;
+        game-actions: [
+            DriftKey { action: "west", key: "ArrowLeft" }, DriftKey { action: "west", key: "a" },
+            DriftKey { action: "east", key: "ArrowRight" }, DriftKey { action: "east", key: "d" },
+            DriftKey { action: "north", key: "ArrowUp" }, DriftKey { action: "north", key: "w" },
+            DriftKey { action: "south", key: "ArrowDown" }, DriftKey { action: "south", key: "s" },
+            DriftKey { action: "launch", key: "l" },
+        ];
+
+        Text { x: 22px; y: 18px; text: "Drift Yard"; font-size: 28px; color: #edf6fa; }
+        Text { x: 349px; y: 27px; width: 265px; font-size: 12px; color: #9dcad2;
+            text <- root.running && root.live-controls && root.input-source != ""
+                ? root.input-source == "keyboard" ? "Keyboard steering" : "Gamepad steering"
+                : "WASD / stick · L or pad South to launch"; }
+        run-button := Button { x: 632px; y: 17px; width: 114px; height: 34px;
+            text <- root.running ? "Pause" : "Run";
+            enabled <- root.replay-mode != CommandReplayMode::Finished;
+            clicked => { root.toggle-running(); } }
+        Text {
+            x: 22px; y: 58px; color: #9dcad2; font-size: 12px;
+            text <- Strings.format("PLANAR WORLD  ·  X {}  ·  Hits {}", Math.round(root.planar-position.x * 100), root.planar-hits);
+        }
+        Text {
+            x: 393px; y: 58px; color: #9dcad2; font-size: 12px;
+            text <- Strings.format("SPATIAL WORLD  ·  X {}  ·  Hits {}", Math.round(root.spatial-position.x * 100), root.spatial-hits);
+        }
+
+        Rectangle {
+            x: 22px; y: 82px; width: 353px; height: 250px; background: #1a3b48;
+            for line in 11: Rectangle { x <- line * 35px; y: 0px; width: 1px; height: 250px; background: #315462; }
+            for line in 8: Rectangle { x: 0px; y <- line * 35px; width: 353px; height: 1px; background: #315462; }
+            Rectangle { x: 296px; y: 34px; width: 12px; height: 180px; background: #db9465; border-radius: 3px; }
+            for puck in planar.poses: Rectangle {
+                visible <- puck.active;
+                x <- 177px + puck.center.x - 15px; y <- 125px + puck.center.y - 15px;
+                width: 30px; height: 30px; border-radius: 15px;
+                background: #71dac4; border-color: #dcfaf1; border-width: 2px;
+            }
+        }
+
+        SceneView3D {
+            x: 393px; y: 82px; width: 353px; height: 250px; scene-background: #1a3b48;
+            camera: "eye"; model <- Scene3D.repeat-rows(root.puck-mesh, spatial.poses);
+            eye := Camera3D { position: Point3D.new(0.7, 4.2, 6.6); look-at-point: Point3D.new(0, 0, 0); field-of-view: 43; }
+            Light3D {
+                kind: "directional"; intensity: 2.1;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.4));
+            }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.24, 0);
+                scale: Vector3D.new(4, 0.15, 2.5); color: #487583; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(1.25, 0, 0);
+                scale: Vector3D.new(0.12, 0.35, 2.4); color: #db9465; }
+        }
+
+        Text {
+            x: 22px; y: 348px; width: 724px; color: #cae2e7;
+            text <- Strings.format("{} active · Tick {} · {}", root.active-count, root.clock, root.message);
+        }
+        launch-button := Button { x: 22px; y: 386px; width: 122px; height: 39px;
+            text: "Launch"; enabled <- root.live-controls; clicked => { root.submit-launch(600); } }
+        step-button := Button { x: 157px; y: 386px; width: 132px; height: 39px;
+            text: "Step 24"; enabled <- !root.running && (root.replay-mode == CommandReplayMode::Paused
+                || root.live-controls && (root.active-count > 0 || root.pending-launches > 0));
+            clicked => { root.advance-actions(24); } }
+        save-button := Button { x: 302px; y: 386px; width: 124px; height: 39px;
+            text: "Save"; enabled <- root.active-count > 0 || root.pending-launches > 0; clicked => { root.save-checkpoint(); } }
+        restore-button := Button { x: 439px; y: 386px; width: 145px; height: 39px;
+            text: "Restore"; enabled <- !root.running && root.checkpoint-ready && root.replay-mode == CommandReplayMode::Idle;
+            clicked => { root.restore-checkpoint(); } }
+        clear-button := Button { x: 597px; y: 386px; width: 149px; height: 39px;
+            text: "Clear"; enabled <- root.live-controls && root.active-count > 0; clicked => { root.submit-clear(); } }
+        push-button := Button { x: 22px; y: 433px; width: 122px; height: 35px;
+            text: "Push"; enabled <- root.live-controls && root.planar-body > 0; clicked => { root.submit-push(1); } }
+        record-button := Button { x: 157px; y: 433px; width: 132px; height: 35px;
+            text <- root.replay-mode == CommandReplayMode::Recording ? "Stop" : "Record";
+            enabled <- root.replay-mode != CommandReplayMode::Paused;
+            clicked => {
+                if root.replay-mode == CommandReplayMode::Recording { root.end-recording(); }
+                else { root.record-replay(); }
+            } }
+        replay-button := Button { x: 302px; y: 433px; width: 124px; height: 35px;
+            text: "Replay"; enabled <- replay.can-replay; clicked => { root.begin-replay(); } }
+        live-button := Button { x: 439px; y: 433px; width: 145px; height: 35px;
+            text: "Back to live"; enabled <- root.replay-mode == CommandReplayMode::Paused
+                || root.replay-mode == CommandReplayMode::Finished; clicked => { replay.leave-replay(); } }
+        Text { x: 597px; y: 442px; width: 149px; font-size: 12px; color: #9dcad2; text <- root.replay-status; }
+        seek-input := SpinBox { x: 22px; y: 477px; width: 122px; height: 35px;
+            minimum: 0; maximum <- root.replay-end; value <-> root.seek-target;
+            enabled <- replay.can-replay; }
+        seek-button := Button { x: 157px; y: 477px; width: 132px; height: 35px;
+            text: "Seek"; enabled <- replay.can-replay; clicked => { root.seek-replay(root.seek-target); } }
+        branch-button := Button { x: 302px; y: 477px; width: 124px; height: 35px;
+            text: "Branch"; enabled <- replay.can-replay && (root.replay-mode == CommandReplayMode::Paused
+                || root.replay-mode == CommandReplayMode::Finished); clicked => { root.branch-replay(); } }
+        Text { x: 439px; y: 486px; width: 307px; font-size: 12px; color: #9dcad2;
+            text <- Strings.format("Boundary {} / {}", root.replay-boundary, root.replay-end); }
+        queue-button := Button { x: 22px; y: 521px; width: 122px; height: 35px;
+            text: "Queue launch"; enabled <- root.live-controls && root.pending-launches < 3;
+            clicked => { root.submit-queue-launch(42); } }
+        cancel-launch-button := Button { x: 157px; y: 521px; width: 132px; height: 35px;
+            text: "Cancel next"; enabled <- root.live-controls && root.pending-launches > 0;
+            clicked => { root.submit-cancel-launch(); } }
+        Text { x: 302px; y: 530px; width: 444px; font-size: 12px; color: #9dcad2;
+            text <- root.pending-launches == 0 ? "No queued launches" : Strings.format("{} queued · Next in {} ticks",
+                root.pending-launches, root.next-launch-tick - root.clock); }
+    }
+}
+
+export component DriftScheduleProbe inherits Window {
+    out property <string> trace;
+    out property <int> tick <- scheduler.tick;
+    out property <int> pending <- scheduler.pending-count;
+    private property <GameScheduleState> saved;
+
+    scheduler := GameTickScheduler {
+        capacity: 4;
+        fired(action) => {
+            root.trace += Strings.format("{}:{}@{};", action.ticket, action.command.name, action.due);
+            if action.command.name == "repeat" && action.due == 1 {
+                root.queue("child", 1, 0);
+            }
+        }
+    }
+
+    callback queue(name: string, delay: int, interval: int) -> int => {
+        scheduler.schedule(GameCommand { name: name, value: GameCommandValue::None }, delay, interval)
+    }
+    callback step(tick: int) -> bool => { scheduler.advance(tick) }
+    callback cancel(ticket: int) -> bool => { scheduler.cancel(ticket) }
+    callback save() => { root.saved = scheduler.snapshot(); }
+    callback restore() -> bool => {
+        let restored = scheduler.restore(root.saved);
+        if restored { root.trace = ""; }
+        restored
+    }
+    callback reject-duplicate() -> bool => {
+        let state = scheduler.snapshot();
+        let first = scheduler.next;
+        scheduler.restore(GameScheduleState {
+            actions: [first, GameScheduledAction { due: first.due + 1, ..first }], ..state,
+        })
+    }
+}
+
+export component DriftContactProbe inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 0.016);
+    private property <GameSpawnHandle> second;
+    private property <bool> replace-second;
+    out property <int> second-ticket <- root.second.ticket;
+    out property <string> events;
+
+    pool := GameSpawnPool {}
+    bodies := GameSpawnBodies {
+        world: root.world; group: "probe"; slots: pool.slots; watch-contacts: true;
+        profile: GameSpawnBodyProfile {
+            shape: SpawnBodyShape::Sphere, size: Vector3D.new(0.5, 0.5, 0.5),
+            mass: 1, friction: 0, restitution: 1, collision-layer: 1, collision-mask: 4294967295,
+        };
+        contact-changed(event) => {
+            root.events += Strings.format("{}.{}:{};", event.entity.slot, event.entity.ticket,
+                event.entering ? "in" : "out");
+            if root.replace-second && event.entering && event.entity.slot == 0 {
+                root.replace-second = false;
+                pool.release(root.second);
+                root.second = pool.spawn(root.request(0.45));
+                bodies.sync();
+            }
+        }
+    }
+
+    pure function request(z: float) -> GameSpawnRequest {
+        GameSpawnRequest { kind: "probe", lifetime: 0, pose: GameSpawnPose {
+            center: Point2D.new(-100px, z * 100px), position: Point3D.new(-1, 0, z),
+            orientation: Quaternion3D.identity(),
+        } }
+    }
+
+    callback bounce(replace: bool) -> int => {
+        root.replace-second = replace;
+        Physics3D.add-box(root.world, Point3D.new(0, 0, 0), Vector3D.new(0.3, 2, 2), 0, 0, 1);
+        pool.reserve(2);
+        let first = pool.spawn(root.request(-0.45));
+        root.second = pool.spawn(root.request(0.45));
+        bodies.sync();
+        let velocity = Vector3D.new(6, 0, 0);
+        Physics3D.set-linear-velocity(root.world, bodies.body(first), velocity);
+        Physics3D.set-linear-velocity(root.world, bodies.body(root.second), velocity);
+        Physics3D.advance(root.world, 0.64, 40);
+        bodies.deliver-contacts()
+    }
+
+    callback deliver-again() -> int => { bodies.deliver-contacts() }
+}

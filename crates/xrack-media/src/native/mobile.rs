@@ -1,3 +1,4 @@
+use super::HdrToSrgb;
 use crate::ff::XrackMediaApi;
 use std::sync::OnceLock;
 
@@ -20,6 +21,10 @@ fn table() -> Option<&'static XrackMediaApi> {
 
 pub fn load() -> Result<(), &'static str> {
     table().map(|_| ()).ok_or("mobile media API table is empty")
+}
+
+pub(crate) fn hdr_to_srgb() -> Option<HdrToSrgb> {
+    Some(crate::ff::xrack_hdr_to_srgb_v1)
 }
 
 #[expect(

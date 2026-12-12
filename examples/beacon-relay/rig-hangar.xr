@@ -1,0 +1,157 @@
+struct RigShape { shape: string, size: vector3d }
+struct RigBody { id: string, body-kind: string, position: point3d, shapes: [RigShape] }
+struct RigJoint {
+    id: string, joint-kind: string, first: string, second: string,
+    first-anchor: point3d, second-anchor: point3d, min: float, max: float,
+}
+
+component MountableRig inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <string> group;
+    in property <bool> invalid-link;
+    callback synchronized(accepted: bool);
+
+    sync-button := Button {
+        anchor-fill: parent;
+        text: "Synchronize";
+        clicked => {
+            root.synchronized(Physics3D.sync-owned-scene(root.world, [
+                RigBody { id: "rail", body-kind: "fixed", position: Point3D.new(0, 0, 0),
+                    shapes: [RigShape { shape: "box", size: Vector3D.new(0.18, 0.2, 0.3) }] },
+                RigBody { id: "gate", body-kind: "dynamic", position: Point3D.new(0, 0.42, 0),
+                    shapes: [RigShape { shape: "box", size: Vector3D.new(0.28, 0.84, 0.85) }] },
+            ], [
+                RigJoint { id: "carriage", joint-kind: "prismatic", first: "rail", second: root.invalid-link ? "missing" : "gate",
+                    first-anchor: Point3D.new(0, 0.42, 0), second-anchor: Point3D.new(0, 0, 0), min: 0, max: 1.2 },
+            ], root.group));
+        }
+    }
+}
+
+export component RigHangar inherits Window {
+    title: "XRack · Rig Hangar";
+    width: 730px; height: 443px; background: #10232c;
+
+    in-out property <bool> invalid-link;
+    out property <int> planar-body <- Physics3D.body-by-id(root.planar, "gate", "rig");
+    out property <int> spatial-body <- Physics3D.body-by-id(root.spatial, "gate", "rig");
+    out property <int> planar-joint <- Physics3D.joint-by-id(root.planar, "carriage", "rig");
+    out property <int> spatial-joint <- Physics3D.joint-by-id(root.spatial, "carriage", "rig");
+    out property <int> reserved-body <- Physics3D.body-by-id(root.spatial, "barrier", "reserved");
+    out property <float> planar-travel <- Physics3D.joint-position(root.planar, root.planar-joint);
+    out property <float> spatial-travel <- Physics3D.joint-position(root.spatial, root.spatial-joint);
+    out property <bool> accepted;
+    out property <bool> checkpoint-ready <- !Model.is-empty(root.checkpoint);
+    out property <string> message: "Mount the gate assembly to start.";
+
+    private property <physicsworld3d> planar: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <physicsworld3d> spatial: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <bool> mounted;
+    private property <bool> use-spatial;
+    private property <bool> reserved;
+    private property <[string]> checkpoint;
+
+    callback reserve() => {
+        if root.reserved-body == 0 {
+            Physics3D.sync-bodies(root.spatial, [RigBody { id: "barrier", body-kind: "fixed",
+                position: Point3D.new(-0.9, 0.3, 0), shapes: [RigShape { shape: "box", size: Vector3D.new(0.25, 0.6, 0.9) }],
+            }], "reserved");
+        }
+        root.use-spatial = true;
+        root.reserved = true;
+    }
+
+    callback drive(target: float) => {
+        if root.planar-joint > 0 { Physics3D.set-joint-position-motor(root.planar, root.planar-joint, target, 140, 18, 280); }
+        if root.spatial-joint > 0 { Physics3D.set-joint-position-motor(root.spatial, root.spatial-joint, target, 140, 18, 280); }
+    }
+
+    callback step(ticks: int) => {
+        if ticks > 0 && ticks <= 240 {
+            for index in ticks { Physics3D.step(root.planar); Physics3D.step(root.spatial); }
+        }
+    }
+
+    callback capture-motion() -> [string] => {
+        let world = root.planar-body > 0 ? root.planar : root.spatial;
+        Physics3D.capture-group-motion(world, "rig")
+    }
+
+    callback apply-motion(tokens: [string]) -> bool => {
+        let world = root.planar-body > 0 ? root.planar : root.spatial;
+        let restored = Physics3D.restore-group-motion(world, "rig", tokens);
+        root.message = restored ? "Motion and motor restored." : "Motion rejected. The rig stays in its current state.";
+        restored
+    }
+
+    callback save-motion() -> bool => {
+        let tokens = root.capture-motion();
+        let captured = !Model.is-empty(tokens);
+        if captured { root.checkpoint = tokens; root.message = "Motion and motor saved."; }
+        captured
+    }
+
+    Text { x: 22px; y: 17px; text: "Rig Hangar"; font-size: 28px; color: #f0faf8; }
+    Text { x: 22px; y: 55px; text: "Mount, drive and move an articulated gate between shared worlds.";
+        font-size: 14px; color: #a9c5c6; }
+    Rectangle {
+        x: 22px; y: 86px; width: 335px; height: 177px; background: #1a3842; border-radius: 8px;
+        Text { x: 14px; y: 9px; text: "2D  ·  PLANAR BAY"; color: #a9ced0; font-size: 12px; }
+        Rectangle { x: 32px; y: 111px; width: 272px; height: 3px; background: #587b85; }
+        Rectangle { x <- 83px + root.planar-travel * 122px; y: 52px; width: 28px; height: 60px;
+            visible <- root.planar-body > 0; background: #80cdb0; border-radius: 4px; }
+        Text { x: 14px; y: 145px; color: #c3e1dd;
+            text <- root.planar-joint > 0 ? Strings.format("Slide {} mm", Math.round(root.planar-travel * 1000)) : "No planar joint"; }
+    }
+    SceneView3D {
+        x: 373px; y: 86px; width: 335px; height: 177px; scene-background: #1a3842;
+        camera: "eye"; ambient-intensity: 0.8; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(2.7, 2.8, 5.2); look-at-point: Point3D.new(0.25, 0.32, 0); orthographic-height: 2.8; }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.4)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0.22, -0.08, 0); scale: Vector3D.new(3.6, 0.16, 1.9); color: #4b747e; }
+        Model3D { mesh: "primitive:box"; position <- Physics3D.position(root.spatial, root.spatial-body);
+            orientation <- Physics3D.orientation(root.spatial, root.spatial-body); scale: Vector3D.new(0.28, 0.84, 0.85);
+            visible <- root.spatial-body > 0; color: #80cdb0; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.9, 0.3, 0); scale: Vector3D.new(0.25, 0.6, 0.9);
+            visible <- root.reserved-body > 0; color: #dda358; }
+    }
+    Text { x: 387px; y: 95px; text: "3D  ·  SPATIAL BAY"; color: #a9ced0; font-size: 12px; }
+    Text { x: 387px; y: 231px; color: #c3e1dd;
+        text <- root.spatial-joint > 0 ? Strings.format("Slide {} mm", Math.round(root.spatial-travel * 1000)) : "No spatial joint"; }
+    Text { x: 22px; y: 282px; text <- root.message; color: #c3e1dd; }
+    mount-button := Button { x: 22px; y: 322px; width: 132px; height: 37px;
+        text <- root.mounted ? "Unload rig" : "Mount rig"; clicked => {
+            root.mounted = !root.mounted;
+            root.message = root.mounted ? "Loader mounted. Synchronize to install the rig." : "Loader released. The barrier stays.";
+        } }
+    to-planar := Button { x: 167px; y: 322px; width: 113px; height: 37px; text: "Select 2D";
+        enabled <- root.mounted; clicked => { root.use-spatial = false; root.reserved = false; } }
+    to-spatial := Button { x: 293px; y: 322px; width: 113px; height: 37px; text: "Select 3D";
+        enabled <- root.mounted; clicked => { root.use-spatial = true; root.reserved = false; } }
+    to-reserved := Button { x: 419px; y: 322px; width: 137px; height: 37px; text: "Reserved group";
+        enabled <- root.mounted; clicked => { root.reserve(); } }
+    rig := Loader {
+        x: 569px; y: 322px; width: 139px; height: 37px; active <- root.mounted;
+        MountableRig {
+            world <- root.use-spatial ? root.spatial : root.planar;
+            group <- root.reserved ? "reserved" : "rig";
+            invalid-link <- root.invalid-link;
+            synchronized(accepted) => {
+                root.accepted = accepted;
+                root.message = !accepted ? "Rig rejected. The current assembly stays live."
+                    : root.use-spatial ? "Rig synchronized in the 3D bay." : "Rig synchronized in the 2D bay.";
+            }
+        }
+    }
+    open-button := Button { x: 22px; y: 383px; width: 132px; height: 37px; text: "Open gate";
+        enabled <- root.planar-joint > 0 || root.spatial-joint > 0; clicked => { root.drive(1.2); } }
+    step-button := Button { x: 167px; y: 383px; width: 113px; height: 37px; text: "Step 12";
+        enabled <- root.planar-joint > 0 || root.spatial-joint > 0; clicked => { root.step(12); } }
+    close-button := Button { x: 293px; y: 383px; width: 113px; height: 37px; text: "Close gate";
+        enabled <- root.planar-joint > 0 || root.spatial-joint > 0; clicked => { root.drive(0); } }
+    save-button := Button { x: 419px; y: 383px; width: 137px; height: 37px; text: "Save motion";
+        enabled <- root.planar-body > 0 || root.spatial-body > 0; clicked => { root.save-motion(); } }
+    restore-button := Button { x: 569px; y: 383px; width: 139px; height: 37px; text: "Restore motion";
+        enabled <- root.checkpoint-ready && (root.planar-body > 0 || root.spatial-body > 0);
+        clicked => { root.apply-motion(root.checkpoint); } }
+}

@@ -1,0 +1,262 @@
+import { TileMarkerKind, TileStage, TileStage3D, TileStageCodec, TileStageEdit, TileStageIssue } from "xrack/ui/tile_stage.xr";
+import { GameStageObjects, StageActorCell, StageObjectEventKind, StageObjectStep } from "xrack/ui/stage_objects.xr";
+import { GamepadInputMapper, GamepadMovement } from "xrack/ui/replay.xr";
+
+enum Direction { None, North, South, West, East }
+struct MoveKey { action: string, key: string }
+
+export component Switchyard inherits Window {
+    title: "XRack · Switchyard";
+    width: 760px; height: 476px; background: #122330;
+
+    in property <string> stage-text;
+    in property <int> initial-level: 0;
+    out property <int> level;
+    out property <int> cell: -1;
+    out property <int> energy;
+    out property <int> moves;
+    out property <bool> cleared;
+    out property <bool> won <- (root.linked-stage || root.level == 1) && root.cleared;
+    out property <string> status: "Loading level";
+    out property <string> stage-error;
+
+    private property <bool> attempted;
+    private property <bool> linked-stage <- root.stage-text != "";
+    private property <string> live-stage;
+    private property <[int]> closed-tiles;
+    private property <bool> route-valid;
+    private property <Direction> pending;
+    private property <int> repeat-delay;
+    private property <bool> accepts-moves <- root.cell >= 0 && !root.cleared;
+    private property <int> columns <- Math.max(1, board.stage.level.columns);
+    private property <int> rows <- Math.max(1, Model.count(board.stage.level.cells) / root.columns);
+    private property <length> tile <- Math.min(312px / root.columns, 220px / root.rows);
+    private property <int> required;
+    private property <point2d> rover-map <- board.map-center(root.cell);
+    private property <point3d> rover-world <- board.world-center(root.cell);
+    private property <Direction> held <- keys.action-pressed("north") ? Direction::North
+        : keys.action-pressed("south") ? Direction::South : keys.action-pressed("west") ? Direction::West
+        : keys.action-pressed("east") ? Direction::East : root.gamepad-direction;
+    private property <Direction> gamepad-direction <- root.direction-for-axis(pad.movement);
+
+    pad := GamepadInputMapper { movement-mode: GamepadMovement::XY; }
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        pad.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+    }
+
+    pure function direction-for-axis(axis: vector3d) -> Direction {
+        let x = Math.abs(axis.x);
+        let y = Math.abs(axis.y);
+        Math.max(x, y) < 0.35 ? Direction::None
+            : x >= y ? (axis.x < 0 ? Direction::West : Direction::East)
+            : axis.y < 0 ? Direction::North : Direction::South
+    }
+
+    codec := TileStageCodec {}
+    board := TileStage3D { tile-width <- root.tile; tile-height <- root.tile; wall-height: 0.54; }
+    objects := GameStageObjects {
+        stage <- board.stage;
+        grant(actor, marker) => { marker.tag == "energy" }
+        event(event) => { if event.kind == StageObjectEventKind::PickedUp { root.energy += 1; } }
+    }
+    clock := GameClock {
+        running <- !root.attempted || root.pending != Direction::None
+            || (root.accepts-moves && (root.held != Direction::None || root.repeat-delay > 0));
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    pure function lifted-cell(cell: int, height: float) -> point3d {
+        let center = board.world-center(cell);
+        Point3D.new(center.x, center.y + height, center.z)
+    }
+
+    callback load-stage() -> bool => { root.start(root.initial-level) }
+
+    callback start(level: int) -> bool => {
+        root.attempted = true;
+        let text = root.linked-stage ? (root.live-stage == "" ? root.stage-text : root.live-stage)
+            : level == 0 ? @text-file("dock.xrstage") : @text-file("ridge.xrstage");
+        let applied = root.apply-stage(text, false);
+        if applied {
+            root.level = level;
+            root.status = "Collect the energy cells and reach the exit.";
+        } else { root.status = root.stage-error; }
+        applied
+    }
+
+    callback reload-stage(contents: string) -> bool => {
+        let applied = root.apply-stage(contents, true);
+        if applied { root.live-stage = contents; root.status = root.progress-text(); }
+        applied
+    }
+
+    callback apply-stage(contents: string, preserve: bool) -> bool => {
+        let document = codec.decode(contents);
+        let map = document.stage.level;
+        let entry = root.cell % root.columns + (root.cell / root.columns) * map.columns;
+        let fits = !preserve || (root.cell >= 0 && root.cell % root.columns < map.columns
+            && Model.at(map.cells, entry, 1) == 0);
+        let cell = preserve ? entry : map.entrance;
+        let valid = document.issue == TileStageIssue::Valid;
+        let reachable = valid && fits && root.playable(document.stage, cell);
+        let applied = reachable && board.apply-with-layers(document.stage, document.layers) == TileStageEdit::Applied;
+        if applied {
+            root.cell = cell;
+            root.pending = Direction::None;
+            root.repeat-delay = 0;
+            if !preserve { root.moves = 0; objects.reset(); }
+            objects.sample([StageActorCell { id: "rover", cell: cell }]);
+            root.count-energy();
+            root.cleared = cell == map.exit && root.energy == root.required;
+            root.stage-error = "";
+        } else {
+            root.stage-error = !valid ? "Check terrain and marker diagnostics in the stage file."
+                : !fits ? "The rover must remain on a floor tile."
+                : !reachable ? "A route must reach every energy cell before entering the exit."
+                : "Could not apply the stage geometry.";
+        }
+        applied
+    }
+
+    callback playable(stage: TileStage, current: int) -> bool => {
+        let map = stage.level;
+        for tile[index] in map.cells { Model.append(root.closed-tiles, index == map.exit ? 1 : tile); }
+        // The entry, the current cell and every pickup must share an area while the exit is locked.
+        root.route-valid = !Model.is-empty(Tiles2D.find-path(map.cells, map.columns, map.entrance, map.exit, [1]))
+            && (current == map.exit || !Model.is-empty(Tiles2D.find-path(root.closed-tiles, map.columns, current, map.entrance, [1])));
+        for marker in stage.markers {
+            if root.route-valid && marker.kind == TileMarkerKind::Pickup && marker.tag == "energy" {
+                root.route-valid = !Model.is-empty(Tiles2D.find-path(root.closed-tiles, map.columns, map.entrance, marker.cell, [1]));
+            }
+        }
+        root.closed-tiles = [];
+        root.route-valid
+    }
+
+    callback count-energy() => {
+        root.energy = 0;
+        root.required = 0;
+        for marker in board.stage.markers {
+            if marker.kind == TileMarkerKind::Pickup && marker.tag == "energy" {
+                root.required += 1;
+                if objects.picked-up(marker.id, marker.tag) { root.energy += 1; }
+            }
+        }
+    }
+
+    pure function progress-text() -> string {
+        root.won ? "Switchyard powered up!" : root.cleared ? "Dock clear. Continue to the ridge."
+            : root.energy == root.required ? "Exit open." : "Collect the energy cells and reach the exit."
+    }
+
+    callback queue(direction: Direction) => {
+        if root.accepts-moves { root.pending = direction; }
+    }
+
+    callback advance() => {
+        if !root.attempted { root.load-stage(); }
+        else if root.accepts-moves {
+            let manual = root.pending != Direction::None;
+            let direction = manual ? root.pending : root.held;
+            root.pending = Direction::None;
+            if direction == Direction::None { root.repeat-delay = 0; }
+            else if manual || root.repeat-delay == 0 {
+                root.move(direction);
+                root.repeat-delay = 8;
+            } else { root.repeat-delay -= 1; }
+        }
+    }
+
+    callback move(direction: Direction) => {
+        let x = root.cell % root.columns + (direction == Direction::West ? -1 : direction == Direction::East ? 1 : 0);
+        let y = root.cell / root.columns + (direction == Direction::North ? -1 : direction == Direction::South ? 1 : 0);
+        let target = x >= 0 && x < root.columns && y >= 0 && y < root.rows ? y * root.columns + x : -1;
+        if Model.at(board.stage.level.cells, target, 1) != 0 { root.status = "Wall ahead."; }
+        else if target == board.stage.level.exit && root.energy < root.required {
+            root.status = "The exit needs all energy cells.";
+        } else if objects.sample([StageActorCell { id: "rover", cell: target }]) == StageObjectStep::Applied {
+            root.cell = target;
+            root.moves += 1;
+            root.cleared = target == board.stage.level.exit;
+            root.status = root.progress-text();
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- reset-button;
+        game-enabled <- root.accepts-moves;
+        game-actions: [
+            MoveKey { action: "north", key: "ArrowUp" }, MoveKey { action: "north", key: "w" },
+            MoveKey { action: "south", key: "ArrowDown" }, MoveKey { action: "south", key: "s" },
+            MoveKey { action: "west", key: "ArrowLeft" }, MoveKey { action: "west", key: "a" },
+            MoveKey { action: "east", key: "ArrowRight" }, MoveKey { action: "east", key: "d" },
+        ];
+
+        Text { x: 22px; y: 16px; text: "Switchyard"; color: #edf9fb; font-size: 30px; }
+        Text { x: 23px; y: 58px; text <- root.level == 0 ? "DOCK" : "RIDGE"; color: #90afc0; font-size: 13px; }
+        Text { x: 443px; y: 34px; width: 295px; horizontal-alignment: right; color: #aee6cf;
+            text <- "Energy " + root.energy + " / " + root.required + "   ·   Moves " + root.moves; }
+
+        Rectangle {
+            x: 22px; y: 88px; width: 351px; height: 264px; background: #193747; border-radius: 10px;
+            Text { x: 12px; y: 10px; text: "2D MAP"; color: #aeccd7; font-size: 12px; }
+            Rectangle {
+                x: 19px; y: 34px; width: 312px; height: 220px; clip: true; background: #142b3a;
+                for tile[cell] in board.stage.level.cells: Rectangle {
+                    x <- cell % root.columns * root.tile; y <- cell / root.columns * root.tile;
+                    width <- root.tile; height <- root.tile;
+                    background <- tile == 1 ? #456678 : cell == board.stage.level.exit
+                        ? root.energy == root.required ? #208866 : #65474e : #244355;
+                    border-width: 1px; border-color: #1a3545;
+                }
+                for marker in board.stage.markers: Rectangle {
+                    visible <- marker.kind == TileMarkerKind::Pickup && !objects.picked-up(marker.id, marker.tag);
+                    x <- marker.cell % root.columns * root.tile + root.tile / 2 - 6px;
+                    y <- marker.cell / root.columns * root.tile + root.tile / 2 - 6px;
+                    width: 12px; height: 12px; border-radius: 4px; background: #ffcf7c;
+                }
+                Rectangle { visible <- root.cell >= 0; x <- root.rover-map.x - 11px; y <- root.rover-map.y - 11px;
+                    width: 22px; height: 22px; border-radius: 11px; background: #85e5c4; border-color: #e3fff6; border-width: 2px; }
+            }
+        }
+
+        SceneView3D {
+            x: 387px; y: 88px; width: 351px; height: 264px;
+            camera: "eye"; scene-background: #193747; model <- board.scene;
+            ambient-intensity: 0.86; scene-tone-map: none;
+            eye := Camera3D { position: Point3D.new(7.1, 8, 8.1); look-at-point: Point3D.new(3.5, 0, 2.5); orthographic-height: 6.8; }
+            Light3D { kind: "directional"; intensity: 1.55;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.4)); }
+            Model3D { visible <- root.cell >= 0; mesh: "primitive:box";
+                position <- root.lifted-cell(board.stage.level.exit, 0.025);
+                scale: Vector3D.new(0.76, 0.05, 0.76);
+                color <- root.energy == root.required ? #208866 : #65474e; }
+            for marker in board.stage.markers: Model3D {
+                visible <- marker.kind == TileMarkerKind::Pickup && !objects.picked-up(marker.id, marker.tag);
+                mesh: "primitive:box";
+                position <- root.lifted-cell(marker.cell, 0.25);
+                scale: Vector3D.new(0.32, 0.32, 0.32); color: #ffcf7c;
+            }
+            Model3D { visible <- root.cell >= 0; mesh: "primitive:sphere";
+                position <- Point3D.new(root.rover-world.x, 0.23, root.rover-world.z);
+                scale: Vector3D.new(0.45, 0.45, 0.45); color: #85e5c4; }
+        }
+        Text { x: 400px; y: 99px; text: "3D VIEW"; color: #aeccd7; font-size: 12px; }
+        Text { x: 22px; y: 360px; width: 716px; height: 25px; text <- root.status; color: #ddedea; }
+
+        left-button := Button { x: 22px; y: 397px; width: 68px; height: 42px; text: "←";
+            enabled <- root.accepts-moves; clicked => { root.queue(Direction::West); } }
+        up-button := Button { x: 99px; y: 397px; width: 68px; height: 42px; text: "↑";
+            enabled <- root.accepts-moves; clicked => { root.queue(Direction::North); } }
+        down-button := Button { x: 176px; y: 397px; width: 68px; height: 42px; text: "↓";
+            enabled <- root.accepts-moves; clicked => { root.queue(Direction::South); } }
+        right-button := Button { x: 253px; y: 397px; width: 68px; height: 42px; text: "→";
+            enabled <- root.accepts-moves; clicked => { root.queue(Direction::East); } }
+        reset-button := Button { x: 474px; y: 397px; width: 121px; height: 42px; text: "Restart"; clicked => { root.load-stage(); } }
+        next-button := Button { x: 604px; y: 397px; width: 134px; height: 42px; text: "Next level";
+            visible <- !root.linked-stage; enabled <- root.cleared && root.level == 0; clicked => { root.start(1); } }
+    }
+}
+
+export component SwitchyardRidge inherits Switchyard { initial-level: 1; }

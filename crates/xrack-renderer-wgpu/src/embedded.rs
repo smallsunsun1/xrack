@@ -291,6 +291,7 @@ impl Default for EmbeddedAppearance {
 /// The view and its component stay on the owner's UI thread.
 pub struct EmbeddedView {
     scene: PreviewScene,
+    system_appearance: xrack_runtime::SystemAppearanceContext,
     renderer: Renderer,
     pixels: [u32; 2],
     scale: f32,
@@ -318,8 +319,11 @@ impl EmbeddedView {
         pixels: [u32; 2],
         scale: f32,
     ) -> Result<Self, String> {
+        let system_appearance = xrack_runtime::SystemAppearanceContext::default();
+        component.set_system_appearance_context(system_appearance.clone());
         let mut view = Self {
             scene: PreviewScene::new(Box::new(component)),
+            system_appearance,
             renderer,
             pixels,
             scale,
@@ -389,6 +393,13 @@ impl EmbeddedView {
         appearance: EmbeddedAppearance,
         scale: xrack_layout::FontScale,
     ) {
+        self.system_appearance
+            .update(xrack_runtime::SystemAppearance {
+                color_scheme: appearance.color_scheme,
+                layout_direction: appearance.layout_direction,
+                increased_contrast: appearance.increased_contrast,
+                reduce_motion: appearance.reduce_motion,
+            });
         self.renderer
             .set_system_color_scheme(appearance.color_scheme);
         self.renderer

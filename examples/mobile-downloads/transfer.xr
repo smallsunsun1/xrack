@@ -1,0 +1,68 @@
+export component DownloadPage inherits Window {
+    title: "Offline downloads";
+    width: 380px;
+    height: 460px;
+    color-scheme: system;
+    background <- System.color-scheme() == ColorScheme.dark ? #101923 : #eef3f8;
+
+    in property <string> status: "Ready to download";
+    in property <string> details: "";
+    in property <float> fraction: 0;
+    in property <bool> active: false;
+    in property <bool> has-file: false;
+    in property <bool> busy: false;
+    in property <bool> observe-progress: false;
+    in property <bool> show-url: false;
+    in-out property <string> download-url;
+    callback start();
+    callback remove();
+    callback preview();
+    callback refresh-progress();
+
+    progress-timer := Timer {
+        interval: 300;
+        repeat: true;
+        running <- root.observe-progress && root.active;
+        triggered => { root.refresh-progress(); }
+    }
+
+    VerticalLayout {
+        anchor-fill: parent;
+        padding: 22px;
+        spacing: 14px;
+        alignment: start;
+        Label { text: "Offline downloads"; font-size: 26px; font-weight: 700; }
+        LineEdit {
+            visible <- root.show-url;
+            accessible-name: "Download URL";
+            text <-> root.download-url;
+            enabled <- !root.active && !root.busy;
+        }
+        status-label := Label { text <- root.status; font-size: 18px; }
+        ProgressIndicator {
+            progress <- root.fraction;
+            indeterminate <- root.active && root.fraction == 0.0;
+            accessible-name: "Download progress";
+        }
+        Label { text <- root.details; }
+        start := Button {
+            text: "Start download";
+            primary: true;
+            min-height: 44px;
+            enabled <- !root.active && !root.has-file && !root.busy;
+            clicked => { root.start(); }
+        }
+        remove := Button {
+            text <- root.has-file ? "Delete download" : "Cancel download";
+            min-height: 44px;
+            enabled <- (root.active || root.has-file) && !root.busy;
+            clicked => { root.remove(); }
+        }
+        preview := Button {
+            text: "Open saved file";
+            min-height: 44px;
+            enabled <- root.has-file && !root.busy;
+            clicked => { root.preview(); }
+        }
+    }
+}

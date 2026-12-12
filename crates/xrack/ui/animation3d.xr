@@ -252,3 +252,158 @@ export component AnimationPlayer3D inherits Rectangle {
         triggered(delta, elapsed, frame) => { root.advance(delta); }
     }
 }
+
+export struct RootMotionSample3D {
+    valid: bool, time: float, displacement: vector3d, pose-translation: vector3d,
+    rotation: quaternion3d, pose-rotation: quaternion3d, pose-scale: vector3d,
+}
+
+export struct RootMotionTranslationOverride3D { node: string, translation: vector3d }
+
+export struct RootMotionPoseOverride3D {
+    node: string, translation: vector3d, rotation: quaternion3d, scale: vector3d,
+}
+
+struct RootMotionTurnFrame3D {
+    valid: bool, yaw: float, orientation: quaternion3d, scale: vector3d,
+}
+
+export component AnimationRootMotion3D inherits Rectangle {
+    in property <string> source: "";
+    in property <meshasset3d> asset;
+    in property <string> clip-name: "";
+    in property <string> node: "#0";
+    in property <bool> looping: false;
+    in property <bool> horizontal-only: true;
+    in property <bool> extract-yaw: false;
+
+    out property <float> duration <- root.clip-name == "" ? 0 : root.source != ""
+        ? Scene3D.mesh-animation-duration(root.source, root.clip-name)
+        : Scene3D.mesh-animation-duration(root.asset, root.clip-name);
+    out property <bool> available <- root.rest.valid && root.rest.parent-index < 0
+        && root.duration > 0 && root.begin.valid && root.end.valid
+        && (!root.extract-yaw || root.begin-turn.valid && root.end-turn.valid);
+
+    private property <meshnode3d> rest <- root.source != ""
+        ? Scene3D.mesh-node(root.source, root.node) : Scene3D.mesh-node(root.asset, root.node);
+    private property <meshnode3d> begin <- root.pose(0);
+    private property <meshnode3d> end <- root.pose(root.duration);
+    private property <RootMotionTurnFrame3D> begin-turn <- root.turn-frame(root.begin);
+    private property <RootMotionTurnFrame3D> end-turn <- root.turn-frame(root.end);
+    private property <RootMotionSample3D> invalid;
+    private property <[RootMotionTranslationOverride3D]> no-overrides;
+    private property <[RootMotionPoseOverride3D]> no-pose-overrides;
+
+    visible: false;
+
+    pure function pose(time: float) -> meshnode3d {
+        root.source != "" ? Scene3D.mesh-animation-node(root.source, root.clip-name, time, root.node)
+            : Scene3D.mesh-animation-node(root.asset, root.clip-name, time, root.node)
+    }
+
+    pure function sample-time(time: float) -> float {
+        root.looping ? Math.mod(time, root.duration) : Math.clamp(time, 0, root.duration)
+    }
+
+    pure function difference(to: point3d, from: point3d) -> vector3d {
+        Vector3D.new(to.x - from.x, root.horizontal-only ? 0 : to.y - from.y, to.z - from.z)
+    }
+
+    pure function length(axis: vector3d) -> float {
+        Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
+    }
+
+    pure function yaw-rotation(angle: float) -> quaternion3d {
+        Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), Math.to-degrees(Math.mod(angle, Math.tau)))
+    }
+
+    pure function turn-frame(pose: meshnode3d) -> RootMotionTurnFrame3D {
+        let handedness = Vector3D.dot(pose.axis-x, Vector3D.cross(pose.axis-y, pose.axis-z));
+        let orientation = Quaternion3D.look-rotation(
+            Vector3D.new(-pose.axis-z.x, -pose.axis-z.y, -pose.axis-z.z), pose.axis-y);
+        RootMotionTurnFrame3D {
+            valid: pose.valid && handedness > 0 && Math.hypot(orientation.y, orientation.w) > 0.000001,
+            yaw: 2 * Math.atan2(orientation.y, orientation.w), orientation: orientation,
+            scale: Vector3D.new(root.length(pose.axis-x), root.length(pose.axis-y), root.length(pose.axis-z)),
+        }
+    }
+
+    pure function with-turn(sample: RootMotionSample3D, left: meshnode3d, right: meshnode3d,
+                            cycles: float) -> RootMotionSample3D {
+        let start = root.turn-frame(left);
+        let end = root.turn-frame(right);
+        let step-yaw = root.end-turn.yaw - root.begin-turn.yaw;
+        let cycle-yaw = Math.atan2(Math.sin(step-yaw), Math.cos(step-yaw));
+        let travelled-yaw = cycles * cycle-yaw;
+        let lap = root.difference(root.end.origin, root.begin.origin);
+        // Sum the lap translations after rotating each by its accumulated yaw.
+        let half-sine = Math.sin(cycle-yaw / 2);
+        let factor = half-sine == 0 ? cycles : Math.sin(travelled-yaw / 2) / half-sine;
+        let arc = Quaternion3D.rotate(root.yaw-rotation((travelled-yaw - cycle-yaw) / 2), lap);
+        let from = root.difference(left.origin, root.begin.origin);
+        let to = Quaternion3D.rotate(root.yaw-rotation(travelled-yaw),
+            root.difference(right.origin, root.begin.origin));
+        let local = Quaternion3D.rotate(root.yaw-rotation(-start.yaw),
+            Vector3D.new(to.x - from.x + arc.x * factor, to.y - from.y + lap.y * cycles,
+                to.z - from.z + arc.z * factor));
+        let valid = start.valid && end.valid && Math.is-finite(travelled-yaw)
+            && Math.is-finite(local.x) && Math.is-finite(local.y) && Math.is-finite(local.z);
+        valid ? RootMotionSample3D {
+            displacement: local, rotation: root.yaw-rotation(end.yaw - start.yaw + travelled-yaw),
+            pose-rotation: Quaternion3D.compose(end.orientation, root.yaw-rotation(-end.yaw)),
+            pose-scale: end.scale, ..sample
+        } : root.invalid
+    }
+
+    pure function sampled-interval(from-time: float, to-time: float, cycles: float) -> RootMotionSample3D {
+        let left = root.pose(from-time);
+        let right = root.pose(to-time);
+        let delta = root.difference(right.origin, left.origin);
+        let lap = root.difference(root.end.origin, root.begin.origin);
+        let motion = Vector3D.new(delta.x + cycles * lap.x, delta.y + cycles * lap.y,
+            delta.z + cycles * lap.z);
+        let sample = RootMotionSample3D {
+            valid: true, time: to-time, displacement: motion,
+            pose-translation: Vector3D.new(root.rest.origin.x,
+                root.horizontal-only ? right.origin.y : root.rest.origin.y, root.rest.origin.z),
+            rotation: Quaternion3D.identity(), pose-rotation: Quaternion3D.identity(),
+            pose-scale: Vector3D.new(1, 1, 1),
+        };
+        !left.valid || !right.valid ? root.invalid
+            : root.extract-yaw ? root.with-turn(sample, left, right, cycles)
+            : Math.is-finite(motion.x) && Math.is-finite(motion.y) && Math.is-finite(motion.z)
+                ? sample : root.invalid
+    }
+
+    pure function interval(from: float, to: float) -> RootMotionSample3D {
+        let from-time = root.sample-time(from);
+        let to-time = root.sample-time(to);
+        let cycles = root.looping ? ((to - from) - (to-time - from-time)) / root.duration : 0;
+        root.sampled-interval(from-time, to-time, cycles)
+    }
+
+    pure function between-phases(start: float, end: float, travel: float) -> RootMotionSample3D {
+        let valid = root.available && Math.is-finite(travel) && start >= 0 && start <= 1 && end >= 0 && end <= 1;
+        valid ? root.sampled-interval(start * root.duration, end * root.duration, travel - (end - start))
+            : root.invalid
+    }
+
+    pure function between(from: float, to: float) -> RootMotionSample3D {
+        root.available && Math.is-finite(from) && Math.is-finite(to) ? root.interval(from, to) : root.invalid
+    }
+
+    pure function in-place(sample: RootMotionSample3D) -> [RootMotionTranslationOverride3D] {
+        sample.valid && root.available
+            ? [RootMotionTranslationOverride3D { node: root.node, translation: sample.pose-translation }]
+            : root.no-overrides
+    }
+
+    pure function in-place-pose(sample: RootMotionSample3D) -> [RootMotionPoseOverride3D] {
+        sample.valid && root.available && root.extract-yaw
+            ? [RootMotionPoseOverride3D {
+                node: root.node, translation: sample.pose-translation, rotation: sample.pose-rotation,
+                scale: sample.pose-scale,
+            }]
+            : root.no-pose-overrides
+    }
+}

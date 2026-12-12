@@ -5,6 +5,23 @@ export struct GameSpawnSlot {
     slot: int, ticket: int, kind: string, active: bool, deadline: int,
     center: point2d, position: point3d, orientation: quaternion3d,
 }
+export struct GameSpawnSnapshotRow { kind: string, deadline: int, pose: GameSpawnPose }
+export struct GameSpawnSnapshot { tick: int, rows: [GameSpawnSnapshotRow], free: [int] }
+export enum SpawnSensorSpace { Planar, Spatial }
+export enum SpawnSensorShape { Sphere, Box, Capsule }
+export struct GameSpawnSensorVolume {
+    shape: SpawnSensorShape, size: vector3d, orientation: quaternion3d,
+    collision-layer: int, collision-mask: int,
+}
+export struct GameSpawnSensorEvent {
+    entity: GameSpawnHandle, sensor: int, body: int, entering: bool, batch: int,
+}
+
+struct SpawnSensorCollider { shape: string, position: point3d, size: vector3d }
+struct SpawnSensorBody {
+    id: string, body-kind: string, position: point3d, orientation: quaternion3d,
+    collision-layer: int, collision-mask: int, shapes: [SpawnSensorCollider],
+}
 
 export component GameSpawnPool inherits Rectangle {
     out property <[GameSpawnSlot]> slots;
@@ -15,10 +32,17 @@ export component GameSpawnPool inherits Rectangle {
 
     private property <[int]> free;
     private property <[GameSpawnHandle]> expired;
+    private property <[GameSpawnSnapshotRow]> snapshot-rows;
+    private property <[int]> staged-free;
+    private property <[int]> vacant-slots;
+    private property <int> vacant-count;
+    private property <bool> restore-valid;
     private property <int> last-ticket: 0;
     private property <int> next-deadline: 0;
     private property <int> largest-tick: 9223372036854775807;
+    private property <int> max-capacity: 2048;
     private property <GameSpawnHandle> invalid: GameSpawnHandle { slot: -1, ticket: 0 };
+    private property <GameSpawnSnapshotRow> empty-row;
     private property <GameSpawnSlot> vacant: GameSpawnSlot {
         slot: -1, ticket: 0, kind: "", active: false, deadline: 0,
         center: Point2D.new(0px, 0px), position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(),
@@ -36,10 +60,15 @@ export component GameSpawnPool inherits Rectangle {
         row.active && row.ticket == handle.ticket ? row : root.vacant
     }
 
+    pure function handle-at(slot: int) -> GameSpawnHandle {
+        let row = Model.at(root.slots, slot, root.vacant);
+        row.active ? GameSpawnHandle { slot: slot, ticket: row.ticket } : root.invalid
+    }
+
     callback reserve(capacity: int) -> bool;
     reserve(capacity) => {
         let current = root.capacity;
-        let accepted = capacity >= current && capacity <= 2048;
+        let accepted = capacity >= current && capacity <= root.max-capacity;
         if accepted {
             for offset in capacity - current {
                 Model.append(root.slots, GameSpawnSlot { slot: current + offset, ..root.vacant });
@@ -126,5 +155,201 @@ export component GameSpawnPool inherits Rectangle {
         }
         root.next-deadline = 0;
         count
+    }
+
+    callback snapshot() -> GameSpawnSnapshot => {
+        for row in root.slots {
+            Model.append(root.snapshot-rows, GameSpawnSnapshotRow {
+                kind: row.kind, deadline: row.deadline,
+                pose: GameSpawnPose { center: row.center, position: row.position, orientation: row.orientation },
+            });
+        }
+        for slot in root.free { Model.append(root.staged-free, slot); }
+        let result = GameSpawnSnapshot { tick: root.tick, rows: root.snapshot-rows, free: root.staged-free };
+        root.snapshot-rows = [];
+        root.staged-free = [];
+        result
+    }
+
+    callback validate-snapshot(state: GameSpawnSnapshot) -> bool => {
+        let capacity = Model.count(state.rows);
+        let free-count = Model.count(state.free);
+        root.restore-valid = state.tick >= 0 && capacity <= root.max-capacity && free-count <= capacity
+            && capacity - free-count <= root.largest-tick - root.last-ticket;
+        if root.restore-valid {
+            root.vacant-count = 0;
+            for row in state.rows {
+                let vacant = row.kind == "";
+                if vacant { root.vacant-count += 1; }
+                Model.append(root.vacant-slots, vacant ? 1 : 0);
+                root.restore-valid = root.restore-valid && (vacant ? row.deadline == 0
+                    : (row.deadline == 0 || row.deadline > state.tick) && root.valid-pose(row.pose));
+            }
+            root.restore-valid = root.restore-valid && root.vacant-count == free-count;
+            for slot in state.free {
+                if root.restore-valid {
+                    root.restore-valid = Model.at(root.vacant-slots, slot, 0) == 1;
+                    if root.restore-valid { Model.set(root.vacant-slots, slot, 0); }
+                }
+            }
+            root.vacant-slots = [];
+        }
+        root.restore-valid
+    }
+
+    callback restore(state: GameSpawnSnapshot) -> bool => {
+        let accepted = root.validate-snapshot(state);
+        if accepted {
+            let old-capacity = root.capacity;
+            let capacity = Model.count(state.rows);
+            root.next-deadline = 0;
+            root.tick = state.tick;
+            for index in capacity {
+                let saved = Model.at(state.rows, index, root.empty-row);
+                let active = saved.kind != "";
+                if active {
+                    root.last-ticket += 1;
+                    if saved.deadline > 0 && (root.next-deadline == 0 || saved.deadline < root.next-deadline) {
+                        root.next-deadline = saved.deadline;
+                    }
+                }
+                let row = active ? GameSpawnSlot {
+                    slot: index, ticket: root.last-ticket, kind: saved.kind, active: true, deadline: saved.deadline,
+                    center: saved.pose.center, position: saved.pose.position, orientation: saved.pose.orientation,
+                } : GameSpawnSlot { slot: index, ..root.vacant };
+                if index < old-capacity { Model.set(root.slots, index, row); }
+                else { Model.append(root.slots, row); }
+            }
+            for offset in Math.max(0, old-capacity - capacity) { Model.remove(root.slots, old-capacity - offset - 1); }
+            for slot in state.free { Model.append(root.staged-free, slot); }
+            root.free = root.staged-free;
+            root.staged-free = [];
+            root.expired = [];
+        }
+        accepted
+    }
+}
+
+export component GameSpawnSensors inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <string> group;
+    in property <[GameSpawnSlot]> slots;
+    in property <SpawnSensorSpace> space: SpawnSensorSpace::Spatial;
+    in property <float> radius: 0.5;
+    in property <int> collision-layer: 1;
+    in property <int> collision-mask: 4294967295;
+    private property <[SpawnSensorBody]> staged;
+    private property <physicsworld3d> synced-world;
+    private property <physicsworld3d> no-world;
+    private property <string> synced-group;
+    private property <[GameSpawnSensorEvent]> pending;
+    private property <GameSpawnSlot> missing-slot;
+    private property <physicsworld3d> delivered-world;
+    private property <string> delivered-group;
+    private property <int> delivered-batch;
+    private property <int> delivered-count;
+    private property <bool> delivering;
+
+    visible: false;
+
+    pure callback radius-for(slot: GameSpawnSlot) -> float => { root.radius }
+
+    pure callback volume-for(slot: GameSpawnSlot) -> GameSpawnSensorVolume => {
+        let diameter = root.radius-for(slot) * 2;
+        GameSpawnSensorVolume {
+            shape: SpawnSensorShape::Sphere, size: Vector3D.new(diameter, diameter, diameter),
+            orientation: Quaternion3D.identity(), collision-layer: root.collision-layer, collision-mask: root.collision-mask,
+        }
+    }
+
+    pure function shape-name(shape: SpawnSensorShape) -> string {
+        match shape {
+            Sphere => "sphere",
+            Box => "box",
+            Capsule => "capsule",
+        }
+    }
+
+    pure function sensor-id(slot: int, ticket: int) -> string { Strings.format("{}:{}", slot, ticket) }
+
+    pure function sensor(handle: GameSpawnHandle) -> int {
+        let slot = Model.at(root.slots, handle.slot, root.missing-slot);
+        handle.ticket > 0 && slot.active && slot.ticket == handle.ticket
+            ? Physics3D.body-by-id(root.synced-world, root.sensor-id(handle.slot, handle.ticket), root.synced-group) : 0
+    }
+
+    callback sync() -> bool => {
+        for slot in root.slots {
+            if slot.active {
+                let volume = root.volume-for(slot);
+                let center = root.space == SpawnSensorSpace::Planar
+                    ? Point3D.new(slot.center.x / 100px, slot.center.y / 100px, 0) : slot.position;
+                Model.append(root.staged, SpawnSensorBody {
+                    id: root.sensor-id(slot.slot, slot.ticket), body-kind: "trigger", position: center,
+                    orientation: volume.orientation, collision-layer: volume.collision-layer, collision-mask: volume.collision-mask,
+                    shapes: [SpawnSensorCollider {
+                        shape: root.shape-name(volume.shape), position: Point3D.new(0, 0, 0), size: volume.size,
+                    }],
+                });
+            }
+        }
+        let world = root.world;
+        let group = root.group;
+        let owns = !Model.is-empty(root.staged);
+        let accepted = Physics3D.sync-owned-bodies(world, root.staged, group);
+        root.staged = [];
+        if accepted {
+            root.synced-world = owns ? world : root.no-world;
+            root.synced-group = owns ? group : "";
+        }
+        accepted
+    }
+
+    callback clear() -> bool => {
+        let empty: [SpawnSensorBody] = [];
+        let accepted = Physics3D.sync-owned-bodies(root.synced-world, empty, root.synced-group);
+        if accepted { root.synced-world = root.no-world; root.synced-group = ""; }
+        accepted
+    }
+
+    callback changed(event: GameSpawnSensorEvent);
+
+    callback deliver() -> int => {
+        let world = root.synced-world;
+        let group = root.synced-group;
+        let batch = Physics3D.step-batch-id(world);
+        let ready = !root.delivering && batch > 0 && Physics3D.step-count(world) > 0
+            && (world != root.delivered-world || group != root.delivered-group || batch != root.delivered-batch);
+        if ready {
+            root.delivering = true;
+            root.delivered-world = world;
+            root.delivered-group = group;
+            root.delivered-batch = batch;
+            root.delivered-count = 0;
+            for slot in root.slots {
+                if slot.active {
+                    let entity = GameSpawnHandle { slot: slot.slot, ticket: slot.ticket };
+                    let sensor = root.sensor(entity);
+                    if sensor > 0 {
+                        for entry in Physics3D.trigger-events(world, sensor) {
+                            Model.append(root.pending, GameSpawnSensorEvent {
+                                entity: entity, sensor: sensor, body: Math.abs(entry), entering: entry > 0, batch: batch,
+                            });
+                        }
+                    }
+                }
+            }
+            for event in root.pending {
+                let slot = Model.at(root.slots, event.entity.slot, root.missing-slot);
+                if world == root.synced-world && group == root.synced-group && slot.active && slot.ticket == event.entity.ticket
+                    && root.sensor(event.entity) == event.sensor {
+                    root.delivered-count += 1;
+                    root.changed(event);
+                }
+            }
+            root.pending = [];
+            root.delivering = false;
+        }
+        ready ? root.delivered-count : 0
     }
 }

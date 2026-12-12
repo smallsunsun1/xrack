@@ -1,0 +1,67 @@
+import { AnimationRootMotion3D, RootMotionPoseOverride3D, RootMotionSample3D, RootMotionTranslationOverride3D } from "animation3d.xr";
+import { AnimationBlendStep1D } from "animation_graph.xr";
+
+export struct BlendedRootMotionSample3D {
+    valid: bool, from-clip: string, to-clip: string, from-time: float, to-time: float, weight: float,
+    displacement: vector3d, pose-translation: vector3d,
+    rotation: quaternion3d, pose-rotation: quaternion3d, pose-scale: vector3d,
+}
+
+export component AnimationBlendRootMotion3D inherits Rectangle {
+    in property <string> source: "";
+    in property <meshasset3d> asset;
+    in property <string> node: "#0";
+    in property <bool> horizontal-only: true;
+    in property <bool> extract-yaw: false;
+    in property <AnimationBlendStep1D> step;
+
+    out property <BlendedRootMotionSample3D> sample <- root.extract();
+    out property <[RootMotionTranslationOverride3D]> overrides <- root.sample.valid
+        ? [RootMotionTranslationOverride3D { node: root.node, translation: root.sample.pose-translation }]
+        : root.empty-overrides;
+    out property <[RootMotionPoseOverride3D]> pose-overrides <- root.sample.valid && root.extract-yaw
+        ? [RootMotionPoseOverride3D {
+            node: root.node, translation: root.sample.pose-translation, rotation: root.sample.pose-rotation,
+            scale: root.sample.pose-scale,
+        }]
+        : root.empty-pose-overrides;
+
+    private property <BlendedRootMotionSample3D> invalid;
+    private property <RootMotionSample3D> no-sample;
+    private property <[RootMotionTranslationOverride3D]> empty-overrides;
+    private property <[RootMotionPoseOverride3D]> empty-pose-overrides;
+
+    visible: false;
+
+    first := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node;
+        clip-name <- root.step.sample.from-clip; horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
+    }
+    second := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node;
+        clip-name <- root.step.sample.to-clip; horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
+    }
+
+    pure function mix(from: vector3d, to: vector3d, weight: float) -> vector3d {
+        let inverse = 1 - weight;
+        Vector3D.new(from.x * inverse + to.x * weight, from.y * inverse + to.y * weight, from.z * inverse + to.z * weight)
+    }
+
+    pure function extract() -> BlendedRootMotionSample3D {
+        let step = root.step;
+        let blend = step.sample;
+        let usable = step.valid && blend.weight >= 0 && blend.weight <= 1;
+        let from = usable ? first.between-phases(step.start-phase, blend.phase, step.phase-travel) : root.no-sample;
+        let to = usable && blend.weight > 0
+            ? second.between-phases(step.start-phase, blend.phase, step.phase-travel) : from;
+        usable && from.valid && to.valid ? BlendedRootMotionSample3D {
+            valid: true, from-clip: blend.from-clip, to-clip: blend.to-clip,
+            from-time: from.time, to-time: blend.weight > 0 ? to.time : 0, weight: blend.weight,
+            displacement: root.mix(from.displacement, to.displacement, blend.weight),
+            pose-translation: root.mix(from.pose-translation, to.pose-translation, blend.weight),
+            rotation: Quaternion3D.slerp(from.rotation, to.rotation, blend.weight),
+            pose-rotation: Quaternion3D.slerp(from.pose-rotation, to.pose-rotation, blend.weight),
+            pose-scale: root.mix(from.pose-scale, to.pose-scale, blend.weight),
+        } : root.invalid
+    }
+}

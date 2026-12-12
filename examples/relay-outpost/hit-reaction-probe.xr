@@ -1,0 +1,37 @@
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { GameHitReaction2D, GameHitReaction3D, HitReactionKind, HitReactionSpec } from "../../crates/xrack/ui/hit_reaction.xr";
+
+export component HitReactionProbe inherits Window {
+    out property <vector2d> flat-queued <- flat.queued-impulse;
+    out property <vector3d> depth-queued <- depth.queued-impulse;
+    out property <vector2d> flat-consumed;
+    out property <vector3d> depth-consumed;
+    out property <int> flat-poise <- flat.poise;
+    out property <int> depth-poise <- depth.poise;
+    out property <int> recovery <- depth.recovery-left;
+    out property <int> stagger <- depth.stagger-left;
+    out property <bool> controlled <- flat.controlled && depth.controlled;
+
+    health := GameHealth { spawn-health: 100; hit-protection: 0; }
+    flat := GameHitReaction2D { recovery-ticks: 6; }
+    depth := GameHitReaction3D { recovery-ticks: 6; }
+
+    callback hit(x: float, y: float, poise: int, stagger: int) -> bool => {
+        let report = health.apply-damage(1, DamageMode::ShieldFirst, "test");
+        let spec = HitReactionSpec { poise-damage: poise, stagger-ticks: stagger, stop-ticks: 0 };
+        let a = flat.hit(report, spec, Vector2D.new(x * 100px, y * 100px));
+        let b = depth.hit(report, spec, Vector3D.new(x, y, 0));
+        a.kind == b.kind && b.kind != HitReactionKind::Invalid && b.kind != HitReactionKind::Ignored
+    }
+
+    callback advance(ticks: int) -> bool => {
+        let a = flat.advance(ticks);
+        let b = depth.advance(ticks);
+        a && b
+    }
+
+    callback consume() => {
+        root.flat-consumed = flat.take-impulse();
+        root.depth-consumed = depth.take-impulse();
+    }
+}

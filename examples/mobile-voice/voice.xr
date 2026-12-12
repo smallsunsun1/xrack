@@ -15,37 +15,90 @@ export component VoiceDemo inherits Window {
     in property <bool> loopback: false;
     in property <string> playback-status: "Playback idle";
     callback start-loopback;
+    in property <bool> note-active: false;
+    in property <bool> note-exporting: false;
+    in property <int> note-duration: 0;
+    in property <string> note-source: "";
+    in property <string> note-status: "No recording";
+    callback start-note;
+    callback stop-note;
+    callback export-note;
 
-    VerticalLayout {
-        padding <- 24px;
-        spacing <- 14px;
-        Label {
-            text <- "Microphone input";
-            font-size <- 26px;
-            font-weight <- 700;
-            color <- #173b32;
-        }
-        status-value := Label { text <- root.status; wrap <- word-wrap; }
-        packet-value := Label { text <- "PCM frames: " + root.packet-count; }
-        level-value := Label { text <- "Peak level: " + root.input-level + "%"; }
-        start := Button {
-            text <- "Start microphone";
-            min-height <- 44px;
-            enabled <- !root.active;
-            clicked => { root.start-input(); }
-        }
-        output-value := Label { text <- root.playback-status; wrap <- word-wrap; }
-        loopback-start := Button {
-            text <- "Start local loopback";
-            min-height <- 44px;
-            enabled <- root.active && !root.loopback;
-            clicked => { root.start-loopback(); }
-        }
-        stop := Button {
-            text <- "Stop microphone";
-            min-height <- 44px;
-            enabled <- root.active;
-            clicked => { root.stop-input(); }
+    note-player := MediaPlayer {
+        width: 0px;
+        height: 0px;
+        source <- root.note-source;
+    }
+
+    ScrollView {
+        VerticalLayout {
+            padding <- 24px;
+            spacing <- 14px;
+            Label {
+                text <- "Microphone input";
+                font-size <- 26px;
+                font-weight <- 700;
+                color <- #173b32;
+            }
+            status-value := Label { text <- root.status; wrap <- word-wrap; }
+            packet-value := Label { text <- "PCM frames: " + root.packet-count; }
+            level-value := Label { text <- "Peak level: " + root.input-level + "%"; }
+            start := Button {
+                text <- "Start microphone";
+                min-height <- 44px;
+                enabled <- !root.active && !root.note-active;
+                clicked => { root.start-input(); }
+            }
+            output-value := Label { text <- root.playback-status; wrap <- word-wrap; }
+            loopback-start := Button {
+                text <- "Start local loopback";
+                min-height <- 44px;
+                enabled <- root.active && !root.loopback;
+                clicked => { root.start-loopback(); }
+            }
+            stop := Button {
+                text <- "Stop microphone";
+                min-height <- 44px;
+                enabled <- root.active;
+                clicked => { root.stop-input(); }
+            }
+            Label { text: "Voice note"; font-size: 20px; font-weight: 600; }
+            note-status-value := Label {
+                text <- note-player.playing ? "Playing note"
+                    : note-player.ended && root.note-status == "Recording ready" ? "Playback finished"
+                    : root.note-status;
+                wrap: word-wrap;
+            }
+            note-duration-value := Label {
+                visible <- root.note-duration > 0;
+                text <- "Length: " + root.note-duration + " ms";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                note-start := Button {
+                    text: "Record note"; min-height: 44px;
+                    enabled <- !root.active && !root.note-active && !root.note-exporting;
+                    clicked => { note-player.stop(); root.start-note(); }
+                }
+                note-stop := Button {
+                    text: "Stop recording"; min-height: 44px;
+                    enabled <- root.note-active;
+                    clicked => { root.stop-note(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                note-play := Button {
+                    text: "Play note"; min-height: 44px;
+                    enabled <- !root.active && !root.note-active && note-player.ready && !note-player.playing;
+                    clicked => { note-player.play(); }
+                }
+                note-export := Button {
+                    text: "Export WAV"; min-height: 44px;
+                    enabled <- !root.note-active && !root.note-exporting && root.note-source != "";
+                    clicked => { note-player.stop(); root.export-note(); }
+                }
+            }
         }
     }
 }

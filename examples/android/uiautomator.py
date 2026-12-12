@@ -37,6 +37,28 @@ class Device:
     def find(self, *labels: str) -> tuple[int, int]:
         return self.find_label(*labels)[1]
 
+    def wait_keyboard_visible(self, expected: bool, timeout: float = 10) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self.call("shell", "dumpsys", "input_method")
+            shown = re.search(r"\bmInputShown=(true|false)\b", state)
+            if shown and (shown.group(1) == "true") == expected:
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"Expected Android keyboard visibility: {expected}")
+
+    def wait_activity_stopped(self, target: str, timeout: float = 15) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            activities = self.call("shell", "dumpsys", "activity", "activities")
+            if any(
+                target in record and re.search(r"\bstate=STOPPED\b", record)
+                for record in re.split(r"\* Hist +#", activities)[1:]
+            ):
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"{target} did not reach Android's stopped state.")
+
     def find_label(
         self, *labels: str, timeout: float = 25.0, require_enabled: bool = True
     ) -> tuple[str, tuple[int, int]]:

@@ -13,7 +13,7 @@ use std::{
 use crate::native::voice_open;
 use crate::{
     MediaError, ff,
-    native::{load, media_function},
+    native::{hdr_to_srgb, load, media_function},
 };
 
 pub(crate) fn check(code: i32, stage: &str) -> Result<(), MediaError> {
@@ -148,6 +148,8 @@ pub struct VideoDecoder {
     frame: *mut ff::AVFrame,
     packet: *mut ff::AVPacket,
     scale: *mut ff::SwsContext,
+    hdr_scale: *mut ff::SwsContext,
+    orientation: VideoOrientation,
     stream: i32,
     time_base: ff::AVRational,
     origin: f64,
@@ -166,6 +168,85 @@ pub struct VideoDecoder {
     hls_seek_target: Option<f64>,
     packet_bytes: u64,
     capture: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct VideoOrientation {
+    swap_axes: bool,
+    flip_x: bool,
+    flip_y: bool,
+}
+
+impl VideoOrientation {
+    fn from_parameters(parameters: &ff::AVCodecParameters) -> Self {
+        let Ok(count) = usize::try_from(parameters.nb_coded_side_data) else {
+            return Self::default();
+        };
+        if count == 0 || parameters.coded_side_data.is_null() {
+            return Self::default();
+        }
+        // SAFETY: The stream owns this array and its side data until it closes.
+        let side_data = unsafe { std::slice::from_raw_parts(parameters.coded_side_data, count) };
+        let Some(data) = side_data.iter().find(|data| {
+            data.type_ == ff::AVPacketSideDataType_AV_PKT_DATA_DISPLAYMATRIX
+                && !data.data.is_null()
+                && data.size >= std::mem::size_of::<[i32; 9]>()
+        }) else {
+            return Self::default();
+        };
+        // SAFETY: A display matrix contains nine native-endian signed integers.
+        let matrix = unsafe { data.data.cast::<[i32; 9]>().read_unaligned() };
+        Self::from_matrix(matrix)
+    }
+
+    fn from_matrix([a, b, u, c, d, v, _, _, w]: [i32; 9]) -> Self {
+        if u != 0 || v != 0 || w <= 0 {
+            return Self::default();
+        }
+        let axes = |first: i32, second: i32, other_a: i32, other_b: i32| {
+            let scale = first.unsigned_abs().min(second.unsigned_abs());
+            scale > 0 && other_a.unsigned_abs().max(other_b.unsigned_abs()) <= scale / 1024
+        };
+        if axes(a, d, b, c) {
+            Self {
+                swap_axes: false,
+                flip_x: a < 0,
+                flip_y: d < 0,
+            }
+        } else if axes(c, b, a, d) {
+            Self {
+                swap_axes: true,
+                flip_x: c < 0,
+                flip_y: b < 0,
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    fn apply(self, size: [u32; 2], rgba: Vec<u8>) -> ([u32; 2], Vec<u8>) {
+        if self == Self::default() {
+            return (size, rgba);
+        }
+        let target_size = if self.swap_axes {
+            [size[1], size[0]]
+        } else {
+            size
+        };
+        let [width, height] = target_size.map(|dimension| dimension as usize);
+        let source_stride = size[0] as usize * 4;
+        let mut oriented = vec![0; rgba.len()];
+        for (y, row) in oriented.chunks_exact_mut(width * 4).enumerate() {
+            let y = if self.flip_y { height - 1 - y } else { y };
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                let x = if self.flip_x { width - 1 - x } else { x };
+                let (source_x, source_y) = if self.swap_axes { (y, x) } else { (x, y) };
+                let offset = source_y * source_stride + source_x * 4;
+                pixel.copy_from_slice(&rgba[offset..offset + 4]);
+            }
+        }
+        (target_size, oriented)
+    }
 }
 
 impl VideoDecoder {
@@ -369,6 +450,8 @@ impl VideoDecoder {
             frame: ptr::null_mut(),
             packet: ptr::null_mut(),
             scale: ptr::null_mut(),
+            hdr_scale: ptr::null_mut(),
+            orientation: VideoOrientation::default(),
             stream: -1,
             time_base: ff::AVRational { num: 0, den: 1 },
             origin: 0.0,
@@ -613,6 +696,11 @@ impl VideoDecoder {
             // validated by av_find_best_stream and the format owns the array.
             let stream = &**streams.add(decoder.stream as usize);
             decoder.time_base = stream.time_base;
+            if media_type == ff::AVMediaType_AVMEDIA_TYPE_VIDEO
+                && let Some(parameters) = stream.codecpar.as_ref()
+            {
+                decoder.orientation = VideoOrientation::from_parameters(parameters);
+            }
             (*decoder.codec).pkt_timebase = decoder.time_base;
             check(
                 media_function!(avcodec_parameters_to_context)(decoder.codec, stream.codecpar),
@@ -911,6 +999,42 @@ impl VideoDecoder {
                     "video dimensions {width}×{height} are outside the supported range"
                 )));
             }
+            let stride = width * 4;
+            // swscale may write vector padding past the active final row.
+            let byte_count = (stride * height) as usize;
+            let mut rgba = vec![0; byte_count + 64];
+            if matches!(
+                frame.color_trc,
+                ff::AVColorTransferCharacteristic_AVCOL_TRC_ARIB_STD_B67
+                    | ff::AVColorTransferCharacteristic_AVCOL_TRC_SMPTE2084
+            ) {
+                let convert = hdr_to_srgb().ok_or_else(|| {
+                    MediaError(
+                        "the XRack media library does not provide HDR color conversion".into(),
+                    )
+                })?;
+                check(
+                    convert(&mut self.hdr_scale, self.frame, rgba.as_mut_ptr(), stride),
+                    "tone-map HDR video to sRGB",
+                )?;
+            } else {
+                self.convert_sdr(stride, &mut rgba)?;
+            }
+            rgba.truncate(byte_count);
+            let (size, rgba) = self.orientation.apply([width as u32, height as u32], rgba);
+            Ok(VideoFrame {
+                size,
+                rgba,
+                timestamp_seconds: self.timestamp(),
+            })
+        }
+    }
+
+    fn convert_sdr(&mut self, stride: i32, rgba: &mut [u8]) -> Result<(), MediaError> {
+        // SAFETY: convert owns the decoded frame and a padded buffer for its full extent.
+        unsafe {
+            let frame = &*self.frame;
+            let (width, height) = (frame.width, frame.height);
             self.scale = media_function!(sws_getCachedContext)(
                 self.scale,
                 width,
@@ -927,10 +1051,6 @@ impl VideoDecoder {
             if self.scale.is_null() {
                 return Err(MediaError("create RGBA converter".into()));
             }
-            let stride = width * 4;
-            // swscale may write vector padding past the active final row.
-            let byte_count = (stride * height) as usize;
-            let mut rgba = vec![0; byte_count + 64];
             let sources = frame.data.map(|source| source.cast_const());
             let mut outputs = [
                 rgba.as_mut_ptr(),
@@ -953,13 +1073,8 @@ impl VideoDecoder {
                     "RGBA converter returned {rows} rows, expected {height}"
                 )));
             }
-            rgba.truncate(byte_count);
-            Ok(VideoFrame {
-                size: [width as u32, height as u32],
-                rgba,
-                timestamp_seconds: self.timestamp(),
-            })
         }
+        Ok(())
     }
 }
 
@@ -967,6 +1082,7 @@ impl Drop for VideoDecoder {
     fn drop(&mut self) {
         unsafe {
             media_function!(sws_freeContext)(self.scale);
+            media_function!(sws_freeContext)(self.hdr_scale);
             media_function!(av_packet_free)(&mut self.packet);
             media_function!(av_frame_free)(&mut self.frame);
             media_function!(avcodec_free_context)(&mut self.codec);
@@ -1232,6 +1348,63 @@ mod tests {
         assert_eq!(second.text, "second caption");
         drop((audio, subtitle));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn tone_maps_hevc_main10_with_hlg_and_pq_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        for (bytes, size, reference) in [
+            (
+                include_bytes!("../tests/hevc-hlg.mov").as_slice(),
+                [90, 160],
+                [107_u8, 151, 114],
+            ),
+            (
+                include_bytes!("../tests/hevc-pq.mov").as_slice(),
+                [160, 90],
+                [97_u8, 152, 107],
+            ),
+        ] {
+            let path = directory.path().join("video.mov");
+            std::fs::write(&path, bytes).unwrap();
+            let mut decoder = VideoDecoder::open(&path).unwrap();
+            let frame = decoder.next_frame().unwrap().unwrap();
+            assert_eq!(frame.size, size);
+            assert_eq!(frame.rgba.len(), (size[0] * size[1] * 4) as usize);
+            let center = ((size[0] * (size[1] / 2) + size[0] / 2) * 4) as usize;
+            let pixel = &frame.rgba[center..center + 4];
+            assert_eq!(pixel[3], 255);
+            assert!(
+                pixel[..3]
+                    .iter()
+                    .zip(reference)
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 5),
+                "expected the green sRGB test card around {reference:?}, got {pixel:?}",
+            );
+            decoder.seek(2.0).unwrap();
+            let frame = decoder.next_frame().unwrap().unwrap();
+            assert_eq!(frame.size, size);
+            assert!(frame.timestamp_seconds.is_some());
+        }
+    }
+
+    #[test]
+    fn display_matrix_rotates_or_mirrors_the_decoded_pixels() {
+        let rgba = (1..=6).flat_map(|id| [id, 0, 0, 255]).collect::<Vec<_>>();
+        let clockwise = VideoOrientation::from_matrix([0, 65536, 0, -65536, 0, 0, 0, 0, 1 << 30]);
+        let (size, turned) = clockwise.apply([2, 3], rgba.clone());
+        assert_eq!(size, [3, 2]);
+        let labels = |pixels: &[u8]| {
+            pixels
+                .chunks_exact(4)
+                .map(|pixel| pixel[0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&turned), [5, 3, 1, 6, 4, 2]);
+        let mirrored = VideoOrientation::from_matrix([-65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30]);
+        let (size, reflected) = mirrored.apply([2, 3], rgba);
+        assert_eq!(size, [2, 3]);
+        assert_eq!(labels(&reflected), [2, 1, 4, 3, 6, 5]);
     }
 
     #[test]

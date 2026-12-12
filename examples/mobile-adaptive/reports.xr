@@ -1,0 +1,127 @@
+import { AdaptiveListDetail } from "xrack/ui/adaptive_list_detail.xr";
+
+struct Report { title: string, site: string, note: string }
+
+component ReportDetail inherits Rectangle {
+    in property <string> title;
+    in property <string> site;
+    in-out property <string> note: "";
+    in property <color> surface;
+    callback edit-note(string);
+
+    private property <bool> show-site: false;
+
+    background <- root.surface;
+    border-radius: 12px;
+    VerticalLayout {
+        anchor-fill: parent;
+        alignment: start;
+        padding: 16px;
+        spacing: 12px;
+        Label { text <- root.title; font-size: 24px; font-weight: 700; }
+        draft-input := LineEdit {
+            min-height: 44px;
+            text <-> root.note;
+            accessible-name: "Report draft";
+            edited => { root.edit-note(root.note); }
+        }
+        site-button := Button {
+            min-height: 44px;
+            text <- root.show-site ? "Hide site information" : "Show site information";
+            clicked => { root.show-site = !root.show-site; }
+        }
+        if root.show-site: site-label := Label { text <- root.site; }
+    }
+}
+
+export component FieldReports inherits Window {
+    title: "Field Reports";
+    width: 880px;
+    height: 580px;
+    color-scheme: system;
+    background <- root.dark ? #101923 : #edf2f7;
+
+    in-out property <bool> protect-detail: false;
+    out property <bool> side-by-side <- panes.expanded;
+    out property <bool> detail-open <- panes.detail-open;
+    out property <string> active-title <- root.active.title;
+    out property <string> active-note <- root.active.note;
+    private property <bool> dark <- System.color-scheme() == ColorScheme.dark;
+    private property <color> surface <- root.dark ? #1b293a : #ffffff;
+    private property <int> selected: -1;
+    private property <string> draft: "";
+    private property <Report> empty;
+    private property <[Report]> records: [
+        Report { title: "Pump station", site: "North intake site", note: "Check the intake valve" },
+        Report { title: "Valve inspection", site: "South circuit site", note: "Replace the seal" },
+    ];
+    private property <Report> active <- Model.at(root.records, root.selected, root.empty);
+
+    callback select-report(index: int) => {
+        if root.selected != index {
+            root.selected = index;
+            root.draft = root.active.note;
+        }
+        panes.show-detail();
+    }
+
+    VerticalLayout {
+        anchor-fill: parent;
+        padding: 20px;
+        spacing: 14px;
+        HorizontalLayout {
+            min-height: 36px;
+            spacing: 10px;
+            Label { text: "Field Reports"; font-size: 26px; font-weight: 700; horizontal-stretch: 1; }
+            layout-status := Label { text <- root.side-by-side ? "Two panes" : "One pane"; }
+        }
+        panes := AdaptiveListDetail {
+            vertical-stretch: 1;
+            viewport-width <- Math.max(0px, root.content-width - 40px);
+            split-at: 700px;
+            leave-detail => { !root.protect-detail }
+            slot list {
+                list-content := VerticalLayout {
+                    anchor-fill: parent;
+                    alignment: start;
+                    spacing: 8px;
+                    Label { text: "Reports"; font-size: 18px; font-weight: 700; }
+                    pump := Button {
+                        text: "Pump station";
+                        min-height: 48px;
+                        primary <- root.selected == 0;
+                        clicked => { root.select-report(0); }
+                    }
+                    valve := Button {
+                        text: "Valve inspection";
+                        min-height: 48px;
+                        primary <- root.selected == 1;
+                        clicked => { root.select-report(1); }
+                    }
+                }
+            }
+            slot detail {
+                report-editor := ReportDetail {
+                    anchor-fill: parent;
+                    surface <- root.surface;
+                    title <- root.active.title;
+                    site <- root.active.site;
+                    note <-> root.draft;
+                    edit-note(value) => {
+                        if root.selected >= 0 {
+                            Model.set(root.records, root.selected, Report { note: value, ..root.active });
+                        }
+                    }
+                }
+            }
+            slot placeholder {
+                Rectangle {
+                    anchor-fill: parent;
+                    background <- root.surface;
+                    border-radius: 12px;
+                    Label { anchor-center-in: parent; text: "Select a report"; }
+                }
+            }
+        }
+    }
+}

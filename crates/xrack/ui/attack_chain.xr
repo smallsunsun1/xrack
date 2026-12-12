@@ -1,0 +1,310 @@
+import { AttackAction, AttackContact, AttackHit, AttackHitbox, AttackMarkerTrack, AttackPhase,
+    AttackSweepResult, AttackTarget, AttackTickSpec, GameAttack } from "attack.xr";
+
+export struct AttackChainMove { id: string, spec: AttackTickSpec }
+export struct AttackChainLink {
+    from: string, command: string, to: string, open-tick: int, close-tick: int, require-hit: bool,
+}
+export struct AttackChainMarkedMove { id: string, action: AttackAction, track: AttackMarkerTrack }
+export struct AttackChainMarkerLink {
+    from: string, command: string, to: string, open-marker: string, close-marker: string, require-hit: bool,
+}
+
+enum ChainTiming { None, Ticks(AttackTickSpec), Markers(AttackAction, AttackMarkerTrack) }
+enum ChainWindow { Invalid, Entry, Ticks(int, int), Markers(string, string) }
+struct ChainMove { id: string, timing: ChainTiming }
+struct ChainLink { from: string, command: string, to: string, window: ChainWindow, require-hit: bool }
+struct ChainMarker { name: string }
+
+export component GameAttackChain inherits Rectangle {
+    in property <int> buffer-ticks: 8;
+
+    out property <int> ticket <- attack.ticket;
+    out property <AttackPhase> phase <- attack.phase;
+    out property <int> age <- root.marked-clip != "" ? root.marker-age : attack.elapsed-ticks;
+    out property <string> move;
+    out property <string> marked-clip;
+    out property <string> buffered <- root.pending.command;
+    out property <bool> confirmed;
+
+    private property <[ChainMove]> moves;
+    private property <[ChainLink]> links;
+    private property <[ChainMove]> staged-moves;
+    private property <[ChainLink]> staged-links;
+    private property <ChainMove> missing-move;
+    private property <ChainLink> missing-link;
+    private property <ChainLink> match-link;
+    private property <ChainLink> pending;
+    private property <int> pending-left;
+    private property <int> marker-age;
+    private property <float> last-position;
+    private property <[ChainMarker]> seen;
+    private property <bool> valid;
+    private property <bool> has-start;
+    private property <bool> delivering;
+    private property <bool> forwarding-marker;
+
+    visible: false;
+
+    callback started(id: string, ticket: int);
+    callback hit(strike: AttackHit);
+    callback window-opened(ticket: int, position: float);
+    callback window-closing(ticket: int, position: float);
+
+    attack := GameAttack {
+        hit(strike) => { root.hit(strike); }
+        window-opened(ticket, position) => { root.window-opened(ticket, position); }
+        window-closing(ticket, position) => { root.window-closing(ticket, position); }
+    }
+
+    pure function counted(moves: int, links: int) -> bool {
+        root.ticket == 0 && !root.delivering && moves > 0 && moves <= 64 && links > 0 && links <= 256
+    }
+
+    pure function move-at(source: [ChainMove], id: string) -> ChainMove {
+        Model.at(source, Model.index-of(source, "id", id), root.missing-move)
+    }
+
+    pure function valid-timing(timing: ChainTiming) -> bool {
+        match timing {
+            None => false,
+            Ticks(spec) => attack.valid-tick-spec(spec),
+            Markers(action, track) => attack.valid-marker-spec(action, track),
+        }
+    }
+
+    pure function valid-window(link: ChainLink, from: ChainMove) -> bool {
+        match link.window {
+            Invalid => false,
+            Entry => link.from == "" && !link.require-hit,
+            Ticks(first, last) => match from.timing {
+                None => false,
+                Ticks(spec) => first > 0 && last >= first && last < spec.windup + spec.active-ticks + spec.recovery,
+                Markers(action, track) => false,
+            },
+            Markers(open, close) => match from.timing {
+                None => false,
+                Ticks(spec) => false,
+                Markers(action, track) => open != "" && close != "" && open != close,
+            },
+        }
+    }
+
+    callback install() -> bool => {
+        root.valid = root.counted(Model.count(root.staged-moves), Model.count(root.staged-links));
+        root.has-start = false;
+        if root.valid {
+            for move[index] in root.staged-moves {
+                if root.valid {
+                    root.valid = move.id != "" && root.valid-timing(move.timing)
+                        && Model.index-of(root.staged-moves, "id", move.id) == index;
+                }
+            }
+            for link[index] in root.staged-links {
+                if root.valid {
+                    let to = root.move-at(root.staged-moves, link.to);
+                    root.valid = link.command != "" && to.id != ""
+                        && root.valid-window(link, root.move-at(root.staged-moves, link.from));
+                    for prior[row] in root.staged-links {
+                        root.valid = root.valid && !(row < index && link.from == prior.from && link.command == prior.command);
+                    }
+                    root.has-start = root.has-start || link.from == "";
+                }
+            }
+            root.valid = root.valid && root.has-start;
+            if root.valid {
+                root.moves = root.staged-moves;
+                root.links = root.staged-links;
+            }
+        }
+        root.staged-moves = [];
+        root.staged-links = [];
+        root.valid
+    }
+
+    callback configure(moves: [AttackChainMove], links: [AttackChainLink]) -> bool => {
+        let ready = root.counted(Model.count(moves), Model.count(links));
+        if ready {
+            for move in moves {
+                Model.append(root.staged-moves, ChainMove { id: move.id, timing: ChainTiming::Ticks(move.spec) });
+            }
+            for link in links {
+                let window = link.from != "" ? ChainWindow::Ticks(link.open-tick, link.close-tick)
+                    : link.open-tick == 0 && link.close-tick == 0 ? ChainWindow::Entry : ChainWindow::Invalid;
+                Model.append(root.staged-links, ChainLink {
+                    from: link.from, command: link.command, to: link.to, window: window, require-hit: link.require-hit,
+                });
+            }
+        }
+        ready && root.install()
+    }
+
+    callback configure-marked(moves: [AttackChainMarkedMove], links: [AttackChainMarkerLink]) -> bool => {
+        let ready = root.counted(Model.count(moves), Model.count(links));
+        if ready {
+            for move in moves {
+                Model.append(root.staged-moves, ChainMove { id: move.id, timing: ChainTiming::Markers(move.action, move.track) });
+            }
+            for link in links {
+                let window = link.from != "" ? ChainWindow::Markers(link.open-marker, link.close-marker)
+                    : link.open-marker == "" && link.close-marker == "" ? ChainWindow::Entry : ChainWindow::Invalid;
+                Model.append(root.staged-links, ChainLink {
+                    from: link.from, command: link.command, to: link.to, window: window, require-hit: link.require-hit,
+                });
+            }
+        }
+        ready && root.install()
+    }
+
+    callback find-link(command: string) -> ChainLink => {
+        root.match-link = root.missing-link;
+        for link in root.links {
+            if link.command == command && link.from == root.move { root.match-link = link; }
+        }
+        root.match-link
+    }
+
+    pure function saw(name: string) -> bool { Model.index-of(root.seen, "name", name) >= 0 }
+
+    pure function window-open(window: ChainWindow) -> bool {
+        match window {
+            Invalid => false, Entry => false,
+            Ticks(first, last) => root.age >= first && root.age <= last,
+            Markers(open, close) => root.saw(open) && !root.saw(close),
+        }
+    }
+
+    pure function window-ended(window: ChainWindow) -> bool {
+        match window {
+            Invalid => true, Entry => true,
+            Ticks(first, last) => root.age > last,
+            Markers(open, close) => root.saw(close),
+        }
+    }
+
+    pure function marker-in(window: ChainWindow, name: string) -> bool {
+        match window {
+            Invalid => false, Entry => false, Ticks(first, last) => false,
+            Markers(open, close) => name == open || name == close,
+        }
+    }
+
+    callback clear-buffer() => {
+        root.pending = root.missing-link;
+        root.pending-left = 0;
+    }
+
+    callback clear-move() => {
+        if root.ticket == 0 {
+            root.move = "";
+            root.marked-clip = "";
+            root.confirmed = false;
+            root.seen = [];
+            root.marker-age = 0;
+            root.last-position = 0;
+            root.clear-buffer();
+        }
+    }
+
+    callback start(command: string) -> bool => {
+        let link = root.find-link(command);
+        let entry = root.ticket == 0;
+        let follow = root.pending.command == command && root.window-open(link.window)
+            && (!link.require-hit || root.confirmed);
+        let ready = !root.delivering && !root.forwarding-marker && link.to != "" && (entry || follow);
+        let move = root.move-at(root.moves, link.to);
+        if ready && !entry { root.cancel(root.ticket); }
+        let started = ready ? match move.timing {
+            None => 0,
+            Ticks(spec) => attack.begin-ticked(spec),
+            Markers(action, track) => attack.begin-marked(action, track),
+        } : 0;
+        if started > 0 {
+            root.move = move.id;
+            root.marked-clip = match move.timing {
+                None => "", Ticks(spec) => "", Markers(action, track) => track.clip,
+            };
+            root.confirmed = false;
+            root.clear-buffer();
+            root.delivering = true;
+            root.started(move.id, started);
+            root.delivering = false;
+        }
+        started > 0
+    }
+
+    callback request(command: string) -> bool => {
+        let link = !root.delivering && command != "" ? root.find-link(command) : root.missing-link;
+        let buffer = root.ticket > 0 && link.to != "" && !root.window-ended(link.window) && root.buffer-ticks >= 0;
+        if buffer {
+            root.pending = link;
+            root.pending-left = root.buffer-ticks;
+        }
+        root.ticket == 0 && link.to != "" ? root.start(command) : buffer
+    }
+
+    callback confirm-hit(ticket: int) -> bool => {
+        let valid = ticket > 0 && ticket == root.ticket && root.phase == AttackPhase::Active;
+        if valid { root.confirmed = true; }
+        valid
+    }
+
+    callback contact(ticket: int, target: AttackTarget) -> AttackContact => {
+        attack.contact(ticket, target)
+    }
+
+    callback contact-sweep(ticket: int, sweep: AttackSweepResult, hitboxes: [AttackHitbox]) -> int => {
+        attack.contact-sweep(ticket, sweep, hitboxes)
+    }
+
+    callback cancel(ticket: int) -> bool => {
+        let accepted = !root.delivering && attack.cancel(ticket);
+        if accepted { root.clear-move(); }
+        accepted
+    }
+
+    callback animation-marker(ticket: int, clip: string, name: string, position: float) -> bool => {
+        let accepted = !root.forwarding-marker && ticket > 0 && ticket == root.ticket && root.marked-clip != "" && clip == root.marked-clip
+            && name != "" && Math.is-finite(position) && position >= root.last-position;
+        if accepted {
+            root.last-position = position;
+            for link in root.links {
+                if link.from == root.move && root.marker-in(link.window, name) && !root.saw(name) {
+                    Model.append(root.seen, ChainMarker { name: name });
+                }
+            }
+            if root.pending.to != "" && root.window-ended(root.pending.window) { root.clear-buffer(); }
+            root.forwarding-marker = true;
+            attack.animation-marker(ticket, clip, name, position);
+            root.forwarding-marker = false;
+        }
+        accepted
+    }
+
+    callback animation-finished(ticket: int, clip: string) -> bool => {
+        let accepted = !root.delivering && !root.forwarding-marker && attack.animation-finished(ticket, clip);
+        if accepted { root.clear-move(); }
+        accepted
+    }
+
+    // Process the current window after marker delivery has finished.
+    callback step() -> bool => {
+        let accepted = root.ticket > 0 && !root.delivering && !root.forwarding-marker;
+        if accepted {
+            let link = root.pending;
+            let starts = link.to != "" && root.window-open(link.window) && (!link.require-hit || root.confirmed);
+            if starts {
+                root.start(link.command);
+            } else {
+                if root.marked-clip == "" { attack.advance-ticks(1); }
+                else if root.marker-age < 9223372036854775807 { root.marker-age += 1; }
+                if root.ticket == 0 { root.clear-move(); }
+                else if link.to != "" {
+                    if root.pending-left == 0 || root.window-ended(link.window) { root.clear-buffer(); }
+                    else { root.pending-left -= 1; }
+                }
+            }
+        }
+        accepted
+    }
+}

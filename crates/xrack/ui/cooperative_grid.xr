@@ -1,0 +1,58 @@
+export struct GridTrafficRequest { id: string, start: int, goal: int }
+export enum GridPlanStatus { Idle, Ready, NoRoute, BudgetExceeded, Invalid }
+
+export component CooperativeGridPlan inherits Rectangle {
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> columns: 1;
+    in property <int> horizon: 12;
+    in property <int> budget: 200000;
+
+    out property <GridPlanStatus> status;
+    out property <int> planned-horizon;
+    out property <int> actors <- Model.count(root.order);
+
+    private property <[GridTrafficRequest]> order;
+    private property <[GridTrafficRequest]> staging;
+    private property <[int]> starts;
+    private property <[int]> goals;
+    private property <[int]> routes;
+    private property <bool> valid-roster;
+
+    visible: false;
+
+    pure function cell-at(id: string, tick: int) -> int {
+        let index = Model.index-of(root.order, "id", id);
+        root.status == GridPlanStatus::Ready && index >= 0 && tick >= 0 && tick <= root.planned-horizon
+            ? Model.at(root.routes, 1 + index * (root.planned-horizon + 1) + tick, -1) : -1
+    }
+
+    callback plan(requests: [GridTrafficRequest]) -> bool => {
+        let count = Model.count(requests);
+        root.valid-roster = count >= 1 && count <= 16;
+        if root.valid-roster {
+            for request in requests {
+                if root.valid-roster {
+                    root.valid-roster = request.id != "" && Model.index-of(root.staging, "id", request.id) < 0;
+                    if root.valid-roster {
+                        Model.append(root.staging, request);
+                        Model.append(root.starts, request.start);
+                        Model.append(root.goals, request.goal);
+                    }
+                }
+            }
+        }
+        root.routes = root.valid-roster ? Tiles2D.plan-traffic(root.tiles, root.columns,
+            root.starts, root.goals, root.blocking, root.horizon, root.budget) : [];
+        let result = Model.at(root.routes, 0, -2);
+        root.status = result == 1 ? GridPlanStatus::Ready : result == 0 ? GridPlanStatus::NoRoute
+            : result == -1 ? GridPlanStatus::BudgetExceeded : GridPlanStatus::Invalid;
+        if result == 1 { root.order = root.staging; }
+        else { root.order = []; }
+        root.planned-horizon = result == 1 ? root.horizon : 0;
+        root.staging = [];
+        root.starts = [];
+        root.goals = [];
+        result == 1
+    }
+}

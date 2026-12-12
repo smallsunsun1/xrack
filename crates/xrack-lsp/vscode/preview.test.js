@@ -35,6 +35,17 @@ test('a stage preview uses the current draft to choose its player', () => {
     assert.equal(ordinary.startup, 'load-stage');
     assert.match(ordinary.rejectedDraft, /rover/);
     assert(ordinary.source.includes('inherits TileStagePlayer'));
+    draft = '// xrack: play "./game room.xr" RidgeGame\nS . G';
+    const linked = stagePreview(doc);
+    assert.equal(linked.draft, draft);
+    assert.equal(linked.startup, 'load-stage');
+    assert(linked.source.includes('import { RidgeGame as LinkedStageGame } from "./game room.xr"'));
+    assert(linked.source.includes('inherits LinkedStageGame'));
+    assert(linked.source.includes(JSON.stringify('./' + path.basename(filename))));
+    draft = '// xrack: play "/game.xr" RidgeGame\nS . G';
+    assert.throws(() => stagePreview(doc), /relative .xr path/);
+    draft = '// xrack: play "./game.xr" RidgeGame\n// xrack: play "./other.xr" Dock\nS . G';
+    assert.throws(() => stagePreview(doc), /one XRack play directive/);
 });
 
 test('exports a snapshot only after the current preview chooses a destination', async () => {
@@ -287,7 +298,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     else events.emit('incoming', message);
                 },
             }),
-            document: { getElementById: id => elements[id] ?? { addEventListener() {} } },
+            document: { addEventListener() {}, getElementById: id => elements[id] ?? { addEventListener() {} } },
             navigator: { platform: 'MacIntel' },
             ResizeObserver: class { observe() {} },
             window: { addEventListener: (type, listener) => windowListeners.set(type, listener),

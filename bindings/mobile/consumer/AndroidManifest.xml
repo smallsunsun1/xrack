@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -14,7 +15,12 @@
                 <action android:name="android.service.autofill.AutofillService"/>
             </intent-filter>
         </service>
-        <activity android:name=".AppLinksActivity" android:exported="true" android:launchMode="singleTop">
+        <activity android:name=".AppLinksActivity" android:exported="true" android:launchMode="singleTop"
+            android:label="XRack SDK Orders">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
@@ -23,9 +29,40 @@
             </intent-filter>
         </activity>
         <activity android:name=".ApplicationLifecycleActivity" android:exported="true"/>
+        <activity android:name=".DownloadsActivity" android:exported="true"/>
+        <activity android:name=".PdfPrintingActivity" android:exported="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode"/>
+        <activity android:name=".DocumentPreviewActivity" android:exported="true"/>
+        <activity android:name=".CalendarEditorActivity" android:exported="true"/>
+        <activity android:name=".BrowserAuthorizationActivity" android:exported="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dev.xrack.oauth-sdk" android:host="return" android:path="/sign-in" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ShareInboxActivity" android:exported="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/x-xrack-note"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="application/x-xrack-note"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".AdaptiveReportsActivity" android:exported="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden"/>
         <activity android:name=".WebViewActivity" android:exported="true"/>
         <activity android:name=".CameraActivity" android:exported="true"/>
         <activity android:name=".DirectoryActivity" android:exported="true"/>
+        <activity android:name=".OpenDocumentActivity" android:exported="true"/>
         <activity android:name=".LiveStatusActivity" android:exported="true"/>
         <activity android:name=".ImageClipboardActivity" android:exported="true"/>
         <activity android:name=".PhotoLibraryActivity" android:exported="true"/>

@@ -1,5 +1,5 @@
-use crate::IosDirectory;
-use crate::native_dialog::{ExportSnapshot, export_worker, until_canceled};
+use crate::native_dialog::{ExportSnapshot, file_worker, until_canceled};
+use crate::{IosDirectory, MobileDocument};
 use block2::RcBlock;
 use objc2::{
     ClassType, DeclaredClass, declare_class, msg_send_id,
@@ -16,7 +16,7 @@ use objc2_ui_kit::{
     UIModalPresentationStyle, UIView, UIViewController, UIViewControllerTransitionCoordinator,
     UIViewControllerTransitionCoordinatorContext,
 };
-use objc2_uniform_type_identifiers::{UTType, UTTypeFolder, UTTypeItem};
+use objc2_uniform_type_identifiers::{UTType, UTTypeData, UTTypeFolder, UTTypeItem};
 use std::{
     cell::Cell,
     future::Future,
@@ -34,16 +34,26 @@ use xrack_runtime::{
     NativeDialogPresentation, NativeDialogResult, StandardButtonKind,
 };
 
+mod barcode;
+mod calendar_editor;
 mod camera;
 mod color;
 mod contact;
+mod date_time;
 mod photos;
-pub(crate) use camera::capture_photo;
+mod preview_file;
+mod print_pdf;
+pub(crate) use barcode::scan_barcode;
+pub(crate) use calendar_editor::edit_calendar_event;
+pub(crate) use camera::{capture_photo, record_video};
 pub(crate) use color::ColorRequest;
 pub(crate) use contact::select_contact;
+pub(crate) use date_time::select_date_time;
 pub use photos::IosPhotoThumbnail;
 pub(super) use photos::bounded_photo;
 pub(crate) use photos::select_media;
+pub(crate) use preview_file::preview_file;
+pub(crate) use print_pdf::print_pdf;
 
 // Rust requests and declarative dialogs share the presenting view controller.
 pub(crate) type ModalQueue = Arc<Mutex<()>>;
@@ -95,6 +105,67 @@ impl TransferRequest {
 pub(crate) struct DirectoryRequest {
     pub(crate) reply: oneshot::Sender<Result<Option<IosDirectory>, String>>,
     pub(crate) writable: bool,
+}
+
+pub(crate) struct OpenDocumentRequest {
+    pub(crate) reply: oneshot::Sender<Result<Option<MobileDocument>, String>>,
+    pub(crate) extensions: Vec<String>,
+    pub(crate) writable: bool,
+}
+
+impl OpenDocumentRequest {
+    pub(crate) async fn present(mut self, window: Arc<Window>, queue: ModalQueue) {
+        let Some(_permit) = until_canceled(self.reply.closed(), queue.lock_owned()).await else {
+            return;
+        };
+        let result = async {
+            let parent = DialogHost::Window(&window);
+            let (mtm, host) = parent.presenter()?;
+            // SAFETY: UIKit creates the picker on the main thread using system content types.
+            let picker = unsafe {
+                let types =
+                    if self.extensions.is_empty() || self.extensions.iter().any(|ext| ext == "*") {
+                        NSArray::from_slice(&[UTTypeData])
+                    } else {
+                        let types = self
+                        .extensions
+                        .iter()
+                        .map(|ext| UTType::typeWithFilenameExtension(&NSString::from_str(ext)))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or(
+                            "The system cannot identify a file type from the specified extension.",
+                        )?;
+                        NSArray::from_vec(types)
+                    };
+                UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(
+                    mtm.alloc(),
+                    &types,
+                    false,
+                )
+            };
+            let Some(url) = present_picker(
+                mtm,
+                &host,
+                &picker,
+                parent.picker_style(),
+                self.reply.closed(),
+            )
+            .await?
+            .and_then(|urls| urls.into_iter().next()) else {
+                return Ok(None);
+            };
+            let writable = self.writable;
+            file_worker(move || {
+                let document = MobileDocument::selected(url, writable)?;
+                document.validate_access()?;
+                Ok(Some(document))
+            })
+            .await
+            .map_err(|error| error.to_string())
+        }
+        .await;
+        let _ = self.reply.send(result);
+    }
 }
 
 impl DirectoryRequest {
@@ -331,7 +402,7 @@ async fn export_dialog_file(
         return Ok(NativeDialogResult::Abandoned);
     }
     let directory = IosDirectory::with_mode(url, true)?;
-    export_worker(move || directory.copy_files(&[snapshot.path().to_owned()]))
+    file_worker(move || directory.copy_files(&[snapshot.path().to_owned()]))
         .await
         .map_err(|error| format!("Cannot save to Files: {error}"))?;
     Ok(NativeDialogResult::Exported)

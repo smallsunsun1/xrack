@@ -1,0 +1,206 @@
+import { GameSpawnHandle, GameSpawnSlot } from "spawn_pool.xr";
+import { PhysicsMotion, RigidBodyMotion3D } from "physics_motion.xr";
+
+export enum SpawnBodyShape { Sphere, Box, Capsule }
+export struct GameSpawnBodyProfile {
+    shape: SpawnBodyShape, size: vector3d, mass: float, friction: float, restitution: float,
+    collision-layer: int, collision-mask: int,
+}
+export struct GameSpawnBodyMotion { slot: int, kind: string, motion: RigidBodyMotion3D }
+export struct GameSpawnContactEvent {
+    entity: GameSpawnHandle, body: int, other-body: int, entering: bool, batch: int,
+}
+
+struct SpawnBodyCollider { shape: string, size: vector3d }
+struct SpawnBodyDeclaration {
+    id: string, body-kind: string, position: point3d, orientation: quaternion3d,
+    mass: float, friction: float, restitution: float, collision-layer: int, collision-mask: int,
+    linear-axis-lock: int, angular-axis-lock: int, shapes: [SpawnBodyCollider],
+}
+
+export component GameSpawnBodies inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <string> group;
+    in property <[GameSpawnSlot]> slots;
+    in property <bool> planar: false;
+    in property <bool> watch-contacts: false;
+    in property <GameSpawnBodyProfile> profile: GameSpawnBodyProfile {
+        shape: SpawnBodyShape::Sphere, size: Vector3D.new(0.7, 0.7, 0.7),
+        mass: 1, friction: 0.5, restitution: 0, collision-layer: 1, collision-mask: 4294967295,
+    };
+    out property <[GameSpawnSlot]> poses;
+
+    private property <[SpawnBodyDeclaration]> staged;
+    private property <physicsworld3d> synced-world;
+    private property <physicsworld3d> no-world;
+    private property <string> synced-group;
+    private property <GameSpawnSlot> missing;
+    private property <[GameSpawnBodyMotion]> captured;
+    private property <[RigidBodyMotion3D]> staged-motion;
+    private property <bool> watching;
+    private property <[GameSpawnContactEvent]> pending-contacts;
+    private property <physicsworld3d> delivered-world;
+    private property <string> delivered-group;
+    private property <int> delivered-batch;
+    private property <int> delivered-count;
+    private property <bool> delivering;
+
+    visible: false;
+    motion := PhysicsMotion { world <- root.synced-world; }
+
+    pure callback profile-for(slot: GameSpawnSlot) -> GameSpawnBodyProfile => { root.profile }
+
+    pure callback center-for(position: point3d) -> point2d => {
+        Point2D.new(position.x * 100px, (root.planar ? position.y : position.z) * 100px)
+    }
+
+    pure function body-id(slot: GameSpawnSlot) -> string { Strings.format("{}:{}", slot.slot, slot.ticket) }
+
+    pure function body(handle: GameSpawnHandle) -> int {
+        let row = Model.at(root.slots, handle.slot, root.missing);
+        row.active && row.ticket == handle.ticket
+            ? Physics3D.body-by-id(root.synced-world, root.body-id(row), root.synced-group) : 0
+    }
+
+    pure function shape-name(shape: SpawnBodyShape) -> string {
+        match shape {
+            Sphere => "sphere",
+            Box => "box",
+            Capsule => "capsule",
+        }
+    }
+
+    callback sync() -> bool => {
+        for slot in root.slots {
+            if slot.active {
+                let profile = root.profile-for(slot);
+                let origin = root.planar
+                    ? Point3D.new(slot.center.x / 100px, slot.center.y / 100px, 0) : slot.position;
+                Model.append(root.staged, SpawnBodyDeclaration {
+                    id: root.body-id(slot), body-kind: "dynamic", position: origin, orientation: slot.orientation,
+                    mass: profile.mass, friction: profile.friction, restitution: profile.restitution,
+                    collision-layer: profile.collision-layer, collision-mask: profile.collision-mask,
+                    linear-axis-lock: root.planar ? 4 : 0, angular-axis-lock: root.planar ? 3 : 0,
+                    shapes: [SpawnBodyCollider { shape: root.shape-name(profile.shape), size: profile.size }],
+                });
+            }
+        }
+        let world = root.world;
+        let group = root.group;
+        let owns = !Model.is-empty(root.staged);
+        let accepted = Physics3D.sync-owned-bodies(world, root.staged, group);
+        root.staged = [];
+        if accepted {
+            root.synced-world = owns ? world : root.no-world;
+            root.synced-group = owns ? group : "";
+            let watch = root.watch-contacts;
+            if owns && (watch || root.watching) {
+                for slot in root.slots {
+                    let body = slot.active ? Physics3D.body-by-id(world, root.body-id(slot), group) : 0;
+                    if body > 0 { Physics3D.set-contact-events(world, body, watch); }
+                }
+            }
+            root.watching = owns && watch;
+            root.sample();
+        }
+        accepted
+    }
+
+    callback sample() => {
+        let count = Model.count(root.slots);
+        let previous = Model.count(root.poses);
+        for index in count {
+            let slot = Model.at(root.slots, index, root.missing);
+            let body = slot.active ? Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group) : 0;
+            let position = body > 0 ? Physics3D.position(root.synced-world, body) : slot.position;
+            let result = body > 0 ? GameSpawnSlot {
+                center: root.center-for(position), position: position,
+                orientation: Physics3D.orientation(root.synced-world, body), ..slot
+            } : GameSpawnSlot { active: false, ..slot };
+            if index < previous { Model.set(root.poses, index, result); }
+            else { Model.append(root.poses, result); }
+        }
+        for offset in Math.max(0, previous - count) { Model.remove(root.poses, previous - offset - 1); }
+    }
+
+    callback clear() -> bool => {
+        let empty: [SpawnBodyDeclaration] = [];
+        let accepted = Physics3D.sync-owned-bodies(root.synced-world, empty, root.synced-group);
+        if accepted {
+            root.synced-world = root.no-world;
+            root.synced-group = "";
+            root.watching = false;
+            root.sample();
+        }
+        accepted
+    }
+
+    callback capture() -> [GameSpawnBodyMotion] => {
+        for slot in root.slots {
+            if slot.active {
+                let id = Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group);
+                let state = motion.capture(id);
+                if state.body > 0 {
+                    Model.append(root.captured, GameSpawnBodyMotion { slot: slot.slot, kind: slot.kind, motion: state });
+                }
+            }
+        }
+        let result = root.captured;
+        root.captured = [];
+        result
+    }
+
+    callback restore(states: [GameSpawnBodyMotion]) -> bool => {
+        for saved in states {
+            let slot = Model.at(root.slots, saved.slot, root.missing);
+            let id = slot.active && saved.kind == slot.kind
+                ? Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group) : 0;
+            Model.append(root.staged-motion, RigidBodyMotion3D { body: id, ..saved.motion });
+        }
+        let accepted = Model.is-empty(states) || motion.restore(root.staged-motion);
+        root.staged-motion = [];
+        if accepted { root.sample(); }
+        accepted
+    }
+
+    callback contact-changed(event: GameSpawnContactEvent);
+
+    callback deliver-contacts() -> int => {
+        let world = root.synced-world;
+        let group = root.synced-group;
+        let batch = Physics3D.step-batch-id(world);
+        let ready = root.watch-contacts && root.watching && !root.delivering
+            && batch > 0 && Physics3D.step-count(world) > 0
+            && (world != root.delivered-world || group != root.delivered-group || batch != root.delivered-batch);
+        if ready {
+            root.delivering = true;
+            root.delivered-world = world;
+            root.delivered-group = group;
+            root.delivered-batch = batch;
+            root.delivered-count = 0;
+            for slot in root.slots {
+                if slot.active {
+                    let entity = GameSpawnHandle { slot: slot.slot, ticket: slot.ticket };
+                    let body = root.body(entity);
+                    if body > 0 {
+                        for signed in Physics3D.contact-events(world, body) {
+                            Model.append(root.pending-contacts, GameSpawnContactEvent {
+                                entity: entity, body: body, other-body: Math.abs(signed), entering: signed > 0, batch: batch,
+                            });
+                        }
+                    }
+                }
+            }
+            for event in root.pending-contacts {
+                if root.watch-contacts && root.watching && world == root.synced-world && group == root.synced-group
+                    && root.body(event.entity) == event.body {
+                    root.delivered-count += 1;
+                    root.contact-changed(event);
+                }
+            }
+            root.pending-contacts = [];
+            root.delivering = false;
+        }
+        ready ? root.delivered-count : 0
+    }
+}

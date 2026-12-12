@@ -99,9 +99,51 @@ copy_file(
 )
 
 copy_file(
+    name = "spawn_bodies_module",
+    src = "//crates/xrack:ui/spawn_bodies.xr",
+    out = "xrack/ui/spawn_bodies.xr",
+)
+
+copy_file(
+    name = "spawn_save_module",
+    src = "//crates/xrack:ui/spawn_save.xr",
+    out = "xrack/ui/spawn_save.xr",
+)
+
+copy_file(
     name = "game_maze_module",
     src = "//crates/xrack:ui/game_maze.xr",
     out = "xrack/ui/game_maze.xr",
+)
+
+copy_file(
+    name = "race_ghost_archive_module",
+    src = "//crates/xrack:ui/race_ghost_archive.xr",
+    out = "xrack/ui/race_ghost_archive.xr",
+)
+
+copy_file(
+    name = "race_ghost_module",
+    src = "//crates/xrack:ui/race_ghost.xr",
+    out = "xrack/ui/race_ghost.xr",
+)
+
+copy_file(
+    name = "race_driver_module",
+    src = "//crates/xrack:ui/race_driver.xr",
+    out = "xrack/ui/race_driver.xr",
+)
+
+copy_file(
+    name = "race_course_module",
+    src = "//crates/xrack:ui/race_course.xr",
+    out = "xrack/ui/race_course.xr",
+)
+
+copy_file(
+    name = "vehicle3d_module",
+    src = "//crates/xrack:ui/vehicle3d.xr",
+    out = "xrack/ui/vehicle3d.xr",
 )
 
 copy_file(
@@ -201,9 +243,69 @@ copy_file(
 )
 
 copy_file(
+    name = "animation_blend3d_module",
+    src = "//crates/xrack:ui/animation_blend3d.xr",
+    out = "xrack/ui/animation_blend3d.xr",
+)
+
+copy_file(
+    name = "biped_gait_module",
+    src = "//crates/xrack:ui/biped_gait.xr",
+    out = "xrack/ui/biped_gait.xr",
+)
+
+copy_file(
+    name = "foot_plant_module",
+    src = "//crates/xrack:ui/foot_plant.xr",
+    out = "xrack/ui/foot_plant.xr",
+)
+
+copy_file(
+    name = "two_bone_ik_module",
+    src = "//crates/xrack:ui/two_bone_ik.xr",
+    out = "xrack/ui/two_bone_ik.xr",
+)
+
+copy_file(
+    name = "animation_graph_module",
+    src = "//crates/xrack:ui/animation_graph.xr",
+    out = "xrack/ui/animation_graph.xr",
+)
+
+copy_file(
     name = "animation_timeline_module",
     src = "//crates/xrack:ui/animation_timeline.xr",
     out = "xrack/ui/animation_timeline.xr",
+)
+
+copy_file(
+    name = "attack_chain_module",
+    src = "//crates/xrack:ui/attack_chain.xr",
+    out = "xrack/ui/attack_chain.xr",
+)
+
+copy_file(
+    name = "attack_module",
+    src = "//crates/xrack:ui/attack.xr",
+    out = "xrack/ui/attack.xr",
+)
+
+copy_file(
+    name = "guard_module",
+    src = "//crates/xrack:ui/guard.xr",
+    out = "xrack/ui/guard.xr",
+)
+
+copy_file(
+    name = "hit_reaction_module",
+    src = "//crates/xrack:ui/hit_reaction.xr",
+    out = "xrack/ui/hit_reaction.xr",
+)
+
+copy_file(
+    name = "health_module",
+    src = "//crates/xrack:ui/health.xr",
+    out = "xrack/ui/health.xr",
 )
 
 copy_file(
@@ -339,6 +441,18 @@ copy_file(
 )
 
 copy_file(
+    name = "game_scheduler_module",
+    src = "//crates/xrack:ui/game_scheduler.xr",
+    out = "xrack/ui/game_scheduler.xr",
+)
+
+copy_file(
+    name = "physics_motion_module",
+    src = "//crates/xrack:ui/physics_motion.xr",
+    out = "xrack/ui/physics_motion.xr",
+)
+
+copy_file(
     name = "route_motion_module",
     src = "//crates/xrack:ui/route_motion.xr",
     out = "xrack/ui/route_motion.xr",
@@ -372,6 +486,18 @@ copy_file(
     name = "unit_orders_module",
     src = "//crates/xrack:ui/unit_orders.xr",
     out = "xrack/ui/unit_orders.xr",
+)
+
+copy_file(
+    name = "cooperative_motion_module",
+    src = "//crates/xrack:ui/cooperative_motion.xr",
+    out = "xrack/ui/cooperative_motion.xr",
+)
+
+copy_file(
+    name = "cooperative_grid_module",
+    src = "//crates/xrack:ui/cooperative_grid.xr",
+    out = "xrack/ui/cooperative_grid.xr",
 )
 
 copy_file(
@@ -501,6 +627,12 @@ copy_file(
 )
 
 copy_file(
+    name = "checkpoint_replay_module",
+    src = "//crates/xrack:ui/checkpoint_replay.xr",
+    out = "xrack/ui/checkpoint_replay.xr",
+)
+
+copy_file(
     name = "replay_archive_module",
     src = "//crates/xrack:ui/replay_archive.xr",
     out = "xrack/ui/replay_archive.xr",
@@ -516,6 +648,12 @@ copy_file(
     name = "scene_transition_module",
     src = "//crates/xrack:ui/scene_transition.xr",
     out = "xrack/ui/scene_transition.xr",
+)
+
+copy_file(
+    name = "room_travel_module",
+    src = "//crates/xrack:ui/room_travel.xr",
+    out = "xrack/ui/room_travel.xr",
 )
 
 copy_file(
@@ -588,8 +726,15 @@ filegroup(
     name = "ui_modules",
     srcs = [
         ":animation3d_module",
+        ":animation_blend3d_module",
+        ":animation_graph_module",
+        ":two_bone_ik_module",
+        ":foot_plant_module",
+        ":biped_gait_module",
         ":buoyancy_module",
         ":animation_timeline_module",
+        ":attack_module",
+        ":attack_chain_module",
         ":audio_zones_module",
         ":camera3d_module",
         ":camera_sequence_module",
@@ -611,6 +756,7 @@ filegroup(
         ":ladder_motion_module",
         ":checkpoints_module",
         ":command_replay_module",
+        ":checkpoint_replay_module",
         ":crowd_motion_module",
         ":crafting_module",
         ":dialogue_module",
@@ -629,11 +775,16 @@ filegroup(
         ":force_fields_module",
         ":physics_portal_module",
         ":hearing_module",
+        ":health_module",
+        ":hit_reaction_module",
+        ":guard_module",
         ":impact_events_module",
         ":trigger_zone_module",
         ":breakable_module",
         ":radial_pulse_module",
         ":game_time_module",
+        ":game_scheduler_module",
+        ":physics_motion_module",
         ":route_motion_module",
         ":game_transit_module",
         ":group_camera_module",
@@ -641,6 +792,8 @@ filegroup(
         ":formation_module",
         ":unit_orders_module",
         ":grid_traffic_module",
+        ":cooperative_grid_module",
+        ":cooperative_motion_module",
         ":game_history_module",
         ":game_turns_module",
         ":grid_route_module",
@@ -656,14 +809,22 @@ filegroup(
         ":minimap3d_module",
         ":objectives_module",
         ":physics_grab_module",
+        ":race_course_module",
+        ":race_driver_module",
+        ":race_ghost_module",
+        ":race_ghost_archive_module",
+        ":vehicle3d_module",
         ":pdf_module",
         ":player_profile_module",
         ":replay_module",
         ":replay_archive_module",
         ":replay_audit_module",
         ":scene_transition_module",
+        ":room_travel_module",
         ":encounter_module",
         ":spawn_pool_module",
+        ":spawn_bodies_module",
+        ":spawn_save_module",
         ":stage_encounter_module",
         ":stage_navigation_module",
         ":stage_objects_module",

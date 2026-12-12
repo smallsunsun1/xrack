@@ -13,10 +13,12 @@ public final class SenderActivity extends Activity {
     protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         boolean embedded = getIntent().getBooleanExtra("embedded", false);
+        boolean inbox = getIntent().getBooleanExtra("inbox", false);
         String scenario = getIntent().getStringExtra("scenario");
-        String packageName = embedded ? "dev.xrack.sdk.consumer" : "dev.xrack.mobile_documents";
+        String packageName = embedded ? "dev.xrack.sdk.consumer"
+                : inbox ? "dev.xrack.mobile_share_inbox" : "dev.xrack.mobile_documents";
         String activity = embedded
-                ? "dev.xrack.sdk.consumer.EmbeddedActivity"
+                ? inbox ? "dev.xrack.sdk.consumer.ShareInboxActivity" : "dev.xrack.sdk.consumer.EmbeddedActivity"
                 : "dev.xrack.platform.XRackActivity";
         Uri first = note("first");
         Intent outgoing;
@@ -46,7 +48,7 @@ public final class SenderActivity extends Activity {
         outgoing.setComponent(new ComponentName(packageName, activity));
         outgoing.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (embedded) outgoing.putExtra("xrack-documents", true);
+        if (embedded && !inbox) outgoing.putExtra("xrack-documents", true);
         startActivity(outgoing);
         finish();
     }

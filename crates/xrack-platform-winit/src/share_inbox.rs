@@ -1,4 +1,4 @@
-//! Read completed shares from the iOS app group's extension inbox.
+//! Read committed mobile shares from app-owned storage.
 
 use std::{
     fs,
@@ -7,21 +7,21 @@ use std::{
     time::SystemTime,
 };
 
-/// Shares stored by the containing application's iOS Share Extension.
+/// Shares stored in the application or Share Extension's private inbox.
 #[derive(Clone, Debug)]
-pub struct IosShareInbox {
+pub struct ShareInbox {
     root: PathBuf,
 }
 
 /// A completed share. Its paths remain in the inbox until acknowledged.
 #[derive(Clone, Debug)]
-pub struct IosReceivedShare {
+pub struct ReceivedShare {
     pub id: String,
     pub text: Option<String>,
     pub files: Vec<PathBuf>,
 }
 
-impl IosShareInbox {
+impl ShareInbox {
     /// Open the same App Group configured in the application and extension entitlements.
     #[cfg(target_os = "ios")]
     pub fn new(app_group: &str) -> Result<Self, String> {
@@ -42,14 +42,14 @@ impl IosShareInbox {
         })
     }
 
-    fn in_container(container: &Path) -> Self {
+    pub(crate) fn in_container(container: &Path) -> Self {
         Self {
             root: container.join("xrack-share-inbox-v1"),
         }
     }
 
     /// Read complete deliveries, oldest first. Import on a worker when reading large batches.
-    pub fn pending(&self) -> io::Result<Vec<IosReceivedShare>> {
+    pub fn pending(&self) -> io::Result<Vec<ReceivedShare>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -66,7 +66,11 @@ impl IosShareInbox {
             else {
                 continue;
             };
-            let metadata = entry.metadata()?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
             let created = metadata
                 .created()
                 .or_else(|_| metadata.modified())
@@ -74,21 +78,45 @@ impl IosShareInbox {
             completed.push((created, id, entry.path()));
         }
         completed.sort_unstable();
-        completed
-            .into_iter()
-            .map(|(_, id, path)| read_share(id, &path))
-            .collect()
+        let mut result = Vec::with_capacity(completed.len());
+        for (_, id, path) in completed {
+            match read_share(id, &path) {
+                Ok(share) => result.push(share),
+                Err(error)
+                    if error.kind() == ErrorKind::NotFound
+                        && matches!(path.try_exists(), Ok(false)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(result)
+    }
+
+    /// Read a complete delivery by ID.
+    pub fn delivery(&self, id: &str) -> io::Result<ReceivedShare> {
+        read_share(id.to_owned(), &self.delivery_path(id)?)
     }
 
     /// Release the saved share after the application has imported the resources it needs.
     pub fn acknowledge(&self, id: &str) -> io::Result<()> {
+        let delivery = self.delivery_path(id)?;
+        if !delivery.try_exists()? {
+            return Ok(());
+        }
+        let staging = tempfile::Builder::new()
+            .prefix(".acknowledged-")
+            .tempdir_in(&self.root)?;
+        match fs::rename(delivery, staging.path().join("share")) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        staging.close()
+    }
+
+    fn delivery_path(&self, id: &str) -> io::Result<PathBuf> {
         if !valid_id(id) {
             return Err(invalid("Invalid share identifier."));
         }
-        match fs::remove_dir_all(self.root.join(id)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            result => result,
-        }
+        Ok(self.root.join(id))
     }
 }
 
@@ -103,7 +131,7 @@ fn valid_id(id: &str) -> bool {
         })
 }
 
-fn read_share(id: String, folder: &Path) -> io::Result<IosReceivedShare> {
+fn read_share(id: String, folder: &Path) -> io::Result<ReceivedShare> {
     if !fs::symlink_metadata(folder)?.is_dir() {
         return Err(invalid("Invalid share directory."));
     }
@@ -125,7 +153,7 @@ fn read_share(id: String, folder: &Path) -> io::Result<IosReceivedShare> {
     if text.is_none() && files.is_empty() {
         return Err(invalid("The share has no content."));
     }
-    Ok(IosReceivedShare { id, text, files })
+    Ok(ReceivedShare { id, text, files })
 }
 
 fn read_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
@@ -163,7 +191,7 @@ mod tests {
     #[test]
     fn reads_only_committed_batches_and_acknowledges_them_explicitly() -> io::Result<()> {
         let container = tempfile::tempdir()?;
-        let inbox = IosShareInbox::in_container(container.path());
+        let inbox = ShareInbox::in_container(container.path());
         let id = "B619B549-D44C-4A95-A8A0-C84C991B8342";
         let staging = inbox.root.join(format!(".incoming-{id}"));
         fs::create_dir_all(staging.join("files/0"))?;
@@ -176,6 +204,7 @@ mod tests {
         let shares = inbox.pending()?;
         assert_eq!(shares.len(), 1);
         assert_eq!(shares[0].id, id);
+        assert_eq!(inbox.delivery(id)?.files, shares[0].files);
         assert_eq!(
             shares[0].text.as_deref(),
             Some("共享内容 https://example.org")

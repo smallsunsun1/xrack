@@ -1,3 +1,5 @@
+import { AnimationMarkerBatch, TimelineMarker } from "animation_timeline.xr";
+
 export enum AnimationTransitionOn { Signal(string), Finished }
 
 export struct AnimationState { id: string, clip: string, looping: bool, rate: float }
@@ -105,5 +107,138 @@ export component GameAnimationGraph inherits Rectangle {
             root.resolve(AnimationTransitionOn::Finished);
         }
         accepted
+    }
+}
+
+export struct AnimationBlendPoint1D { threshold: float, clip: string, cycle-seconds: float }
+export struct AnimationPhaseMarker1D { name: string, phase: float }
+
+export struct AnimationBlendSample1D {
+    from-clip: string, to-clip: string, weight: float, phase: float, cycle-seconds: float,
+}
+
+export struct AnimationBlendStep1D {
+    valid: bool, start-phase: float, phase-travel: float, sample: AnimationBlendSample1D,
+}
+
+struct AnimationBlendInterval1D {
+    from: AnimationBlendPoint1D, to: AnimationBlendPoint1D, weight: float,
+}
+
+export component AnimationBlendSpace1D inherits Rectangle {
+    in property <[AnimationPhaseMarker1D]> markers;
+    in-out property <float> phase: 0;
+    out property <float> axis: 0;
+    out property <AnimationBlendSample1D> sample <- root.read-sample(root.active);
+    out property <AnimationBlendStep1D> last-step;
+    out property <bool> markers-truncated: false;
+    callback marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
+
+    private property <[AnimationBlendPoint1D]> points;
+    private property <[AnimationBlendPoint1D]> staged;
+    private property <AnimationBlendPoint1D> previous;
+    private property <AnimationBlendPoint1D> missing-point;
+    private property <AnimationBlendPoint1D> left;
+    private property <AnimationBlendPoint1D> right;
+    private property <AnimationBlendInterval1D> active;
+    private property <AnimationPhaseMarker1D> missing-marker;
+    private property <bool> accepted;
+    private property <bool> advancing;
+    private property <bool> replaced;
+
+    visible: false;
+
+    cues := AnimationMarkerBatch {
+        marker-count <- Model.count(root.markers);
+        marker-at(index) => {
+            let mark = Model.at(root.markers, index, root.missing-marker);
+            TimelineMarker { clip: "", name: mark.phase < 1 ? mark.name : "", position: mark.phase }
+        }
+    }
+
+    callback configure(points: [AnimationBlendPoint1D]) -> bool => {
+        root.staged = [];
+        root.previous = root.missing-point;
+        root.accepted = Model.count(points) > 0;
+        for point in points {
+            let ordered = root.previous.clip == "" || (point.threshold > root.previous.threshold
+                && Math.is-finite(point.threshold - root.previous.threshold));
+            if root.accepted && ordered && Math.is-finite(point.threshold) && point.clip != ""
+                && point.cycle-seconds > 0 && Math.is-finite(point.cycle-seconds) {
+                Model.append(root.staged, point);
+                root.previous = point;
+            } else { root.accepted = false; }
+        }
+        if root.accepted {
+            root.points = root.staged;
+            root.active = root.interval-at(root.axis);
+            root.replaced = true;
+        }
+        root.accepted
+    }
+
+    callback interval-at(value: float) -> AnimationBlendInterval1D => {
+        let first = Model.at(root.points, 0, root.missing-point);
+        root.left = first;
+        root.right = first;
+        for point in root.points {
+            if point.threshold <= value {
+                root.left = point;
+                root.right = point;
+            } else if value > root.left.threshold && root.left.threshold == root.right.threshold {
+                root.right = point;
+            }
+        }
+        let span = root.right.threshold - root.left.threshold;
+        let weight = span > 0 ? Math.clamp((value - root.left.threshold) / span, 0, 1) : 0;
+        AnimationBlendInterval1D { from: root.left, to: root.right, weight: weight }
+    }
+
+    pure function read-sample(interval: AnimationBlendInterval1D) -> AnimationBlendSample1D {
+        let low = interval.from.cycle-seconds;
+        let high = interval.to.cycle-seconds;
+        let weight = interval.weight;
+        let duration = Math.clamp(low * (1 - weight) + high * weight, Math.min(low, high), Math.max(low, high));
+        AnimationBlendSample1D {
+            from-clip: interval.from.clip, to-clip: weight > 0 ? interval.to.clip : "",
+            weight: weight, phase: Math.is-finite(root.phase) ? Math.mod(root.phase, 1) : 0,
+            cycle-seconds: duration,
+        }
+    }
+
+    callback advance(axis: float, seconds: float) -> bool => {
+        let ready = !root.advancing && Model.count(root.points) > 0
+            && Math.is-finite(axis) && Math.is-finite(seconds);
+        let interval = ready && axis != root.axis ? root.interval-at(axis) : root.active;
+        let sample = root.read-sample(interval);
+        let cycles = ready ? seconds / sample.cycle-seconds : 0;
+        let valid = ready && Math.is-finite(cycles);
+        if valid {
+            root.advancing = true;
+            root.replaced = false;
+            let next = cues.advance-position(sample.phase, 1, cycles, true);
+            let collect = cycles != 0 && Model.count(root.markers) > 0;
+            if collect {
+                cues.begin();
+                cues.collect("", sample.phase, next, 1, cycles, true);
+            }
+            root.active = interval;
+            root.axis = axis;
+            if cycles != 0 { root.phase = next; }
+            root.last-step = AnimationBlendStep1D {
+                valid: true, start-phase: sample.phase, phase-travel: cycles,
+                sample: AnimationBlendSample1D { phase: next, ..sample },
+            };
+            root.markers-truncated = collect && cues.overflow;
+            if collect {
+                for marker in cues.take() {
+                    if !root.replaced && root.phase == next {
+                        root.marker-reached(AnimationPhaseMarker1D { name: marker.name, phase: marker.position }, cycles < 0);
+                    }
+                }
+            }
+            root.advancing = false;
+        }
+        valid
     }
 }

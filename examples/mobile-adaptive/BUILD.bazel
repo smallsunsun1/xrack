@@ -1,0 +1,64 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(
+    ["reports.xr"],
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+xr_ui_library(
+    name = "reports_ui",
+    src = "reports.xr",
+    sources = ["//crates/xrack:ui/adaptive_list_detail.xr"],
+    ui_sdk_imports = True,
+)
+
+genrule(
+    name = "field_reports_mlir",
+    srcs = [
+        "reports.xr",
+        "//crates/xrack:ui/adaptive_list_detail.xr",
+    ],
+    outs = ["field-reports.mlir"],
+    cmd = "XRACK_IMPORT_PATH=crates $(location //crates/xrack-compiler:xrackc) --emit mlir $(location reports.xr) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_adaptive",
+    display_name = "Field Reports",
+    ios_bundle_id = "dev.xrack.mobile-adaptive",
+    deps = [":reports_ui"],
+)
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    data = [":field_reports_mlir"],
+    edition = "2024",
+    deps = [
+        ":reports_ui",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+py_test(
+    name = "android_ui_test",
+    size = "medium",
+    srcs = ["android_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "android_ui_test.py",
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

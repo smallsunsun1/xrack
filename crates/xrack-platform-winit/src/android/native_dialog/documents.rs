@@ -24,6 +24,7 @@ bind_java_type! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picker {
     Open { multiple: bool },
+    InPlace { writable: bool },
     Directory { writable: bool },
     Create,
 }
@@ -42,6 +43,16 @@ impl Picker {
             Self::Open { .. } => (
                 "android.intent.action.OPEN_DOCUMENT",
                 GRANT_READ_URI_PERMISSION,
+            ),
+            Self::InPlace { writable } => (
+                "android.intent.action.OPEN_DOCUMENT",
+                GRANT_READ_URI_PERMISSION
+                    | GRANT_PERSISTABLE_URI_PERMISSION
+                    | if writable {
+                        GRANT_WRITE_URI_PERMISSION
+                    } else {
+                        0
+                    },
             ),
             Self::Directory { writable } => (
                 "android.intent.action.OPEN_DOCUMENT_TREE",
@@ -72,7 +83,8 @@ impl Picker {
             let title = env.new_string(title)?;
             intent.put_string(env, &key, &title)?;
         }
-        if let Self::Open { multiple } = self {
+        if !matches!(self, Self::Create) {
+            let multiple = matches!(self, Self::Open { multiple: true });
             let key = env.new_string("android.intent.extra.ALLOW_MULTIPLE")?;
             intent.put_boolean(env, &key, multiple)?;
             let types = mime_types(env, extensions)?;

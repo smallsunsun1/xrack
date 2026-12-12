@@ -1,8 +1,47 @@
 import UIKit
 import UniformTypeIdentifiers
 
+/// Copies a document while its security-scoped URL is available.
+func snapshotLocalDocument(_ file: URL, name: String? = nil) async throws -> URL {
+    let filename = name ?? file.lastPathComponent
+    guard file.isFileURL, !filename.isEmpty, filename != ".", filename != "..",
+          !filename.contains("/") else {
+        throw XRackError(message: "Choose a named local document.")
+    }
+    return try await Task.detached(priority: .utility) {
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let files = FileManager.default
+        guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw XRackError(message: "Choose an existing document.")
+        }
+        let directory = files.temporaryDirectory.appending(path: "xrack-document-\(UUID().uuidString)")
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        let snapshot = directory.appending(path: filename)
+        do {
+            try files.copyItem(at: file, to: snapshot)
+            return snapshot
+        } catch {
+            try? files.removeItem(at: directory)
+            throw error
+        }
+    }.value
+}
 /// Import or export files using the system document picker.
 @MainActor public enum XRackDocumentPicker {
+    /// Open an original file with a security scope. Returns nil on cancellation.
+    public static func openDocument(
+        from presenter: UIViewController, contentTypes: [UTType] = [.data], writable: Bool = false
+    ) async throws -> XRackOpenDocument? {
+        guard !contentTypes.isEmpty else { throw XRackError(message: "Specify at least one document content type.") }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
+        let urls = try await DocumentPickerRequest(picker).present(from: presenter)
+        guard let url = urls.first else { return nil }
+        let document = try XRackOpenDocument(url: url, writable: writable)
+        try await document.validateAccess()
+        return document
+    }
+
     /// Returns a security-scoped folder selected in Files, or nil on dismissal.
     public static func pickDirectory(from presenter: UIViewController) async throws -> XRackDocumentDirectory? {
         try await pickDirectory(from: presenter, writable: false)

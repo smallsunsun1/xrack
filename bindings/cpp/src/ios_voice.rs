@@ -1,7 +1,7 @@
 use crate::{array, ffi, write};
 use std::ptr;
 use xrack_mobile_voice::{
-    SAMPLES_PER_FRAME, VoiceCapture, VoicePlaybackWorker, VoiceRead, enqueue,
+    SAMPLES_PER_FRAME, VoiceCapture, VoicePlaybackWorker, VoiceRead, VoiceRecorder, enqueue,
 };
 
 #[unsafe(no_mangle)]
@@ -60,6 +60,55 @@ pub unsafe extern "C" fn xrack_ios_voice_drop(capture: *mut VoiceCapture) {
     if !capture.is_null() {
         // SAFETY: This reclaims the single owning pointer returned by xrack_ios_voice_open.
         drop(unsafe { Box::from_raw(capture) });
+    }
+}
+
+/// # Safety
+/// The path must address a valid UTF-8 byte buffer of the supplied length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_voice_recording_open(
+    path: *const u8,
+    length: usize,
+    max_seconds: u32,
+) -> *mut VoiceRecorder {
+    ffi(ptr::null_mut(), || {
+        let path = std::str::from_utf8(unsafe { array(path, length) }?)
+            .map_err(|_| "invalid recording path")?;
+        xrack_mobile_voice::start_recording(path, max_seconds)
+            .map(|recorder| Box::into_raw(Box::new(recorder)))
+    })
+}
+
+/// # Safety
+/// The recorder must remain alive and samples must be writable for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_voice_recording_status(
+    recorder: *const VoiceRecorder,
+    samples: *mut u64,
+) -> i32 {
+    ffi(-1, || {
+        let recorder = unsafe { recorder.as_ref() }.ok_or("null XRack voice recorder")?;
+        let (status, recorded) = xrack_mobile_voice::recording_status(recorder)?;
+        unsafe { write(samples, recorded)? };
+        Ok(status)
+    })
+}
+
+/// # Safety
+/// A nonnull recorder must be live during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_voice_recording_stop(recorder: *const VoiceRecorder) {
+    if let Some(recorder) = unsafe { recorder.as_ref() } {
+        recorder.stop();
+    }
+}
+
+/// # Safety
+/// A nonnull recorder must be owned by the caller with no concurrent calls.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_voice_recording_drop(recorder: *mut VoiceRecorder) {
+    if !recorder.is_null() {
+        drop(unsafe { Box::from_raw(recorder) });
     }
 }
 

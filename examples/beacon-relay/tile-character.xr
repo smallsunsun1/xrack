@@ -4,6 +4,7 @@ export component TileCharacterProbe inherits Window {
     in property <length> wall-slide-speed;
     in property <length> wall-jump-speed;
     in property <float> jump-buffer-seconds;
+    in property <length> step-height;
     out property <point2d> position <- actor.position;
     out property <vector2d> velocity <- actor.velocity;
     out property <int> floor-cell <- actor.floor-cell;
@@ -49,6 +50,7 @@ export component TileCharacterProbe inherits Window {
         wall-slide-speed <- root.wall-slide-speed;
         wall-jump-speed <- root.wall-jump-speed;
         jump-buffer-seconds <- root.jump-buffer-seconds;
+        step-height <- root.step-height;
         wall-jumped(side) => { root.wall-kicks += 1; root.launch-side = side; }
         landed(cell) => { root.landings += 1; root.last-floor = cell; }
     }

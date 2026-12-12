@@ -100,6 +100,7 @@ def verify(
         device.call(
             "shell", "settings", "put", "global", "animator_duration_scale", "1.0"
         )
+        device.call("shell", "cmd", "uimode", "night", "no")
         set_locale(device, package, "en-US")
         device.call("shell", "am", "force-stop", package)
         device.call(
@@ -108,7 +109,15 @@ def verify(
         initial = wait_for_layout(
             device,
             lambda frames: (
-                {"Change width", INHERITED, SMALL_TYPE, LARGE_TYPE} <= frames.keys()
+                {
+                    "Change width",
+                    "Light appearance",
+                    "Standard motion",
+                    INHERITED,
+                    SMALL_TYPE,
+                    LARGE_TYPE,
+                }
+                <= frames.keys()
             ),
         )
         pid = device.call("shell", "pidof", package)
@@ -126,6 +135,15 @@ def verify(
             raise AssertionError(
                 f"Expected an animated expansion: {collapsed=}, {first=}, {expanded=}"
             )
+
+        device.call("shell", "cmd", "uimode", "night", "yes")
+        wait_for_layout(
+            device, lambda frames: {"Dark appearance", "Reset width"} <= frames.keys()
+        )
+        device.call("shell", "cmd", "uimode", "night", "no")
+        wait_for_layout(
+            device, lambda frames: {"Light appearance", "Reset width"} <= frames.keys()
+        )
 
         device.call("shell", "settings", "put", "system", "font_scale", "2.0")
         scaled = wait_for_layout(
@@ -158,8 +176,7 @@ def verify(
         device.call(
             "shell", "settings", "put", "global", "animator_duration_scale", "0.0"
         )
-        # Let the live setting reach the window before the next input.
-        time.sleep(0.4)
+        wait_for_layout(device, lambda frames: "Reduced motion" in frames)
         button = mirrored["Reset width"]
         tap_box(device, button)
         switched = motion_width(device, button)
@@ -192,7 +209,8 @@ def verify(
             f" body width {font_width(initial[INHERITED])}"
             f" → {font_width(scaled[INHERITED])} px, start x {scaled[INHERITED][0]}"
             f" → {mirrored[INHERITED][0]} px, animated bar {collapsed} → {first}"
-            f" → {expanded} px, immediate collapse to {switched} px"
+            f" → {expanded} px, immediate collapse to {switched} px,"
+            " custom palette follows light → dark → light"
         )
     finally:
         device.call("shell", "am", "force-stop", package)
@@ -209,6 +227,9 @@ def main() -> None:
     device = Device(args.adb, args.serial)
     settings = (("system", "font_scale"), ("global", "animator_duration_scale"))
     original = {key: device.call("shell", "settings", "get", *key) for key in settings}
+    night_mode = device.call("shell", "cmd", "uimode", "night").split()[-1]
+    if night_mode not in ("yes", "no", "auto", "custom"):
+        raise AssertionError(f"Unknown Android night mode: {night_mode}")
     try:
         device.call("install", "-r", str(args.apk.resolve()))
         device.call("install", "-r", str(args.embedded_apk.resolve()))
@@ -220,6 +241,7 @@ def main() -> None:
             ("--ez", "xrack-appearance", "true"),
         )
     finally:
+        device.call("shell", "cmd", "uimode", "night", night_mode)
         for key, value in original.items():
             if value == "null":
                 device.call("shell", "settings", "delete", *key)

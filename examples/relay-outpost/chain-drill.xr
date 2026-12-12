@@ -1,0 +1,294 @@
+import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AttackAction, AttackHitbox, AttackMarkerTrack, AttackPhase, AttackSweep2D, AttackSweep3D, AttackSweepShape2D,
+    AttackSweepShape3D, AttackTarget, AttackTickSpec } from "../../crates/xrack/ui/attack.xr";
+import { AttackChainLink, AttackChainMarkedMove, AttackChainMarkerLink, AttackChainMove, GameAttackChain } from "../../crates/xrack/ui/attack_chain.xr";
+import { AnimatedSprite2D, PhysicsWorld2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
+import { DamageMode, DamageOutcome, GameHealth } from "../../crates/xrack/ui/health.xr";
+
+export component ChainDrill inherits Window {
+    title: "XRack · Chain Drill"; width: 844px; height: 445px; background: #111c29;
+    in property <bool> realtime: true;
+
+    out property <string> move <- chain.move;
+    out property <int> ticket <- chain.ticket;
+    out property <int> age <- chain.age;
+    out property <string> phase <- match chain.phase {
+        Idle => "Idle", Windup => "Windup", Active => "Active", Recovery => "Recovery",
+    };
+    out property <string> queued <- chain.buffered;
+    out property <bool> confirmed <- chain.confirmed;
+    out property <int> starts;
+    out property <int> hits;
+    out property <int> hull <- target.state.health;
+    out property <bool> paused;
+    out property <bool> distant;
+    out property <string> mode: "Fixed";
+    out property <float> rate: 1;
+    out property <string> last-marker;
+
+    private property <bool> ready;
+    private property <bool> animation-ready;
+    private property <int> driver-ticket;
+    private property <string> swing-mesh: @mesh-url("../puzzle3d/models/animated-panel.glb");
+    private property <int> flat-body;
+    private property <int> depth-body;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <length> reach <- chain.move == "surge" ? 94px : chain.move == "follow" ? 79px : 68px;
+    private property <length> target-x <- root.distant ? 151px : 73px;
+    private property <color> active-tint <- chain.phase == AttackPhase::Active ? #f6bc85 : #637ca6;
+    private property <AttackTarget> dummy: AttackTarget { id: "dummy", team: "amber" };
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    target := GameHealth { spawn-health: 12; hit-protection: 0; }
+    flat-sweep := AttackSweep2D { world <- planar.physics-world; shape: AttackSweepShape2D::Circle(10px); }
+    depth-sweep := AttackSweep3D {
+        world <- root.world;
+        shapes: [AttackSweepShape3D { shape: "sphere", position: Point3D.new(0, 0, 0),
+            size: Vector3D.new(0.20, 0.20, 0.20), yaw: 0, pitch: 0, roll: 0 }];
+    }
+    depth-animation := AnimationPlayer3D {
+        source <- root.swing-mesh; auto-clock: false; rate <- root.rate;
+        markers: [
+            AnimationMarker3D { clip: "Slide", name: "hit-on", time: 0.15 },
+            AnimationMarker3D { clip: "Slide", name: "chain-open", time: 0.267 },
+            AnimationMarker3D { clip: "Slide", name: "hit-off", time: 0.40 },
+            AnimationMarker3D { clip: "Slide", name: "chain-close", time: 0.567 },
+        ];
+        marker-reached(marker) => {
+            if root.mode == "3D" { root.note-marker(marker.name, marker.time); }
+        }
+        finished(clip) => {
+            if root.mode == "3D" { chain.animation-finished(root.driver-ticket, "swing"); }
+        }
+    }
+    chain := GameAttackChain {
+        buffer-ticks: 12;
+        started(id, ticket) => {
+            root.starts += 1;
+            root.driver-ticket = ticket;
+            if root.mode != "Fixed" {
+                sprite-animation.stop();
+                let flat = sprite-animation.play("swing");
+                let depth = depth-animation.play("Slide");
+                root.animation-ready = flat && depth;
+            }
+        }
+        window-opened(ticket, position) => { root.sample(ticket); }
+        hit(strike) => {
+            let damage = target.apply-damage(strike.damage, strike.damage-mode, strike.attacker);
+            if damage.outcome == DamageOutcome::Hit || damage.outcome == DamageOutcome::Defeated {
+                root.hits += 1;
+                chain.confirm-hit(strike.ticket);
+            }
+        }
+    }
+
+    pure function entry(id: string, damage: int, windup: int, active: int, recovery: int) -> AttackChainMove {
+        AttackChainMove { id: id, spec: AttackTickSpec { windup: windup, active-ticks: active, recovery: recovery,
+            action: AttackAction { attacker: "trainee", team: "cyan", friendly-fire: false,
+                damage: damage, damage-mode: DamageMode::ShieldFirst } } }
+    }
+
+    pure function marked-entry(id: string, damage: int) -> AttackChainMarkedMove {
+        AttackChainMarkedMove { id: id, action: AttackAction {
+            attacker: "trainee", team: "cyan", friendly-fire: false, damage: damage, damage-mode: DamageMode::ShieldFirst,
+        }, track: AttackMarkerTrack { clip: "swing", open-marker: "hit-on", close-marker: "hit-off" } }
+    }
+
+    pure function world-x(x: length, y: float) -> point3d { Point3D.new(x / 100px, y, 0) }
+
+    callback place-target() => {
+        planar.clear();
+        Physics3D.clear(root.world);
+        root.flat-body = planar.add-box-sensor(Point2D.new(root.target-x, 0px), Vector2D.new(33px, 37px), 0);
+        root.depth-body = Physics3D.add-box-trigger(root.world, root.world-x(root.target-x, 0.35),
+            Vector3D.new(0.33, 0.37, 0.37), Vector3D.new(0, 0, 0));
+    }
+
+    callback prepare() -> bool => {
+        if !root.ready {
+            root.ready = root.mode == "Fixed" ? chain.configure([
+                root.entry("jab", 1, 3, 3, 9),
+                root.entry("follow", 2, 2, 3, 7),
+                root.entry("surge", 3, 4, 3, 8),
+            ], [
+                AttackChainLink { from: "", command: "light", to: "jab", open-tick: 0, close-tick: 0, require-hit: false },
+                AttackChainLink { from: "jab", command: "light", to: "follow", open-tick: 7, close-tick: 12, require-hit: false },
+                AttackChainLink { from: "jab", command: "heavy", to: "surge", open-tick: 7, close-tick: 12, require-hit: true },
+                AttackChainLink { from: "follow", command: "heavy", to: "surge", open-tick: 6, close-tick: 9, require-hit: true },
+            ]) : chain.configure-marked([
+                root.marked-entry("jab", 1), root.marked-entry("follow", 2), root.marked-entry("surge", 3),
+            ], [
+                AttackChainMarkerLink { from: "", command: "light", to: "jab", open-marker: "", close-marker: "", require-hit: false },
+                AttackChainMarkerLink { from: "jab", command: "light", to: "follow",
+                    open-marker: "chain-open", close-marker: "chain-close", require-hit: false },
+                AttackChainMarkerLink { from: "jab", command: "heavy", to: "surge",
+                    open-marker: "chain-open", close-marker: "chain-close", require-hit: true },
+                AttackChainMarkerLink { from: "follow", command: "heavy", to: "surge",
+                    open-marker: "chain-open", close-marker: "chain-close", require-hit: true },
+            ]);
+            root.place-target();
+        }
+        root.ready
+    }
+
+    callback request(command: string) -> bool => { root.prepare() && chain.request(command) }
+
+    callback interrupt(ticket: int) -> bool => {
+        let accepted = chain.cancel(ticket);
+        if accepted {
+            sprite-animation.stop();
+            depth-animation.stop();
+        }
+        accepted
+    }
+
+    callback next-mode() => {
+        if root.ticket == 0 {
+            root.mode = root.mode == "Fixed" ? "Sprite" : root.mode == "Sprite" ? "3D" : "Fixed";
+            root.ready = false;
+            root.reset();
+        }
+    }
+
+    callback change-rate() => { root.rate = root.rate == 1 ? 2 : 1; }
+
+    callback note-marker(name: string, position: float) => {
+        if chain.animation-marker(root.driver-ticket, "swing", name, position) { root.last-marker = name; }
+    }
+
+    callback set-distant(value: bool) => {
+        root.distant = value;
+        if root.ready { root.place-target(); }
+    }
+
+    callback reset() => {
+        root.interrupt(chain.ticket);
+        root.last-marker = "";
+        target.respawn();
+        root.starts = 0;
+        root.hits = 0;
+        root.distant = false;
+        root.paused = false;
+        if root.ready { root.place-target(); }
+    }
+
+    callback sample(ticket: int) => {
+        if ticket > 0 && ticket == chain.ticket && chain.phase == AttackPhase::Active {
+            let flat = flat-sweep.cast(Point2D.new(0px, 0px), Point2D.new(root.reach, 0px));
+            let depth = depth-sweep.cast(root.world-x(0px, 0.35), root.world-x(root.reach, 0.35));
+            chain.contact-sweep(ticket, flat, [AttackHitbox { target: root.dummy, body: root.flat-body }]);
+            chain.contact-sweep(ticket, depth, [AttackHitbox { target: root.dummy, body: root.depth-body }]);
+        }
+    }
+
+    callback frame() -> bool => {
+        let ticket = chain.ticket;
+        if ticket > 0 && root.mode != "Fixed" {
+            if root.animation-ready {
+                sprite-animation.advance(1.0 / 30);
+                depth-animation.advance(1.0 / 30);
+            } else { root.interrupt(ticket); }
+        }
+        if ticket == chain.ticket { root.sample(ticket); }
+        chain.step()
+    }
+
+    clock := GameClock {
+        running <- root.realtime && !root.paused && root.ticket > 0;
+        steps-per-second: 30;
+        step(delta, elapsed, tick) => { root.frame(); }
+    }
+
+    Text { x: 24px; y: 13px; text: "Chain Drill"; font-size: 31px; color: #f0f7ff; }
+    Text { x: 25px; y: 56px; text: "Queue a follow-up, or confirm a hit to chain into Heavy."; color: #b1cade; }
+    mode-button := Button {
+        x: 535px; y: 46px; width: 154px; height: 35px; text <- "Driver: " + root.mode;
+        enabled <- root.ticket == 0; clicked => { root.next-mode(); }
+    }
+    rate-button := Button {
+        x: 698px; y: 46px; width: 124px; height: 35px; text <- Strings.format("Rate {}×", root.rate);
+        enabled <- root.mode != "Fixed"; clicked => { root.change-rate(); }
+    }
+
+    Rectangle {
+        x: 22px; y: 91px; width: 391px; height: 241px; border-radius: 9px; background: #1b3044;
+        Text { x: 14px; y: 13px; text: "2D HIT RANGE"; font-size: 13px; color: #a6c9e1; }
+        Rectangle { x: 24px; y: 113px; width: 341px; height: 70px; background: #2e4b60; border-radius: 6px; }
+        Rectangle { x: 83px; y: 132px; width: 33px; height: 33px; background: #81d8ca; border-radius: 6px; }
+        sprite-animation := AnimatedSprite2D {
+            x: 86px; y: 135px; width: 27px; height: 27px; visible <- root.mode != "Fixed";
+            atlas: @image-url("../beacon-relay/runner-atlas.png"); columns: 3; rows: 2; auto-clock: false;
+            rate <- root.rate;
+            clips: [SpriteClip2D { name: "swing", frames: [0, 1, 3, 5, 5, 4, 2, 0], fps: 12, looping: false }];
+            markers: [
+                SpriteMarker2D { clip: "swing", name: "hit-on", frame: 2 },
+                SpriteMarker2D { clip: "swing", name: "chain-open", frame: 3 },
+                SpriteMarker2D { clip: "swing", name: "hit-off", frame: 4 },
+                SpriteMarker2D { clip: "swing", name: "chain-close", frame: 6 },
+            ];
+            marker-reached(marker) => {
+                if root.mode == "Sprite" { root.note-marker(marker.name, marker.frame); }
+            }
+            finished(clip) => {
+                if root.mode == "Sprite" { chain.animation-finished(root.driver-ticket, "swing"); }
+            }
+        }
+        if root.ticket > 0: Rectangle {
+            x: 116px; y: 142px; width <- root.reach; height: 12px; border-radius: 4px; background <- root.active-tint;
+        }
+        Rectangle {
+            x <- 101px + root.target-x; y: 132px; width: 32px; height: 33px; border-radius: 5px;
+            background <- root.confirmed ? #f5ce8e : #a689cc;
+        }
+        Text {
+            x: 14px; y: 203px; color: #dfedf6;
+            text <- Strings.format("Hull {}    Hits {}     Starts {}", root.hull, root.hits, root.starts);
+        }
+    }
+
+    SceneView3D {
+        x: 427px; y: 91px; width: 395px; height: 241px; camera: "overview";
+        scene-background: #1d3147; ambient-intensity: 0.8;
+        overview := Camera3D {
+            position: Point3D.new(1.5, 3.0, 5.0); look-at-point: Point3D.new(0.5, 0.1, 0); orthographic-height: 2.9;
+        }
+        Light3D { kind: "directional"; intensity: 1.25;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.55, -0.8, -0.5)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0.53, -0.06, 0);
+            scale: Vector3D.new(2.6, 0.12, 1.1); color: #526f83; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.17, 0.32, 0);
+            scale: Vector3D.new(0.34, 0.64, 0.34); color: #81d8ca; }
+        Model3D {
+            visible <- root.mode != "Fixed" && root.ticket > 0;
+            mesh <- root.swing-mesh; position: Point3D.new(-0.07, 0.49, 0.08);
+            scale: Vector3D.new(0.24, 0.20, 0.21); color: #f5cd88;
+            animation <- depth-animation.active-clip; animation-time <- depth-animation.time;
+        }
+        if root.ticket > 0: Model3D {
+            mesh: "primitive:box"; position <- root.world-x(root.reach / 2, 0.35);
+            scale <- Vector3D.new(root.reach / 100px, 0.11, 0.15); color <- root.active-tint;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.world-x(root.target-x, 0.35);
+            scale: Vector3D.new(0.33, 0.63, 0.37); color <- root.confirmed ? #f5ce8e : #a689cc;
+        }
+    }
+    Text { x: 442px; y: 102px; text: "3D HIT RANGE"; font-size: 13px; color: #b4cbe9; }
+    Text {
+        x: 24px; y: 343px; color: #dbeaff;
+        text <- root.move == "" ? "Ready" : Strings.format("{}   ·   {}   ·   Tick {}", root.move, root.phase, root.age);
+    }
+    Text { x: 429px; y: 343px; color: #eacb99;
+        text <- root.queued == "" ? (root.confirmed ? "Hit confirmed" : "") : "Buffered: " + root.queued; }
+
+    HorizontalLayout {
+        x: 22px; y: 386px; width: 800px; height: 40px; spacing: 7px;
+        light := Button { text: "Light"; clicked => { root.request("light"); } }
+        heavy := Button { text: "Heavy"; clicked => { root.request("heavy"); } }
+        interrupt-button := Button { text: "Interrupt"; clicked => { root.interrupt(root.ticket); } }
+        distance := Button { text <- root.distant ? "Bring target in" : "Move target out"; clicked => { root.set-distant(!root.distant); } }
+        pause := Button { text <- root.paused ? "Resume" : "Pause"; clicked => { root.paused = !root.paused; } }
+        reset-button := Button { text: "Reset"; clicked => { root.reset(); } }
+    }
+}

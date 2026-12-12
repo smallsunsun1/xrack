@@ -5,6 +5,10 @@ mod accessibility_text;
 mod android;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod barcode;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod calendar_event;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod calendar_selection;
 mod clipboard;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod contact_selection;
@@ -21,8 +25,6 @@ mod frame_profiler;
 mod haptics;
 #[cfg(target_os = "ios")]
 mod ios;
-#[cfg(any(target_os = "ios", test))]
-mod ios_share_inbox;
 #[cfg(any(target_os = "linux", test))]
 mod linux_gamepad;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -31,6 +33,8 @@ mod local_notification;
 mod location;
 #[cfg(target_os = "macos")]
 mod macos_gamepad;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod share_inbox;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod speech;
 #[cfg(any(target_os = "windows", test))]
@@ -40,7 +44,11 @@ use ios::file_drop;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod file_drag;
 use xrack_runtime::ItemKind;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod app_shortcuts;
 mod application_state_store;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod downloads;
 mod keyboard;
 mod local_task;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -67,6 +75,7 @@ mod native_dialog;
 mod network;
 #[cfg(any(target_os = "ios", test))]
 mod notification_delivery;
+pub mod oauth;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod open_documents;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -94,6 +103,8 @@ mod system_tray_windows;
 mod tests;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod text_indices;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod video_capture;
 mod web_view;
 #[cfg(any(not(target_os = "android"), test))]
 mod window_chrome;
@@ -112,23 +123,31 @@ pub use android::directory::{AndroidDirectory, AndroidDocument};
 #[cfg(target_os = "android")]
 use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
 #[cfg(target_os = "android")]
+pub use android::open_document::MobileDocument;
+#[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use android::text::sampled_font_scale as android_sampled_font_scale;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use app_shortcuts::AppShortcut;
 pub use application_state_store::ApplicationStateStore;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use barcode::{BarcodeFormat, DecodedBarcode};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use calendar_event::{CalendarEvent, CalendarEventOutcome};
 use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use contact_selection::{ContactField, SelectedContact};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use credentials::MobileCredentialStore;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub use desktop::{ApplicationState, ScreenAwakeGuard};
+pub use desktop::ScreenAwakeGuard;
 pub use desktop::{
     Desktop, DesktopTray, DesktopWindow, run_desktop, run_desktop_with_frame_profile,
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use device_authentication::DeviceAuthentication;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use downloads::{DownloadState, DownloadStatus, MobileDownloads};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use file_drag::{FileDrag, FileDragOptions, FileDragStatus};
 pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
@@ -142,8 +161,6 @@ pub use ios::file_drag::NativeFileDrag as EmbeddedIosFileDrag;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::screen_privacy::IosScreenPrivacy;
-#[cfg(target_os = "ios")]
-pub use ios_share_inbox::{IosReceivedShare, IosShareInbox};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use local_notification::{
     LocalNotification, LocalNotificationAction, MobileNotificationSettings,
@@ -173,8 +190,14 @@ pub use permission::{
 pub use photo_capture::CapturedPhoto;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use power::{PowerStatus, PowerWatch, ThermalState};
+#[cfg(target_os = "ios")]
+pub use share_inbox::{ReceivedShare as IosReceivedShare, ShareInbox as IosShareInbox};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use share_inbox::{ReceivedShare, ShareInbox};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use speech::{SpeechOptions, SpeechOutcome};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use video_capture::CapturedVideo;
 #[cfg(target_os = "ios")]
 pub use web_view::EmbeddedAppleWebView;
 pub use web_view::{WebView, WebViewOptions, WebViewStatus};
@@ -189,6 +212,7 @@ pub use xrack_renderer_wgpu::{
     EmbeddedKeyboard, EmbeddedPointer, EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit,
     EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView, measure_embedded_component,
 };
+pub use xrack_runtime::ApplicationState;
 
 /// Create a readback-capable view without creating a native window or event loop.
 pub fn offscreen_view(
@@ -232,6 +256,8 @@ pub use ios::directory::IosDirectory;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::document_open::copy_native as copy_ios_opened_documents;
+#[cfg(target_os = "ios")]
+pub use ios::open_document::MobileDocument;
 use keyboard::KeyEvent;
 use local_task::LocalExecutor;
 pub use local_task::{LocalTask, SpawnLocalError, TaskCancelled, spawn_local};
@@ -269,6 +295,8 @@ use winit::{
     event_loop::ActiveEventLoop,
     window::{ImePurpose, Window},
 };
+#[cfg(target_os = "android")]
+use xrack_layout::Rect;
 use xrack_layout::{
     ActivationKey, ButtonClick, ChoiceKey, ControlInput, DragUpdate, EditAction, EditSource,
     FocusObservers, HoverObservers, Interaction, LayoutNode, MenuKey, MenuShortcut, NavigationKey,
@@ -390,6 +418,7 @@ struct WindowState {
     inspection_revision: Option<u64>,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     safe_area: [f64; 4],
+    window_geometry: xrack_runtime::WindowGeometry,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     system_layout_direction: xrack_runtime::LayoutDirection,
     #[cfg(target_os = "ios")]
@@ -540,10 +569,13 @@ fn request_resize_redraw(window: &Window) {
 }
 
 #[cfg(target_os = "android")]
-fn android_safe_area(window: &Window, geometry: android::text::WindowInsets) -> [f64; 4] {
+fn android_window_geometry(
+    window: &Window,
+    geometry: android::text::WindowInsets,
+) -> xrack_runtime::WindowGeometry {
     let content = window.content_rect();
     let size = drawable_size(window);
-    let mut insets = if let Some(bars) = geometry.bars {
+    let insets = if let Some(bars) = geometry.bars {
         bars.map(f64::from)
     } else if content.right > content.left && content.bottom > content.top {
         [
@@ -555,10 +587,20 @@ fn android_safe_area(window: &Window, geometry: android::text::WindowInsets) -> 
     } else {
         [0.0; 4]
     };
-    if let Some(top) = geometry.ime_top {
-        insets[3] = insets[3].max(f64::from(size.height.saturating_sub(top)));
-    }
-    insets.map(|pixels| pixels.max(0.0) / window.scale_factor())
+    let logical = |pixels: f64| (pixels.max(0.0) / window.scale_factor()) as f32;
+    let viewport = Size::new(
+        logical(f64::from(size.width)),
+        logical(f64::from(size.height)),
+    );
+    let keyboard = geometry.ime_top.map(|top| {
+        Rect::new(
+            0.0,
+            logical(f64::from(top)),
+            viewport.width,
+            logical(f64::from(size.height.saturating_sub(top))),
+        )
+    });
+    xrack_layout::resolve_window_geometry(viewport, insets.map(logical), keyboard).0
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -573,13 +615,13 @@ impl WindowState {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     fn content_insets(&self) -> [f64; 4] {
         #[cfg(target_os = "ios")]
-        return self.ios_content_geometry().0;
+        return self.ios_content_geometry().0.content_insets;
         #[cfg(target_os = "android")]
-        return android_safe_area(&self.window, self.android_insets);
+        return android_window_geometry(&self.window, self.android_insets).content_insets;
     }
 
     #[cfg(target_os = "ios")]
-    fn ios_content_geometry(&self) -> ([f64; 4], ios::KeyboardOcclusion) {
+    fn ios_content_geometry(&self) -> (xrack_runtime::WindowGeometry, ios::KeyboardOcclusion) {
         let animated_keyboard = self
             .ios_content_geometry_observer
             .as_ref()
@@ -588,7 +630,11 @@ impl WindowState {
                     .is_some_and(|deadline| Instant::now() < deadline)
             })
             .map(ios::ContentGeometryObserver::keyboard_frame);
-        ios::content_geometry(&self.window, self.ios_text.as_ref(), animated_keyboard)
+        let (mut geometry, keyboard) =
+            ios::content_geometry(&self.window, self.ios_text.as_ref(), animated_keyboard);
+        let viewport = self.viewport();
+        geometry.size = [f64::from(viewport.width), f64::from(viewport.height)];
+        (geometry, keyboard)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -724,6 +770,7 @@ impl WindowState {
             inspection_revision: None,
             #[cfg(any(target_os = "ios", target_os = "android"))]
             safe_area: [0.0; 4],
+            window_geometry: xrack_runtime::WindowGeometry::default(),
             #[cfg(target_os = "ios")]
             system_layout_direction: appearance.layout_direction,
             #[cfg(target_os = "android")]
@@ -942,10 +989,22 @@ pub(crate) enum UserEvent {
     IosTransfer(native_dialog::TransferRequest),
     #[cfg(target_os = "ios")]
     IosSelectDirectory(native_dialog::DirectoryRequest),
+    #[cfg(target_os = "ios")]
+    IosOpenDocument(native_dialog::OpenDocumentRequest),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     SelectMedia(media_selection::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     SelectContact(contact_selection::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    ScanBarcode(barcode::ScanRequest),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    SelectDateTime(calendar_selection::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    PrintPdf(native_dialog::PrintPdfRequest),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    PreviewFile(native_dialog::PreviewFileRequest),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    EditCalendarEvent(calendar_event::Request),
     #[cfg(target_os = "ios")]
     IosSelectColor(native_dialog::ColorRequest),
     #[cfg(target_os = "android")]
@@ -978,6 +1037,8 @@ pub(crate) enum UserEvent {
     ScreenPrivacy(bool),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     CapturePhoto(photo_capture::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    RecordVideo(video_capture::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     SaveToPhotoLibrary(photo_library::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1336,6 +1397,7 @@ struct Application<C> {
     viewport_handler: Option<ViewportHandler<C>>,
     system_color_scheme_handler: Option<SystemColorSchemeHandler<C>>,
     system_color_scheme: Option<ColorScheme>,
+    system_appearance: xrack_runtime::SystemAppearanceContext,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     screen_orientation: ScreenOrientation,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1433,8 +1495,13 @@ impl<C: Component> Application<C> {
         self.frame_profiler = frame_profiler::WindowProfiler::new(options).map(Box::new);
     }
 
-    fn new(component: C, tasks: Rc<LocalExecutor>) -> Self {
+    fn new(mut component: C, tasks: Rc<LocalExecutor>) -> Self {
         xrack_scene_import::install_mesh_importer();
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            component.publish_application_state(ApplicationState::Active, false);
+        }
+        let system_appearance = xrack_runtime::SystemAppearanceContext::default();
+        component.set_system_appearance_context(system_appearance.clone());
         let scene = component.render_shared();
         let mut input = Interaction::default();
         input.set_display_synchronized_scroll(cfg!(any(target_os = "ios", target_os = "android")));
@@ -1443,6 +1510,7 @@ impl<C: Component> Application<C> {
             viewport_handler: None,
             system_color_scheme_handler: None,
             system_color_scheme: None,
+            system_appearance,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             screen_orientation: ScreenOrientation::System,
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1772,6 +1840,17 @@ impl<C: Component> Application<C> {
                 }
                 false
             }
+            #[cfg(target_os = "ios")]
+            UserEvent::IosOpenDocument(request) => {
+                if let Some(state) = &self.state {
+                    let _ = self.tasks.spawn(
+                        request.present(state.window.clone(), state.ios_modal_queue.clone()),
+                    );
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             UserEvent::SelectContact(request) => {
                 if let Some(state) = &self.state {
@@ -1780,6 +1859,100 @@ impl<C: Component> Application<C> {
                         android::native_dialog::select_contact(request, state.android_app.clone());
                     #[cfg(target_os = "ios")]
                     let task = ios::native_dialog::select_contact(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::ScanBarcode(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::scan_barcode(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::scan_barcode(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::PrintPdf(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::print_pdf(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::print_pdf(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::PreviewFile(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::preview_file(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::preview_file(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::EditCalendarEvent(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task = android::native_dialog::edit_calendar_event(
+                        request,
+                        state.android_app.clone(),
+                    );
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::edit_calendar_event(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::SelectDateTime(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task = android::native_dialog::select_date_time(
+                        request,
+                        state.android_app.clone(),
+                    );
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::select_date_time(
                         request,
                         state.window.clone(),
                         state.ios_modal_queue.clone(),
@@ -2039,6 +2212,24 @@ impl<C: Component> Application<C> {
                         android::native_dialog::capture_photo(request, state.android_app.clone());
                     #[cfg(target_os = "ios")]
                     let task = ios::native_dialog::capture_photo(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::RecordVideo(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::record_video(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::record_video(
                         request,
                         state.window.clone(),
                         state.ios_modal_queue.clone(),
@@ -3382,22 +3573,36 @@ impl<C: Component> Application<C> {
     }
 
     fn prepare_frame_inner(&mut self, elapsed: Duration) -> bool {
-        let Some(state) = &mut self.state else {
+        let Some(state) = &self.state else {
             return false;
         };
         let viewport = state.viewport();
         #[cfg(target_os = "ios")]
+        let (geometry, occlusion) = state.ios_content_geometry();
+        #[cfg(target_os = "android")]
+        let geometry = android_window_geometry(&state.window, state.android_insets);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let geometry = xrack_runtime::WindowGeometry {
+            size: [f64::from(viewport.width), f64::from(viewport.height)],
+            ..Default::default()
+        };
+        if state.window_geometry != geometry {
+            self.component.publish_window_geometry(geometry);
+            self.sync_base_scene();
+        }
+        let Some(state) = &mut self.state else {
+            return false;
+        };
+        state.window_geometry = geometry;
+        #[cfg(target_os = "ios")]
+        {
+            state.ios_keyboard_occlusion = occlusion;
+        }
+        #[cfg(target_os = "ios")]
         let previous_insets = state.safe_area;
         #[cfg(any(target_os = "ios", target_os = "android"))]
         let insets = {
-            #[cfg(target_os = "ios")]
-            let insets = {
-                let (insets, occlusion) = state.ios_content_geometry();
-                state.ios_keyboard_occlusion = occlusion;
-                insets
-            };
-            #[cfg(target_os = "android")]
-            let insets = state.content_insets();
+            let insets = geometry.content_insets;
             if insets != state.safe_area {
                 state.safe_area = insets;
                 state.frame = FrameCache::default();
@@ -3655,6 +3860,12 @@ impl<C: Component> Application<C> {
         let Some(state) = &mut self.state else {
             return;
         };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let direction = state.system_layout_direction;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let direction = xrack_runtime::LayoutDirection::LeftToRight;
+        self.system_appearance
+            .update_traits(scheme, direction, increased_contrast);
         let scheme_changed = state.renderer.set_system_color_scheme(scheme);
         let contrast_changed = increased_contrast
             .is_some_and(|increased| state.renderer.set_system_increased_contrast(increased));
@@ -3663,7 +3874,8 @@ impl<C: Component> Application<C> {
         {
             state.window.request_redraw();
         }
-        if self.publish_system_color_scheme(scheme) && self.frame.layout().is_some() {
+        let host_updated = self.publish_system_color_scheme(scheme);
+        if (host_updated || self.component.scene_dirty()) && self.frame.layout().is_some() {
             self.refresh_after_update(false);
         }
     }
@@ -3713,6 +3925,7 @@ impl<C: Component> Application<C> {
             return false;
         }
         self.reduce_motion = reduced;
+        self.system_appearance.set_reduce_motion(reduced);
         self.input.set_reduce_motion(reduced);
         if reduced {
             self.input.set_system_back_offset(None);
@@ -4393,8 +4606,8 @@ impl<C: Component> Application<C> {
         } else {
             state.ios_keyboard_deadline = None;
         }
-        let (insets, occlusion) = state.ios_content_geometry();
-        if insets != state.safe_area || occlusion != state.ios_keyboard_occlusion {
+        let (geometry, occlusion) = state.ios_content_geometry();
+        if geometry != state.window_geometry || occlusion != state.ios_keyboard_occlusion {
             self.publish_viewport();
             self.relayout();
         }
@@ -9769,6 +9982,15 @@ impl<C: Component> Application<C> {
 }
 
 impl<C: Component> HostedWindow for Application<C> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn publish_application_state(&mut self, state: ApplicationState, notify: bool) {
+        let _canvas = self.canvas_callback_scope();
+        let _scope = self.tasks.enter();
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        self.component.publish_application_state(state, notify);
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn gamepad_target(&self) -> Option<u64> {
         (!self.gamepad_occluded
@@ -10052,6 +10274,8 @@ impl<C: Component> HostedWindow for Application<C> {
         self.sync_permission_readiness();
         self.component
             .publish_window_status(xrack_runtime::WindowStatus::default());
+        self.component
+            .publish_window_geometry(xrack_runtime::WindowGeometry::default());
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]

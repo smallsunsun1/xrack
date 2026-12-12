@@ -1,0 +1,32 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(["calendar.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+
+xr_ui_library(
+    name = "calendar_ui",
+    src = "calendar.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.calendar_editor",
+    display_name = "XRack Calendar Editor",
+    ios_bundle_id = "dev.xrack.calendar-editor",
+    deps = [":calendar_ui", "//crates/xrack-runtime:xrack_runtime"],
+)
+
+py_test(
+    name = "android_ui_test",
+    size = "medium",
+    srcs = ["android_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "android_ui_test.py",
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

@@ -1,5 +1,10 @@
 import { PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
 import { GameTimeControl } from "../../crates/xrack/ui/game_time.xr";
+import { PhysicsMotion, RigidBodyMotion3D } from "../../crates/xrack/ui/physics_motion.xr";
+
+struct TempoCheckpoint {
+    tick: int, flat: RigidBodyMotion3D, depth: RigidBodyMotion3D,
+}
 
 export component TempoRelay inherits Window {
     title: "XRack · Tempo Relay"; width: 794px; height: 444px; background: #132029;
@@ -8,6 +13,8 @@ export component TempoRelay inherits Window {
     out property <int> unscaled-tick <- time.unscaled-tick;
     out property <int> flat-step <- planar.step-count;
     out property <int> depth-step <- Physics3D.step-count(root.world);
+    out property <int> play-tick <- play-clock.tick;
+    out property <int> checkpoint-tick <- root.has-checkpoint ? root.checkpoint.tick : -1;
     out property <bool> menu-open <- root.menu != "";
     out property <bool> impact-active <- root.impact != "";
     out property <bool> slow-active <- root.slow != "";
@@ -19,16 +26,25 @@ export component TempoRelay inherits Window {
     private property <bool> ready: false;
     private property <int> flat-body;
     private property <int> depth-body;
+    private property <bool> has-checkpoint: false;
+    private property <TempoCheckpoint> checkpoint;
+    private property <int> play-seed: 0;
     private property <vector3d> zero: Vector3D.new(0, 0, 0);
     private property <physicsworld3d> world: Physics3D.new(root.zero, 1.0 / 60);
     private property <point3d> flat-origin: Point3D.new(-1.46, 0, 0);
     private property <point3d> depth-origin: Point3D.new(-1.46, 0.35, 0);
-    private property <point3d> flat-pose <- root.ready
+    out property <point3d> flat-pose <- root.ready
         ? Physics3D.position(planar.physics-world, root.flat-body) : root.flat-origin;
-    private property <point3d> depth-pose <- root.ready
+    out property <point3d> depth-pose <- root.ready
         ? Physics3D.position(root.world, root.depth-body) : root.depth-origin;
+    out property <float> flat-angle <- root.read-roll(planar.physics-world, root.flat-body);
+    out property <quaternion3d> depth-orientation <- Physics3D.orientation(root.world, root.depth-body);
+    out property <float> flat-spin <- root.read-spin(planar.physics-world, root.flat-body);
+    out property <float> depth-spin <- root.read-spin(root.world, root.depth-body);
 
     planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    flat-motion := PhysicsMotion { world: planar.physics-world; }
+    depth-motion := PhysicsMotion { world: root.world; }
     time := GameTimeControl {
         expired(lease) => {
             if lease.ticket == root.impact { root.impact = ""; root.impacts-ended += 1; }
@@ -39,7 +55,7 @@ export component TempoRelay inherits Window {
         step(delta, elapsed, tick) => { time.advance(tick); }
     }
     play-clock := GameClock {
-        running: true; steps-per-second: 60;
+        running: true; steps-per-second: 60; initial-tick <- root.play-seed;
         time-scale <- time.scale;
         step(delta, elapsed, tick) => {
             root.prepare();
@@ -50,9 +66,20 @@ export component TempoRelay inherits Window {
         }
     }
 
+    pure function read-roll(world: physicsworld3d, body: int) -> float {
+        let rotation = Physics3D.rotation(world, body);
+        rotation.z
+    }
+
+    pure function read-spin(world: physicsworld3d, body: int) -> float {
+        let velocity = Physics3D.angular-velocity(world, body);
+        velocity.z
+    }
+
     callback launch(world: physicsworld3d, body: int, origin: point3d) => {
         Physics3D.reset-body(world, body, origin, root.zero);
         Physics3D.set-linear-velocity(world, body, Vector3D.new(1, 0, 0));
+        Physics3D.set-angular-velocity(world, body, Vector3D.new(0, 0, 1.8));
     }
 
     callback prepare() => {
@@ -82,8 +109,29 @@ export component TempoRelay inherits Window {
             let impulse = Vector3D.new(0.5, 0, 0);
             Physics3D.apply-impulse(planar.physics-world, root.flat-body, impulse);
             Physics3D.apply-impulse(root.world, root.depth-body, impulse);
+            let spin = Vector3D.new(0, 0, 4);
+            Physics3D.set-angular-velocity(planar.physics-world, root.flat-body, spin);
+            Physics3D.set-angular-velocity(root.world, root.depth-body, spin);
             time.release(root.impact);
             root.impact = ticket;
+        }
+    }
+
+    callback save-checkpoint() => {
+        root.prepare();
+        root.checkpoint = TempoCheckpoint {
+            tick: root.play-tick, flat: flat-motion.capture(root.flat-body), depth: depth-motion.capture(root.depth-body),
+        };
+        root.has-checkpoint = root.checkpoint.flat.body > 0 && root.checkpoint.depth.body > 0;
+    }
+
+    callback retry() => {
+        if root.has-checkpoint {
+            let saved = root.checkpoint;
+            if flat-motion.restore([saved.flat]) && depth-motion.restore([saved.depth]) {
+                root.play-seed = saved.tick;
+                play-clock.restart();
+            }
         }
     }
 
@@ -92,13 +140,16 @@ export component TempoRelay inherits Window {
         root.menu = ""; root.impact = ""; root.slow = ""; root.impacts-ended = 0;
         planar.clear(); Physics3D.clear(root.world);
         root.ready = false;
+        root.has-checkpoint = false;
+        root.play-seed = 0;
         wall-clock.restart(); play-clock.restart();
     }
 
     Text { x: 24px; y: 14px; text: "Tempo Relay"; font-size: 32px; color: #eff6f6; }
     Text {
-        x: 24px; y: 65px; color: #adc5cb;
-        text <- Strings.format("Unscaled tick {}    ·    Simulation rate {}%", root.unscaled-tick, Math.round(root.scale * 100));
+        x: 24px; y: 65px; width: 430px; color: #adc5cb;
+        text <- Strings.format("Unscaled {}    ·    Game tick {}    ·    Rate {}%",
+            root.unscaled-tick, root.play-tick, Math.round(root.scale * 100));
     }
     time-state := Text {
         x: 474px; y: 65px; width: 296px; horizontal-alignment: right; color: #ffc77f;
@@ -113,9 +164,11 @@ export component TempoRelay inherits Window {
         Rectangle {
             x <- 170px + root.flat-pose.x * 95px; y: 98px; width: 24px; height: 24px; border-radius: 12px;
             background <- root.impact-active ? #ffc77f : #b3e6e4;
+            transform <- Transform2D.around(Transform2D.rotation(root.flat-angle), Point2D.new(12px, 12px));
+            Rectangle { x: 12px; y: 10px; width: 9px; height: 4px; border-radius: 2px; background: #203642; }
         }
         flat-steps := Text { x: 15px; y: 197px; width: 330px; color: #e9f6f6;
-            text <- Strings.format("Physics step {}", root.flat-step); }
+            text <- Strings.format("Physics step {}   ·   Roll {}°", root.flat-step, Math.round(root.flat-angle)); }
     }
     SceneView3D {
         x: 406px; y: 100px; width: 364px; height: 241px; camera: "eye";
@@ -126,20 +179,63 @@ export component TempoRelay inherits Window {
             orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32)); }
         Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.17, 0);
             scale: Vector3D.new(3.45, 0.07, 1.12); color: #527582; }
-        Model3D { mesh: "primitive:sphere"; position <- root.depth-pose;
-            scale: Vector3D.new(0.12, 0.12, 0.12); color <- root.impact-active ? #ffc77f : #b3e6e4; }
+        Node3D {
+            position <- root.depth-pose; orientation <- root.depth-orientation;
+            Model3D { mesh: "primitive:sphere"; scale: Vector3D.new(0.12, 0.12, 0.12);
+                color <- root.impact-active ? #ffc77f : #b3e6e4; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0.09, 0.04, 0.08);
+                scale: Vector3D.new(0.09, 0.045, 0.045); color: #316778; }
+        }
     }
     Text { x: 421px; y: 112px; text: "3D · Timing deck"; color: #b8d4dc; }
     depth-steps := Text { x: 421px; y: 297px; width: 330px; color: #e9f6f6;
-        text <- Strings.format("Physics step {}", root.depth-step); }
-    menu-button := Button { x: 24px; y: 371px; width: 176px; height: 41px;
+        text <- Strings.format("Physics step {}   ·   Roll {}°", root.depth-step,
+            Math.round(root.read-roll(root.world, root.depth-body))); }
+    Text { x: 24px; y: 345px; color: #adc5cb;
+        text <- root.has-checkpoint ? Strings.format("Checkpoint at tick {}", root.checkpoint-tick) : ""; }
+    menu-button := Button { x: 24px; y: 371px; width: 117px; height: 41px;
         text <- root.menu-open ? "Close menu" : "Pause menu"; clicked => { root.toggle-menu(); } }
-    slow-button := Button { x: 214px; y: 371px; width: 176px; height: 41px;
+    slow-button := Button { x: 151px; y: 371px; width: 139px; height: 41px;
         text <- root.slow-active ? "Leave slow field" : "Enter slow field"; clicked => { root.toggle-slow(); } }
-    impact-button := Button { x: 404px; y: 371px; width: 176px; height: 41px;
+    impact-button := Button { x: 300px; y: 371px; width: 134px; height: 41px;
         text: "Impact freeze"; clicked => { root.strike(); } }
-    reset-button := Button { x: 594px; y: 371px; width: 176px; height: 41px;
+    save-button := Button { x: 444px; y: 371px; width: 136px; height: 41px;
+        text: "Save"; clicked => { root.save-checkpoint(); } }
+    retry-button := Button { x: 590px; y: 371px; width: 90px; height: 41px;
+        text: "Retry"; enabled <- root.has-checkpoint; clicked => { root.retry(); } }
+    reset-button := Button { x: 690px; y: 371px; width: 80px; height: 41px;
         text: "Reset"; clicked => { root.reset(); } }
+}
+
+export component MotionBatchProbe inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <int> first-body;
+    private property <int> second-body;
+    private property <[RigidBodyMotion3D]> saved;
+    out property <float> first-x <- root.body-x(root.first-body);
+    out property <float> second-x <- root.body-x(root.second-body);
+
+    motion := PhysicsMotion { world: root.world; }
+
+    pure function body-x(body: int) -> float {
+        let position = Physics3D.position(root.world, body);
+        position.x
+    }
+
+    callback start() => {
+        root.first-body = Physics3D.add-sphere(root.world, Point3D.new(-2, 0, 0), 0.2, 1, 0, 0);
+        root.second-body = Physics3D.add-sphere(root.world, Point3D.new(2, 0, 0), 0.2, 1, 0, 0);
+        root.saved = [motion.capture(root.first-body), motion.capture(root.second-body)];
+    }
+
+    callback move() => {
+        Physics3D.reset-body(root.world, root.first-body, Point3D.new(-4, 0, 0), root.zero);
+        Physics3D.reset-body(root.world, root.second-body, Point3D.new(4, 0, 0), root.zero);
+    }
+
+    callback remove-second() => { Physics3D.remove(root.world, root.second-body); }
+    callback retry() -> bool => { motion.restore(root.saved) }
 }
 
 export component GameTimeProbe inherits Window {

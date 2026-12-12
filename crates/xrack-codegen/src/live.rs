@@ -96,8 +96,20 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
                     self.__xr_component().set_locale_context(context);
                 }
 
+                fn set_system_appearance_context(&self, context: ::xrack_runtime::SystemAppearanceContext) {
+                    self.__xr_component().set_system_appearance_context(context);
+                }
+
                 fn publish_window_status(&self, status: ::xrack_runtime::WindowStatus) {
                     self.__xr_component().publish_window_status(status);
+                }
+
+                fn publish_application_state(&mut self, state: ::xrack_runtime::ApplicationState, notify: ::core::primitive::bool) {
+                    self.__xr_component().publish_application_state(state, notify);
+                }
+
+                fn publish_window_geometry(&self, geometry: ::xrack_runtime::WindowGeometry) {
+                    self.__xr_component().publish_window_geometry(geometry);
                 }
 
                 ::xrack_preview::__xr_forward_component_methods!(self, __xr_component);

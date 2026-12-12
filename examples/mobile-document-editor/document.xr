@@ -1,0 +1,60 @@
+export component OpenDocumentDemo inherits Window {
+    title: "XRack Document Editor";
+    width: 392px;
+    height: 520px;
+    in property <string> document-name: "No document open";
+    in-out property <string> draft: "";
+    in property <bool> opened: false;
+    in property <bool> writable: false;
+    in property <bool> busy: false;
+    in property <string> status: "Open a text document";
+
+    callback open-document();
+    callback open-read-only();
+    callback restore-document();
+    callback save-document();
+    callback forget-document();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        name-label := Label { text <- root.document-name; font-size: 24px; font-weight: 700; }
+        open-button := Button {
+            text: "Open original";
+            enabled <- !root.busy;
+            clicked => { root.open-document(); }
+        }
+        read-only-button := Button {
+            text: "Open read-only";
+            enabled <- !root.busy;
+            clicked => { root.open-read-only(); }
+        }
+        draft := LineEdit {
+            accessible-name: "Document text";
+            placeholder-text: "Document text";
+            text <-> root.draft;
+            enabled <- root.opened && root.writable && !root.busy;
+        }
+        clear-button := Button {
+            text: "Clear draft";
+            enabled <- root.opened && root.writable && !root.busy;
+            clicked => { root.draft = ""; }
+        }
+        save-button := Button {
+            text: "Save original";
+            enabled <- root.opened && root.writable && !root.busy;
+            clicked => { root.save-document(); }
+        }
+        restore-button := Button {
+            text: "Restore document";
+            enabled <- !root.busy;
+            clicked => { root.restore-document(); }
+        }
+        forget-button := Button {
+            text: "Forget document";
+            enabled <- !root.busy;
+            clicked => { root.forget-document(); }
+        }
+        status-label := Label { text <- root.status; wrap: word-wrap; accessible-live: polite; }
+    }
+}

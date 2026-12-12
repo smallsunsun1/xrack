@@ -23,8 +23,8 @@ use xrack_platform_winit::{
     android_sampled_font_scale, measure_embedded_component,
 };
 use xrack_runtime::{
-    Color, ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, Length, LocaleContext, RecordList,
-    RecordValue, Value,
+    ApplicationState, Color, ColorScheme, Component, Date, KeyEvent, KeyModifiers, LayoutDirection,
+    Length, LocaleContext, RecordList, RecordValue, Time, Value,
 };
 
 #[link(name = "android")]
@@ -985,6 +985,22 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeFocus(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeApplicationState(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+    code: i32,
+    notify: bool,
+) {
+    if let (Ok(view), Some(application)) = (state(token), ApplicationState::from_mobile_code(code))
+    {
+        view.component
+            .clone()
+            .publish_application_state(application, notify);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeResetAccessibility(
     _: EnvUnowned<'_>,
     _: JObject<'_>,
@@ -1539,6 +1555,24 @@ fn to_java<'local>(env: &mut Env<'local>, value: &Value) -> jni::errors::Result<
             jni_sig!("(I)V"),
             &[JValue::Int(*rgba as i32)],
         ),
+        Value::Date(date) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackNativeDate"),
+            jni_sig!("(III)V"),
+            &[
+                JValue::Int(date.year as i32),
+                JValue::Int(date.month as i32),
+                JValue::Int(date.day as i32),
+            ],
+        ),
+        Value::Time(time) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackNativeTime"),
+            jni_sig!("(III)V"),
+            &[
+                JValue::Int(time.hour as i32),
+                JValue::Int(time.minute as i32),
+                JValue::Int(time.second as i32),
+            ],
+        ),
         Value::Record(record) => {
             let fields = record.fields();
             let length =
@@ -1676,6 +1710,34 @@ fn from_java(env: &mut Env<'_>, value: JObject<'_>) -> jni::errors::Result<Value
             .call_method(&value, jni_str!("getRgba"), jni_sig!("()I"), &[])?
             .i()?;
         return Ok(Value::Color(Color(rgba as u32)));
+    }
+    if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeDate"))? {
+        let year = env
+            .call_method(&value, jni_str!("getYear"), jni_sig!("()I"), &[])?
+            .i()?;
+        let month = env
+            .call_method(&value, jni_str!("getMonth"), jni_sig!("()I"), &[])?
+            .i()?;
+        let day = env
+            .call_method(&value, jni_str!("getDay"), jni_sig!("()I"), &[])?
+            .i()?;
+        return Date::new(i64::from(year), i64::from(month), i64::from(day))
+            .map(Value::Date)
+            .ok_or(jni::errors::Error::WrongObjectType);
+    }
+    if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeTime"))? {
+        let hour = env
+            .call_method(&value, jni_str!("getHour"), jni_sig!("()I"), &[])?
+            .i()?;
+        let minute = env
+            .call_method(&value, jni_str!("getMinute"), jni_sig!("()I"), &[])?
+            .i()?;
+        let second = env
+            .call_method(&value, jni_str!("getSecond"), jni_sig!("()I"), &[])?
+            .i()?;
+        return Time::new(i64::from(hour), i64::from(minute), i64::from(second))
+            .map(Value::Time)
+            .ok_or(jni::errors::Error::WrongObjectType);
     }
     let record = env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeRecord"))?;
     if record || env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeList"))? {

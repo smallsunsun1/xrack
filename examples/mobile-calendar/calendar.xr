@@ -1,0 +1,31 @@
+export component CalendarSample inherits Window {
+    title: "Calendar event editor";
+    width: 390px;
+    height: 500px;
+    color-scheme: system;
+    background <- System.color-scheme() == ColorScheme.dark ? #101923 : #eef3f8;
+
+    in property <string> status: "Ready to add an event";
+    in property <bool> editing: false;
+    callback edit-event(bool);
+
+    VerticalLayout {
+        anchor-fill: parent;
+        alignment: start;
+        padding: 24px;
+        spacing: 16px;
+        Label { text: "Calendar event editor"; font-size: 26px; font-weight: 700; }
+        appointment := Button {
+            text: "Add appointment";
+            primary: true;
+            enabled <- !root.editing;
+            clicked => { root.edit-event(false); }
+        }
+        all-day := Button {
+            text: "Add all-day event";
+            enabled <- !root.editing;
+            clicked => { root.edit-event(true); }
+        }
+        Label { text <- root.status; wrap: word-wrap; }
+    }
+}

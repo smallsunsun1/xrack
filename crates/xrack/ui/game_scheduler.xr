@@ -1,0 +1,127 @@
+import { GameCommand } from "command_replay.xr";
+
+export struct GameScheduledAction { ticket: int, due: int, interval: int, command: GameCommand }
+export struct GameScheduleState { tick: int, sequence: int, actions: [GameScheduledAction] }
+
+export component GameTickScheduler inherits Rectangle {
+    in property <int> capacity: 256;
+
+    out property <int> tick;
+    out property <int> sequence;
+    out property <int> pending-count <- Model.count(root.actions);
+    out property <GameScheduledAction> next <- Model.at(root.actions, 0, root.missing);
+
+    private property <[GameScheduledAction]> actions;
+    private property <[GameScheduledAction]> due-now;
+    private property <[GameScheduledAction]> staged;
+    private property <GameScheduledAction> missing;
+    private property <int> limit <- Math.clamp(root.capacity, 0, 4096);
+    private property <int> insert-at;
+    private property <int> cancel-at;
+    private property <int> prior-ticket;
+    private property <bool> advancing;
+    private property <bool> valid;
+
+    visible: false;
+
+    callback fired(action: GameScheduledAction);
+
+    pure function at(index: int) -> GameScheduledAction { Model.at(root.actions, index, root.missing) }
+
+    pure function before(left: GameScheduledAction, right: GameScheduledAction) -> bool {
+        left.due < right.due || left.due == right.due && left.ticket < right.ticket
+    }
+
+    callback insert(action: GameScheduledAction) => {
+        root.insert-at = 0;
+        for pending in root.actions {
+            if root.before(pending, action) { root.insert-at += 1; }
+        }
+        Model.insert(root.actions, root.insert-at, action);
+    }
+
+    callback schedule(command: GameCommand, delay: int, interval: int) -> int => {
+        let accepted = command.name != "" && delay > 0 && delay <= 9223372036854775807 - root.tick
+            && interval >= 0 && root.sequence < 9223372036854775807 && root.pending-count < root.limit;
+        if accepted {
+            root.sequence += 1;
+            root.insert(GameScheduledAction {
+                ticket: root.sequence, due: root.tick + delay, interval: interval, command: command,
+            });
+        }
+        accepted ? root.sequence : 0
+    }
+
+    callback cancel(ticket: int) -> bool => {
+        root.cancel-at = -1;
+        for action[index] in root.actions {
+            if action.ticket == ticket { root.cancel-at = index; }
+        }
+        let index = root.cancel-at;
+        if index >= 0 { Model.remove(root.actions, index); }
+        index >= 0
+    }
+
+    callback advance(tick: int) -> bool => {
+        let accepted = !root.advancing && tick > root.tick && tick - root.tick == 1;
+        if accepted {
+            root.advancing = true;
+            root.tick = tick;
+            if root.next.ticket > 0 && root.next.due == tick {
+                for index in root.pending-count {
+                    let action = root.next;
+                    if action.ticket > 0 && action.due == tick {
+                        Model.append(root.due-now, action);
+                        Model.remove(root.actions, 0);
+                        if action.interval > 0 && action.interval <= 9223372036854775807 - tick {
+                            root.insert(GameScheduledAction { due: tick + action.interval, ..action });
+                        }
+                    }
+                }
+                for action in root.due-now { root.fired(action); }
+                root.due-now = [];
+            }
+            root.advancing = false;
+        }
+        accepted
+    }
+
+    callback can-restore(state: GameScheduleState) -> bool => {
+        root.valid = state.tick >= 0 && state.sequence >= 0 && Model.count(state.actions) <= root.limit;
+        for action[index] in state.actions {
+            if root.valid {
+                let previous = Model.at(state.actions, index - 1, root.missing);
+                root.valid = action.ticket > 0 && action.ticket <= state.sequence && action.due > state.tick
+                    && action.interval >= 0 && action.command.name != ""
+                    && (index == 0 || root.before(previous, action));
+            }
+        }
+        if root.valid {
+            root.prior-ticket = 0;
+            for action in Model.sort-by(state.actions, "ticket", false) {
+                if action.ticket <= root.prior-ticket { root.valid = false; }
+                root.prior-ticket = action.ticket;
+            }
+        }
+        root.valid
+    }
+
+    callback snapshot() -> GameScheduleState => {
+        for action in root.actions { Model.append(root.staged, action); }
+        let state = GameScheduleState { tick: root.tick, sequence: root.sequence, actions: root.staged };
+        root.staged = [];
+        state
+    }
+
+    callback restore(state: GameScheduleState) -> bool => {
+        let accepted = !root.advancing && root.can-restore(state);
+        if accepted {
+            for action in state.actions { Model.append(root.staged, action); }
+            root.actions = root.staged;
+            root.staged = [];
+            root.tick = state.tick;
+            root.sequence = state.sequence;
+        }
+        accepted
+    }
+}

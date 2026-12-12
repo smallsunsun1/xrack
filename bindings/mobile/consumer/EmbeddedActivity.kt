@@ -41,7 +41,9 @@ import dev.xrack.platform.XRackNetworkMonitor
 import dev.xrack.platform.XRackOpenedDocuments
 import dev.xrack.platform.XRackContactPicker
 import dev.xrack.platform.XRackBarcodeReader
+import dev.xrack.platform.XRackDateTimePicker
 import dev.xrack.platform.XRackCamera
+import dev.xrack.platform.XRackCapturedVideo
 import dev.xrack.platform.XRackPhotoLibrary
 import dev.xrack.platform.XRackPhotoPicker
 import dev.xrack.platform.XRackShareSheet
@@ -62,6 +64,7 @@ import kotlinx.coroutines.withContext
 open class EmbeddedActivity : Activity() {
     private companion object {
         const val NOTIFICATION_PERMISSION = 617
+        const val BARCODE_CAMERA_PERMISSION = 618
     }
 
     private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path")
@@ -74,12 +77,15 @@ open class EmbeddedActivity : Activity() {
     private var networkUpdates: Job? = null
     private var documentPanel: XRackSurfaceView? = null
     private var barcodeTask: Job? = null
+    private var scheduleTask: Job? = null
+    private var barcodeCameraPermission: ((Boolean) -> Unit)? = null
     private var contactPickerTask: Job? = null
     private var documentImport: Job? = null
     private var deviceAuthentication: Job? = null
     private val fileDragSources = mutableListOf<Intent>()
     private var mediaPickerTask: Job? = null
     private var selectedMedia: XRackOpenedDocuments? = null
+    private var recordedVideo: XRackCapturedVideo? = null
     private var shareTask: Job? = null
     private var fileTask: Job? = null
     private var pickedDocuments: XRackOpenedDocuments? = null
@@ -107,6 +113,7 @@ open class EmbeddedActivity : Activity() {
         val videoPicker = intent.getBooleanExtra("xrack-video-picker", false)
         val contactPicker = intent.getBooleanExtra("xrack-contact-picker", false)
         val barcodeReader = intent.getBooleanExtra("xrack-barcode-reader", false)
+        val nativeSchedule = intent.getBooleanExtra("xrack-native-schedule", false)
         val shareSheet = intent.getBooleanExtra("xrack-share-sheet", false)
         val documentPicker = intent.getBooleanExtra("xrack-document-picker", false)
         val activation = XRackLocalNotifications.activation(intent)
@@ -124,6 +131,7 @@ open class EmbeddedActivity : Activity() {
                 documentPicker -> "document-picker.mlir"
                 shareSheet -> "share-sheet.mlir"
                 barcodeReader -> "barcode-reader.mlir"
+                nativeSchedule -> "native-schedule.mlir"
                 contactPicker -> "contact-picker.mlir"
                 photoPicker -> "photo-picker.mlir"
                 videoPicker -> "video-picker.mlir"
@@ -146,6 +154,11 @@ open class EmbeddedActivity : Activity() {
         if (barcodeReader) {
             view.open(module, "BarcodeReaderDemo")
             showBarcodeReader(view)
+            return
+        }
+        if (nativeSchedule) {
+            view.open(module, "NativeSchedule")
+            showNativeSchedule(view)
             return
         }
         if (contactPicker) {
@@ -441,6 +454,7 @@ open class EmbeddedActivity : Activity() {
             return
         }
         if (appearance) {
+            view.onRenderError = { error -> android.util.Log.e("XRackAppearance", "Cannot render the appearance fixture", error) }
             setContentView(view)
             return
         }
@@ -461,6 +475,9 @@ open class EmbeddedActivity : Activity() {
             if (savedInstanceState == null && opensRestorationHome) view.invoke("open-home-from-link")
             return
         }
+        val compositionProbe = intent.getBooleanExtra("xrack-accessibility-ime", false)
+        // This fixture drives the input connection directly with its own marked text.
+        if (compositionProbe) view.showSoftInputOnFocus = false
         val status = TextView(this).apply { text = "Native Android host" }
         view.onRenderError = { error -> status.text = "XRack renderer: ${error.message}" }
         val report = Button(this).apply {
@@ -497,7 +514,7 @@ open class EmbeddedActivity : Activity() {
                         check(input.setComposingText("ni", 1)) { "first preedit" }
                         check(input.setComposingText("nihao", 1)) { "second preedit" }
                         check(view.getInt("text-edits") == edits) { "preedit published a callback" }
-                        if (intent.getBooleanExtra("xrack-accessibility-ime", false)) {
+                        if (compositionProbe) {
                             check(input.setComposingText("候選🚀", 1)) { "stage accessibility preedit" }
                             check(view.getInt("text-edits") == edits) { "preedit published a callback" }
                             view.setValue("requests-enabled", XRackValue.Bool(true))
@@ -1022,6 +1039,7 @@ open class EmbeddedActivity : Activity() {
 
     override fun onDestroy() {
         barcodeTask?.cancel()
+        scheduleTask?.cancel()
         contactPickerTask?.cancel()
         stateStoreTask?.cancel()
         observedMediaPermission?.cancel()
@@ -1038,6 +1056,7 @@ open class EmbeddedActivity : Activity() {
         shareTask?.cancel()
         mediaPickerTask?.cancel()
         selectedMedia?.close()
+        recordedVideo?.close()
         fileDragSources.forEach { XRackShareProvider.discard(this, it) }
         deviceAuthentication?.cancel()
         documentImport?.cancel()
@@ -1055,6 +1074,11 @@ open class EmbeddedActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == NOTIFICATION_PERMISSION) reminderPanel?.let(::updateReminderAuthorization)
         if (requestCode == LocationFixture.PERMISSION) locationFixture?.reportAuthorization()
+        if (requestCode == BARCODE_CAMERA_PERMISSION) {
+            val reply = barcodeCameraPermission
+            barcodeCameraPermission = null
+            reply?.invoke(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
     }
 
     private fun updateReminderAuthorization(view: XRackSurfaceView) {
@@ -1300,6 +1324,45 @@ open class EmbeddedActivity : Activity() {
         setContentView(view)
     }
 
+    private fun showNativeSchedule(view: XRackSurfaceView) {
+        fun pick(date: Boolean) {
+            if (scheduleTask?.isActive == true) return
+            view.setValue("busy", XRackValue.Bool(true))
+            scheduleTask = MainScope().launch {
+                try {
+                    val accepted = if (date) {
+                        val initial = (view.getValue("selected-date") as XRackValue.Date).value
+                        val selected = XRackDateTimePicker.pickDate(
+                            this@EmbeddedActivity, initial,
+                            java.time.LocalDate.of(2028, 2, 27), java.time.LocalDate.of(2028, 3, 2),
+                        )
+                        if (selected != null) view.setValue("selected-date", XRackValue.Date(selected))
+                        selected != null
+                    } else {
+                        val initial = (view.getValue("selected-time") as XRackValue.Time).value
+                        val selected = XRackDateTimePicker.pickTime(
+                            this@EmbeddedActivity, initial,
+                            java.time.LocalTime.of(14, 0, 45), java.time.LocalTime.of(15, 0, 10),
+                        )
+                        if (selected != null) view.setValue("selected-time", XRackValue.Time(selected))
+                        selected != null
+                    }
+                    val status = if (!accepted) "Selection canceled" else if (date) "Date selected" else "Time selected"
+                    view.setValue("status", XRackValue.String(status))
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    view.setValue("status", XRackValue.String(failure.message ?: "The picker failed"))
+                } finally {
+                    if (!isDestroyed) view.setValue("busy", XRackValue.Bool(false))
+                }
+            }
+        }
+        view.on("choose-date") { pick(true); null }
+        view.on("choose-time") { pick(false); null }
+        setContentView(view)
+    }
+
     private fun showBarcodeReader(view: XRackSurfaceView) {
         fun fixture(name: String): File = File(cacheDir, name).also { file ->
             assets.open(name).use { input -> file.outputStream().use { input.copyTo(it) } }
@@ -1330,8 +1393,28 @@ open class EmbeddedActivity : Activity() {
                 }
             }
         }
+        fun withCamera(task: suspend () -> List<XRackBarcodeReader.Barcode>?) {
+            if (barcodeTask?.isActive == true || barcodeCameraPermission != null) return
+            val camera = XRackMediaPermissions.Permission.CAMERA
+            if (XRackMediaPermissions.status(this, camera) == XRackMediaPermissions.Status.GRANTED) {
+                run(task)
+                return
+            }
+            view.setValue("busy", XRackValue.Bool(true))
+            barcodeCameraPermission = { granted ->
+                if (!isDestroyed) {
+                    view.setValue("busy", XRackValue.Bool(false))
+                    if (granted) run(task) else status("Camera access is unavailable.")
+                }
+            }
+            requestPermissions(arrayOf(camera.manifestPermission), BARCODE_CAMERA_PERMISSION)
+        }
+        view.on("scan-live") {
+            withCamera { XRackBarcodeReader.scan(this@EmbeddedActivity)?.let(::listOf) }
+            null
+        }
         view.on("take-photo") {
-            run(task = { XRackCamera.capturePhoto(this@EmbeddedActivity)?.use { XRackBarcodeReader.decodeImage(it.file) } })
+            withCamera { XRackCamera.capturePhoto(this@EmbeddedActivity)?.use { XRackBarcodeReader.decodeImage(it.file) } }
             null
         }
         view.on("choose-photo") {
@@ -1396,6 +1479,8 @@ open class EmbeddedActivity : Activity() {
                             view.setValue("video-source", XRackValue.String(file.absolutePath))
                             selectedMedia?.close()
                             selectedMedia = picked
+                            recordedVideo?.close()
+                            recordedVideo = null
                             pending = null
                             view.setValue("selection-status", XRackValue.String("Video selected"))
                         } else {
@@ -1413,12 +1498,60 @@ open class EmbeddedActivity : Activity() {
             }
             null
         }
+        view.on("record-video") {
+            if (mediaPickerTask?.isActive != true) {
+                view.setValue("picking", XRackValue.Bool(true))
+                view.setValue("selection-status", XRackValue.String("Opening the camera"))
+                mediaPickerTask = MainScope().launch {
+                    try {
+                        val video = XRackCamera.recordVideo(this@EmbeddedActivity)
+                        if (video == null) {
+                            view.setValue("selection-status", XRackValue.String("Recording canceled"))
+                        } else {
+                            view.setValue("video-source", XRackValue.String(video.file.absolutePath))
+                            recordedVideo?.close()
+                            recordedVideo = video
+                            selectedMedia?.close()
+                            selectedMedia = null
+                            view.setValue("selection-status", XRackValue.String("Video recorded"))
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        view.setValue("selection-status", XRackValue.String(error.message ?: "Video recording failed"))
+                    } finally {
+                        if (!isDestroyed) view.setValue("picking", XRackValue.Bool(false))
+                    }
+                }
+            }
+            null
+        }
+        view.on("save-video") {
+            val file = recordedVideo?.file ?: selectedMedia?.files?.singleOrNull()
+            if (file != null && mediaPickerTask?.isActive != true) {
+                view.setValue("saving", XRackValue.Bool(true))
+                view.setValue("selection-status", XRackValue.String("Saving a copy"))
+                mediaPickerTask = MainScope().launch {
+                    try {
+                        XRackPhotoLibrary.saveVideo(this@EmbeddedActivity, file)
+                        view.setValue("selection-status", XRackValue.String("Video saved to Photos"))
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        view.setValue("selection-status", XRackValue.String(error.message ?: "Video could not be saved"))
+                    } finally {
+                        if (!isDestroyed) view.setValue("saving", XRackValue.Bool(false))
+                    }
+                }
+            }
+            null
+        }
         setContentView(view)
         if (intent.getBooleanExtra("xrack-seed-video", false) && Build.VERSION.SDK_INT >= 29) {
             view.setValue("picking", XRackValue.Bool(true))
             mediaPickerTask = MainScope().launch {
                 try {
-                    withContext(Dispatchers.IO) { seedTestVideo() }
+                    seedTestVideo()
                     view.setValue("selection-status", XRackValue.String("Test video ready"))
                 } catch (error: CancellationException) {
                     throw error
@@ -1431,31 +1564,19 @@ open class EmbeddedActivity : Activity() {
         }
     }
 
-    private fun seedTestVideo() {
-        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val folder = "Movies/XRack SDK Tests/"
-        val name = "xrack-picker-test.mp4"
-        contentResolver.delete(
-            collection, "${MediaStore.Video.Media.RELATIVE_PATH}=? AND ${MediaStore.Video.Media.DISPLAY_NAME}=?",
-            arrayOf(folder, name),
-        )
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.RELATIVE_PATH, folder)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+    private suspend fun seedTestVideo() {
+        val file = withContext(Dispatchers.IO) {
+            File.createTempFile("xrack-picker-", ".mov", cacheDir)
         }
-        val uri = checkNotNull(contentResolver.insert(collection, values))
         try {
-            val output = checkNotNull(contentResolver.openOutputStream(uri))
-            output.use { destination ->
-                assets.open("video/XRackResources.bundle/sync.mp4").use { it.copyTo(destination) }
+            withContext(Dispatchers.IO) {
+                assets.open("video-picker/hevc-hlg.mov").use { source ->
+                    file.outputStream().use { output -> source.copyTo(output) }
+                }
             }
-            val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-            check(contentResolver.update(uri, publish, null, null) == 1)
-        } catch (error: Exception) {
-            contentResolver.delete(uri, null, null)
-            throw error
+            XRackPhotoLibrary.saveVideo(this, file, "xrack-picker-test.mov")
+        } finally {
+            file.delete()
         }
     }
 

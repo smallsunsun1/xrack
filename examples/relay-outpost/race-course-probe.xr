@@ -1,0 +1,61 @@
+import { RaceCourse2D, RaceCourse3D, RaceGate2D, RaceGate3D } from "../../crates/xrack/ui/race_course.xr";
+
+export component RaceCourseProbe inherits Window {
+    out property <string> next <- spatial.next-gate;
+    out property <string> flat-next <- flat.next-gate;
+    out property <float> elapsed <- spatial.elapsed;
+    out property <float> flat-elapsed <- flat.elapsed;
+    out property <float> lap-time <- spatial.last-lap;
+    out property <float> best-lap <- spatial.best-lap;
+    out property <float> best-time <- spatial.best-time;
+    out property <int> laps <- spatial.completed-laps;
+    out property <bool> finished <- spatial.finished;
+    out property <bool> backwards <- spatial.wrong-way;
+    out property <bool> flat-backwards <- flat.wrong-way;
+    out property <string> trace;
+    out property <string> flat-trace;
+    out property <bool> reentered;
+
+    spatial := RaceCourse3D {
+        crossed(split) => {
+            root.trace += split.gate;
+            root.reentered = root.reentered || spatial.relocate(Point3D.new(0, 0, 0), 99);
+        }
+    }
+    flat := RaceCourse2D { crossed(split) => { root.flat-trace += split.gate; } }
+
+    pure function gate3(id: string, z: float) -> RaceGate3D {
+        RaceGate3D { id: id, center: Point3D.new(0, 0, z), forward: Vector3D.new(0, 0, 3), up: Vector3D.new(0, 2, 1),
+            half-width: 2, half-height: 1 }
+    }
+
+    pure function gate2(id: string, z: float) -> RaceGate2D {
+        RaceGate2D { id: id, center: Point2D.new(0px, z * 10px), forward: Vector2D.new(0px, 3px), half-width: 20px }
+    }
+
+    callback setup(laps: int, swapped: bool, duplicate: bool) -> bool => {
+        let a = swapped ? 4 : 2;
+        let b = swapped ? 2 : 4;
+        let last = duplicate ? "A" : "B";
+        let configured = spatial.configure([root.gate3("A", a), root.gate3(last, b)], laps);
+        let configured-flat = flat.configure([root.gate2("A", a), root.gate2(last, b)], laps);
+        configured && configured-flat
+    }
+
+    callback start(z: float, y: float, time: float) -> bool => {
+        root.trace = "";
+        root.flat-trace = "";
+        root.reentered = false;
+        spatial.start(Point3D.new(0, y, z), time) && flat.start(Point2D.new(0px, z * 10px), time)
+    }
+
+    callback teleport(z: float, time: float) -> bool => {
+        spatial.relocate(Point3D.new(0, 0, z), time) && flat.relocate(Point2D.new(0px, z * 10px), time)
+    }
+
+    callback advance(x: float, y: float, z: float, time: float) -> bool => {
+        let sampled = spatial.sample(Point3D.new(x, y, z), time);
+        let sampled-flat = flat.sample(Point2D.new(x * 10px, z * 10px), time);
+        sampled && sampled-flat
+    }
+}

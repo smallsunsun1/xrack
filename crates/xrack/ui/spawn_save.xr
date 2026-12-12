@@ -1,0 +1,268 @@
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { RigidBodyMotion3D } from "physics_motion.xr";
+import { GameSpawnBodyMotion } from "spawn_bodies.xr";
+import { GameSpawnPool, GameSpawnPose, GameSpawnSnapshot, GameSpawnSnapshotRow } from "spawn_pool.xr";
+
+export struct GameSpawnMotionSection { id: string, bodies: [GameSpawnBodyMotion] }
+export struct GameSpawnSave {
+    valid: bool, selected-slot: int, pool: GameSpawnSnapshot, worlds: [GameSpawnMotionSection],
+}
+
+struct SavedSpawnPool { valid: bool, selected-slot: int, pool: GameSpawnSnapshot }
+
+global SpawnSaveValues {
+    pure function number(value: float) -> string { Strings.format("{}", value) }
+
+    pure function physics-number(value: float) -> bool { Math.abs(value) <= 3.4028234663852886e38 }
+
+    pure function point-valid(point: point3d) -> bool {
+        root.physics-number(point.x) && root.physics-number(point.y) && root.physics-number(point.z)
+    }
+
+    pure function vector-valid(vector: vector3d) -> bool {
+        root.physics-number(vector.x) && root.physics-number(vector.y) && root.physics-number(vector.z)
+    }
+
+    pure function float-at(tokens: [string], index: int) -> float {
+        Strings.to-float(Model.at(tokens, index, ""), 1.0e300)
+    }
+
+    pure function vector-at(tokens: [string], index: int) -> vector3d {
+        Vector3D.new(root.float-at(tokens, index), root.float-at(tokens, index + 1), root.float-at(tokens, index + 2))
+    }
+
+    pure function point-at(tokens: [string], index: int) -> point3d {
+        let value = root.vector-at(tokens, index);
+        Point3D.new(value.x, value.y, value.z)
+    }
+
+    pure function orientation-at(tokens: [string], index: int) -> quaternion3d {
+        Quaternion3D.new(root.float-at(tokens, index), root.float-at(tokens, index + 1),
+            root.float-at(tokens, index + 2), root.float-at(tokens, index + 3))
+    }
+
+    pure function orientation-valid(tokens: [string], index: int) -> bool {
+        let xyz = root.vector-at(tokens, index);
+        let w = root.float-at(tokens, index + 3);
+        let norm = Math.hypot(Math.hypot(xyz.x, xyz.y), Math.hypot(xyz.z, w));
+        Math.is-finite(norm) && Math.abs(norm - 1) <= 0.000001
+    }
+
+    pure function spawn-valid(pose: GameSpawnPose) -> bool {
+        root.physics-number(pose.center.x / 100px) && root.physics-number(pose.center.y / 100px)
+            && root.point-valid(pose.position)
+    }
+
+    pure function motion-valid(motion: RigidBodyMotion3D) -> bool {
+        root.point-valid(motion.position) && root.vector-valid(motion.velocity) && root.vector-valid(motion.angular-velocity)
+    }
+}
+
+export component GameSpawnSaveCodec inherits Rectangle {
+    private property <[string]> tokens;
+    private property <[GameSaveSection]> sections;
+    private property <[GameSpawnSnapshotRow]> rows;
+    private property <[int]> free;
+    private property <[GameSpawnBodyMotion]> bodies;
+    private property <[GameSpawnMotionSection]> worlds;
+    private property <[int]> visited;
+    private property <bool> valid;
+    private property <GameSpawnSnapshotRow> absent;
+    private property <GameSpawnMotionSection> missing;
+    private property <GameSpawnSnapshot> empty;
+
+    visible: false;
+    bundle := GameSaveCodec {}
+    validator := GameSpawnPool {}
+
+    pure function world(save: GameSpawnSave, id: string) -> GameSpawnMotionSection {
+        Model.at(save.worlds, Model.index-of(save.worlds, "id", id), root.missing)
+    }
+
+    pure function valid-selection(pool: GameSpawnSnapshot, slot: int) -> bool {
+        let selected = Model.at(pool.rows, slot, root.absent);
+        slot == -1 || slot >= 0 && selected.kind != ""
+    }
+
+    callback append(values: [string]) => {
+        for value in values { Model.append(root.tokens, value); }
+    }
+
+    callback valid-motion(pool: GameSpawnSnapshot, states: [GameSpawnBodyMotion]) -> bool => {
+        let count = Model.count(pool.rows);
+        root.valid = Model.count(states) <= count;
+        if root.valid {
+            for index in count { Model.append(root.visited, 0); }
+            for state in states {
+                if root.valid {
+                    let row = Model.at(pool.rows, state.slot, root.absent);
+                    root.valid = state.slot >= 0 && state.slot < count && row.kind != "" && row.kind == state.kind
+                        && Model.at(root.visited, state.slot, 1) == 0 && SpawnSaveValues.motion-valid(state.motion);
+                    if root.valid { Model.set(root.visited, state.slot, 1); }
+                }
+            }
+            root.visited = [];
+        }
+        root.valid
+    }
+
+    callback encode-pool(key: string, pool: GameSpawnSnapshot, selected: int) -> [string] => {
+        root.valid = key != "" && root.valid-selection(pool, selected) && validator.validate-snapshot(pool);
+        if root.valid {
+            root.tokens = ["spawn-pool-1", key, Strings.format("{}", pool.tick), Strings.format("{}", selected),
+                Strings.format("{}", Model.count(pool.rows)), Strings.format("{}", Model.count(pool.free))];
+            for row in pool.rows {
+                if root.valid {
+                    let pose = row.pose;
+                    root.valid = SpawnSaveValues.spawn-valid(pose);
+                    if root.valid {
+                        root.append([row.kind, Strings.format("{}", row.deadline),
+                            SpawnSaveValues.number(pose.center.x / 1px), SpawnSaveValues.number(pose.center.y / 1px),
+                            SpawnSaveValues.number(pose.position.x), SpawnSaveValues.number(pose.position.y),
+                            SpawnSaveValues.number(pose.position.z), SpawnSaveValues.number(pose.orientation.x),
+                            SpawnSaveValues.number(pose.orientation.y), SpawnSaveValues.number(pose.orientation.z),
+                            SpawnSaveValues.number(pose.orientation.w)]);
+                    }
+                }
+            }
+            if root.valid {
+                for slot in pool.free { Model.append(root.tokens, Strings.format("{}", slot)); }
+            }
+        }
+        let result: [string] = root.valid ? root.tokens : [];
+        root.tokens = [];
+        result
+    }
+
+    callback decode-pool(key: string, tokens: [string]) -> SavedSpawnPool => {
+        let tick = Strings.to-int(Model.at(tokens, 2, ""), -1);
+        let selected = Strings.to-int(Model.at(tokens, 3, ""), -2);
+        let rows = Strings.to-int(Model.at(tokens, 4, ""), -1);
+        let free = Strings.to-int(Model.at(tokens, 5, ""), -1);
+        root.valid = key != "" && Model.at(tokens, 0, "") == "spawn-pool-1" && Model.at(tokens, 1, "") == key
+            && tick >= 0 && rows >= 0 && rows <= 2048 && free >= 0 && free <= rows
+            && Model.count(tokens) == 6 + rows * 11 + free;
+        if root.valid {
+            for index in rows {
+                if root.valid {
+                    let start = 6 + index * 11;
+                    let x = SpawnSaveValues.float-at(tokens, start + 2);
+                    let y = SpawnSaveValues.float-at(tokens, start + 3);
+                    let pose = GameSpawnPose {
+                        center: Point2D.new(x * 1px, y * 1px),
+                        position: SpawnSaveValues.point-at(tokens, start + 4),
+                        orientation: SpawnSaveValues.orientation-at(tokens, start + 7),
+                    };
+                    let deadline = Strings.to-int(Model.at(tokens, start + 1, ""), -1);
+                    root.valid = deadline >= 0 && SpawnSaveValues.orientation-valid(tokens, start + 7)
+                        && SpawnSaveValues.spawn-valid(pose);
+                    if root.valid {
+                        Model.append(root.rows, GameSpawnSnapshotRow { kind: Model.at(tokens, start, ""), deadline: deadline, pose: pose });
+                    }
+                }
+            }
+            if root.valid {
+                for index in free {
+                    Model.append(root.free, Strings.to-int(Model.at(tokens, 6 + rows * 11 + index, ""), -1));
+                }
+            }
+        }
+        let pool = GameSpawnSnapshot { tick: tick, rows: root.rows, free: root.free };
+        let valid = root.valid && root.valid-selection(pool, selected) && validator.validate-snapshot(pool);
+        let result = SavedSpawnPool {
+            valid: valid, selected-slot: valid ? selected : -1, pool: valid ? pool : root.empty,
+        };
+        root.rows = [];
+        root.free = [];
+        result
+    }
+
+    callback encode-motion(pool: GameSpawnSnapshot, states: [GameSpawnBodyMotion]) -> [string] => {
+        let valid = root.valid-motion(pool, states);
+        if valid {
+            root.tokens = ["spawn-motion-1"];
+            for state in states {
+                let motion = state.motion;
+                root.append([Strings.format("{}", state.slot), state.kind,
+                    SpawnSaveValues.number(motion.position.x), SpawnSaveValues.number(motion.position.y),
+                    SpawnSaveValues.number(motion.position.z), SpawnSaveValues.number(motion.orientation.x),
+                    SpawnSaveValues.number(motion.orientation.y), SpawnSaveValues.number(motion.orientation.z),
+                    SpawnSaveValues.number(motion.orientation.w), SpawnSaveValues.number(motion.velocity.x),
+                    SpawnSaveValues.number(motion.velocity.y), SpawnSaveValues.number(motion.velocity.z),
+                    SpawnSaveValues.number(motion.angular-velocity.x), SpawnSaveValues.number(motion.angular-velocity.y),
+                    SpawnSaveValues.number(motion.angular-velocity.z)]);
+            }
+        }
+        let tokens: [string] = valid ? root.tokens : [];
+        root.tokens = [];
+        tokens
+    }
+
+    callback decode-motion(pool: GameSpawnSnapshot, section: GameSaveSection) -> bool => {
+        let count = Model.count(section.tokens) - 1;
+        root.valid = Model.at(section.tokens, 0, "") == "spawn-motion-1" && count >= 0
+            && count % 15 == 0 && count / 15 <= Model.count(pool.rows);
+        if root.valid {
+            for row in count / 15 {
+                if root.valid {
+                    let index = 1 + row * 15;
+                    root.valid = SpawnSaveValues.orientation-valid(section.tokens, index + 5);
+                    if root.valid {
+                        Model.append(root.bodies, GameSpawnBodyMotion {
+                            slot: Strings.to-int(Model.at(section.tokens, index, ""), -1),
+                            kind: Model.at(section.tokens, index + 1, ""),
+                            motion: RigidBodyMotion3D {
+                                body: 0, position: SpawnSaveValues.point-at(section.tokens, index + 2),
+                                orientation: SpawnSaveValues.orientation-at(section.tokens, index + 5),
+                                velocity: SpawnSaveValues.vector-at(section.tokens, index + 9),
+                                angular-velocity: SpawnSaveValues.vector-at(section.tokens, index + 12),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        let valid = root.valid && root.valid-motion(pool, root.bodies);
+        if valid { Model.append(root.worlds, GameSpawnMotionSection { id: section.id, bodies: root.bodies }); }
+        root.bodies = [];
+        valid
+    }
+
+    callback encode(key: string, pool: GameSpawnSnapshot, selected-slot: int,
+        worlds: [GameSpawnMotionSection]) -> [string] => {
+        let header = root.encode-pool(key, pool, selected-slot);
+        root.valid = !Model.is-empty(header);
+        if root.valid {
+            Model.append(root.sections, GameSaveSection { id: "pool", tokens: header });
+            for world in worlds {
+                if root.valid {
+                    let state = root.encode-motion(pool, world.bodies);
+                    root.valid = !Model.is-empty(state);
+                    if root.valid { Model.append(root.sections, GameSaveSection { id: world.id, tokens: state }); }
+                }
+            }
+        }
+        let tokens: [string] = root.valid ? bundle.encode(root.sections) : [];
+        root.sections = [];
+        tokens
+    }
+
+    callback decode(key: string, tokens: [string]) -> GameSpawnSave => {
+        let archive = bundle.decode(tokens);
+        let header = bundle.section(archive, "pool");
+        let saved = root.decode-pool(key, header.tokens);
+        root.valid = archive.valid && saved.valid;
+        if root.valid {
+            for section in archive.sections {
+                if root.valid && section.id != "pool" { root.valid = root.decode-motion(saved.pool, section); }
+            }
+        }
+        if !root.valid { root.worlds = []; }
+        let result = GameSpawnSave {
+            valid: root.valid, selected-slot: root.valid ? saved.selected-slot : -1,
+            pool: root.valid ? saved.pool : root.empty, worlds: root.worlds,
+        };
+        root.worlds = [];
+        result
+    }
+}

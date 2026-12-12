@@ -3,6 +3,117 @@ import XCTest
 
 final class ConsumerUITests: XCTestCase {
     @MainActor
+    func testStandalonePageRefreshesAfterReturningFromBackground() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.xrack.mobile-lifecycle")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Scene: Active"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Page refreshes: 0"].exists)
+
+        XCUIDevice.shared.press(.home)
+        let background = NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: background, object: nil)],
+                                       timeout: 10), .completed)
+        app.activate()
+
+        XCTAssertTrue(app.staticTexts["Scene: Active"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Page refreshes: 1"].exists, app.debugDescription)
+    }
+
+    @MainActor
+    func testStandaloneMailRevealsShortSwipesAndRunsFullSwipes() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.xrack.mobile-swipe")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["滑过四分之三可直接操作"].waitForExistence(timeout: 25), app.debugDescription)
+
+        func swipe(_ text: String, from: CGFloat, to: CGFloat) {
+            let row = app.buttons[text]
+            XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+            let center = row.frame.midY / app.frame.height
+            let origin = app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: center))
+            let destination = app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: center))
+            origin.press(forDuration: 0.05, thenDragTo: destination)
+        }
+
+        swipe("邮件 01 · 点击 0", from: 0.77, to: 0.45)
+        XCTAssertTrue(app.buttons["归档"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["邮件 01 · 点击 0"].exists)
+
+        swipe("邮件 02 · 点击 0", from: 0.88, to: 0.09)
+        XCTAssertTrue(app.buttons["邮件 02 · 已归档 · 点击 0"].waitForExistence(timeout: 5), app.debugDescription)
+        swipe("邮件 03 · 点击 0", from: 0.10, to: 0.90)
+        XCTAssertTrue(app.buttons["邮件 03 · 已置顶 · 点击 0"].waitForExistence(timeout: 5), app.debugDescription)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Mail row actions"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    func testStandaloneAdaptiveReportsKeepsTheDetailAcrossRotation() {
+        verifyAdaptiveReports(XCUIApplication(bundleIdentifier: "dev.xrack.mobile-adaptive"), arguments: [])
+    }
+
+    @MainActor
+    func testSwiftSDKAdaptiveReportsKeepsTheDetailAcrossRotation() {
+        verifyAdaptiveReports(XCUIApplication(), arguments: ["--adaptive-reports"])
+    }
+
+    @MainActor
+    func testStandaloneAdaptiveReportsOpensInTwoPanesOnIPad() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.xrack.mobile-adaptive")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Two panes"].waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Select a report"].exists)
+        app.buttons["Pump station"].tap()
+        app.buttons["Show site information"].tap()
+        XCTAssertTrue(app.staticTexts["North intake site"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Valve inspection"].isHittable)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Field Reports on iPad"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    private func verifyAdaptiveReports(_ app: XCUIApplication, arguments: [String]) {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original == .unknown ? .portrait : original }
+        device.orientation = .portrait
+        app.launchArguments = arguments
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["One pane"].waitForExistence(timeout: 25), app.debugDescription)
+        app.buttons["Pump station"].tap()
+        app.buttons["Show site information"].tap()
+        XCTAssertTrue(app.staticTexts["North intake site"].waitForExistence(timeout: 5))
+
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.staticTexts["Two panes"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.buttons["Pump station"].isHittable)
+        XCTAssertTrue(app.staticTexts["North intake site"].exists)
+        app.buttons["Valve inspection"].tap()
+        XCTAssertTrue(app.staticTexts["South circuit site"].waitForExistence(timeout: 5))
+
+        device.orientation = .portrait
+        XCTAssertTrue(app.staticTexts["One pane"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["South circuit site"].exists)
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.45))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.45)))
+        XCTAssertTrue(app.buttons["Pump station"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
     func testMotionSensorsReportSimulatorAvailability() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false
@@ -718,14 +829,20 @@ final class ConsumerUITests: XCTestCase {
         let toggle = app.buttons["Change host traits"]
         let inherited = app.staticTexts["System direction"]
         let explicit = app.staticTexts["Explicit left to right"]
-        XCTAssertTrue(inherited.waitForExistence(timeout: 30))
-        XCTAssertTrue(toggle.isHittable)
+        XCTAssertTrue(app.staticTexts["XRack rendered in UIKit"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(inherited.exists)
+        let canTapToggle = NSPredicate(format: "hittable == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: canTapToggle, object: toggle)], timeout: 10),
+                       .completed, app.debugDescription)
         toggle.tap()
+        XCTAssertTrue(app.staticTexts["Dark appearance"].waitForExistence(timeout: 5))
         toggle.tap()
+        XCTAssertTrue(app.staticTexts["Light appearance"].waitForExistence(timeout: 5))
         let initial = inherited.frame
         let explicitStart = explicit.frame.minX
         app.buttons["Change width"].tap()
         toggle.tap()
+        XCTAssertTrue(app.staticTexts["Dark appearance"].waitForExistence(timeout: 5))
         let updated = NSPredicate { _, _ in
             inherited.frame.minX > initial.minX + 20 && inherited.frame.width > initial.width
         }
@@ -977,6 +1094,7 @@ final class ConsumerUITests: XCTestCase {
         let bottom = app.buttons["Safe bottom"]
         XCTAssertTrue(top.waitForExistence(timeout: 30))
         XCTAssertTrue(bottom.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Keyboard clear of view"].exists)
         let safeArea = app.descendants(matching: .any)["uikit-safe-area"].firstMatch
         XCTAssertTrue(safeArea.waitForExistence(timeout: 5))
         let topBefore = top.frame
@@ -985,13 +1103,15 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertEqual(bottomBefore.maxY, safeArea.frame.maxY - 8, accuracy: 2)
 
         app.descendants(matching: .any)["Geometry input"].firstMatch.tap()
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
-        let keyboardTop = keyboard.frame.minY
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         let aboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            bottom.frame.maxY <= keyboardTop + 2 && bottom.frame.maxY < bottomBefore.maxY - 80
+            let keyboardTop = app.keyboards.allElementsBoundByIndex.map(\.frame)
+                .filter { app.frame.intersects($0) }.map(\.minY).min()
+            guard let keyboardTop else { return false }
+            return bottom.frame.maxY <= keyboardTop + 2 && bottom.frame.maxY < bottomBefore.maxY - 80
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [aboveKeyboard], timeout: 8), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [aboveKeyboard], timeout: 8), .completed, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Keyboard overlaps view"].waitForExistence(timeout: 5))
 
         app.terminate()
         app.launchArguments = ["--geometry", "--geometry-safe-host"]
@@ -1062,6 +1182,30 @@ final class ConsumerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneDeclarativeWindowGeometryFollowsKeyboard() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original == .unknown ? .portrait : original }
+        device.orientation = .portrait
+        let app = XCUIApplication(bundleIdentifier: "dev.xrack.mobile-window-geometry")
+        app.launch()
+        let clear = app.staticTexts["Keyboard clear of view"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 25), app.debugDescription)
+        let bottom = app.buttons["Safe bottom"]
+        let before = bottom.frame.maxY
+        app.descendants(matching: .any)["Geometry input"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Keyboard overlaps view"].waitForExistence(timeout: 12), app.debugDescription)
+        let aboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            bottom.frame.maxY < before - 80
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aboveKeyboard], timeout: 6), .completed)
+        bottom.tap()
+        XCTAssertTrue(clear.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(bottom.frame.maxY, before, accuracy: 3)
+    }
+
+    @MainActor
     func testNativeHostKeyboardInsetsAreNotAppliedTwice() {
         continueAfterFailure = false
         let device = XCUIDevice.shared
@@ -1083,6 +1227,8 @@ final class ConsumerUITests: XCTestCase {
                 abs(bottom.frame.maxY - (app.frame.maxY - 280 - 8)) <= 3
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [keyboard], timeout: 12), .completed, app.debugDescription)
+            let label = hostPadsKeyboard ? "Keyboard clear of view" : "Keyboard overlaps view"
+            XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5), app.debugDescription)
             positions.append((before, bottom.frame.maxY))
             app.terminate()
         }

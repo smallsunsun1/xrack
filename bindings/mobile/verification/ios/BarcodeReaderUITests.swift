@@ -18,6 +18,12 @@ final class BarcodeReaderUITests: XCTestCase {
         XCTAssertTrue(sample.waitForExistence(timeout: 12), app.debugDescription)
         let result = app.staticTexts["code128: XRACK-042 | qr: https://example.org/票据"]
 
+        app.buttons["Scan live"].tap()
+        XCTAssertTrue(
+            app.staticTexts["No camera is available for barcode scanning."].waitForExistence(timeout: 8),
+            app.debugDescription
+        )
+        XCTAssertTrue(sample.isEnabled)
         sample.tap()
         XCTAssertTrue(app.staticTexts["Barcodes decoded"].waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(result.exists, app.debugDescription)

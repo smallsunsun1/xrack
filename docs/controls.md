@@ -265,6 +265,12 @@ When the focus is inside one page, switch to another page restores the last focu
 
 `navigation.current-page`, `navigation.depth` and `navigation.can-go-back` are real-time states that can be read in binding and pure backsliding. Read `xr.stack_read` Saves it in MLIR, and the source semantic check will reject `initial-page` the initialisation ring formed by attribute or back. Read each before and after a navigation to capture the current bar state.
 
+### Adaptive list and detail
+
+Import `AdaptiveListDetail` from `xrack/ui/adaptive_list_detail.xr`. Fill its `list`, `detail`, and optional `placeholder` slots. Bind `viewport-width` to the width assigned to the component, such as `root.content-width` for a window-sized pane. At `split-at` (720 logical pixels by default), XRack displays the list and detail area side by side. On a narrower viewport it displays the selected pane. `list-width` sets the preferred list width, capped at 45 percent of the viewport. `gap` controls the spacing between the panes.
+
+Call `show-detail()` after choosing an item, or `show-list()` to return. `expanded` and `detail-open` expose the current state. The detail route participates in the existing StackView Back gesture. The `leave-detail` callback returns a boolean so an editor can protect an unsaved draft. The panes stay mounted across width changes, retaining their inputs and local UI state. [Field Reports example](../examples/mobile-adaptive/README.md)
+
 `StackPage.active` indicates whether the page is located on the top of the stack, `stack-index` returns the zero-based index of the page in the stack and returns `-1` when off the stack. Leaves the top of the stack or removes the middle page, `leave-requested(destination, removing)` returns `false` cancels the entire navigation and shows the confirmation dialogue box in the processor. Checks the top of the stack first, then the other pages that will be removed in the order in which the top to bottom of the stack is checked. You can also declare `callback can-leave-preview <-> preview.leave-requested;` that Rust's `on_can_leave_preview` provides guards.
 
 The `deactivated()`, the `removed()`, the `activated()` and the last notification `StackView.changed(page, depth)` of the outgoing pages after the navigation has been submitted. These processors read the submitted stack status. Initial route passes `active` and `stack-index` are readable, and life cycle events are triggered when navigation is submitted. Run `bazel run //examples/navigation:navigation -- --stack-guard` experience with unsaved draft pages.
@@ -828,6 +834,8 @@ avatar := AnimatedSprite2D {
 ```
 
 The default is driven by frame clock. Set `auto-clock: false` to call `avatar.advance(delta)` after updating `GameClock.step` role status when using the same fixed step as collision and input. `rate` is negative inverted and frozen at zero. `pause()` and `resume()` keep positions, `stop()` return to the beginning of the current direction, `seek(seconds)` locates the time within the segment. `play(name)` will continue to be suspended in a section or restart the completed segment. Call `play` for non-existent or invalid fragments returns `false`.
+
+Bind `sample-phase` to a shared normalized phase to sample a sprite frame directly. A finite value from 0 through 1 selects a position in the clip, with 1 selecting its last frame. Larger finite values clamp to 1. Sampling pauses clock-driven playback and emits no markers or loop events. Set `sample-phase: -1` to resume using the sprite's own playback cursor.
 
 `frame` is the zero base serial number `atlas-frame` in the clip is the Atlas frame number `frame-progress` indicating the progress of the current frame. Negative frames are shown as blanks and play will still advance. A single play to the border will submit the final state and trigger it again `finished(clip)`. Looping through `looped(clip)` reports crossing borders and combining the same step over too many rounds into a single notification.
 
@@ -2344,6 +2352,92 @@ Call `start(id)` to initial state, send `signal(name)` mobile, hit etc. play eve
 
 In **Animation Relay**, 2D elves and 3D models share readiness, movement, attack and exposure. Use **Move** to observe 3D blends, click **Strike** and click **Hit** before the clip is finished, and see how the interrupted action is handed over to control. You can do it manually, single-step or on a live basis. [Animation Source](../crates/xrack/ui/animation_graph.xr) · [Animation Relay Example](../examples/relay-outpost/animation-relay.xr)
 
+#### AnimationBlendSpace1D
+
+Import `AnimationBlendSpace1D`, `AnimationBlendPoint1D` and `AnimationBlendSample1D` from `xrack/ui/animation_graph.xr`. Use it for a continuous input such as movement speed. Each blend point defines a `threshold`, a `clip` and a positive `cycle-seconds`. Configure thresholds in strictly increasing order. An invalid configuration returns false and keeps the current blend.
+
+```xr
+gait := AnimationBlendSpace1D {}
+callback configure-gait() -> bool => {
+    gait.configure([
+        AnimationBlendPoint1D { threshold: 0, clip: "Walk", cycle-seconds: 1 },
+        AnimationBlendPoint1D { threshold: 1, clip: "Run", cycle-seconds: 0.5 },
+    ])
+}
+```
+
+Call `gait.advance(speed, delta)` from `GameClock.step`. Outside the configured range, the nearest endpoint plays by itself. Between points, `sample.weight` interpolates the two poses and their cycle durations. Use a zero time step to update the blend while paused, or a negative step to scrub backward. The shared `phase` wraps through `[0, 1)` and remains continuous as the blend moves between clips.
+
+Bind `Model3D.animation` and `animation-to` to `sample.from-clip` and `sample.to-clip` and use `sample.weight` for `animation-blend`. Compute each clip's sample time as its own asset duration times `sample.phase`. A 2D sprite can select the dominant clip and bind `sample-phase` to the same phase.
+
+Use `markers: [AnimationPhaseMarker1D]` for events shared by the blended clips. Each named marker has a phase in `[0, 1)`. In `marker-reached(marker, reverse)`, play a contact sound, update a gameplay window or dispatch another game event. One marker crossing emits one callback, even when both clips contribute to the pose. Markers are delivered in playback order after the new sample is published. Markers at the same phase keep their declaration order. Assigning the phase directly or calling `advance(speed, 0)` samples silently. Seeking or replacing the blend points from a marker callback cancels the remaining events from that step. A step reports up to 128 marker events, with `markers-truncated` indicating additional crossings.
+
+Open [Blend Space Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and select `BlendSpaceRelay`. Adjust **Speed**, then pause and scrub **Phase**. **Step 0.25 s** advances the clock while paused and updates the shared contact counter when a marker is crossed. Run `bazel run //examples/relay-outpost:play_animation_relay -- --blend-space` to play the same demo in a native window.
+
+#### AnimationRootMotion3D
+
+Import `AnimationRootMotion3D` from `xrack/ui/animation3d.xr`. Set `source` to a mesh URL or bind `asset` to a loaded mesh, choose a `clip-name`, and identify its top-level glTF root with `node`. The default selector is `"#0"`. `available` reports whether the clip and root can be sampled.
+
+Call `motion.between(from, to)` with times in seconds. The result contains `valid`, the destination pose `time`, the asset-space `displacement` and the root `pose-translation` for in-place playback. Non-looping sampling clamps to the ends of the clip. Set `looping: true` to wrap the pose and accumulate displacement across loop boundaries. Descending times produce reverse travel.
+
+By default the component extracts XZ motion and preserves animated Y on the visual root. Set `horizontal-only: false` to extract translation along all three axes. Apply your actor's scale and orientation to convert displacement to world space. Feed the movement to the collision controller and use the resulting position for the rendered actor. Bind `Model3D.animation-time` to the sample's `time` and `animation-node-overrides` to `motion.in-place(sample)` to remove the extracted translation from the animated pose.
+
+Enable `extract-yaw` to extract yaw around +Y from a top-level root with a right-handed basis. The sample's `rotation` is the actor-local rotation for the interval. In this mode, `displacement` is expressed in the departing root's heading frame. Rotate it by the actor's current world orientation before sweeping for collisions, then apply the sampled turn with `Quaternion3D.compose(sample.rotation, current-orientation)`. The sampler composes each loop's rotation and translation as a rigid transform. Use `motion.in-place-pose(sample)` to retain pitch, roll and scale on the visual root.
+
+Open [Root Motion Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and choose `RootMotionRelay`. Play or step through a loop to see the same stride applied to a 2D tile sweep and a 3D capsule. Both actors stop at a wall while the requested displacement keeps accumulating. Reverse playback moves both actors away from the wall. The native runner is `bazel run //examples/relay-outpost:play_animation_relay -- --root-motion`.
+
+#### AnimationBlendRootMotion3D
+
+Import `AnimationBlendRootMotion3D` from `xrack/ui/animation_blend3d.xr`. Set its mesh `source` or `asset` and bind `step` to `AnimationBlendSpace1D.last-step`. Each successful `advance(axis, seconds)` publishes the selected clips, weight, starting phase and signed phase travel before dispatching phase markers.
+
+For every successful advance, read `drive.sample.displacement` once and feed it to the actor controller. The sampler measures each clip over the same normalized phase interval and blends the two displacements by weight. This preserves the accumulated motion through loop boundaries and keeps each clip's starting translation out of the movement delta. A zero-duration step updates the pose and weight without moving the actor. The asset uses the same top-level glTF root and extraction axes as `AnimationRootMotion3D`.
+
+Use the sample's `from-clip`, `to-clip`, `from-time`, `to-time` and `weight` for the rendered actor's animation and bind its `animation-node-overrides` to `drive.overrides`. Apply scale and orientation to the displacement before passing it to the collision controller. With `extract-yaw: true`, the sampler also blends the clips' relative turns. Apply `sample.rotation` to the actor and use `drive.pose-overrides` for the visual root.
+
+In [Root Motion Relay](../examples/relay-outpost/animation-relay.xr), drag **Gait** between walk and run. The two clips have different durations and starting offsets. Try changing the mix while moving or while paused. Choose **Turn 90°** and step through the clip to see both actors follow their new heading toward the rail.
+
+#### TwoBoneIK2D and TwoBoneIK3D
+
+Import `TwoBoneIK2D` and `TwoBoneIK3D` from `xrack/ui/two_bone_ik.xr`. Bind the chain's `anchor`, desired `target`, `upper-length` and `lower-length`. The reactive `pose` provides the `joint` and `end` positions and flags `valid` and `reached`. A target outside the chain's reachable range moves the end to the closest reachable point and preserves both bone lengths. Invalid coordinates or bone lengths produce an invalid pose.
+
+For a 2D chain, use logical lengths and bind `upper-angle` and `lower-angle` to rotations around the two pivots. `clockwise` chooses which side of the aim vector the joint bends toward in screen coordinates. For a 3D chain, supply a `bend-direction` that points toward the desired joint. The solver projects it onto the plane perpendicular to the aim. Coincident targets and parallel bend directions use a deterministic fallback plane.
+
+The 3D orientations aim each bone's local −Z axis toward its next joint. For an imported skinned or animated glTF chain, set `upper-node` and `lower-node` and bind `Model3D.animation-node-overrides` to `ik.overrides`. The upper node is an asset-space root, the lower node is its direct child, and the lower joint and tip extend down local −Z by the supplied bone lengths. The resulting override list contains the upper and parent-relative lower rotations.
+
+Open [IK Relay](../examples/relay-outpost/ik-relay.xr) in Live Preview. Drag the 2D target, use **Flip bend** to change the elbow side, or adjust **Depth** to reach out of the plane in 3D. The 3D arm uses the imported glTF hierarchy. Run `bazel run //examples/relay-outpost:play_ik_relay` to open it in a native window.
+
+#### FootPlant2D and FootPlant3D
+
+Import `FootPlant2D` and `FootPlant3D` from `xrack/ui/foot_plant.xr`. Bind `world` to the physics world and `target` to the animated foot position. For a 2D world, use `PhysicsWorld2D.physics-world` and logical pixels. For 3D, use world units and set `up` if gravity differs from the default +Y convention.
+
+Call `foot.step(stance)` after each physics step. With `stance` false, the contact is `Swing` and the position follows the animated target. During stance, the probe looks for a solid surface under the target and reports `Seeking` until it finds one. It then stores the contact in the support body's local coordinates and reports `Planted`. The point and normal follow the support's translation and rotation. If the support disappears, becomes too steep or falls outside the ground mask, the contact becomes `Lost` until the next swing.
+
+Bind a two-bone solver's target to `foot.contact.position`. The same record exposes the surface `normal` and `support` body handle. Use `probe-above` and `probe-below` to set the initial search range, `sole-offset` to place the ankle above the contact, and `ignore-body` to skip the actor's collider. `min-ground-dot` is the cosine of the steepest accepted slope. `contact-tolerance` sets the short ray distance used on either side of the saved contact when rechecking its support.
+
+Open [Foot Plant Relay](../examples/relay-outpost/foot-plant-relay.xr) in Live Preview. **Shift actor** moves the animated target while the foot stays planted. **Move deck** translates and tilts the support. After **Remove deck**, choose **Lift** and **Plant** to establish a contact on the floor below. Run `bazel run //examples/relay-outpost:play_foot_plant_relay` for the native preview.
+
+#### BipedGait2D and BipedGait3D
+
+Import `BipedGait2D` and `BipedGait3D` from `xrack/ui/biped_gait.xr`. Bind `world` to the physics world and `anchor` to the point under the actor on the ground plane. Supply a forward direction and a signed `stride` as the distance the actor travels per cycle. The 3D variant also accepts `up` and `step-width`. The 2D variant uses logical pixels with `PhysicsWorld2D.physics-world`.
+
+After moving the actor and stepping physics, call `gait.advance(cycles)` with the nonnegative fraction of a gait cycle that elapsed. Set a negative stride for walking backward. Use `left.position` and `right.position` as the IK ankle targets. The feet alternate swing and stance half a cycle apart. A swinging foot probes its planned landing and eases toward it with `step-lift` clearance. A supporting foot stays attached to its contact until lift-off. The two contact records expose their state, surface normal and support body.
+
+Call `reset()` after spawning or teleporting. Call `settle()` when stopping to keep the supporting foot in place and plant any free foot beneath the actor. `advance(0)` refreshes contact positions on moving supports without advancing the phase.
+
+Open [Biped Gait Relay](../examples/relay-outpost/biped-gait-relay.xr) in Live Preview. Use **Walk** or **Step 0.25 s** to cross the deck, **Stop** to plant both feet, and **Direction** to walk back. The demo drives the actor along the lane and samples terrain height under the hips. The legs probe the two physical worlds independently. Run `bazel run //examples/relay-outpost:play_biped_gait_relay` to open the native window.
+
+#### CharacterGait2D and CharacterGait3D
+
+Import `CharacterGait2D` or `CharacterGait3D` from `xrack/ui/biped_gait.xr` when a character controller already resolves movement. Bind `anchor` to the character's foot-level position and call `gait.observe(grounded, carried)` after each controller step. The gait advances from the actual displacement projected onto `forward` in the ground plane. Pass the support's carried displacement in the same coordinates to keep passive platform motion out of the walking cadence. Pass a zero vector on static ground. Use `TileCharacter2D.carried-motion` or `Physics3D.character-carried-motion(world, body)` for the collision-resolved support displacement. The declarative 3D controller exposes the same vector as `CharacterController3D.carried-motion`. The 2D result is in logical pixels after its latest controller step. The 3D result sums the applied displacement across the latest completed physics batch in world units. Read it after `step()` succeeds or `advance()` reports at least one substep. Teleporting a character clears its report. Bind `locomoting` to the movement intent when position corrections can occur at rest.
+
+The contact outputs follow the same left and right conventions as `BipedGait2D` and `BipedGait3D`. When travel stops at a collider, the gait settles both feet and keeps refreshing their supports. It releases contact when airborne and establishes a fresh stance on landing. Use `reset(grounded)` after a teleport. `min-travel` sets the per-step distance below which the actor is treated as stationary.
+
+`TileCharacter2D.step-height` enables grounded step-up for solid tiles. It defaults to `0px`. When a wall blocks the horizontal sweep, the controller checks that it can rise, cross and reach solid support within the configured height. The same clearance checks apply near ceilings. A wall higher than the step limit still stops the controller.
+
+Open [Character Gait Relay](../examples/relay-outpost/character-gait-relay.xr) to compare tile and capsule characters walking up a low step, stopping against a wall and jumping. Use **A / D**, the arrow keys, or **Walk** with the direction control. **Space** or **Jump** releases the feet during takeoff. The native example runs with `bazel run //examples/relay-outpost:play_character_gait_relay`.
+
+Open [Platform Carry Relay](../examples/relay-outpost/platform-carry-relay.xr) to ride a platform while maintaining the stance. **Raise deck** translates and lifts the platform. **Walk right** adds movement relative to it and advances the gait by the resulting distance. Both views use the support displacement reported by their actual controller. Run `bazel run //examples/relay-outpost:play_platform_carry_relay` for the native example.
+
 ### 3D Roadway.
 
 `Navigation3D.find-path(points, links, start, goal)` Finds the lowest total cost path through a visible connection. `points` Each contains `position: point3d`, `links` each contains `from-node: int` and `to-node: int`. The index starts at 0. The cost of each segment of the path is the distance plus non-negative `penalty: float` in the world coordinates and the default penalty value is 0. `two-way: false` Limit the connection to one-way, `enabled: false` suspends movement, both of which are defaulted `true`. Returns value includes the endpoint, and returns the empty list when the target is not available.
@@ -2835,6 +2929,26 @@ Import `GridTraffic` and `GridMoveIntent` from `xrack/ui/grid_traffic.xr`. Set `
 - Direct swaps are rejected. Enable `allow-rotation` to allow a noncrossing cycle of at least three units to rotate. Read the final `cell` and `status` in each `GridMove`, then apply all moves as one tick. Use the cells to drive either 2D or 3D rendering.
 
 **Flow Relay** routes four rovers with one shared flow field. The traffic resolver assigns each contested cell once and lets trailing rovers use cells vacated in the same tick. [Flow Relay example](../examples/beacon-relay/flow-relay.xr) · [Component source](../crates/xrack/ui/grid_traffic.xr)
+
+#### Cooperative grid routing
+
+Use `Tiles2D.plan-traffic(tiles, columns, starts, goals, blocking, horizon, budget?) -> [int]` to plan several actors together. Each tick allows an orthogonal move or a wait. The search rejects two actors occupying the same cell or traversing one edge in opposite directions at the same time. An actor can yield temporarily and return to its goal. Once it settles at its goal, it holds that cell through the horizon.
+
+Starts and goals are row-major indices, and each list must contain distinct walkable cells. The planner accepts up to 16 actors, up to 64 ticks and grids of up to 65,536 cells. It searches for plans in order of total arrival time. The work budget defaults to 200,000 expanded states, with an optional range of 1 to 2,000,000 and a separate limit on conflict branches. The first integer is the result. `1` is followed by one row of `horizon + 1` cells per actor in input order, including the start at tick zero. `0` means no route fits the horizon, `-1` means a search limit was reached, and `-2` means the input is invalid.
+
+Import `CooperativeGridPlan` and `GridTrafficRequest` from `xrack/ui/cooperative_grid.xr` to plan by actor ID. Call `plan(requests)` when the map, destinations, or starting cells change. Read `status` and `cell-at(id, tick)` to execute each step. The component returns `-1` for unavailable cells. Pass the requested moves to `GridTraffic` if you need to check current occupancy before updating the actors.
+
+Open **Passing Bay** in VS Code or run `bazel run //examples/beacon-relay:play_passing_bay`. Close the siding and the couriers hold their positions. Open it, then use **Next slot** or **Run** to watch one courier yield while the other passes. The 2D and 3D views show the same live cells. [Example](../examples/beacon-relay/passing-bay.xr) · [Replay](../examples/beacon-relay/passing-bay.xrtest)
+
+#### Play and reroute a cooperative grid plan
+
+Import `CooperativeGridMotion` and `GridTrafficGoal` from `xrack/ui/cooperative_motion.xr`. Bind the tile map and call `place(requests: [GridTrafficRequest])` to set the roster and its destinations while the actors are stationary. `step()` advances one simulation tick. It checks every move against the live map before reserving the next slot. Each accepted slot has one shared progress value, with `ticks-per-slot` sampled when the slot begins.
+
+Bind both displays to `pose(id) -> GridRoutePose`. Interpolate between the centers of `from` and `to` using `progress`. Size each actor's footprint to fit the grid and the shared transition. The cells in `actors` change together when the slot completes. After the commit, `slot-committed(slot)` can request a fresh route. To pause, stop calling `step()` and resume with the same controller.
+
+Call `reroute(goals: [GridTrafficGoal])` with one destination per current actor, or `replan()` after a map change. Requests received during a slot wait until the following boundary. A valid newer destination request replaces a queued one. A failed search leaves the actors at the committed cells and exposes its result through `status`. Use `reserved(cell)` to protect both occupied cells and current landing cells when applying wall or door edits.
+
+In **Passing Bay**, press **Run**, then press **Send back** while the couriers are moving. Both views finish the current movement and then return to the starting cells. **Next slot** finishes the current slot when paused. [Movement component](../crates/xrack/ui/cooperative_motion.xr) · [Passing Bay](../examples/beacon-relay/passing-bay.xr)
 
 #### SceneMeasure3D
 
@@ -5138,6 +5252,16 @@ Joint type support `fixed`, `spherical`, `revolute`, `prismatic` and `distance`.
 
 Reorders or edits other items, unmodified solids and joints keep handles, speeds, limits and motors. When replacing the Gon, the associated declarative joints are reconstructed with local coordinates and a new handle is obtained. Reconstructed joints use the limit of the declaration, and external motors can be reconfigured with a new handle. The whole batch `false` returns when there are duplicate IDs, missing endpoints, invalid homogeneses or invalid limit points. [Example of door axes and sliders](../examples/puzzle3d/physics_joints.xr)
 
+#### Named physics groups
+
+Pass a final `group: string` to `Physics3D.sync-bodies(world, bodies, group)` or `Physics3D.sync-scene(world, bodies, joints, group)` to reconcile one named set in a shared world. Each group has its own body and joint IDs. Its joint endpoints refer to bodies in the same group. An empty declaration list clears that group. Read members with `Physics3D.body-by-id(world, id, group)` or `Physics3D.joint-by-id(world, id, group)`. Ungrouped declarations and other groups keep their handles and simulation state.
+
+Group names and IDs must be nonempty. Sync rejects invalid declarations before updating the world. A grouped trigger keeps its handle when only its position or rotation changes. Ray and volume queries use the new pose immediately. Trigger overlap events update on the next physics step.
+
+Body records can specify `orientation: quaternion3d`, which takes precedence over the Euler `rotation`. Set `collision-layer: int` to a 32-bit membership mask and `collision-mask: int` to the layers the body can interact with. Membership defaults to `1` and the interaction mask defaults to all 32 bits. A pair must pass both bodies' masks. Changing the mask of a grouped trigger preserves its handle and updates its overlaps on the next physics step.
+
+Set `linear-axis-lock` and `angular-axis-lock` in a body record to lock world axes at creation. The bit values are X = 1, Y = 2 and Z = 4. For XY motion, use linear mask `4` and angular mask `3` to allow translation in the plane and rotation about Z.
+
 #### 3D Model Follower
 
 Ties the world to `SceneView3D.physics-world` and adds optional fields `physics-body: string` to the model log, and values `Physics3D.sync-bodies` to the rigid ID used. When the association is successful, the world coordinates and rotations of the Gomon cover the position of the row, and the scaling and axis of the model continue to be in effect. The sub-node inherits the updated transformation and the scene level still determines visibility. If the ID is empty or has not been created, the view displays the original model position. The entropy that opens the plug value by `Physics3D.set-pose-interpolation` is presented at the ratio of the current plug value.
@@ -5220,7 +5344,9 @@ simulation := GameClock {
 }
 ```
 
-`step(delta: float, elapsed: float, tick: int)` Implements in order before drawing. `delta` is a fixed step long, `elapsed` is a implemented simulation time in seconds. `tick` Start with 1. The amount of time that a frame does not last is accumulated, and the entire step that passes after Cardon will be discarded. window does not accumulate the time you have passed while you are hanging. When restarting, calling `restart()` or changing a valid step frequency, plus upper limit, the clock is counted from the top. The return of the rest of the old batch is cancelled after a call stops or restarts the clock.
+`step(delta: float, elapsed: float, tick: int)` runs in order before drawing. `delta` is the fixed step in seconds. `elapsed` is the logical tick divided by the effective step rate. The default first tick is `1`. The clock carries fractional steps to the next frame and discards complete steps beyond `max-steps-per-frame`. A window suspended from drawing begins with a fresh wall-time sample when it resumes. Stopping or restarting the clock cancels any remaining steps from the old frame batch.
+
+Save `clock.tick` with your checkpoint's game state. `tick` is read-only and updates before each `step` handler. `initial-tick: int` defaults to zero. On starting or restarting, the clock publishes this seed and delivers `initial-tick + 1` as the next step. Changing the seed on a running registration also starts from that tick. The clock discards the previous fractional step and any pending ticks from the old registration. `elapsed` follows the restored tick and the current fixed rate. A time scale of zero keeps the seeded tick visible while gameplay remains paused.
 
 Use `time-scale: float` to control the simulation time. Default is `1`. `0.5` Half-velocity, `2` double-velocity, `0` Pause and retain the step sign, the implemented simulation time and the cumulative value of the insufficient step. The multiplier ranges from 0 to 64 and is quantified by 1/65536, and the non-limited values are suspended. A new sampling benchmark is established for the front frame following the multiplication rate change. The old multiple rate, which had not been implemented in the same series, would be discarded and the steps already implemented would continue to be counted. Fixed step length `delta` and frame ceiling `max-steps-per-frame` remain in effect as usual.
 
@@ -5251,6 +5377,60 @@ simulation := GameClock {
 - Call `reset() -> bool` when restarting the unscaled clock. It clears the holds and sets `unscaled-tick` back to zero. Tickets are never recycled within the component, including across resets. Releasing an old ticket has no effect.
 
 Open **Tempo Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_tempo_relay`. Enter the slow field, trigger an impact freeze, and open the pause menu. Unscaled ticks continue until the impact hold expires. Closing the menu brings back the slow field's rate and both physics worlds resume. [Tempo Relay example](../examples/beacon-relay/tempo-relay.xr) · [Component source](../crates/xrack/ui/game_time.xr)
+
+In the same example, save a checkpoint, let the two bodies roll away, then open the pause menu and choose **Retry**. Both markers return to their saved positions and angles. The gameplay clock returns to its saved tick. The independent pause hold continues until the menu closes, when both bodies resume with the saved linear and angular velocities. The unscaled clock and the physics worlds' lifetime step counters continue on their own timelines. [Tempo Relay retry](../examples/beacon-relay/tempo-relay.xr)
+
+#### Fixed-step game scheduler
+
+Import `GameTickScheduler` from `xrack/ui/game_scheduler.xr` for delayed spawns, recurring encounters, or other actions scheduled on the simulation clock. Call `advance(tick)` once per simulation step from `GameClock` or from the game's manual and replay step function. The scheduler starts at tick `0` and accepts only the next consecutive tick. Pausing the simulation also pauses the queue.
+
+```xr
+import { GameTickScheduler } from "xrack/ui/game_scheduler.xr";
+import { GameCommand, GameCommandValue } from "xrack/ui/command_replay.xr";
+
+export component Encounter inherits Window {
+    out property <int> waves;
+    queue := GameTickScheduler {
+        fired(action) => { root.waves += 1; }
+    }
+    clock := GameClock {
+        running: true;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { queue.advance(tick); }
+    }
+    start-waves := Button {
+        text <- Strings.format("Start waves · {}", root.waves);
+        clicked => { queue.schedule(GameCommand { name: "spawn", value: GameCommandValue::Index(3) }, 30, 90); }
+    }
+}
+```
+
+- `schedule(command: GameCommand, delay: int, interval: int) -> int` returns a positive ticket, or `0` if the request cannot be scheduled. The delay is at least one tick. An interval of `0` fires once, while a positive interval repeats at that many simulation ticks. `capacity` defaults to `256` pending actions.
+- `next: GameScheduledAction` and `pending-count: int` expose the queue for HUDs and debugging. An empty queue has `next.ticket == 0`. `cancel(ticket: int) -> bool` removes a pending action or the next occurrence of a repeating action.
+- `fired(action: GameScheduledAction)` receives the original ticket, command and due tick. Actions due together fire in ticket order. The scheduler prepares the full batch before calling `fired`. Scheduling or cancelling inside the callback affects future ticks.
+- `snapshot() -> GameScheduleState` captures the tick, ticket sequence and pending actions. `restore(state: GameScheduleState) -> bool` validates the full state before replacing the queue and emits no `fired` callbacks. Save and restore it alongside the rest of the simulation. Discard references to tickets created after the restored checkpoint.
+
+In **Drift Yard**, choose **Queue launch** to schedule a puck 42 ticks ahead. **Step 24** advances the countdown while paused. **Save → Cancel next → Restore** reinstates the pending action. One scheduled launch creates the puck in both physics worlds. Recorded queues can also be inspected with **Seek** and edited in a **Branch**. [Scheduler source](../crates/xrack/ui/game_scheduler.xr) · [Drift Yard](../examples/beacon-relay/drift-yard.xr)
+
+#### Rigid-body motion checkpoints
+
+Import `PhysicsMotion` and `RigidBodyMotion3D` from `xrack/ui/physics_motion.xr`. Bind `PhysicsMotion.world` to a 3D physics world or to `PhysicsWorld2D.physics-world`. Read `capture(body: int) -> RigidBodyMotion3D` at a fixed-step boundary and store the result in a property alongside the game's checkpoint tick. A capture with `body == 0` indicates a missing or non-dynamic body.
+
+```xr
+motion := PhysicsMotion { world: root.world; }
+private property <[RigidBodyMotion3D]> saved-motion;
+
+callback save-motion() => {
+    root.saved-motion = [motion.capture(root.player-body), motion.capture(root.crate-body)];
+}
+callback retry-motion() -> bool => { motion.restore(root.saved-motion) }
+```
+
+`restore(bodies: [RigidBodyMotion3D]) -> bool` applies to one world at a time. The body handles belong to the world where they were captured. Each row contains `position: point3d`, `orientation: quaternion3d`, `velocity: vector3d` in world units per second and `angular-velocity: vector3d` in radians per second, plus `body: int`. In a 2D physics world, 100 logical pixels equal one world unit and angular velocity is along Z.
+
+One invalid or duplicate handle, a fixed or kinematic body, or a position or velocity outside the finite physics range rejects the entire batch. A successful restore clears forces and torques on the restored bodies, applies their current axis locks to velocity, and snaps the interpolation history to the restored pose. Spatial queries see the new pose immediately. Contact and trigger events update on the next physics step. The checkpoint covers selected body motion. Body configuration, joints, game state and clocks have their own lifetimes.
+
+Use `Physics3D.restore-motion(world, bodies)` directly with any record list that has the fields above. `Physics3D.is-dynamic(world, body)` and `Physics3D.orientation(world, body)` are reactive reads. The orientation is the identity quaternion when the handle is missing. [Component source](../crates/xrack/ui/physics_motion.xr) · [2D and 3D example](../examples/beacon-relay/tempo-relay.xr)
 
 #### Turn order and action points
 
@@ -5361,6 +5541,26 @@ Import from `xrack/ui/health.xr` `GameHealthPool`. Call `register(id: string, he
 | `restore(id: string, health: int, shield: int) -> bool`, `advance(seconds: float)` | (c) Respond to entities that are still alive and use fixed steps to advance the independent protection of injuries of the entities. |
 | `remove(id: string) -> bool`, `clear()` | Clear the corresponding records when the entity leaves. Levels can be emptied when stopped. |
 
+#### Directional guard and timed parry
+
+Import `GameGuard2D`, `GameGuard3D`, `GuardImpact` and `GuardOutcome` from `xrack/ui/guard.xr`. Bind the defender's `facing` direction and set the covered angular half-width through `half-angle` in degrees. Call `raise()` and `lower()` on input transitions. An accepted raise opens a window of `parry-ticks`. Raising again while held preserves the current window.
+
+Before applying damage, call `intercept(impact, source, target)`. Pass the vector from defender to source and the current `GameHealthState`. The impact carries base `damage`, `chip` damage on a normal block, stamina `cost`, and a `parryable` flag. An invulnerable or defeated target is ignored. A hit outside the guard cone retains its full damage and the current parry window.
+
+A frontal parry costs `parry-cost` and reports zero damage. A frontal block spends its cost and reports the chip amount. An affordable hit can use the last point of stamina. A more expensive hit breaks the guard, spends the remaining stamina and reports full damage. When a frontal impact is defended, the opening parry window is consumed. Apply positive reported damage to health and pass the resulting damage report to your hit reaction.
+
+Call `advance(ticks)` for simulation ticks. While lowered, guard break lockout expires first, then `refill-ticks` restores stamina. Holding guard pauses replenishment. Call `reset()` when the actor respawns. In **Stagger Ring**, raise guard immediately before **Jab**, try the next jab with the window spent, then face away or take a heavy strike with insufficient stamina. [Guard component](../crates/xrack/ui/guard.xr) · [Stagger Ring](../examples/relay-outpost/stagger-ring.xr)
+
+#### Hit reaction, poise and knockback
+
+Import `GameHitReaction2D`, `GameHitReaction3D`, `HitReactionSpec` and `HitReactionKind` from `xrack/ui/hit_reaction.xr`. After calling `GameHealth.apply-damage`, pass the resulting `DamageReport` to `hit(report, spec, impulse)`. The spec supplies `poise-damage`, `stagger-ticks` and `stop-ticks`. Use a `vector2d` impulse for 2D or a `vector3d` impulse for 3D.
+
+A hit fully absorbed by a shield that remains intact returns `Shielded`. A shield break or health loss can queue knockback and spend poise. Damage reports rejected during invulnerability leave the reaction state intact. Breaking poise with a positive stagger duration returns `Staggered`. A defeat sets `defeated` and keeps `controlled` false until `reset()`. Respawn the health and reaction components together.
+
+`hit` returns `stop-ticks` to request a simulation pause using a `GameTimeControl` lease. Apply `take-impulse()` to the body immediately before its next simulation step. It consumes the accumulated vector once and the queue is capped by `max-impulse`. Call `advance(ticks)` for completed simulation ticks. Stagger counts down first, then the remaining recovery time restores poise. Keep the unscaled clock running during a hit stop so the lease can expire.
+
+Open **Stagger Ring** in VS Code or run `bazel run //examples/relay-outpost:play_stagger_ring`. Jab to consume the shield, wait through the invulnerability window, then break the guard and use a heavy strike. Both physics lanes show the pause, knockback, stagger and return of dash control with the same rules. [Component source](../crates/xrack/ui/hit_reaction.xr) · [Example](../examples/relay-outpost/stagger-ring.xr)
+
 #### GameAttack
 
 Import `GameAttack`, `AttackSpec` and `AttackTarget` from `xrack/ui/attack.xr`. Use `begin(spec) -> int` to launch an attack. `AttackSpec` contains the striker 's ID, the camp, whether or not to allow a friend 's injury, the amount and pattern of injury, and `windup`, `active-time`, `recovery` three simulation periods in seconds. Returns a document for this attack when the value is positive, returns `0` indicating that it is busy or that the parameters are invalid.
@@ -5395,7 +5595,35 @@ At `window-opened` sample start-up hanger, track the previous sample point durin
 
 On each occasion, the looting proceeded along a straight line between the two points. The arc trajectory increases the sampling point. Resets the previous sample point when circularing, transmitting or dispersing the frame, avoiding a single move of an uncontinuing attitude.
 
-Run `bazel run //examples/relay-outpost:play_motion_strike`, or open **Motion Strike** VS Code. Click **Step 1 second** one step through two markers, and the 2D and 3D sampling endpoints do not overlap with the thin target, but each of the two sweeps can confirm a hit once. [Example of consecutive hits](../examples/relay-outpost/motion-strike.xr)
+#### Swept attack volumes and cover
+
+Import `AttackSweep2D`, `AttackSweep3D` and `AttackHitbox` from `xrack/ui/attack.xr`. Bind the 2D probe's `world` to `PhysicsWorld2D.physics-world`. Its `shape` accepts `AttackSweepShape2D::Circle(radius)` or `AttackSweepShape2D::Box(size)` in logical pixels, with `angle` in degrees. The 3D probe takes a physics world, a fixed `rotation` in degrees and a list of `AttackSweepShape3D` records. Each record defines a convex shape, local position, size and local yaw, pitch and roll.
+
+Call `cast(start, finish) -> AttackSweepResult` with the previous and current attachment positions. Equal endpoints check overlap. `target-mask` selects which physics layers can yield targets. `include-sensors` includes target sensors, and `ignore-body` skips the source collider. A body on a layer in `blocker-mask` stops the probe only when it is solid. `bodies` contains contacts strictly before the first blocker in travel order. For a stationary probe, contacts are in body-handle order. The result also includes the first `blocker` handle and the normalized travel `fraction` at which it stopped.
+
+Pass the result to `GameAttack.contact-sweep(ticket, sweep, hitboxes)`. Each `AttackHitbox` maps one body handle to a game entity. The method applies the current attack window, team rules and per-entity hit history, so two colliders for one target produce one `hit` callback. It returns the count of newly accepted hits. A solid blocker sets `GameAttack.blocked-by` and ends sweep delivery for that ticket, including later samples whose animation socket has moved beyond the cover. A new attack starts with clear sweep state.
+
+Run `bazel run //examples/relay-outpost:play_motion_strike`, or open **Motion Strike** in VS Code. **Step 1 second** confirms one hit on the thin relay in each view even when both animation samples miss it. Choose **Add cover** and repeat to see both attacks stop. **Play animation** runs the same setup through many fixed steps. [Motion Strike](../examples/relay-outpost/motion-strike.xr) · [Component source](../crates/xrack/ui/attack.xr)
+
+#### Buffered attack chains
+
+Import `GameAttackChain`, `AttackChainMove` and `AttackChainLink` from `xrack/ui/attack_chain.xr`. Each move uses an `AttackTickSpec` from `xrack/ui/attack.xr` with an action, windup, active duration and recovery in integer simulation ticks. Configure the moves and links while idle. An entry link uses an empty `from`. Other links name the current move, command, destination, inclusive opening and closing ticks, and whether the link requires a confirmed hit.
+
+Send resolved player inputs to `request(command)`. An entry starts immediately and a valid follow-up can replace the pending command for the current attack. Its lifetime is `buffer-ticks`. On each simulation tick, resolve hits for the current attack and then call `step()`. It checks the link at the current age, and either starts the next attack at age zero or advances the current attack by one tick. Pausing simulation holds both the current age and the buffered input.
+
+Use `contact(ticket, target)` or `contact-sweep(ticket, sweep, hitboxes)` for hit testing. Report an accepted gameplay hit with `confirm-hit(ticket)` during the active phase. Each move has a fresh ticket and a fresh set of struck targets. Cancelling the current ticket drops its queued command, and later contacts carrying that ticket are stale. `started(id, ticket)` lets the game synchronize animation or feedback with the new move.
+
+`GameAttack.begin-ticked(spec)` and `advance-ticks(ticks)` also support exact integer phases without the chain controller. In **Chain Drill**, queue **Heavy** during the opening jab. A confirmed hit launches Surge. Move the target out of range to see the queued heavy expire, or press **Interrupt** to drop the attack and its queued command. Both 2D and 3D sweep the same target through the same attack ticket. [Chain source](../crates/xrack/ui/attack_chain.xr) · [Example](../examples/relay-outpost/chain-drill.xr)
+
+#### Animation markers for attack chains
+
+Use `configure-marked(moves, links)` on `GameAttackChain` to drive a combo from animation events. Each `AttackChainMarkedMove` combines an attack action with an `AttackMarkerTrack` for its hit window. Each `AttackChainMarkerLink` names the `open-marker` and `close-marker` for its follow-up window. Leave both names empty on an entry link.
+
+When `started(id, ticket)` fires, play `marked-clip` and retain the ticket. Restart playback when a new move reuses the same clip. Forward `animation-marker(ticket, clip, name, position)` and `animation-finished(ticket, clip)` for that run. Use one position unit per run, such as sprite frames or animation seconds. Events from another clip, a superseded ticket, or an earlier position leave the current attack intact.
+
+Use `window-opened` and `window-closing` to sample contacts at the hit-window boundaries. Call `step()` after forwarding the tick's animation events. When one advance delivers both follow-up markers, the window is closed by the time the chain considers the buffered command. Buffer lifetime is measured in simulation ticks. Playback rate determines when the markers arrive.
+
+In **Chain Drill**, switch between **Fixed**, **Sprite**, and **3D** and queue **Heavy** during the jab. Use **Rate** to see the effect of playback speed on marked links. [Chain component](../crates/xrack/ui/attack_chain.xr) · [Example](../examples/relay-outpost/chain-drill.xr)
 
 #### GameAbilities
 
@@ -5431,10 +5659,94 @@ Import `GameSpawnPool`, `GameSpawnRequest`, `GameSpawnPose`, `GameSpawnSlot` and
 | `get(handle)`, `move(handle, pose)`, `release(handle)` | The handle containing the slot and the instrument for this appearance shall be used only in the pool to which they belong. When the slot is reused, a new instrument is obtained, and the old handle cannot read, move or recycle a new object. `get` returns empty records of invalid handles `active: false`, `move` and `release` returns `false`. |
 | `advance(ticks: int) -> [GameSpawnHandle]` | It can be pushed from a fixed-step clock. Returns the handle that this step has recovered, sorts by slot, and allows for the simultaneous clean-up of business status. The slot lines of the scene model remain as they are when the clock is pushed. |
 | `clear() -> int` | Emptys the active object and returns the recovered quantity and maintains the reserved slots, clocks and instrument sequences. |
+| `snapshot() -> GameSpawnSnapshot` | Copies the pool tick, slot contents and free-slot order. Later spawns, movement and expiration leave the snapshot intact. |
+| `restore(state: GameSpawnSnapshot) -> bool` | Restores the saved capacity, poses and lifetimes. Invalid snapshots leave the pool as it was. |
+| `handle-at(slot: int) -> GameSpawnHandle` | Reads the active slot's current handle. An empty or missing slot returns the invalid handle. |
 
 `slots` is a line model for visual binding. The 2D duplicate item `center` and `active` control position and visibility, 3D can pass the same model `Scene3D.repeat-rows` to `position`, `orientation` and `active` control scene examples. `Model.set` Updates and retains existing line identities. Preserves data slots, 3D scenes mounted by active line. The object reference `GameSpawnHandle` used in the game distinguishes between two appearances before and after the use of the same line.
 
-In **Buoy Pool**, click **Reserve 4** and drop the buoy. Drag and recycle are active for the same object in the left and right view and will be automatically recovered in about 6 seconds. Run `bazel run --config=vsix //examples/beacon-relay:play_buoy_pool`, or open `.xr` preview for VS Code. [Component Source](../crates/xrack/ui/spawn_pool.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/buoy-pool.xr)
+Import `GameSpawnSnapshot` from the same module to store a pool checkpoint. Its `rows` list uses slot index as identity. A row with an empty `kind` is vacant, and a nonempty row has a `pose` and an absolute `deadline` in pool ticks. A zero deadline has no expiration. `free` contains the vacant slot indices in allocation-stack order. Restore rejects duplicate or missing free slots, invalid positions, expired deadlines, and capacities above 2048.
+
+Restore preserves the model row keys of slots present before and after the change. It issues fresh tickets in slot order for all restored entities, so asynchronous commands that still carry old tickets cannot affect them. Save a selected slot number and use `handle-at` after restore to reattach selection. Rebuild any game-owned resources, such as physics bodies, from the restored rows.
+
+#### Sensors for pooled entities
+
+Import `GameSpawnSensors` and `SpawnSensorSpace` from `xrack/ui/spawn_pool.xr`. Bind `slots` to the pool, set `world` and a unique `group` in that world, then call `sync()` after changing the pool. Each active slot gets a spherical trigger by default. Use `space: SpawnSensorSpace::Planar` with a `PhysicsWorld2D` world to take the slot's `center` in logical pixels, with 100 pixels per physics unit. `SpawnSensorSpace::Spatial` reads the slot's `position`. Set `radius` in world units or implement `radius-for(slot)` for different sphere sizes.
+
+Implement `volume-for(slot) -> GameSpawnSensorVolume` to choose a sphere, box or capsule per entity. Its `size` is the full extent in world units. A sphere uses the same diameter on all axes. A capsule runs along local Y, with equal X and Z diameters and height at least the diameter. Use `orientation` to rotate the volume, typically about Z in a planar world. Set `collision-layer` and `collision-mask` on the component for the default spheres, or return them with your custom volume.
+
+```xr
+volume-for(slot) => {
+    GameSpawnSensorVolume {
+        shape: SpawnSensorShape::Box, size: Vector3D.new(1.2, 0.3, 0.5),
+        orientation: slot.orientation, collision-layer: 4, collision-mask: 2,
+    }
+}
+```
+
+`sensor(handle)` returns a physics handle for ray queries or overlap events. Moving, rotating or changing a volume's masks keeps the handle while its shape and size stay the same. Releasing or expiring the slot removes its trigger on sync. Restoring a pool checkpoint issues fresh spawn tickets and creates new triggers. Each sensor group follows the lifetime of its owning component instance. Call `clear()` to release it while keeping the component mounted.
+
+Call `deliver() -> int` after a successful physics `step()` or `advance()`. It delivers the latest batch once for the current world and group, in pool slot order. Within each sensor, entered and exited events keep their physics order, including crossings completed within one multi-step advance. Each `changed(event: GameSpawnSensorEvent)` callback receives `entity: GameSpawnHandle`, `sensor`, `body`, `entering` and `batch`. The batch is captured before any callback runs. If a callback recycles another slot, events for the retired ticket are skipped. The return value counts the callbacks actually dispatched.
+
+`Physics3D.step-batch-id(world)` returns the monotonically increasing ID of the last completed physics batch, starting at zero. One advance that runs several substeps increments it once. The ID continues across world clears, while `step-count` starts over at zero.
+
+In **Buoy Pool**, choose **Reserve 4** and **Deploy**, then cycle **Sphere → Box → Box · 90°** to see the trigger turn in both views. After **Scan buoy**, switch **Mask off** to **Mask on** and back. The stationary probe causes an exit and a new entry when the mask changes. Run `bazel run --config=vsix //examples/beacon-relay:play_buoy_pool` or open the sample in VS Code. [Component source](../crates/xrack/ui/spawn_pool.xr) · [Buoy Pool example](../examples/beacon-relay/buoy-pool.xr)
+
+#### Dynamic bodies for pooled entities
+
+Import `GameSpawnBodies`, `GameSpawnBodyProfile` and `SpawnBodyShape` from `xrack/ui/spawn_bodies.xr`. Bind `slots` to a `GameSpawnPool`, set `world` and give the component a unique `group` within that world. Call `sync()` after spawning, expiring or recalling entities. Each active ticket owns one dynamic body. An unchanged declaration keeps its handle, position and velocity when other slots change. Change `profile` or override `profile-for(slot)` to set the shape, size, mass, friction, restitution and collision masks.
+
+Use `planar: true` with an XY physics world. The slot's `center` supplies the initial position at 100 logical pixels per world unit, and the body starts with translation along Z and rotation about X and Y locked. Spatial bodies start at the slot's `position`. After stepping the world, call `sample()` and use `poses` as the model for 2D repeaters and `Scene3D.repeat-rows`. The model preserves the row keys of retained slots and exposes their current positions and orientations. Override `center-for(position)` to change the 2D projection. Use `body(handle)` when applying forces or reading contacts.
+
+Save the pool snapshot alongside `capture()`, which records each dynamic body's pose and both velocities by slot and kind. To restore, load the pool snapshot, call `sync()` to create bodies with fresh handles, then call `restore(saved-motion)`. Missing slots, mismatched kinds and duplicate body entries reject the motion batch. Call `clear()` to release the body's group while keeping the component mounted.
+
+Set `watch-contacts: true` and call `sync()` to register the current bodies for solid contact reports. After stepping the world, call `deliver-contacts() -> int`. Each `contact-changed(event: GameSpawnContactEvent)` carries the receiving entity's spawn handle and physics body, `other-body`, `entering` and the physics `batch`. Delivery follows pool slot order and preserves each body's transition order across substeps. It captures the batch before dispatch, skips events whose receiving body was retired or replaced, and consumes a batch once. To disable reporting, turn off `watch-contacts` and sync again.
+
+In **Drift Yard**, choose **Launch** and **Step 24** to move a puck in both physics worlds. Repeated steps bounce it off the wall, and each contact entry increments the hit count. **Save → Clear → Restore** recreates the pucks at their saved simulated positions and velocities. The hit count starts over on restore. Run `bazel run --config=vsix //examples/beacon-relay:play_drift_yard` or open the same file in VS Code. [Component source](../crates/xrack/ui/spawn_bodies.xr) · [Drift Yard example](../examples/beacon-relay/drift-yard.xr)
+
+#### Physics groups owned by components
+
+Call `Physics3D.sync-owned-bodies(world, bodies, group) -> bool` in an impure callback when a component owns a room's bodies or sensors. It accepts the same body records as `Physics3D.sync-bodies`. Each component instance can own one group, and the group name must be unique within the destination world. The scope releases its bodies when the instance is released, including when a `Loader` unloads a room that shares its parent's world. Passing an empty body list releases the calling component's current group immediately.
+
+When a component synchronizes to a new world or group, the destination must accept the entire declaration list before the old group is released. A rejected declaration or occupied group leaves the previous scope active. Fresh bodies use the supplied initial poses. To carry velocities and live poses across worlds, capture motion before synchronizing and restore it onto the new handles.
+
+`GameSpawnBodies` and `GameSpawnSensors` use this ownership model. After rebinding `world` or `group`, call `sync()` to attempt migration. Handle lookups and contact delivery use the last successfully synchronized scope.
+
+Open **Entity Hangar** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_entity_hangar`. Choose **Mount loader → Synchronize** to install a rigid body and a sensor in the 2D bay. Choose **Reserved group → Synchronize** to try an occupied group, then **Select 3D → Synchronize** to move the entity into the 3D bay. **Unload entities** releases both scopes while the independently managed wall remains in the world. [Entity Hangar](../examples/beacon-relay/entity-hangar.xr)
+
+#### Component-owned joint assemblies
+
+`Physics3D.sync-owned-scene(world, bodies, joints, group) -> bool` reconciles rigid bodies and their joints as one component-owned group. It uses the same body and joint record schema as `Physics3D.sync-scene`, with the group name required. All joint endpoints must be present in the submitted body list. The destination validates the whole assembly before publishing it or releasing the previous group.
+
+Joint declarations and handles stay linked across unchanged synchronizations in the same world and group, including any configured motors. Resolve each handle with `Physics3D.joint-by-id(world, id, group)`. A recreated joint starts from its declared limits and can be configured with a new motor. A body-only synchronization keeps joints whose definitions and endpoints survive. A scene synchronization with an empty joint list retires the group's joints while retaining the submitted bodies. Passing two empty lists releases the group, as does releasing its component instance.
+
+In **Rig Hangar**, choose **Mount rig → Synchronize → Open gate → Step 12**. Synchronize and step again to see the existing motor continue driving the gate. **Reserved group → Synchronize** rejects a move to the occupied destination while leaving the current gate running. **Select 3D → Synchronize** creates the assembly in the 3D bay. **Unload rig** releases the gate, rail and joint while keeping the separately authored barrier. [Rig Hangar](../examples/beacon-relay/rig-hangar.xr)
+
+```sh
+bazel run --config=vsix //examples/beacon-relay:play_rig_hangar
+```
+
+#### Motion checkpoints for joint assemblies
+
+Call `Physics3D.capture-group-motion(world, group) -> [string]` after a physics step. The versioned snapshot records named dynamic bodies' position, rotation and both velocities. It also records joint limits, motors, break thresholds and detached state. Save the tokens in the room or game archive along with the rest of the scene state.
+
+Recreate the assembly with `sync-owned-scene` and call `Physics3D.restore-group-motion(world, group, tokens) -> bool`. Restore matches body and joint IDs, types and joint endpoints inside the destination group. The destination group name can differ. The full snapshot is checked before updating the scene. A saved detached joint stays detached. Rebuild the assembly before restoring a live joint that has already broken in the destination.
+
+The declaration supplies the collision shapes and the poses of fixed or kinematic bodies. The solver starts from the restored motion and motor settings, with queued forces and interpolation history cleared for restored bodies. Keep the saved asset and room schema compatible when loading a snapshot across game versions.
+
+In **Rig Hangar**, open the gate, step once and choose **Save motion**. Unload the rig, mount and synchronize it again, then choose **Restore motion**. The gate returns to the saved position, and another **Step 12** continues the previous motor action. The same snapshot can be restored after synchronizing into the other bay. [Rig Hangar](../examples/beacon-relay/rig-hangar.xr)
+
+#### Persistent checkpoints for pooled bodies
+
+Import `GameSpawnSaveCodec` and `GameSpawnMotionSection` from `xrack/ui/spawn_save.xr`. Call `encode(key, pool, selected-slot, worlds)` with a scene key, a pool snapshot and the named motion lists captured from its physics worlds. Use `-1` for no selection. The returned `[string]` archive carries a versioned pool section and one motion section per world. It records slot order, free slots, remaining lifetimes, positions, quaternions and both velocities. Each motion row identifies an entity by slot and kind so it can be restored onto a new runtime body.
+
+`decode(key, tokens) -> GameSpawnSave` validates the scene key, version, pool structure, motion roster, numeric ranges and quaternions before the application changes the live world. With a valid archive, load its `pool` into `GameSpawnPool`, synchronize each `GameSpawnBodies` group, then restore the motion list returned by `world(save, id)`. The host controls where the tokens are stored.
+
+Run **Drift Yard** with a save file to continue in a fresh process. **Save** replaces the checkpoint file after writing it successfully, and the next launch loads it before opening the window. VS Code preview keeps its checkpoint in memory. [Save codec](../crates/xrack/ui/spawn_save.xr) · [Drift Yard example](../examples/beacon-relay/drift-yard.xr)
+
+```sh
+bazel run --config=vsix //examples/beacon-relay:play_drift_yard -- --save-file ./drift-yard-save.json
+```
 
 #### Single Encounter
 
@@ -6027,10 +6339,25 @@ Import `GameSceneTransition`, `SceneTransitionPhase` and `SceneTransitionResult`
 | `settled(target, ticket, result)` | One callback when it was successful, failed, timed or cancelled. They can clear the branches here to load. |
 | `finished(target, ticket, result)` | The mask exits and resumes the input and triggers. But here's the focus for the current Loader. |
 
-**Fade Relay** Load 2D docks and 3D ridge stations with a walker Loader. Keeps Loader of the original level while waiting, switching only after the new level is actually mounted and submitted. Click **Try missing** to verify that the amount of wire charge in the original level is still being charged after the time elapsed. [Fade Relay Example](../examples/beacon-relay/fade-relay.xr)
+#### Revisitable rooms and world saves
+
+Import `GameRoomTravel` and `GameRoom` from `xrack/ui/room_travel.xr`. Declare the rooms with distinct IDs and set a `world-id` for the save schema. The component inherits the curtain, phase and ticket controls of `GameSceneTransition`. Wrap the room Loaders in it and pause their simulation clocks while `busy` is true.
+
+| Interface | Usage |
+| --- | --- |
+| `travel(room: string, entrance: string) -> int` | Requests a visit and returns its ticket. The entrance is a game-defined spawn or door identifier. A return value of zero indicates rejection. |
+| `capture-room(room) -> GameRoomSnapshot` | Captures the outgoing room under cover. Return `valid: true` and the room's own `[string]` payload. A rejected capture leaves the current room active. |
+| `load-room(room, ticket)` | Starts loading the target. Keep the Loader active while its ID equals `room` or `loading-room`. Acknowledge the matching mounted Loader with `ready(ticket)`. If a save targets the room already mounted, acknowledge it from `load-room`. |
+| `apply-room(entry, ticket) -> bool` | Initialises the staged room under cover. The `GameRoomEntry` gives the room, entrance, `saved` flag and payload. Apply its changes after validation. Return `true` to commit the room and its state. |
+| `valid-room-state(room, tokens) -> bool` | Validates the room payload. Import checks every saved room, including rooms that are currently unloaded. |
+| `save-state() -> [string]` | Encodes the active room, its entrance, and the per-room snapshots. |
+| `load-state(tokens: [string]) -> int` | Validates the world ID and snapshots and requests a visit to the saved room. The archive replaces live progress only once the mounted scene accepts it. |
+
+**Fade Relay** mounts a 2D recovery dock and a 3D ridge station. Charge the relay at the dock, visit the ridge, then return to see the previous charges restored in a freshly mounted room. **Save rooms** stores both rooms and the active entrance. **Try missing** exercises a timed-out load while keeping the original scene available. The VS Code preview saves in memory. [Fade Relay](../examples/beacon-relay/fade-relay.xr) · [Component source](../crates/xrack/ui/room_travel.xr)
 
 ```sh
 bazel run //examples/beacon-relay:play_fade_relay
+bazel run //examples/beacon-relay:play_fade_relay -- --save-file ./fade-relay.json
 ```
 
 #### Active interactive and long confirmation
@@ -6127,6 +6454,26 @@ Import from `xrack/ui/replay_audit.xr` `GameReplayAudit`, from `xrack/ui/checkpo
 ```sh
 bazel run //examples/beacon-relay:play_drift_replay
 ```
+
+#### Checkpoint replay for fixed-step games
+
+Import `GameCheckpointReplay` from `xrack/ui/checkpoint_replay.xr` to record player commands and verify a game replay against its initial checkpoint. Implement `capture-start()`, `validate-start(tokens)` and `restore-start(tokens)` with the game's checkpoint format. Implement `accepts(command)`, `apply-command(command)` and `simulate-tick()` with the same rules used during normal play. Return the state to audit from `inspect-state()` as typed `CheckpointField` values.
+
+Call `begin-recording()`, send ordered commands through `submit(command)`, and call `tick()` at each fixed step. The component records successful commands and steps. `end-recording()` captures the final boundary, including commands issued after the last simulated step. `begin-replay()` restores the checkpoint and pauses at the beginning. Call `step-replay()` to apply commands and advance one boundary. The replay stops at the first mismatch, which is available in `difference`. `leave-replay()` returns control to live play.
+
+For automatic playback, call `resume-replay()` and run `step-replay()` from a `GameClock` at the recording rate while the mode is `Playing`. `pause-replay()` keeps the current cursor. Stop the clock when playback finishes or the state audit reports a mismatch.
+
+Call `seek(target)` with a boundary between `0` and `end-boundary`. Boundary `0` is the initial checkpoint. `cursor` counts simulated steps. When the last frame contains commands and no simulation step, its boundary is `total-ticks + 1` and `cursor` stays at `total-ticks`. Seeking forward can reuse the current state when it still matches a recorded sample. Seeking backward or resuming from a boundary without a sample starts again at the initial checkpoint. A successful seek leaves playback paused or finished.
+
+Call `branch()` from a paused or finished replay to keep its verified prefix and switch back to recording. Commands already applied at the current boundary stay in the new recording. The branch discards subsequent commands and samples. If a sampled state has changed since playback reached it, seek again to reconstruct the recorded state before branching.
+
+`export-replay()` and `import-replay(tokens)` use the versioned `GameReplayArchiveCodec` format. Import checks the checkpoint against `validate-start`, checks the command schema and verifies the tape's context and fixed step rate before replacing the current recording. The game applies the checkpoint when playback starts.
+
+In **Drift Yard**, choose **Record**, then **Launch**, **Step 24** and **Push** in any order supported by the game. Choose **Stop**, then **Replay**, and use **Step 24** to replay the same forces and steps in both physics worlds. The example verifies each slot's position, velocity and lifetime. A final **Push** after the last step also replays at the final boundary. [Component source](../crates/xrack/ui/checkpoint_replay.xr) · [Drift Yard](../examples/beacon-relay/drift-yard.xr)
+
+For real-time play, choose **Run**. Use WASD, the arrow keys or the left stick to steer. Tap L or the gamepad's south button to launch a puck. The example combines keyboard and gamepad snapshots at 60 Hz and records the resulting commands. After **Stop → Replay → Run**, the clock plays back the recorded input and stops at the final boundary. **Pause** freezes the simulation or replay at the current step.
+
+Enter a replay boundary and choose **Seek** to inspect it. Choose **Branch**, then use the live controls to record new input from that point. Choose **Stop** to finish the branch, then replay it to verify the new sequence.
 
 #### Share game recurrence file GameReplay ArchiveCodec
 
@@ -6401,6 +6748,56 @@ Each successful call replaces the world's complete list. An invalid record or a 
 
 Run `bazel run --config=vsix //examples/beacon-relay:play_field_relay` or open **Field Relay** in VS Code. Launch cargo with **Lift** to send it through the raised gate. Switch to **Magnet**, **Zero gravity**, or **Power off** to change its trajectory while it is moving. [Field Relay example](../examples/beacon-relay/field-relay.xr)
 
+#### RaceCourse2D and RaceCourse3D
+
+Import `RaceCourse2D`, `RaceCourse3D`, `RaceGate2D`, `RaceGate3D` and `RaceSplit` from `xrack/ui/race_course.xr`. Use `configure(gates, laps)` to load ordered gates with unique IDs and a positive lap count. The final gate completes a lap. A successful configuration clears the current run and its records. A rejected configuration preserves them.
+
+Each 2D gate has a `center: point2d`, `forward: vector2d` and `half-width: length`, in logical pixels. A 3D gate uses world units and adds an `up: vector3d` and `half-height: float`. The forward direction and the up hint define the gate plane and its rectangular opening.
+
+Call `start(position, time)` to begin a run, then call `sample(position, time)` after each movement step with increasing simulation time in seconds. The component checks the swept segment, so a fast object can pass several gates in a single update. A gate counts when the object arrives at or crosses its plane from behind, inside the opening. The next required gate must be reached at a later point on the segment. Crossing it in reverse sets `wrong-way`. A correct crossing, restart, or relocation clears that flag. Call `relocate(position, time)` after a teleport to preserve timing and progress without awarding gates along the jump.
+
+Bind `next-gate`, `completed-laps`, `elapsed`, `last-lap`, `best-lap`, `best-time` and `finished` to the race HUD. Each `crossed(split: RaceSplit)` contains the gate ID, one-based lap, run time, lap time, and whether it ended the lap or run. The component interpolates the split from the crossing position and delivers callbacks in order after updating progress. Final elapsed time stops at the crossing instant. Starting again on the configured course preserves the best times.
+
+Play **Switchback Sprint** with the arrow keys or WASD. Click the track to focus it. Race the same rules in **Rover Relay**, where the suspension rig reports its chassis position to the 3D gates. `bazel run //examples/relay-outpost:play_switchback_sprint` opens the 2D game. [Course component](../crates/xrack/ui/race_course.xr) · [2D course](../examples/relay-outpost/switchback-sprint.xr) · [3D course](../examples/relay-outpost/rover-relay.xr)
+
+#### RaceDriver2D and RaceDriver3D
+
+Import the driver and its waypoint type from `xrack/ui/race_driver.xr`. Configure the route with `configure(points, looped)`. Each waypoint provides a position and the speed limit for its outgoing segment. Consecutive points must be distinct in the driving plane. The 3D driver measures speed and steering in XZ and retains the height of the route target. The 2D driver uses logical pixels and `length` values for distance and speed.
+
+Call `update(position, forward, speed)` each fixed step. The driver projects the racer onto its current segment and checks the next segment for progress. This preserves the route order where lanes cross or pass close to each other. Call `reset(segment)` to place a racer at a known segment after a respawn. The look-ahead point moves farther along the line with speed, using `look-ahead` and `reaction-time`. The driver slows for corners and the end of an open route, using `braking-deceleration` and `stop-radius`.
+
+In 2D, use `direction` and `target-speed` as input to your movement logic. In 3D, set the vehicle's drive speed from `target-speed` and feed `throttle`, `steering` and `brake` into `RaycastVehicle3D.prepare` before stepping physics. Use `steering-angle` to match the steerable wheels. Outside `line-width` the state becomes `OffLine` and commands a stop. An open line reports `Arrived` once the racer settles near the end. Looping lines report `completed-loops`. Give each racer a `RaceCourse2D` or `RaceCourse3D` to judge checkpoint crossings and finish time independently of the driving line.
+
+Select **Race rival** in **Switchback Sprint** or **Rover Relay** to start a head-to-head race. Each player's finish time comes from their own checkpoint crossings. The 3D rival has its own chassis and wheels in the player's physics world. Select **Solo** to return to the time trial. [Driver component](../crates/xrack/ui/race_driver.xr) · [2D example](../examples/relay-outpost/switchback-sprint.xr) · [3D example](../examples/relay-outpost/rover-relay.xr)
+
+#### RaceGhost2D and RaceGhost3D
+
+Import `RaceGhost2D`, `RaceGhost3D`, their pose records, and `RaceGhostGap` from `xrack/ui/race_ghost.xr`. A 2D pose contains `position: point2d` and a clockwise `angle` in degrees. A 3D pose contains `position: point3d` and a quaternion `orientation`. Bind a translucent game item or scene node to the ghost pose.
+
+| Interface | Behavior |
+| --- | --- |
+| `begin(pose)` | Starts recording a new attempt at time zero and keeps the previous best run available for playback. |
+| `capture(time, pose, cut)` | Appends a pose at a strictly increasing race time. Use `cut: true` for a teleport to hold the previous pose until this instant. |
+| `mark(split: RaceSplit)` | Accepts the course's `crossed` event. `gap` compares that gate and lap to the previous best, with positive seconds indicating that the current player is behind. Capture the movement before sampling the course so the finishing split falls within the last recorded interval. |
+| `seek(time)` | Reads the best run at any elapsed time, using linear position and shortest-path orientation interpolation. After the finish it holds the final pose. Check `has-pose` to show the ghost. |
+| `cancel()` and `clear()` | Cancel the current recording or clear the entire ghost state. Use `clear()` when track geometry or race rules change. |
+
+The fastest completed attempt with matching checkpoints replaces the best run. Its final pose is trimmed to the precise finish time. The recorder keeps up to `max-frames`, default 65,536. Reaching the limit cancels that recording and preserves the previous best. For disk saves, pass `snapshot() -> RaceGhostRecording` to `RaceGhostArchiveCodec.encode(track-key, recording)` from `xrack/ui/race_ghost_archive.xr`. Give each track and rules revision a distinct key. The matching `decode(track-key, tokens)` checks the format and key and returns a typed recording. Call the ghost's `restore(recording)` to check frame order, finite poses, splits and the precise finish before replacing state. A rejected import preserves the current recording and best run. The standard game-save file transports archives as JSON arrays of strings with a 1 MiB cap.
+
+Finish once and restart **Switchback Sprint** or **Rover Relay**. The blue ghost follows the best route while you play, and the HUD shows your time difference at each gate. **Best ghost** toggles its drawing. In VS Code, use **Save Game…** and **Open Game Save…** to carry the ghost across previews. The native examples accept an optional `--save-file PATH` after `bazel run //examples/relay-outpost:play_switchback_sprint --` or `bazel run //examples/relay-outpost:play_rover_relay --`. They read the prior ghost on startup and replace the file atomically when you set a new best. [Ghost component](../crates/xrack/ui/race_ghost.xr) · [2D playthrough](../examples/relay-outpost/switchback-sprint.xrtest) · [3D playthrough](../examples/relay-outpost/rover-relay.xrtest)
+
+#### RaycastVehicle3D
+
+Import `RaycastVehicle3D`, `VehicleWheel3D`, `VehicleWheelContact3D` and `VehicleStep3D` from `xrack/ui/vehicle3d.xr`. Bind `world` and the dynamic `chassis` handle. Chassis-local +Z is forward, +Y is up and +X is right. Each wheel specifies a local `mount`, `radius`, suspension `rest-length`, `spring`, `damper`, and `grip`. Use a `steering-angle` in degrees for steerable wheels and set `driven` for the wheels that respond to the accelerator. Lengths are in world units.
+
+Call `prepare(throttle, steering, brake) -> VehicleStep3D` immediately before each single `Physics3D.step(world)`. Signed throttle and steering are clamped to −1 through 1, and braking is clamped to 0 through 1. Braking takes precedence over acceleration. `drive-speed` caps the target rolling speed in world units per second. `tire-response` controls the force per unit of slip speed. Only loaded wheels generate traction, and longitudinal and lateral force share the same grip limit. A moving support contributes its point velocity. Dynamic supports receive the opposite force.
+
+`Prepared` means the wheel samples were evaluated and the forces were queued. Repeating the call for the same chassis and physics step returns `AlreadyPrepared`. Invalid wheel geometry or invalid input returns `Invalid`. `ground-mask` selects support groups. Probes follow chassis-local −Y and ignore the chassis and sensors. The wheel contact is a single ray sample, so bumps narrower than a wheel and vertical faces are resolved by the chassis collider.
+
+Read `grounded-wheels` and `contacts` for live instrumentation. Rows follow `wheels` order and retain their identities when the wheel count stays unchanged. Each row contains the sampled wheel center, contact point, normal, supporting body handle, suspension compression, normal load, steering angle and signed relative rolling speed. A body handle of zero means the wheel is airborne. The values describe the instant at which the load was prepared.
+
+Open **Rover Relay** in VS Code or run `bazel run //examples/relay-outpost:play_rover_relay`. Drive across the ramp, brake near the finish, or use **Drop test** to watch unloaded wheels regain traction. The 3D wheels and 2D suspension panel read the same contact data. [Vehicle component](../crates/xrack/ui/vehicle3d.xr) · [Rover Relay example](../examples/relay-outpost/rover-relay.xr) · [Rover playthrough](../examples/relay-outpost/rover-relay.xrtest)
+
 #### Grapple cables in 2D and 3D
 
 Import `Grapple3D`, `Grapple2D`, and `GrappleEnd` from `xrack/ui/grapple.xr`. Bind `world` and a dynamic `body`. `Grapple3D` uses world units and `Grapple2D` takes positions, lengths, and speeds in logical pixels through `PhysicsWorld2D.physics-world`.
@@ -6462,6 +6859,7 @@ The event will not be triggered until the same counterparty has passed through a
 
 - `Physics3D.contact-bodies(world, body)` returns the most recently implemented sub-step at the end of which the body is still in contact.
 - `Physics3D.contact-entered(world, body)` and `Physics3D.contact-exited(world, body)` returns the latest actual step of contact and separation. Each substep records a change by the handle, and the same congener can reoccur when re-exposed at different substeps. The advance 0 will retain the previous reports.
+- `Physics3D.contact-events(world, body)` returns the same batch as one ordered `[int]`. Positive handles are entries and negative handles are exits. Within each substep, entries precede exits and each direction is ordered by handle.
 - Deleting the exposed counterparty will immediately update the current list and report separately at the next physical step. Close the subscription or empty the world will clear the corresponding state.
 
 Exposure changes are sampled at the end of the fixed substep. Short-term impact reporting for observation within the same substep. [Example of rebound and batch step](../examples/puzzle3d/body_contacts.xr)
@@ -6980,6 +7378,8 @@ Run `bazel run --config=media //examples/sound_effect:play_acoustic_lab`, or ope
 ### MediaPlayer
 
 `MediaPlayer` Receives local files or HTTP(S) URLs. The relative path is based on the directory in which the `.xr` file of the declared control is located. `autoplay` Default is `false`, `volume` range is 0 to 1, `muted` silent. `playback-rate` Supports 0.25 to 4 times the speed, which changes the sound height. `loops` Default is 1 and set to -1 to recycle a locationable medium.
+
+The bundled media profile decodes HEVC (H.265), including 10-bit video. HLG and PQ frames are tone-mapped to sRGB for display in an XRack window. The player also applies quarter-turn rotations and mirroring from the video's display matrix, so the displayed orientation follows the camera file. [Mobile video example](../examples/mobile-video-picker/README.md)
 
 On Android and iOS, use `--config=mobile-media` to build an independent application with playable capabilities or embed SDK. The moving end follows the FFmpeg decoded, the miniaudio output and video drawing in the XRack scene. Apply the player to stop when entering the background and use `play()` to continue from the original progress when you return to the foreground. [Move-end examples and authentication commands](../examples/video/MOBILE.md)
 

@@ -1,0 +1,249 @@
+export struct RaceDriverWaypoint3D { position: point3d, speed: float }
+export struct RaceDriverWaypoint2D { position: point2d, speed: length }
+export enum RaceDriverState { Idle, Following, OffLine, Arrived }
+
+struct RaceDriverLine {
+    from: point3d, to: point3d, heading: vector3d,
+    start: float, span: float, speed: float,
+}
+struct RaceDriverProjection { distance: float, error: float, fraction: float }
+
+export component RaceDriver3D inherits Rectangle {
+    in property <float> look-ahead: 0.8;
+    in property <float> reaction-time: 0.2;
+    in property <float> line-width: 2;
+    in property <float> braking-deceleration: 3;
+    in property <float> stop-radius: 0.15;
+    in property <float> steering-angle: 32;
+
+    out property <RaceDriverState> state;
+    out property <int> segment;
+    out property <int> completed-loops;
+    out property <float> progress;
+    out property <point3d> target;
+    out property <float> target-speed;
+    out property <vector3d> direction;
+    out property <float> throttle;
+    out property <float> steering;
+    out property <float> brake: 1;
+
+    private property <[RaceDriverLine]> lines;
+    private property <[RaceDriverLine]> staged;
+    private property <RaceDriverLine> missing;
+    private property <RaceDriverWaypoint3D> missing-waypoint;
+    private property <float> path-length;
+    private property <float> staged-length;
+    private property <bool> looped;
+    private property <bool> valid;
+    private property <int> low;
+    private property <int> high;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+
+    pure function finite(position: point3d) -> bool {
+        Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
+    }
+
+    pure function delta(from: point3d, to: point3d) -> vector3d {
+        Vector3D.new(to.x - from.x, 0, to.z - from.z)
+    }
+
+    pure function unit(vector: vector3d) -> vector3d {
+        let length = Math.hypot(vector.x, vector.z);
+        root.positive(length) ? Vector3D.new(vector.x / length, 0, vector.z / length) : root.zero
+    }
+
+    pure function at(index: int) -> RaceDriverLine { Model.at(root.lines, index, root.missing) }
+
+    pure function point(line: RaceDriverLine, fraction: float) -> point3d {
+        let t = Math.clamp(fraction, 0, 1);
+        Point3D.new(line.from.x * (1 - t) + line.to.x * t, line.from.y * (1 - t) + line.to.y * t,
+            line.from.z * (1 - t) + line.to.z * t)
+    }
+
+    pure function project(line: RaceDriverLine, position: point3d) -> RaceDriverProjection {
+        let fraction = Math.clamp(Vector3D.dot(root.delta(line.from, position), line.heading) / line.span, 0, 1);
+        let offset = root.delta(root.point(line, fraction), position);
+        RaceDriverProjection {
+            distance: line.start + fraction * line.span, error: Math.hypot(offset.x, offset.z), fraction: fraction,
+        }
+    }
+
+    callback configure(points: [RaceDriverWaypoint3D], looped: bool) -> bool => {
+        let count = Model.count(points);
+        root.valid = count >= (looped ? 3 : 2) && count <= 4096;
+        root.staged-length = 0;
+        if root.valid {
+            for index in (looped ? count : count - 1) {
+                if root.valid {
+                    let left = Model.at(points, index, root.missing-waypoint);
+                    let right = Model.at(points, (index + 1) % count, root.missing-waypoint);
+                    let offset = root.delta(left.position, right.position);
+                    let span = Math.hypot(offset.x, offset.z);
+                    let end = root.staged-length + span;
+                    root.valid = root.finite(left.position) && root.finite(right.position)
+                        && root.positive(left.speed) && root.positive(right.speed)
+                        && root.positive(span) && Math.is-finite(end) && end > root.staged-length;
+                    if root.valid {
+                        Model.append(root.staged, RaceDriverLine { from: left.position, to: right.position,
+                            heading: root.unit(offset), start: root.staged-length, span: span, speed: left.speed });
+                        root.staged-length = end;
+                    }
+                }
+            }
+            if root.valid {
+                root.path-length = root.staged-length;
+                root.lines = root.staged;
+                root.looped = looped;
+                root.reset(0);
+            }
+            root.staged = [];
+        }
+        root.valid
+    }
+
+    callback hold(state: RaceDriverState) => {
+        root.state = state;
+        root.target-speed = 0;
+        root.direction = root.zero;
+        root.throttle = 0;
+        root.steering = 0;
+        root.brake = 1;
+    }
+
+    callback reset(segment: int) -> bool => {
+        let accepted = segment >= 0 && segment < Model.count(root.lines);
+        if accepted {
+            let line = root.at(segment);
+            root.completed-loops = 0;
+            root.segment = segment;
+            root.progress = line.start / root.path-length;
+            root.target = line.from;
+            root.hold(RaceDriverState::Idle);
+        }
+        accepted
+    }
+
+    callback aim(distance: float) -> point3d => {
+        let ready = root.path-length > 0 && Math.is-finite(distance);
+        if ready {
+            root.low = 0;
+            root.high = Model.count(root.lines) - 1;
+            for iteration in 12 {
+                if root.high > root.low {
+                    let center = root.low + (root.high - root.low + 1) / 2;
+                    let candidate = root.at(center);
+                    if candidate.start <= distance { root.low = center; }
+                    else { root.high = center - 1; }
+                }
+            }
+        }
+        let line = root.at(root.low);
+        ready ? root.point(line, (distance - line.start) / line.span) : root.target
+    }
+
+    callback update(position: point3d, forward: vector3d, speed: float) -> bool => {
+        let heading = root.unit(forward);
+        let accepted = root.path-length > 0 && root.finite(position) && heading != root.zero
+            && Math.is-finite(speed) && speed >= 0 && root.positive(root.line-width)
+            && root.positive(root.braking-deceleration) && root.positive(root.stop-radius)
+            && root.positive(root.look-ahead) && Math.is-finite(root.reaction-time) && root.reaction-time >= 0
+            && root.positive(root.steering-angle) && root.steering-angle <= 90;
+        if accepted {
+            let count = Model.count(root.lines);
+            let current = root.at(root.segment);
+            let candidate-index = (root.segment + 1) % count;
+            let candidate = root.at(candidate-index);
+            let here = root.project(current, position);
+            let there = root.project(candidate, position);
+            let switch = (root.looped || candidate-index != 0) && there.error <= root.line-width
+                && (here.fraction == 1 && there.error <= here.error
+                    || here.fraction >= 0.8 && there.fraction > 0 && there.error < here.error);
+            if switch {
+                if candidate-index == 0 && root.completed-loops < 9223372036854775807 { root.completed-loops += 1; }
+                root.segment = candidate-index;
+            }
+            let line = switch ? candidate : current;
+            let on-line = switch ? there : here;
+            if !Math.is-finite(on-line.error) || on-line.error > root.line-width {
+                root.hold(RaceDriverState::OffLine);
+            } else {
+                root.progress = on-line.distance / root.path-length;
+                let lead = Math.min(root.path-length, root.look-ahead + speed * root.reaction-time);
+                let remaining = root.path-length - on-line.distance;
+                let crossing = root.looped && lead > remaining;
+                let distance = crossing ? lead - remaining : on-line.distance + Math.min(lead, remaining);
+                root.target = root.aim(distance);
+                let aim = root.unit(root.delta(position, root.target));
+                root.direction = aim == root.zero ? line.heading : aim;
+                let alignment = Vector3D.dot(heading, root.direction);
+                let angle = Math.to-degrees(Math.atan2(heading.z * root.direction.x - heading.x * root.direction.z, alignment));
+                let next-index = (root.segment + 1) % count;
+                let next = root.at(next-index);
+                let terminal = !root.looped && next-index == 0;
+                let at-end = terminal && remaining <= root.stop-radius;
+                let corner = Math.clamp((1 + Vector3D.dot(line.heading, next.heading)) / 2, 0.2, 1);
+                let exit-speed = terminal ? 0 : Math.min(line.speed, next.speed) * corner;
+                let to-turn = Math.max(0, line.start + line.span - on-line.distance);
+                let curve-speed = at-end ? 0 : Math.sqrt(exit-speed * exit-speed + 2 * root.braking-deceleration * to-turn);
+                root.target-speed = Math.min(line.speed, curve-speed) * Math.clamp((alignment + 1) / 2, 0.25, 1);
+                let error = (root.target-speed - speed) / Math.max(0.001, line.speed * 0.45);
+                root.steering = Math.clamp(angle / root.steering-angle, -1, 1);
+                root.throttle = at-end || error < 0 ? 0 : Math.clamp(0.4 + error, 0, 1);
+                root.brake = at-end ? 1 : Math.clamp(-error, 0, 1);
+                root.state = RaceDriverState::Following;
+                if at-end && speed <= 0.04 * line.speed { root.hold(RaceDriverState::Arrived); }
+            }
+        } else { root.hold(RaceDriverState::Idle); }
+        accepted
+    }
+}
+
+export component RaceDriver2D inherits Rectangle {
+    in property <length> look-ahead: 22px;
+    in property <float> reaction-time: 0.1;
+    in property <length> line-width: 48px;
+    in property <length> braking-deceleration: 620px;
+    in property <length> stop-radius: 3px;
+
+    out property <RaceDriverState> state <- driver.state;
+    out property <int> segment <- driver.segment;
+    out property <int> completed-loops <- driver.completed-loops;
+    out property <float> progress <- driver.progress;
+    out property <point2d> target <- Point2D.new(driver.target.x * 1px, driver.target.z * 1px);
+    out property <length> target-speed <- driver.target-speed * 1px;
+    out property <vector2d> direction <- Vector2D.new(driver.direction.x * 1px, driver.direction.z * 1px);
+    out property <float> brake <- driver.brake;
+
+    private property <[RaceDriverWaypoint3D]> staged;
+
+    visible: false;
+
+    driver := RaceDriver3D {
+        look-ahead <- root.look-ahead / 1px; reaction-time <- root.reaction-time;
+        line-width <- root.line-width / 1px; stop-radius <- root.stop-radius / 1px;
+        braking-deceleration <- root.braking-deceleration / 1px;
+    }
+
+    pure function spatial(position: point2d) -> point3d { Point3D.new(position.x / 1px, 0, position.y / 1px) }
+
+    callback configure(points: [RaceDriverWaypoint2D], looped: bool) -> bool => {
+        for point in points {
+            Model.append(root.staged, RaceDriverWaypoint3D {
+                position: root.spatial(point.position), speed: point.speed / 1px,
+            });
+        }
+        let accepted = driver.configure(root.staged, looped);
+        root.staged = [];
+        accepted
+    }
+
+    callback reset(segment: int) -> bool => { driver.reset(segment) }
+
+    callback update(position: point2d, forward: vector2d, speed: length) -> bool => {
+        driver.update(root.spatial(position), Vector3D.new(forward.x / 1px, 0, forward.y / 1px), speed / 1px)
+    }
+}

@@ -46,6 +46,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     private val motionSensors by lazy { XRackMotionSensors(this, lifecycle) }
     private var contactPicker: Pair<Long, Job>? = null
+    private var barcodeScanner: Pair<Long, Job>? = null
+    private var dateTimePicker: Pair<Long, Job>? = null
     private var pending = 0L
     private var pickingDocuments = false
     private var requestingPermission = false
@@ -92,6 +94,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private external fun publishXrackPower(token: Long, lowPowerMode: Boolean, thermalState: Int)
     private external fun publishXrackMotion(token: Long, time: Double, x: Double, y: Double, z: Double)
     private external fun finishXrackContact(token: Long, name: String?, value: String?, error: String?)
+    private external fun finishXrackBarcode(token: Long, format: String?, text: String?, error: String?)
+    private external fun finishXrackDateTime(token: Long, value: Int, error: String?)
     private external fun finishXrackSpeech(token: Long, completed: Boolean, error: String?)
     private external fun finishXrackMotion(token: Long, error: String?)
     external fun editText(
@@ -223,6 +227,36 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private fun copyXrackOpenedContent(intent: Intent, directory: String, maxTotalBytes: Long): Array<String?> {
         val content = XRackOpenedDocuments.copySharedInto(this, intent, File(directory), maxTotalBytes)
         return (listOf(content.text) + content.files.map { it.absolutePath }).toTypedArray()
+    }
+
+    private fun saveXrackOpenedContent(intent: Intent, maxTotalBytes: Long): String =
+        XRackShareInbox(this).acceptOnWorker(intent, maxTotalBytes)
+
+    private fun enqueueXrackDownload(url: String, title: String?): Long =
+        XRackDownloads(this).enqueueOnWorker(android.net.Uri.parse(url), title)
+
+    private fun removeXrackDownload(id: Long): Boolean = XRackDownloads(this).removeOnWorker(id)
+
+    private fun queryXrackDownload(id: Long, fields: LongArray): String? {
+        val status = XRackDownloads(this).statusOnWorker(id) ?: return null
+        fields[0] = when (status.state) {
+            XRackDownloadState.Queued -> 1L
+            XRackDownloadState.Running -> 2L
+            XRackDownloadState.Completed -> 3L
+            XRackDownloadState.Failed -> 4L
+        }
+        fields[1] = status.receivedBytes
+        fields[2] = status.totalBytes ?: -1L
+        fields[3] = status.errorCode?.toLong() ?: 0L
+        return status.file?.absolutePath
+    }
+
+    private fun replaceXrackAppShortcuts(fields: Array<String?>): Boolean {
+        require(fields.size % 4 == 0) { "Invalid shortcut fields." }
+        val actions = fields.asList().chunked(4).map { (id, title, route, subtitle) ->
+            XRackAppShortcut(requireNotNull(id), requireNotNull(title), requireNotNull(route), subtitle)
+        }
+        return XRackAppShortcuts.replaceOnWorker(this, componentName, actions)
     }
 
     private fun copyXrackFolders(locations: Array<String>, directory: String): Array<String> =
@@ -615,6 +649,20 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         XRackDocumentDirectory.checkPersistedDirectory(this, location, writable)
     }
 
+    private fun describeOpenDocument(location: String, writable: Boolean, persisted: Boolean): String =
+        XRackOpenDocument.open(this, location, writable, persisted).name
+
+    private fun readOpenDocument(location: String, maxBytes: Int): ByteArray =
+        XRackOpenDocument.open(this, location, writable = false, persisted = false).readBytes(maxBytes)
+
+    private fun replaceOpenDocument(location: String, contents: ByteArray) =
+        XRackOpenDocument.open(this, location, writable = true, persisted = false).replaceBytes(contents)
+
+    private fun retainOpenDocument(location: String, writable: Boolean) =
+        XRackOpenDocument.retain(this, location, writable)
+
+    private fun forgetOpenDocument(location: String) = XRackOpenDocument.forget(this, location)
+
     private fun showXrackContactPicker(token: Long, field: Int) {
         runOnUiThread {
             if (isFinishing || isDestroyed || contactPicker != null) {
@@ -670,8 +718,22 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             copyWithinBudget(input, output, budget, "The media selection exceeds the requested byte limit.")
         }
 
-    private fun showCamera(token: Long, directory: String) {
+    private fun showCamera(token: Long, directory: String, maxSeconds: Int, maxBytes: Long) {
         startDialog(token) {
+            if (maxSeconds > 0) {
+                lifecycleScope.launch {
+                    try {
+                        val output = XRackCamera.recordVideoToDirectory(this@XRackActivity, directory, maxSeconds, maxBytes)
+                        complete(token, if (output != null) 2 else 0, "")
+                    } catch (failure: CancellationException) {
+                        complete(token, 0, "")
+                        throw failure
+                    } catch (failure: Exception) {
+                        complete(token, -1, failure.message ?: "Android could not record a video.")
+                    }
+                }
+                return@startDialog
+            }
             val output = XRackCameraProvider.output(this, directory)
             cameraOutput = output
             if (!XRackCameraProvider.launch(this, TAKE_PHOTO, output)) {
@@ -705,19 +767,120 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private fun decodeXrackBarcodes(path: String): Array<String> =
         XRackBarcodeReader.readImage(File(path)).flatMap { listOf(it.format.value, it.text) }.toTypedArray()
 
-    private fun savePhotoToLibrary(token: Long, path: String) {
+    private fun showXrackBarcodeScanner(token: Long) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || pending != 0L || barcodeScanner != null) {
+                finishXrackBarcode(token, null, null, "The barcode scanner requires an idle Activity.")
+                return@runOnUiThread
+            }
+            val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val code = XRackBarcodeReader.scan(this@XRackActivity)
+                    finishXrackBarcode(token, code?.format?.value, code?.text, null)
+                } catch (error: CancellationException) {
+                    finishXrackBarcode(token, null, null, null)
+                    throw error
+                } catch (error: Exception) {
+                    finishXrackBarcode(token, null, null, error.message ?: "Android could not scan a barcode.")
+                } finally {
+                    if (barcodeScanner?.first == token) barcodeScanner = null
+                }
+            }
+            barcodeScanner = token to job
+            job.start()
+        }
+    }
+
+    private fun cancelXrackBarcodeScanner(token: Long) {
+        runOnUiThread {
+            val current = barcodeScanner ?: return@runOnUiThread
+            if (current.first == token) current.second.cancel()
+        }
+    }
+
+    private fun showXrackDateTimePicker(token: Long, mode: Int, initial: Int, minimum: Int, maximum: Int) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || pending != 0L || dateTimePicker != null) {
+                finishXrackDateTime(token, -1, "The date and time picker requires an idle Activity.")
+                return@runOnUiThread
+            }
+            val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val value = XRackDateTimePicker.pick(this@XRackActivity, mode, initial, minimum, maximum)
+                    finishXrackDateTime(token, value ?: -1, null)
+                } catch (error: CancellationException) {
+                    finishXrackDateTime(token, -1, null)
+                    throw error
+                } catch (error: Exception) {
+                    finishXrackDateTime(token, -1, error.message ?: "Android could not open the picker.")
+                } finally {
+                    if (dateTimePicker?.first == token) dateTimePicker = null
+                }
+            }
+            dateTimePicker = token to job
+            job.start()
+        }
+    }
+
+    private fun cancelXrackDateTimePicker(token: Long) {
+        runOnUiThread {
+            val current = dateTimePicker ?: return@runOnUiThread
+            if (current.first == token) current.second.cancel()
+        }
+    }
+
+    private fun saveMediaToLibrary(token: Long, path: String, video: Boolean) {
         startDialog(token) {
             lifecycleScope.launch {
                 try {
-                    XRackPhotoLibrary.saveImage(this@XRackActivity, File(path))
+                    val file = File(path)
+                    if (video) {
+                        XRackPhotoLibrary.saveVideo(this@XRackActivity, file)
+                    } else {
+                        XRackPhotoLibrary.saveImage(this@XRackActivity, file)
+                    }
                     complete(token, 2, "")
                 } catch (failure: CancellationException) {
                     complete(token, 0, "")
                     throw failure
                 } catch (failure: Exception) {
-                    complete(token, -1, failure.message ?: "Android could not save the photo.")
+                    complete(token, -1, failure.message ?: "Android could not save the media file.")
                 }
             }
+        }
+    }
+
+    private fun printXrackPdf(token: Long, path: String, title: String) {
+        startDialog(token) {
+            lifecycleScope.launch {
+                try {
+                    val accepted = XRackPdfPrinting.print(this@XRackActivity, File(path), title)
+                    complete(token, if (accepted) 2 else 0, "")
+                } catch (error: CancellationException) {
+                    complete(token, 0, "")
+                    throw error
+                } catch (error: Exception) {
+                    complete(token, -1, error.message ?: "Android could not print the PDF.")
+                }
+            }
+        }
+    }
+
+    private fun previewXrackFile(token: Long, target: Intent) {
+        startDialog(token) {
+            val opened = XRackDocumentPreview.openPrepared(this, target)
+            complete(token, if (opened) 2 else 0, "")
+        }
+    }
+
+    private fun editXrackCalendarEvent(
+        token: Long, title: String, location: String, notes: String,
+        start: Long, end: Long, allDay: Boolean,
+    ) {
+        startDialog(token) {
+            val draft = XRackCalendarEvent(title, location, notes, start, end, allDay)
+            val opened = XRackCalendar.editEvent(this, draft)
+            complete(token, if (opened) 2 else 0, "")
         }
     }
 

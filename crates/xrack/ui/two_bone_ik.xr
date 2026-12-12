@@ -1,0 +1,156 @@
+export struct TwoBonePose3D {
+    valid: bool, reached: bool, joint: point3d, end: point3d,
+    upper-orientation: quaternion3d, lower-orientation: quaternion3d,
+}
+
+export struct TwoBonePose2D {
+    valid: bool, reached: bool, joint: point2d, end: point2d, upper-angle: float, lower-angle: float,
+}
+
+export struct TwoBoneRotationOverride3D { node: string, rotation: quaternion3d }
+
+export component TwoBoneIK3D inherits Rectangle {
+    in property <point3d> anchor;
+    in property <point3d> target: Point3D.new(1, 0, 0);
+    in property <float> upper-length: 1;
+    in property <float> lower-length: 1;
+    in property <vector3d> bend-direction: Vector3D.new(0, 1, 0);
+    in property <string> upper-node;
+    in property <string> lower-node;
+
+    out property <TwoBonePose3D> pose <- root.solve();
+    out property <[TwoBoneRotationOverride3D]> overrides <- root.pose.valid
+        && root.upper-node != "" && root.lower-node != "" && root.upper-node != root.lower-node
+        ? [
+            TwoBoneRotationOverride3D { node: root.upper-node, rotation: root.pose.upper-orientation },
+            TwoBoneRotationOverride3D {
+                node: root.lower-node,
+                rotation: Quaternion3D.compose(root.pose.lower-orientation,
+                    Quaternion3D.inverse(root.pose.upper-orientation)),
+            },
+        ] : root.no-overrides;
+
+    private property <TwoBonePose3D> invalid;
+    private property <[TwoBoneRotationOverride3D]> no-overrides;
+
+    visible: false;
+
+    pure function magnitude(axis: vector3d) -> float {
+        Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
+    }
+
+    pure function unit(axis: vector3d, size: float) -> vector3d {
+        Vector3D.new(axis.x / size, axis.y / size, axis.z / size)
+    }
+
+    pure function reject(axis: vector3d, normal: vector3d) -> vector3d {
+        let along = Vector3D.dot(axis, normal);
+        Vector3D.new(axis.x - normal.x * along, axis.y - normal.y * along, axis.z - normal.z * along)
+    }
+
+    pure function bend(aim: vector3d) -> vector3d {
+        let pole-size = root.magnitude(root.bend-direction);
+        let seed = Math.abs(aim.y) < 0.9 ? Vector3D.new(0, 1, 0) : Vector3D.new(1, 0, 0);
+        let pole = pole-size > 0 ? root.unit(root.bend-direction, pole-size) : seed;
+        let projected = root.reject(pole, aim);
+        let preferred = root.magnitude(projected) > 0.000000001 ? projected : root.reject(seed, aim);
+        root.unit(preferred, root.magnitude(preferred))
+    }
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function offset(direction: vector3d, distance: float) -> point3d {
+        Point3D.new(root.anchor.x + direction.x * distance, root.anchor.y + direction.y * distance,
+            root.anchor.z + direction.z * distance)
+    }
+
+    pure function solve-chain(aim: vector3d, distance: float, scale: float) -> TwoBonePose3D {
+        let upper = root.upper-length / scale;
+        let lower = root.lower-length / scale;
+        let requested = distance / scale;
+        let min-reach = Math.abs(upper - lower);
+        let max-reach = upper + lower;
+        let reach = Math.clamp(requested, min-reach, max-reach);
+        // Solve in units of the longer bone so squaring a scene length stays well conditioned.
+        let along = reach == 0 ? 0 : reach == max-reach ? upper
+            : reach == min-reach ? (upper >= lower ? upper : -upper)
+            : Math.clamp((reach + (upper - lower) * (upper + lower) / reach) / 2, -upper, upper);
+        let across = Math.sqrt(Math.max(0, (upper - along) * (upper + along)));
+        let bend = root.bend(aim);
+        let joint-vector = Vector3D.new(aim.x * along + bend.x * across,
+            aim.y * along + bend.y * across, aim.z * along + bend.z * across);
+        let lower-vector = Vector3D.new(aim.x * reach - joint-vector.x,
+            aim.y * reach - joint-vector.y, aim.z * reach - joint-vector.z);
+        let reached = requested >= min-reach && requested <= max-reach;
+        let joint = root.offset(joint-vector, scale);
+        let end = reached ? root.target : root.offset(aim, reach * scale);
+        let normal = Vector3D.cross(aim, bend);
+        root.finite(joint) && root.finite(end) && root.magnitude(joint-vector) > 0
+            && root.magnitude(lower-vector) > 0 ? TwoBonePose3D {
+                valid: true, reached: reached, joint: joint, end: end,
+                upper-orientation: Quaternion3D.look-rotation(joint-vector, normal),
+                lower-orientation: Quaternion3D.look-rotation(lower-vector, normal),
+            } : root.invalid
+    }
+
+    pure function solve() -> TwoBonePose3D {
+        let delta = Vector3D.new(root.target.x - root.anchor.x, root.target.y - root.anchor.y,
+            root.target.z - root.anchor.z);
+        let distance = root.magnitude(delta);
+        let aim = distance > 0 && Math.is-finite(distance) ? root.unit(delta, distance) : Vector3D.new(1, 0, 0);
+        let valid = root.upper-length > 0 && Math.is-finite(root.upper-length)
+            && root.lower-length > 0 && Math.is-finite(root.lower-length) && Math.is-finite(distance)
+            && Math.is-finite(root.magnitude(root.bend-direction));
+        valid ? root.solve-chain(aim, distance, Math.max(root.upper-length, root.lower-length)) : root.invalid
+    }
+}
+
+export component TwoBoneIK2D inherits Rectangle {
+    in property <point2d> anchor;
+    in property <point2d> target: Point2D.new(1px, 0px);
+    in property <length> upper-length: 1px;
+    in property <length> lower-length: 1px;
+    in property <bool> clockwise: true;
+
+    out property <TwoBonePose2D> pose <- root.project(solver.pose);
+
+    private property <TwoBonePose2D> invalid;
+
+    visible: false;
+
+    solver := TwoBoneIK3D {
+        anchor <- root.lift(root.anchor);
+        target <- root.lift(root.target);
+        upper-length <- root.upper-length / 1px;
+        lower-length <- root.lower-length / 1px;
+        bend-direction <- root.bend();
+    }
+
+    pure function lift(point: point2d) -> point3d {
+        Point3D.new(point.x / 1px, point.y / 1px, 0)
+    }
+
+    pure function bend() -> vector3d {
+        let x = (root.target.x - root.anchor.x) / 1px;
+        let y = (root.target.y - root.anchor.y) / 1px;
+        let side = root.clockwise ? 1 : -1;
+        Vector3D.new(-y * side, x == 0 && y == 0 ? side : x * side, 0)
+    }
+
+    pure function bone-angle(orientation: quaternion3d) -> float {
+        let direction = Quaternion3D.rotate(orientation, Vector3D.new(0, 0, -1));
+        Math.to-degrees(Math.atan2(direction.y, direction.x))
+    }
+
+    pure function project(pose: TwoBonePose3D) -> TwoBonePose2D {
+        pose.valid ? TwoBonePose2D {
+            valid: true, reached: pose.reached,
+            joint: Point2D.new(pose.joint.x * 1px, pose.joint.y * 1px),
+            end: Point2D.new(pose.end.x * 1px, pose.end.y * 1px),
+            upper-angle: root.bone-angle(pose.upper-orientation),
+            lower-angle: root.bone-angle(pose.lower-orientation),
+        } : root.invalid
+    }
+}

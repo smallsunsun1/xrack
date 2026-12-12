@@ -86,6 +86,16 @@
           "light": "./media/file-light.svg",
           "dark": "./media/file-dark.svg"
         }
+      },
+      {
+        "id": "json",
+        "extensions": [".xrtest"]
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "*.xrtest",
+        "url": "./schemas/xrtest.schema.json"
       }
     ],
     "grammars": [
@@ -101,6 +111,10 @@
       }
     ],
     "commands": [
+      {
+        "command": "xrack.createGameProject",
+        "title": "XRack: Create 2D/3D Game Project…"
+      },
       {
         "command": "xrack.importTiledStage",
         "title": "XRack: Import Tiled Stage…"
@@ -123,7 +137,8 @@
       },
       {
         "command": "xrack.runUiTest",
-        "title": "XRack: Run UI Test"
+        "title": "XRack: Run UI Test",
+        "icon": "$(beaker)"
       },
       {
         "command": "xrack.debugPreview",
@@ -152,6 +167,11 @@
         {
           "command": "xrack.openStageGrid",
           "when": "resourceScheme == file && editorLangId == xrack-stage",
+          "group": "navigation"
+        },
+        {
+          "command": "xrack.runUiTest",
+          "when": "resourceScheme == file && resourceExtname == .xrtest",
           "group": "navigation"
         }
       ]

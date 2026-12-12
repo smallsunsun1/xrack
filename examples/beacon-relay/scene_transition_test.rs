@@ -1,4 +1,5 @@
 use fade_relay_ui::FadeRelay;
+use std::{path::PathBuf, process::Command};
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::Value;
 use xrack_testing::{Size, UiDriver};
@@ -21,7 +22,7 @@ impl Both {
         live.set("automatic", false.into())?;
         let mut native = FadeRelay::new();
         native.set_automatic(false);
-        let size = Size::new(710.0, 403.0);
+        let size = Size::new(710.0, 449.0);
         Ok(Self {
             native: UiDriver::headless(native, size),
             live: UiDriver::headless(live, size),
@@ -36,6 +37,7 @@ impl Both {
             ("opacity-level", native.get_opacity_level().into()),
             ("phase-name", Value::String(native.get_phase_name().into())),
             ("room", Value::String(native.get_room().into())),
+            ("entrance", native.get_entrance().into()),
             ("room-ticket", native.get_room_ticket().into()),
             ("load-requests", native.get_load_requests().into()),
             ("scene-commits", native.get_scene_commits().into()),
@@ -49,6 +51,7 @@ impl Both {
                 Value::String(native.get_last_result().into()),
             ),
             ("held-under-cover", native.get_held_under_cover().into()),
+            ("saved-ready", native.get_saved_ready().into()),
         ] {
             assert_eq!(live.get(key)?, value, "{key}");
         }
@@ -115,6 +118,51 @@ impl Both {
             }
         }
         Err("loader work did not settle".into())
+    }
+
+    fn finish(&mut self) -> TestResult {
+        self.tick(1.0)?;
+        self.construct()?;
+        self.tick(1.0)
+    }
+
+    fn travel(&mut self, room: &str) -> TestResult {
+        assert!(self.go(room)? > 0);
+        self.finish()?;
+        assert_eq!(self.native.component().get_room(), room);
+        Ok(())
+    }
+
+    fn save(&mut self) -> TestResult<Vec<String>> {
+        let mut saved = Vec::new();
+        self.native.update(|ui| saved = ui.invoke_save_state());
+        assert!(!saved.is_empty());
+        assert_eq!(
+            self.live.component().invoke("save-state", &[])?,
+            Some(Value::StringList(saved.clone()))
+        );
+        Ok(saved)
+    }
+
+    fn load(&mut self, tokens: Vec<String>) -> TestResult<i64> {
+        let mut ticket = 0;
+        self.native
+            .update(|ui| ticket = ui.invoke_load_state(tokens.clone()));
+        let mut result = None;
+        self.live
+            .update(|ui| result = Some(ui.invoke("load-state", &[Value::StringList(tokens)])));
+        assert_eq!(result.ok_or("missing load result")??, Some(ticket.into()));
+        self.check()?;
+        Ok(ticket)
+    }
+
+    fn reject_arrival(&mut self, reject: bool) -> TestResult {
+        self.native.update(|ui| ui.set_reject_arrival(reject));
+        let mut result = None;
+        self.live
+            .update(|ui| result = Some(ui.set("reject-arrival", reject.into())));
+        result.ok_or("missing apply setting")??;
+        self.check()
     }
 }
 
@@ -200,5 +248,122 @@ fn cancel_failure_and_timeout_hold_the_instance_and_reject_stale_replies() -> Te
     both.tick(1.0)?;
     assert_eq!(both.native.component().get_room(), "ridge");
     assert_eq!(both.native.component().get_ridges(), 1);
+    Ok(())
+}
+
+#[test]
+fn visiting_rooms_again_rebuilds_their_loaders_and_restores_each_rooms_state() -> TestResult {
+    let mut both = Both::open()?;
+    both.travel("dock")?;
+    both.click("charge-panel")?;
+    both.click("charge-panel")?;
+    both.travel("ridge")?;
+    assert_eq!(both.native.component().get_entrance(), "dock bridge");
+    both.click("signal-panel")?;
+
+    both.travel("dock")?;
+    assert_eq!(both.native.component().get_entrance(), "ridge stair");
+    assert_eq!(both.native.component().get_docks(), 2);
+    assert_eq!(both.native.component().get_dock_charge(), 2);
+    both.click("charge-panel")?;
+    both.travel("ridge")?;
+    assert_eq!(both.native.component().get_ridges(), 2);
+    assert_eq!(both.native.component().get_ridge_signal(), 1);
+    both.travel("dock")?;
+    assert_eq!(both.native.component().get_dock_charge(), 3);
+    Ok(())
+}
+
+#[test]
+fn rejected_archive_switch_preserves_live_and_cached_state_then_restores_in_place() -> TestResult {
+    let mut both = Both::open()?;
+    both.travel("dock")?;
+    both.click("charge-panel")?;
+    both.travel("ridge")?;
+    both.click("signal-panel")?;
+    both.click("save-button")?;
+    let saved = both.save()?;
+    let mut invalid = saved.clone();
+    let index = invalid
+        .iter()
+        .position(|token| token == "dock")
+        .ok_or("missing inactive room")?;
+    invalid[index + 2] = "-1".into();
+    assert_eq!(both.load(invalid)?, 0);
+
+    both.click("signal-panel")?;
+    both.travel("dock")?;
+    both.click("charge-panel")?;
+    both.reject_arrival(true)?;
+    let room_ticket = both.native.component().get_room_ticket();
+    let rejected = both.load(saved.clone())?;
+    assert!(rejected > 0);
+    both.finish()?;
+    assert_eq!(both.native.component().get_room_ticket(), room_ticket);
+    assert_eq!(both.native.component().get_room(), "dock");
+    assert_eq!(both.native.component().get_dock_charge(), 2);
+    assert_eq!(both.native.component().get_last_result(), "Scene rejected");
+    both.reply("confirm", rejected, false)?;
+
+    both.reject_arrival(false)?;
+    both.travel("ridge")?;
+    assert_eq!(both.native.component().get_ridge_signal(), 2);
+    let mounts = both.native.component().get_ridges();
+    both.click("restore-button")?;
+    both.finish()?;
+    assert_eq!(both.native.component().get_ridges(), mounts);
+    assert_eq!(both.native.component().get_ridge_signal(), 1);
+    both.travel("dock")?;
+    assert_eq!(both.native.component().get_dock_charge(), 1);
+    Ok(())
+}
+
+#[test]
+fn room_archive_worker() -> TestResult {
+    let Some(path) = std::env::var_os("XRACK_ROOM_ARCHIVE_PATH").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let mut both = Both::open()?;
+    match std::env::var("XRACK_ROOM_ARCHIVE_PHASE")?.as_str() {
+        "write" => {
+            both.travel("dock")?;
+            both.click("charge-panel")?;
+            both.click("charge-panel")?;
+            both.travel("ridge")?;
+            both.click("signal-panel")?;
+            checkpoint_storage::write(&path, &both.save()?)?;
+        }
+        "read" => {
+            assert!(both.load(checkpoint_storage::read(&path)?)? > 0);
+            both.finish()?;
+            assert_eq!(both.native.component().get_room(), "ridge");
+            assert_eq!(both.native.component().get_entrance(), "dock bridge");
+            assert_eq!(both.native.component().get_ridge_signal(), 1);
+            both.travel("dock")?;
+            assert_eq!(both.native.component().get_dock_charge(), 2);
+        }
+        phase => return Err(format!("unknown archive worker phase {phase}").into()),
+    }
+    Ok(())
+}
+
+#[test]
+fn room_archive_restores_active_and_inactive_rooms_in_a_fresh_process() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("rooms.json");
+    let test_executable = std::env::current_exe()?;
+    for phase in ["write", "read"] {
+        let result = Command::new(&test_executable)
+            .args(["--exact", "room_archive_worker"])
+            .env("XRACK_ROOM_ARCHIVE_PATH", &path)
+            .env("XRACK_ROOM_ARCHIVE_PHASE", phase)
+            .output()?;
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{phase}: {}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+    }
     Ok(())
 }

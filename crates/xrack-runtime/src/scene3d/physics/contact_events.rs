@@ -20,8 +20,7 @@ struct BodyContacts {
     declarative: bool,
     touching: Vec<i64>,
     scratch: Vec<i64>,
-    entered: Vec<i64>,
-    exited: Vec<i64>,
+    events: Vec<i64>,
     removed: Vec<i64>,
 }
 
@@ -52,30 +51,50 @@ impl PhysicsWorld3D {
 
     /// Read the other solid bodies touching this body after the last completed substep.
     pub fn contact_bodies(&self, body: i64) -> Vec<i64> {
-        self.read_contact_events(body, |state| &state.touching)
+        self.read_contact_events(body, |state| state.touching.clone())
     }
 
     /// Read solid bodies that began touching during the latest nonempty step batch.
     pub fn contact_entered(&self, body: i64) -> Vec<i64> {
-        self.read_contact_events(body, |state| &state.entered)
+        self.read_contact_events(body, |state| {
+            state
+                .events
+                .iter()
+                .copied()
+                .filter(|event| *event > 0)
+                .collect()
+        })
     }
 
     /// Read solid bodies that stopped touching during the latest nonempty step batch.
     pub fn contact_exited(&self, body: i64) -> Vec<i64> {
-        self.read_contact_events(body, |state| &state.exited)
+        self.read_contact_events(body, |state| {
+            state
+                .events
+                .iter()
+                .copied()
+                .filter(|event| *event < 0)
+                .map(|event| -event)
+                .collect()
+        })
+    }
+
+    /// Read contact transitions in batch order, with positive entries and negative exits.
+    pub fn contact_events(&self, body: i64) -> Vec<i64> {
+        self.read_contact_events(body, |state| state.events.clone())
     }
 
     fn read_contact_events(
         &self,
         body: i64,
-        select: impl FnOnce(&BodyContacts) -> &[i64],
+        select: impl FnOnce(&BodyContacts) -> Vec<i64>,
     ) -> Vec<i64> {
         let read = || {
             let world = self.0.as_ref()?;
             world.contact_events_changed.track();
             let simulation = world.state.try_borrow().ok()?;
             let events = simulation.contact_events.receivers.get(&body)?;
-            Some(select(events).to_vec())
+            Some(select(events))
         };
         read().unwrap_or_default()
     }
@@ -88,16 +107,16 @@ impl ContactEvents {
 
     pub(super) fn begin_batch(&mut self, transitions: &mut TransitionEvents) {
         for (&body, state) in &mut self.receivers {
-            self.changed |=
-                !state.entered.is_empty() || !state.exited.is_empty() || !state.removed.is_empty();
-            state.entered.clear();
-            state.exited.clear();
+            self.changed |= !state.events.is_empty() || !state.removed.is_empty();
+            state.events.clear();
             if state.declarative {
                 for &other in &state.removed {
                     transitions.report(body, other, Transition::ContactExited);
                 }
             }
-            state.exited.append(&mut state.removed);
+            state
+                .events
+                .extend(state.removed.drain(..).map(|other| -other));
         }
     }
 
@@ -213,28 +232,33 @@ impl ContactEvents {
             state.scratch.sort_unstable();
             state.scratch.dedup();
             if state.touching != state.scratch {
-                let entered = state.entered.len();
-                let exited = state.exited.len();
-                state.entered.extend(
+                let start = state.events.len();
+                state.events.extend(
                     state
                         .scratch
                         .iter()
                         .copied()
                         .filter(|body| state.touching.binary_search(body).is_err()),
                 );
-                state.exited.extend(
+                state.events.extend(
                     state
                         .touching
                         .iter()
                         .copied()
-                        .filter(|body| state.scratch.binary_search(body).is_err()),
+                        .filter(|body| state.scratch.binary_search(body).is_err())
+                        .map(|body| -body),
                 );
                 if state.declarative {
-                    for &other in &state.entered[entered..] {
-                        transitions.report(id, other, Transition::ContactEntered);
-                    }
-                    for &other in &state.exited[exited..] {
-                        transitions.report(id, other, Transition::ContactExited);
+                    for &event in &state.events[start..] {
+                        transitions.report(
+                            id,
+                            event.abs(),
+                            if event > 0 {
+                                Transition::ContactEntered
+                            } else {
+                                Transition::ContactExited
+                            },
+                        );
                     }
                 }
                 std::mem::swap(&mut state.touching, &mut state.scratch);
@@ -291,6 +315,7 @@ mod tests {
         assert!(world.step());
         assert_eq!(world.contact_bodies(ball), [floor]);
         assert_eq!(world.contact_entered(ball), [floor]);
+        assert_eq!(world.contact_events(ball), [floor]);
         assert!(world.contacts(ball).is_empty());
         assert_eq!(world.advance(0.001, 8), 0);
         assert_eq!(world.contact_entered(ball), [floor]);
@@ -302,6 +327,7 @@ mod tests {
         assert!(world.contact_exited(ball).is_empty());
         assert!(world.step());
         assert_eq!(world.contact_exited(ball), [floor]);
+        assert_eq!(world.contact_events(ball), [-floor]);
         assert!(world.step());
         assert!(world.contact_exited(ball).is_empty());
     }
@@ -323,9 +349,11 @@ mod tests {
         assert!(world.contact_bodies(ball).is_empty());
         assert_eq!(world.contact_entered(ball), [wall]);
         assert_eq!(world.contact_exited(ball), [wall]);
+        assert_eq!(world.contact_events(ball), [wall, -wall]);
         assert!(world.set_contact_events(ball, false));
         assert!(world.contact_entered(ball).is_empty());
         assert!(world.contact_exited(ball).is_empty());
+        assert!(world.contact_events(ball).is_empty());
     }
 
     #[test]

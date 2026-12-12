@@ -1,0 +1,164 @@
+import { GameHealthState } from "health.xr";
+
+export enum GuardOutcome { Invalid, Ignored, Unblocked, Blocked, Parried, Broken }
+export struct GuardImpact { damage: int, chip: int, cost: int, parryable: bool }
+export struct GuardReport { outcome: GuardOutcome, damage: int, spent: int }
+
+export component GameGuard3D inherits Rectangle {
+    in property <vector3d> facing: Vector3D.new(0, 0, 1);
+    in property <float> half-angle: 65;
+    in property <int> max-stamina: 6;
+    in property <int> parry-ticks: 8;
+    in property <int> parry-cost: 1;
+    in property <int> break-ticks: 18;
+    in property <int> refill-ticks: 14;
+
+    out property <int> stamina: Math.max(0, root.max-stamina);
+    out property <bool> held;
+    out property <int> parry-left;
+    out property <int> break-left;
+    out property <int> refill-left;
+    out property <bool> broken <- root.break-left > 0;
+
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    pure function tuned() -> bool {
+        root.max-stamina > 0 && root.parry-ticks >= 0 && root.parry-cost >= 0
+            && root.break-ticks >= 0 && root.refill-ticks >= 0
+            && Math.is-finite(root.half-angle) && root.half-angle >= 0 && root.half-angle <= 180
+    }
+
+    pure function unit(value: vector3d) -> vector3d {
+        let peak = Math.max(Math.abs(value.x), Math.max(Math.abs(value.y), Math.abs(value.z)));
+        let valid = peak > 0 && Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z);
+        let scale = valid ? peak : 1;
+        let x = valid ? value.x / scale : 0;
+        let y = valid ? value.y / scale : 0;
+        let z = valid ? value.z / scale : 0;
+        let length = Math.hypot(Math.hypot(x, y), z);
+        length > 0 ? Vector3D.new(x / length, y / length, z / length) : root.zero
+    }
+
+    pure function covers(source: vector3d) -> bool {
+        let front = root.unit(root.facing);
+        let direction = root.unit(source);
+        front != root.zero && direction != root.zero
+            && Vector3D.dot(front, direction) >= Math.cos(Math.to-radians(root.half-angle)) - 0.000000000001
+    }
+
+    callback raise() -> bool => {
+        let accepted = !root.held && !root.broken && root.stamina > 0 && root.tuned()
+            && root.unit(root.facing) != root.zero;
+        if accepted {
+            root.held = true;
+            root.parry-left = root.parry-ticks;
+        }
+        accepted
+    }
+
+    callback lower() -> bool => {
+        let accepted = root.held;
+        if accepted {
+            root.held = false;
+            root.parry-left = 0;
+            root.refill-left = Math.max(0, root.refill-ticks);
+        }
+        accepted
+    }
+
+    // source points from the defender towards the incoming attack.
+    callback intercept(impact: GuardImpact, source: vector3d, target: GameHealthState) -> GuardReport => {
+        let valid = impact.damage > 0 && impact.chip >= 0 && impact.chip <= impact.damage && impact.cost >= 0
+            && target.health >= 0 && Math.is-finite(target.protection) && target.protection >= 0;
+        let active = valid && target.health > 0 && target.protection == 0;
+        let guarded = active && root.held && !root.broken && root.tuned() && root.covers(source);
+        let energy = Math.clamp(root.stamina, 0, Math.max(0, root.max-stamina));
+        let parried = guarded && impact.parryable && root.parry-left > 0 && energy >= root.parry-cost;
+        let breaks = guarded && !parried && energy < impact.cost;
+        let spent = parried ? root.parry-cost : guarded ? Math.min(energy, impact.cost) : 0;
+        if guarded {
+            root.stamina = energy - spent;
+            // The first defended impact consumes the opening parry window.
+            root.parry-left = 0;
+            if breaks {
+                root.held = false;
+                root.break-left = root.break-ticks;
+                root.refill-left = root.refill-ticks;
+            }
+        }
+        let outcome = !valid ? GuardOutcome::Invalid : !active ? GuardOutcome::Ignored
+            : !guarded ? GuardOutcome::Unblocked : parried ? GuardOutcome::Parried
+            : breaks ? GuardOutcome::Broken : GuardOutcome::Blocked;
+        let damage = !active || parried ? 0 : guarded && !breaks ? impact.chip : impact.damage;
+        GuardReport { outcome: outcome, damage: damage, spent: spent }
+    }
+
+    callback advance(ticks: int) -> bool => {
+        let accepted = ticks > 0;
+        if accepted {
+            root.parry-left = Math.max(0, root.parry-left - ticks);
+            if !root.held {
+                let locked = Math.min(root.break-left, ticks);
+                root.break-left -= locked;
+                root.refill-left = Math.max(0, root.refill-left - (ticks - locked));
+                if root.break-left == 0 && root.refill-left == 0 {
+                    root.stamina = Math.max(0, root.max-stamina);
+                }
+            }
+        }
+        accepted
+    }
+
+    callback reset() => {
+        root.stamina = Math.max(0, root.max-stamina);
+        root.held = false;
+        root.parry-left = 0;
+        root.break-left = 0;
+        root.refill-left = 0;
+    }
+}
+
+export component GameGuard2D inherits Rectangle {
+    in property <vector2d> facing: Vector2D.new(1px, 0px);
+    in property <float> half-angle: 65;
+    in property <int> max-stamina: 6;
+    in property <int> parry-ticks: 8;
+    in property <int> parry-cost: 1;
+    in property <int> break-ticks: 18;
+    in property <int> refill-ticks: 14;
+
+    out property <int> stamina <- guard.stamina;
+    out property <bool> held <- guard.held;
+    out property <int> parry-left <- guard.parry-left;
+    out property <int> break-left <- guard.break-left;
+    out property <int> refill-left <- guard.refill-left;
+    out property <bool> broken <- guard.broken;
+
+    visible: false;
+
+    guard := GameGuard3D {
+        facing <- root.spatial(root.facing);
+        half-angle <- root.half-angle;
+        max-stamina <- root.max-stamina;
+        parry-ticks <- root.parry-ticks;
+        parry-cost <- root.parry-cost;
+        break-ticks <- root.break-ticks;
+        refill-ticks <- root.refill-ticks;
+    }
+
+    pure function spatial(direction: vector2d) -> vector3d {
+        Vector3D.new(direction.x / 1px, direction.y / 1px, 0)
+    }
+
+    callback raise() -> bool => { guard.raise() }
+    callback lower() -> bool => { guard.lower() }
+
+    callback intercept(impact: GuardImpact, source: vector2d, target: GameHealthState) -> GuardReport => {
+        guard.intercept(impact, root.spatial(source), target)
+    }
+
+    callback advance(ticks: int) -> bool => { guard.advance(ticks) }
+    callback reset() => { guard.reset(); }
+}

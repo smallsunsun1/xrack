@@ -1,0 +1,209 @@
+import { CharacterGait2D, CharacterGait3D } from "../../crates/xrack/ui/biped_gait.xr";
+import { PhysicsWorld2D, PlatformTop2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { TwoBoneIK2D, TwoBoneIK3D } from "../../crates/xrack/ui/two_bone_ik.xr";
+import { Leg2D, Leg3D } from "biped-gait-relay.xr";
+
+export component PlatformCarryRelay inherits Window {
+    title: "XRack · Platform Carry Relay";
+    width: 760px; height: 438px; background: #111c29;
+
+    in-out property <bool> walking: false;
+    out property <float> deck-x: 1.35;
+    out property <float> deck-y: 0.64;
+    out property <vector2d> flat-carry <- rider2.carried-motion;
+    out property <vector3d> depth-carry <- Physics3D.character-carried-motion(root.world, root.rider);
+    out property <float> flat-x <- rider2.position.x / 100px;
+    out property <float> depth-x <- root.center.x;
+    out property <float> flat-phase <- gait2.phase;
+    out property <float> depth-phase <- gait3.phase;
+    out property <bool> flat-grounded <- rider2.on-floor;
+    out property <bool> depth-grounded <- Physics3D.character-grounded(root.world, root.rider);
+
+    private property <bool> ready: false;
+    private property <bool> high: false;
+    private property <bool> was-walking: false;
+    private property <float> seconds: 1 / 60.0;
+    private property <float> wanted-x <- root.high ? 2.55 : 1.35;
+    private property <float> wanted-y <- root.high ? 0.96 : 0.64;
+    private property <point2d> deck-top <- Point2D.new(root.deck-x * 100px, 180px - root.deck-y * 100px);
+    private property <point2d> prior-top: Point2D.new(135px, 116px);
+    private property <int> deck2: 0;
+    private property <int> deck3: 0;
+    private property <int> rider: 0;
+    private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), root.seconds);
+    private property <point3d> center <- root.rider > 0 ? Physics3D.position(root.world, root.rider)
+        : Point3D.new(1.35, 1.206, 0);
+    private property <point2d> base2 <- Point2D.new(rider2.position.x, rider2.position.y + 56px);
+    private property <point2d> hip2 <- Point2D.new(rider2.position.x, rider2.position.y - 39px);
+    private property <point3d> base3 <- Point3D.new(root.center.x, root.center.y - 0.56, 0);
+    private property <point3d> left3-hip <- Point3D.new(root.center.x, root.center.y + 0.39, -0.13);
+    private property <point3d> right3-hip <- Point3D.new(root.center.x, root.center.y + 0.39, 0.13);
+
+    planar-world := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    rider2 := TileCharacter2D {
+        map-columns: 6;
+        tile-width: 80px; tile-height: 20px;
+        tiles: [
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            1, 1, 1, 1, 1, 1,
+        ];
+        moving-platforms <- [PlatformTop2D {
+            id: "deck", previous: root.prior-top, position: root.deck-top, width: 160px,
+        }];
+        visible: false;
+        position: Point2D.new(135px, 60px);
+        body-width: 34px; body-height: 112px;
+        speed: 100px; gravity: 981px;
+    }
+
+    gait2 := CharacterGait2D { world <- planar-world.physics-world; anchor <- root.base2; sole-offset: 2px; }
+    gait3 := CharacterGait3D {
+        world <- root.world; anchor <- root.base3; sole-offset: 0.02; min-travel: 0.00025;
+        ignore-body <- root.rider;
+    }
+    left2 := TwoBoneIK2D { anchor <- root.hip2; target <- gait2.left.position; upper-length: 72px; lower-length: 65px; clockwise: false; }
+    right2 := TwoBoneIK2D { anchor <- root.hip2; target <- gait2.right.position; upper-length: 72px; lower-length: 65px; clockwise: false; }
+    left3 := TwoBoneIK3D {
+        anchor <- root.left3-hip; target <- gait3.left.position;
+        upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
+    }
+    right3 := TwoBoneIK3D {
+        anchor <- root.right3-hip; target <- gait3.right.position;
+        upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
+    }
+
+    callback reset() -> bool => {
+        Physics3D.clear(planar-world.physics-world);
+        Physics3D.clear(root.world);
+        root.deck-x = 1.35;
+        root.deck-y = 0.64;
+        root.prior-top = root.deck-top;
+        let floor2 = planar-world.add-box(Point2D.new(240px, 190px), Vector2D.new(480px, 20px), 0, 0.6, 0);
+        let floor3 = Physics3D.add-box(root.world, Point3D.new(2.4, -0.10, 0), Vector3D.new(4.8, 0.20, 2), 0, 0.6, 0);
+        let wall3 = Physics3D.add-box(root.world, Point3D.new(4.4, 0.9, 0), Vector3D.new(0.8, 1.8, 2), 0, 0.6, 0);
+        root.deck2 = planar-world.add-box(Point2D.new(135px, 125px), Vector2D.new(160px, 18px), 1, 0.6, 0);
+        root.deck3 = Physics3D.add-box(root.world, Point3D.new(1.35, 0.55, 0), Vector3D.new(1.60, 0.18, 1.2), 1, 0.6, 0);
+        root.rider = Physics3D.add-character(root.world, Point3D.new(1.35, 1.206, 0), 0.17, 0.78);
+        rider2.teleport(Point2D.new(135px, 60px));
+        root.high = false;
+        root.walking = false;
+        root.was-walking = false;
+        root.ready = floor2 > 0 && floor3 > 0 && wall3 > 0 && root.deck2 > 0 && root.deck3 > 0 && root.rider > 0
+            && Physics3D.set-kinematic(planar-world.physics-world, root.deck2, true)
+            && Physics3D.set-kinematic(root.world, root.deck3, true);
+        if root.ready {
+            for frame in 6 { rider2.step(root.seconds, 0, false); Physics3D.step(root.world); }
+            gait2.reset(root.flat-grounded);
+            gait3.reset(root.depth-grounded);
+        }
+        root.ready
+    }
+
+    callback tick(x: float, height: float, axis: float) -> bool => {
+        let valid = root.ready && Math.is-finite(x) && Math.is-finite(height) && Math.is-finite(axis);
+        let direction = Math.clamp(axis, -1, 1);
+        let moved = valid && Physics3D.set-kinematic-target(planar-world.physics-world, root.deck2,
+            Point3D.new(x, 1.89 - height, 0), Vector3D.new(0, 0, 0))
+            && Physics3D.set-kinematic-target(root.world, root.deck3, Point3D.new(x, height - 0.09, 0), Vector3D.new(0, 0, 0))
+            && Physics3D.set-character-movement(root.world, root.rider, Vector3D.new(direction, 0, 0));
+        if moved {
+            root.prior-top = root.deck-top;
+            root.deck-x = x;
+            root.deck-y = height;
+            root.was-walking = direction != 0;
+            planar-world.step();
+            rider2.step(root.seconds, direction, false);
+            Physics3D.step(root.world);
+            gait2.observe(root.flat-grounded, root.flat-carry);
+            gait3.observe(root.depth-grounded, root.depth-carry);
+        }
+        moved
+    }
+
+    pure function approach(current: float, target: float, limit: float) -> float {
+        current + Math.clamp(target - current, -limit, limit)
+    }
+
+    clock := GameClock {
+        running <- !root.ready || root.walking || root.was-walking
+            || root.deck-x != root.wanted-x || root.deck-y != root.wanted-y;
+        step(delta, elapsed, tick) => {
+            if !root.ready { root.reset(); }
+            else {
+                root.tick(root.approach(root.deck-x, root.wanted-x, 0.02),
+                    root.approach(root.deck-y, root.wanted-y, 0.006), root.walking ? 1 : 0);
+            }
+        }
+    }
+
+    Text { x: 20px; y: 12px; text: "Platform Carry Relay"; font-size: 28px; color: #ecf5ff; }
+    Text { x: 20px; y: 54px; text: "Ride the moving deck or walk along it."; color: #a7c0d7; }
+    Rectangle {
+        x: 20px; y: 86px; width: 348px; height: 258px; background: #1a2f43; border-radius: 9px;
+        Text { x: 13px; y: 8px; text: "2D TILE RIDER"; font-size: 13px; color: #9ec6dc; }
+        Text {
+            x: 13px; y: 33px; color: #d5e9f8;
+            text <- Strings.format("2D {}   ·   Phase {}", root.flat-grounded ? (gait2.walking ? "Walking" : "Planted") : "Airborne",
+                Math.round(root.flat-phase * 100) / 100.0);
+        }
+        Rectangle { x: 13px; y: 230px; width: 297.6px; height: 12.4px; background: #345568; border-radius: 2px; }
+        Rectangle { x: 261px; y: 118.4px; width: 49.6px; height: 111.6px; background: #526f86; border-radius: 2px; }
+        Rectangle {
+            x <- 13px + (root.deck-top.x - 80px) * 0.62; y <- 118.4px + root.deck-top.y * 0.62;
+            width: 99.2px; height: 11.2px; background: #648399; border-radius: 3px;
+        }
+        Rectangle {
+            x <- 13px + root.hip2.x * 0.62 - 11px; y <- 118.4px + root.hip2.y * 0.62 - 12px;
+            width: 22px; height: 16px; background: #a9c7d8; border-radius: 5px;
+        }
+        Leg2D { origin: Point2D.new(13px, 118.4px); hip <- root.hip2; pose <- left2.pose; tone: #e6a757; }
+        Leg2D { origin: Point2D.new(13px, 118.4px); hip <- root.hip2; pose <- right2.pose; tone: #71d5b4; }
+    }
+    SceneView3D {
+        x: 388px; y: 86px; width: 352px; height: 258px; camera: "eye";
+        scene-background: #1a2f43; ambient-intensity: 0.85; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(2.4, 2.15, 6.8); look-at-point: Point3D.new(2.3, 0.9, 0); orthographic-height: 3.8; }
+        Light3D { kind: "directional"; intensity: 1.2; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(2.4, -0.10, 0); scale: Vector3D.new(4.8, 0.2, 2); color: #345568; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(4.4, 0.9, 0); scale: Vector3D.new(0.8, 1.8, 2); color: #526f86; }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.deck-x, root.deck-y - 0.09, 0);
+            scale: Vector3D.new(1.6, 0.18, 1.2); color: #648399;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.center.x, root.center.y + 0.50, 0);
+            scale: Vector3D.new(0.31, 0.27, 0.40); color: #a9c7d8;
+        }
+        Leg3D { hip <- root.left3-hip; pose <- left3.pose; tone: #e6a757; }
+        Leg3D { hip <- root.right3-hip; pose <- right3.pose; tone: #71d5b4; }
+    }
+    Text { x: 401px; y: 94px; text: "3D CAPSULE RIDER"; font-size: 13px; color: #9ec6dc; }
+    Text {
+        x: 401px; y: 119px; color: #d5e9f8;
+        text <- Strings.format("3D {}   ·   Phase {}", root.depth-grounded ? (gait3.walking ? "Walking" : "Planted") : "Airborne",
+            Math.round(root.depth-phase * 100) / 100.0);
+    }
+    ride-button := Button {
+        x: 20px; y: 372px; width: 145px; height: 38px;
+        text <- root.high ? "Lower deck" : "Raise deck"; clicked => { root.high = !root.high; }
+    }
+    walk-button := Button {
+        x: 180px; y: 372px; width: 145px; height: 38px;
+        text <- root.walking ? "Stop walking" : "Walk right"; clicked => { root.walking = !root.walking; }
+    }
+    reset-button := Button {
+        x: 340px; y: 372px; width: 116px; height: 38px; text: "Reset"; clicked => { root.reset(); }
+    }
+    Text {
+        x: 481px; y: 382px; color: #a7c0d7;
+        text <- Strings.format("Deck height {} m", Math.round(root.deck-y * 100) / 100.0);
+    }
+}

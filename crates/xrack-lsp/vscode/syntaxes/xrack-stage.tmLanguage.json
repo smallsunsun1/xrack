@@ -12,6 +12,18 @@
     "comment": {
       "patterns": [
         {
+          "match": "^[ \\t]*(//)[ \\t]*(xrack)(:)[ \\t]*(play)[ \\t]+(\"(?:[^\"\\\\]|\\\\.)*\")[ \\t]+([a-zA-Z_][a-zA-Z_0-9]*(?:-[a-zA-Z_0-9]+)*)[ \\t]*$",
+          "name": "meta.profile.xrack-stage",
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.xrack-stage" },
+            "2": { "name": "keyword.other.xrack-stage" },
+            "3": { "name": "punctuation.separator.key-value.xrack-stage" },
+            "4": { "name": "constant.language.profile.xrack-stage" },
+            "5": { "name": "string.quoted.double.xrack-stage" },
+            "6": { "name": "entity.name.type.xrack-stage" }
+          }
+        },
+        {
           "match": "^[ \\t]*(//)[ \\t]*(xrack)(:)[ \\t]*(turn-grid)[ \\t]*$",
           "name": "meta.profile.xrack-stage",
           "captures": {

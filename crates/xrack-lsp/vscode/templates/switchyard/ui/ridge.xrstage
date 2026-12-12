@@ -1,0 +1,9 @@
+// xrack: play "./switchyard.xr" SwitchyardRidge
+# # # # # # #
+# S . . G . #
+# . # . . . #
+# . . . . . #
+# # # # # # #
+[markers]
+pickup south 1 2 energy
+pickup east 3 1 energy

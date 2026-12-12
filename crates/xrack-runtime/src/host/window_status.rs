@@ -1,5 +1,31 @@
-use crate::Property;
+use super::window_geometry::{WindowGeometry, WindowGeometryBinding};
+use crate::{Length, Property};
 use std::cell::{Cell, RefCell};
+use xrack_syntax::builtins::WindowGeometryProperty;
+
+/// Foreground state of the Activity or scene hosting a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApplicationState {
+    /// The host receives foreground input.
+    Active,
+    /// The host is foregrounded or transitioning without input.
+    Inactive,
+    /// The host is offscreen and can be suspended by the system.
+    #[default]
+    Background,
+}
+
+impl ApplicationState {
+    #[doc(hidden)]
+    pub fn from_mobile_code(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Active),
+            1 => Some(Self::Inactive),
+            2 => Some(Self::Background),
+            _ => None,
+        }
+    }
+}
 
 /// Native state reported by the host. Some window managers do not report minimization.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,17 +133,43 @@ impl WindowStatusBinding {
 #[derive(Default)]
 pub struct WindowLifecycle {
     status: WindowStatusBinding,
+    geometry: WindowGeometryBinding,
+    application_state: Property<ApplicationState>,
     close: Cell<bool>,
     commands: RefCell<Vec<WindowCommand>>,
 }
 
 impl WindowLifecycle {
+    pub fn application_state(&self) -> ApplicationState {
+        self.application_state.get(ApplicationState::default)
+    }
+
+    pub fn publish_application_state(&self, state: ApplicationState) -> bool {
+        if self.application_state.cached_value().unwrap_or_default() == state {
+            return false;
+        }
+        self.application_state.set(state);
+        true
+    }
+
     pub fn get(&self, metric: WindowMetric) -> bool {
         self.status.get(metric)
     }
 
     pub fn publish(&self, status: WindowStatus) {
         self.status.publish(status);
+    }
+
+    pub fn geometry_length(&self, property: WindowGeometryProperty) -> Length {
+        self.geometry.length(property)
+    }
+
+    pub fn keyboard_visible(&self) -> bool {
+        self.geometry.keyboard_visible()
+    }
+
+    pub fn publish_geometry(&self, geometry: WindowGeometry) {
+        self.geometry.publish(geometry);
     }
 
     pub fn request_close(&self) {

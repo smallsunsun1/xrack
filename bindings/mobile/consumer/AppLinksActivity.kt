@@ -4,12 +4,19 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import dev.xrack.platform.XRackAppLinks
+import dev.xrack.platform.XRackAppShortcut
+import dev.xrack.platform.XRackAppShortcuts
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackValue
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** Hosts the same link demo that the SwiftPM consumer loads. */
 class AppLinksActivity : Activity() {
+    private val scope = MainScope()
     private lateinit var view: XRackSurfaceView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -18,6 +25,15 @@ class AppLinksActivity : Activity() {
         assets.open(module.name).use { source -> module.outputStream().use { source.copyTo(it) } }
         view = XRackSurfaceView(this)
         view.open(module, "AppLinksConsumer")
+        view.setValue("show-shortcuts", XRackValue.Bool(true))
+        view.on("install-shortcuts") {
+            replaceShortcuts(listOf(
+                XRackAppShortcut("order-42", "Review order 42", "xrack-sdk-links://orders/42?note=quick%20review"),
+                XRackAppShortcut("order-43", "Review order 43", "xrack-sdk-links://orders/43?note=next%20order"),
+            ))
+            null
+        }
+        view.on("clear-shortcuts") { replaceShortcuts(emptyList()); null }
         if (savedInstanceState == null) {
             receive(intent)
         } else {
@@ -59,6 +75,7 @@ class AppLinksActivity : Activity() {
     }
 
     override fun onDestroy() {
+        scope.cancel()
         view.close()
         super.onDestroy()
     }
@@ -70,5 +87,26 @@ class AppLinksActivity : Activity() {
         val note = link.getQueryParameter("note").orEmpty()
         view.setValue("route", XRackValue.String("Order $order: $note"))
         view.setInt("deliveries", view.getInt("deliveries") + 1)
+    }
+
+    private fun replaceShortcuts(actions: List<XRackAppShortcut>) {
+        view.setValue("busy", XRackValue.Bool(true))
+        scope.launch {
+            val status = try {
+                if (!XRackAppShortcuts.replace(this@AppLinksActivity, componentName, actions)) {
+                    "Shortcut publication was deferred"
+                } else if (actions.isEmpty()) {
+                    "Quick actions cleared"
+                } else {
+                    "Quick actions installed"
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: RuntimeException) {
+                failure.message ?: "Could not update shortcuts"
+            }
+            view.setValue("status", XRackValue.String(status))
+            view.setValue("busy", XRackValue.Bool(false))
+        }
     }
 }

@@ -287,3 +287,28 @@ fn fixed_steps_land_jump_and_stop_at_tile_faces_on_both_backends() -> TestResult
     }
     Ok(())
 }
+
+#[test]
+fn grounded_step_respects_height_and_overhead_clearance() -> TestResult {
+    let (mut native, mut interpreted) = characters()?;
+    for (height, target, stopped) in [
+        (0.0, point(55.0, 95.0), true),
+        (19.0, point(55.0, 95.0), true),
+        (20.0, point(61.0, 75.0), false),
+    ] {
+        native.set_step_height(Length(height));
+        interpreted.set("step-height", Length(height).into())?;
+        place(&mut native, &mut interpreted, point(45.0, 95.0))?;
+        sample(&mut native, &mut interpreted, 0.1, 1.0, false)?;
+        assert_eq!(native.get_position(), target);
+        assert_eq!(native.get_wall(), stopped);
+        assert!(native.get_grounded());
+    }
+    native.invoke_set_tile(20, 1);
+    interpreted.invoke("set-tile", &[20_i64.into(), 1_i64.into()])?;
+    place(&mut native, &mut interpreted, point(45.0, 95.0))?;
+    sample(&mut native, &mut interpreted, 0.1, 1.0, false)?;
+    assert_eq!(native.get_position(), point(55.0, 95.0));
+    assert!(native.get_wall());
+    Ok(())
+}

@@ -612,11 +612,60 @@ impl ItemMounts {
 pub struct ComponentLifetime {
     item_mounts: ItemMounts,
     loader_mount: OnceCell<crate::LoaderMount>,
+    physics: crate::scene3d::physics::PhysicsBodyScope,
     signal: OnceCell<ChangeSignal>,
     pub(crate) weak: crate::event_loop::WeakRegistration,
 }
 
 impl ComponentLifetime {
+    #[doc(hidden)]
+    pub fn sync_owned_bodies(
+        &self,
+        world: &crate::PhysicsWorld3D,
+        bodies: Vec<crate::PhysicsBodySpec>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
+    ) -> bool {
+        self.physics.sync(world, bodies, group, imported)
+    }
+
+    #[doc(hidden)]
+    pub fn sync_owned_body_records(
+        &self,
+        world: &crate::PhysicsWorld3D,
+        bodies: &crate::RecordList,
+        group: &str,
+        imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
+    ) -> bool {
+        self.physics.sync_records(world, bodies, group, imported)
+    }
+
+    #[doc(hidden)]
+    pub fn sync_owned_scene(
+        &self,
+        world: &crate::PhysicsWorld3D,
+        bodies: Vec<crate::PhysicsBodySpec>,
+        joints: Vec<crate::PhysicsJointSpec>,
+        group: &str,
+        imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
+    ) -> bool {
+        self.physics
+            .reconcile(world, bodies, Some(joints), group, imported)
+    }
+
+    #[doc(hidden)]
+    pub fn sync_owned_scene_records(
+        &self,
+        world: &crate::PhysicsWorld3D,
+        bodies: &crate::RecordList,
+        joints: &crate::RecordList,
+        group: &str,
+        imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
+    ) -> bool {
+        self.physics
+            .sync_scene_records(world, bodies, joints, group, imported)
+    }
+
     #[doc(hidden)]
     pub fn item_mounts(&self) -> &ItemMounts {
         &self.item_mounts

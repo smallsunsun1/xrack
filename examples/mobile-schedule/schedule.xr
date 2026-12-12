@@ -1,0 +1,36 @@
+export component NativeSchedule inherits Window {
+    title: "XRack Schedule";
+    width: 392px;
+    height: 450px;
+    in property <Date> selected-date: Date { year: 2028, month: 2, day: 28 };
+    in property <Time> selected-time: Time { hour: 14, minute: 37, second: 28 };
+    in property <bool> busy: false;
+    in property <string> status: "Choose a date or time";
+    callback choose-date();
+    callback choose-time();
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Label { text: "Appointment"; font-size: 28px; font-weight: 700; }
+        date-label := Label { text <- "Date " + root.selected-date; }
+        select-date := Button {
+            min-height: 44px;
+            text: "Choose date";
+            enabled <- !root.busy;
+            clicked => { root.choose-date(); }
+        }
+        time-label := Label { text <- "Time " + Times.format-iso(root.selected-time, true); }
+        select-time := Button {
+            min-height: 44px;
+            text: "Choose time";
+            enabled <- !root.busy;
+            clicked => { root.choose-time(); }
+        }
+        status-label := Label {
+            text <- root.status;
+            wrap: word-wrap;
+            accessible-live: polite;
+        }
+    }
+}

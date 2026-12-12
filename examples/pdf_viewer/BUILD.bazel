@@ -1,6 +1,15 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+exports_files(
+    ["sample.pdf"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//examples/mobile-document-preview:__pkg__",
+        "//examples/mobile-print-pdf:__pkg__",
+    ],
+)
+
 _CLIPBOARD = select({
     "@platforms//os:osx": ["@crates//:arboard"],
     "@platforms//os:windows": ["@crates//:arboard"],

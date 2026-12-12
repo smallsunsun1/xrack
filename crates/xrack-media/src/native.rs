@@ -9,15 +9,22 @@ pub(crate) use crate::audio_device::AudioDevice;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use desktop::load;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) use desktop::{api, voice_open};
+pub(crate) use desktop::{api, hdr_to_srgb, voice_open};
 #[cfg(target_os = "android")]
 pub(crate) use mobile::android_focus;
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) use mobile::api;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use mobile::load;
 #[cfg(target_os = "android")]
 pub use mobile::set_android_tls_vm;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) use mobile::{api, hdr_to_srgb};
+
+type HdrToSrgb = unsafe extern "C" fn(
+    *mut *mut crate::ff::SwsContext,
+    *const crate::ff::AVFrame,
+    *mut u8,
+    i32,
+) -> i32;
 
 #[expect(
     clippy::expect_used,

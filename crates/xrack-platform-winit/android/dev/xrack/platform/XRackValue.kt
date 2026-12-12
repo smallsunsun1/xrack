@@ -1,5 +1,8 @@
 package dev.xrack.platform
 
+import java.time.LocalDate
+import java.time.LocalTime
+
 /** An XRack length in logical pixels. */
 @JvmInline value class XRackLength(val pixels: Double)
 
@@ -24,12 +27,17 @@ sealed interface XRackValue {
     data class String(val value: kotlin.String) : XRackValue
     data class Length(val value: XRackLength) : XRackValue
     data class Color(val value: XRackColor) : XRackValue
+    data class Date(val value: LocalDate) : XRackValue
+    data class Time(val value: LocalTime) : XRackValue
     data class Record(val type: kotlin.String, val fields: Map<kotlin.String, XRackValue>) : XRackValue
     data class List(val elementType: kotlin.String, val values: kotlin.collections.List<XRackValue>) : XRackValue
 }
 
 internal class XRackNativeLength(val pixels: Double)
 internal class XRackNativeColor(val rgba: Int)
+// Primitive fields keep JNI independent of core library desugaring in the app.
+internal class XRackNativeDate(val year: Int, val month: Int, val day: Int)
+internal class XRackNativeTime(val hour: Int, val minute: Int, val second: Int)
 internal class XRackNativeRecord(val type: String, val names: Array<String>, val values: Array<Any>)
 internal class XRackNativeList(val type: String, val values: Array<Any>)
 
@@ -40,6 +48,11 @@ internal fun XRackValue.toNative(): Any = when (this) {
     is XRackValue.String -> value
     is XRackValue.Length -> XRackNativeLength(value.pixels)
     is XRackValue.Color -> XRackNativeColor(value.rgba.toInt())
+    is XRackValue.Date -> XRackNativeDate(value.year, value.monthValue, value.dayOfMonth)
+    is XRackValue.Time -> {
+        require(value.nano == 0) { "Use whole seconds for an XRack time value." }
+        XRackNativeTime(value.hour, value.minute, value.second)
+    }
     is XRackValue.Record -> {
         val entries = fields.entries.toList()
         XRackNativeRecord(type, Array(entries.size) { entries[it].key }, Array(entries.size) { entries[it].value.toNative() })
@@ -54,6 +67,8 @@ internal fun nativeValue(value: Any): XRackValue = when (value) {
     is String -> XRackValue.String(value)
     is XRackNativeLength -> XRackValue.Length(XRackLength(value.pixels))
     is XRackNativeColor -> XRackValue.Color(XRackColor(value.rgba.toUInt()))
+    is XRackNativeDate -> XRackValue.Date(LocalDate.of(value.year, value.month, value.day))
+    is XRackNativeTime -> XRackValue.Time(LocalTime.of(value.hour, value.minute, value.second))
     is XRackNativeRecord -> XRackValue.Record(value.type,
         value.names.indices.associate { value.names[it] to nativeValue(value.values[it]) })
     is XRackNativeList -> XRackValue.List(value.type, value.values.map(::nativeValue))

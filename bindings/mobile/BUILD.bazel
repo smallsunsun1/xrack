@@ -1,6 +1,6 @@
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
 load(":android_sdk.bzl", "android_universal_aar")
 
 rust_library(
@@ -32,10 +32,17 @@ rust_library(
     deps = ["//crates/xrack-media:xrack_media"],
 )
 
+rust_test(
+    name = "saved_state_test",
+    size = "small",
+    crate = ":saved_state",
+)
+
 rust_shared_library(
     name = "xrack_mobile_runtime",
     srcs = [
         "android.rs",
+        "android_browser_authorization.rs",
         "android_state_store.rs",
         "android_view.rs",
         "android_view/dialog.rs",
@@ -74,6 +81,9 @@ filegroup(
     name = "swift_package_sources",
     srcs = [
         "XRackAppLinks.swift",
+        "XRackAppShortcuts.swift",
+        "XRackBrowserAuthorization.swift",
+        "XRackCalendar.swift",
         "XRackBarcodeReader.swift",
         "XRackSpeechSynthesizer.swift",
         "XRackApplicationLifecycle.swift",
@@ -81,8 +91,12 @@ filegroup(
         "XRackContactPicker.swift",
         "XRackCompile.swift",
         "XRackCredentialStore.swift",
+        "XRackDateTimePicker.swift",
         "XRackDocumentDirectory.swift",
         "XRackDocumentPicker.swift",
+        "XRackDocumentPreview.swift",
+        "XRackDownloads.swift",
+        "XRackOpenDocument.swift",
         "XRackImageClipboard.swift",
         "XRackLocalNotifications.swift",
         "XRackLocationClient.swift",
@@ -90,6 +104,7 @@ filegroup(
         "XRackMobile.swift",
         "XRackMotionSensors.swift",
         "XRackPhotoLibrary.swift",
+        "XRackPdfPrinting.swift",
         "XRackPhotoPicker.swift",
         "XRackPowerMonitor.swift",
         "XRackScreenAwake.swift",

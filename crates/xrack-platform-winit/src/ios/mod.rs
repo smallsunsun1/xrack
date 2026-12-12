@@ -1,4 +1,5 @@
 mod accessibility_actions;
+pub(super) mod app_shortcuts;
 pub(super) mod application;
 pub(super) mod back;
 pub(super) mod barcode;
@@ -6,6 +7,7 @@ pub(super) mod credentials;
 pub(super) mod device_authentication;
 pub(super) mod directory;
 pub(super) mod document_open;
+pub(super) mod downloads;
 pub(super) mod edit_menu;
 pub(crate) mod embedded_accessibility;
 pub(crate) mod embedded_dialog;
@@ -19,6 +21,7 @@ pub(super) mod motion;
 pub(super) mod native_dialog;
 pub(super) mod network;
 pub(super) mod notifications;
+pub(super) mod open_document;
 pub(super) mod permissions;
 pub(super) mod photo_library;
 pub(super) mod pointer;
@@ -524,8 +527,8 @@ pub(super) fn content_geometry(
     window: &Window,
     editor: Option<&text::TextInput>,
     animated_keyboard: Option<CGRect>,
-) -> ([f64; 4], KeyboardOcclusion) {
-    let mut insets = [0.0; 4];
+) -> (xrack_runtime::WindowGeometry, KeyboardOcclusion) {
+    let mut geometry = xrack_runtime::WindowGeometry::default();
     let mut occlusion = KeyboardOcclusion::None;
     if let Some(view) = view(window) {
         // SAFETY: view() verifies the UIKit main thread and keeps the window borrowed.
@@ -535,12 +538,14 @@ pub(super) fn content_geometry(
                 animated_keyboard.unwrap_or_else(|| view.keyboardLayoutGuide().layoutFrame()),
             )
         };
-        insets = [safe.left, safe.top, safe.right, safe.bottom];
+        geometry.safe_area = [safe.left, safe.top, safe.right, safe.bottom];
+        geometry.content_insets = geometry.safe_area;
         let bounds = view.bounds();
+        geometry.size = [bounds.size.width, bounds.size.height];
         let bottom = bounds.origin.y + bounds.size.height;
         if keyboard.size.width >= bounds.size.width - 1.0
             && keyboard.size.height > 0.0
-            && keyboard.origin.y + keyboard.size.height >= bottom - insets[3] - 1.0
+            && keyboard.origin.y + keyboard.size.height >= bottom - safe.bottom - 1.0
         {
             let top = editor
                 .and_then(|editor| editor.accessory_frame(view))
@@ -551,11 +556,14 @@ pub(super) fn content_geometry(
                         && accessory.origin.y + accessory.size.height >= keyboard.origin.y - 1.0
                 })
                 .map_or(keyboard.origin.y, |accessory| accessory.origin.y);
-            if bottom - top > insets[3] + 1.0 {
+            let height = (bottom - top).clamp(0.0, bounds.size.height);
+            if height > safe.bottom + 1.0 {
                 occlusion = KeyboardOcclusion::Docked;
+                geometry.keyboard =
+                    Some([0.0, bounds.size.height - height, bounds.size.width, height]);
             }
-            insets[3] = insets[3].max(bottom - top);
-        } else if keyboard.origin.y < bottom - insets[3] - 1.0 {
+            geometry.content_insets[3] = safe.bottom.max(height);
+        } else if keyboard.origin.y < bottom - safe.bottom - 1.0 {
             let window = Rect::new(
                 0.0,
                 0.0,
@@ -571,10 +579,12 @@ pub(super) fn content_geometry(
             .intersect(window);
             if keyboard.width > 0.0 && keyboard.height > 0.0 {
                 occlusion = KeyboardOcclusion::Floating(keyboard);
+                geometry.keyboard =
+                    Some([keyboard.x, keyboard.y, keyboard.width, keyboard.height].map(f64::from));
             }
         }
     }
-    (insets, occlusion)
+    (geometry, occlusion)
 }
 
 pub(super) fn view(window: &Window) -> Option<&UIView> {

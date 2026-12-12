@@ -43,6 +43,10 @@ def host_aar(
     with ZipFile(jar, "w") as classes:
         for name in (
             "XRackAppLinks",
+            "XRackAppShortcuts",
+            "XRackBrowserAuthorization",
+            "XRackBrowserAuthorizationNative",
+            "XRackCalendar",
             "XRackBarcodeReader",
             "XRackSpeechSynthesizer",
             "XRackApplicationLifecycle",
@@ -54,9 +58,14 @@ def host_aar(
             "XRackCapturedPhoto",
             "XRackContactPicker",
             "XRackCredentialStore",
+            "XRackDateTimePicker",
             "XRackDeviceAuthentication",
             "XRackDocumentDirectory",
             "XRackDocumentPicker",
+            "XRackDocumentPreview",
+            "XRackDownloads",
+            "XRackShareInbox",
+            "XRackOpenDocument",
             "XRackImageClipboard",
             "XRackLocalNotifications",
             "XRackLocationClient",
@@ -65,6 +74,7 @@ def host_aar(
             "XRackPowerMonitor",
             "XRackNotifications",
             "XRackPhotoLibrary",
+            "XRackPdfPrinting",
             "XRackPhotoPicker",
             "XRackScreenAwakeRequest",
             "XRackPickerActivity",
@@ -81,6 +91,8 @@ def host_aar(
             "XRackLength",
             "XRackNativeColor",
             "XRackNativeLength",
+            "XRackNativeDate",
+            "XRackNativeTime",
         ):
             classes.writestr(f"dev/xrack/platform/{name}.class", b"class")
     exported = str(authentication_exported).lower()
@@ -110,6 +122,14 @@ class SwiftPackageTests(TestCase):
             manifest = archive.read("Package.swift")
             entry = "Sources/XRackShareInbox/XRackShareInbox.swift"
             self.assertIn(entry, archive.namelist())
+            self.assertIn("Sources/XRackMobile/XRackDownloads.swift", archive.namelist())
+            self.assertIn("Sources/XRackMobile/XRackAppShortcuts.swift", archive.namelist())
+            self.assertIn("Sources/XRackMobile/XRackBrowserAuthorization.swift", archive.namelist())
+            self.assertIn("Sources/XRackMobile/XRackPdfPrinting.swift", archive.namelist())
+            self.assertIn("Sources/XRackMobile/XRackDocumentPreview.swift", archive.namelist())
+            self.assertIn(b'.linkedFramework("QuickLook")', manifest)
+            self.assertIn("Sources/XRackMobile/XRackCalendar.swift", archive.namelist())
+            self.assertIn(b'.linkedFramework("EventKitUI")', manifest)
             self.assertIn(b'.library(name: "XRackShareInbox"', manifest)
             self.assertIn(b'.target(name: "XRackShareInbox")', manifest)
             self.assertNotIn(b"import UIKit", archive.read(entry))
@@ -122,6 +142,8 @@ class SwiftPackageTests(TestCase):
                 "XRackBarcodeReader.swift",
                 "XRackSpeechSynthesizer.swift",
                 "XRackContactPicker.swift",
+                "XRackDateTimePicker.swift",
+                "XRackOpenDocument.swift",
                 "XRackMotionSensors.swift",
                 "XRackPowerMonitor.swift",
             ):

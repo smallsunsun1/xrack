@@ -1,8 +1,8 @@
-use crate::{ActivationKey, EditAction, Point, Size, UiDriver};
+use crate::{ActivationKey, EditAction, Point, PointerStep, Size, UiDriver};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::time::Duration;
-use xrack_runtime::{Component, Value};
+use xrack_runtime::{Component, GamepadEvent, KeyEvent, Value, Vector3D};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,12 +45,35 @@ pub enum Step {
     Activate {
         key: Key,
     },
+    KeyEvent {
+        key: String,
+        pressed: bool,
+    },
+    PointerEvent(PointerStep),
+    Gamepad {
+        device: i64,
+        connected: bool,
+        #[serde(default)]
+        left_stick: [f64; 2],
+        #[serde(default)]
+        right_stick: [f64; 2],
+        #[serde(default)]
+        buttons: i64,
+        #[serde(default)]
+        left_trigger: f64,
+        #[serde(default)]
+        right_trigger: f64,
+    },
     Scroll {
         id: String,
         dx: f32,
         dy: f32,
     },
     AdvanceTime {
+        milliseconds: u64,
+    },
+    AdvanceFrames {
+        frames: u32,
         milliseconds: u64,
     },
     ExpectProperty {
@@ -137,10 +160,46 @@ impl Scenario {
             return Err("scenario has no steps".into());
         }
         for step in &self.steps {
+            if let Step::AdvanceFrames { frames: 0, .. } = step {
+                return Err("advance_frames requires a positive frame count".into());
+            }
             if let Step::Scroll { dx, dy, .. } = step
                 && (!dx.is_finite() || !dy.is_finite())
             {
                 return Err("scroll deltas must be finite".into());
+            }
+            if let Step::KeyEvent { key, .. } = step
+                && key.trim().is_empty()
+                && key != " "
+            {
+                return Err("key_event requires a key name".into());
+            }
+            if let Step::PointerEvent(pointer) = step {
+                pointer.validate()?;
+            }
+            if let Step::Gamepad {
+                device,
+                left_stick,
+                right_stick,
+                buttons,
+                left_trigger,
+                right_trigger,
+                ..
+            } = step
+            {
+                if *device < 0 || *buttons < 0 {
+                    return Err("gamepad device and button mask must be non-negative".into());
+                }
+                if left_stick
+                    .iter()
+                    .chain(right_stick)
+                    .any(|axis| !(-1.0..=1.0).contains(axis))
+                    || [*left_trigger, *right_trigger]
+                        .iter()
+                        .any(|trigger| !(0.0..=1.0).contains(trigger))
+                {
+                    return Err("gamepad sticks must be in [-1, 1] and triggers in [0, 1]".into());
+                }
             }
         }
         Ok(())
@@ -256,6 +315,40 @@ fn apply<C: Component>(
                 return Err("the focused control did not activate".to_owned().into());
             }
         }
+        Step::KeyEvent { key, pressed } => {
+            ui.dispatch_focus_key(
+                &KeyEvent {
+                    key: key.clone(),
+                    ..KeyEvent::default()
+                },
+                *pressed,
+            );
+        }
+        Step::PointerEvent(pointer) => ui.dispatch_pointer_event(*pointer)?,
+        Step::Gamepad {
+            device,
+            connected,
+            left_stick,
+            right_stick,
+            buttons,
+            left_trigger,
+            right_trigger,
+        } => {
+            let event = if *connected {
+                GamepadEvent {
+                    device: *device,
+                    connected: true,
+                    left_stick: Vector3D::new(left_stick[0], left_stick[1], 0.0),
+                    right_stick: Vector3D::new(right_stick[0], right_stick[1], 0.0),
+                    buttons: *buttons,
+                    left_trigger: *left_trigger,
+                    right_trigger: *right_trigger,
+                }
+            } else {
+                GamepadEvent::disconnected(*device)
+            };
+            ui.update(|component| component.gamepad_changed(event));
+        }
         Step::Scroll { id, dx, dy } => {
             let target = ui.find_path(id).map_err(target_error)?;
             let point = ui.hit_point(&target).map_err(target_error)?;
@@ -264,6 +357,24 @@ fn apply<C: Component>(
             }
         }
         Step::AdvanceTime { milliseconds } => ui.advance_time(Duration::from_millis(*milliseconds)),
+        Step::AdvanceFrames {
+            frames,
+            milliseconds,
+        } => {
+            let elapsed = Duration::from_millis(*milliseconds);
+            if elapsed
+                .checked_mul(*frames)
+                .and_then(|total| ui.now.checked_add(total))
+                .is_none()
+            {
+                return Err("frame sequence exceeds the test clock range"
+                    .to_owned()
+                    .into());
+            }
+            for _ in 0..*frames {
+                ui.advance_frame(elapsed);
+            }
+        }
         Step::ExpectProperty { name, value } => {
             compare(
                 format!("property {name}"),

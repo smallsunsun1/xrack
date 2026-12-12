@@ -22,6 +22,9 @@ use std::{
 };
 use tokio::sync::Notify;
 
+mod recording;
+pub use recording::{VoiceRecorder, VoiceRecording};
+
 #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 pub const SAMPLE_RATE: u32 = RATE;
 #[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
@@ -227,6 +230,10 @@ impl VoiceCapture {
 
     /// Wait on a worker thread for a frame, the timeout, or the end of capture.
     pub fn wait_frame(&self, timeout: Duration) -> Option<VoiceFrame> {
+        self.wait_for_frame(timeout, false)
+    }
+
+    fn wait_for_frame(&self, timeout: Duration, drain: bool) -> Option<VoiceFrame> {
         let data = self
             .queue
             .data
@@ -241,7 +248,7 @@ impl VoiceCapture {
                     && !self.cancelled.load(Ordering::Relaxed)
             })
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.cancelled.load(Ordering::Relaxed) {
+        if !drain && self.cancelled.load(Ordering::Relaxed) {
             return None;
         }
         data.frames.pop_front()
@@ -249,6 +256,10 @@ impl VoiceCapture {
 
     /// Request shutdown immediately. The worker releases the device before publishing `Stopped`.
     pub fn stop(&self) {
+        self.stop_input(true);
+    }
+
+    fn stop_input(&self, discard: bool) {
         self.cancelled.store(true, Ordering::Relaxed);
         let mut data = self
             .queue
@@ -258,7 +269,9 @@ impl VoiceCapture {
         if data.status.is_reading() {
             data.status = CaptureStatus::Stopping;
         }
-        data.frames.clear();
+        if discard {
+            data.frames.clear();
+        }
         drop(data);
         self.queue.notify_readers();
     }

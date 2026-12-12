@@ -788,9 +788,11 @@ fn embedded_geometry_repositions_safe_anchors_and_preserves_the_editor()
 -> Result<(), Box<dyn std::error::Error>> {
     let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
         .create("GeometryConsumer")?;
+    let generated = GeometryConsumer::new();
+    let generated_weak = generated.as_weak();
     let mut views = [
-        offscreen_view(GeometryConsumer::new(), [360, 300], 1.0)?,
-        offscreen_view(interpreted, [360, 300], 1.0)?,
+        offscreen_view(generated, [360, 300], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 300], 1.0)?,
     ];
     let bounds = |view: &EmbeddedView, id: &str| -> Option<EmbeddedRect> {
         let (frame, _, _) = view.frame_context()?;
@@ -801,7 +803,23 @@ fn embedded_geometry_repositions_safe_anchors_and_preserves_the_editor()
             .position(|node| node.element_id() == Some(id))?;
         Some(frame.layout().at_path(&[index])?.bounds)
     };
-    for view in &mut views {
+    let read = |backend, name| {
+        if backend != 0 {
+            return interpreted.get(name).unwrap();
+        }
+        let generated = generated_weak.upgrade().unwrap();
+        Value::Length(match name {
+            "measured-content-width" => generated.get_measured_content_width(),
+            "measured-content-height" => generated.get_measured_content_height(),
+            "measured-safe-bottom" => generated.get_measured_safe_bottom(),
+            "measured-keyboard-x" => generated.get_measured_keyboard_x(),
+            "measured-keyboard-y" => generated.get_measured_keyboard_y(),
+            "measured-keyboard-width" => generated.get_measured_keyboard_width(),
+            "measured-keyboard-height" => generated.get_measured_keyboard_height(),
+            _ => panic!("unknown geometry metric {name}"),
+        })
+    };
+    for (backend, view) in views.iter_mut().enumerate() {
         let initial = bounds(view, "safe-bottom").ok_or("missing initial bottom anchor")?;
         assert_eq!(initial.y + initial.height, 292.0);
         let insets = [18.0, 24.0, 12.0, 16.0];
@@ -809,6 +827,14 @@ fn embedded_geometry_repositions_safe_anchors_and_preserves_the_editor()
         view.snapshot()?;
         let top = bounds(view, "safe-top").ok_or("missing top anchor")?;
         assert_eq!([top.x, top.y], [26.0, 32.0]);
+        assert_eq!(
+            read(backend, "measured-content-width"),
+            xrack_runtime::Length(330.0).into()
+        );
+        assert_eq!(
+            read(backend, "measured-content-height"),
+            xrack_runtime::Length(260.0).into()
+        );
         let editor = bounds(view, "editor").ok_or("missing editor")?;
         let point = EmbeddedPoint {
             x: editor.x + 15.0,
@@ -823,6 +849,26 @@ fn embedded_geometry_repositions_safe_anchors_and_preserves_the_editor()
         view.snapshot()?;
         let bottom = bounds(view, "safe-bottom").ok_or("missing docked bottom anchor")?;
         assert_eq!(bottom.y + bottom.height, 180.0);
+        for (name, expected) in [
+            ("measured-content-height", 164.0),
+            ("measured-safe-bottom", 16.0),
+            ("measured-keyboard-y", 188.0),
+            ("measured-keyboard-height", 112.0),
+        ] {
+            assert_eq!(
+                read(backend, name),
+                xrack_runtime::Length(expected).into(),
+                "{name}"
+            );
+        }
+        let frame = view.frame_context().unwrap().0;
+        assert!(
+            frame
+                .scene()
+                .children
+                .iter()
+                .any(|node| node.text("text") == Some("Keyboard overlaps view"))
+        );
         assert_eq!(
             view.editor()
                 .ok_or("lost editor to docked keyboard")?
@@ -836,6 +882,18 @@ fn embedded_geometry_repositions_safe_anchors_and_preserves_the_editor()
         let bottom = bounds(view, "safe-bottom").ok_or("missing floating bottom anchor")?;
         assert_eq!(bottom.y + bottom.height, 276.0);
         assert_eq!(
+            read(backend, "measured-content-height"),
+            xrack_runtime::Length(260.0).into()
+        );
+        assert_eq!(
+            read(backend, "measured-keyboard-x"),
+            xrack_runtime::Length(60.0).into()
+        );
+        assert_eq!(
+            read(backend, "measured-keyboard-width"),
+            xrack_runtime::Length(190.0).into()
+        );
+        assert_eq!(
             view.frame_context()
                 .and_then(|(_, input, _)| input.floating_keyboard()),
             Some(floating)
@@ -844,6 +902,10 @@ fn embedded_geometry_repositions_safe_anchors_and_preserves_the_editor()
         view.set_content_geometry([0.0; 4], None)?;
         view.snapshot()?;
         assert_eq!(bounds(view, "safe-bottom"), Some(initial));
+        assert_eq!(
+            read(backend, "measured-keyboard-height"),
+            xrack_runtime::Length(0.0).into()
+        );
     }
     Ok(())
 }
@@ -1978,15 +2040,23 @@ fn embedded_appearance_updates_layout_theme_and_motion_for_both_backends()
         text_scale: 1.5,
         ..light
     };
+    let badge_position = |layout: &xrack_layout::LayoutNode| {
+        let badge = layout.children[5].bounds;
+        (badge.x as u32, badge.y as u32)
+    };
     for view in &mut views {
         view.set_appearance(light)?;
         let before = view.snapshot()?;
         assert_eq!(&before.rgba[..4], &[0xf3, 0xf6, 0xfb, 0xff]);
+        let (x, y) = badge_position(&before.layout);
+        assert_eq!(before.pixel(x + 4, y + 20), Some([0xdb, 0xea, 0xfe, 0xff]));
         let inherited = before.layout.children[0].children[0].bounds;
         let explicit = before.layout.children[1].children[0].bounds;
         view.set_appearance(dark_rtl)?;
         let after = view.snapshot()?;
         assert_eq!(&after.rgba[..4], &[0x18, 0x20, 0x2b, 0xff]);
+        let (x, y) = badge_position(&after.layout);
+        assert_eq!(after.pixel(x + 4, y + 20), Some([0x21, 0x3e, 0x5b, 0xff]));
         assert_eq!(
             after.layout.children[0].layout_direction,
             LayoutDirection::RightToLeft
@@ -2007,6 +2077,14 @@ fn embedded_appearance_updates_layout_theme_and_motion_for_both_backends()
     let mut generated = generated_weak
         .upgrade()
         .ok_or("generated consumer missing")?;
+    assert_eq!(
+        generated.get_system_direction(),
+        LayoutDirection::RightToLeft
+    );
+    assert_eq!(
+        interpreted.get("system-direction")?,
+        Value::LayoutDirection(LayoutDirection::RightToLeft)
+    );
     generated.set_fixed_light(true);
     generated.set_expanded(true);
     interpreted.set("fixed-light", Value::Bool(true))?;
@@ -2014,6 +2092,11 @@ fn embedded_appearance_updates_layout_theme_and_motion_for_both_backends()
     for view in &mut views {
         let animated = view.snapshot()?;
         assert_eq!(&animated.rgba[..4], &[0xf3, 0xf6, 0xfb, 0xff]);
+        let (x, y) = badge_position(&animated.layout);
+        assert_eq!(
+            animated.pixel(x + 4, y + 20),
+            Some([0x21, 0x3e, 0x5b, 0xff])
+        );
         assert!(animated.layout.children[2].bounds.width < 240.0);
         assert_eq!(
             view.next_display_frame_delay(),
@@ -2025,10 +2108,13 @@ fn embedded_appearance_updates_layout_theme_and_motion_for_both_backends()
         );
         view.set_appearance(EmbeddedAppearance {
             reduce_motion: true,
+            increased_contrast: true,
             ..dark_rtl
         })?;
         let final_frame = view.snapshot()?;
         assert_eq!(final_frame.layout.children[2].bounds.width, 240.0);
+        let (x, y) = badge_position(&final_frame.layout);
+        assert_eq!(final_frame.pixel(x + 1, y + 28), Some([0xff; 4]));
         assert_eq!(view.next_display_frame_delay(), None);
     }
     generated.set_expanded(false);

@@ -1,29 +1,51 @@
 export component ApplicationLifecycleConsumer inherits Window {
     width: 390px;
     height: 420px;
-    in property <string> application-state: "Background";
+    in property <string> native-state: "Background";
     in property <int> activations: 0;
     in property <bool> observed-inactive: false;
     in property <bool> observed-background: false;
     in property <bool> can-open-dialog: false;
+    in property <bool> show-native-observations: true;
     in property <string> initial-observation: "Waiting for late observer";
+    out property <int> page-refreshes: 0;
+    out property <bool> scene-observed-inactive: false;
+    private property <bool> refresh-on-return: false;
     callback open-dialog;
     callback check-initial-state;
+
+    application-state-changed(state) => {
+        if state == ApplicationState.inactive { root.scene-observed-inactive = true; }
+        if state == ApplicationState.background { root.refresh-on-return = true; }
+        if state == ApplicationState.active && root.refresh-on-return {
+            root.refresh-on-return = false;
+            root.page-refreshes += 1;
+        }
+    }
 
     VerticalLayout {
         padding: 20px;
         spacing: 12px;
-        Label { text <- "Lifecycle: " + root.application-state; }
-        Label { text <- "Activations: " + root.activations; }
-        Label { text <- root.observed-inactive ? "Observed inactive" : "Waiting for inactive"; }
-        Label { text <- root.observed-background ? "Observed background" : "Waiting for background"; }
-        Label { text <- root.initial-observation; }
+        Label { visible <- root.show-native-observations; text <- "Lifecycle: " + root.native-state; }
+        Label { visible <- root.show-native-observations; text <- "Activations: " + root.activations; }
+        Label { visible <- root.show-native-observations; text <- root.observed-inactive ? "Observed inactive" : "Waiting for inactive"; }
+        Label { visible <- root.show-native-observations; text <- root.observed-background ? "Observed background" : "Waiting for background"; }
+        Label { visible <- root.show-native-observations; text <- root.initial-observation; }
+        scene-state := Label {
+            text <- "Scene: " + (root.application-state == ApplicationState.active ? "Active"
+                : root.application-state == ApplicationState.inactive ? "Inactive" : "Background");
+        }
+        scene-refreshes := Label { text <- "Page refreshes: " + root.page-refreshes; }
+        scene-inactive := Label {
+            text <- root.scene-observed-inactive ? "Scene observed inactive" : "Scene waiting for inactive";
+        }
         dialog-button := Button {
             visible <- root.can-open-dialog;
             text: "Open native dialog";
             clicked => { root.open-dialog(); }
         }
         observer-button := Button {
+            visible <- root.show-native-observations;
             text: "Check current state";
             clicked => { root.check-initial-state(); }
         }

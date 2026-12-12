@@ -18,6 +18,25 @@ import kotlinx.coroutines.withContext
 /** Uses Android's system file browser to import and export app-owned copies. */
 object XRackDocumentPicker {
     private val folderPicker = Mutex()
+    private val documentPicker = Mutex()
+
+    /** Open an original document and retain the requested access across launches. */
+    @Suppress("DEPRECATION")
+    suspend fun openDocument(
+        activity: Activity, mimeTypes: List<String> = listOf("*/*"), writable: Boolean = false,
+    ): XRackOpenDocument? = documentPicker.withLock {
+        require(mimeTypes.isNotEmpty() && mimeTypes.none(String::isBlank)) { "Specify at least one MIME type." }
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mimeTypes.singleOrNull() ?: "*/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        if (writable) picker.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        if (mimeTypes.size > 1) picker.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+        XRackPicker.open(
+            activity,
+            { host, code -> host.startActivityForResult(picker, code) },
+            XRackOpenDocument.Selection::discard,
+        ) { host, data -> XRackOpenDocument.remember(host, data, writable) }?.document
+    }
 
     /** Pick a folder and retain its read grant across launches. Null means the picker was dismissed. */
     suspend fun pickDirectory(activity: Activity, initialUri: Uri? = null): XRackDocumentDirectory? =

@@ -1,4 +1,6 @@
-import { AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationBlendPoint1D, AnimationBlendSpace1D, AnimationPhaseMarker1D, AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationBlendRootMotion3D, BlendedRootMotionSample3D } from "../../crates/xrack/ui/animation_blend3d.xr";
+import { AnimationRootMotion3D, RootMotionSample3D } from "../../crates/xrack/ui/animation3d.xr";
 
 export component AnimationGraphProbe inherits Window {
     in-out property <bool> return-enabled: false;
@@ -31,4 +33,84 @@ export component AnimationGraphProbe inherits Window {
     callback signal(name: string) -> bool => { graph.signal(name) }
     callback complete(ticket: int) -> bool => { graph.complete(ticket) }
     callback stop() => { graph.stop(); }
+}
+
+export component BlendMarkerProbe inherits Window {
+    in-out property <float> phase <-> gait.phase;
+    in property <bool> seek-during-marker: false;
+    out property <string> delivered: "";
+    out property <int> count: 0;
+    out property <float> observed-phase: -1;
+    out property <bool> truncated <- gait.markers-truncated;
+
+    gait := AnimationBlendSpace1D {
+        markers: [
+            AnimationPhaseMarker1D { name: "Late", phase: 0.75 },
+            AnimationPhaseMarker1D { name: "First", phase: 0.25 },
+            AnimationPhaseMarker1D { name: "Second", phase: 0.25 },
+            AnimationPhaseMarker1D { name: "Cycle", phase: 0 },
+            AnimationPhaseMarker1D { name: "Outside", phase: 1 },
+        ];
+        marker-reached(marker, reverse) => {
+            root.delivered += Strings.format("{}{} ", reverse ? "-" : "+", marker.name);
+            root.count += 1;
+            root.observed-phase = gait.sample.phase;
+            if root.seek-during-marker { root.phase = 0.125; }
+        }
+    }
+
+    callback start() -> bool => {
+        gait.configure([
+            AnimationBlendPoint1D { threshold: 0, clip: "walk", cycle-seconds: 1 },
+            AnimationBlendPoint1D { threshold: 1, clip: "run", cycle-seconds: 0.5 },
+        ])
+    }
+
+    callback advance(axis: float, seconds: float) -> bool => {
+        root.delivered = "";
+        root.count = 0;
+        gait.advance(axis, seconds)
+    }
+}
+
+export component RootMotionProbe inherits Window {
+    in property <bool> horizontal-only: true;
+    in property <string> node: "#1";
+    in property <string> clip-name: "shift";
+    out property <bool> available <- motion.available;
+
+    motion := AnimationRootMotion3D {
+        source: @mesh-url("../puzzle3d/models/draco-card-reference.glb");
+        horizontal-only <- root.horizontal-only;
+        node <- root.node;
+        clip-name <- root.clip-name;
+    }
+
+    pure callback sample(from: float, to: float) -> RootMotionSample3D => { motion.between(from, to) }
+}
+
+export component RootTurnProbe inherits Window {
+    turn := AnimationRootMotion3D {
+        source: @mesh-url("assets/motion-courier.gltf");
+        clip-name: "Turn"; extract-yaw: true; looping: true;
+    }
+
+    pure callback turn-sample(from: float, to: float) -> RootMotionSample3D => { turn.between(from, to) }
+
+    gait := AnimationBlendSpace1D {}
+    blend := AnimationBlendRootMotion3D {
+        source: @mesh-url("assets/motion-courier.gltf");
+        step <- gait.last-step; extract-yaw: true;
+    }
+
+    callback one-blended-cycle() -> BlendedRootMotionSample3D => {
+        gait.phase = 0;
+        gait.configure([
+            AnimationBlendPoint1D { threshold: 0, clip: "Walk", cycle-seconds: 1 },
+            AnimationBlendPoint1D { threshold: 1, clip: "Turn", cycle-seconds: 0.75 },
+        ]);
+        gait.advance(0.5, 0.875);
+        blend.sample
+    }
+
 }

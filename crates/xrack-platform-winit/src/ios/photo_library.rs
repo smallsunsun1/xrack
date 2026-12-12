@@ -2,7 +2,7 @@ use super::{
     native_dialog::{ModalQueue, file_url},
     permissions::has_usage_description,
 };
-use crate::{native_dialog::until_canceled, photo_library::Request};
+use crate::{media_selection::MediaKind, native_dialog::until_canceled, photo_library::Request};
 use block2::RcBlock;
 use objc2::{
     class, msg_send, msg_send_id,
@@ -28,15 +28,15 @@ const AUTHORIZED: isize = 3;
 const LIMITED: isize = 4;
 
 pub(crate) async fn save(mut request: Request, queue: ModalQueue) {
-    let save = add_image(&request.path, queue);
+    let save = add_media(&request.path, request.kind, queue);
     if let Some(result) = until_canceled(request.reply.closed(), save).await {
         let _ = request.reply.send(result);
     }
 }
 
-async fn add_image(path: &Path, queue: ModalQueue) -> Result<(), String> {
+async fn add_media(path: &Path, kind: MediaKind, queue: ModalQueue) -> Result<(), String> {
     if MainThreadMarker::new().is_none() {
-        return Err("Saving a photo must run from the iOS UI thread.".into());
+        return Err("Saving to Photos must run from the iOS UI thread.".into());
     }
     if !has_usage_description("NSPhotoLibraryAddUsageDescription") {
         return Err(
@@ -49,7 +49,7 @@ async fn add_image(path: &Path, queue: ModalQueue) -> Result<(), String> {
     if !matches!(authorization().await?, AUTHORIZED | LIMITED) {
         return Err("Photo library access denied.".into());
     }
-    publish_image(url).await
+    publish_media(url, kind).await
 }
 
 async fn authorization() -> Result<isize, String> {
@@ -81,7 +81,7 @@ async fn authorization() -> Result<isize, String> {
         .map_err(|_| "iOS did not return photo authorization.".into())
 }
 
-async fn publish_image(url: Retained<NSURL>) -> Result<(), String> {
+async fn publish_media(url: Retained<NSURL>, kind: MediaKind) -> Result<(), String> {
     // SAFETY: sharedPhotoLibrary returns a retained-for-use PhotoKit singleton.
     let library: Retained<AnyObject> =
         unsafe { msg_send_id![class!(PHPhotoLibrary), sharedPhotoLibrary] };
@@ -91,7 +91,14 @@ async fn publish_image(url: Retained<NSURL>) -> Result<(), String> {
         // SAFETY: PhotoKit runs this block in the library change transaction.
         // The block owns an immutable file URL throughout the transaction.
         let request: Option<Retained<AnyObject>> = unsafe {
-            msg_send_id![class!(PHAssetChangeRequest), creationRequestForAssetFromImageAtFileURL: &*url]
+            match kind {
+                MediaKind::Photos => {
+                    msg_send_id![class!(PHAssetChangeRequest), creationRequestForAssetFromImageAtFileURL: &*url]
+                }
+                MediaKind::Videos => {
+                    msg_send_id![class!(PHAssetChangeRequest), creationRequestForAssetFromVideoAtFileURL: &*url]
+                }
+            }
         };
         changed.store(request.is_some(), Ordering::Release);
     });
@@ -104,7 +111,7 @@ async fn publish_image(url: Retained<NSURL>) -> Result<(), String> {
             // SAFETY: PhotoKit owns the NSError until its completion block returns.
             Err(unsafe { &*error }.localizedDescription().to_string())
         } else {
-            Err("Photos did not create an image asset.".into())
+            Err("Photos did not create the media asset.".into())
         };
         if let Ok(mut reply) = reply.lock()
             && let Some(reply) = reply.take()
@@ -119,5 +126,5 @@ async fn publish_image(url: Retained<NSURL>) -> Result<(), String> {
     }
     result
         .await
-        .map_err(|_| "iOS did not finish saving the photo.")?
+        .map_err(|_| "iOS did not finish saving the media file.")?
 }

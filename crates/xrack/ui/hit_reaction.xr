@@ -1,0 +1,141 @@
+import { DamageOutcome, DamageReport } from "health.xr";
+
+export enum HitReactionKind { Ignored, Invalid, Shielded, Impact, Staggered, Defeated }
+export struct HitReactionSpec { poise-damage: int, stagger-ticks: int, stop-ticks: int }
+export struct HitReactionResult {
+    kind: HitReactionKind, shield-broken: bool, interrupted: bool, stop-ticks: int,
+}
+
+export component GameHitReaction3D inherits Rectangle {
+    in property <int> max-poise: 8;
+    in property <int> recovery-ticks: 18;
+    in property <float> max-impulse: 5;
+
+    out property <int> poise: root.max-poise;
+    out property <int> stagger-left;
+    out property <int> recovery-left;
+    out property <bool> defeated;
+    out property <bool> controlled <- !root.defeated && root.stagger-left == 0;
+    out property <vector3d> queued-impulse;
+
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    pure function valid-impulse(value: vector3d) -> bool {
+        Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
+    }
+
+    pure function bound(value: vector3d, limit: float) -> vector3d {
+        let peak = Math.max(Math.abs(value.x), Math.max(Math.abs(value.y), Math.abs(value.z)));
+        let scale = peak > 0 ? peak : 1;
+        let x = value.x / scale;
+        let y = value.y / scale;
+        let z = value.z / scale;
+        let magnitude = Math.hypot(Math.hypot(x, y), z);
+        let size = magnitude > 0 ? Math.min(peak, limit / magnitude) : 0;
+        Vector3D.new(x * size, y * size, z * size)
+    }
+
+    pure function add-impulse(previous: vector3d, impact: vector3d, limit: float) -> vector3d {
+        let a = root.bound(previous, limit);
+        let b = root.bound(impact, limit);
+        let divisor = limit > 0 ? limit : 1;
+        let unit = root.bound(Vector3D.new(a.x / divisor + b.x / divisor,
+            a.y / divisor + b.y / divisor, a.z / divisor + b.z / divisor), 1);
+        Vector3D.new(unit.x * limit, unit.y * limit, unit.z * limit)
+    }
+
+    callback hit(report: DamageReport, spec: HitReactionSpec, impulse: vector3d) -> HitReactionResult => {
+        let damaged = !root.defeated && (report.outcome == DamageOutcome::Hit || report.outcome == DamageOutcome::Defeated);
+        let valid = root.max-poise > 0 && root.recovery-ticks >= 0
+            && Math.is-finite(root.max-impulse) && root.max-impulse >= 0
+            && spec.poise-damage >= 0 && spec.stagger-ticks >= 0 && spec.stop-ticks >= 0
+            && report.health-lost >= 0 && report.shield-lost >= 0
+            && (report.health-lost > 0 || report.shield-lost > 0) && root.valid-impulse(impulse);
+        let shield-broken = damaged && valid && report.shield-lost > 0 && report.remaining.shield == 0;
+        let shielded = damaged && valid && report.health-lost == 0 && !shield-broken;
+        let applied = damaged && valid && !shielded;
+        let defeated = applied && report.outcome == DamageOutcome::Defeated;
+        let remaining = applied
+            ? Math.max(0, Math.clamp(root.poise, 0, root.max-poise) - spec.poise-damage) : root.poise;
+        let staggered = applied && !defeated && remaining == 0 && spec.poise-damage > 0 && spec.stagger-ticks > 0;
+        if applied {
+            root.poise = defeated ? 0 : remaining;
+            root.defeated = defeated;
+            root.queued-impulse = root.add-impulse(root.queued-impulse, impulse, root.max-impulse);
+            if defeated {
+                root.stagger-left = 0;
+                root.recovery-left = 0;
+            } else {
+                if spec.poise-damage > 0 { root.recovery-left = root.recovery-ticks; }
+                if staggered { root.stagger-left = Math.max(root.stagger-left, spec.stagger-ticks); }
+            }
+        }
+        let kind = !damaged ? HitReactionKind::Ignored : !valid ? HitReactionKind::Invalid
+            : shielded ? HitReactionKind::Shielded : defeated ? HitReactionKind::Defeated
+            : staggered ? HitReactionKind::Staggered : HitReactionKind::Impact;
+        HitReactionResult { kind: kind, shield-broken: shield-broken,
+            interrupted: defeated || staggered, stop-ticks: applied ? spec.stop-ticks : 0 }
+    }
+
+    callback take-impulse() -> vector3d => {
+        let impulse = root.queued-impulse;
+        root.queued-impulse = root.zero;
+        impulse
+    }
+
+    callback advance(ticks: int) -> bool => {
+        let accepted = ticks > 0 && !root.defeated && root.max-poise > 0;
+        if accepted {
+            let stagger = Math.min(ticks, root.stagger-left);
+            root.stagger-left -= stagger;
+            root.recovery-left = Math.max(0, root.recovery-left - (ticks - stagger));
+            if root.stagger-left == 0 && root.recovery-left == 0 { root.poise = root.max-poise; }
+        }
+        accepted
+    }
+
+    callback reset() => {
+        root.poise = Math.max(0, root.max-poise);
+        root.stagger-left = 0;
+        root.recovery-left = 0;
+        root.defeated = false;
+        root.queued-impulse = root.zero;
+    }
+}
+
+export component GameHitReaction2D inherits Rectangle {
+    in property <int> max-poise: 8;
+    in property <int> recovery-ticks: 18;
+    in property <length> max-impulse: 500px;
+
+    out property <int> poise <- reaction.poise;
+    out property <int> stagger-left <- reaction.stagger-left;
+    out property <int> recovery-left <- reaction.recovery-left;
+    out property <bool> defeated <- reaction.defeated;
+    out property <bool> controlled <- reaction.controlled;
+    out property <vector2d> queued-impulse <- root.planar(reaction.queued-impulse);
+
+    visible: false;
+
+    reaction := GameHitReaction3D {
+        max-poise <- root.max-poise;
+        recovery-ticks <- root.recovery-ticks;
+        max-impulse <- root.max-impulse / 1px;
+    }
+
+    pure function planar(value: vector3d) -> vector2d {
+        Vector2D.new(value.x * 1px, value.y * 1px)
+    }
+
+    callback hit(report: DamageReport, spec: HitReactionSpec, impulse: vector2d) -> HitReactionResult => {
+        reaction.hit(report, spec, Vector3D.new(impulse.x / 1px, impulse.y / 1px, 0))
+    }
+
+    callback take-impulse() -> vector2d => { root.planar(reaction.take-impulse()) }
+
+    callback advance(ticks: int) -> bool => { reaction.advance(ticks) }
+
+    callback reset() => { reaction.reset(); }
+}

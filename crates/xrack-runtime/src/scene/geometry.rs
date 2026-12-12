@@ -435,6 +435,11 @@ impl GeometryHandle {
     }
 
     #[doc(hidden)]
+    pub fn character_carried_motion(&self) -> Vector3D {
+        self.read_body_state(BodyObservation::carried_motion)
+    }
+
+    #[doc(hidden)]
     pub fn character_air_jumps_left(&self) -> i64 {
         self.read_body_state(BodyObservation::air_jumps_left)
     }

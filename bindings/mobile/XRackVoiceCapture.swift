@@ -96,3 +96,82 @@ private final class VoiceCaptureHandle: @unchecked Sendable {
         XRackError(message: xrack_last_error().map { String(cString: $0) } ?? "XRack microphone operation failed.")
     }
 }
+
+/// Records microphone input to a new WAV file and stops when its scene enters the background.
+@MainActor public final class XRackVoiceRecorder {
+    public struct Status: Sendable {
+        public let samples: UInt64
+        public let finished: Bool
+    }
+
+    private let destination: URL
+    private let native: VoiceRecorderHandle
+    private let lifecycle: XRackApplicationLifecycle
+
+    private init(destination: URL, native: VoiceRecorderHandle, scene: UIWindowScene) {
+        self.destination = destination
+        self.native = native
+        self.lifecycle = XRackApplicationLifecycle(scene: scene)
+        lifecycle.onBackground = { [weak self] in self?.stop() }
+    }
+
+    /// Obtain microphone permission and start from an active window scene.
+    public static func start(
+        in scene: UIWindowScene, to destination: URL, maxSeconds: UInt32 = 300
+    ) throws -> XRackVoiceRecorder {
+        guard destination.isFileURL, maxSeconds > 0 else {
+            throw XRackError(message: "Provide a local recording file and a positive duration.")
+        }
+        guard scene.activationState == .foregroundActive else {
+            throw XRackError(message: "Voice recording requires an active window scene.")
+        }
+        guard try XRackMediaPermissions.status(.microphone) == .granted else {
+            throw XRackError(message: "Microphone access is unavailable.")
+        }
+        let native = try VoiceRecorderHandle(path: destination.path, maxSeconds: maxSeconds)
+        return XRackVoiceRecorder(destination: destination, native: native, scene: scene)
+    }
+
+    public func status() throws -> Status { try native.status() }
+
+    /// Ask the worker to publish the finished file.
+    public func stop() {
+        native.stop()
+        lifecycle.cancel()
+    }
+
+    public func awaitRecording() async throws -> URL {
+        while true {
+            try Task.checkCancellation()
+            if try status().finished { return destination }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+}
+
+private final class VoiceRecorderHandle: @unchecked Sendable {
+    private let pointer: OpaquePointer
+
+    init(path: String, maxSeconds: UInt32) throws {
+        let bytes = Array(path.utf8)
+        let result = bytes.withUnsafeBufferPointer {
+            xrack_ios_voice_recording_open($0.baseAddress, $0.count, maxSeconds)
+        }
+        guard let result else { throw Self.error() }
+        self.pointer = result
+    }
+
+    func status() throws -> XRackVoiceRecorder.Status {
+        var samples: UInt64 = 0
+        let result = xrack_ios_voice_recording_status(pointer, &samples)
+        guard result >= 0 else { throw Self.error() }
+        return XRackVoiceRecorder.Status(samples: samples, finished: result == 1)
+    }
+
+    func stop() { xrack_ios_voice_recording_stop(pointer) }
+    deinit { xrack_ios_voice_recording_drop(pointer) }
+
+    private static func error() -> XRackError {
+        XRackError(message: xrack_last_error().map { String(cString: $0) } ?? "XRack voice recording failed.")
+    }
+}

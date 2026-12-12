@@ -459,6 +459,10 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var voiceCapture: XRackVoiceCapture?
     private var voicePlayback: XRackVoicePlayback?
     private var voiceTask: Task<Void, Never>?
+    private var voiceRecorder: XRackVoiceRecorder?
+    private var voiceNote: URL?
+    private var voiceNoteTask: Task<Void, Never>?
+    private var voiceNoteExport: Task<Void, Never>?
     private var applicationLifecycle: XRackApplicationLifecycle?
     private var applicationLifecycleUpdates: Task<Void, Never>?
     private var mediaPermissionObservation: XRackMediaPermissions.Observation?
@@ -516,6 +520,11 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         voicePlayback?.stop()
         voiceCapture?.stop()
         voiceTask?.cancel()
+        voiceNoteTask?.cancel()
+        voiceNoteExport?.cancel()
+        voiceRecorder = nil
+        if let voiceNote { try? FileManager.default.removeItem(at: voiceNote) }
+        voiceNote = nil
         applicationLifecycle?.cancel()
         applicationLifecycleUpdates?.cancel()
         selectedDirectory = nil
@@ -550,6 +559,16 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         XRackAppLinks.incomingURLs(from: contexts).forEach(receiveAppLink)
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        guard let route = XRackAppShortcuts.route(from: shortcutItem) else {
+            completionHandler(false)
+            return
+        }
+        receiveAppLink(route)
+        completionHandler(true)
     }
 
     func scene(_ scene: UIScene, continue activity: NSUserActivity) {
@@ -625,6 +644,15 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--adaptive-reports") {
+                let component = try XRackComponent(
+                    module: module, interface: interface, exportedName: "FieldReports"
+                )
+                let surface = XRackView(component: component)
+                surface.edgeBackEnabled = true
+                host.view = surface
+                return
+            }
             if arguments.contains("--motion"), let scene = window.windowScene {
                 let component = try XRackComponent(module: module, interface: interface,
                                                    exportedName: "MotionConsumer")
@@ -1056,8 +1084,10 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             view.onRenderError = { error in status.text = error.localizedDescription }
             content.addArrangedSubview(view)
             if appearance {
+                status.heightAnchor.constraint(equalToConstant: status.intrinsicContentSize.height).isActive = true
                 let change = UIButton(type: .system)
                 change.setTitle("Change host traits", for: .normal)
+                change.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 change.addAction(UIAction { [weak view] _ in
                     guard let view else { return }
                     let alternate = view.semanticContentAttribute != .forceRightToLeft
@@ -1065,7 +1095,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     view.traitOverrides.preferredContentSizeCategory = alternate ? .accessibilityLarge : .large
                     view.semanticContentAttribute = alternate ? .forceRightToLeft : .forceLeftToRight
                 }, for: .touchUpInside)
-                content.addArrangedSubview(change)
+                content.insertArrangedSubview(change, at: 1)
                 return
             }
             if keyboardForm {
@@ -1699,6 +1729,23 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return nil
             }
         }
+        if Bundle.main.object(forInfoDictionaryKey: "XRackAppShortcutsFixture") as? Bool == true {
+            try component.set("show-shortcuts", to: .bool(true))
+            try component.set("show-link-actions", to: .bool(false))
+            try component.on("install-shortcuts") { owner, _ in
+                try XRackAppShortcuts.replace([
+                    XRackAppShortcut(id: "order-42", title: "Review order 42", route: "xrack-sdk-links://orders/42?note=quick%20review"),
+                    XRackAppShortcut(id: "order-43", title: "Review order 43", route: "xrack-sdk-links://orders/43?note=next%20order"),
+                ])
+                try owner.set("status", to: .string("Quick actions installed"))
+                return nil
+            }
+            try component.on("clear-shortcuts") { owner, _ in
+                try XRackAppShortcuts.replace([])
+                try owner.set("status", to: .string("Quick actions cleared"))
+                return nil
+            }
+        }
         appLinksComponent = component
         window.rootViewController = XRackViewController(component: component)
     }
@@ -2168,7 +2215,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             var activations: Int64 = 0
             for await state in observer.updates {
                 guard let component else { return }
-                try? component.set("application-state", to: .string(state.rawValue.capitalized))
+                try? component.set("native-state", to: .string(state.rawValue.capitalized))
                 switch state {
                 case .active:
                     activations += 1
@@ -2218,7 +2265,9 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func showVoiceCapture(in window: UIWindow, module: URL, interface: URL) throws {
         let component = try XRackComponent(module: module, interface: interface, exportedName: "VoiceDemo")
-        window.rootViewController = XRackViewController(component: component)
+        let controller = XRackViewController(component: component)
+        window.rootViewController = controller
+        try attachVoiceNotes(component, window: window, controller: controller)
         try component.on("start-input") { [weak self, weak window] owner, _ in
             guard let self, let scene = window?.windowScene, self.voiceTask == nil else { return nil }
             self.voiceTask = Task { [weak self, weak owner] in
@@ -2289,6 +2338,73 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         try component.on("stop-input") { [weak self] _, _ in
             self?.voicePlayback?.stop()
             self?.voiceCapture?.stop()
+            return nil
+        }
+    }
+
+    private func attachVoiceNotes(
+        _ component: XRackComponent, window: UIWindow, controller: UIViewController
+    ) throws {
+        try component.on("start-note") { [weak self, weak window] owner, _ in
+            guard let self, let scene = window?.windowScene, voiceNoteTask == nil, voiceCapture == nil
+            else { return nil }
+            try owner.set("note-active", to: .bool(true))
+            try owner.set("note-status", to: .string("Opening recorder"))
+            voiceNoteTask = Task { [weak self, weak owner] in
+                defer {
+                    self?.voiceRecorder = nil
+                    self?.voiceNoteTask = nil
+                    try? owner?.set("note-active", to: .bool(false))
+                }
+                do {
+                    guard try await XRackMediaPermissions.request(.microphone) == .granted else {
+                        try owner?.set("note-status", to: .string("Microphone access is unavailable"))
+                        return
+                    }
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent(
+                        "voice-note-\(UUID().uuidString).wav"
+                    )
+                    let recorder = try XRackVoiceRecorder.start(in: scene, to: file)
+                    self?.voiceRecorder = recorder
+                    try owner?.set("note-status", to: .string("Recording voice note"))
+                    let recording = try await recorder.awaitRecording()
+                    guard let self, let owner else { return }
+                    try owner.set("note-source", to: .string(recording.path))
+                    if let voiceNote { try? FileManager.default.removeItem(at: voiceNote) }
+                    voiceNote = recording
+                    let milliseconds = try recorder.status().samples * 1000 / UInt64(XRackVoiceCapture.sampleRate)
+                    try owner.set("note-duration", to: .int(Int64(milliseconds)))
+                    try owner.set("note-status", to: .string("Recording ready"))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    try? owner?.set("note-status", to: .string(error.localizedDescription))
+                }
+            }
+            return nil
+        }
+        try component.on("stop-note") { [weak self] owner, _ in
+            self?.voiceRecorder?.stop()
+            try owner.set("note-status", to: .string("Finishing recording"))
+            return nil
+        }
+        try component.on("export-note") { [weak self, weak controller] owner, _ in
+            guard let self, let file = voiceNote, let controller, voiceNoteExport == nil else { return nil }
+            try owner.set("note-exporting", to: .bool(true))
+            voiceNoteExport = Task { [weak self, weak owner] in
+                defer {
+                    self?.voiceNoteExport = nil
+                    try? owner?.set("note-exporting", to: .bool(false))
+                }
+                do {
+                    let exported = try await XRackDocumentPicker.exportFile(file, from: controller)
+                    try owner?.set("note-status", to: .string(exported ? "Recording exported" : "Export canceled"))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    try? owner?.set("note-status", to: .string(error.localizedDescription))
+                }
+            }
             return nil
         }
     }

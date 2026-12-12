@@ -26,7 +26,6 @@ pub use embedded::{
     EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
     measure_embedded_component,
 };
-mod preview_pointer;
 mod scene3d;
 pub use scene3d::SceneDrawStats;
 pub use scene3d::extensions::{

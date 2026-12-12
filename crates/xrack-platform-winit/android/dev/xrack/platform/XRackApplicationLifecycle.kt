@@ -60,6 +60,7 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
     private var closed = false
     internal var onBackground: (() -> Unit)? = null
     internal var onActive: (() -> Unit)? = null
+    internal var onStateChanged: ((XRackApplicationState) -> Unit)? = null
     internal var onClosed: (() -> Unit)? = null
     private val current = MutableStateFlow(applicationState())
 
@@ -127,6 +128,7 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
         val next = applicationState()
         if (current.value == next) return
         current.value = next
+        onStateChanged?.invoke(next)
         if (next == XRackApplicationState.Background) onBackground?.invoke()
         if (next == XRackApplicationState.Active) onActive?.invoke()
     }
@@ -138,6 +140,7 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
         closed = true
         onBackground = null
         onActive = null
+        onStateChanged = null
         activity.application.unregisterActivityLifecycleCallbacks(callbacks)
         val observer = decor.viewTreeObserver
         if (observer.isAlive) observer.removeOnWindowFocusChangeListener(focusListener)

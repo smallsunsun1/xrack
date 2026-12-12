@@ -125,6 +125,18 @@ pub fn window_status_property(name: &str) -> bool {
     )
 }
 
+fn window_geometry_property(name: &str) -> Option<Type> {
+    builtins::WindowGeometryProperty::parse(name).map(builtins::WindowGeometryProperty::result)
+}
+
+fn window_observed_property(name: &str) -> Option<Type> {
+    if name == builtins::APPLICATION_STATE_PROPERTY {
+        Some(Type::ApplicationState)
+    } else {
+        window_geometry_property(name)
+    }
+}
+
 pub fn viewport_kind(kind: &str) -> bool {
     item_viewport_kind(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
 }
@@ -476,6 +488,11 @@ pub fn builtin_property_info(kind: &str, name: &str) -> Option<BuiltinProperty> 
 
 /// Intrinsic state that can be read without declaring a property on the item.
 pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
+    if is_window(kind)
+        && let Some(ty) = window_observed_property(name)
+    {
+        return Some(ty);
+    }
     let ty = geometry_property_for(kind, name)
         .or_else(|| (kind == "GameClock" && name == "tick").then_some(Type::Int))
         .or_else(|| builtins::area_2d_occupancy_property(kind, name))
@@ -702,6 +719,11 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     }
     if kind == ItemKind::Window && window_status_property(name) {
         return Some(Type::Bool);
+    }
+    if kind == ItemKind::Window
+        && let Some(ty) = window_observed_property(name)
+    {
+        return Some(ty);
     }
     if item_content_viewport(kind) && name == "auto-reveal-focus" {
         return Some(Type::Bool);
@@ -1646,6 +1668,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::Bool
         }
         "open-side" if kind == ItemKind::SwipeDelegate => Type::SwipeSide,
+        "full-swipe-left" | "full-swipe-right" if kind == ItemKind::SwipeDelegate => Type::Bool,
         "initial-page" if kind == ItemKind::StackView => Type::String,
         "transition-duration" if matches!(kind, ItemKind::StackView | ItemKind::SwipeView) => {
             Type::Int
@@ -3183,7 +3206,7 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
             && matches!(event, "changed" | "month-changed")
         || kind == ItemKind::MonthGrid && event == "activated"
         || kind == ItemKind::TimePicker && event == "changed"
-        || kind == ItemKind::SwipeDelegate && matches!(event, "clicked" | "changed")
+        || kind == ItemKind::SwipeDelegate && matches!(event, "clicked" | "changed" | "full-swiped")
         || kind.is_component_loader() && event == "loaded"
         || kind == ItemKind::DynamicContainer && event == "mounted"
         || kind == ItemKind::Repeater3D && builtins::SCENE_REPEATER_EVENTS.contains(&event)
@@ -3196,7 +3219,11 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
             && matches!(event, "accepted" | "exported" | "canceled" | "failed")
         || kind == ItemKind::MessageDialog
             && matches!(event, "accepted" | "rejected" | "finished" | "failed")
-        || item_is_window(kind) && matches!(event, "close-requested" | builtins::GAMEPAD_CHANGED)
+        || item_is_window(kind)
+            && matches!(
+                event,
+                "close-requested" | builtins::GAMEPAD_CHANGED | builtins::APPLICATION_STATE_CHANGED
+            )
         || item_picker_popup(kind) && matches!(event, "accepted" | "canceled")
         || matches!(
             kind,
@@ -3322,6 +3349,7 @@ pub fn item_event_parameters<'a>(
             &[Type::Int, Type::Int]
         }
         _ if event == "row-moved" => &[Type::Int, Type::Int, Type::Int],
+        _ if event == builtins::APPLICATION_STATE_CHANGED => &[Type::ApplicationState],
         ItemKind::FocusScope | ItemKind::CustomItem if key_handler => &[Type::KeyEvent],
         ItemKind::WheelHandler if event == "wheel" => &[Type::WheelEvent],
         ItemKind::TouchArea if event == "hit-test" => &[Type::Point2D],
@@ -3354,7 +3382,7 @@ pub fn item_event_parameters<'a>(
         ItemKind::CheckBox if event == "check-state-changed" => &[Type::CheckState],
         ItemKind::StackView => &[Type::String, Type::Int],
         ItemKind::StackPage if event == "leave-requested" => &[Type::String, Type::Bool],
-        ItemKind::SwipeDelegate if event == "changed" => &[Type::SwipeSide],
+        ItemKind::SwipeDelegate if matches!(event, "changed" | "full-swiped") => &[Type::SwipeSide],
         ItemKind::StyledText => &[Type::String],
         ItemKind::FrameAnimation | ItemKind::GameClock => &[Type::Float, Type::Float, Type::Int],
         ItemKind::DragArea if event == "drag-finished" => &[Type::DragAction],
@@ -5851,6 +5879,9 @@ impl<'a> Scope<'a> {
         let mut names = BTreeSet::new();
         let loader =
             matches!(kind, "Loader" | "Loader3D") || instance && definitions[kind].base == "Loader";
+        // Keep window properties declared by existing applications usable by name.
+        let geometry_member =
+            |name: &str| is_window(kind) && window_observed_property(name).is_some();
         for p in property_members.iter().filter_map(as_property) {
             let loader_member = loader
                 && matches!(
@@ -5872,6 +5903,7 @@ impl<'a> Scope<'a> {
                     && !repeater_mode
                     && !scene_mount_property
                     && !loader3d_progress
+                    && !geometry_member(&p.name)
                     && builtin_property(kind, &p.name).is_some()
             {
                 return fail(
@@ -5911,7 +5943,7 @@ impl<'a> Scope<'a> {
                     self.record_type_reference(ty, span);
                 }
             }
-            if builtin_property(kind, &callback.name).is_some()
+            if builtin_property(kind, &callback.name).is_some() && !geometry_member(&callback.name)
                 || builtin_event(kind, &callback.name)
                 || !names.insert(rust_name(&callback.name))
             {
@@ -6716,14 +6748,31 @@ impl<'a> Scope<'a> {
         let (owner, name) = self
             .member_owner(current, reference, "property", span, |element, name| {
                 element.properties.contains_key(name)
-                    || is_window(&element.kind) && window_status_property(name)
+                    || is_window(&element.kind)
+                        && (window_status_property(name)
+                            || window_observed_property(name).is_some())
             })
             .ok()?;
-        (owner == "root" && is_window(&self.owners[owner].kind) && window_status_property(name))
-            .then(|| ir::Expr {
-                value: name.into(),
-                ..ir::Expr::operation("window_read", Type::Bool, vec![], span)
-            })
+        if owner != "root" || !is_window(&self.owners[owner].kind) {
+            return None;
+        }
+        let (op, ty) = if window_status_property(name) {
+            ("window_read", Type::Bool)
+        } else {
+            if self.owners[owner].properties.contains_key(name) {
+                return None;
+            }
+            let op = if name == builtins::APPLICATION_STATE_PROPERTY {
+                "window_application_state"
+            } else {
+                "window_geometry_read"
+            };
+            (op, window_observed_property(name)?)
+        };
+        Some(ir::Expr {
+            value: name.into(),
+            ..ir::Expr::operation(op, ty, vec![], span)
+        })
     }
 
     fn mesh_loader_read(&self, current: &str, reference: &str, span: Span) -> Option<ir::Expr> {
@@ -7519,8 +7568,12 @@ impl<'a> Scope<'a> {
     fn check_stack_route(&self, owner: &str, page: &ir::Expr) -> Result<()> {
         if page.op == "literal"
             && let Ok(route) = serde_json::from_str::<String>(&page.value)
-            && !self.owners.get(&route).is_some_and(|page| {
-                page.kind == "StackPage" && page.parent.as_deref() == Some(owner)
+            && !self.owners.get(owner).is_some_and(|view| {
+                // A placed page keeps its declared route despite its unique owner key.
+                view.members.iter().any(|member| {
+                    matches!(member, Member::Element(page) if page.ty == "StackPage"
+                        && page.id.as_deref() == Some(route.as_str()))
+                })
             })
         {
             return fail(
@@ -10591,7 +10644,10 @@ fn element<'a>(
                     || list_selection_property(kind, &b.name)
                     || builtins::navigation_group(kind) && b.name == "count"
                     || kind == "StackLayout" && b.name == "active-index"
-                    || is_window(kind) && window_status_property(&b.name)
+                    || is_window(kind)
+                        && (window_status_property(&b.name)
+                            || window_observed_property(&b.name).is_some()
+                                && !scope.owners[owner].properties.contains_key(b.name.as_str()))
                     || viewport_property(kind, &b.name) && !viewport_offset
                 {
                     return fail(b.span, format!("property `{kind}.{}` is read-only", b.name));
@@ -12290,12 +12346,14 @@ fn element<'a>(
                 }
                 let close_requested = is_window(kind) && h.name == "close-requested";
                 let gamepad_changed = is_window(kind) && h.name == builtins::GAMEPAD_CHANGED;
+                let application_state_changed =
+                    is_window(kind) && h.name == builtins::APPLICATION_STATE_CHANGED;
                 let leave_requested = kind == "StackPage" && h.name == "leave-requested";
                 let scrolled = matches!(h.name.as_str(), "scrolled" | "flicked");
                 let row_link_event = kind == "StyledText"
                     && h.name == "link-activated"
                     && scope.repeat_source.is_some();
-                if (close_requested || gamepad_changed) && !root {
+                if (close_requested || gamepad_changed || application_state_changed) && !root {
                     return fail(
                         h.span,
                         format!("{} requires the component's root Window", h.name),
@@ -12306,6 +12364,7 @@ fn element<'a>(
                     && !matches!(kind, "MenuItem" | "Shortcut")
                     && !close_requested
                     && !gamepad_changed
+                    && !application_state_changed
                     && !(builtins::push_button(kind)
                         && named_binding(members, "checkable").is_some()
                         && matches!(h.name.as_str(), "clicked" | "toggled"))
@@ -14147,6 +14206,7 @@ fn default(ty: Type, span: Span) -> ir::Expr {
         Type::AccessibleLive => "off",
         Type::CursorShape => "auto",
         Type::ColorScheme => "system",
+        Type::ApplicationState => "background",
         Type::SceneToneMap => "reinhard",
         Type::FileDialogMode => "open-file",
         Type::MessageLevel => "info",
@@ -15478,6 +15538,12 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                         builtin_arguments(call, scope, owner, function)?,
                         span,
                     )),
+                    FunctionKind::SystemAppearance(property) => Ok(ir::Expr::operation(
+                        property.operation(),
+                        property.result(),
+                        builtin_arguments(call, scope, owner, function)?,
+                        span,
+                    )),
                     FunctionKind::FormatNumber => {
                         let args = builtin_arguments(call, scope, owner, function)?;
                         if !matches!(args[0].ty, Type::Int | Type::Float) {
@@ -15614,6 +15680,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                         | "PointerEventKind"
                         | "PointerButton"
                         | "ColorScheme"
+                        | "ApplicationState"
                         | "SceneToneMap"
                         | "FileDialogMode"
                         | "MessageLevel"
@@ -15996,10 +16063,16 @@ fn physics_call(
             &[],
         )?;
     }
-    if matches!(
-        kind,
-        builtins::PhysicsFunction::SyncBodies | builtins::PhysicsFunction::SyncScene
-    ) {
+    if kind == builtins::PhysicsFunction::RestoreMotion {
+        validate_scene_records(
+            &args[1],
+            scope,
+            "Physics3D.restore-motion bodies",
+            builtins::PHYSICS_BODY_MOTION3D_FIELDS,
+            &[],
+        )?;
+    }
+    if kind.syncs_body_declarations() {
         let bodies = &args[1];
         validate_scene_records(
             bodies,
@@ -16016,7 +16089,7 @@ fn physics_call(
         };
         validate_collision_shapes(&shapes, bodies.span, scope)?;
     }
-    if kind == builtins::PhysicsFunction::SyncScene {
+    if kind.syncs_joint_declarations() {
         validate_scene_records(
             &args[2],
             scope,
