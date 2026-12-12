@@ -17,7 +17,11 @@ const TEMPLATE: &str = include_str!("reference-template.html");
 const CATALOG: &str = include_str!("../crates/xrack-lsp/src/catalog.rs");
 const GUIDES: [(&str, &str, &str); 6] = [
     ("scene3d", "3D scenes", include_str!("../docs/scene3d.md")),
-    ("language", ".xr language", include_str!("../docs/language.md")),
+    (
+        "language",
+        ".xr language",
+        include_str!("../docs/language.md"),
+    ),
     (
         "controls-guide",
         "Controls guide",
@@ -28,7 +32,11 @@ const GUIDES: [(&str, &str, &str); 6] = [
         "Lists, tables, and trees",
         include_str!("../docs/models.md"),
     ),
-    ("desktop", "Desktop applications", include_str!("../docs/desktop.md")),
+    (
+        "desktop",
+        "Desktop applications",
+        include_str!("../docs/desktop.md"),
+    ),
     (
         "editor",
         "VS Code and preview",
@@ -73,7 +81,8 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             kind,
             "SceneView3D" | "MeshLoader3D" | "Loader3D" | "Repeater3D"
         ) {
-            rendered.push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
+            rendered
+                .push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
         }
         let mut fields = builtin_property_names()
             .filter_map(|property| {
@@ -129,7 +138,9 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 )?;
             }
             if matches!(kind, "ComboOption" | "TumblerOption" | "PathViewOption") {
-                rendered.push_str("<li><code>option-data</code> · determined by the model item type</li>");
+                rendered.push_str(
+                    "<li><code>option-data</code> · determined by the model item type</li>",
+                );
             }
             rendered.push_str("</ul>");
         }
