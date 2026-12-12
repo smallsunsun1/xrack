@@ -63,7 +63,7 @@ jobs:
           renderer=(-p xrack-painter -p xrack-renderer-wgpu)
           if [[ ! -f crates/xrack-painter/Cargo.toml ]]; then renderer=(-p xrack-renderer-femtovg); fi
           cargo test --release --locked -p xrack-build \
-            -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
+            -p xrack-core -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
             "${renderer[@]}" -p xrack-platform-winit -p xrack
       - name: Verify publishable crates
         if: matrix.os == 'ubuntu-24.04'
@@ -73,7 +73,7 @@ jobs:
           renderer=(-p xrack-pdf -p xrack-painter -p xrack-renderer-wgpu)
           if [[ ! -f crates/xrack-painter/Cargo.toml ]]; then renderer=(-p xrack-renderer-femtovg); fi
           cargo package --locked \
-            -p xrack-syntax -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
+            -p xrack-syntax -p xrack-core -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
             "${renderer[@]}"
       - name: Upload Cargo packages
         if: matrix.os == 'ubuntu-24.04'
@@ -179,6 +179,7 @@ jobs:
           //examples/charts:charts_test
           //crates/xrack-interpreter:interpreter_test
           //crates/xrack-preview:preview_test //crates/xrack-lsp:xrack_lsp_test
+          //mlir:operation_schema_test //crates/xrack-core:core_test
           //crates/xrack-parser:parser_test //crates/xrack-runtime:property_test
           //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test
       - name: Install software Vulkan for pixel regression tests

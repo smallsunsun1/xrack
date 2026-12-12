@@ -1,3 +1,4 @@
+use crate::OperationKind;
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -10,20 +11,19 @@ use crate::{Module, RecordDeclRef};
 pub fn host_interface(module: &Module) -> Result<Value, String> {
     let declarations = module
         .operations()
-        .filter(|op| op.name() == "xr.record_decl")
+        .filter(|op| op.kind() == OperationKind::RecordDecl)
         .map(|op| RecordDeclRef::from_operation(op).map(|record| (record.name, record)))
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut records = BTreeMap::new();
     let mut components = BTreeMap::new();
-    for component in module
-        .operations()
-        .filter(|op| op.name() == "xr.component" && op.attribute("exported") == Some("true"))
-    {
+    for component in module.operations().filter(|op| {
+        op.kind() == OperationKind::Component && op.attribute("exported") == Some("true")
+    }) {
         let mut properties = BTreeMap::new();
         let mut callbacks = BTreeMap::new();
         for child in component.children() {
-            match child.name() {
-                "xr.property" if child.attribute("visibility") != Some("private") => {
+            match child.kind() {
+                OperationKind::Property if child.attribute("visibility") != Some("private") => {
                     let ty = child
                         .operand(0)
                         .ok_or("property value is missing")?
@@ -33,15 +33,15 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                         child.attr("name")?,
                         json!({
                             "type": ty,
-                            "writable": matches!(child.attr("visibility")?, "in" | "in-out"),
+                            "writable": child.host_writable(),
                         }),
                     );
                 }
-                "xr.callback" => {
+                OperationKind::Callback => {
                     let arguments = child.parameters()?;
                     let result = child
                         .children()
-                        .find(|op| op.name() == "xr.return")
+                        .find(|op| op.kind() == OperationKind::Return)
                         .map(|op| {
                             op.operand(0)
                                 .ok_or_else(|| "callback return operand is missing".to_owned())?
@@ -107,11 +107,74 @@ fn add_type<'a>(
     Ok(())
 }
 
+/// Owned contract retained after the native MLIR context has been released.
+#[derive(Debug, PartialEq)]
+pub struct HostInterface(Value);
+
+impl HostInterface {
+    pub fn from_module(module: &Module) -> Result<Self, String> {
+        host_interface(module).map(Self)
+    }
+
+    pub fn check(&self, expected: &str) -> Result<(), String> {
+        let expected: Value = serde_json::from_str(expected).map_err(|error| error.to_string())?;
+        if self.0 != expected {
+            return Err("public interface differs from the generated host interface".into());
+        }
+        Ok(())
+    }
+
+    /// Only compare schemas reachable from this component. Independent UI
+    /// exports in the same module can evolve during a live editing session.
+    pub fn compatible_component(&self, other: &Self, name: &str) -> bool {
+        let component = &self.0["components"][name];
+        if component.is_null() || component != &other.0["components"][name] {
+            return false;
+        }
+        let mut pending = Vec::new();
+        if let Some(properties) = component["properties"].as_object() {
+            pending.extend(properties.values().map(|field| &field["type"]));
+        }
+        if let Some(callbacks) = component["callbacks"].as_object() {
+            for callback in callbacks.values() {
+                pending.push(&callback["result"]);
+                pending.extend(
+                    callback["parameters"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|field| &field["ty"]),
+                );
+            }
+        }
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            let Some(ty) = ty.as_str() else { continue };
+            let record = ty.trim_start_matches('[').trim_end_matches(']');
+            if !visited.insert(record) {
+                continue;
+            }
+            let schema = &self.0["records"][record];
+            if schema != &other.0["records"][record] {
+                return false;
+            }
+            for item in
+                std::iter::once(schema).chain(schema["variants"].as_array().into_iter().flatten())
+            {
+                pending.extend(
+                    item["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|field| &field["ty"]),
+                );
+            }
+        }
+        true
+    }
+}
+
 /// Verify that the host and the loaded module agree on their public contract.
 pub fn check_host_interface(module: &Module, expected: &str) -> Result<(), String> {
-    let expected: Value = serde_json::from_str(expected).map_err(|error| error.to_string())?;
-    if host_interface(module)? != expected {
-        return Err("public interface differs from the generated host interface".into());
-    }
-    Ok(())
+    HostInterface::from_module(module)?.check(expected)
 }

@@ -260,7 +260,7 @@ impl<C: Component> HostedWindow for Application<C> {
         self.hover_pointer = None;
         self.cancel_all_pointers();
         self.scroll_requests.drain();
-        self.viewport_observers.clear();
+        self.session.observers.clear();
         self.input.clear_scroll_events();
         self.focus_active = false;
         self.animation_wake = None;
@@ -278,7 +278,7 @@ impl<C: Component> HostedWindow for Application<C> {
         self.input.pointer_leave();
         self.input.clear_file_drag();
         self.frame = WindowFrame::Unprepared(self.frame.scene().clone());
-        self.timers = TimerQueue::default();
+        self.session = WindowSession::default();
         self.button_animations.sync([]);
         self.image_playback.sync(Instant::now(), []);
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -317,7 +317,7 @@ impl<C: Component> HostedWindow for Application<C> {
                     clock.pause();
                 }
             }
-            self.timers.reset_frame_baselines();
+            self.session.timers.reset_frame_baselines();
             self.animation_wake = None;
             self.input.suspend_scroll_motion();
             self.sync_permission_readiness();
@@ -419,7 +419,7 @@ impl<C: Component> HostedWindow for Application<C> {
             }
             AndroidEvent::RenderingPaused => {
                 state.animation_rate.pause();
-                self.timers.reset_frame_baselines();
+                self.session.timers.reset_frame_baselines();
                 self.animation_wake = None;
                 self.input.suspend_scroll_motion();
             }
@@ -464,12 +464,13 @@ impl<C: Component> HostedWindow for Application<C> {
             }
         }
         if self
-            .viewport_observers
+            .session
+            .observers
             .scroll_activity_deadline()
             .is_some_and(|wake| now >= wake)
             && let Some(layout) = self.frame.layout()
         {
-            self.viewport_observers.sync_scroll_activity(
+            self.session.observers.sync_scroll_activity(
                 self.frame.scene(),
                 layout,
                 &self.input,
@@ -619,7 +620,7 @@ impl<C: Component> HostedWindow for Application<C> {
             scroll_wake,
             self.input.text_selection_scroll_deadline(),
             self.input.password_echo_deadline(),
-            self.viewport_observers.scroll_activity_deadline(),
+            self.session.observers.scroll_activity_deadline(),
             self.input.table_touch_hold_deadline(),
             self.touch_hold
                 .as_ref()
@@ -630,7 +631,7 @@ impl<C: Component> HostedWindow for Application<C> {
             self.pointer_capture
                 .as_ref()
                 .and_then(|capture| capture.sequence.press_and_hold_deadline()),
-            self.timers.deadline(),
+            self.session.timers.deadline(),
             self.image_playback.deadline(),
             self.media.deadline(now),
         ]

@@ -213,12 +213,12 @@ fn validate_record(
     let payload = if schema.variants.is_empty() {
         &[][..]
     } else {
-        let index = enum_index(record)
+        let variant = enum_index(record)
             .and_then(|index| schema.variants.get(index))
             .ok_or_else(|| {
                 Error::Evaluation(format!("{path}: invalid {name} variant discriminant"))
             })?;
-        index.as_slice()
+        variant.fields.as_slice()
     };
     let fields = schema.fields.iter().chain(payload);
     for field in fields.clone() {
@@ -233,6 +233,21 @@ fn validate_record(
                     record,
                     &format_args!("{path}.{}", field.name),
                 )?;
+            }
+            (ValueType::RecordList(name), Value::RecordList(list))
+                if name.as_ref() == list.name() =>
+            {
+                for index in 0..list.model().len() {
+                    let row = list.model().row(index).ok_or_else(|| {
+                        Error::Evaluation(format!("{path}.{}[{index}]: missing row", field.name))
+                    })?;
+                    validate_record(
+                        records,
+                        name,
+                        &row,
+                        &format_args!("{path}.{}[{index}]", field.name),
+                    )?;
+                }
             }
             _ if !field.ty.matches(value) => {
                 return Err(Error::Evaluation(format!(

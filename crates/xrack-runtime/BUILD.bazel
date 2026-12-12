@@ -11,14 +11,16 @@ rust_library(
         "src/scene3d/sky_program.wgsl",
         "src/scene3d/sky_ray.wgsl",
         "src/scene3d/sky_screen.wgsl",
-        "src/scene3d/texture_footprint.wgsl",
     ],
     crate_name = "xrack_runtime",
     crate_root = "src/lib.rs",
     edition = "2024",
     version = "0.13.0",
     visibility = ["//visibility:public"],
-    deps = ["//crates/xrack-syntax:xrack_syntax"] + all_crate_deps(normal = True),
+    deps = [
+        "//crates/xrack-core:xrack_core",
+        "//crates/xrack-syntax:xrack_syntax",
+    ] + all_crate_deps(normal = True),
 )
 
 rust_test(

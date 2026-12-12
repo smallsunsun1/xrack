@@ -14,10 +14,10 @@ use std::{
 pub use xrack_layout::DirectPointerContact as PointerContact;
 use xrack_layout::{
     ActivationKey, ButtonClick, ChoiceKey, ControlInput, DragUpdate, EditAction, EditSource,
-    FileDragInput, FocusObservers, HoverObservers, Interaction, LayoutNode, LayoutObservers,
-    MenuKey, MenuShortcut, NativeTextMenu, NavigationKey, Point, PreparedFrame, RangeInput, Rect,
-    ScrollBarUpdate, ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size,
-    SplitResize, StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, Target,
+    FileDragInput, FocusObservers, HoverObservers, Interaction, LayoutNode, MenuKey, MenuShortcut,
+    NativeTextMenu, NavigationKey, Point, PreparedFrame, RangeInput, Rect, ScrollBarUpdate,
+    ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size, SplitResize,
+    StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, Target,
     TextAreaMotion, TextEditContext, TextMeasurer, TextPosition, TumblerScroll, WheelAdjustment,
     WindowStackBack,
     scale_rotate_gestures::{self, TouchPhase},
@@ -28,7 +28,7 @@ use xrack_runtime::{
     Component, ControlAction, DragAction, EventResult, FocusRequests, ImagePlaybackQueue,
     InputPurpose, InputType, KeyEvent, KeyPhase, NativeDialogPresentation, NativeDialogQueue,
     NativeDialogResult, Node, PointerButton, ReturnKey, RowSelection, SceneTransition,
-    ScrollRequests, SpinAction, TablePaste, TextCommand, TimerQueue, WheelEvent,
+    ScrollRequests, SpinAction, TablePaste, TextCommand, WheelEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -100,7 +100,6 @@ pub struct PreviewScene {
     table_tab: Option<(TableEditTarget, bool)>,
     list_item_click: Option<(Vec<usize>, xrack_runtime::RowKey)>,
     table_cell_click: Option<xrack_layout::Target>,
-    observers: LayoutObservers,
     scene_touches: xrack_layout::SceneTouches,
     focus_observers: FocusObservers,
     hover_observers: HoverObservers,
@@ -117,12 +116,9 @@ pub struct PreviewScene {
     embedded_viewport: Option<Size>,
     embedded_insets: [f32; 4],
     embedded_keyboard: Option<Rect>,
-    system_layout_direction: xrack_runtime::LayoutDirection,
-    content_insets: [f32; 4],
     embedded_keyboard_visible: bool,
-    window_geometry: xrack_runtime::WindowGeometry,
     viewport_camera: Option<ViewportCameraOverride>,
-    frame_cache: xrack_layout::FrameCache,
+    session: xrack_layout::WindowSession,
     png: Vec<u8>,
     target: Option<Rc<Node>>,
     transition: SceneTransition,
@@ -130,7 +126,6 @@ pub struct PreviewScene {
     embedded_back_gesture: Option<EmbeddedBack>,
     image_playback: ImagePlaybackQueue,
     media: xrack_runtime::MediaQueue,
-    timers: TimerQueue,
     manual_time: Option<Instant>,
     step_pending: bool,
     button_animations: xrack_runtime::ButtonAnimations,
@@ -175,7 +170,6 @@ impl PreviewScene {
             table_tab: None,
             list_item_click: None,
             table_cell_click: None,
-            observers: LayoutObservers::default(),
             scene_touches: xrack_layout::SceneTouches::default(),
             focus_observers: FocusObservers::default(),
             hover_observers: HoverObservers::default(),
@@ -192,12 +186,9 @@ impl PreviewScene {
             embedded_viewport: None,
             embedded_insets: [0.0; 4],
             embedded_keyboard: None,
-            system_layout_direction: xrack_runtime::LayoutDirection::LeftToRight,
-            content_insets: [0.0; 4],
             embedded_keyboard_visible: false,
-            window_geometry: xrack_runtime::WindowGeometry::default(),
             viewport_camera: None,
-            frame_cache: xrack_layout::FrameCache::default(),
+            session: xrack_layout::WindowSession::default(),
             png: Vec::new(),
             target: None,
             transition: SceneTransition::default(),
@@ -205,7 +196,6 @@ impl PreviewScene {
             embedded_back_gesture: None,
             image_playback: ImagePlaybackQueue::default(),
             media: xrack_runtime::MediaQueue::default(),
-            timers: TimerQueue::default(),
             manual_time: None,
             step_pending: false,
             button_animations: xrack_runtime::ButtonAnimations::default(),
@@ -251,10 +241,7 @@ impl PreviewScene {
         &mut self,
         direction: xrack_runtime::LayoutDirection,
     ) {
-        if self.system_layout_direction != direction {
-            self.system_layout_direction = direction;
-            self.frame_cache.invalidate_geometry();
-        }
+        self.session.set_layout_direction(direction);
     }
 
     pub(crate) fn set_reduce_motion(&mut self, reduced: bool) {
@@ -3942,7 +3929,7 @@ impl PreviewScene {
         if paused {
             self.manual_time.get_or_insert(self.clock + self.sampled_at);
         } else if let Some(at) = self.manual_time.take() {
-            self.timers.rebase_time(at, Instant::now());
+            self.session.timers.rebase_time(at, Instant::now());
             self.step_pending = false;
         }
     }
@@ -3952,12 +3939,12 @@ impl PreviewScene {
         if self.window_closed || self.window_status.minimized == Some(true) {
             return None;
         }
-        self.timers.next_game_step()
+        self.session.timers.next_game_step()
     }
 
     #[doc(hidden)]
     pub fn game_clocks(&self) -> impl Iterator<Item = (i64, u32, f64)> + '_ {
-        self.timers.game_clocks()
+        self.session.timers.game_clocks()
     }
 
     /// Schedule one manual delivery on the next prepared frame. The preview
@@ -3968,7 +3955,7 @@ impl PreviewScene {
             && let Some(next) = now.checked_add(delta)
         {
             // Clocks created by input while paused need an initial sample too.
-            self.timers.set_frame_baselines(now);
+            self.session.timers.set_frame_baselines(now);
             self.manual_time = Some(next);
             self.step_pending = true;
         }
@@ -3979,7 +3966,7 @@ impl PreviewScene {
     }
 
     pub(crate) fn embedded_frame_animations_active(&self) -> bool {
-        self.timers.has_frame_animations()
+        self.session.timers.has_frame_animations()
     }
 
     pub(crate) fn embedded_presentation_is_idle(&self) -> bool {
@@ -4027,7 +4014,7 @@ impl PreviewScene {
 
     pub(crate) fn pause_frame_animations(&mut self) {
         self.input.suspend_scroll_motion();
-        self.timers.reset_frame_baselines();
+        self.session.timers.reset_frame_baselines();
     }
 
     /// A display-synchronized host already waits for its next refresh.
@@ -4062,14 +4049,15 @@ impl PreviewScene {
             .chain(self.media.deadline(now))
             .chain(xrack_runtime::mesh_loader_deadline(now))
             .chain(
-                self.timers
+                self.session
+                    .timers
                     .deadline()
                     .filter(|_| self.manual_time.is_none()),
             )
             .chain(
                 (self.manual_time.is_none()
                     && self.window_status.minimized != Some(true)
-                    && self.timers.has_frame_animations())
+                    && self.session.timers.has_frame_animations())
                 .then(|| pace(sampled + frame_interval)),
             )
             .chain(self.button_animations.deadline().map(pace))
@@ -4079,7 +4067,7 @@ impl PreviewScene {
             .chain(self.input.scroll_motion_deadline().map(pace))
             .chain(self.input.text_selection_scroll_deadline())
             .chain(self.input.password_echo_deadline())
-            .chain(self.observers.scroll_activity_deadline())
+            .chain(self.session.observers.scroll_activity_deadline())
             .chain(self.input.table_touch_hold_deadline())
             .chain(
                 self.frame
@@ -4163,29 +4151,19 @@ impl PreviewScene {
             self.embedded_insets,
             self.embedded_keyboard,
         );
-        if self.window_geometry != geometry {
-            self.window_geometry = geometry;
-            self.component.publish_window_geometry(geometry);
-            if self.component.scene_dirty() {
-                intrinsic_scene = None;
-            }
+        let changed_insets = self.session.geometry().content_insets != geometry.content_insets;
+        if self.session.publish_geometry(&self.component, geometry) && self.component.scene_dirty()
+        {
+            intrinsic_scene = None;
         }
         let scene = intrinsic_scene.unwrap_or_else(|| self.scene(animated));
-        let insets = geometry.content_insets.map(|inset| inset as f32);
         let resized = self
             .frame
             .as_ref()
             .is_none_or(|frame| frame.viewport() != size);
-        let changed_insets = self.content_insets != insets;
-        if changed_insets {
-            self.content_insets = insets;
-            self.frame_cache.invalidate_geometry();
-        }
-        self.frame_cache
-            .update_typography(renderer.text.typography_revision());
         self.embedded_keyboard_visible = docked || floating.is_some();
         self.input.set_floating_keyboard(floating);
-        let mut frame = self.layout_preview(renderer, scene.clone(), size);
+        let mut frame = self.layout_preview(renderer, scene.clone());
         let (content, layout) = frame.parts();
         let mut shifted = false;
         if floating.is_some() || self.input.keyboard_avoidance().is_some() {
@@ -4202,7 +4180,7 @@ impl PreviewScene {
             shifted |= self.input.reveal_focused_editor(content, layout);
         }
         if shifted {
-            frame = self.layout_preview(renderer, scene, size);
+            frame = self.layout_preview(renderer, scene);
         }
         if let Some(view) = &self.viewport_camera
             && !(view.lens.as_ref().is_none_or(|lens| {
@@ -4216,24 +4194,16 @@ impl PreviewScene {
         frame
     }
 
-    fn layout_preview(
-        &mut self,
-        renderer: &mut Renderer,
-        scene: Rc<Node>,
-        size: Size,
-    ) -> PreparedFrame {
-        self.frame_cache
-            .prepare_reusing(scene, size, &self.input, |mut base, previous| {
-                if self.content_insets != [0.0; 4] {
-                    xrack_layout::set_window_safe_area(
-                        Rc::make_mut(&mut base),
-                        self.content_insets.map(f64::from),
-                    );
-                }
-                let base =
-                    xrack_layout::apply_system_layout_direction(base, self.system_layout_direction);
+    fn layout_preview(&mut self, renderer: &mut Renderer, scene: Rc<Node>) -> PreparedFrame {
+        self.session.prepare_component(
+            &self.component,
+            scene,
+            &self.input,
+            renderer.text.typography_revision(),
+            |base, size, previous| {
                 renderer.prepare_scene_recycling(&self.component, base, size, &self.input, previous)
-            })
+            },
+        )
     }
 
     fn reconcile_preview_frame(&mut self, frame: &PreparedFrame) {
@@ -4255,23 +4225,18 @@ impl PreviewScene {
         // scenes that use their own measured size to drive their constraints.
         let mut previous = self.frame.as_ref().map(|frame| frame.scene().clone());
         for pass in 0..MAX_SETTLING_PASSES {
-            if self.input.apply_scroll_requests_with_text(
+            if self.input.apply_pending_scroll_requests(
                 scene,
                 layout,
-                self.scroll.drain(),
+                self.scroll.drain_pending(),
                 |node, item| renderer.text.measure_styled_text(node, item),
             ) {
                 prepared = self.prepare_frame(renderer, animated);
                 (scene, layout) = prepared.parts();
                 self.reconcile_preview_frame(&prepared);
             }
-            self.observers.sync_frame(&prepared);
-            self.observers.sync_scroll_activity(
-                scene,
-                layout,
-                &self.input,
-                self.clock + self.sampled_at,
-            );
+            self.session
+                .sync_observers(&prepared, &self.input, self.clock + self.sampled_at);
             // Handlers can invalidate the scene between queued events. Schedule
             // another frame if a delivery is interrupted on the final pass.
             if !self.component.scene_dirty()
@@ -4323,13 +4288,7 @@ impl PreviewScene {
                     changed |= event.apply(&mut self.component, scene);
                 }
             }
-            // A row-only mutation can cancel materialization without invalidating the base scene.
-            let retry_missing_rows = pass == 0 && layout.has_missing_list_rows();
-            if !changed
-                && !retry_missing_rows
-                && !self.component.scene_dirty()
-                && self.scroll.is_empty()
-            {
+            if !changed && !self.component.scene_dirty() && self.scroll.is_empty() {
                 break;
             }
             previous = Some(scene.clone());
@@ -4440,7 +4399,7 @@ impl PreviewScene {
         if animated && (self.manual_time.is_none() || std::mem::take(&mut self.step_pending)) {
             let now = self.manual_time.unwrap_or(self.clock + self.sampled_at);
             for _ in 0..64 {
-                let Some(delivery) = self.timers.next_due(now) else {
+                let Some(delivery) = self.session.timers.next_due(now) else {
                     break;
                 };
                 if delivery.fire() {
@@ -4450,10 +4409,10 @@ impl PreviewScene {
                 }
             }
             if self.window_closed || self.window_status.minimized == Some(true) {
-                self.timers.reset_frame_baselines();
-            } else if self.timers.has_frame_animations() {
-                for delivery in self.timers.frame_deliveries(now) {
-                    if self.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
+                self.session.timers.reset_frame_baselines();
+            } else if self.session.timers.has_frame_animations() {
+                for delivery in self.session.timers.frame_deliveries(now) {
+                    if self.session.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
                         prepared = self.settle_frame(renderer, animated);
                         (scene, layout) = prepared.parts();
                     }
@@ -4472,10 +4431,8 @@ impl PreviewScene {
                     prepared = self.prepare_frame(renderer, animated);
                     (scene, layout) = prepared.parts();
                     self.reconcile_preview_frame(&prepared);
-                    self.observers.sync_frame(&prepared);
-                    self.observers.sync_scroll_activity(
-                        scene,
-                        layout,
+                    self.session.sync_observers(
+                        &prepared,
                         &self.input,
                         self.clock + self.sampled_at,
                     );
@@ -4885,11 +4842,9 @@ impl PreviewScene {
     }
 
     fn sync_window_effects(&mut self, frame: &PreparedFrame) -> bool {
-        let effects = frame.window_effects();
-        self.timers.sync(
-            self.manual_time.unwrap_or_else(Instant::now),
-            effects.timers(),
-        );
+        let effects = self
+            .session
+            .sync_effects(Some(frame), self.manual_time.unwrap_or_else(Instant::now));
         self.button_animations.sync(&effects.button_animations);
         self.dialogs.sync(&effects.dialogs());
         let media_changed = self.media.sync(effects.media());
@@ -4920,7 +4875,7 @@ impl Drop for PreviewScene {
     fn drop(&mut self) {
         self.cancel_pointer();
         self.hover_observers.clear();
-        self.observers.clear();
+        self.session.observers.clear();
         self.component.take_window_close_request();
         self.component.take_window_commands();
         self.dialogs.close();

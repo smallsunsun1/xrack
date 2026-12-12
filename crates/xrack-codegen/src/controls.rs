@@ -47,7 +47,9 @@ impl<'a> Generator<'a> {
             return expr(self.operand(link, 0)?);
         }
         let binding = |property| {
-            children(element, "xr.bind").find(|binding| binding.attr("name") == Ok(property))
+            element
+                .children_of(OperationKind::Bind)
+                .find(|binding| binding.attr("name") == Ok(property))
         };
         let initial = if let Some(binding) = binding(name) {
             if binding.attribute("initial") == Some("true") {
@@ -101,7 +103,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         if let Some(link) = control_link(element, property) {
             let read = self.operand(link, 0)?;
-            if read.name() == "xr.check_group_read" {
+            if read.kind() == OperationKind::CheckGroupRead {
                 let set = check_group_method(owner(read), "set");
                 Ok(quote!(self.#set(#value);))
             } else {
@@ -127,14 +129,15 @@ impl<'a> Generator<'a> {
         direction: xrack_runtime::ScrollBarStep,
     ) -> Result<TokenStream, String> {
         let direction = format_ident!("{direction:?}");
-        if let Some(target) = children(bar, "xr.scroll_target").next() {
+        if let Some(target) = bar.children_of(OperationKind::ScrollTarget).next() {
             let viewport = viewport_handle(target.attr("target")?);
             let axis = self.binding_value_or(
                 bar,
                 "orientation",
                 quote!(::xrack_runtime::Orientation::Vertical),
             )?;
-            let step = children(bar, "xr.bind")
+            let step = bar
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attr("name") == Ok("step-size"))
                 .map(|binding| self.visual_value(binding, &self.visuals))
                 .transpose()?
@@ -176,7 +179,8 @@ impl<'a> Generator<'a> {
         name: &str,
         fallback: TokenStream,
     ) -> Result<TokenStream, String> {
-        Ok(children(element, "xr.bind")
+        Ok(element
+            .children_of(OperationKind::Bind)
             .find(|binding| binding.attr("name") == Ok(name))
             .map(|binding| self.visual_value(binding, &self.visuals))
             .transpose()?
@@ -202,7 +206,8 @@ impl<'a> Generator<'a> {
         &self,
         element: OperationRef<'a>,
     ) -> Result<TokenStream, String> {
-        children(element, "xr.bind")
+        element
+            .children_of(OperationKind::Bind)
             .find(|binding| binding.attribute("name") == Some("disabled-weekdays"))
             .map(|binding| {
                 let model = self.visual_value(binding, &self.visuals)?;
@@ -215,7 +220,8 @@ impl<'a> Generator<'a> {
         &self,
         element: OperationRef<'a>,
     ) -> Result<TokenStream, String> {
-        children(element, "xr.bind")
+        element
+            .children_of(OperationKind::Bind)
             .find(|binding| binding.attribute("name") == Some("disabled-dates"))
             .map(|binding| {
                 let model = self.visual_value(binding, &self.visuals)?;

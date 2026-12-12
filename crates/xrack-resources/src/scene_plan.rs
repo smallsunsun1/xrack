@@ -1,3 +1,4 @@
+use xrack_mlir::OperationKind;
 use xrack_mlir::{OperationRef, scene_children};
 use xrack_runtime::{GridCellSlot, GridPlanner, GridTrackInput};
 use xrack_syntax::builtins::ItemKind;
@@ -49,13 +50,13 @@ fn paint_order(element: OperationRef<'_>, indices: Vec<i64>) -> Result<Vec<usize
 fn literal_binding<'a>(element: OperationRef<'a>, name: &str) -> Result<Option<&'a str>, String> {
     element
         .children()
-        .filter(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))
+        .filter(|op| op.kind() == OperationKind::Bind && op.attribute("name") == Some(name))
         .last()
         .map(|binding| {
             binding
                 .operand(0)
                 .and_then(|value| value.defining_operation())
-                .filter(|definition| definition.name() == "xr.literal")
+                .filter(|definition| definition.kind() == OperationKind::Literal)
                 .ok_or_else(|| format!("static grid requires a literal {name} binding"))?
                 .attr("value")
         })

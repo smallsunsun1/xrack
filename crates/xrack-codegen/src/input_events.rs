@@ -39,7 +39,7 @@ impl<'a> Generator<'a> {
         if in_row || scope.combo_option {
             let mut pending = vec![handler];
             while let Some(op) = pending.pop() {
-                if op.name() == "xr.param" {
+                if op.kind() == OperationKind::Param {
                     let parameter = op.attr("value")?;
                     if parameter != point.name && (in_row || parameter == "option-data") {
                         captures.insert(parameter);
@@ -58,7 +58,8 @@ impl<'a> Generator<'a> {
             ..ExpressionContext::new(&receiver)
         };
         let body = self.statements_in(handler, context)?;
-        let result = children(handler, "xr.return")
+        let result = handler
+            .children_of(OperationKind::Return)
             .next()
             .ok_or("hit-test requires a bool result")?;
         let accepts = self.expr_in(self.operand(result, 0)?, context)?;
@@ -89,8 +90,9 @@ impl<'a> Generator<'a> {
         values: &[TokenStream],
         context: ExpressionContext<'_>,
     ) -> Result<TokenStream, String> {
-        let Some(handler) =
-            children(element, "xr.handler").find(|handler| handler.attr("name") == Ok(event))
+        let Some(handler) = element
+            .children_of(OperationKind::Handler)
+            .find(|handler| handler.attr("name") == Ok(event))
         else {
             return Ok(TokenStream::new());
         };
@@ -102,7 +104,7 @@ impl<'a> Generator<'a> {
             .iter()
             .map(|parameter| parameter_ident(&parameter.name));
         let body = self.statements_in(handler, context)?;
-        let has_result = children(handler, "xr.return").next().is_some();
+        let has_result = handler.children_of(OperationKind::Return).next().is_some();
         if values.is_empty() || (body.is_empty() && !has_result) {
             return Ok(body);
         }
@@ -145,7 +147,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let instance = instance_field(element_key(element)?);
             out.extend(
                 quote!([#(#path,)* rest @ ..] => self.__state.#instance.__focus_path(rest, event),),
@@ -155,7 +157,7 @@ impl<'a> Generator<'a> {
         if matches!(
             element.require_item_kind()?,
             ItemKind::FocusScope | ItemKind::CustomItem
-        ) && children(element, "xr.handler").any(|handler| {
+        ) && element.children_of(OperationKind::Handler).any(|handler| {
             handler
                 .attribute("name")
                 .is_some_and(xrack_runtime::is_focus_handler)
@@ -164,7 +166,10 @@ impl<'a> Generator<'a> {
             for handler in xrack_runtime::FocusHandler::ALL {
                 let name = handler.name();
                 let variant = format_ident!("{handler:?}");
-                if !children(element, "xr.handler").any(|op| op.attr("name") == Ok(name)) {
+                if !element
+                    .children_of(OperationKind::Handler)
+                    .any(|op| op.attr("name") == Ok(name))
+                {
                     handlers.extend(quote!(::xrack_runtime::FocusHandler::#variant => false,));
                     continue;
                 }
@@ -235,7 +240,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let instance = instance_field(element_key(element)?);
             out.extend(quote!([#(#path,)* rest @ ..] => self.__state.#instance.__key_path(rest, phase, event),));
             return Ok(());
@@ -245,7 +250,7 @@ impl<'a> Generator<'a> {
             ItemKind::FocusScope | ItemKind::CustomItem
         ) {
             let mut phases = TokenStream::new();
-            for handler in children(element, "xr.handler") {
+            for handler in element.children_of(OperationKind::Handler) {
                 let Some(phase) = key_phase(handler.attr("name")?) else {
                     continue;
                 };
@@ -255,7 +260,8 @@ impl<'a> Generator<'a> {
                 };
                 let name = parameter_ident(&parameter.name);
                 let body = self.statements(handler)?;
-                let result = children(handler, "xr.return")
+                let result = handler
+                    .children_of(OperationKind::Return)
                     .next()
                     .ok_or("key handler requires a result")?;
                 let result = self.expr(self.operand(result, 0)?)?;
@@ -291,7 +297,7 @@ impl<'a> Generator<'a> {
         projection: &TableProjection<'_, 'a>,
     ) -> Result<(), String> {
         let conditions = self.row_conditions_met(element, projection)?;
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let visible = self.row_binding_or(
                 element,
                 "visible",
@@ -391,7 +397,7 @@ impl<'a> Generator<'a> {
             [#(#path),*] => (!node.input_requires_enabled(depth == path.len()) || (#enabled))
                 && (#conditions) && (root_visibility_overridden || (#visible)) #scope,
         });
-        for handler in children(element, "xr.handler") {
+        for handler in element.children_of(OperationKind::Handler) {
             let returns_result = match (kind, handler.attr("name")?) {
                 (ItemKind::WheelHandler, "wheel")
                 | (ItemKind::TouchArea | ItemKind::CustomItem, "scroll-event") => true,
@@ -405,7 +411,8 @@ impl<'a> Generator<'a> {
             let name = parameter_ident(&parameter.name);
             let body = self.statements(handler)?;
             if returns_result {
-                let result = children(handler, "xr.return")
+                let result = handler
+                    .children_of(OperationKind::Return)
                     .next()
                     .ok_or("wheel handler requires a result")?;
                 let result = self.expr(self.operand(result, 0)?)?;
@@ -428,7 +435,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let instance = instance_field(element_key(element)?);
             out.extend(
                 quote!([#(#path,)* rest @ ..] => self.__state.#instance.__drag_path(rest, event),),
@@ -438,7 +445,7 @@ impl<'a> Generator<'a> {
         let kind = element.require_item_kind()?;
         if xrack_runtime::is_drag_area(kind) {
             let mut handlers = TokenStream::new();
-            for handler in children(element, "xr.handler") {
+            for handler in element.children_of(OperationKind::Handler) {
                 let name = handler.attr("name")?;
                 let parameters = handler.parameters()?;
                 let types = parameters.iter().map(|param| &param.ty).collect::<Vec<_>>();

@@ -255,6 +255,13 @@ pub(crate) fn query(
         return Value::Null;
     };
     if method == "textDocument/definition"
+        && text.contains("state_machine.xr")
+        && let Some(site) =
+            super::state_machine::definition(&source, &tokens, &symbols.index, cursor, uri)
+    {
+        return site;
+    }
+    if method == "textDocument/definition"
         && let Some(target) = workspace
             .and_then(|workspace| {
                 super::imports::capture_constant_definition(&tokens, cursor, workspace)
@@ -295,7 +302,12 @@ pub(crate) fn query(
     {
         return hint;
     }
-    let Some((token, symbol)) = symbols.hit(cursor) else {
+    let routes = super::stack_routes::references(&symbols.index, &symbols.code, &tokens);
+    let route = routes
+        .iter()
+        .find(|route| route.range.start <= cursor && cursor <= route.range.end);
+    let target = route.map_or(cursor, |route| route.declaration.start);
+    let Some((token, symbol)) = symbols.hit(target) else {
         return Value::Null;
     };
     match method {
@@ -320,6 +332,12 @@ pub(crate) fn query(
             }
         }
         "textDocument/hover" => {
+            if let Some(route) = route {
+                return json!({
+                    "contents": { "kind": "markdown", "value": format!("StackPage `{}`", token.text) },
+                    "range": source.range(route.range.start, route.range.end),
+                });
+            }
             let i = symbols
                 .code
                 .partition_point(|other| other.range.start < token.range.start);
@@ -416,6 +434,15 @@ pub(crate) fn query(
                             })
                         })
                     })
+                    .chain(
+                        routes
+                            .iter()
+                            .filter(|route| site.file.is_none() && route.declaration == site.range)
+                            .map(|route| json!({
+                                "range": source.range(route.range.start, route.range.end),
+                                "kind": 1,
+                            }))
+                    )
                     .collect::<Vec<_>>()
             )
         }
@@ -437,6 +464,7 @@ pub(super) fn occurrences(
     workspace: Option<&Workspace<'_>>,
 ) -> Vec<Occurrence> {
     let symbols = Symbols::new(tokens, end, workspace);
+    let routes = super::stack_routes::references(&symbols.index, &symbols.code, tokens);
     symbols
         .code
         .iter()
@@ -451,6 +479,19 @@ pub(super) fn occurrences(
                 alias: symbol.alias_site.is_some(),
             })
         })
+        .chain(routes.into_iter().map(|route| {
+            let site = Site {
+                range: route.declaration,
+                file: None,
+            };
+            Occurrence {
+                range: route.range,
+                site: site.clone(),
+                declaration: false,
+                definition: site,
+                alias: false,
+            }
+        }))
         .collect()
 }
 
@@ -990,6 +1031,8 @@ impl<'a, 'w> Symbols<'a, 'w> {
             && catalog::media_methods(kind)
                 .iter()
                 .chain(catalog::navigation_move_methods(kind))
+                .chain(catalog::stack_methods(kind))
+                .chain(catalog::window_methods(kind))
                 .chain(catalog::viewport_move_methods(kind))
                 .chain(catalog::child_position_methods(kind))
                 .chain(catalog::scroll_bar_methods(kind))
@@ -1114,6 +1157,8 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 if let Some(method) = catalog::media_methods(kind)
                     .iter()
                     .chain(catalog::navigation_move_methods(kind))
+                    .chain(catalog::stack_methods(kind))
+                    .chain(catalog::window_methods(kind))
                     .chain(catalog::viewport_move_methods(kind))
                     .chain(catalog::child_position_methods(kind))
                     .chain(catalog::scroll_bar_methods(kind))

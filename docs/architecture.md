@@ -15,8 +15,9 @@
 | `xrack-resources` | Resource resolution, path checks, and content validation shared by the compiler and interpreter |
 | `xrack-interpreter` | Loads shared component definitions from xr MLIR and evaluates bindings and events per instance |
 | `xrack-preview` | Persistent editor preview host with dynamic loading and offscreen rendering |
+| `xrack-core` | Shared value types, window geometry, and WGSL interfaces for tools and runtime |
 | `xrack-runtime` | Lazy property bindings, repeater caches, and `Node` scene snapshots without a native compiler dependency |
-| `xrack-assets` | PNG decoding, SVG rasterization, and SVG path command parsing |
+| `xrack-assets` | Shader validation and file resolution. The default `render` feature adds image decoding, SVG rasterization, and path parsing. |
 | `xrack-layout` | Logical-pixel layout, container placement, clipping, hit testing, pointer capture, and keyboard focus. Backends measure text. |
 | `xrack-renderer-wgpu` | Display lists, font fallback, window and offscreen compositing, 3D rendering, and PNG readback |
 | `xrack-painter` | Path rasterization, text metrics and glyph atlases, texture sampling, clipping, blending, and wgpu command encoding |
@@ -46,9 +47,13 @@ The component example holds visual observation properties, two-way offset endpoi
 
 Timers, animation pictures, media and raw dialogue boxes are registered and published in the module example. The window resolves the current registration through a ready frame and determines the schedule according to visibility, usability and tailoring. The reference to registration in the old scene lapses after the example has been released or the registration has been replaced.
 
-Desktops coordinate the interaction and distribution of geometry with previews using the same frame interface, and focus, text editing and scene-point requests are initiated by the article-by-article processor using the same entry. Write back with matching scenes and layouts, and the submitted new frame prevents the old frame from covering geometry. Host handles physical presentation and system IME, clipboard and window commands.
+The native window, embedded view, editor preview, and headless `UiDriver` each own a `WindowSession`. The host publishes logical geometry before rendering so bindings see the new content size immediately. The session applies insets and layout direction, tracks typography changes, and prepares a matched scene and layout through `FrameCache`. Hosts supply their own clocks and text metrics. They reconcile input before publishing observations and synchronizing timer registrations from the presented frame.
+
+Generated bindings check the public interface before using an instance. Live reload compares the active component and the records and enum payloads reachable from its public members. Read-only model handles preserve row keys and notifications. Rows exposed to the host also restrict write access to nested models.
 
 ## MLIR pipeline
+
+`OperationRef::kind()` maps the native MLIR identifier to `OperationKind` for analysis, asset resolution, Rust generation, and interpreter loading. Add operations to `mlir/Xrack.td` and `xrack-syntax/src/operation.rs` together. The dialect uses the expression trait on `XR_ExpressionOp` and `//mlir:operation_schema_test` checks both the operation names and the expression set.
 
 ```text
 .xr → ANTLR4 Rust parse tree → Rust AST

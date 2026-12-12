@@ -44,7 +44,7 @@ impl<'a> Generator<'a> {
         scope: &VisualScope<'_>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if let Some(selector) = children(element, "xr.state_select").next() {
+        if let Some(selector) = element.children_of(OperationKind::StateSelect).next() {
             let owner = selector.attr("owner")?;
             if !self.analysis.visual_state_selectors.contains(owner) {
                 return Ok(());
@@ -92,7 +92,7 @@ impl<'a> Generator<'a> {
         out: &mut TokenStream,
     ) -> Result<(), String> {
         let action = action_ref(element).is_some();
-        let instance = element.name() == "xr.instance";
+        let instance = element.kind() == OperationKind::Instance;
         for (&key, cases) in overrides {
             let selected = self.state_selector(cases[0])?;
             let wrap = |value: TokenStream| quote!(Some(::xrack_runtime::Value::from(#value)));
@@ -108,11 +108,12 @@ impl<'a> Generator<'a> {
                 choices.extend(quote!(#index => #value,));
             }
             let base_op = if instance {
-                "xr.layout_bind"
+                OperationKind::LayoutBind
             } else {
-                "xr.bind"
+                OperationKind::Bind
             };
-            let base = children(element, base_op)
+            let base = element
+                .children_of(base_op)
                 .find(|binding| binding.attribute("name") == Some(key))
                 .map(|binding| self.visual_value(binding, scope).map(wrap))
                 .transpose()?
@@ -139,7 +140,7 @@ impl<'a> Generator<'a> {
             });
         }
         let mut timings = BTreeMap::<_, Vec<_>>::new();
-        for timing in children(element, "xr.state_timing") {
+        for timing in element.children_of(OperationKind::StateTiming) {
             timings
                 .entry(timing.attr("name")?)
                 .or_default()

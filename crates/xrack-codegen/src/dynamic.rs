@@ -173,14 +173,18 @@ impl<'a> Generator<'a> {
         } else if scene_repeater {
             let writes_row = if let ("set", [member]) = (*verb, members) {
                 self.elements.get(owner(op)).is_some_and(|element| {
-                    children(*element, "xr.instance").any(|instance| {
-                        children(instance, "xr.instance_link").any(|link| {
-                            link.attribute("name") == Some(*member)
-                                && self
-                                    .operand(link, 0)
-                                    .is_ok_and(|target| target.name() != "xr.read")
+                    element
+                        .children_of(OperationKind::Instance)
+                        .any(|instance| {
+                            instance
+                                .children_of(OperationKind::InstanceLink)
+                                .any(|link| {
+                                    link.attribute("name") == Some(*member)
+                                        && self.operand(link, 0).is_ok_and(|target| {
+                                            target.kind() != OperationKind::Read
+                                        })
+                                })
                         })
-                    })
                 })
             } else {
                 false
@@ -256,11 +260,11 @@ impl<'a> Generator<'a> {
         value: OperationRef<'a>,
         context: ExpressionContext<'_>,
     ) -> Result<TokenStream, String> {
-        if value.name() == "xr.literal" {
+        if value.kind() == OperationKind::Literal {
             let text = serde_json::from_str::<String>(value.attr("value")?)
                 .map_err(|error| error.to_string())?;
             Ok(quote!(::xrack_runtime::TextFragment::Static(#text)))
-        } else if value.name() == "xr.read"
+        } else if value.kind() == OperationKind::Read
             && owner(value) == "root"
             && VisualCacheGroup::for_subexpression(value).is_none()
         {

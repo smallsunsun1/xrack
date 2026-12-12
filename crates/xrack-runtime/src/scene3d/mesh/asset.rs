@@ -11,11 +11,16 @@ pub struct MeshImportOptions {
 
 impl MeshImportOptions {
     pub fn from_operation(name: &str) -> Option<Self> {
+        Self::from_operation_kind(xrack_syntax::operation::OperationKind::parse(name))
+    }
+
+    pub fn from_operation_kind(name: xrack_syntax::operation::OperationKind) -> Option<Self> {
+        use xrack_syntax::operation::OperationKind;
         let [automatic_lod, lightmap_uv] = match name {
-            "xr.mesh_url" => [false, false],
-            "xr.mesh_lod_url" => [true, false],
-            "xr.mesh_lightmap_url" => [false, true],
-            "xr.mesh_lod_lightmap_url" => [true, true],
+            OperationKind::MeshUrl => [false, false],
+            OperationKind::MeshLodUrl => [true, false],
+            OperationKind::MeshLightmapUrl => [false, true],
+            OperationKind::MeshLodLightmapUrl => [true, true],
             _ => return None,
         };
         Some(Self {

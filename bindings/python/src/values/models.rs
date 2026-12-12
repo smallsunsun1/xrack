@@ -11,7 +11,21 @@ pub(super) struct Record(pub(super) rt::RecordValue);
 #[pymethods]
 impl Record {
     #[new]
-    fn new(name: String, fields: BTreeMap<String, PythonValue>) -> Self {
+    #[pyo3(signature = (name, fields, *, int_lists=None))]
+    fn new(
+        name: String,
+        mut fields: BTreeMap<String, PythonValue>,
+        int_lists: Option<Vec<String>>,
+    ) -> Self {
+        // Python's [] has no element type. Generated record codecs have the
+        // field declarations even when the record is nested in a variant.
+        for key in int_lists.into_iter().flatten() {
+            if let Some(value) = fields.get_mut(&key)
+                && matches!(&value.0, rt::Value::StringList(items) if items.is_empty())
+            {
+                value.0 = rt::Value::IntList(Vec::new());
+            }
+        }
         Self(rt::RecordValue::new(
             name,
             fields

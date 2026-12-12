@@ -10,6 +10,10 @@ final class SessionRestorationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 30))
         app.buttons["Order history"].tap()
         XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
+        app.buttons["Jump to order 40"].tap()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Order 41'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        let readingY = row.frame.midY
         app.buttons["Prepare draft"].tap()
         XCTAssertTrue(app.staticTexts["Restoration details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Transient: 1"].exists)
@@ -27,6 +31,8 @@ final class SessionRestorationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
         app.buttons["Back from details"].tap()
         XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(row.frame.midY, readingY, accuracy: 1)
 
         let homeLink = try XCTUnwrap(URL(string: "xrack-session://home"))
         relaunchAfterBackground(app, opening: homeLink)

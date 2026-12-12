@@ -1,4 +1,5 @@
 use std::{cell::RefCell, collections::BTreeMap};
+use xrack_mlir::OperationKind;
 use xrack_runtime::{ScaleRotateHandle, SwipeHandle, Value};
 
 #[derive(Clone, Copy)]
@@ -16,18 +17,18 @@ pub(crate) enum Metric {
 }
 
 impl Metric {
-    pub(crate) fn parse(operation: &str, name: &str) -> Option<Self> {
+    pub(crate) fn parse(operation: OperationKind, name: &str) -> Option<Self> {
         Some(match (operation, name) {
-            ("xr.swipe_read", "swiping") => Self::Swiping,
-            ("xr.swipe_read", "pressed-x") => Self::PressedX,
-            ("xr.swipe_read", "pressed-y") => Self::PressedY,
-            ("xr.swipe_read", "current-x") => Self::CurrentX,
-            ("xr.swipe_read", "current-y") => Self::CurrentY,
-            ("xr.scale_rotate_read", "active") => Self::Active,
-            ("xr.scale_rotate_read", "scale") => Self::Scale,
-            ("xr.scale_rotate_read", "rotation") => Self::Rotation,
-            ("xr.scale_rotate_read", "center-x") => Self::CenterX,
-            ("xr.scale_rotate_read", "center-y") => Self::CenterY,
+            (OperationKind::SwipeRead, "swiping") => Self::Swiping,
+            (OperationKind::SwipeRead, "pressed-x") => Self::PressedX,
+            (OperationKind::SwipeRead, "pressed-y") => Self::PressedY,
+            (OperationKind::SwipeRead, "current-x") => Self::CurrentX,
+            (OperationKind::SwipeRead, "current-y") => Self::CurrentY,
+            (OperationKind::ScaleRotateRead, "active") => Self::Active,
+            (OperationKind::ScaleRotateRead, "scale") => Self::Scale,
+            (OperationKind::ScaleRotateRead, "rotation") => Self::Rotation,
+            (OperationKind::ScaleRotateRead, "center-x") => Self::CenterX,
+            (OperationKind::ScaleRotateRead, "center-y") => Self::CenterY,
             _ => return None,
         })
     }

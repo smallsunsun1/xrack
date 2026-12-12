@@ -6163,6 +6163,7 @@ dependencies = [
  "png",
  "resvg",
  "svgtypes",
+ "xrack-core",
  "xrack-runtime",
 ]
 
@@ -6211,6 +6212,13 @@ dependencies = [
  "xrack-runtime",
  "xrack-syntax",
  "xrack-testing",
+]
+
+[[package]]
+name = "xrack-core"
+version = "0.13.0"
+dependencies = [
+ "xrack-syntax",
 ]
 
 [[package]]
@@ -6579,6 +6587,7 @@ dependencies = [
  "url",
  "web-time",
  "writeable",
+ "xrack-core",
  "xrack-syntax",
 ]
 

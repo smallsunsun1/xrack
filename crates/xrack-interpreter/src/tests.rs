@@ -8,6 +8,18 @@ fn compile(source: &str) -> xrack_mlir::Module {
 }
 
 #[test]
+fn enum_inspection_hides_only_numeric_module_prefixes() {
+    assert_eq!(
+        crate::debugger::describe_variant("XrImport24-AttackPhase", "Active"),
+        "AttackPhase::Active"
+    );
+    assert_eq!(
+        crate::debugger::describe_variant("XrImportMode-Phase", "Idle"),
+        "XrImportMode-Phase::Idle"
+    );
+}
+
+#[test]
 fn reload_keeps_in_flight_host_state_and_does_not_restart_named_one_shot() {
     use std::time::{Duration, Instant};
     use xrack_runtime::{TimerQueue, VecModel};
@@ -977,4 +989,68 @@ fn tumbler_literal_model_keeps_its_identity_between_render_and_selection() {
     assert!(matches!(action, ControlAction::PickTumbler { .. }));
     assert!(ui.control_at(&scene, &[0], action));
     assert_eq!(ui.get("selected").unwrap(), Value::Int(2));
+}
+
+#[test]
+fn nested_record_lists_revalidate_edits_and_report_the_field_path() {
+    let source = r#"
+        export struct Child { label: string }
+        export struct Parent { children: [Child] }
+        export component App inherits Window {
+            in-out property <Parent> data;
+            in-out property <[Parent]> rows: [];
+            callback accept(Parent);
+        }
+    "#;
+    let ui = load_mlir(&compile(source).to_mlir())
+        .unwrap()
+        .create("App")
+        .unwrap();
+    let child = |label| RecordValue::new("Child", [("label".into(), label)].into());
+    let children = RecordList::new("Child", vec![child(Value::Int(123))]);
+    let parent = RecordValue::new(
+        "Parent",
+        [("children".into(), Value::RecordList(children.clone()))].into(),
+    );
+    let data = Value::Record(parent.clone());
+    for err in [
+        ui.set("data", data.clone()).unwrap_err(),
+        ui.invoke("accept", &[data]).unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("children[0].label"), "{err}");
+    }
+    let rows = RecordList::new("Parent", vec![parent]);
+    assert!(ui.set("rows", Value::RecordList(rows.clone())).is_err());
+    children
+        .model()
+        .set_row(0, child(Value::String("ok".into())));
+    ui.set("rows", Value::RecordList(rows)).unwrap();
+    children.model().push(child(Value::Bool(true)));
+    assert!(
+        ui.get("rows")
+            .unwrap_err()
+            .to_string()
+            .contains("children[1].label")
+    );
+    children.model().remove(1);
+    assert!(ui.get("rows").is_ok());
+}
+
+#[test]
+fn reload_rejects_transitive_enum_changes_before_replacing_the_instance() {
+    let source = r#"
+        export enum Status { Idle, Ready }
+        export struct StatusRow { state: Status }
+        export component App inherits Window { in-out property <[StatusRow]> rows: []; }
+    "#;
+    let make = |text: &str| load_mlir(&compile(text).to_mlir()).unwrap();
+    let live = ReloadableInstance::new(make(source).create("App").unwrap());
+    let reordered = make(&source.replace("Idle, Ready", "Ready, Idle"));
+    assert!(live.reload(&reordered).is_err());
+    assert_eq!(live.source_generation(), 0);
+    live.reload(&make(
+        &source.replace("Window {", "Window { title: \"New\";"),
+    ))
+    .unwrap();
+    assert_eq!(live.source_generation(), 1);
 }

@@ -27,6 +27,7 @@ TARGETS = {
 }
 RUNTIME_CRATES = (
     "xrack-syntax",
+    "xrack-core",
     "xrack-runtime",
     "xrack-assets",
     "xrack-layout",

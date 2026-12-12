@@ -979,6 +979,8 @@ pub struct MeshAnimationBlend {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AnimationLayerMode {
+    /// Include the rest pose of unkeyed channels within the layer mask.
+    Blend,
     Override,
     Additive,
 }
@@ -999,6 +1001,7 @@ impl MeshAnimationLayer {
             return None;
         }
         let mode = match mode {
+            "blend" => AnimationLayerMode::Blend,
             "override" => AnimationLayerMode::Override,
             "additive" => AnimationLayerMode::Additive,
             _ => return None,
@@ -1079,9 +1082,80 @@ impl LayerSample<'_> {
             .is_none_or(|(ranges, mask)| mask.contains(&ranges[node].start))
     }
 
+    fn apply_transforms(&self, nodes: &[MeshAnimationNode], transforms: &mut [MeshNodeTransform]) {
+        let tracks = self
+            .clip
+            .tracks()
+            .iter()
+            .filter(|track| self.includes(track.node));
+        if self.mode != AnimationLayerMode::Blend {
+            // Preserve sparse overlays, including additive layers.
+            for track in tracks {
+                let current = &mut transforms[track.node];
+                let rest = nodes[track.node].transform;
+                if let Some(((current_value, target), rest)) = current
+                    .channel(track.property)
+                    .zip(track.sample(self.clip.time))
+                    .zip(rest.channel(track.property))
+                    && let Some(result) =
+                        self.transform_channel(track.property, current_value, target, rest)
+                {
+                    current.set_channel(track.property, result);
+                }
+            }
+            return;
+        }
+
+        // AnimatedMesh::new sorts the unique channels by (node, property).
+        // Walk them once, restoring channels absent from this pose as well.
+        let mut tracks = tracks.peekable();
+        for (index, current) in transforms.iter_mut().enumerate() {
+            if !self.includes(index) {
+                continue;
+            }
+            let rest = nodes[index].transform;
+            for property in [
+                MeshAnimationProperty::Translation,
+                MeshAnimationProperty::Rotation,
+                MeshAnimationProperty::Scale,
+            ] {
+                let keyed =
+                    tracks.next_if(|track| (track.node, track.property) == (index, property));
+                let Some((from, base)) = current.channel(property).zip(rest.channel(property))
+                else {
+                    continue;
+                };
+                let to = keyed
+                    .and_then(|track| track.sample(self.clip.time))
+                    .unwrap_or(base);
+                if from != to
+                    && let Some(value) = self.transform_channel(property, from, to, base)
+                {
+                    current.set_channel(property, value);
+                }
+            }
+        }
+    }
+
+    fn morph_target<'a>(
+        &'a self,
+        index: usize,
+        rest: &'a [f32],
+        sample: &'a mut [f32; MAX_MORPH_TARGETS],
+    ) -> Option<&'a [f32]> {
+        let tracks = self.clip.morph_tracks();
+        match tracks.binary_search_by_key(&index, |track| track.node) {
+            Ok(track) => Some(tracks[track].sample(self.clip.time, sample)),
+            Err(_) if self.mode == AnimationLayerMode::Blend => Some(rest),
+            Err(_) => None,
+        }
+    }
+
     fn scalar(&self, current: f32, target: f32, rest: f32) -> f32 {
         match self.mode {
-            AnimationLayerMode::Override => current * (1.0 - self.weight) + target * self.weight,
+            AnimationLayerMode::Blend | AnimationLayerMode::Override => {
+                current * (1.0 - self.weight) + target * self.weight
+            }
             AnimationLayerMode::Additive => current + (target - rest) * self.weight,
         }
     }
@@ -1095,7 +1169,7 @@ impl LayerSample<'_> {
     ) -> Option<[f32; 4]> {
         let result = if property != MeshAnimationProperty::Rotation {
             std::array::from_fn(|i| self.scalar(current[i], target[i], rest[i]))
-        } else if self.mode == AnimationLayerMode::Override {
+        } else if self.mode != AnimationLayerMode::Additive {
             interpolate_rotation(current, target, self.weight)?
         } else {
             let delta = quaternion(rest)?.inverse() * quaternion(target)?;
@@ -1948,24 +2022,7 @@ impl AnimatedMesh {
             }
         }
         for layer in layers {
-            for track in layer
-                .clip
-                .tracks()
-                .iter()
-                .filter(|track| layer.includes(track.node))
-            {
-                let current = &mut transforms[track.node];
-                let rest = self.nodes[track.node].transform;
-                if let Some(((current_value, target), rest)) = current
-                    .channel(track.property)
-                    .zip(track.sample(layer.clip.time))
-                    .zip(rest.channel(track.property))
-                    && let Some(result) =
-                        layer.transform_channel(track.property, current_value, target, rest)
-                {
-                    current.set_channel(track.property, result);
-                }
-            }
+            layer.apply_transforms(&self.nodes, &mut transforms);
         }
         let catalog = self.node_catalog();
         for input in node_overrides {
@@ -2176,14 +2233,11 @@ impl AnimatedMesh {
                         });
                     if let Some(weights) = weights.as_mut() {
                         for layer in layers.iter().filter(|layer| layer.includes(index)) {
-                            let tracks = layer.clip.morph_tracks();
-                            let Ok(track) = tracks.binary_search_by_key(&index, |track| track.node)
-                            else {
+                            let mut sample = [0.0; MAX_MORPH_TARGETS];
+                            let rest = &node.morph_weights;
+                            let Some(target) = layer.morph_target(index, rest, &mut sample) else {
                                 continue;
                             };
-                            let mut sample = [0.0; MAX_MORPH_TARGETS];
-                            let target = tracks[track].sample(layer.clip.time, &mut sample);
-                            let rest = &node.morph_weights;
                             let mut blended = [0.0; MAX_MORPH_TARGETS];
                             let blended = &mut blended[..weights.len()];
                             for (((value, &current), &target), &rest) in blended
@@ -2293,6 +2347,82 @@ impl AnimatedMesh {
         SampledMesh {
             placements,
             pose: retain(evaluated),
+        }
+    }
+}
+
+#[cfg(test)]
+mod blend_layer_tests {
+    use super::*;
+
+    #[test]
+    fn full_pose_fills_unkeyed_channels_inside_the_mask_only() {
+        let transform = |y, scale| MeshNodeTransform::Trs {
+            translation: [0.0, y, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [scale; 3],
+        };
+        let node = |source_node| MeshAnimationNode {
+            source_node,
+            parent: None,
+            mesh: None,
+            skin: None,
+            morph_weights: Arc::from([0.25]),
+            transform: transform(2.0, 1.0),
+            instances: None,
+        };
+        let nodes = [node(0), node(1)];
+        let clip = MeshAnimationClip {
+            index: 0,
+            name: Some("Slide".into()),
+            tracks: (0..2)
+                .map(|node| MeshAnimationTrack {
+                    node,
+                    property: MeshAnimationProperty::Translation,
+                    interpolation: MeshInterpolation::Linear,
+                    times: vec![0.0],
+                    values: vec![[0.0, 8.0, 0.0, 0.0]],
+                })
+                .collect(),
+            morph_tracks: vec![],
+        };
+        for mode in [AnimationLayerMode::Override, AnimationLayerMode::Blend] {
+            let layer = LayerSample {
+                clip: ClipSample {
+                    clip: Some(&clip),
+                    time: 0.0,
+                },
+                mask: Some((&[0..1, 1..2], 1..2)),
+                weight: 0.25,
+                mode,
+            };
+            let mut pose = [transform(4.0, 3.0); 2];
+            pose[1].set_channel(MeshAnimationProperty::Rotation, [0.0, 0.0, 1.0, 0.0]);
+            layer.apply_transforms(&nodes, &mut pose);
+            let MeshNodeTransform::Trs {
+                translation,
+                scale,
+                rotation,
+            } = pose[1]
+            else {
+                panic!()
+            };
+            assert_eq!(translation[1], 5.0);
+            assert_eq!(
+                pose[0].channel(MeshAnimationProperty::Translation).unwrap()[1],
+                4.0
+            );
+            let mut sample = [0.0; MAX_MORPH_TARGETS];
+            let target = layer.morph_target(1, &nodes[1].morph_weights, &mut sample);
+            if mode == AnimationLayerMode::Blend {
+                assert_eq!(scale, [2.5; 3]);
+                assert!((rotation[3] - 0.38268343).abs() < 0.00001);
+                assert_eq!(target, Some([0.25].as_slice()));
+            } else {
+                assert_eq!(scale, [3.0; 3]);
+                assert_eq!(rotation[3], 0.0);
+                assert_eq!(target, None);
+            }
         }
     }
 }

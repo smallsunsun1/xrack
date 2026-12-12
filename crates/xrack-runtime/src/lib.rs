@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 117;
+pub const CODEGEN_ABI_VERSION: u32 = 118;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -266,7 +266,7 @@ pub use media::{
 };
 #[doc(hidden)]
 pub use model::ModelEdit;
-pub use model::VecModel;
+pub use model::{ReadOnlyRecord, VecModel};
 pub use native_dialog::{
     FileDialogMode, FileDialogOptions, FileDialogSelection, MessageButtons, MessageDialogOptions,
     MessageLevel,
@@ -422,8 +422,8 @@ pub use ui_log::LogLevel;
 #[doc(hidden)]
 pub use ui_log::log_ui;
 pub use viewport::{
-    ScrollAction, ScrollAlignment, ScrollContext, ScrollRequest, ScrollRequests, ViewportHandle,
-    ViewportMotion,
+    QueuedScrollRequest, ScrollAction, ScrollAlignment, ScrollContext, ScrollRequest,
+    ScrollRequests, ViewportHandle, ViewportMotion,
 };
 #[doc(hidden)]
 pub use viewport::{
@@ -1225,124 +1225,7 @@ impl RoutedEvent<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Length(pub f64);
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Percent(pub f64);
-
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub struct Color(pub u32);
-
-impl Color {
-    pub(crate) fn normalized_rgba(self) -> [f64; 4] {
-        self.0.to_be_bytes().map(|byte| f64::from(byte) / 255.0)
-    }
-
-    /// Determine the hue sector of a chromatic RGB sample.
-    pub(crate) fn hue_sector([red, green, blue]: [f64; 3], high: f64, chroma: f64) -> f64 {
-        let sector = if high == red {
-            (green - blue) / chroma
-        } else if high == green {
-            (blue - red) / chroma + 2.0
-        } else {
-            (red - green) / chroma + 4.0
-        };
-        sector.rem_euclid(6.0)
-    }
-
-    pub(crate) fn chromatic_rgb(sector: f64, chroma: f64) -> [f64; 3] {
-        let middle = chroma * (1.0 - (sector.rem_euclid(2.0) - 1.0).abs());
-        match sector as u8 {
-            0 => [chroma, middle, 0.0],
-            1 => [middle, chroma, 0.0],
-            2 => [0.0, chroma, middle],
-            3 => [0.0, middle, chroma],
-            4 => [middle, 0.0, chroma],
-            _ => [chroma, 0.0, middle],
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn from_rgba(red: i64, green: i64, blue: i64, alpha: f64) -> Self {
-        let channel = |value: i64| value.clamp(0, 255) as u32;
-        let rgb = (channel(red) << 24) | (channel(green) << 16) | (channel(blue) << 8);
-        Self(rgb).with_alpha(alpha)
-    }
-
-    #[doc(hidden)]
-    pub fn with_alpha(self, alpha: f64) -> Self {
-        let alpha = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
-        Self((self.0 & 0xffff_ff00) | alpha)
-    }
-
-    #[doc(hidden)]
-    pub fn mix(self, other: Self, amount: f64) -> Self {
-        let amount = if amount.is_nan() {
-            0.0
-        } else {
-            amount.clamp(0.0, 1.0)
-        };
-        crate::animation::mix_color(self, other, amount)
-    }
-
-    /// Decode the RGB and RGBA spellings accepted by the XR dialect.
-    #[doc(hidden)]
-    pub fn parse_hex_literal(spelling: &str) -> Option<Self> {
-        let digits = spelling.strip_prefix('#')?;
-        if !matches!(digits.len(), 3 | 4 | 6 | 8)
-            || !digits.bytes().all(|digit| digit.is_ascii_hexdigit())
-        {
-            return None;
-        }
-        let value = u32::from_str_radix(digits, 16).ok()?;
-        let rgba = match digits.len() {
-            3 | 4 => {
-                let expanded = (0..digits.len()).rev().fold(0, |rgba, index| {
-                    let digit = (value >> (index * 4)) & 0xf;
-                    (rgba << 8) | (digit * 17)
-                });
-                if digits.len() == 3 {
-                    (expanded << 8) | 0xff
-                } else {
-                    expanded
-                }
-            }
-            6 => (value << 8) | 0xff,
-            _ => value,
-        };
-        Some(Self(rgba))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ColorScheme {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-/// Display transform for scene-linear HDR radiance.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum SceneToneMap {
-    None = 0,
-    Linear = 1,
-    #[default]
-    Reinhard = 2,
-    Aces = 3,
-    HejlDawson = 4,
-    Filmic = 5,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ImageFormat {
-    Png,
-    Svg,
-    /// Tightly packed row-major RGBA8, with straight alpha.
-    Rgba8,
-}
+pub use xrack_core::{Color, ColorScheme, ImageFormat, Length, Percent, SceneToneMap};
 
 #[derive(Clone, Debug, Default)]
 pub enum Image {

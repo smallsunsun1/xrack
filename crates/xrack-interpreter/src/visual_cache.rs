@@ -1,5 +1,6 @@
 use crate::VisualSlot;
 use std::collections::HashMap;
+use xrack_mlir::OperationKind;
 use xrack_mlir::{
     OperationRef, ValueRef, VisualCacheGroup, VisualCacheKey, scene_children, visual_cache_operand,
 };
@@ -86,18 +87,19 @@ impl<'m> VisualBindings<'m> {
 
     fn empty_repeat(&self, element: OperationRef<'m>) -> bool {
         self.use_visual_plan
-            && element.children().any(|child| {
-                child.name() == "xr.repeat" && child.attribute("xr.empty_repeat") == Some("true")
-            })
+            && element
+                .children()
+                .any(|child| child.kind() == OperationKind::Repeat && child.is_empty_repeat())
     }
 
     fn index_scene(&mut self, element: OperationRef<'m>, scope: Scope<'m>) {
-        if self.empty_repeat(element)
-            || self.use_visual_plan && element.attribute("xr.static_subtree") == Some("true")
-        {
+        if self.empty_repeat(element) || self.use_visual_plan && element.is_static_subtree() {
             return;
         }
-        let scope = if element.children().any(|child| child.name() == "xr.repeat") {
+        let scope = if element
+            .children()
+            .any(|child| child.kind() == OperationKind::Repeat)
+        {
             Some(repeat_scope(element))
         } else {
             scope
@@ -124,10 +126,16 @@ impl<'m> VisualBindings<'m> {
             self.index_scene(element, None);
         }
         for child in element.children() {
-            if matches!(child.name(), "xr.element" | "xr.instance") {
+            if matches!(
+                child.kind(),
+                OperationKind::Element | OperationKind::Instance
+            ) {
                 self.index_component_bindings(child);
             } else if self.use_visual_plan
-                && matches!(child.name(), "xr.bind" | "xr.layout_bind" | "xr.show_if")
+                && matches!(
+                    child.kind(),
+                    OperationKind::Bind | OperationKind::LayoutBind | OperationKind::ShowIf
+                )
                 && matches!(
                     VisualCacheGroup::for_binding(child),
                     Some(VisualCacheGroup::RepeatInvariant(_))

@@ -5,15 +5,15 @@
 use std::time::{Duration, Instant};
 pub use xrack_layout::{ActivationKey, EditAction, Point, Size, TableEditCommit, TextMeasurer};
 use xrack_layout::{
-    ChoiceKey, EditSource, FocusObservers, FrameCache, Interaction, LayoutNode, MenuKey, MenuPanel,
-    MenuShortcut, NavigationKey, PreparedFrame, ScrollBarUpdate, ViewportObservers,
+    ChoiceKey, EditSource, FocusObservers, Interaction, LayoutNode, MenuKey, MenuPanel,
+    MenuShortcut, NavigationKey, PreparedFrame, ScrollBarUpdate, WindowSession,
     prepare_scene_with_input,
 };
 use xrack_runtime::ItemKind;
 pub use xrack_runtime::RowKey;
 use xrack_runtime::{
     Component, ControlAction, EventResult, KeyEvent, KeyPhase, Node, RowSelection, ScrollRequests,
-    TextCommand, TimerQueue,
+    TextCommand,
 };
 
 mod pointer;
@@ -50,14 +50,11 @@ pub struct UiDriver<C, T = FixedText> {
     text: T,
     input: Interaction,
     frame: PreparedFrame,
-    frame_cache: FrameCache,
-    viewport: Size,
+    session: WindowSession,
     scroll_requests: ScrollRequests,
-    viewport_observers: ViewportObservers,
     focus_requests: xrack_runtime::FocusRequests,
     focus_observers: FocusObservers,
     now: Instant,
-    timers: TimerQueue,
     pointers: pointer::PointerStream,
 }
 
@@ -70,30 +67,31 @@ impl<C: Component> UiDriver<C> {
 
 impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     pub fn new(component: C, mut text: T, viewport: Size) -> Self {
+        let mut session = WindowSession::default();
+        session.publish_size(&component, viewport);
         let mut input = Interaction::default();
-        let mut frame_cache = FrameCache::default();
-        let frame = frame_cache.prepare(component.render_shared(), viewport, &input, |scene| {
-            prepare_scene_with_input(&component, scene, viewport, &mut text, &input)
-        });
-        let (scene, layout) = frame.parts();
+        let frame = session.prepare_component(
+            &component,
+            component.render_shared(),
+            &input,
+            text.typography_revision(),
+            |scene, viewport, _| {
+                prepare_scene_with_input(&component, scene, viewport, &mut text, &input)
+            },
+        );
         input.reconcile_frame(&frame, None);
-        let mut viewport_observers = ViewportObservers::default();
-        viewport_observers.sync_frame(&frame);
         let now = Instant::now();
-        viewport_observers.sync_scroll_activity(scene, layout, &input, now);
+        session.sync_observers(&frame, &input, now);
         let mut driver = Self {
             component,
             text,
             input,
             frame,
-            frame_cache,
-            viewport,
+            session,
             scroll_requests: ScrollRequests::default(),
-            viewport_observers,
             focus_requests: xrack_runtime::FocusRequests::default(),
             focus_observers: FocusObservers::default(),
             now,
-            timers: TimerQueue::default(),
             pointers: Default::default(),
         };
         driver.dispatch_loader_events();
@@ -115,17 +113,16 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     }
 
     fn prepare(&mut self) {
-        self.frame_cache
-            .update_typography(self.text.typography_revision());
-        self.frame = self.frame_cache.prepare(
+        self.frame = self.session.prepare_component(
+            &self.component,
             self.component.render_shared(),
-            self.viewport,
             &self.input,
-            |scene| {
+            self.text.typography_revision(),
+            |scene, viewport, _| {
                 prepare_scene_with_input(
                     &self.component,
                     scene,
-                    self.viewport,
+                    viewport,
                     &mut self.text,
                     &self.input,
                 )
@@ -136,8 +133,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     }
 
     fn sync_timers(&mut self) {
-        let effects = self.frame.window_effects();
-        self.timers.sync(self.now, effects.timers());
+        self.session.sync_effects(Some(&self.frame), self.now);
     }
 
     /// Advance DSL timers and deliver due callbacks using the runtime's timer queue.
@@ -145,7 +141,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     pub fn advance_time(&mut self, elapsed: Duration) {
         self.now += elapsed;
         for _ in 0..64 {
-            let Some(delivery) = self.timers.next_due(self.now) else {
+            let Some(delivery) = self.session.timers.next_due(self.now) else {
                 if self
                     .pointers
                     .deadline()
@@ -160,7 +156,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             });
         }
         assert!(
-            self.timers
+            self.session
+                .timers
                 .deadline()
                 .is_none_or(|deadline| deadline > self.now),
             "DSL timer callbacks did not settle after 64 deliveries"
@@ -170,8 +167,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     /// Advance the clock and deliver a frame to FrameAnimation and GameClock.
     pub fn advance_frame(&mut self, elapsed: Duration) {
         self.advance_time(elapsed);
-        for delivery in self.timers.frame_deliveries(self.now) {
-            if self.timers.frame_delivery_is_current(&delivery) {
+        for delivery in self.session.timers.frame_deliveries(self.now) {
+            if self.session.timers.frame_delivery_is_current(&delivery) {
                 self.update(|_| {
                     delivery.fire();
                 });
@@ -187,20 +184,16 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         let scrolled = self
             .input
             .take_scroll_events(self.frame.scene(), self.frame.layout());
-        if self.input.apply_scroll_requests(
+        if self.input.apply_pending_scroll_requests(
             self.frame.scene(),
             self.frame.layout(),
-            self.scroll_requests.drain(),
+            self.scroll_requests.drain_pending(),
+            |_, _| None,
         ) {
             self.prepare();
         }
-        self.viewport_observers.sync_frame(&self.frame);
-        self.viewport_observers.sync_scroll_activity(
-            self.frame.scene(),
-            self.frame.layout(),
-            &self.input,
-            self.now,
-        );
+        self.session
+            .sync_observers(&self.frame, &self.input, self.now);
         for event in scrolled {
             event.apply(&mut self.component, self.frame.scene());
         }
@@ -271,7 +264,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     /// Re-layout the existing component in a new logical viewport.
     pub fn resize(&mut self, viewport: Size) {
-        self.viewport = viewport;
+        self.session.publish_size(&self.component, viewport);
         self.refresh();
     }
 

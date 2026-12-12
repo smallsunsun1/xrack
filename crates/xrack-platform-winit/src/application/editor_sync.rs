@@ -29,11 +29,11 @@ impl<C: Component> Application<C> {
         let scrolled = self.frame.layout().map_or_else(Vec::new, |layout| {
             self.input.take_scroll_events(self.frame.scene(), layout)
         });
-        let scroll = self.scroll_requests.drain();
+        let scroll = self.scroll_requests.drain_pending();
         if !scroll.is_empty()
             && let Some(layout) = self.frame.layout()
         {
-            if self.input.apply_scroll_requests_with_text(
+            if self.input.apply_pending_scroll_requests(
                 self.frame.scene(),
                 layout,
                 scroll,
@@ -48,9 +48,9 @@ impl<C: Component> Application<C> {
                 self.prepare_frame(self.transition_epoch.elapsed());
             } else {
                 if let Some(frame) = self.frame.prepared() {
-                    self.viewport_observers.sync_frame(frame);
+                    self.session.observers.sync_frame(frame);
                 } else {
-                    self.viewport_observers.sync(self.frame.scene(), layout);
+                    self.session.observers.sync(self.frame.scene(), layout);
                 }
             }
         }
@@ -411,10 +411,7 @@ impl<C: Component> Application<C> {
 
     fn refresh_scene_touch_frame(&mut self) {
         if self.sync_base_scene()
-            || self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.frame.slider_preview_changed(&self.input))
+            || (self.state.is_some() && self.session.cache().slider_preview_changed(&self.input))
         {
             self.prepare_frame(self.transition_epoch.elapsed());
         }

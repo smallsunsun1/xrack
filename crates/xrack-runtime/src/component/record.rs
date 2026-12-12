@@ -128,6 +128,46 @@ impl PartialEq for RecordValue {
     }
 }
 
+impl crate::ReadOnlyRecord for RecordValue {
+    fn make_read_only(&mut self) {
+        if !self.fields.values.iter().any(|value| {
+            matches!(
+                value,
+                Value::Record(_)
+                    | Value::RecordList(_)
+                    | Value::StringModel(_)
+                    | Value::IntModel(_)
+                    | Value::DateModel(_)
+                    | Value::Hit3DList(_)
+                    | Value::PhysicsHit3DList(_)
+                    | Value::PhysicsContact3DList(_)
+            )
+        }) {
+            return;
+        }
+        for value in &mut Rc::make_mut(&mut self.fields).values {
+            value.make_read_only();
+        }
+    }
+}
+
+impl Value {
+    #[doc(hidden)]
+    pub fn make_read_only(&mut self) {
+        match self {
+            Self::Record(record) => crate::ReadOnlyRecord::make_read_only(record),
+            Self::RecordList(model) => *model = model.read_only(),
+            Self::StringModel(model) => *model = model.read_only(),
+            Self::IntModel(model) => *model = model.read_only(),
+            Self::DateModel(model) => *model = model.read_only(),
+            Self::Hit3DList(model) => *model = model.read_only(),
+            Self::PhysicsHit3DList(model) => *model = model.read_only(),
+            Self::PhysicsContact3DList(model) => *model = model.read_only(),
+            _ => {}
+        }
+    }
+}
+
 impl RecordValue {
     pub fn new(name: impl Into<Rc<str>>, fields: BTreeMap<String, Value>) -> Self {
         let (names, values) = fields
@@ -163,6 +203,14 @@ impl RecordValue {
             .iter()
             .map(|name| name.text.as_str())
             .zip(&self.fields.values)
+    }
+
+    fn contains_record_list(&self) -> bool {
+        self.fields.values.iter().any(|field| match field {
+            Value::RecordList(_) => true,
+            Value::Record(record) => record.contains_record_list(),
+            _ => false,
+        })
     }
 
     pub fn field_path(&self, path: &[String]) -> Option<&Value> {
@@ -330,6 +378,44 @@ pub type RecordRowValidator = dyn Fn(&str, &RecordValue) -> Result<(), String>;
 struct ValidationState {
     failures: RefCell<BTreeMap<RowKey, String>>,
     changed: ChangeSignal,
+    // Nested model edits do not replace the containing row. Cache their
+    // validation as a reactive computation, separate from flat-row edits.
+    nested: RefCell<BTreeMap<RowKey, RecordValue>>,
+    nested_revision: ChangeSignal,
+    nested_error: crate::Property<Option<(RowKey, String)>>,
+}
+
+impl ValidationState {
+    fn update(
+        &self,
+        name: &str,
+        key: RowKey,
+        row: Option<&RecordValue>,
+        validator: &RecordRowValidator,
+    ) {
+        let nested = row.filter(|row| row.contains_record_list());
+        let previous = if let Some(value) = nested {
+            self.nested.borrow_mut().insert(key, value.clone())
+        } else {
+            self.nested.borrow_mut().remove(&key)
+        };
+        if previous.is_some() || nested.is_some() {
+            self.nested_revision.notify();
+            self.changed.notify();
+        }
+        let error = row
+            .filter(|_| nested.is_none())
+            .and_then(|row| validator(name, row).err());
+        let mut failures = self.failures.borrow_mut();
+        if failures.get(&key) != error.as_ref() {
+            if let Some(error) = error {
+                failures.insert(key, error);
+            } else {
+                failures.remove(&key);
+            }
+            self.changed.notify();
+        }
+    }
 }
 
 struct RecordValidation {
@@ -341,13 +427,9 @@ struct RecordValidation {
 impl RecordValidation {
     fn new(list: &RecordList, validator: &Rc<RecordRowValidator>) -> Self {
         let state = Rc::new(ValidationState::default());
-        let mut failures = state.failures.borrow_mut();
         list.model.visit_rows_untracked(usize::MAX, |_, key, row| {
-            if let Err(error) = validator(&list.name, row) {
-                failures.insert(key, error);
-            }
+            state.update(&list.name, key, Some(row), validator.as_ref());
         });
-        drop(failures);
 
         let validator = Rc::downgrade(validator);
         let observer: Rc<RowObserver<RecordValue>> = Rc::new({
@@ -358,16 +440,7 @@ impl RecordValidation {
                 let Some(validator) = validator.upgrade() else {
                     return;
                 };
-                let error = row.and_then(|row| validator(&name, row).err());
-                let mut failures = state.failures.borrow_mut();
-                if failures.get(&key) != error.as_ref() {
-                    if let Some(error) = error {
-                        failures.insert(key, error);
-                    } else {
-                        failures.remove(&key);
-                    }
-                    state.changed.notify();
-                }
+                state.update(&name, key, row, validator.as_ref());
             }
         });
         list.model.observe_rows(&observer);
@@ -408,6 +481,15 @@ impl RecordList {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Keep the validation cache and model identity shared with the owner.
+    pub fn read_only(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            model: self.model.read_only_records(),
+            validations: self.validations.clone(),
+        }
     }
 
     pub fn model(&self) -> &VecModel<RecordValue> {
@@ -461,8 +543,26 @@ impl RecordList {
         if tracked {
             state.changed.track();
         }
-        let failures = state.failures.borrow();
-        let Some((&row, error)) = failures.first_key_value() else {
+        let failure = state
+            .failures
+            .borrow()
+            .first_key_value()
+            .map(|(&key, error)| (key, error.clone()));
+        let nested_error = || {
+            state.nested_error.get(|| {
+                state.nested_revision.track();
+                state.nested.borrow().iter().find_map(|(&key, row)| {
+                    validator(&self.name, row).err().map(|error| (key, error))
+                })
+            })
+        };
+        let Some((row, error)) = failure.or_else(|| {
+            if state.nested.borrow().is_empty() {
+                None
+            } else {
+                nested_error()
+            }
+        }) else {
             return Ok(());
         };
         let index = if tracked {

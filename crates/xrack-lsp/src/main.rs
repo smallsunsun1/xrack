@@ -958,6 +958,11 @@ fn completion_items(
             Some("\"" | "/")
                 if !before().is_some_and(|s| completion::import_path_trigger(text, s.len())) =>
             {
+                if trigger == Some("\"")
+                    && let Some(prefix) = before()
+                {
+                    return completion::game_literal_trigger(text, prefix.len(), workspace);
+                }
                 return Vec::new();
             }
             Some("-")

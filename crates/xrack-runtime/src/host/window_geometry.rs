@@ -1,28 +1,7 @@
 use crate::{Length, Property};
 use xrack_syntax::builtins::WindowGeometryProperty;
 
-/// Geometry supplied by the host in window-local logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WindowGeometry {
-    /// Width and height of the drawable area.
-    pub size: [f64; 2],
-    /// Native safe area in left, top, right, bottom order.
-    pub safe_area: [f64; 4],
-    /// Insets applied to the content, including any docked keyboard.
-    pub content_insets: [f64; 4],
-    /// The input area overlapping this view, in x, y, width, height order.
-    pub keyboard: Option<[f64; 4]>,
-}
-
-impl WindowGeometry {
-    pub fn content_size(self) -> [f64; 2] {
-        let [left, top, right, bottom] = self.content_insets;
-        [
-            (self.size[0] - left - right).max(0.0),
-            (self.size[1] - top - bottom).max(0.0),
-        ]
-    }
-}
+pub use xrack_core::WindowGeometry;
 
 #[derive(Default)]
 pub(super) struct WindowGeometryBinding {

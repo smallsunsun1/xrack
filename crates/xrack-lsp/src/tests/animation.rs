@@ -502,3 +502,102 @@ fn animation_player_completes_named_clips_in_play_and_crossfade_calls() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn planar_blend_space_completes_scoped_gltf_clips_and_sample_fields() {
+    let root = workspace_fixture("animation-blend-plane");
+    for (name, content) in [
+        (
+            "animation_graph.xr",
+            include_str!("../../../xrack/ui/animation_graph.xr"),
+        ),
+        (
+            "animation_timeline.xr",
+            include_str!("../../../xrack/ui/animation_timeline.xr"),
+        ),
+        (
+            "animation_blend3d.xr",
+            include_str!("../../../xrack/ui/animation_blend3d.xr"),
+        ),
+        (
+            "animation3d.xr",
+            include_str!("../../../xrack/ui/animation3d.xr"),
+        ),
+    ] {
+        std::fs::write(root.join(name), content).unwrap();
+    }
+    std::fs::write(
+        root.join("runner.gltf"),
+        r#"{"asset":{"version":"2.0"},"animations":[{"name":"Run"},{"name":"Idle"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("drone.gltf"),
+        r#"{"asset":{"version":"2.0"},"animations":[{"name":"Rise"}]}"#,
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("demo.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let source = r#"import { AnimationBlendSpace2D as Plane, AnimationBlendPoint2D as Vertex } from "animation_graph.xr";
+    import { AnimationBlendPose3D as Pose } from "animation_blend3d.xr";
+    component Runner inherits Window {
+        property <string> mesh-path: @mesh-url("runner.gltf");
+        gait := Plane {}
+        flight := Plane {}
+        drone := Pose { source: @mesh-url("drone.gltf"); sample <- flight.sample; }
+        actor := Pose { source <- root.mesh-path; sample <- gait.sample; }
+        callback boot() => { gait.configure([Vertex { x: 0, y: 1, clip: "R|", cycle-seconds: 1 }], []); }
+    }"#;
+    let options = |text: &str| {
+        complete_in(text, Some(&workspace))
+            .into_iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(options(source), ["Run"]);
+    assert_eq!(
+        options(&source.replace("gait.configure", "flight.configure")),
+        ["Rise"]
+    );
+    assert!(options(&source.replace("gait.configure", "unknown.configure")).is_empty());
+    assert!(options(&source.replace("flight.sample", "gait.sample")).is_empty());
+    let draft = source.replace("R|", "");
+    let at = draft.find("clip: \"\"").unwrap() + 7;
+    let automatic = completion_items(
+        &draft,
+        &json!({"context":{"triggerKind":2,"triggerCharacter":"\""}}),
+        analysis::Source::new(&draft).coordinates(at),
+        Some(&workspace),
+        |_, _| vec![],
+    );
+    assert!(automatic.iter().any(|row| row["label"] == "Idle"));
+    assert!(!automatic.iter().any(|row| row["label"] == "Rise"));
+    for (text, expected) in [
+        (
+            r#"import { AnimationBlendSpace2| } from "animation_graph.xr";"#,
+            "AnimationBlendSpace2D",
+        ),
+        (
+            r#"import { AnimationBlendPoint2D as P } from "animation_graph.xr"; component Demo inherits Window { property <P> p: P { cycle-| }; }"#,
+            "cycle-seconds",
+        ),
+        (
+            r#"import { AnimationBlendSpace2D as Plane } from "animation_graph.xr"; component Demo inherits Window { gait := Plane {} property <float> amount <- gait.sample.weight-|; }"#,
+            "weight-c",
+        ),
+        (
+            r#"import { AnimationBlendPose3D as Pose } from "animation_blend3d.xr"; component Demo inherits Window { pose := Pose {} Model3D { animation-layers <- pose.la|; } }"#,
+            "layers",
+        ),
+    ] {
+        assert!(options(text).iter().any(|name| name == expected), "{text}");
+    }
+    let call = r#"import { AnimationBlendSpace2D as Plane } from "animation_graph.xr"; component Demo inherits Window { gait := Plane {} callback tick() => { gait.advance(0.2, "#;
+    let help = completion::signature_help(call, (0, call.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "advance(x: float, y: float, seconds: float) -> bool"
+    );
+    assert_eq!(help["activeParameter"], 1);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -1,4 +1,5 @@
 //! Decode visual operations shared by the code generator and interpreter.
+use crate::OperationKind;
 use crate::{
     AliasGraph, AliasGraphs, Module, OperationRef, PropertyEndpoint, ValueRef, canonical_input,
 };
@@ -19,13 +20,16 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
     fn verify(op: OperationRef<'_>, root: bool, loader_candidate: bool) -> Result<(), String> {
         let mut members = BTreeSet::new();
         for child in op.children() {
-            if matches!(child.name(), "xr.property" | "xr.callback") {
+            if matches!(
+                child.kind(),
+                OperationKind::Property | OperationKind::Callback
+            ) {
                 let name = child.attr("name")?;
                 let name = if matches!(name, LOADER_SELECTED | LOADER_SOURCE | LOADER_ASYNC)
-                    && child.name() == "xr.property"
+                    && child.kind() == OperationKind::Property
                     && child.attribute("visibility") == Some("private")
                     && (op.item_kind().is_some_and(ItemKind::is_component_loader)
-                        || op.name() == "xr.component"
+                        || op.kind() == OperationKind::Component
                             && op
                                 .children()
                                 .any(|item| item.item_kind() == Some(ItemKind::Loader)))
@@ -39,14 +43,14 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 }
             }
         }
-        if matches!(op.name(), "xr.element" | "xr.instance")
+        if matches!(op.kind(), OperationKind::Element | OperationKind::Instance)
             && let Some(key) = op.attribute("key").or_else(|| op.attribute("id"))
             && !key.is_empty()
             && !identifier(&rust_name(key))
         {
             return Err(at(op, &format!("invalid element key `{key}`")));
         }
-        if op.name() == "xr.element" {
+        if op.kind() == OperationKind::Element {
             let kind = op.require_item_kind()?;
             let source_kind = op
                 .attribute("delegate")
@@ -55,21 +59,23 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             let record_combo = crate::RecordComboRef::from_operation(op)?.is_some();
             let mut bindings = BTreeSet::new();
             for child in op.children() {
-                match child.name() {
-                    "xr.handler" => verify_handler(op, kind, child)?,
-                    "xr.bind" | "xr.control_link" | "xr.row_link" => {
+                match child.kind() {
+                    OperationKind::Handler => verify_handler(op, kind, child)?,
+                    OperationKind::Bind | OperationKind::ControlLink | OperationKind::RowLink => {
                         bindings.insert(child.attr("name")?);
                         if let Some(message) =
                             item_control_binding_conflict(kind, |name| bindings.contains(name))
                         {
                             return Err(at(child, &message));
                         }
-                        if child.name() == "xr.bind" {
+                        if child.kind() == OperationKind::Bind {
                             verify_binding(kind, source_kind, child, 0, record_combo)?;
                         }
                     }
-                    "xr.state_set" => verify_binding(kind, source_kind, child, 1, record_combo)?,
-                    "xr.animate" => {
+                    OperationKind::StateSet => {
+                        verify_binding(kind, source_kind, child, 1, record_combo)?
+                    }
+                    OperationKind::Animate => {
                         let name = child.attr("name")?;
                         if let Some(message) = item_animation_target_error(kind, name, root) {
                             return Err(at(child, &message));
@@ -81,17 +87,17 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         }
         let mut repeated = false;
         for child in op.children() {
-            match child.name() {
-                "xr.element" | "xr.instance" => verify(
+            match child.kind() {
+                OperationKind::Element | OperationKind::Instance => verify(
                     child,
-                    op.name() == "xr.component",
-                    child.name() == "xr.instance"
+                    op.kind() == OperationKind::Component,
+                    child.kind() == OperationKind::Instance
                         && op.item_kind().is_some_and(ItemKind::is_component_loader),
                 )?,
-                "xr.callback" => {
+                OperationKind::Callback => {
                     verify_parameters(child)?;
                 }
-                "xr.repeat" => {
+                OperationKind::Repeat => {
                     if std::mem::replace(&mut repeated, true) {
                         return Err(at(child, "element has more than one repeat"));
                     }
@@ -135,7 +141,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
     ) -> Result<(), String> {
         let name = op.attr("name")?;
         // Native verification checks the direct TableRow scope.
-        let expected = if op.name() == "xr.state_set" {
+        let expected = if op.kind() == OperationKind::StateSet {
             if !item_visual_state_target(source_kind) {
                 return Err(at(
                     op,
@@ -315,7 +321,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             let expected = if kind == ItemKind::Repeater3D {
                 let delegate = element
                     .children()
-                    .find(|child| child.name() == "xr.instance")
+                    .find(|child| child.kind() == OperationKind::Instance)
                     .ok_or_else(|| at(handler, "missing Repeater3D delegate"))?;
                 delegate_types =
                     xrack_syntax::builtins::scene_repeater_event_types(delegate.attr("component")?);
@@ -339,7 +345,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         // The native verifier checks the record projection for value-selected.
         let result = handler
             .children()
-            .find(|child| child.name() == "xr.return")
+            .find(|child| child.kind() == OperationKind::Return)
             .and_then(|child| child.operand(0))
             .map(|operand| operand.xr_type())
             .transpose()
@@ -362,12 +368,14 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
 
     let mut symbols = BTreeSet::new();
     for op in module.operations() {
-        if matches!(op.name(), "xr.component" | "xr.record_decl")
-            && !symbols.insert(declaration_name(op, "sym_name")?)
+        if matches!(
+            op.kind(),
+            OperationKind::Component | OperationKind::RecordDecl
+        ) && !symbols.insert(declaration_name(op, "sym_name")?)
         {
             return Err(at(op, "duplicate symbol after normalizing its name"));
         }
-        if op.name() == "xr.component" {
+        if op.kind() == OperationKind::Component {
             verify(op, false, false)?;
         }
     }
@@ -417,9 +425,9 @@ fn collect_dependencies<'m>(
     dependencies: &mut Vec<String>,
 ) -> Result<(), String> {
     let owner = op.attribute("owner").unwrap_or("root");
-    match op.name() {
-        "xr.read" => dependencies.push(qualify(owner, op.attr("value")?)),
-        "xr.view_count" => dependencies.push(qualify(
+    match op.kind() {
+        OperationKind::Read => dependencies.push(qualify(owner, op.attr("value")?)),
+        OperationKind::ViewCount => dependencies.push(qualify(
             owner,
             if op.attr("value")? == "source-row-count" {
                 "@view-source"
@@ -427,7 +435,7 @@ fn collect_dependencies<'m>(
                 "@view-rows"
             },
         )),
-        "xr.list_selection_read" => dependencies.extend(
+        OperationKind::ListSelectionRead => dependencies.extend(
             [
                 "@view-rows",
                 "@control:current-index",
@@ -435,7 +443,7 @@ fn collect_dependencies<'m>(
             ]
             .map(|name| qualify(owner, name)),
         ),
-        "xr.combo_state_read" => {
+        OperationKind::ComboStateRead => {
             let input = match op.attr("value")? {
                 "count" => "@control:model",
                 "current-value" => "@combo-value",
@@ -444,7 +452,7 @@ fn collect_dependencies<'m>(
             };
             dependencies.push(qualify(owner, input));
         }
-        "xr.scroll_control_read"
+        OperationKind::ScrollControlRead
             if matches!(op.attr("value")?, "visual-position" | "visual-size") =>
         {
             dependencies.extend(
@@ -455,7 +463,7 @@ fn collect_dependencies<'m>(
                 dependencies.push(qualify(owner, "@control:position"));
             }
         }
-        "xr.scroll_control_read"
+        OperationKind::ScrollControlRead
             if matches!(op.attr("value")?, "active" | "pressed" | "hovered") =>
         {
             dependencies.extend(
@@ -466,13 +474,13 @@ fn collect_dependencies<'m>(
                 dependencies.push(qualify(owner, "@control:position"));
             }
         }
-        "xr.range_position_read" => {
+        OperationKind::RangePositionRead => {
             dependencies.push(qualify(owner, "@progress-position"));
             if op.attr("value")? == "visual-position" {
                 dependencies.push(qualify(owner, "@control:layout-direction"));
             }
         }
-        "xr.text_accepts" | "xr.text_validity" => {
+        OperationKind::TextAccepts | OperationKind::TextValidity => {
             dependencies.extend(
                 xrack_syntax::builtins::TEXT_SUBMISSION_INPUTS
                     .iter()
@@ -481,14 +489,18 @@ fn collect_dependencies<'m>(
             );
             dependencies.push(qualify(owner, "@combo-draft"));
         }
-        "xr.navigation_index" => dependencies.push(qualify(owner, "@navigation-choice")),
-        "xr.navigation_count" => dependencies.push(qualify(owner, "@navigation-count")),
-        "xr.navigation_active" => dependencies.push(qualify(owner, "@navigation-active")),
-        "xr.control_read" => {
+        OperationKind::NavigationIndex => dependencies.push(qualify(owner, "@navigation-choice")),
+        OperationKind::NavigationCount => dependencies.push(qualify(owner, "@navigation-count")),
+        OperationKind::NavigationActive => dependencies.push(qualify(owner, "@navigation-active")),
+        OperationKind::ControlRead => {
             dependencies.push(qualify(owner, &format!("@control:{}", op.attr("value")?)))
         }
-        "xr.call" => dependencies.push(qualify(owner, &format!("{}()", op.attr("value")?))),
-        "xr.invoke" => dependencies.push(qualify(owner, &format!("{}()", op.attr("name")?))),
+        OperationKind::Call => {
+            dependencies.push(qualify(owner, &format!("{}()", op.attr("value")?)))
+        }
+        OperationKind::Invoke => {
+            dependencies.push(qualify(owner, &format!("{}()", op.attr("name")?)))
+        }
         _ => {}
     }
     for operand in (0..op.operand_count()).filter_map(|index| op.operand(index)) {
@@ -499,8 +511,8 @@ fn collect_dependencies<'m>(
         }
     }
     if matches!(
-        op.name(),
-        "xr.if" | "xr.for" | "xr.enum_match" | "xr.enum_case"
+        op.kind(),
+        OperationKind::If | OperationKind::For | OperationKind::EnumMatch | OperationKind::EnumCase
     ) {
         for statement in op.children().filter(|child| child.result_count() == 0) {
             collect_dependencies(statement, qualify, seen, dependencies)?;
@@ -515,7 +527,7 @@ fn member_dependencies(
 ) -> Result<Vec<String>, String> {
     let mut dependencies = Vec::new();
     let mut seen = HashSet::new();
-    if member.name() == "xr.callback" {
+    if member.kind() == OperationKind::Callback {
         // Only expressions used by statements and the return value are evaluated.
         for statement in member.children().filter(|op| op.result_count() == 0) {
             collect_dependencies(statement, qualify, &mut seen, &mut dependencies)?;
@@ -548,12 +560,12 @@ fn verify_global_dependencies<'m>(
             qualify_global_dependency(name, &format!("{owner}.{member}"))
         };
         for member in component.children() {
-            let (slot, dependencies) = match member.name() {
-                "xr.property" => (
+            let (slot, dependencies) = match member.kind() {
+                OperationKind::Property => (
                     qualify("root", member.attr("name")?),
                     member_dependencies(member, &qualify)?,
                 ),
-                "xr.callback" => {
+                OperationKind::Callback => {
                     let deps = if let Some(owner) = member.attribute("alias_owner") {
                         vec![qualify(owner, &format!("{}()", member.attr("alias_name")?))]
                     } else {
@@ -575,7 +587,7 @@ fn verify_global_dependencies<'m>(
 fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), String> {
     let components = module
         .operations()
-        .filter(|op| op.name() == "xr.component")
+        .filter(|op| op.kind() == OperationKind::Component)
         .map(|op| Ok((op.attr("sym_name")?, op)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     verify_global_dependencies(&components)?;
@@ -628,7 +640,7 @@ fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), Stri
                 if bindings
                     .edges
                     .get(&slot)
-                    .is_some_and(|(binding, _)| binding.name() == "xr.instance_link")
+                    .is_some_and(|(binding, _)| binding.kind() == OperationKind::InstanceLink)
                 {
                     let name = operation.attr("name")?;
                     return Err(at(
@@ -673,9 +685,9 @@ struct ComponentDependencies<'m> {
 }
 
 fn is_one_way_input(binding: OperationRef<'_>) -> bool {
-    match binding.name() {
-        "xr.bind" => binding.attribute("initial") != Some("true"),
-        "xr.property" => binding.attribute("mode") == Some("bound-input"),
+    match binding.kind() {
+        OperationKind::Bind => binding.attribute("initial") != Some("true"),
+        OperationKind::Property => binding.attribute("mode") == Some("bound-input"),
         _ => false,
     }
 }
@@ -729,15 +741,25 @@ impl<'m> ComponentDependencies<'m> {
         while let Some((op, composed_body)) = pending.pop() {
             let composed_body = composed_body || op.attribute("composed_body") == Some("true");
             pending.extend(op.children().map(|child| (child, composed_body)));
-            let reference = match op.name() {
-                "xr.assign" => Some((op.attribute("owner").unwrap_or("root"), op.attr("name")?)),
-                "xr.instance_link" | "xr.control_link" | "xr.property" => {
-                    if op.name() == "xr.property" && op.attribute("alias") != Some("true") {
+            let reference = match op.kind() {
+                OperationKind::Assign => {
+                    Some((op.attribute("owner").unwrap_or("root"), op.attr("name")?))
+                }
+                OperationKind::InstanceLink
+                | OperationKind::ControlLink
+                | OperationKind::Property => {
+                    if op.kind() == OperationKind::Property && op.attribute("alias") != Some("true")
+                    {
                         continue;
                     }
                     op.operand(0)
                         .and_then(ValueRef::defining_operation)
-                        .filter(|read| matches!(read.name(), "xr.read" | "xr.control_read"))
+                        .filter(|read| {
+                            matches!(
+                                read.kind(),
+                                OperationKind::Read | OperationKind::ControlRead
+                            )
+                        })
                         .map(|read| {
                             Ok::<_, String>((
                                 read.attribute("owner").unwrap_or("root"),
@@ -754,7 +776,7 @@ impl<'m> ComponentDependencies<'m> {
             let slot = self.effect_slot(component, "", reference, false)?;
             if let Some((binding, _)) = bindings.get(&slot)
                 && is_one_way_input(*binding)
-                && !(composed_body && binding.name() == "xr.property")
+                && !(composed_body && binding.kind() == OperationKind::Property)
             {
                 return Err(at(
                     op,
@@ -781,7 +803,7 @@ impl<'m> ComponentDependencies<'m> {
     ) -> Result<(), String> {
         let properties = &self.aliases.properties[component];
         let callbacks = &self.aliases.callbacks[component];
-        let input_component = (scope.name() == "xr.instance")
+        let input_component = (scope.kind() == OperationKind::Instance)
             .then(|| scope.attr("component"))
             .transpose()?;
         let qualify = |owner: &str, member: &str| {
@@ -791,7 +813,7 @@ impl<'m> ComponentDependencies<'m> {
                 format!("{prefix}{owner}.{member}")
             }
         };
-        if scope.name() == "xr.element"
+        if scope.kind() == OperationKind::Element
             && scope
                 .item_kind()
                 .is_some_and(|kind| xrack_ir::semantic::item_view_count_property(kind, "row-count"))
@@ -799,7 +821,7 @@ impl<'m> ComponentDependencies<'m> {
             let mut source = Vec::new();
             let mut rows = vec![qualify(owner, "@view-source")];
             for member in scope.children() {
-                if member.name() == "xr.bind" {
+                if member.kind() == OperationKind::Bind {
                     match member.attr("name")? {
                         "model" => source.extend(member_dependencies(member, &qualify)?),
                         "root-key" | "filter-text" | "auto-sort" => {
@@ -807,7 +829,10 @@ impl<'m> ComponentDependencies<'m> {
                         }
                         _ => {}
                     }
-                } else if let Some(repeat) = member.children().find(|op| op.name() == "xr.repeat") {
+                } else if let Some(repeat) = member
+                    .children()
+                    .find(|op| op.kind() == OperationKind::Repeat)
+                {
                     source.extend(member_dependencies(repeat, &qualify)?);
                 }
             }
@@ -824,8 +849,10 @@ impl<'m> ComponentDependencies<'m> {
         ) {
             let has_control = |name| {
                 scope.children().any(|binding| {
-                    matches!(binding.name(), "xr.bind" | "xr.control_link")
-                        && binding.attribute("name") == Some(name)
+                    matches!(
+                        binding.kind(),
+                        OperationKind::Bind | OperationKind::ControlLink
+                    ) && binding.attribute("name") == Some(name)
                 })
             };
             let by_value = has_control("current-value");
@@ -858,7 +885,7 @@ impl<'m> ComponentDependencies<'m> {
             for option in scene_children(scope) {
                 for member in option
                     .children()
-                    .filter(|member| member.name() == "xr.repeat")
+                    .filter(|member| member.kind() == OperationKind::Repeat)
                 {
                     inputs.extend(member_dependencies(member, &qualify)?);
                 }
@@ -869,8 +896,10 @@ impl<'m> ComponentDependencies<'m> {
         }
         if scope.item_kind().is_some_and(ItemKind::is_navigation_group)
             && scope.children().any(|binding| {
-                matches!(binding.name(), "xr.bind" | "xr.control_link")
-                    && binding.attribute("name") == Some("current-value")
+                matches!(
+                    binding.kind(),
+                    OperationKind::Bind | OperationKind::ControlLink
+                ) && binding.attribute("name") == Some("current-value")
             })
         {
             let choice = qualify(owner, "@navigation-choice");
@@ -894,10 +923,9 @@ impl<'m> ComponentDependencies<'m> {
                     ["value", "enabled", "visible"]
                         .map(|property| qualify(key, &format!("@control:{property}"))),
                 );
-                for member in option
-                    .children()
-                    .filter(|child| matches!(child.name(), "xr.repeat" | "xr.show_if"))
-                {
+                for member in option.children().filter(|child| {
+                    matches!(child.kind(), OperationKind::Repeat | OperationKind::ShowIf)
+                }) {
                     inputs.extend(member_dependencies(member, &qualify)?);
                 }
                 bindings.edges.insert(
@@ -913,7 +941,7 @@ impl<'m> ComponentDependencies<'m> {
                 .to_vec();
             for member in scope
                 .children()
-                .filter(|member| member.name() == "xr.state_set")
+                .filter(|member| member.kind() == OperationKind::StateSet)
             {
                 if matches!(member.attr("name")?, "minimum" | "maximum" | "progress") {
                     inputs.extend(member_dependencies(member, &qualify)?);
@@ -924,10 +952,12 @@ impl<'m> ComponentDependencies<'m> {
                 .insert(qualify(owner, "@progress-position"), (scope, inputs));
         }
         for member in scope.children() {
-            if matches!(member.name(), "xr.callback" | "xr.handler")
-                && member.attribute("pure") != Some("true")
+            if matches!(
+                member.kind(),
+                OperationKind::Callback | OperationKind::Handler
+            ) && member.attribute("pure") != Some("true")
                 && (prefix.is_empty()
-                    || member.name() == "xr.callback" && input_component.is_none())
+                    || member.kind() == OperationKind::Callback && input_component.is_none())
             {
                 let mut effects = Vec::new();
                 let resolve = |receiver, member, callback| {
@@ -945,7 +975,7 @@ impl<'m> ComponentDependencies<'m> {
                             .cloned(),
                     );
                 }
-                if member.name() == "xr.callback"
+                if member.kind() == OperationKind::Callback
                     && input_component.is_none()
                     && member.attribute("alias_owner").is_none()
                 {
@@ -955,14 +985,14 @@ impl<'m> ComponentDependencies<'m> {
                     );
                 }
             }
-            match member.name() {
-                "xr.element" | "xr.instance" => {
-                    let key = if scope.name() == "xr.component" {
+            match member.kind() {
+                OperationKind::Element | OperationKind::Instance => {
+                    let key = if scope.kind() == OperationKind::Component {
                         "root"
                     } else {
                         member.attribute("key").unwrap_or(member.attr("id")?)
                     };
-                    if member.name() == "xr.instance" {
+                    if member.kind() == OperationKind::Instance {
                         let child = member.attr("component")?;
                         let child_prefix = format!("{prefix}{key}/");
                         // Instance inputs replace the base values declared by the child.
@@ -985,8 +1015,12 @@ impl<'m> ComponentDependencies<'m> {
                     )?;
                     continue;
                 }
-                "xr.property" | "xr.callback" | "xr.bind" | "xr.control_link"
-                | "xr.instance_link" | "xr.instance_state" => {}
+                OperationKind::Property
+                | OperationKind::Callback
+                | OperationKind::Bind
+                | OperationKind::ControlLink
+                | OperationKind::InstanceLink
+                | OperationKind::InstanceState => {}
                 _ => continue,
             }
             let name = member.attr("name")?;
@@ -997,14 +1031,14 @@ impl<'m> ComponentDependencies<'m> {
             }
             if parent_is_table_row
                 && input_component.is_some()
-                && member.name() == "xr.bind"
+                && member.kind() == OperationKind::Bind
                 && name == "clipboard-text"
             {
                 continue;
             }
             let mut dependencies = member_dependencies(member, &qualify)?;
-            let slot = match member.name() {
-                "xr.callback" => {
+            let slot = match member.kind() {
+                OperationKind::Callback => {
                     if let Some(child) = input_component {
                         let slot = instance_dependency_slot(
                             prefix,
@@ -1055,13 +1089,13 @@ impl<'m> ComponentDependencies<'m> {
                         .extend(dependencies);
                     continue;
                 }
-                "xr.property" => qualify(owner, name),
+                OperationKind::Property => qualify(owner, name),
                 _ if let Some(child) = input_component => {
                     instance_dependency_slot(prefix, owner, child, &self.aliases.properties, name)?
                 }
                 _ => qualify(owner, &format!("@control:{name}")),
             };
-            if member.name() == "xr.instance_state" {
+            if member.kind() == OperationKind::InstanceState {
                 bindings
                     .state_inputs
                     .entry(slot)
@@ -1078,7 +1112,7 @@ impl<'m> ComponentDependencies<'m> {
 
 fn literal_bool(value: Option<ValueRef<'_>>) -> Option<bool> {
     let literal = value?.defining_operation()?;
-    (literal.name() == "xr.literal").then_some(())?;
+    (literal.kind() == OperationKind::Literal).then_some(())?;
     literal.attribute("value")?.parse().ok()
 }
 
@@ -1091,7 +1125,7 @@ fn statement_accesses<'m>(
 ) -> Result<(), String> {
     // SSA values are evaluated by their consumers. A local declaration is
     // also evaluated when its statement runs, even when no one reads it.
-    if op.result_count() != 0 && op.name() != "xr.local" {
+    if op.kind().is_expression() {
         return Ok(());
     }
     for i in 0..op.operand_count() {
@@ -1099,18 +1133,18 @@ fn statement_accesses<'m>(
             expression_accesses(operand, conditional, resolve, seen, accesses)?;
         }
     }
-    match op.name() {
-        "xr.assign" | "xr.invoke" => {
+    match op.kind() {
+        OperationKind::Assign | OperationKind::Invoke => {
             let target = op.attr("name")?;
             let receiver = op.attribute("owner").unwrap_or("root");
-            let endpoint = resolve(receiver, target, op.name() == "xr.invoke")?;
+            let endpoint = resolve(receiver, target, op.kind() == OperationKind::Invoke)?;
             accesses.push(Access {
                 endpoint,
                 site: op,
                 conditional,
             });
         }
-        "xr.if" => {
+        OperationKind::If => {
             let condition = literal_bool(op.operand(0));
             for (arm, region) in op.regions().enumerate() {
                 if condition.is_some_and(|condition| condition != (arm == 0)) {
@@ -1127,7 +1161,7 @@ fn statement_accesses<'m>(
                 }
             }
         }
-        "xr.for" => {
+        OperationKind::For => {
             for statement in op.children() {
                 statement_accesses(statement, true, resolve, seen, accesses)?;
             }
@@ -1150,10 +1184,10 @@ fn expression_accesses<'m>(
     let Some(op) = value.defining_operation() else {
         return Ok(());
     };
-    if op.name() == "xr.local" {
+    if op.kind() == OperationKind::Local {
         return Ok(());
     }
-    if op.name() == "xr.call" {
+    if op.kind() == OperationKind::Call {
         let endpoint = resolve(op.attr("owner")?, op.attr("value")?, true)?;
         accesses.push(Access {
             endpoint,
@@ -1171,8 +1205,11 @@ fn expression_accesses<'m>(
             expression_accesses(operand, conditional || branch, resolve, seen, accesses)?;
         }
     }
-    if op.name() == "xr.enum_match" {
-        for arm in op.children().filter(|arm| arm.name() == "xr.enum_case") {
+    if op.kind() == OperationKind::EnumMatch {
+        for arm in op
+            .children()
+            .filter(|arm| arm.kind() == OperationKind::EnumCase)
+        {
             for statement in arm.children() {
                 statement_accesses(statement, true, resolve, seen, accesses)?;
             }
@@ -1184,33 +1221,35 @@ fn expression_accesses<'m>(
 /// Direct children that occupy a scene slot, in declaration order.
 pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'_>> {
     op.children().filter(|child| {
-        matches!(child.name(), "xr.element" | "xr.instance")
-            && !matches!(
-                child.item_kind(),
-                Some(
-                    ItemKind::Action
-                        | ItemKind::ActionGroup
-                        | ItemKind::ButtonGroup
-                        | ItemKind::Timer
-                        | ItemKind::FrameAnimation
-                        | ItemKind::GameClock
-                        | ItemKind::SoundEffect
-                        | ItemKind::MeshLoader3D
-                        | ItemKind::Repeater3D
-                        | ItemKind::Loader3D
-                        | ItemKind::SecondaryWindow
-                        | ItemKind::DayCell
-                        | ItemKind::SplitHandle
-                        | ItemKind::SectionHeader
-                        | ItemKind::SelectionStartHandle
-                        | ItemKind::SelectionEndHandle
-                        | ItemKind::ComboOption
-                        | ItemKind::TumblerOption
-                        | ItemKind::PathViewOption
-                        | ItemKind::FileDialog
-                        | ItemKind::MessageDialog
-                )
+        matches!(
+            child.kind(),
+            OperationKind::Element | OperationKind::Instance
+        ) && !matches!(
+            child.item_kind(),
+            Some(
+                ItemKind::Action
+                    | ItemKind::ActionGroup
+                    | ItemKind::ButtonGroup
+                    | ItemKind::Timer
+                    | ItemKind::FrameAnimation
+                    | ItemKind::GameClock
+                    | ItemKind::SoundEffect
+                    | ItemKind::MeshLoader3D
+                    | ItemKind::Repeater3D
+                    | ItemKind::Loader3D
+                    | ItemKind::SecondaryWindow
+                    | ItemKind::DayCell
+                    | ItemKind::SplitHandle
+                    | ItemKind::SectionHeader
+                    | ItemKind::SelectionStartHandle
+                    | ItemKind::SelectionEndHandle
+                    | ItemKind::ComboOption
+                    | ItemKind::TumblerOption
+                    | ItemKind::PathViewOption
+                    | ItemKind::FileDialog
+                    | ItemKind::MessageDialog
             )
+        )
     })
 }
 
@@ -1219,19 +1258,22 @@ pub fn has_button_check_state(element: OperationRef<'_>) -> bool {
     element.item_kind().is_some_and(ItemKind::is_push_button)
         && !element
             .children()
-            .any(|child| child.name() == "xr.radio_group_ref")
+            .any(|child| child.kind() == OperationKind::RadioGroupRef)
         && (element.attribute("toggle_storage") == Some("true")
             || element.children().any(|child| {
-                child.name() == "xr.check_group_ref"
-                    || matches!(child.name(), "xr.bind" | "xr.control_link")
-                        && matches!(child.attribute("name"), Some("checked" | "checkable"))
+                child.kind() == OperationKind::CheckGroupRef
+                    || matches!(
+                        child.kind(),
+                        OperationKind::Bind | OperationKind::ControlLink
+                    ) && matches!(child.attribute("name"), Some("checked" | "checkable"))
             }))
 }
 
 pub fn has_text_link_handler(element: OperationRef<'_>) -> bool {
     element.item_kind() == Some(ItemKind::StyledText)
         && element.children().any(|child| {
-            child.name() == "xr.handler" && child.attribute("name") == Some("link-activated")
+            child.kind() == OperationKind::Handler
+                && child.attribute("name") == Some("link-activated")
         })
 }
 
@@ -1244,14 +1286,14 @@ pub fn repeat_uses_row_identity(template: OperationRef<'_>, use_visual_plan: boo
         return true;
     }
     if use_visual_plan
-        && (template.attribute("xr.static_subtree") == Some("true")
-            || template.children().any(|op| {
-                op.name() == "xr.repeat" && op.attribute("xr.empty_repeat") == Some("true")
-            }))
+        && (template.is_static_subtree()
+            || template
+                .children()
+                .any(|op| op.kind() == OperationKind::Repeat && op.is_empty_repeat()))
     {
         return false;
     }
-    template.name() == "xr.instance"
+    template.kind() == OperationKind::Instance
         || matches!(
             template.item_kind(),
             Some(ItemKind::GroupBox | ItemKind::MediaPlayer | ItemKind::AnimatedImage)
@@ -1285,7 +1327,10 @@ pub fn host_element_id<'a>(key: &str, id: &'a str) -> Option<&'a str> {
 
 /// Resolve a SplitView's fill pane against its declared scene slots.
 pub fn split_fill_slot(view: OperationRef<'_>) -> Result<Option<usize>, String> {
-    let Some(fill) = view.children().find(|op| op.name() == "xr.split_fill") else {
+    let Some(fill) = view
+        .children()
+        .find(|op| op.kind() == OperationKind::SplitFill)
+    else {
         return Ok(None);
     };
     let target = fill.attr("target")?;
@@ -1321,24 +1366,25 @@ impl<'m> TableClipboardRef<'m> {
         cell: OperationRef<'m>,
         instance_text: Option<OperationRef<'m>>,
     ) -> Option<Self> {
-        if cell.name() == "xr.instance" {
+        if cell.kind() == OperationKind::Instance {
             return instance_text.map(Self::Value);
         }
         let binding = |name| {
             cell.children()
-                .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))
+                .find(|op| op.kind() == OperationKind::Bind && op.attribute("name") == Some(name))
         };
-        if let Some(value) = binding("clipboard-text")
-            .or_else(|| cell.children().find(|op| op.name() == "xr.row_link"))
-        {
+        if let Some(value) = binding("clipboard-text").or_else(|| {
+            cell.children()
+                .find(|op| op.kind() == OperationKind::RowLink)
+        }) {
             return Some(Self::Value(value));
         }
         if matches!(cell.item_kind(), Some(ItemKind::Text | ItemKind::TableCell)) {
             let text = binding("text");
             if text.is_some()
-                || cell
-                    .children()
-                    .any(|op| op.name() == "xr.state_set" && op.attribute("name") == Some("text"))
+                || cell.children().any(|op| {
+                    op.kind() == OperationKind::StateSet && op.attribute("name") == Some("text")
+                })
             {
                 return Some(Self::Text(text));
             }
@@ -1367,12 +1413,14 @@ impl<'m> TablePasteRef<'m> {
             let name = parser.attr("target")?;
             let target = instance
                 .children()
-                .find(|op| op.name() == "xr.instance_link" && op.attribute("name") == Some(name))
+                .find(|op| {
+                    op.kind() == OperationKind::InstanceLink && op.attribute("name") == Some(name)
+                })
                 .and_then(|link| link.operand(0))
                 .ok_or("missing clipboard target link")?;
             let result = parser
                 .children()
-                .find(|op| op.name() == "xr.return")
+                .find(|op| op.kind() == OperationKind::Return)
                 .and_then(|op| op.operand(0))
                 .ok_or("missing clipboard parser result")?;
             return Ok(Some(Self {
@@ -1385,7 +1433,7 @@ impl<'m> TablePasteRef<'m> {
             }));
         }
         cell.children()
-            .find(|op| op.name() == "xr.row_link")
+            .find(|op| op.kind() == OperationKind::RowLink)
             .map(|link| {
                 Ok(Self {
                     target: link
@@ -1403,7 +1451,7 @@ impl<'m> TablePasteRef<'m> {
     ) -> Option<(OperationRef<'m>, OperationRef<'m>)> {
         if let Some(parser) = element
             .children()
-            .find(|op| op.name() == "xr.clipboard_paste")
+            .find(|op| op.kind() == OperationKind::ClipboardPaste)
         {
             return Some((element, parser));
         }
@@ -1421,7 +1469,7 @@ impl<'m> TablePasteRef<'m> {
 /// Repeats with an explicit position use an overlay instead of a vertical layout.
 pub fn repeat_is_positioned(element: OperationRef<'_>) -> bool {
     element.children().any(|op| {
-        matches!(op.name(), "xr.bind" | "xr.layout_bind")
+        matches!(op.kind(), OperationKind::Bind | OperationKind::LayoutBind)
             && matches!(op.attribute("name"), Some("x" | "y"))
     })
 }
@@ -1496,22 +1544,22 @@ pub fn visual_cache_operand(
     let static_gradient = use_visual_plan && GradientRef::static_group(definition).is_some();
     (!static_gradient
         && !matches!(
-            definition.name(),
-            "xr.literal"
-                | "xr.read"
-                | "xr.image_url"
-                | "xr.mesh_url"
-                | "xr.mesh_lod_url"
-                | "xr.mesh_lightmap_url"
-                | "xr.mesh_lod_lightmap_url"
-                | "xr.texture_url"
-                | "xr.texture_mip_url"
-                | "xr.shader_url"
-                | "xr.material_shader_url"
-                | "xr.sky_shader_url"
-                | "xr.environment_url"
-                | "xr.particle_shape_url"
-                | "xr.param"
+            definition.kind(),
+            OperationKind::Literal
+                | OperationKind::Read
+                | OperationKind::ImageUrl
+                | OperationKind::MeshUrl
+                | OperationKind::MeshLodUrl
+                | OperationKind::MeshLightmapUrl
+                | OperationKind::MeshLodLightmapUrl
+                | OperationKind::TextureUrl
+                | OperationKind::TextureMipUrl
+                | OperationKind::ShaderUrl
+                | OperationKind::MaterialShaderUrl
+                | OperationKind::SkyShaderUrl
+                | OperationKind::EnvironmentUrl
+                | OperationKind::ParticleShapeUrl
+                | OperationKind::Param
         ))
     .then_some(definition)
 }
@@ -1528,16 +1576,16 @@ impl<'m> GradientRef<'m> {
                 .operand(index)
                 .ok_or_else(|| format!("{} missing gradient operand {index}", operation.name()))
         };
-        let angle = match op.name() {
-            "xr.linear_gradient" => Some(operand(op, 0)?),
-            "xr.radial_gradient" => None,
-            name => return Err(format!("expected gradient, found {name}")),
+        let angle = match op.kind() {
+            OperationKind::LinearGradient => Some(operand(op, 0)?),
+            OperationKind::RadialGradient => None,
+            _ => return Err(format!("expected gradient, found {}", op.name())),
         };
         let stops = (usize::from(angle.is_some())..op.operand_count())
             .map(|index| {
                 let stop = operand(op, index)?
                     .defining_operation()
-                    .filter(|operation| operation.name() == "xr.gradient_stop")
+                    .filter(|operation| operation.kind() == OperationKind::GradientStop)
                     .ok_or("expected a gradient stop")?;
                 Ok((operand(stop, 0)?, operand(stop, 1)?))
             })
@@ -1546,8 +1594,10 @@ impl<'m> GradientRef<'m> {
     }
 
     pub fn static_group(op: OperationRef<'_>) -> Option<i64> {
-        if matches!(op.name(), "xr.linear_gradient" | "xr.radial_gradient")
-            && op.attribute("xr.static_gradient") == Some("true")
+        if matches!(
+            op.kind(),
+            OperationKind::LinearGradient | OperationKind::RadialGradient
+        ) && op.attribute("xr.static_gradient") == Some("true")
         {
             op.integer_attribute("xr.static_gradient_group")
         } else {
@@ -1581,15 +1631,15 @@ pub struct AnimationRef<'m> {
 
 impl<'m> AnimationRef<'m> {
     pub fn from_operation(op: OperationRef<'m>) -> Result<Self, String> {
-        let offset = match op.name() {
-            "xr.animate" => 0,
-            "xr.state_timing" => 1,
-            name => return Err(format!("expected animation timing, found {name}")),
+        let offset = match op.kind() {
+            OperationKind::Animate => 0,
+            OperationKind::StateTiming => 1,
+            _ => return Err(format!("expected animation timing, found {}", op.name())),
         };
         let duration_ms = op
             .operand(offset)
             .and_then(|value| value.defining_operation())
-            .filter(|definition| definition.name() == "xr.literal")
+            .filter(|definition| definition.kind() == OperationKind::Literal)
             .and_then(|literal| literal.attribute("value"))
             .and_then(|spelling| spelling.parse::<i64>().ok())
             .and_then(|duration| u64::try_from(duration).ok())
@@ -1618,7 +1668,7 @@ pub enum StackRead {
 
 impl StackRead {
     pub fn from_operation(op: OperationRef<'_>) -> Result<Self, String> {
-        if op.name() != "xr.stack_read" {
+        if op.kind() != OperationKind::StackRead {
             return Err(format!("expected stack query, found {}", op.name()));
         }
         let route = || {
@@ -1656,17 +1706,17 @@ pub enum TableRead {
 impl TableRead {
     pub fn from_operation(op: OperationRef<'_>) -> Result<Self, String> {
         let name = op.attr("value")?;
-        Ok(match (op.name(), name) {
-            ("xr.table_selection_read", "current-column") => Self::CurrentColumn,
-            ("xr.table_selection_read", "selection-count") => Self::SelectionCount,
-            ("xr.table_selection_read", "has-selection") => Self::HasSelection,
-            ("xr.table_selection_read", "selection-active") => Self::SelectionActive,
-            ("xr.table_selection_read", "selection-dragging") => Self::SelectionDragging,
-            ("xr.table_sort_read", "current-sort-column") => Self::SortColumn,
-            ("xr.table_sort_read", "current-sort-descending") => Self::SortDescending,
-            ("xr.table_history_read", "can-undo") => Self::History { redo: false },
-            ("xr.table_history_read", "can-redo") => Self::History { redo: true },
-            (operation, _) => return Err(format!("unknown {operation} property {name}")),
+        Ok(match (op.kind(), name) {
+            (OperationKind::TableSelectionRead, "current-column") => Self::CurrentColumn,
+            (OperationKind::TableSelectionRead, "selection-count") => Self::SelectionCount,
+            (OperationKind::TableSelectionRead, "has-selection") => Self::HasSelection,
+            (OperationKind::TableSelectionRead, "selection-active") => Self::SelectionActive,
+            (OperationKind::TableSelectionRead, "selection-dragging") => Self::SelectionDragging,
+            (OperationKind::TableSortRead, "current-sort-column") => Self::SortColumn,
+            (OperationKind::TableSortRead, "current-sort-descending") => Self::SortDescending,
+            (OperationKind::TableHistoryRead, "can-undo") => Self::History { redo: false },
+            (OperationKind::TableHistoryRead, "can-redo") => Self::History { redo: true },
+            _ => return Err(format!("unknown {} property {name}", op.name())),
         })
     }
 }
@@ -1747,14 +1797,14 @@ impl<'m> ComponentAnalysis<'m> {
         use_visual_plan: bool,
         parent_is_table_row: bool,
     ) -> Result<(), String> {
-        let repeat = element.children().find(|op| op.name() == "xr.repeat");
-        if use_visual_plan
-            && repeat.is_some_and(|op| op.attribute("xr.empty_repeat") == Some("true"))
-        {
+        let repeat = element
+            .children()
+            .find(|op| op.kind() == OperationKind::Repeat);
+        if use_visual_plan && repeat.is_some_and(|op| op.is_empty_repeat()) {
             return Ok(());
         }
         let repeated = repeated || repeat.is_some();
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let bindings = instance_bindings(
                 element,
                 property_aliases,
@@ -1769,16 +1819,20 @@ impl<'m> ComponentAnalysis<'m> {
                 self.instances.insert(element.attr("key")?, bindings);
             }
         }
-        let action_presentation = element.children().any(|op| op.name() == "xr.action_ref");
+        let action_presentation = element
+            .children()
+            .any(|op| op.kind() == OperationKind::ActionRef);
         for op in element.children() {
             if !repeated
-                && op.name() == "xr.state_select"
+                && op.kind() == OperationKind::StateSelect
                 && op.result(0).is_some_and(|value| {
                     value.uses().any(|(user, index)| {
                         index != 0
                             || !matches!(
-                                user.name(),
-                                "xr.state_set" | "xr.instance_state" | "xr.state_timing"
+                                user.kind(),
+                                OperationKind::StateSet
+                                    | OperationKind::InstanceState
+                                    | OperationKind::StateTiming
                             )
                     })
                 })
@@ -1786,10 +1840,13 @@ impl<'m> ComponentAnalysis<'m> {
                 self.persistent_state_selectors
                     .insert(op.attr("owner")?, op);
             }
-            let visual = matches!(op.name(), "xr.state_set" | "xr.state_timing");
+            let visual = matches!(
+                op.kind(),
+                OperationKind::StateSet | OperationKind::StateTiming
+            );
             let persistent = !repeated
-                && (op.name() == "xr.instance_state"
-                    || op.name() == "xr.state_set"
+                && (op.kind() == OperationKind::InstanceState
+                    || op.kind() == OperationKind::StateSet
                         && (action_presentation
                             && matches!(op.attribute("name"), Some("enabled" | "visible"))
                             || matches!(
@@ -1811,7 +1868,7 @@ impl<'m> ComponentAnalysis<'m> {
                 if persistent {
                     self.persistent_state_selectors.insert(owner, selector);
                 }
-            } else if matches!(op.name(), "xr.element" | "xr.instance") {
+            } else if matches!(op.kind(), OperationKind::Element | OperationKind::Instance) {
                 self.index(
                     op,
                     property_aliases,
@@ -1835,7 +1892,7 @@ fn property_forwards<'m>(
         .ok_or("missing property alias graph")?;
     let mut forwards = BTreeMap::new();
     for op in component.children().filter(|op| {
-        op.name() == "xr.property"
+        op.kind() == OperationKind::Property
             && op.attribute("alias") == Some("true")
             && matches!(op.attribute("visibility"), Some("in" | "in-out"))
     }) {
@@ -1865,11 +1922,10 @@ fn callback_forwards<'m>(
     let mut scopes = vec![("root", component)];
     while let Some((owner, scope)) = scopes.pop() {
         for op in scope.children() {
-            if op.name() == "xr.element" {
+            if op.kind() == OperationKind::Element {
                 if !use_visual_plan
                     || !op.children().any(|child| {
-                        child.name() == "xr.repeat"
-                            && child.attribute("xr.empty_repeat") == Some("true")
+                        child.kind() == OperationKind::Repeat && child.is_empty_repeat()
                     })
                 {
                     let key = op.attribute("key").map_or_else(|| op.attr("id"), Ok)?;
@@ -1878,7 +1934,7 @@ fn callback_forwards<'m>(
                 continue;
             }
             let implemented = op.attribute("implementation") == Some("true");
-            if op.name() != "xr.callback"
+            if op.kind() != OperationKind::Callback
                 || op.attribute("alias_owner").is_none()
                 || (owner != "root" && !implemented)
             {
@@ -1917,7 +1973,7 @@ fn instance_bindings<'m>(
     let component = instance.attr("component")?;
     let clipboard_binding = |op: &OperationRef<'m>| {
         parent_is_table_row
-            && op.name() == "xr.bind"
+            && op.kind() == OperationKind::Bind
             && op.attribute("name") == Some("clipboard-text")
     };
     let clipboard_text = instance.children().find(clipboard_binding);
@@ -1925,14 +1981,17 @@ fn instance_bindings<'m>(
         component,
         property_aliases,
         instance.children().filter(|op| {
-            matches!(op.name(), "xr.bind" | "xr.instance_link") && !clipboard_binding(op)
+            matches!(op.kind(), OperationKind::Bind | OperationKind::InstanceLink)
+                && !clipboard_binding(op)
         }),
         |name| format!("instance binds multiple inputs to the same property at {name}"),
     )?;
     let callbacks = canonical_bindings(
         component,
         callback_aliases,
-        instance.children().filter(|op| op.name() == "xr.callback"),
+        instance
+            .children()
+            .filter(|op| op.kind() == OperationKind::Callback),
         |_| "multiple instance handlers target the same callback".into(),
     )?;
     let state_inputs = instance_state_inputs(instance, property_aliases, &inputs)?;
@@ -1974,7 +2033,7 @@ fn instance_state_inputs<'m>(
     let mut inputs = BTreeMap::<_, Vec<_>>::new();
     for op in instance
         .children()
-        .filter(|op| op.name() == "xr.instance_state")
+        .filter(|op| op.kind() == OperationKind::InstanceState)
     {
         inputs.entry(op.attr("name")?).or_default().push(op);
     }
@@ -1985,7 +2044,7 @@ fn instance_state_inputs<'m>(
     let component = instance.attr("component")?;
     let linked = bindings
         .iter()
-        .filter(|binding| binding.operation.name() == "xr.instance_link")
+        .filter(|binding| binding.operation.kind() == OperationKind::InstanceLink)
         .map(|binding| &binding.endpoint)
         .collect::<BTreeSet<_>>();
     let mut targets = BTreeSet::new();
@@ -2019,8 +2078,8 @@ pub struct StateCaseRef<'m> {
 impl<'m> StateCaseRef<'m> {
     pub fn from_operation(op: OperationRef<'m>) -> Result<Self, String> {
         if !matches!(
-            op.name(),
-            "xr.state_set" | "xr.instance_state" | "xr.state_timing"
+            op.kind(),
+            OperationKind::StateSet | OperationKind::InstanceState | OperationKind::StateTiming
         ) {
             return Err(format!("expected state case, found {}", op.name()));
         }
@@ -2041,7 +2100,7 @@ pub struct TranslationRef<'m> {
 
 impl<'m> TranslationRef<'m> {
     pub fn from_operation(op: OperationRef<'m>) -> Result<Self, String> {
-        if op.name() != "xr.translate" {
+        if op.kind() != OperationKind::Translate {
             return Err(format!("expected translation, found {}", op.name()));
         }
         let names = op
@@ -2074,7 +2133,7 @@ pub struct RepeatRef<'m> {
 
 impl<'m> RepeatRef<'m> {
     pub fn from_operation(op: OperationRef<'m>) -> Result<Self, String> {
-        if op.name() != "xr.repeat" {
+        if op.kind() != OperationKind::Repeat {
             return Err(format!("expected repeat, found {}", op.name()));
         }
         let index = op.attr("index")?;

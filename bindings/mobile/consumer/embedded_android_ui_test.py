@@ -77,6 +77,8 @@ def verify_saved_state_after_process_death(device: Device) -> None:
     device.find("Fresh Android activity")
     device.tap("Order history")
     device.find("Restoration history")
+    device.tap("Jump to order 40")
+    _, reading_y = device.find("Order 41")
     device.tap("Prepare draft")
     device.find("Restoration details")
     device.find("Transient: 1")
@@ -95,6 +97,9 @@ def verify_saved_state_after_process_death(device: Device) -> None:
     device.find("Restoration details")
     device.call("shell", "input", "keyevent", "KEYCODE_BACK")
     device.find("Restoration history")
+    _, restored_y = device.find("Order 41")
+    assert abs(reading_y - restored_y) <= 2, (reading_y, restored_y)
+    print(f"PASS embedded archive row restored at y={restored_y}")
     device.call("shell", "input", "keyevent", "KEYCODE_BACK")
     device.find("Restoration home")
 

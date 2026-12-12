@@ -16,13 +16,13 @@ impl<C: Component> Application<C> {
     }
 
     fn run_frame_animations(&mut self) -> (bool, bool) {
-        if !self.timers.has_frame_animations() {
+        if !self.session.timers.has_frame_animations() {
             return (false, false);
         }
         let mut ran = false;
         let mut redraw = false;
-        for delivery in self.timers.frame_deliveries(Instant::now()) {
-            if self.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
+        for delivery in self.session.timers.frame_deliveries(Instant::now()) {
+            if self.session.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
                 ran = true;
                 redraw |= self.prepare_after_update(false, true, |_| {});
             }
@@ -50,7 +50,7 @@ impl<C: Component> Application<C> {
             || size.width != state.config.width
             || size.height != state.config.height
             || !state.window.has_focus()
-            || state.frame.is_dirty()
+            || self.session.cache().is_dirty()
             || state.renderer.needs_redraw()
             || self.loader_redraw
             || self.component.scene_dirty()
@@ -86,7 +86,7 @@ impl<C: Component> Application<C> {
         if let Some(state) = &self.state {
             state.animation_rate.sampled(Instant::now());
         }
-        if !self.timers.has_frame_animations() || !self.can_reuse_mobile_presentation() {
+        if !self.session.timers.has_frame_animations() || !self.can_reuse_mobile_presentation() {
             return Some(FrameCallbacks::Pending);
         }
         let (ran, redraw) = self.run_frame_animations();
@@ -96,7 +96,7 @@ impl<C: Component> Application<C> {
         if let Some(profiler) = &mut self.frame_profiler {
             profiler.preparation = Default::default();
         }
-        if self.timers.has_frame_animations()
+        if self.session.timers.has_frame_animations()
             && let Some(state) = &self.state
         {
             state.request_animation_frame(&mut self.animation_wake);
@@ -117,10 +117,7 @@ impl<C: Component> Application<C> {
         let loader_redraw = std::mem::take(&mut self.loader_redraw);
         if loader_redraw
             || self.component.scene_dirty()
-            || self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.frame.slider_preview_changed(&self.input))
+            || (self.state.is_some() && self.session.cache().slider_preview_changed(&self.input))
         {
             self.refresh_dependencies();
         }
@@ -162,10 +159,7 @@ impl<C: Component> Application<C> {
             self.relayout_after_scroll();
         } else if animating
             || self.frame.layout().is_none()
-            || self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.frame.slider_preview_changed(&self.input))
+            || (self.state.is_some() && self.session.cache().slider_preview_changed(&self.input))
         {
             self.prepare_frame(elapsed);
         }
@@ -189,7 +183,7 @@ impl<C: Component> Application<C> {
         };
         let size = drawable_size(&state.window);
         if size.width == 0 || size.height == 0 {
-            self.timers.reset_frame_baselines();
+            self.session.timers.reset_frame_baselines();
             return Ok(());
         }
         // Configuring waits for GPU work. Apply the latest size once before acquiring a drawable.
@@ -241,7 +235,7 @@ impl<C: Component> Application<C> {
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Occluded => {
-                    self.timers.reset_frame_baselines();
+                    self.session.timers.reset_frame_baselines();
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Outdated => {
@@ -457,10 +451,10 @@ impl<C: Component> Application<C> {
         if canvas_updated
             || state.renderer.needs_redraw()
             || self.stack_transitions.is_active()
-            || self.timers.has_frame_animations()
+            || self.session.timers.has_frame_animations()
             || (ran_frame_callbacks
                 && (self.component.scene_dirty()
-                    || state.frame.is_dirty()
+                    || self.session.cache().is_dirty()
                     || self.input.has_pending_swipe_events()
                     || !self.focus_requests.is_empty()
                     || !self.scroll_requests.is_empty()))

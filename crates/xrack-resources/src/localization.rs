@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use unic_langid::LanguageIdentifier;
+use xrack_mlir::OperationKind;
 use xrack_mlir::{Module, OperationRef};
 
 #[derive(Default)]
@@ -25,7 +26,7 @@ struct Manifest {
 
 fn translation_calls(module: &Module) -> Vec<OperationRef<'_>> {
     fn collect<'a>(op: OperationRef<'a>, calls: &mut Vec<OperationRef<'a>>) {
-        if op.name() == "xr.translate" {
+        if op.kind() == OperationKind::Translate {
             calls.push(op);
         }
         for child in op.children() {
@@ -43,7 +44,7 @@ fn translation_calls(module: &Module) -> Vec<OperationRef<'_>> {
 fn translation_catalog(module: &Module) -> Option<OperationRef<'_>> {
     module
         .operations()
-        .find(|op| op.name() == "xr.translation_catalog")
+        .find(|op| op.kind() == OperationKind::TranslationCatalog)
 }
 
 pub(crate) const MISSING_TRANSLATION_CATALOG: &str = "@tr requires a translation catalog";
@@ -52,7 +53,7 @@ pub(crate) const MISSING_TRANSLATION_CATALOG: &str = "@tr requires a translation
 pub fn check_missing_translation_catalog(module: &Module) -> Result<(), String> {
     for op in module.operations() {
         crate::assets::walk(op, &mut |op| {
-            if op.name() == "xr.translate" {
+            if op.kind() == OperationKind::Translate {
                 return Err(MISSING_TRANSLATION_CATALOG.into());
             }
             Ok(())

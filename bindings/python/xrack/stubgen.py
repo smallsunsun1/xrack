@@ -50,7 +50,8 @@ class _RecordCodec:
                 }
                 if variants:
                     encoded["discriminant"] = index
-                return xrack.Record(ty, encoded)
+                int_lists = [field["name"] for field in fields if field["ty"] == "[int]"]
+                return xrack.Record(ty, encoded, int_lists=int_lists)
         raise TypeError(f"expected a generated {ty} value")
 
     def decode(self, ty: str | None, value: Any) -> Any:
@@ -166,6 +167,7 @@ def component(
         [
             "    def __init__(self, *, live: bool = False, project: str | PathLike[str] | None = None) -> None:",
             f"        {'...' if stub else initializer}",
+            *([] if stub else ["        self._instance.check_host_interface(_INTERFACE)"]),
             "",
         ]
     )
@@ -261,7 +263,8 @@ def generate(source: Path, output: Path) -> tuple[Path, Path]:
     registry = ", ".join(f"{key!r}: ({', '.join(names)},)" for key, names in classes.items())
     source_line = (
         "from xrack.stubgen import _RecordCodec\n\n"
-        f"_SOURCE = Path(__file__).parent / {relative_source!r}\n\n"
+        f"_SOURCE = Path(__file__).parent / {relative_source!r}\n"
+        f"_INTERFACE = {json.dumps(schema, sort_keys=True)!r}\n\n"
         f"{declarations}\n_codec = _RecordCodec({records!r}, {{{registry}}})\n\n\n"
     )
     generated = {

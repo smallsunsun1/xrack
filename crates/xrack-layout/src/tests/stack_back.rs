@@ -26,6 +26,74 @@ fn frame(scene: &Node) -> LayoutNode {
 }
 
 #[test]
+fn stack_scroll_returns_to_the_same_viewport_and_drops_replaced_or_removed_pages() {
+    use xrack_runtime::{ItemMounts, Orientation};
+
+    let pages = ["home", "detail"];
+    let state = StackState::default();
+    let initial = || "home".to_owned();
+    let mounts = ItemMounts::default();
+    let replacement = ItemMounts::default();
+    let render = |owner: &ItemMounts, input: &mut Interaction| {
+        let mut scene = node("Window", "root");
+        let mut view = node("StackView", "nav");
+        view.stack = Some(state.snapshot(&pages, initial));
+        length(&mut view, "width", 220.0);
+        length(&mut view, "height", 130.0);
+        let mut home = node("StackPage", "home");
+        if view.stack.as_ref().unwrap().current() == Some("home") {
+            let mut viewport = node("ScrollView", "reader");
+            viewport.set_item_mount(owner, "reader");
+            length(&mut viewport, "width", 200.0);
+            length(&mut viewport, "height", 100.0);
+            length(&mut viewport, "content-width", 800.0);
+            length(&mut viewport, "content-height", 1200.0);
+            home.children.push(viewport);
+        }
+        view.children.extend([home, node("StackPage", "detail")]);
+        scene.children.push(view);
+        let frame = layout_with_input(&scene, Size::new(640.0, 400.0), &mut Text, input);
+        input.reconcile(&scene, &frame);
+        frame
+    };
+    let mut input = Interaction::default();
+    let path = [0, 0, 0];
+    let frame = render(&mounts, &mut input);
+    for (axis, offset) in [
+        (Orientation::Vertical, 256.0),
+        (Orientation::Horizontal, 90.0),
+    ] {
+        assert!(input.accessibility_scroll_to(&frame, &path, axis, offset));
+    }
+    render(&mounts, &mut input);
+    let go = |action| assert!(state.navigate(&pages, initial, None, action, |_| {}));
+    go(StackNavigation::Push("detail"));
+    render(&mounts, &mut input);
+    render(&mounts, &mut input);
+    go(StackNavigation::Pop);
+    let frame = render(&mounts, &mut input);
+    let reader = frame.at_path(&path).unwrap();
+    assert_eq!(reader.scroll.unwrap().offset, 256.0);
+    assert_eq!(
+        reader.scroll_on(Orientation::Horizontal).unwrap().offset,
+        90.0
+    );
+
+    go(StackNavigation::Push("detail"));
+    render(&mounts, &mut input);
+    go(StackNavigation::Pop);
+    let frame = render(&replacement, &mut input);
+    assert_eq!(frame.at_path(&path).unwrap().scroll.unwrap().offset, 0.0);
+    assert!(input.accessibility_scroll_to(&frame, &path, Orientation::Vertical, 100.0));
+    render(&replacement, &mut input);
+    go(StackNavigation::Reset("detail"));
+    render(&replacement, &mut input);
+    go(StackNavigation::Reset("home"));
+    let frame = render(&replacement, &mut input);
+    assert_eq!(frame.at_path(&path).unwrap().scroll.unwrap().offset, 0.0);
+}
+
+#[test]
 fn outside_focus_finds_a_single_stack_and_keeps_its_revision() {
     let mut scene = node("Window", "root");
     let mut view = stack("route", button("detail-action"));

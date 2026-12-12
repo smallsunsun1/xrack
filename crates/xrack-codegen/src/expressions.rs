@@ -25,7 +25,7 @@ impl<'a> Generator<'a> {
             return Ok(quote!(#receiver.#field.get(|| #value)));
         }
         let receiver = context.receiver;
-        if op.name() == "xr.state_select" {
+        if op.kind() == OperationKind::StateSelect {
             let owner = op.attr("owner")?;
             if self.analysis.persistent_state_selectors.contains_key(owner) {
                 let selector = state_selector_name(owner);
@@ -33,7 +33,7 @@ impl<'a> Generator<'a> {
             }
             return self.state_choice(op, |condition| self.expr_in(condition, context));
         }
-        if op.name() == "xr.local" {
+        if op.kind() == OperationKind::Local {
             let name = parameter_ident(op.attr("name")?);
             return Ok(quote!(#name.clone()));
         }
@@ -60,9 +60,9 @@ impl<'a> Generator<'a> {
                 visible: #visible,
             }))
         };
-        Ok(match op.name() {
-            "xr.literal" => literal(value, value_type(op)?)?,
-            "xr.source_directory" => {
+        Ok(match op.kind() {
+            OperationKind::Literal => literal(value, value_type(op)?)?,
+            OperationKind::SourceDirectory => {
                 let (source, absolute, web) =
                     xrack_resources::visual::canvas_source_paths(op, self.entry_file);
                 quote!({
@@ -73,26 +73,28 @@ impl<'a> Generator<'a> {
                     directory
                 })
             }
-            "xr.system_color_scheme"
-            | "xr.system_layout_direction"
-            | "xr.system_increased_contrast"
-            | "xr.system_reduce_motion" => {
+            OperationKind::SystemColorScheme
+            | OperationKind::SystemLayoutDirection
+            | OperationKind::SystemIncreasedContrast
+            | OperationKind::SystemReduceMotion => {
                 let property =
-                    xrack_syntax::builtins::SystemAppearanceProperty::from_operation(op.name())
-                        .ok_or("unknown system appearance operation")?;
+                    xrack_syntax::builtins::SystemAppearanceProperty::from_operation_kind(
+                        op.kind(),
+                    )
+                    .ok_or("unknown system appearance operation")?;
                 let method = ident(property.name());
                 quote!(#receiver.__state.__appearance.#method())
             }
-            "xr.locale" | "xr.format_number" | "xr.parse_number" => {
+            OperationKind::Locale | OperationKind::FormatNumber | OperationKind::ParseNumber => {
                 let catalog = if self.has_translation_catalog {
                     quote!(::core::option::Option::Some(__xr_catalog))
                 } else {
                     quote!(::core::option::Option::None)
                 };
                 let binding = quote!(#receiver.__state.__locale);
-                let call = match op.name() {
-                    "xr.locale" => quote!(#binding.locale(#catalog)),
-                    "xr.format_number" => {
+                let call = match op.kind() {
+                    OperationKind::Locale => quote!(#binding.locale(#catalog)),
+                    OperationKind::FormatNumber => {
                         let (value, decimals) = (arg(0)?, arg(1)?);
                         let method = if value_type(self.operand(op, 0)?)? == Type::Int {
                             format_ident!("format_number_int")
@@ -112,7 +114,7 @@ impl<'a> Generator<'a> {
                     call
                 }
             }
-            "xr.translate" => {
+            OperationKind::Translate => {
                 let translation = TranslationRef::from_operation(op)?;
                 let id = translation.id;
                 let (names, values): (Vec<_>, Vec<_>) = translation
@@ -132,29 +134,29 @@ impl<'a> Generator<'a> {
                     &[#((#names, ::xrack_runtime::TranslationValue::from(#values))),*],
                 )))
             }
-            "xr.array"
-            | "xr.int_array"
-            | "xr.date_array"
-            | "xr.record_array"
-            | "xr.hit3d_array"
-            | "xr.physics_contact3d_array"
-            | "xr.physics_hit3d_array" => {
+            OperationKind::Array
+            | OperationKind::IntArray
+            | OperationKind::DateArray
+            | OperationKind::RecordArray
+            | OperationKind::Hit3DArray
+            | OperationKind::PhysicsContact3DArray
+            | OperationKind::PhysicsHit3DArray => {
                 let items = (0..op.operand_count())
                     .map(arg)
                     .collect::<Result<Vec<_>, _>>()?;
                 quote!(::xrack_runtime::VecModel::from(::std::vec![#(#items),*]))
             }
-            "xr.pointer_buttons" => {
+            OperationKind::PointerButtons => {
                 let items = (0..op.operand_count())
                     .map(arg)
                     .collect::<Result<Vec<_>, _>>()?;
                 quote!(::xrack_runtime::PointerButtons::from([#(#items),*]))
             }
-            "xr.default_record" => {
+            OperationKind::DefaultRecord => {
                 let record = ty(&value_type(op)?);
                 quote!(<#record as ::core::default::Default>::default())
             }
-            "xr.make_record" => {
+            OperationKind::MakeRecord => {
                 let Type::Record(name) = value_type(op)? else {
                     return Err("expected a record type".into());
                 };
@@ -166,7 +168,7 @@ impl<'a> Generator<'a> {
                     let tag = self.operand(op, 0)?;
                     let variant = tag
                         .attribute("value")
-                        .filter(|_| tag.name() == "xr.literal")
+                        .filter(|_| tag.kind() == OperationKind::Literal)
                         .and_then(|value| value.parse::<usize>().ok())
                         .and_then(|index| variants.get(index))
                         .ok_or("enum constructor requires a valid constant discriminant")?;
@@ -184,7 +186,7 @@ impl<'a> Generator<'a> {
                 let names = fields.iter().map(|field| ident(&field.name));
                 quote!(#name { #(#names: #values),* })
             }
-            "xr.update_record" => {
+            OperationKind::UpdateRecord => {
                 let record = ty(&value_type(op)?);
                 let update = RecordUpdateRef::from_operation(op)?;
                 let fields = update
@@ -206,71 +208,71 @@ impl<'a> Generator<'a> {
                 let base = self.expr_in(base, context)?;
                 quote!(#record { #(#fields,)* ..#base })
             }
-            "xr.make_date" => {
+            OperationKind::MakeDate => {
                 let (year, month, day) = (arg(0)?, arg(1)?, arg(2)?);
                 quote!(::xrack_runtime::Date { year: #year, month: #month, day: #day })
             }
-            "xr.date_is_valid" => {
+            OperationKind::DateIsValid => {
                 let date = arg(0)?;
                 quote!((#date).valid())
             }
-            "xr.date_weekday" => {
+            OperationKind::DateWeekday => {
                 let date = arg(0)?;
                 quote!((#date).weekday().unwrap_or(0))
             }
-            "xr.date_months" | "xr.date_month_index" => {
+            OperationKind::DateMonths | OperationKind::DateMonthIndex => {
                 let from = arg(0)?;
                 let to = arg(1)?;
-                if op.name() == "xr.date_months" {
+                if op.kind() == OperationKind::DateMonths {
                     quote!((#from).months_through(#to))
                 } else {
                     let date = arg(2)?;
                     quote!((#from).month_index(#to, #date))
                 }
             }
-            "xr.date_parse_iso" => {
+            OperationKind::DateParseIso => {
                 let (text, fallback) = (arg(0)?, arg(1)?);
                 quote!(::xrack_runtime::Date::parse_iso(&#text).unwrap_or_else(|| #fallback))
             }
-            "xr.date_is_selectable" => {
+            OperationKind::DateIsSelectable => {
                 let (date, minimum, maximum, weekdays, dates) =
                     (arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?);
                 quote!((#date).is_selectable(#minimum, #maximum, &#weekdays, &#dates))
             }
-            "xr.date_add_days" | "xr.date_add_months" => {
+            OperationKind::DateAddDays | OperationKind::DateAddMonths => {
                 let (date, offset, fallback) = (arg(0)?, arg(1)?, arg(2)?);
-                let method = if op.name() == "xr.date_add_days" {
+                let method = if op.kind() == OperationKind::DateAddDays {
                     quote!(add_days)
                 } else {
                     quote!(add_months_clamped)
                 };
                 quote!((#date).#method(#offset).unwrap_or_else(|| #fallback))
             }
-            "xr.time_parse_iso" => {
+            OperationKind::TimeParseIso => {
                 let (text, fallback) = (arg(0)?, arg(1)?);
                 quote!(::xrack_runtime::Time::parse_iso(&#text).unwrap_or_else(|| #fallback))
             }
-            "xr.time_is_valid_iso" => {
+            OperationKind::TimeIsValidIso => {
                 let text = arg(0)?;
                 quote!(::xrack_runtime::Time::parse_iso(&#text).is_some())
             }
-            "xr.time_format_iso" => {
+            OperationKind::TimeFormatIso => {
                 let (time, show_seconds) = (arg(0)?, arg(1)?);
                 quote!((#time).format_iso(#show_seconds))
             }
-            "xr.time_in_range" => {
+            OperationKind::TimeInRange => {
                 let (time, minimum, maximum) = (arg(0)?, arg(1)?, arg(2)?);
                 quote!((#time).in_range(#minimum, #maximum))
             }
-            "xr.make_time" => {
+            OperationKind::MakeTime => {
                 let (hour, minute, second) = (arg(0)?, arg(1)?, arg(2)?);
                 quote!((::xrack_runtime::Time { hour: #hour, minute: #minute, second: #second }).normalized())
             }
-            "xr.make_font" => {
+            OperationKind::MakeFont => {
                 let (family, size, weight, italic) = (arg(0)?, arg(1)?, arg(2)?, arg(3)?);
                 quote!(::xrack_runtime::Font { family: #family, size: #size, weight: #weight, italic: #italic })
             }
-            "xr.image_dimension" => {
+            OperationKind::ImageDimension => {
                 let image = arg(0)?;
                 let axis = match value {
                     "width" => 0usize,
@@ -279,7 +281,7 @@ impl<'a> Generator<'a> {
                 };
                 quote!(::core::primitive::i64::from((#image).size()[#axis]))
             }
-            "xr.get_field" => {
+            OperationKind::GetField => {
                 let record = arg(0)?;
                 if value == xrack_syntax::ast::ENUM_TAG_FIELD
                     && matches!(value_type(self.operand(op, 0)?)?, Type::Record(name) if self.enums.contains_key(name.as_ref()))
@@ -289,74 +291,78 @@ impl<'a> Generator<'a> {
                 let field = ident(value);
                 quote!((#record).#field)
             }
-            "xr.date_field"
-            | "xr.time_field"
-            | "xr.font_field"
-            | "xr.point2d_field"
-            | "xr.point3d_field"
-            | "xr.vector3d_field"
-            | "xr.transform3d_field"
-            | "xr.quaternion3d_field"
-            | "xr.rotation_track3d_field"
-            | "xr.hit3d_field"
-            | "xr.physics_contact3d_field"
-            | "xr.physics_hit3d_field"
-            | "xr.bounds3d_field"
-            | "xr.mesh_asset3d_field"
-            | "xr.mesh_node3d_field"
-            | "xr.mesh_material3d_field"
-            | "xr.bounds2d_field"
-            | "xr.viewray3d_field"
-            | "xr.projected_point3d_field"
-            | "xr.surface_anchor3d_field"
-            | "xr.render_stats3d_field"
-            | "xr.instance3d_field"
-            | "xr.instance_table3d_field"
-            | "xr.texture_data2d_field"
-            | "xr.texture_data3d_field"
-            | "xr.walk_result3d_field"
-            | "xr.vector2d_field"
-            | "xr.key_field"
-            | "xr.wheel_field"
-            | "xr.pointer_field"
-            | "xr.touch_point_field" => {
+            OperationKind::DateField
+            | OperationKind::TimeField
+            | OperationKind::FontField
+            | OperationKind::Point2DField
+            | OperationKind::Point3DField
+            | OperationKind::Vector3DField
+            | OperationKind::Transform3DField
+            | OperationKind::Quaternion3DField
+            | OperationKind::RotationTrack3DField
+            | OperationKind::Hit3DField
+            | OperationKind::PhysicsContact3DField
+            | OperationKind::PhysicsHit3DField
+            | OperationKind::Bounds3DField
+            | OperationKind::MeshAsset3DField
+            | OperationKind::MeshNode3DField
+            | OperationKind::MeshMaterial3DField
+            | OperationKind::Bounds2DField
+            | OperationKind::ViewRay3DField
+            | OperationKind::ProjectedPoint3DField
+            | OperationKind::SurfaceAnchor3DField
+            | OperationKind::RenderStats3DField
+            | OperationKind::Instance3DField
+            | OperationKind::InstanceTable3DField
+            | OperationKind::TextureData2DField
+            | OperationKind::TextureData3DField
+            | OperationKind::WalkResult3DField
+            | OperationKind::Vector2DField
+            | OperationKind::KeyField
+            | OperationKind::WheelField
+            | OperationKind::PointerField
+            | OperationKind::TouchPointField => {
                 let record = arg(0)?;
                 let field =
                     ident(xrack_resources::field::BuiltinField::from_operation(op)?.member());
-                if op.name() == "xr.hit3d_field"
+                if op.kind() == OperationKind::Hit3DField
                     && matches!(
                         value,
                         "item-source" | "hit-kind" | "item-child-id" | "item-child-kind"
                     )
                 {
                     quote!((#record).#field().to_owned())
-                } else if op.name() == "xr.hit3d_field"
+                } else if op.kind() == OperationKind::Hit3DField
                     && matches!(
                         value,
                         "item-position" | "item-input" | "item-child-position"
                     )
                 {
                     quote!((#record).#field())
-                } else if matches!(op.name(), "xr.hit3d_field" | "xr.instance3d_field")
-                    && value == "object-id"
+                } else if matches!(
+                    op.kind(),
+                    OperationKind::Hit3DField | OperationKind::Instance3DField
+                ) && value == "object-id"
                 {
                     quote!((#record).#field.clone())
-                } else if op.name() == "xr.instance3d_field"
+                } else if op.kind() == OperationKind::Instance3DField
                     && matches!(value, "decomposable" | "orientation" | "scale")
                 {
                     quote!((#record).#field())
-                } else if op.name() == "xr.mesh_node3d_field" && value == "valid" {
+                } else if op.kind() == OperationKind::MeshNode3DField && value == "valid" {
                     quote!((#record).valid())
-                } else if op.name() == "xr.mesh_node3d_field" && matches!(value, "name" | "path") {
+                } else if op.kind() == OperationKind::MeshNode3DField
+                    && matches!(value, "name" | "path")
+                {
                     quote!((#record).#field.clone())
-                } else if op.name() == "xr.mesh_material3d_field"
+                } else if op.kind() == OperationKind::MeshMaterial3DField
                     && matches!(
                         value,
                         "slot" | "name" | "workflow" | "alpha-mode" | "base-color-map"
                     )
                 {
                     quote!((#record).#field.clone())
-                } else if op.name() == "xr.mesh_material3d_field"
+                } else if op.kind() == OperationKind::MeshMaterial3DField
                     && !matches!(
                         value,
                         "valid"
@@ -372,35 +378,35 @@ impl<'a> Generator<'a> {
                     )
                 {
                     quote!((#record).#field())
-                } else if op.name() == "xr.render_stats3d_field"
+                } else if op.kind() == OperationKind::RenderStats3DField
                     && matches!(value, "work" | "graphics-backend")
                 {
                     quote!((#record).#field.clone())
-                } else if op.name() == "xr.instance_table3d_field" {
+                } else if op.kind() == OperationKind::InstanceTable3DField {
                     if value == "loaded" {
                         quote!((#record).is_loaded())
                     } else {
                         quote!((#record).count())
                     }
-                } else if op.name() == "xr.walk_result3d_field" && value == "contacts" {
+                } else if op.kind() == OperationKind::WalkResult3DField && value == "contacts" {
                     quote!((#record).contacts())
                 } else if matches!(
-                    op.name(),
-                    "xr.quaternion3d_field"
-                        | "xr.transform3d_field"
-                        | "xr.rotation_track3d_field"
-                        | "xr.texture_data2d_field"
-                        | "xr.texture_data3d_field"
-                        | "xr.bounds2d_field"
-                        | "xr.bounds3d_field"
-                        | "xr.mesh_asset3d_field"
+                    op.kind(),
+                    OperationKind::Quaternion3DField
+                        | OperationKind::Transform3DField
+                        | OperationKind::RotationTrack3DField
+                        | OperationKind::TextureData2DField
+                        | OperationKind::TextureData3DField
+                        | OperationKind::Bounds2DField
+                        | OperationKind::Bounds3DField
+                        | OperationKind::MeshAsset3DField
                 ) {
                     quote!((#record).#field())
                 } else {
                     quote!((#record).#field)
                 }
             }
-            "xr.walk_result3d" => {
+            OperationKind::WalkResult3D => {
                 let position = arg(0)?;
                 let crossings = arg(1)?;
                 quote!(::xrack_runtime::WalkResult3D {
@@ -413,54 +419,57 @@ impl<'a> Generator<'a> {
                     hit_ceiling: false,
                 })
             }
-            "xr.markdown" => {
+            OperationKind::Markdown => {
                 let name = self
                     .markdown
                     .get(value)
                     .ok_or_else(|| "missing compiled Markdown literal".to_string())?;
                 quote!(#name.clone())
             }
-            "xr.instance_table_url" => quote!(__xr_instance_table(#value)),
-            "xr.text_file" => {
+            OperationKind::InstanceTableUrl => quote!(__xr_instance_table(#value)),
+            OperationKind::TextFile => {
                 let text = op.attr("contents")?;
                 quote!(::std::string::String::from(#text))
             }
-            "xr.material_shader_url" => {
+            OperationKind::MaterialShaderUrl => {
                 let key = xrack_runtime::material_shader::resource_key(value);
                 quote!(::std::string::String::from(#key))
             }
-            "xr.shader_url" => quote!(::std::string::String::from(__xr_scene_effect(#value))),
-            "xr.sky_shader_url" => quote!(::std::string::String::from(#value)),
-            "xr.particle_shape_url" => quote!(::std::string::String::from(#value)),
-            "xr.texture_url" | "xr.texture_mip_url" => {
+            OperationKind::ShaderUrl => {
+                quote!(::std::string::String::from(__xr_scene_effect(#value)))
+            }
+            OperationKind::SkyShaderUrl => quote!(::std::string::String::from(#value)),
+            OperationKind::ParticleShapeUrl => quote!(::std::string::String::from(#value)),
+            OperationKind::TextureUrl | OperationKind::TextureMipUrl => {
                 let mipmaps =
-                    xrack_syntax::texture_source::TextureMipmaps::from_operation(op.name())
+                    xrack_syntax::texture_source::TextureMipmaps::from_operation_kind(op.kind())
                         .ok_or("invalid texture URL operation")?;
                 let key = xrack_runtime::scene3d::texture_resource_key(value, mipmaps);
                 quote!(::std::string::String::from(#key))
             }
-            "xr.environment_url" => {
+            OperationKind::EnvironmentUrl => {
                 let key = xrack_runtime::scene3d::environment_resource_key(value);
                 quote!(#key.to_owned())
             }
-            "xr.mesh_url"
-            | "xr.mesh_lod_url"
-            | "xr.mesh_lightmap_url"
-            | "xr.mesh_lod_lightmap_url" => {
-                let options = xrack_runtime::scene3d::MeshImportOptions::from_operation(op.name())
-                    .ok_or_else(|| format!("invalid mesh import operation {}", op.name()))?;
+            OperationKind::MeshUrl
+            | OperationKind::MeshLodUrl
+            | OperationKind::MeshLightmapUrl
+            | OperationKind::MeshLodLightmapUrl => {
+                let options =
+                    xrack_runtime::scene3d::MeshImportOptions::from_operation_kind(op.kind())
+                        .ok_or_else(|| format!("invalid mesh import operation {}", op.name()))?;
                 let key = xrack_runtime::scene3d::mesh_resource_key(value, options);
                 quote!(#key.to_owned())
             }
-            "xr.image_url" if value.is_empty() => quote!(::xrack_runtime::Image::Empty),
-            "xr.image_url" => {
+            OperationKind::ImageUrl if value.is_empty() => quote!(::xrack_runtime::Image::Empty),
+            OperationKind::ImageUrl => {
                 let image = self
                     .images
                     .get(value)
                     .ok_or_else(|| format!("unresolved image {value:?}"))?;
                 quote!(#image.clone())
             }
-            "xr.nine_slice" => {
+            OperationKind::NineSlice => {
                 let source = arg(0)?;
                 let xrack_runtime::NineSlice {
                     top,
@@ -474,7 +483,7 @@ impl<'a> Generator<'a> {
                     }).expect("verified image slice")
                 }
             }
-            "xr.read" => {
+            OperationKind::Read => {
                 let owner = owner(op);
                 if let Some(global) = owner.strip_prefix("__global_") {
                     let method = global_accessor(global);
@@ -489,18 +498,18 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.#getter())
                 }
             }
-            "xr.control_read" => {
+            OperationKind::ControlRead => {
                 let element = *self
                     .elements
                     .get(owner(op))
                     .ok_or("unknown alias control")?;
                 self.control_value(element, value, value_type(op)?)?
             }
-            "xr.action_group_read" => {
+            OperationKind::ActionGroupRead => {
                 let getter = action_group_method(owner(op), "current");
                 quote!(#receiver.#getter())
             }
-            "xr.mesh_loader_read" => {
+            OperationKind::MeshLoaderRead => {
                 let slot = mesh_loader_slot(owner(op));
                 if matches!(value, "scene-model" | "world-bounds") {
                     let placement = if op.operand_count() == 0 {
@@ -519,7 +528,7 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.__state.#slot.#read())
                 }
             }
-            "xr.native_dialog_read" => match value {
+            OperationKind::NativeDialogRead => match value {
                 "pending" => {
                     let slot = native_dialog_member(owner(op), "slot");
                     quote!(#receiver.__state.#slot.pending())
@@ -531,16 +540,16 @@ impl<'a> Generator<'a> {
                 }
                 _ => return Err("unknown native dialog result property".into()),
             },
-            "xr.scroll_control_read" if observed_scroll_read(op) => {
+            OperationKind::ScrollControlRead if observed_scroll_read(op) => {
                 let handle = geometry_handle(owner(op));
                 let getter = format_ident!("scroll_{}", rust_name(value));
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.scroll_control_read" => {
+            OperationKind::ScrollControlRead => {
                 let getter = scroll_control_getter(owner(op), value);
                 quote!(#receiver.#getter())
             }
-            "xr.scale_rotate_read" => {
+            OperationKind::ScaleRotateRead => {
                 let handle = scale_rotate_handle(owner(op));
                 let metric = match value {
                     "active" => quote!(active),
@@ -552,7 +561,7 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.#metric())
             }
-            "xr.swipe_read" => {
+            OperationKind::SwipeRead => {
                 let handle = swipe_handle(owner(op));
                 let metric = match value {
                     "swiping" => quote!(swiping),
@@ -564,17 +573,17 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.#metric())
             }
-            "xr.hover_read" => {
+            OperationKind::HoverRead => {
                 let handle = hover_handle(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.touch_area_read" => {
+            OperationKind::TouchAreaRead => {
                 let handle = pointer_handle(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.focus_read" => {
+            OperationKind::FocusRead => {
                 let handle = focus_handle(owner(op));
                 let getter = match value {
                     "has-focus" => quote!(has_focus),
@@ -583,7 +592,7 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.area_2d_read" => {
+            OperationKind::Area2DRead => {
                 let target = op.attr("owner")?;
                 let getter = match value {
                     "overlap-count" => quote!(area_2d_overlap_count),
@@ -593,11 +602,11 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.__binding_lifetime.item_mounts().#getter(#target))
             }
-            "xr.game_clock_read" => {
+            OperationKind::GameClockRead => {
                 let slot = timer_member(op.attr("owner")?, "slot");
                 quote!(#receiver.__state.#slot.fixed_tick())
             }
-            "xr.game_action_read" => {
+            OperationKind::GameActionRead => {
                 let handle = focus_handle(owner(op));
                 let method = ident(value);
                 let action = arg(0)?;
@@ -608,16 +617,16 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.__state.#handle.#method(&(#action)))
                 }
             }
-            "xr.combo_popup_read" => {
+            OperationKind::ComboPopupRead => {
                 let handle = combo_popup_handle(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.button_pressed" => {
+            OperationKind::ButtonPressed => {
                 let handle = button_press_handle(owner(op));
                 quote!(#receiver.__state.#handle.pressed())
             }
-            "xr.button_checked" => {
+            OperationKind::ButtonChecked => {
                 let key = owner(op);
                 let method = button_checked_method(key);
                 if self.repeated_buttons.contains(key) {
@@ -635,12 +644,12 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.#method())
                 }
             }
-            "xr.toggle_state_read" => {
+            OperationKind::ToggleStateRead => {
                 let key = owner(op);
                 let target = self.elements[key];
                 let state = if context.row_toggle_owner == Some(key) {
                     quote!(__xr_read_toggle())
-                } else if let Some(link) = children(target, "xr.row_link").next() {
+                } else if let Some(link) = target.children_of(OperationKind::RowLink).next() {
                     let field = self.expr_in(self.operand(link, 0)?, context)?;
                     quote!(::xrack_runtime::CheckState::from(#field))
                 } else {
@@ -653,11 +662,12 @@ impl<'a> Generator<'a> {
                     state
                 }
             }
-            "xr.numeric_value_read" => {
+            OperationKind::NumericValueRead => {
                 let key = owner(op);
                 let control = self.elements[key];
-                if let Some(link) =
-                    children(control, "xr.row_link").find(|link| link.attr("name") == Ok(value))
+                if let Some(link) = control
+                    .children_of(OperationKind::RowLink)
+                    .find(|link| link.attr("name") == Ok(value))
                 {
                     self.expr_in(self.operand(link, 0)?, context)?
                 } else {
@@ -665,15 +675,15 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.#method())
                 }
             }
-            "xr.combo_state_read" => {
+            OperationKind::ComboStateRead => {
                 let method = combo_state_method(owner(op), value);
                 quote!(#receiver.#method())
             }
-            "xr.range_position_read" => {
+            OperationKind::RangePositionRead => {
                 let method = range_position_method(owner(op), value);
                 quote!(#receiver.#method())
             }
-            "xr.radio_checked" => {
+            OperationKind::RadioChecked => {
                 let group = self.elements[value];
                 let method = radio_choice_method(value);
                 if group.require_item_kind() == Ok(ItemKind::RadioGroup) {
@@ -681,7 +691,11 @@ impl<'a> Generator<'a> {
                     let declaration = scene_children(group)
                         .position(|child| element_key(child) == Ok(key))
                         .ok_or("unknown radio option")?;
-                    let row = if children(self.elements[key], "xr.repeat").next().is_some() {
+                    let row = if self.elements[key]
+                        .children_of(OperationKind::Repeat)
+                        .next()
+                        .is_some()
+                    {
                         context.row_index()
                     } else {
                         quote!(0usize)
@@ -692,10 +706,10 @@ impl<'a> Generator<'a> {
                     quote!((#receiver.#method() == ::core::option::Option::Some(#index)))
                 }
             }
-            "xr.navigation_count" => {
+            OperationKind::NavigationCount => {
                 let group = self.elements[owner(op)];
                 if let Some(page) = scene_children(group).next()
-                    && let Some(repeat) = children(page, "xr.repeat").next()
+                    && let Some(repeat) = page.children_of(OperationKind::Repeat).next()
                 {
                     if self.empty_repeat(page) {
                         quote!(0_i64)
@@ -716,16 +730,16 @@ impl<'a> Generator<'a> {
                     quote!(#count)
                 }
             }
-            "xr.navigation_index" => {
+            OperationKind::NavigationIndex => {
                 let method = navigation_choice_method(owner(op));
                 quote!((#receiver.#method().map_or(-1_i64, |index| index as ::core::primitive::i64)))
             }
-            "xr.navigation_active" => {
+            OperationKind::NavigationActive => {
                 let key = owner(op);
                 let item = self.elements[key];
                 let group = self.elements[value];
                 let method = navigation_choice_method(value);
-                let index = if children(item, "xr.repeat").next().is_some() {
+                let index = if item.children_of(OperationKind::Repeat).next().is_some() {
                     context.row_index()
                 } else {
                     let slot = scene_children(group)
@@ -735,12 +749,12 @@ impl<'a> Generator<'a> {
                 };
                 quote!((#receiver.#method() == ::core::option::Option::Some(#index)))
             }
-            "xr.text_selection_read" | "xr.text_command_available" => {
+            OperationKind::TextSelectionRead | OperationKind::TextCommandAvailable => {
                 let handle = focus_handle(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.text_accepts" | "xr.text_validity" => {
+            OperationKind::TextAccepts | OperationKind::TextValidity => {
                 let getter = format_ident!(
                     "__xr_{}_{}",
                     op.name().trim_start_matches("xr."),
@@ -748,24 +762,26 @@ impl<'a> Generator<'a> {
                 );
                 quote!(#receiver.#getter())
             }
-            "xr.media_read" => {
+            OperationKind::MediaRead => {
                 let slot = media_slot(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#slot.#getter())
             }
-            "xr.image_playback_read" => {
+            OperationKind::ImagePlaybackRead => {
                 let slot = playback_slot(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#slot.#getter())
             }
-            "xr.window_read" => {
+            OperationKind::WindowRead => {
                 let metric = xrack_runtime::WindowMetric::parse(value)
                     .ok_or("unknown native window status property")?;
                 let metric = format_ident!("{metric:?}");
                 quote!(#receiver.__state.__window.get(::xrack_runtime::WindowMetric::#metric))
             }
-            "xr.window_application_state" => quote!(#receiver.__state.__window.application_state()),
-            "xr.window_geometry_read" => {
+            OperationKind::WindowApplicationState => {
+                quote!(#receiver.__state.__window.application_state())
+            }
+            OperationKind::WindowGeometryRead => {
                 use xrack_runtime::WindowGeometryProperty;
                 let property = WindowGeometryProperty::parse(value)
                     .ok_or("unknown native window geometry property")?;
@@ -776,16 +792,16 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.__state.__window.geometry_length(::xrack_runtime::WindowGeometryProperty::#property))
                 }
             }
-            "xr.check_group_read" => {
+            OperationKind::CheckGroupRead => {
                 let read = check_group_method(owner(op), "state");
                 quote!(#receiver.#read())
             }
-            "xr.viewport_read" | "xr.flick_motion_read" => {
+            OperationKind::ViewportRead | OperationKind::FlickMotionRead => {
                 let handle = viewport_handle(owner(op));
                 let getter = ident(value);
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.scene_view_query" => {
+            OperationKind::SceneViewQuery => {
                 let handle = geometry_handle(owner(op));
                 let kind = ident(value);
                 let mut operands = (0..op.operand_count())
@@ -829,7 +845,7 @@ impl<'a> Generator<'a> {
                     _ => quote!(#receiver.__state.#handle.scene_view().#kind(#(#operands),*)),
                 }
             }
-            "xr.spatial_pose_query" => {
+            OperationKind::SpatialPoseQuery => {
                 let handle = geometry_handle(owner(op));
                 let method = ident(value);
                 let point = arg(0)?;
@@ -852,7 +868,7 @@ impl<'a> Generator<'a> {
                     #receiver.#method(__xr_coordinate).unwrap_or(__xr_fallback)
                 })
             }
-            "xr.camera_2d_query" => {
+            OperationKind::Camera2DQuery => {
                 let handle = geometry_handle(owner(op));
                 let point = arg(0)?;
                 let to_world = value == "map-to-world";
@@ -863,7 +879,7 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.camera_2d_map(#point, #to_world, #fallback))
             }
-            "xr.geometry_read" => {
+            OperationKind::GeometryRead => {
                 let handle = geometry_handle(owner(op));
                 if value == "screen-center" {
                     quote!(#receiver.__state.#handle.camera_2d_center())
@@ -891,7 +907,7 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.__state.#handle.read(::xrack_runtime::GeometryMetric::#variant))
                 }
             }
-            "xr.trigger_3d_read" => {
+            OperationKind::Trigger3DRead => {
                 let handle = geometry_handle(owner(op));
                 let getter = match value {
                     "overlap-count" => quote!(trigger_overlap_count),
@@ -900,23 +916,25 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.#getter())
             }
-            "xr.dynamic_action" | "xr.dynamic_read" => return self.dynamic_expression(op, context),
-            "xr.loader_external_status" => {
+            OperationKind::DynamicAction | OperationKind::DynamicRead => {
+                return self.dynamic_expression(op, context);
+            }
+            OperationKind::LoaderExternalStatus => {
                 let slot = external_loader_slot(owner(op));
                 let source = arg(0)?;
                 quote!(#receiver.__state.__visuals.#slot.status(&#source))
             }
-            "xr.loader_3d_progress" => {
+            OperationKind::Loader3DProgress => {
                 let slot = external_loader_slot(owner(op));
                 let source = arg(0)?;
                 quote!(#receiver.__state.__visuals.#slot.progress(&#source))
             }
-            "xr.loader_mounted" => {
+            OperationKind::LoaderMounted => {
                 let slot = loader_slot(owner(op));
                 let selection = arg(0)?;
                 quote!(#receiver.__state.__visuals.#slot.is_mounted(#selection))
             }
-            "xr.stack_read" => {
+            OperationKind::StackRead => {
                 let snapshot = stack_snapshot_method(owner(op));
                 let snapshot = quote!(#receiver.#snapshot());
                 match StackRead::from_operation(op)? {
@@ -928,7 +946,7 @@ impl<'a> Generator<'a> {
                     StackRead::PageIndex(route) => quote!(#snapshot.page_index(#route)),
                 }
             }
-            "xr.loader_external_scene" => {
+            OperationKind::LoaderExternalScene => {
                 let slot = external_loader_slot(owner(op));
                 let source = arg(0)?;
                 let method = if self
@@ -942,7 +960,7 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.__visuals.#slot.#method(&#source).unwrap_or_default())
             }
-            "xr.loader_3d_external_scene" => {
+            OperationKind::Loader3DExternalScene => {
                 let slot = external_loader_slot(owner(op));
                 let source = arg(0)?;
                 let placement = scene_mount_placement(1)?;
@@ -950,7 +968,7 @@ impl<'a> Generator<'a> {
                     .map(|(scene, mount)| mount.place_scene_with_appearance(scene, #placement))
                     .unwrap_or_default())
             }
-            "xr.repeater_3d_scene" => {
+            OperationKind::Repeater3DScene => {
                 let Some((repeat, row)) = self.scene_repeater(owner(op))? else {
                     return Ok(quote!(::core::default::Default::default()));
                 };
@@ -970,11 +988,11 @@ impl<'a> Generator<'a> {
                     #placement,
                 ))
             }
-            "xr.loader_scene" | "xr.loader_3d_scene" => {
+            OperationKind::LoaderScene | OperationKind::Loader3DScene => {
                 let owner = owner(op);
                 let slot = loader_slot(owner);
                 let selection = arg(0)?;
-                let explicit_placement = op.name() == "xr.loader_3d_scene";
+                let explicit_placement = op.kind() == OperationKind::Loader3DScene;
                 let export = if explicit_placement
                     || self
                         .elements
@@ -1017,7 +1035,9 @@ impl<'a> Generator<'a> {
                 });
                 quote!((match #selection { #(#cases)* _ => ::core::option::Option::None }).unwrap_or_default())
             }
-            "xr.table_selection_read" | "xr.table_sort_read" | "xr.table_history_read" => {
+            OperationKind::TableSelectionRead
+            | OperationKind::TableSortRead
+            | OperationKind::TableHistoryRead => {
                 let key = owner(op);
                 if self.trees.contains_key(key) {
                     let method = tree_selection_info_method(key);
@@ -1072,28 +1092,28 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            "xr.list_row_selected" => {
+            OperationKind::ListRowSelected => {
                 let method = list_selection_info_method(owner(op));
                 let row = arg(0)?;
                 quote!(#receiver.#method(#row).1)
             }
-            "xr.tree_selection_keys" | "xr.list_selection_keys" => {
-                let method = if op.name() == "xr.tree_selection_keys" {
+            OperationKind::TreeSelectionKeys | OperationKind::ListSelectionKeys => {
+                let method = if op.kind() == OperationKind::TreeSelectionKeys {
                     tree_selection_keys_method(owner(op))
                 } else {
                     list_selection_keys_method(owner(op))
                 };
                 quote!(#receiver.#method())
             }
-            "xr.split_state_read" => {
+            OperationKind::SplitStateRead => {
                 let save = split_save_method(owner(op));
                 quote!(#receiver.#save())
             }
-            "xr.split_resizing" => {
+            OperationKind::SplitResizing => {
                 let state = split_state_field(owner(op));
                 quote!(#receiver.__state.#state.handle().resizing())
             }
-            "xr.tree_query" => {
+            OperationKind::TreeQuery => {
                 if matches!(value, "is-row-selected" | "is-key-selected") {
                     let method = tree_selection_info_method(owner(op));
                     let lookup = if value == "is-row-selected" {
@@ -1119,16 +1139,16 @@ impl<'a> Generator<'a> {
                     #receiver.#snapshot().#method(__xr_key)
                 })
             }
-            "xr.list_selection_read" => {
+            OperationKind::ListSelectionRead => {
                 let method = list_selected_index_method(owner(op));
                 quote!(#receiver.#method())
             }
-            "xr.view_count" => {
+            OperationKind::ViewCount => {
                 let method = view_count_method(owner(op));
                 let source = value == "source-row-count";
                 quote!(#receiver.#method(#source))
             }
-            "xr.view_index" => {
+            OperationKind::ViewIndex => {
                 if value == "view-index-for-key" {
                     let method = list_key_index_method(owner(op));
                     let key = arg(0)?;
@@ -1143,12 +1163,14 @@ impl<'a> Generator<'a> {
                     ::xrack_runtime::ViewIndex::#direction.query(#index, |index, direction| #receiver.#method(index, direction))
                 }
             }
-            "xr.call" => from_host(self.callback_call(op, value, context)?, &value_type(op)?),
-            "xr.loop_param" => {
+            OperationKind::Call => {
+                from_host(self.callback_call(op, value, context)?, &value_type(op)?)
+            }
+            OperationKind::LoopParam => {
                 let name = parameter_ident(value);
                 quote!(#name.clone())
             }
-            "xr.param" => {
+            OperationKind::Param => {
                 let name = parameter_ident(value);
                 if context.repeat_parameters || context.combo_option && value == "option-data" {
                     quote!(#name())
@@ -1156,11 +1178,11 @@ impl<'a> Generator<'a> {
                     from_host(quote!(#name.clone()), &value_type(op)?)
                 }
             }
-            "xr.cast" => {
+            OperationKind::Cast => {
                 let arg = arg(0)?;
                 quote!((#arg as ::core::primitive::f64))
             }
-            "xr.physics_function" => {
+            OperationKind::PhysicsFunction => {
                 let kind = PhysicsFunction::parse(value).ok_or("unknown physics function")?;
                 let mut args = (0..op.operand_count())
                     .map(arg)
@@ -1424,7 +1446,7 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            "xr.geometry_function" => {
+            OperationKind::GeometryFunction => {
                 let kind = GeometryFunction::parse(value).ok_or("unknown geometry function")?;
                 let args = (0..op.operand_count())
                     .map(arg)
@@ -2548,7 +2570,7 @@ impl<'a> Generator<'a> {
                     _ => return Err("invalid geometry operands".into()),
                 }
             }
-            "xr.math_function" => {
+            OperationKind::MathFunction => {
                 let kind = MathFunction::parse(value).ok_or("unknown math function")?;
                 let input_type = value_type(self.operand(op, 0)?)?;
                 let unwrap = matches!(input_type, Type::Length | Type::Percent);
@@ -2643,17 +2665,17 @@ impl<'a> Generator<'a> {
                     expression
                 }
             }
-            "xr.string_split" => {
+            OperationKind::StringSplit => {
                 let input = self.text_fragment(self.operand(op, 0)?, context)?;
                 let separator = self.text_fragment(self.operand(op, 1)?, context)?;
                 quote!(::xrack_runtime::split_string((#input).as_ref(), (#separator).as_ref()))
             }
-            "xr.string_join" => {
+            OperationKind::StringJoin => {
                 let fields = arg(0)?;
                 let separator = self.text_fragment(self.operand(op, 1)?, context)?;
                 quote!((#fields).join((#separator).as_ref()))
             }
-            "xr.string_function" => {
+            OperationKind::StringFunction => {
                 let text = |index| self.text_fragment(self.operand(op, index)?, context);
                 let a = text(0)?;
                 match StringFunction::parse(value).ok_or("unknown string function")? {
@@ -2700,22 +2722,22 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            "xr.model_count" => {
+            OperationKind::ModelCount => {
                 let model = arg(0)?;
                 quote!(((#model).len() as ::core::primitive::i64))
             }
-            "xr.model_is_empty" => {
+            OperationKind::ModelIsEmpty => {
                 let model = arg(0)?;
                 quote!((#model).is_empty())
             }
-            "xr.model_at" => {
+            OperationKind::ModelAt => {
                 let (model, index, fallback) = (arg(0)?, arg(1)?, arg(2)?);
                 quote!((#model).row_at(#index).unwrap_or_else(|| #fallback))
             }
-            "xr.model_sum_prefix"
-            | "xr.model_numeric_bound"
-            | "xr.model_nearest_index"
-            | "xr.model_index_of" => {
+            OperationKind::ModelSumPrefix
+            | OperationKind::ModelNumericBound
+            | OperationKind::ModelNearestIndex
+            | OperationKind::ModelIndexOf => {
                 let Type::RecordList(record) = value_type(self.operand(op, 0)?)? else {
                     return Err("model query requires a record model".into());
                 };
@@ -2725,8 +2747,8 @@ impl<'a> Generator<'a> {
                     quote!(row #path)
                 };
                 let model = arg(0)?;
-                let operation = op.name();
-                if operation == "xr.model_index_of" {
+                let operation = op.kind();
+                if operation == OperationKind::ModelIndexOf {
                     let field = read(value);
                     let key = arg(1)?;
                     quote!({
@@ -2749,7 +2771,7 @@ impl<'a> Generator<'a> {
                         let inner = ty(&Type::Record(inner));
                         let path = field_access(path.split('.'));
                         let number = quote!(|item: &#inner| item #path as ::core::primitive::f64);
-                        if operation == "xr.model_sum_prefix" {
+                        if operation == OperationKind::ModelSumPrefix {
                             quote!(#field.sum_prefix(::core::primitive::i64::MAX, __xr_option, #number))
                         } else {
                             quote!(#field.numeric_bound(__xr_option, #number))
@@ -2761,7 +2783,7 @@ impl<'a> Generator<'a> {
                     let project = quote!(|row: &#row_ty| #projection);
                     let parameter = arg(1)?;
                     match operation {
-                        "xr.model_sum_prefix" => {
+                        OperationKind::ModelSumPrefix => {
                             let sign = arg(2)?;
                             quote!({
                                 let __xr_model = #model;
@@ -2770,7 +2792,7 @@ impl<'a> Generator<'a> {
                                 __xr_model.sum_prefix(__xr_end, __xr_option, #project)
                             })
                         }
-                        "xr.model_numeric_bound" => {
+                        OperationKind::ModelNumericBound => {
                             let upper = arg(2)?;
                             quote!({
                                 let __xr_model = #model;
@@ -2784,7 +2806,7 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            "xr.color_function" => {
+            OperationKind::ColorFunction => {
                 let a = arg(0)?;
                 let b = arg(1)?;
                 match ColorFunction::parse(value).ok_or("unknown color function")? {
@@ -2800,7 +2822,7 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            "xr.format_fixed" => {
+            OperationKind::FormatFixed => {
                 let number = arg(0)?;
                 let precision = value
                     .parse::<usize>()
@@ -2811,23 +2833,23 @@ impl<'a> Generator<'a> {
                     quote!(::xrack_runtime::format_fixed_float(#number, #precision))
                 }
             }
-            "xr.round" => {
+            OperationKind::Round => {
                 let operand = arg(0)?;
                 quote!(::xrack_runtime::round_to_int(#operand))
             }
-            "xr.to_ratio" => {
+            OperationKind::ToRatio => {
                 let value = arg(0)?;
                 quote!((#value).0)
             }
-            "xr.stringify" => {
+            OperationKind::Stringify => {
                 let arg = arg(0)?;
                 quote!(::std::format!("{}", #arg))
             }
-            "xr.solid_brush" => {
+            OperationKind::SolidBrush => {
                 let color = arg(0)?;
                 quote!(::xrack_runtime::Brush::Solid(#color))
             }
-            "xr.linear_gradient" | "xr.radial_gradient" => {
+            OperationKind::LinearGradient | OperationKind::RadialGradient => {
                 let GradientRef { angle, stops } = GradientRef::from_operation(op)?;
                 let operand = |value: ValueRef<'a>| {
                     let expression = value
@@ -2862,7 +2884,7 @@ impl<'a> Generator<'a> {
                     brush
                 }
             }
-            "xr.unary" => {
+            OperationKind::Unary => {
                 let arg = arg(0)?;
                 match UnaryOperator::from_operation(op)? {
                     UnaryOperator::Positive => arg,
@@ -2876,17 +2898,17 @@ impl<'a> Generator<'a> {
                     UnaryOperator::Not => quote!((!#arg)),
                 }
             }
-            "xr.concat" => {
+            OperationKind::Concat => {
                 let parts = (0..op.operand_count())
                     .map(|index| self.text_fragment(self.operand(op, index)?, context))
                     .collect::<Result<Vec<_>, String>>()?;
                 quote!(::xrack_runtime::concat_text::<::xrack_runtime::TextFragment<'_>>([#(#parts),*]))
             }
-            "xr.binary" if value_type(op)? == Type::String => {
+            OperationKind::Binary if value_type(op)? == Type::String => {
                 let (left, right) = (arg(0)?, arg(1)?);
                 quote!(::xrack_runtime::concat_text::<::std::string::String>([#left, #right]))
             }
-            "xr.binary" if value_type(self.operand(op, 0)?)?.list_item().is_some() => {
+            OperationKind::Binary if value_type(self.operand(op, 0)?)?.list_item().is_some() => {
                 let (left, right) = (arg(0)?, arg(1)?);
                 let equal = quote!((#left).values_eq_owned(#right));
                 match BinaryOperator::from_operation(op)? {
@@ -2895,7 +2917,7 @@ impl<'a> Generator<'a> {
                     _ => return Err(format!("unsupported list operator {value}")),
                 }
             }
-            "xr.binary" if value_type(op)? == Type::Int => {
+            OperationKind::Binary if value_type(op)? == Type::Int => {
                 let (left, right) = (arg(0)?, arg(1)?);
                 match BinaryOperator::from_operation(op)? {
                     BinaryOperator::Add => {
@@ -2916,7 +2938,7 @@ impl<'a> Generator<'a> {
                     _ => return Err(format!("unsupported integer operator {value}")),
                 }
             }
-            "xr.binary" => {
+            OperationKind::Binary => {
                 let scalar = |index| {
                     let definition = self.operand(op, index)?;
                     let expression = self.expr_in(definition, context)?;
@@ -2935,7 +2957,7 @@ impl<'a> Generator<'a> {
                     expression
                 }
             }
-            "xr.scene_measure_path" => {
+            OperationKind::SceneMeasurePath => {
                 let Type::RecordList(record) = value_type(op)? else {
                     return Err("scene measurement requires a record model".into());
                 };
@@ -2959,7 +2981,9 @@ impl<'a> Generator<'a> {
                     },
                 ))
             }
-            "xr.model_filter" | "xr.model_lookup" | "xr.model_sort_by" => {
+            OperationKind::ModelFilter
+            | OperationKind::ModelLookup
+            | OperationKind::ModelSortBy => {
                 let Type::RecordList(record) = value_type(op)? else {
                     return Err("model projection requires a record model".into());
                 };
@@ -2968,11 +2992,11 @@ impl<'a> Generator<'a> {
                 let path: Vec<_> = value.split('.').map(ident).collect();
                 let model = arg(0)?;
                 let option = arg(1)?;
-                if op.name() != "xr.model_sort_by" {
+                if op.kind() != OperationKind::ModelSortBy {
                     if field_ty != Type::String {
                         return Err("model filter requires a string field".into());
                     }
-                    if op.name() == "xr.model_lookup" {
+                    if op.kind() == OperationKind::ModelLookup {
                         quote!((#model).lookup_text(#value, &(#option), |row: &#row_ty| Some(row.#(#path).*.as_str())))
                     } else {
                         quote!((#model).filter_text_indexed(#value, &(#option), |row: &#row_ty| Some(row.#(#path).*.as_str())))
@@ -2988,7 +3012,7 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            "xr.enum_construct" => {
+            OperationKind::EnumConstruct => {
                 let Type::Record(name) = value_type(op)? else {
                     return Err("expected an enum type".into());
                 };
@@ -3007,11 +3031,11 @@ impl<'a> Generator<'a> {
                     .collect::<Result<Vec<_>, String>>()?;
                 enum_variant_tokens(&ident(&name), variant, &values)?
             }
-            "xr.enum_parameter" => {
+            OperationKind::EnumParameter => {
                 let member = enum_binding_ident(value);
                 quote!(#member.clone())
             }
-            "xr.enum_match" => {
+            OperationKind::EnumMatch => {
                 let operand = self.operand(op, 0)?;
                 let Type::Record(name) = value_type(operand)? else {
                     return Err("expected an enum scrutinee".into());
@@ -3019,7 +3043,8 @@ impl<'a> Generator<'a> {
                 let variants = self.enums.get(name.as_ref()).ok_or("unknown enum schema")?;
                 let subject = arg(0)?;
                 let name = ident(&name);
-                let arms = children(op, "xr.enum_case")
+                let arms = op
+                    .children_of(OperationKind::EnumCase)
                     .map(|case| {
                         let ordinal = case
                             .integer_attribute("ordinal")
@@ -3037,7 +3062,8 @@ impl<'a> Generator<'a> {
                             })
                             .collect::<Vec<_>>();
                         let pattern = enum_variant_tokens(&name, variant, &fields)?;
-                        let result = children(case, "xr.enum_result")
+                        let result = case
+                            .children_of(OperationKind::EnumResult)
                             .next()
                             .ok_or("missing enum case result")?;
                         let body = self.expr_in(self.operand(result, 0)?, context)?;
@@ -3046,7 +3072,7 @@ impl<'a> Generator<'a> {
                     .collect::<Result<Vec<_>, String>>()?;
                 quote!(match #subject { #(#arms)* })
             }
-            "xr.match_enum" => {
+            OperationKind::MatchEnum => {
                 let discriminant = arg(0)?;
                 let branches = (1..op.operand_count())
                     .map(arg)
@@ -3059,7 +3085,7 @@ impl<'a> Generator<'a> {
                 });
                 quote!(match #discriminant { #(#cases)* _ => #fallback })
             }
-            "xr.select" => {
+            OperationKind::Select => {
                 let (condition, yes, no) = (arg(0)?, arg(1)?, arg(2)?);
                 quote!((if #condition { #yes } else { #no }))
             }

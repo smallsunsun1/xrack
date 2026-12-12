@@ -101,6 +101,8 @@ enum Request {
         component: Option<String>,
         scale: Option<f32>,
         startup: Option<String>,
+        #[serde(default)]
+        keep_game: bool,
     },
     LoadMlir {
         filename: PathBuf,
@@ -685,6 +687,12 @@ struct Preview {
     windows: Windows,
 }
 
+enum LoadMode<'a> {
+    Live,
+    Startup(&'a str),
+    KeepGame,
+}
+
 #[derive(Default)]
 struct Host {
     debugger: Option<Rc<Debugger>>,
@@ -712,22 +720,22 @@ impl Host {
         buffers: BTreeMap<PathBuf, String>,
         component: Option<String>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
-        self.load_with_startup(filename, text, buffers, component, None)
+        self.load_with_mode(filename, text, buffers, component, LoadMode::Live)
     }
 
-    fn load_with_startup(
+    fn load_with_mode(
         &mut self,
         filename: &str,
         text: &str,
         buffers: BTreeMap<PathBuf, String>,
         component: Option<String>,
-        startup: Option<&str>,
+        mode: LoadMode<'_>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         self.pending = None;
         self.start_renderer();
         let preview = xrack_compiler::prepare_preview(text, filename, buffers)
             .map_err(|error| failure(error.to_string()))?;
-        self.stage_module(preview, filename, component, startup)
+        self.stage_module(preview, filename, component, mode)
     }
 
     fn stage_module(
@@ -735,7 +743,7 @@ impl Host {
         mut preview: PreviewModule,
         filename: &str,
         component: Option<String>,
-        startup: Option<&str>,
+        mode: LoadMode<'_>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         let translations = preview.take_translation_catalog();
         let (program, assets) = if let Some(debugger) = &self.debugger {
@@ -755,7 +763,7 @@ impl Host {
             preview.components,
             preview.inputs.into_iter().collect(),
             component,
-            startup,
+            mode,
         )
     }
 
@@ -766,7 +774,7 @@ impl Host {
         components: Vec<String>,
         inputs: Vec<PathBuf>,
         component: Option<String>,
-        startup: Option<&str>,
+        mode: LoadMode<'_>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         let selected = component
             .filter(|name| components.contains(name))
@@ -782,17 +790,33 @@ impl Host {
             self.scope
         };
         let instance = program.create(&selected).map_err(PreviewError::from)?;
-        if let Some(active) = &self.active
-            && active.filename == filename
-        {
-            instance.restore_preview_state(&active.instance)?;
-        }
-        if let Some(startup) = startup
-            && instance.invoke(startup, &[])? != Some(Value::Bool(true))
-        {
-            return Err(failure(
-                "Stage could not be loaded. Check diagnostics in the stage editor.",
-            ));
+        if matches!(mode, LoadMode::KeepGame) {
+            let active = self
+                .active
+                .as_ref()
+                .filter(|active| {
+                    self.debugger.is_none()
+                        && active.filename == filename
+                        && active.component == selected
+                        && !active.windows.closed()
+                })
+                .ok_or_else(|| failure("Keep game requires the same live component."))?;
+            // Import into the isolated candidate. In particular, do not share a
+            // writable model that a rejected import could mutate in the old game.
+            game_file::restore_on_edit(&active.instance, &instance)?;
+        } else {
+            if let Some(active) = &self.active
+                && active.filename == filename
+            {
+                instance.restore_preview_state(&active.instance)?;
+            }
+            if let LoadMode::Startup(startup) = mode
+                && instance.invoke(startup, &[])? != Some(Value::Bool(true))
+            {
+                return Err(failure(
+                    "Stage could not be loaded. Check diagnostics in the stage editor.",
+                ));
+            }
         }
         let mut windows = Windows::new(Box::new(instance.clone()));
         if let Some(active) = &self.active
@@ -1058,14 +1082,31 @@ impl Host {
                 component,
                 scale,
                 startup,
+                keep_game,
             } => {
                 if let Some(scale) = scale {
                     self.scale = Some(scale);
                 }
-                if let Some(startup) = startup.as_deref() {
-                    self.load_with_startup(&filename, &text, buffers, component, Some(startup))
-                } else {
-                    self.load(&filename, &text, buffers, component)
+                match (keep_game, startup.as_deref()) {
+                    (true, Some(_)) => {
+                        self.pending = None;
+                        Err(failure("Keep game cannot run a stage startup callback."))
+                    }
+                    (true, None) => self.load_with_mode(
+                        &filename,
+                        &text,
+                        buffers,
+                        component,
+                        LoadMode::KeepGame,
+                    ),
+                    (false, Some(startup)) => self.load_with_mode(
+                        &filename,
+                        &text,
+                        buffers,
+                        component,
+                        LoadMode::Startup(startup),
+                    ),
+                    (false, None) => self.load(&filename, &text, buffers, component),
                 }
             }
             Request::LoadMlir {
@@ -1079,7 +1120,7 @@ impl Host {
                 self.start_renderer();
                 let preview = xrack_compiler::prepare_mlir_preview(&source, &filename)
                     .map_err(|error| failure(error.to_string()))?;
-                self.stage_module(preview, &filename, component, None)
+                self.stage_module(preview, &filename, component, LoadMode::Live)
             }
             Request::Activate { scene_selection } => {
                 let mut preview = self
@@ -1923,6 +1964,112 @@ mod tests {
     }
 
     #[test]
+    fn keep_game_imports_only_into_the_matching_staged_instance() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"
+            export component World inherits Window {
+                out property <int> score;
+                out property <int> imports;
+                in-out property <[string]> log: ["base"];
+                callback advance() => { root.score += 1; Model.append(root.log, "live"); }
+                callback import-save(tokens: [string]) -> bool => {
+                    root.score = Strings.to-int(Model.at(tokens, 0, ""), -1);
+                    Model.append(root.log, "candidate");
+                    root.imports += 1;
+                    true
+                }
+                callback export-save() -> [string] => { [Strings.format("{}", root.score)] }
+            }
+            export component Other inherits Window {}
+        "#;
+        let load = |file: &str, component: &str, text: &str, keep: bool| {
+            serde_json::from_value::<Request>(serde_json::json!({
+                "type": "load", "filename": file, "component": component, "text": text, "keep_game": keep,
+            })).unwrap()
+        };
+        let current = |host: &Host| host.active.as_ref().unwrap().instance.clone();
+        let activate = || Request::Activate {
+            scene_selection: None,
+        };
+        host.request(load("game.xr", "World", source, false))
+            .unwrap();
+        host.request(activate()).unwrap();
+        current(&host).invoke("advance", &[]).unwrap();
+        host.active.as_mut().unwrap().windows.set_paused(true);
+        for rejected in [
+            load("game.xr", "World", &source.replace("true", "false"), true),
+            load(
+                "game.xr",
+                "World",
+                &source.replace("import-save", "removed"),
+                true,
+            ),
+            load("other.xr", "World", source, true),
+            load("game.xr", "Other", source, true),
+            load("game.xr", "World", "invalid", true),
+        ] {
+            assert!(host.request(rejected).is_err());
+            assert!(host.pending.is_none());
+            assert_eq!(current(&host).get("score").unwrap(), Value::Int(1));
+            assert_eq!(current(&host).get("imports").unwrap(), Value::Int(0));
+            assert_eq!(
+                current(&host).get("log").unwrap(),
+                Value::StringList(vec!["base".into(), "live".into()])
+            );
+        }
+        let (reply, _) = host
+            .request(load("game.xr", "World", source, true))
+            .unwrap();
+        assert!(reply.simulation.unwrap().paused);
+        assert_eq!(current(&host).get("imports").unwrap(), Value::Int(0));
+        host.request(activate()).unwrap();
+        assert_eq!(current(&host).get("score").unwrap(), Value::Int(1));
+        assert_eq!(current(&host).get("imports").unwrap(), Value::Int(1));
+        assert_eq!(
+            current(&host).get("log").unwrap(),
+            Value::StringList(vec!["base".into(), "candidate".into()])
+        );
+        host.request(load("game.xr", "World", source, false))
+            .unwrap();
+        host.request(activate()).unwrap();
+        assert_eq!(current(&host).get("score").unwrap(), Value::Int(0));
+    }
+
+    #[test]
+    fn keep_game_skips_an_empty_save_but_enforces_file_limits() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"export component Game inherits Window {
+            in-out property <[string]> state;
+            callback export-save() -> [string] => { root.state }
+            callback import-save(tokens: [string]) -> bool => { false }
+        }"#;
+        host.load("game.xr", source, BTreeMap::new(), None).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        host.load_with_mode("game.xr", source, BTreeMap::new(), None, LoadMode::KeepGame)
+            .unwrap();
+        host.active
+            .as_ref()
+            .unwrap()
+            .instance
+            .set("state", Value::StringList(vec!["x".repeat(1_048_576)]))
+            .unwrap();
+        let failure = host
+            .load_with_mode("game.xr", source, BTreeMap::new(), None, LoadMode::KeepGame)
+            .unwrap_err();
+        assert!(failure.message.contains("limit"));
+        assert!(host.pending.is_none());
+    }
+
+    #[test]
     fn stage_files_preserve_text_and_use_the_stage_hooks() {
         let mut host = Host {
             check: true,
@@ -2263,6 +2410,83 @@ export component Stepper inherits Window {
     }
 
     #[test]
+    fn paused_preview_tracks_cached_aliases_across_component_boundaries() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"
+            component Rig inherits Rectangle {
+                in-out property <float> phase: 0.125;
+                Text { text <- Strings.format("{}", root.phase); }
+            }
+            component Actor inherits Rectangle {
+                rig := Rig {}
+                in-out property <float> phase <-> rig.phase;
+            }
+            export component World inherits Window {
+                actor := Actor {}
+                in-out property <float> phase <-> actor.phase;
+                out property <float> unused <- root.phase * 2;
+            }
+        "#;
+        host.load("alias.xr", source, BTreeMap::new(), Some("World".into()))
+            .unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        let instance = &host.active.as_ref().unwrap().instance;
+        assert_eq!(
+            instance.cached_preview_values(true),
+            [("phase".into(), "0.125".into())]
+        );
+        instance.set("phase", Value::Float(0.75)).unwrap();
+        assert_eq!(
+            instance.cached_preview_values(true),
+            [("phase".into(), "0.75".into())]
+        );
+    }
+
+    #[test]
+    fn paused_preview_names_game_states_and_shows_affine_bases_without_payloads() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let text = r#"
+            enum Phase { Idle, Ready(string) }
+            struct Player { name: string }
+            export component Probe inherits Window {
+                out property <Phase> phase: Phase::Ready("private payload");
+                out property <Player> player: Player { name: "private record" };
+                out property <transform2d> hud: Transform2D.translation(8px, -2px);
+                out property <transform3d> pose: Transform3D.from-basis(
+                    Point3D.new(4, 5, 6), Vector3D.new(-1, 0, 0),
+                    Vector3D.new(1, 2, 0), Vector3D.new(0, 0, 3));
+            }
+        "#;
+        host.load("pose.xr", text, BTreeMap::new(), None).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        let active = host.active.as_ref().unwrap();
+        let values = active.instance.cached_preview_values(false);
+        assert_eq!(values.len(), 3, "{values:?}");
+        assert!(
+            values.contains(&("phase".into(), "Phase::Ready".into())),
+            "{values:?}"
+        );
+        assert!(values.contains(&("hud".into(), "O(8px, -2px) X(1, 0) Y(0, 1)".into())));
+        assert!(values.contains(&(
+            "pose".into(),
+            "O(4, 5, 6) X(-1, 0, 0) Y(1, 2, 0) Z(0, 0, 3)".into()
+        )));
+        assert_eq!(active.instance.cached_preview_values(true), values);
+    }
+
+    #[test]
     fn inspection_reports_frame_geometry_and_omits_password_text() {
         struct Text;
         impl xrack_layout::TextMeasurer for Text {
@@ -2424,12 +2648,12 @@ export component Stepper inherits Window {
             )
         };
         let load = |host: &mut Host, value, ready| {
-            host.load_with_startup(
+            host.load_with_mode(
                 "stage-preview.xr",
                 &source(value, ready),
                 BTreeMap::new(),
                 None,
-                Some("initialize"),
+                LoadMode::Startup("initialize"),
             )
         };
         load(&mut host, 48, true).unwrap();

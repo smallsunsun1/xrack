@@ -1,0 +1,296 @@
+use crate::{
+    FrameCache, Interaction, LayoutNode, LayoutObservers, PreparedFrame, Size, WindowEffects,
+};
+use std::{rc::Rc, time::Instant};
+use xrack_runtime::{Component, LayoutDirection, Node, TimerQueue, WindowGeometry};
+
+/// Per-window lifecycle shared by native, embedded, preview and headless hosts.
+/// The host supplies its clock, text metrics and platform-specific effects.
+#[derive(Default)]
+pub struct WindowSession {
+    geometry: Option<WindowGeometry>,
+    direction: LayoutDirection,
+    cache: FrameCache,
+    pub observers: LayoutObservers,
+    pub timers: TimerQueue,
+}
+
+impl WindowSession {
+    pub fn geometry(&self) -> WindowGeometry {
+        self.geometry.unwrap_or_default()
+    }
+
+    /// Call before rendering the component so geometry-dependent bindings are current.
+    pub fn publish_geometry(
+        &mut self,
+        component: &impl Component,
+        geometry: WindowGeometry,
+    ) -> bool {
+        if self.geometry == Some(geometry) {
+            return false;
+        }
+        if self.geometry().content_insets != geometry.content_insets {
+            self.cache.invalidate_geometry();
+        }
+        self.geometry = Some(geometry);
+        component.publish_window_geometry(geometry);
+        true
+    }
+
+    pub fn publish_size(&mut self, component: &impl Component, size: Size) -> bool {
+        self.publish_geometry(
+            component,
+            WindowGeometry {
+                size: [size.width.into(), size.height.into()],
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn set_layout_direction(&mut self, direction: LayoutDirection) {
+        if self.direction != direction {
+            self.direction = direction;
+            self.cache.invalidate_geometry();
+        }
+    }
+
+    pub fn cache(&self) -> &FrameCache {
+        &self.cache
+    }
+
+    pub fn invalidate_geometry(&mut self) {
+        self.cache.invalidate_geometry();
+    }
+
+    /// Prepare visible delegates before publishing a frame to input, accessibility or paint.
+    pub fn prepare_component(
+        &mut self,
+        component: &impl Component,
+        scene: Rc<Node>,
+        input: &Interaction,
+        typography: Option<Rc<()>>,
+        mut resolve: impl FnMut(Rc<Node>, Size, Option<LayoutNode>) -> (Rc<Node>, LayoutNode),
+    ) -> PreparedFrame {
+        self.prepare(scene, input, typography, |base, viewport, previous| {
+            let frame = resolve(base.clone(), viewport, previous);
+            // A row edit can cancel a range without invalidating the base scene.
+            // Retry once from that base. Structural edits need a fresh render
+            // from the host and must never replay a stale range here.
+            if frame.1.has_missing_list_rows() && !component.scene_dirty() {
+                drop(frame);
+                return resolve(base, viewport, None);
+            }
+            frame
+        })
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "each host must publish its viewport before the first component render"
+    )]
+    pub fn prepare(
+        &mut self,
+        scene: Rc<Node>,
+        input: &Interaction,
+        typography: Option<Rc<()>>,
+        resolve: impl FnOnce(Rc<Node>, Size, Option<LayoutNode>) -> (Rc<Node>, LayoutNode),
+    ) -> PreparedFrame {
+        let geometry = self
+            .geometry
+            .expect("publish geometry before preparing a frame");
+        let [width, height] = geometry.size;
+        let viewport = Size::new(width as f32, height as f32);
+        self.cache.update_typography(typography);
+        self.cache
+            .prepare_reusing(scene, viewport, input, |mut scene, previous| {
+                if geometry.content_insets != [0.0; 4] {
+                    crate::set_window_safe_area(Rc::make_mut(&mut scene), geometry.content_insets);
+                }
+                let scene = crate::apply_system_layout_direction(scene, self.direction);
+                resolve(scene, viewport, previous)
+            })
+    }
+
+    pub fn sync_observers(&mut self, frame: &PreparedFrame, input: &Interaction, now: Instant) {
+        self.observers.sync_frame(frame);
+        self.observers
+            .sync_scroll_activity(frame.scene(), frame.layout(), input, now);
+    }
+
+    pub fn sync_effects(&mut self, frame: Option<&PreparedFrame>, now: Instant) -> WindowEffects {
+        let effects = frame.map_or_else(WindowEffects::default, PreparedFrame::window_effects);
+        self.timers.sync(now, effects.timers());
+        effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FramePreparation, Rect};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct View {
+        publications: Cell<usize>,
+        dirty: bool,
+    }
+
+    struct Text;
+    impl crate::TextMeasurer for Text {
+        fn measure(&mut self, _: &str, _: f32, _: f32) -> Size {
+            Size::new(0.0, 0.0)
+        }
+    }
+
+    impl Component for View {
+        fn render(&self) -> Node {
+            Node::new("Window", None)
+        }
+
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+
+        fn publish_window_geometry(&self, _: WindowGeometry) {
+            self.publications.set(self.publications.get() + 1);
+        }
+
+        fn scene_dirty(&self) -> bool {
+            self.dirty
+        }
+    }
+
+    #[test]
+    fn swipe_neighbor_retries_cancelled_rows_before_publication() {
+        use xrack_runtime::{
+            Length, ListMetrics, ListRowRenderer, PageIdentity, Repeater, SwipePreviewHandle,
+            VecModel,
+        };
+
+        for (permanent, dirty) in [(false, false), (true, false), (false, true)] {
+            let view = View {
+                dirty,
+                ..Default::default()
+            };
+            let mut session = WindowSession::default();
+            let input = Interaction::default();
+            session.publish_size(&view, Size::new(160.0, 60.0));
+            let mut pages = Node::new("SwipeView", None);
+            for id in ["current", "next"] {
+                pages.children.push(Node::new("SwipePage", Some(id)));
+            }
+            let handle = SwipePreviewHandle::default();
+            handle.request(
+                (0, PageIdentity::of(&pages.children[0], 0)),
+                (1, PageIdentity::of(&pages.children[1], 1)),
+            );
+            pages.enable_swipe_preview(handle);
+            let calls = Rc::new(Cell::new(0));
+            let count = calls.clone();
+            let rows = VecModel::from(vec!["first".to_owned(), "second".to_owned()]);
+            let repeater = Repeater::<_, ()>::default();
+            let mut list = Node::new("ListView", None);
+            list.list = Some(ListMetrics {
+                row_count: 2,
+                first_row: 0,
+            });
+            list.properties.insert("width", Length(160.0).into());
+            list.properties.insert("height", Length(60.0).into());
+            list.properties.insert("row-height", Length(24.0).into());
+            list.set_list_row_renderer(ListRowRenderer::new(move |range| {
+                count.set(count.get() + 1);
+                if permanent {
+                    return Vec::new();
+                }
+                repeater.render_range(
+                    || rows.clone(),
+                    range,
+                    |_, read, _| {
+                        let text = read();
+                        if text == "second" && count.get() == 1 {
+                            assert!(rows.set_row(0, "updated".into()));
+                        }
+                        let mut label = Node::new("Text", None);
+                        label.properties.insert("text", text.into());
+                        label
+                    },
+                )
+            }));
+            pages.mount_swipe_pages(|index, page| {
+                if index == 1 {
+                    page.children.push(list.clone());
+                }
+            });
+            let mut window = view.render();
+            pages.properties.insert("width", Length(160.0).into());
+            pages.properties.insert("height", Length(60.0).into());
+            window.children.push(pages);
+            let frame = session.prepare_component(
+                &view,
+                Rc::new(window),
+                &input,
+                None,
+                |scene, size, _| {
+                    crate::prepare_scene_with_input(&view, scene, size, &mut Text, &input)
+                },
+            );
+            assert_eq!(calls.get(), if dirty { 1 } else { 2 });
+            assert_eq!(frame.layout().has_missing_list_rows(), permanent || dirty);
+            let pages = &frame.scene().children[0];
+            assert!(pages.children[1].children.is_empty());
+            let (_, next) = pages.swipe_preview.as_ref().unwrap().page.as_ref().unwrap();
+            if !permanent && !dirty {
+                let rows = &next.children[0].children;
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].children[0].text("text"), Some("updated"));
+            }
+        }
+    }
+
+    #[test]
+    fn stable_inputs_reuse_layout_but_insets_direction_and_font_changes_relayout() {
+        let view = View::default();
+        let mut session = WindowSession::default();
+        let root = view.render_shared();
+        let input = Interaction::default();
+        let font = Rc::new(());
+        let prepare = |session: &mut WindowSession, font: Rc<()>| {
+            session.prepare(root.clone(), &input, Some(font), |scene, size, _| {
+                crate::prepare_scene_with_input(&view, scene, size, &mut Text, &input)
+            })
+        };
+        let size = Size::new(640.0, 360.0);
+        assert!(session.publish_size(&view, size));
+        assert_eq!(prepare(&mut session, font.clone()).viewport(), size);
+        assert!(!session.publish_size(&view, size));
+        assert_eq!(view.publications.get(), 1);
+        assert_eq!(
+            prepare(&mut session, font.clone()).preparation(),
+            FramePreparation::Reused
+        );
+        session.set_layout_direction(LayoutDirection::RightToLeft);
+        let rtl = prepare(&mut session, font.clone());
+        assert_eq!(
+            rtl.scene().layout_direction(),
+            Some(LayoutDirection::RightToLeft)
+        );
+        assert_eq!(rtl.preparation(), FramePreparation::LaidOut);
+        let geometry = WindowGeometry {
+            content_insets: [5.0; 4],
+            ..session.geometry()
+        };
+        assert!(session.publish_geometry(&view, geometry));
+        let inset = prepare(&mut session, font.clone());
+        assert_eq!(inset.preparation(), FramePreparation::LaidOut);
+        assert_eq!(
+            crate::window_safe_area(inset.scene(), inset.layout().bounds),
+            Rect::new(5.0, 5.0, 630.0, 350.0)
+        );
+        assert_eq!(
+            prepare(&mut session, Rc::new(())).preparation(),
+            FramePreparation::LaidOut
+        );
+        assert!(root.layout_direction().is_none());
+    }
+}

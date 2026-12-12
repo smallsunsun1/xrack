@@ -3,15 +3,16 @@ use super::*;
 impl<'a> Generator<'a> {
     pub(super) fn static_subtree(&self, element: OperationRef<'a>) -> bool {
         self.use_visual_plan
-            && element.name() == "xr.element"
-            && element.attribute("xr.static_subtree") == Some("true")
+            && element.kind() == OperationKind::Element
+            && element.is_static_subtree()
     }
 
     pub(super) fn empty_repeat(&self, element: OperationRef<'a>) -> bool {
         self.use_visual_plan
-            && children(element, "xr.repeat")
+            && element
+                .children_of(OperationKind::Repeat)
                 .next()
-                .is_some_and(|repeat| repeat.attribute("xr.empty_repeat") == Some("true"))
+                .is_some_and(|repeat| repeat.is_empty_repeat())
     }
 
     pub(super) fn render(
@@ -39,13 +40,13 @@ impl<'a> Generator<'a> {
                 next,
                 RenderContent::Inline,
             )?;
-            if let Some(rows) = element.integer_attribute("xr.static_repeat_count") {
+            if let Some(rows) = element.static_repeat_count() {
                 let positioned = repeat_is_positioned(element);
                 body.extend(quote! {
                     let #name = ::xrack_runtime::static_repeat_scene(#name, #rows, #positioned);
                 });
             }
-            if let Some(group) = element.integer_attribute("xr.static_subtree_group") {
+            if let Some(group) = element.static_subtree_group() {
                 let cache = format_ident!("__XR_STATIC_SCENE_{group}");
                 out.extend(quote! {
                     let #name = #cache.with(|cache| {
@@ -65,7 +66,7 @@ impl<'a> Generator<'a> {
             });
             return Ok(name);
         }
-        if let Some(model) = children(element, "xr.repeat").next() {
+        if let Some(model) = element.children_of(OperationKind::Repeat).next() {
             let key = element_key(element)?;
             let repeat = &scope.repeats[key];
             let receiver = scope.receiver();
@@ -302,9 +303,10 @@ impl<'a> Generator<'a> {
         list: OperationRef<'b>,
     ) -> Result<(OperationRef<'b>, OperationRef<'b>), String> {
         let row = scene_children(list)
-            .find(|element| children(*element, "xr.repeat").next().is_some())
+            .find(|element| element.children_of(OperationKind::Repeat).next().is_some())
             .ok_or("virtual view needs a repeated template")?;
-        let model = children(row, "xr.repeat")
+        let model = row
+            .children_of(OperationKind::Repeat)
             .next()
             .ok_or("virtual view needs a model")?;
         Ok((row, model))

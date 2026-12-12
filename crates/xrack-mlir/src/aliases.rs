@@ -1,4 +1,5 @@
 //! Resolve property and callback storage shared by the two XR dialect backends.
+use crate::OperationKind;
 use crate::{Module, OperationRef};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +15,10 @@ impl<'a> AliasGraphs<'a> {
     /// Index property and callback endpoints once for all components in a module.
     pub fn from_module(module: &'a Module) -> Result<Self, String> {
         let mut aliases = Self::default();
-        for op in module.operations().filter(|op| op.name() == "xr.component") {
+        for op in module
+            .operations()
+            .filter(|op| op.kind() == OperationKind::Component)
+        {
             let name = op.attr("sym_name")?;
             for (graphs, callbacks) in [
                 (&mut aliases.properties, false),
@@ -72,10 +76,10 @@ impl<'a> AliasGraph<'a> {
     }
 
     pub fn index(&mut self, op: OperationRef<'a>, callbacks: bool) -> Result<(), String> {
-        let key = match op.name() {
-            "xr.component" => "root",
-            "xr.element" => element_key(op)?,
-            "xr.instance" => {
+        let key = match op.kind() {
+            OperationKind::Component => "root",
+            OperationKind::Element => element_key(op)?,
+            OperationKind::Instance => {
                 let key = element_key(op)?;
                 self.instances.insert(key, op.attr("component")?);
                 key
@@ -83,7 +87,7 @@ impl<'a> AliasGraph<'a> {
             _ => return Ok(()),
         };
         for member in op.children() {
-            if callbacks && member.name() == "xr.callback" {
+            if callbacks && member.kind() == OperationKind::Callback {
                 if let Some(owner) = member.attribute("alias_owner") {
                     self.edges.insert(
                         (key, member.attr("name")?),
@@ -91,16 +95,22 @@ impl<'a> AliasGraph<'a> {
                     );
                 }
             } else if !callbacks
-                && (matches!(member.name(), "xr.control_link" | "xr.instance_link")
-                    || member.name() == "xr.property" && member.attribute("alias") == Some("true"))
+                && (matches!(
+                    member.kind(),
+                    OperationKind::ControlLink | OperationKind::InstanceLink
+                ) || member.kind() == OperationKind::Property
+                    && member.attribute("alias") == Some("true"))
             {
                 let target = member
                     .operand(0)
                     .and_then(|operand| operand.defining_operation())
                     .ok_or("property link without a reference")?;
-                if matches!(target.name(), "xr.read" | "xr.control_read") {
+                if matches!(
+                    target.kind(),
+                    OperationKind::Read | OperationKind::ControlRead
+                ) {
                     let reference = property_reference(target)?;
-                    if target.name() == "xr.control_read" {
+                    if target.kind() == OperationKind::ControlRead {
                         self.controls.insert(reference);
                     }
                     self.edges.insert((key, member.attr("name")?), reference);

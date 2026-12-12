@@ -25,7 +25,9 @@ impl<'a> Generator<'a> {
         element: OperationRef<'a>,
         name: &str,
     ) -> Result<TokenStream, String> {
-        let binding = children(element, "xr.bind").find(|binding| binding.attr("name") == Ok(name));
+        let binding = element
+            .children_of(OperationKind::Bind)
+            .find(|binding| binding.attr("name") == Ok(name));
         match binding {
             Some(binding) => {
                 let value = self.visual_value(binding, &self.visuals)?;
@@ -161,7 +163,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             return Ok(());
         }
         let track = if has_editing_finished(element) {
@@ -199,7 +201,8 @@ impl<'a> Generator<'a> {
             let finish = has_editing_finished(element);
             let preserve = finish
                 || multiline
-                    && children(element, "xr.handler")
+                    && element
+                        .children_of(OperationKind::Handler)
                         .any(|handler| handler.attr("name") == Ok("edited"));
             let value = if preserve {
                 quote!(text.clone())

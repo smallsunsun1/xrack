@@ -249,6 +249,51 @@ class BindingTest(unittest.TestCase):
             self.assertAlmostEqual(restored.get("position-x"), 40.0)
             self.assertEqual(restored.get("best-time"), 0.8)
 
+    def test_packaged_state_machine_expires_the_parent_across_child_changes(self) -> None:
+        source: str = """
+            import { GameState, GameStateMachine, GameTransition, StateMachineCodec, StateTrigger } from "xrack/ui/state_machine.xr";
+            export component Gate inherits Window {
+                out property <string> phase <- fsm.current;
+                out property <int> ticket <- fsm.ticket;
+                archive := StateMachineCodec {}
+                callback save() -> [string] => { archive.encode("gate/v1", fsm.snapshot()) }
+                callback load(tokens: [string]) -> bool => { fsm.restore(archive.decode("gate/v1", tokens)) }
+                fsm := GameStateMachine {
+                    states: [
+                        GameState { id: "run", parent: "", initial: "wait" },
+                        GameState { id: "wait", parent: "run", initial: "" },
+                        GameState { id: "ready", parent: "run", initial: "" },
+                        GameState { id: "end", parent: "", initial: "" },
+                    ];
+                    transitions: [
+                        GameTransition { from: "wait", to: "ready", on: StateTrigger::Event("go"), guard: "", priority: 0 },
+                        GameTransition { from: "run", to: "end", on: StateTrigger::After(2), guard: "", priority: 0 },
+                    ];
+                }
+                callback begin() -> bool => { fsm.start("run") }
+                callback advance() -> bool => { fsm.step() }
+                callback signal(ticket: int) -> bool => { fsm.send-if(ticket, "go") }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app: Path = Path(temporary) / "gate.xr"
+            app.write_text(source, encoding="utf-8")
+            ui: xrack.Component = xrack.load_file(app).create("Gate")
+            self.assertTrue(ui.invoke("begin"))
+            self.assertTrue(ui.invoke("advance"))
+            self.assertFalse(ui.invoke("signal", 0))
+            self.assertTrue(ui.invoke("signal", ui.get("ticket")))
+            self.assertEqual(ui.get("phase"), "ready")
+            tokens = ui.invoke("save")
+            restored: xrack.Component = xrack.load_file(app).create("Gate")
+            self.assertTrue(restored.invoke("load", tokens))
+            self.assertNotEqual(restored.get("ticket"), ui.get("ticket"))
+            self.assertEqual(restored.get("phase"), "ready")
+            self.assertTrue(restored.invoke("advance"))
+            self.assertEqual(restored.get("phase"), "end")
+            self.assertTrue(ui.invoke("advance"))
+            self.assertEqual(ui.get("phase"), "end")
+
     def test_packaged_marked_chain_waits_for_a_clip_marker(self) -> None:
         source = """
             import { AttackAction, AttackMarkerTrack } from "xrack/ui/attack.xr";
@@ -601,6 +646,39 @@ class BindingTest(unittest.TestCase):
             ui = xrack.load_file(app).create("Rig")
             self.assertFalse(ui.get("reached"))
             self.assertEqual(ui.get("tip-x"), xrack.Length(30))
+
+    def test_packaged_planar_blend_space_uses_shared_clip_phase(self) -> None:
+        source: str = """
+            import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D } from "xrack/ui/animation_graph.xr";
+            import { AnimationBlendPose3D } from "xrack/ui/animation_blend3d.xr";
+            export component Pilot inherits Window {
+                gait := AnimationBlendSpace2D {}
+                pose := AnimationBlendPose3D { sample <- gait.sample; }
+                out property <string> sprite <- gait.sample.dominant-clip;
+                out property <float> progress <- gait.sample.phase;
+                out property <bool> rig-ready <- pose.valid;
+                callback begin() -> bool => {
+                    gait.configure([
+                        AnimationBlendPoint2D { x: 0, y: 0, clip: "Rest", cycle-seconds: 2 },
+                        AnimationBlendPoint2D { x: 1, y: 0, clip: "Right", cycle-seconds: 1 },
+                        AnimationBlendPoint2D { x: 0, y: 1, clip: "Forward", cycle-seconds: 0.5 },
+                    ], [AnimationBlendTriangle2D { a: 1, b: 0, c: 2 }])
+                }
+                callback move(x: float, y: float, seconds: float) -> bool => { gait.advance(x, y, seconds) }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app: Path = Path(temporary) / "pilot.xr"
+            app.write_text(source, encoding="utf-8")
+            ui: xrack.Component = xrack.load_file(app).create("Pilot")
+            self.assertTrue(ui.invoke("begin"))
+            self.assertTrue(ui.invoke("move", 0.25, 0.5, 0.25))
+            self.assertEqual(ui.get("sprite"), "Forward")
+            self.assertAlmostEqual(ui.get("progress"), 0.25)
+            self.assertFalse(ui.get("rig-ready"))
+            self.assertTrue(ui.invoke("move", 2.0, 0.0, 0.0))
+            self.assertEqual(ui.get("sprite"), "Right")
+            self.assertAlmostEqual(ui.get("progress"), 0.25)
 
     def test_packaged_blended_root_motion_imports_its_timeline(self) -> None:
         source = """

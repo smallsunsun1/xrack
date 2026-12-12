@@ -12,7 +12,8 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let registration = format_ident!("__xr_loader3d_registration_{index}");
-            if let Some(source) = children(element, "xr.bind")
+            if let Some(source) = element
+                .children_of(OperationKind::Bind)
                 .find(|bind| bind.attribute("name") == Some("source-url"))
             {
                 let source = self.visual_value(source, &self.visuals)?;
@@ -26,11 +27,14 @@ impl<'a> Generator<'a> {
                 prepare.extend(quote! {
                     let mut #registration = ::xrack_runtime::SceneLoaderRegistration::default();
                 });
-                for (candidate, template) in children(element, "xr.instance").enumerate() {
+                for (candidate, template) in
+                    element.children_of(OperationKind::Instance).enumerate()
+                {
                     if self.empty_repeat(template) {
                         continue;
                     }
-                    let model = children(template, "xr.repeat")
+                    let model = template
+                        .children_of(OperationKind::Repeat)
                         .next()
                         .ok_or("missing Loader3D candidate selection")?;
                     let repeat = self
@@ -65,7 +69,8 @@ impl<'a> Generator<'a> {
                     });
                 }
             }
-            let loaded = if let Some(handler) = children(element, "xr.handler")
+            let loaded = if let Some(handler) = element
+                .children_of(OperationKind::Handler)
                 .find(|handler| handler.attribute("name") == Some("loaded"))
             {
                 let method = format_ident!("__xr_loader3d_loaded_{index}");
@@ -93,7 +98,7 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let mut arms = TokenStream::new();
-            for handler in children(element, "xr.handler") {
+            for handler in element.children_of(OperationKind::Handler) {
                 let event = handler.attr("name")?;
                 if xrack_syntax::builtins::AREA_2D_EVENTS.contains(&event) {
                     let mut values = vec![quote!(__xr_tag.to_owned()), quote!(__xr_handle)];
@@ -127,7 +132,7 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let mut listener = TokenStream::new();
-            for handler in children(element, "xr.handler") {
+            for handler in element.children_of(OperationKind::Handler) {
                 let name = handler.attr("name")?;
                 if !xrack_syntax::builtins::SCENE_REPEATER_EVENTS.contains(&name) {
                     continue;
@@ -185,13 +190,15 @@ impl<'a> Generator<'a> {
         owner: &str,
     ) -> Result<Option<(&RepeatScope<'a>, OperationRef<'a>)>, String> {
         let repeater = *self.elements.get(owner).ok_or("missing Repeater3D")?;
-        let template = children(repeater, "xr.instance")
+        let template = repeater
+            .children_of(OperationKind::Instance)
             .next()
             .ok_or("missing Repeater3D delegate")?;
         if self.empty_repeat(template) {
             return Ok(None);
         }
-        let model = children(template, "xr.repeat")
+        let model = template
+            .children_of(OperationKind::Repeat)
             .next()
             .ok_or("missing Repeater3D model")?;
         let repeat = self
@@ -209,7 +216,8 @@ impl<'a> Generator<'a> {
     ) -> TokenStream {
         use xrack_syntax::builtins::{SCENE_REPEATER_MODEL_ACCESS, SCENE_REPEATER_READ_WRITE};
         if self.elements.get(owner).is_some_and(|element| {
-            children(*element, "xr.property")
+            element
+                .children_of(OperationKind::Property)
                 .any(|property| property.attribute("name") == Some(SCENE_REPEATER_MODEL_ACCESS))
         }) {
             let access = getter(owner, SCENE_REPEATER_MODEL_ACCESS, &Type::String);

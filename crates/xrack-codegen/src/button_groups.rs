@@ -215,7 +215,8 @@ impl<'a> Generator<'a> {
         let mut candidates = TokenStream::new();
         for (path, candidate) in members {
             let mounted = self.button_group_candidate_mounted(root, path, &projection)?;
-            let property = if children(*candidate, "xr.bind")
+            let property = if candidate
+                .children_of(OperationKind::Bind)
                 .any(|binding| binding.attr("name") == Ok("value"))
             {
                 "value"
@@ -317,7 +318,7 @@ impl<'a> Generator<'a> {
     pub(super) fn toggle_button(&self, button: OperationRef<'a>) -> Result<TokenStream, String> {
         if let Some(action) = action_ref(button) {
             let action = *self.actions.get(action).ok_or("unknown button Action")?;
-            if let Some(member) = children(action, "xr.action_group_ref").next() {
+            if let Some(member) = action.children_of(OperationKind::ActionGroupRef).next() {
                 let group = *self
                     .elements
                     .get(member.attr("group")?)
@@ -422,7 +423,8 @@ impl<'a> Generator<'a> {
                 }),
             )
         } else {
-            let checkable = children(element, "xr.bind")
+            let checkable = element
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attr("name") == Ok("checkable"))
                 .map(|binding| self.visual_value(binding, scope))
                 .transpose()?
@@ -438,8 +440,9 @@ impl<'a> Generator<'a> {
         };
         let toggled = self.typed_event_values_in(element, "toggled", &[], context)?;
         let clicked = self.typed_event_values_in(element, "clicked", &[], context)?;
-        let has_clicked =
-            children(element, "xr.handler").any(|handler| handler.attr("name") == Ok("clicked"));
+        let has_clicked = element
+            .children_of(OperationKind::Handler)
+            .any(|handler| handler.attr("name") == Ok("clicked"));
         Ok(quote!((|| {
             let __xr_route: ::core::option::Option<::xrack_runtime::InputRoute<'_>> = #input;
             let ::core::option::Option::Some(__xr_next) = ::xrack_runtime::prepare_action_activation(
@@ -461,7 +464,8 @@ impl<'a> Generator<'a> {
         scope: &VisualScope<'_>,
         input: &TokenStream,
     ) -> Result<TokenStream, String> {
-        let checkable = children(element, "xr.bind")
+        let checkable = element
+            .children_of(OperationKind::Bind)
             .find(|binding| binding.attr("name") == Ok("checkable"))
             .map(|binding| self.visual_value(binding, scope))
             .transpose()?

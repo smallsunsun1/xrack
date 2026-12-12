@@ -2044,12 +2044,17 @@ impl SystemAppearanceProperty {
         }
     }
 
-    pub fn from_operation(operation: &str) -> Option<Self> {
+    pub fn from_operation(name: &str) -> Option<Self> {
+        Self::from_operation_kind(crate::operation::OperationKind::parse(name))
+    }
+
+    pub fn from_operation_kind(operation: crate::operation::OperationKind) -> Option<Self> {
+        use crate::operation::OperationKind;
         match operation {
-            "xr.system_color_scheme" => Some(Self::ColorScheme),
-            "xr.system_layout_direction" => Some(Self::LayoutDirection),
-            "xr.system_increased_contrast" => Some(Self::IncreasedContrast),
-            "xr.system_reduce_motion" => Some(Self::ReduceMotion),
+            OperationKind::SystemColorScheme => Some(Self::ColorScheme),
+            OperationKind::SystemLayoutDirection => Some(Self::LayoutDirection),
+            OperationKind::SystemIncreasedContrast => Some(Self::IncreasedContrast),
+            OperationKind::SystemReduceMotion => Some(Self::ReduceMotion),
             _ => None,
         }
     }
@@ -3562,7 +3567,7 @@ pub const SCENE_ANIMATION_LAYER_FIELDS: &[(&str, Type)] = &[
     ("root-node", Type::String),
     ("mode", Type::String),
 ];
-pub const SCENE_ANIMATION_LAYER_MODES: &[&str] = &["override", "additive"];
+pub const SCENE_ANIMATION_LAYER_MODES: &[&str] = &["override", "additive", "blend"];
 
 pub const SCENE_IMPORTED_CAMERA_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("enabled", Type::Bool),

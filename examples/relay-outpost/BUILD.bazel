@@ -2218,3 +2218,189 @@ rust_test(
         "@crates//:wgpu",
     ],
 )
+
+_STATE_MACHINE_SOURCES = ["//crates/xrack:ui/state_machine.xr"]
+
+xr_ui_library(
+    name = "state_machine_probe_ui",
+    src = "state-machine-probe.xr",
+    sources = _STATE_MACHINE_SOURCES,
+)
+
+rust_test(
+    name = "state_machine_test",
+    size = "small",
+    srcs = ["state_machine_test.rs"],
+    compile_data = ["state-machine-probe.xr"],
+    data = _STATE_MACHINE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":state_machine_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
+
+_ORBIT_LOCK_SOURCES = _STATE_MACHINE_SOURCES + [
+    "//crates/xrack:ui/game_save.xr",
+    "//crates/xrack:ui/inventory.xr",
+    "//crates/xrack:ui/objectives.xr",
+]
+
+xr_ui_library(
+    name = "orbit_lock_ui",
+    src = "orbit-lock.xr",
+    sources = _ORBIT_LOCK_SOURCES,
+)
+
+rust_binary(
+    name = "play_orbit_lock",
+    srcs = ["play_orbit_lock.rs"],
+    edition = "2024",
+    deps = [
+        ":orbit_lock_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//examples/beacon-relay:checkpoint_storage",
+    ],
+)
+
+genrule(
+    name = "orbit_lock_playthrough_source",
+    srcs = _ORBIT_LOCK_SOURCES + ["orbit-lock.xr", "orbit-lock.xrtest"],
+    outs = ["orbit_lock_playthrough.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location orbit-lock.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "orbit_lock_playthrough_test",
+    srcs = [":orbit_lock_playthrough_source"],
+    crate_root = "orbit_lock_playthrough.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "orbit_lock_gpu_test",
+    size = "small",
+    srcs = ["orbit_lock_gpu_test.rs"],
+    compile_data = ["orbit-lock.xr"],
+    data = _ORBIT_LOCK_SOURCES,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":orbit_lock_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "orbit_lock_save_test",
+    size = "small",
+    srcs = ["orbit_lock_save_test.rs"],
+    compile_data = ["orbit-lock.xr"],
+    data = _ORBIT_LOCK_SOURCES,
+    edition = "2024",
+    deps = [
+        ":orbit_lock_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//examples/beacon-relay:checkpoint_storage",
+        "@crates//:tempfile",
+    ],
+)
+
+_BLEND_PLANE_SOURCES = [
+    "//crates/xrack:ui/animation_graph.xr",
+    "//crates/xrack:ui/animation_timeline.xr",
+]
+
+xr_ui_library(
+    name = "blend_plane_probe_ui",
+    src = "blend-plane-probe.xr",
+    sources = _BLEND_PLANE_SOURCES,
+)
+
+rust_test(
+    name = "blend_plane_test",
+    size = "small",
+    srcs = ["blend_plane_test.rs"],
+    compile_data = ["blend-plane-probe.xr"],
+    data = _BLEND_PLANE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":blend_plane_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
+
+_VECTOR_STRIDE_SOURCES = _ANIMATION_RELAY_SOURCES + ["//crates/xrack:ui/replay.xr"]
+_VECTOR_STRIDE_ASSETS = [
+    "assets/stride-bot.gltf",
+    "assets/stride-bot.png",
+]
+
+xr_ui_library(
+    name = "vector_stride_ui",
+    src = "vector-stride.xr",
+    assets = _VECTOR_STRIDE_ASSETS,
+    sources = _VECTOR_STRIDE_SOURCES,
+)
+
+rust_binary(
+    name = "play_vector_stride",
+    srcs = ["play_vector_stride.rs"],
+    data = _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    deps = [
+        ":vector_stride_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+genrule(
+    name = "vector_stride_playthrough_source",
+    srcs = _VECTOR_STRIDE_SOURCES + _VECTOR_STRIDE_ASSETS + ["vector-stride.xr", "vector-stride.xrtest"],
+    outs = ["vector_stride_playthrough.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location vector-stride.xrtest) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "vector_stride_playthrough_test",
+    srcs = [":vector_stride_playthrough_source"],
+    crate_root = "vector_stride_playthrough.rs",
+    data = _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "vector_stride_gpu_test",
+    size = "small",
+    srcs = ["vector_stride_gpu_test.rs"],
+    compile_data = ["vector-stride.xr"],
+    data = _VECTOR_STRIDE_SOURCES + _VECTOR_STRIDE_ASSETS,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":vector_stride_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

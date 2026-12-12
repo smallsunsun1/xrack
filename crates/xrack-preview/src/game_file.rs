@@ -152,3 +152,28 @@ pub(crate) fn save(instance: &Instance, kind: GameFile) -> Result<Value, Preview
     validate(kind, &value)?;
     Ok(value)
 }
+
+/// Keep the save inside the preview process. Exporters can return an empty
+/// list when a game has not been started yet.
+pub(crate) fn restore_on_edit(
+    previous: &Instance,
+    candidate: &Instance,
+) -> Result<(), PreviewError> {
+    for instance in [previous, candidate] {
+        if !capabilities(instance, GameFile::Save).is_some_and(|files| files.load && files.save) {
+            return Err(failure(
+                "Keep game requires both export-save() and import-save(tokens).",
+            ));
+        }
+    }
+    let (_, export) = GameFile::Save.hooks();
+    let Some(Value::StringList(tokens)) = previous.invoke(export, &[])? else {
+        return Err(failure("Keep game needs an exported string list."));
+    };
+    if !tokens.is_empty() && !load(candidate, GameFile::Save, Value::StringList(tokens))? {
+        return Err(failure(
+            "The edited game rejected the save. The previous game is still active. Turn off Keep game to start fresh.",
+        ));
+    }
+    Ok(())
+}

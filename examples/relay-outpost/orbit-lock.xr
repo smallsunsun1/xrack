@@ -1,0 +1,238 @@
+import { GameState, GameStateMachine, GameTransition, StateMachineCodec, StateMachineSnapshot, StateTrigger, StateVisit } from "../../crates/xrack/ui/state_machine.xr";
+import { GameSaveCodec, GameSaveSection } from "../../crates/xrack/ui/game_save.xr";
+
+struct BeaconPaint { unlit: bool }
+
+export component OrbitLock inherits Window {
+    title: "XRack · Orbit Lock";
+    width: 844px; height: 468px; background: #0b121f;
+    in property <bool> realtime: true;
+    out property <int> locks: 0;
+    out property <int> misses: 0;
+    out property <string> phase <- cycle.current;
+    out property <int> ticket <- cycle.ticket;
+    out property <int> age <- cycle.age;
+    out property <bool> playing <- cycle.active("round");
+    out property <bool> aligned <- root.phase == "aligned";
+    out property <int> remaining <- 180 - cycle.tick;
+    out property <float> angle <- (root.locks == 1 ? -1 : 1) * root.orbit;
+    private property <float> orbit <- root.aligned ? -60 + root.age * (root.locks == 2 ? 15 : 10)
+        : root.phase == "sweep" ? -300 + root.age * 10 : root.phase == "" ? -115 : 0;
+    private property <bool> complete <- root.phase == "open";
+    private property <bool> missed <- root.phase == "miss" || root.phase == "timeout";
+    private property <color> accent <- root.missed ? #ff9672 : root.aligned || root.complete ? #81f8c4 : #6ed6fa;
+    private property <string> heading <- root.complete ? "Unlocked" : root.phase == "timeout" ? "Time up"
+        : root.aligned ? "Lock now" : root.phase == "seated" ? "Latched" : root.phase == "miss" ? "Too early"
+        : root.playing ? "Scanning" : "Orbit Lock";
+
+    cycle := GameStateMachine {
+        states: [
+            GameState { id: "round", parent: "", initial: "sweep" },
+            GameState { id: "sweep", parent: "round", initial: "" },
+            GameState { id: "aligned", parent: "round", initial: "" },
+            GameState { id: "seated", parent: "round", initial: "" },
+            GameState { id: "miss", parent: "round", initial: "" },
+            GameState { id: "open", parent: "", initial: "" },
+            GameState { id: "timeout", parent: "", initial: "" },
+        ];
+        transitions: [
+            GameTransition { from: "round", to: "timeout", on: StateTrigger::After(180), guard: "", priority: 10 },
+            GameTransition { from: "sweep", to: "aligned", on: StateTrigger::After(24), guard: "", priority: 0 },
+            GameTransition { from: "aligned", to: "sweep", on: StateTrigger::After(8), guard: "last", priority: 1 },
+            GameTransition { from: "aligned", to: "sweep", on: StateTrigger::After(12), guard: "", priority: 0 },
+            GameTransition { from: "seated", to: "sweep", on: StateTrigger::After(8), guard: "", priority: 0 },
+            GameTransition { from: "miss", to: "sweep", on: StateTrigger::After(16), guard: "", priority: 0 },
+            GameTransition { from: "sweep", to: "miss", on: StateTrigger::Event("press"), guard: "", priority: 0 },
+            GameTransition { from: "aligned", to: "open", on: StateTrigger::Event("press"), guard: "last", priority: 1 },
+            GameTransition { from: "aligned", to: "seated", on: StateTrigger::Event("press"), guard: "", priority: 0 },
+        ];
+        allows(key) => { key == "last" && root.locks == 2 }
+        entered(id) => {
+            if id == "round" { root.locks = 0; root.misses = 0; }
+            if id == "seated" || id == "open" { root.locks += 1; }
+            if id == "miss" { root.misses += 1; }
+        }
+    }
+    private property <int> seed;
+    private property <[string]> local-save;
+    private property <StateVisit> missing;
+    private property <string> key: "orbit-lock/v1";
+    out property <string> checkpoint-message;
+    out property <int> play-tick <- clock.tick;
+    archive := GameSaveCodec {}
+    states-file := StateMachineCodec {}
+
+    callback store-save(tokens: [string]) -> bool => { root.local-save = tokens; true }
+    callback read-save() -> [string] => { root.local-save }
+
+    callback export-save() -> [string] => {
+        let states = states-file.encode(root.key, cycle.snapshot());
+        let empty: [string] = [];
+        Model.is-empty(states) ? empty : archive.encode([
+            GameSaveSection { id: "cycle", tokens: states },
+            GameSaveSection { id: "score", tokens: [Strings.format("{}", root.locks), Strings.format("{}", root.misses)] },
+        ])
+    }
+
+    pure function compatible(state: StateMachineSnapshot, locks: int, misses: int) -> bool {
+        let count = Model.count(state.path);
+        let round = Model.at(state.path, 0, root.missing);
+        let leaf = Model.at(state.path, count - 1, root.missing);
+        let valid = state.ticket > 0 && state.tick <= 180 && locks >= 0 && locks <= 3 && misses >= 0 && misses <= 12;
+        let age = valid ? state.tick - leaf.since : 0;
+        let earliest = valid ? 32 * locks + 16 * misses : 0;
+        if !valid { false }
+        else if leaf.id == "open" {
+            count == 1 && locks == 3 && leaf.since == state.tick && state.tick < 180 && state.tick >= 88 + misses * 16
+        } else if leaf.id == "timeout" {
+            count == 1 && locks < 3 && leaf.since == 180 && state.tick == 180
+                && earliest < 180 + 16
+        } else {
+            count == 2 && round.id == "round" && round.since == 0 && locks < 3 && state.tick < 180 && (
+                (leaf.id == "sweep" && age < 24 && leaf.since >= earliest)
+                || (leaf.id == "aligned" && age < (locks == 2 ? 8 : 12) && leaf.since >= earliest + 24)
+                || (leaf.id == "seated" && locks > 0 && age < 8 && leaf.since >= earliest - 8)
+                || (leaf.id == "miss" && misses > 0 && age < 16 && leaf.since >= earliest - 16))
+        }
+    }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let bundle = archive.decode(tokens);
+        let progress = archive.section(bundle, "cycle");
+        let score = archive.section(bundle, "score");
+        let state = states-file.decode(root.key, progress.tokens);
+        let locks = Strings.to-int(Model.at(score.tokens, 0, ""), -1);
+        let misses = Strings.to-int(Model.at(score.tokens, 1, ""), -1);
+        let accepted = bundle.valid && Model.count(bundle.sections) == 2 && Model.count(score.tokens) == 2
+            && root.compatible(state, locks, misses) && cycle.restore(state);
+        if accepted {
+            root.locks = locks;
+            root.misses = misses;
+            root.seed = state.tick;
+            clock.restart();
+        }
+        accepted
+    }
+
+    callback save-point() -> bool => {
+        let tokens = root.export-save();
+        let saved = !Model.is-empty(tokens) && root.store-save(tokens);
+        root.checkpoint-message = saved ? Strings.format("Saved at tick {}", cycle.tick) : "Save failed";
+        saved
+    }
+    callback load-point() -> bool => {
+        let restored = root.import-save(root.read-save());
+        root.checkpoint-message = restored ? Strings.format("Restored tick {}", cycle.tick) : "No valid save";
+        restored
+    }
+    callback start() -> bool => {
+        let started = cycle.start("round");
+        if started { root.seed = 0; root.checkpoint-message = ""; clock.restart(); }
+        started
+    }
+    callback activate() -> bool => { root.playing ? cycle.send("press") : root.start() }
+    callback advance() -> bool => { root.playing && cycle.step() }
+    clock := GameClock {
+        running <- root.realtime && root.playing;
+        steps-per-second: 20; initial-tick <- root.seed;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    FocusScope {
+        width: 100%; height: 100%; initial-focus <- action;
+        Text { x: 30px; y: 23px; text: "O R B I T    /    0 3"; font-size: 14px; font-weight: 700; color: #d7effa; }
+        Rectangle { x: 185px; y: 33px; width: 314px; height: 1px; background: #253448; }
+        Text { x: 523px; y: 23px; text: "RELAY STATION"; font-size: 13px; font-weight: 650; color: #8bacc8; }
+        Text { x: 682px; y: 23px; width: 130px; text <- Strings.format("{} / 3  LOCKED", root.locks);
+            font-size: 13px; font-weight: 700; color <- root.accent; horizontal-alignment: right; }
+
+        dial := SceneView3D {
+            x: 10px; y: 57px; width: 490px; height: 345px; camera: "eye";
+            scene-background: #0b121f; scene-tone-map: none; multisampling: true; ambient-intensity: 0.82;
+            eye := Camera3D { position: Point3D.new(0, 7.4, 6.2); look-at-point: Point3D.new(0, 0, 0);
+                orthographic-height: 4.85; }
+            Light3D { kind: "directional"; intensity: 1.72;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(0.55, -0.9, -0.48)); }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, -0.45, 0);
+                scale: Vector3D.new(4.7, 0.27, 4.7); color: #182236; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, -0.29, 0);
+                scale: Vector3D.new(4.61, 0.05, 4.61); color: #405775; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, -0.185, 0);
+                scale: Vector3D.new(4.55, 0.21, 4.55); color: #17283c; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, -0.08, 0);
+                scale: Vector3D.new(3.42, 0.04, 3.42); color: #0d1929; }
+
+            for sector in 36 : Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), sector * 10 + 5);
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0, 2.0);
+                    scale: Vector3D.new(0.294, 0.092, 0.45);
+                    color <- sector < 6 || sector >= 30 ? (root.aligned ? #7cf9c3 : #348c94) : #36506a;
+                    material: BeaconPaint { unlit: true }; }
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0, 2.48);
+                    scale <- Vector3D.new(0.022, 0.02, sector % 3 == 0 ? 0.18 : 0.08);
+                    color: #52708b; material: BeaconPaint { unlit: true }; }
+            }
+            for latch in 3 : Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), latch * 120 + 180);
+                Model3D { mesh: "primitive:box"; position <- Point3D.new(0, 0.12, latch < root.locks ? 1.30 : 1.08);
+                    scale: Vector3D.new(0.53, 0.31, 0.72); color <- latch < root.locks ? #5cceb0 : #416083; }
+                Model3D { mesh: "primitive:box"; position <- Point3D.new(0, 0.284, latch < root.locks ? 1.32 : 1.1);
+                    scale: Vector3D.new(0.35, 0.024, 0.08); color <- latch < root.locks ? #c0ffdf : #a5c2dc;
+                    material: BeaconPaint { unlit: true }; }
+            }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.05, 0);
+                scale: Vector3D.new(1.65, 0.28, 1.65); color: #314662; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.21, 0);
+                scale: Vector3D.new(1.42, 0.05, 1.42); color <- root.accent; material: BeaconPaint { unlit: true }; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0, 0.26, 0);
+                scale: Vector3D.new(1.34, 0.09, 1.34); color: #1b3047; }
+            Model3D { mesh: "primitive:sphere"; position <- Point3D.new(0, root.complete ? 0.98 : 0.39, 0);
+                scale: Vector3D.new(0.51, 0.51, 0.51); color <- root.accent; }
+            rotor := Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.angle);
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.38, 1.43);
+                    scale: Vector3D.new(0.067, 0.04, 1.52); color: #f1fff9; material: BeaconPaint { unlit: true }; }
+                Model3D { mesh: "primitive:sphere"; position: Point3D.new(0, 0.38, 2);
+                    scale: Vector3D.new(0.19, 0.19, 0.19); color: #fff7d0; material: BeaconPaint { unlit: true }; }
+            }
+        }
+        dial-input := TouchArea { x: 10px; y: 57px; width: 490px; height: 345px; clicked => { root.activate(); } }
+
+        Text { x: 523px; y: 90px; text <- root.heading; font-size: 37px; font-weight: 700; color <- root.accent; }
+        Text { x: 525px; y: 159px; font-size: 16px; color: #e0eafa;
+            text <- root.complete ? "All three latches engaged." : root.phase == "timeout" ? "The signal faded. Try again."
+                : "Catch the light in the green arc."; }
+        Text { x: 525px; y: 187px; font-size: 14px; color: #8fa8c3;
+            text <- root.complete ? Strings.format("Time left   {} s", root.remaining / 20.0)
+                : !root.playing ? "Three locks in nine seconds."
+                : root.locks == 2 ? "Short window on the final lock."
+                : root.locks == 1 ? "The dial now runs in reverse." : "Tap the dial or press the button."; }
+        for pin in 3 : Rectangle {
+            x <- 525px + pin * 98px; y: 237px; width: 90px; height: 9px; border-radius: 4px;
+            background <- pin < root.locks ? #7cf9c3 : #2d425b;
+        }
+        Text { x: 525px; y: 272px; text <- Strings.format("Misses   {}", root.misses); color: #a2b8d0; font-size: 14px; }
+        Text { x: 660px; y: 272px; width: 151px; horizontal-alignment: right;
+            text <- root.complete ? "Complete" : Strings.format("{} s", root.remaining / 20.0); color: #d0ebff; font-size: 14px; }
+        action := Button {
+            x: 525px; y: 310px; width: 286px; height: 46px;
+            background <- root.aligned ? #168567 : root.missed ? #a94738 : #265dba;
+            text <- root.playing ? (root.aligned ? "Lock signal" : root.phase == "seated" ? "Latched" : root.phase == "miss" ? "Recovering" : "Lock") :
+                root.phase == "" ? "Start run" : "Play again";
+            clicked => { root.activate(); }
+        }
+        save-point-button := Button {
+            x: 525px; y: 366px; width: 138px; height: 36px; text: "Save point"; background: #213955;
+            enabled <- root.playing; clicked => { root.save-point(); }
+        }
+        restore-point-button := Button {
+            x: 673px; y: 366px; width: 138px; height: 36px; text: "Restore"; background: #213955;
+            clicked => { root.load-point(); }
+        }
+        Text { x: 30px; y: 435px; width: 782px; height: 23px; text <- root.checkpoint-message;
+            horizontal-alignment: right; font-size: 12px; color: #94b9d5; }
+        Rectangle { x: 30px; y: 423px; width: 782px; height: 4px; border-radius: 2px; background: #203449;
+            Rectangle { width <- 782px * root.remaining / 180; height: 4px; border-radius: 2px; background <- root.accent; }
+        }
+    }
+}

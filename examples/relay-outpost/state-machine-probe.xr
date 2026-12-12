@@ -1,0 +1,79 @@
+import { GameState, GameStateMachine, GameTransition, StateGraphIssue, StateMachineCodec, StateMachineSnapshot, StateTrigger, StateVisit } from "../../crates/xrack/ui/state_machine.xr";
+
+export component StateMachineProbe inherits Window {
+    in-out property <bool> powered: false;
+    out property <string> current <- machine.current;
+    out property <int> ticket <- machine.ticket;
+    out property <int> age <- machine.age;
+    out property <int> elapsed <- machine.ticks-in("cycle");
+    out property <int> tick <- machine.tick;
+    out property <bool> cycling <- machine.active("cycle");
+    out property <bool> running <- machine.running;
+    out property <string> trace;
+    out property <string> issue <- match machine.issue {
+        Valid => "", UnknownStart => "start", DuplicateId => "id", InvalidParent => "parent",
+        InvalidInitial => "initial", InvalidTransition => "transition", InvalidTrigger => "trigger",
+    };
+
+    out property <int> restores;
+    private property <StateMachineSnapshot> saved;
+    private property <[StateVisit]> scratch;
+    codec := StateMachineCodec {}
+    private property <[GameState]> nodes;
+    private property <[GameTransition]> edges;
+    machine := GameStateMachine {
+        states <- root.nodes;
+        transitions <- root.edges;
+        allows(key) => { key == "power" && root.powered }
+        exited(id) => { root.trace = root.trace + "-" + id + ":" + machine.current; }
+        entered(id) => { root.trace = root.trace + "+" + id + ":" + machine.current; }
+        changed(previous, current, ticket) => { root.trace = root.trace + "=" + current; }
+        restored(current, ticket) => {
+            root.restores += 1;
+            root.trace = root.trace + "~" + current + ":" + machine.current + ":" + ticket;
+        }
+    }
+
+    pure function edge(from: string, to: string, on: StateTrigger, guard: string, priority: int) -> GameTransition {
+        GameTransition { from: from, to: to, on: on, guard: guard, priority: priority }
+    }
+    callback begin(invalid: string) -> bool => {
+        root.trace = "";
+        root.nodes = [
+            GameState { id: "cycle", parent: "", initial: invalid == "initial" ? "warm" : "motor" },
+            GameState { id: "motor", parent: "cycle", initial: "warm" },
+            GameState { id: "warm", parent: "motor", initial: "" },
+            GameState { id: "ready", parent: invalid == "parent" ? "ready" : "motor", initial: "" },
+            GameState { id: "idle", parent: "", initial: "" },
+            GameState { id: invalid == "id" ? "idle" : "done", parent: "", initial: "" },
+        ];
+        root.edges = [
+            root.edge("cycle", "idle", StateTrigger::After(5), "", 5),
+            root.edge("warm", "ready", StateTrigger::After(invalid == "trigger" ? 0 : 2), "", 0),
+            root.edge("ready", "done", StateTrigger::After(3), "", 0),
+            root.edge("", "idle", StateTrigger::Event("go"), "", 0),
+            root.edge("motor", "done", StateTrigger::Event("go"), "", 0),
+            root.edge("warm", "ready", StateTrigger::Event("go"), "power", 0),
+            root.edge("warm", "idle", StateTrigger::Event("go"), "power", 0),
+            root.edge("warm", "warm", StateTrigger::Event("repeat"), "", 0),
+            root.edge("ready", "cycle", StateTrigger::Event("reset"), "", 0),
+            root.edge("ready", "done", StateTrigger::Event("finish"), "", 0),
+            root.edge("idle", "cycle", StateTrigger::Event("again"), "", 0),
+            root.edge("", invalid == "transition" ? "missing" : "idle", StateTrigger::Event("abort"), "", 9),
+        ];
+        machine.start(invalid == "start" ? "missing" : "cycle")
+    }
+    callback capture() -> bool => { root.saved = machine.snapshot(); machine.can-restore(root.saved) }
+    callback rewind() -> bool => { root.trace = ""; machine.restore(root.saved) }
+    callback erase-copy() => { root.scratch = root.saved.path; Model.clear(root.scratch); }
+    callback export-save() -> [string] => { codec.encode("probe/1", machine.snapshot()) }
+    callback import-save(tokens: [string]) -> bool => {
+        let state = codec.decode("probe/1", tokens);
+        machine.can-restore(state) && machine.restore(state)
+    }
+    callback discard-inputs() => { Model.clear(root.nodes); Model.clear(root.edges); }
+    callback send(name: string) -> bool => { root.trace = ""; machine.send(name) }
+    callback deliver(ticket: int, name: string) -> bool => { root.trace = ""; machine.send-if(ticket, name) }
+    callback step() -> bool => { root.trace = ""; machine.step() }
+    callback stop() -> bool => { root.trace = ""; machine.stop() }
+}

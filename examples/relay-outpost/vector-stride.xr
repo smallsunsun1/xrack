@@ -1,0 +1,244 @@
+import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D, AnimationPhaseMarker1D } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationBlendPose3D } from "../../crates/xrack/ui/animation_blend3d.xr";
+import { AnimatedSprite2D, SpriteClip2D } from "../../crates/xrack/ui/game2d.xr";
+import { GamepadInputMapper, GamepadMovement } from "../../crates/xrack/ui/replay.xr";
+
+struct StrideKey { action: string, key: string }
+struct StrideLight { unlit: bool }
+
+component MixMeter inherits Rectangle {
+    in property <string> label;
+    in property <float> weight;
+    in property <color> tint;
+    width: 248px; height: 41px;
+    Text { text <- root.label; color: #c4d6e6; font-size: 14px; font-weight: 600; }
+    Text { width: 100%; horizontal-alignment: right; color <- root.tint;
+        text <- Strings.format("{}%", Math.round(root.weight * 100)); font-size: 14px; }
+    Rectangle { y: 28px; width: 100%; height: 5px; background: #293950; border-radius: 2px;
+        Rectangle { width <- 248px * root.weight; height: 5px; background <- root.tint; border-radius: 2px; }
+    }
+}
+
+export component VectorStride inherits Window {
+    title: "XRack · Vector Stride"; width: 872px; height: 512px; background: #0d1523;
+    in-out property <bool> playing: true;
+    in-out property <float> phase <-> gait.phase;
+    out property <bool> ready <- gait.sample.valid && pose.valid;
+    out property <float> horizontal <- gait.sample.x;
+    out property <float> forward <- gait.sample.y;
+    out property <float> cycle <- gait.sample.cycle-seconds;
+    out property <string> clip <- gait.sample.dominant-clip;
+    out property <int> sprite-frame <- sprite.atlas-frame;
+    out property <meshnode3d> port-boot <- Scene3D.scene-node(view.prepared-model(), "walker", "Port boot");
+    out property <int> contacts: 0;
+    out property <string> foot: "";
+    out property <float> rest-weight <- gait.sample.weight-a;
+    out property <float> stride-weight <- gait.sample.weight-b;
+    out property <float> cross-weight <- gait.sample.weight-c;
+    private property <bool> keyboard;
+    private property <int> key-x <- keys.action-axis("left", "right");
+    private property <int> key-y <- keys.action-axis("back", "forward");
+    private property <string> rig: @mesh-url("assets/stride-bot.gltf");
+    private property <bool> moving <- Math.hypot(root.horizontal, root.forward) > 0.01;
+    private property <[AnimationPhaseMarker1D]> silent;
+    private property <bool> started;
+
+    gait := AnimationBlendSpace2D {
+        markers <- root.moving ? [
+            AnimationPhaseMarker1D { name: "Left", phase: 0.25 },
+            AnimationPhaseMarker1D { name: "Right", phase: 0.75 },
+        ] : root.silent;
+        marker-reached(mark, reverse) => {
+            if root.contacts < 9223372036854775807 { root.contacts += 1; }
+            root.foot = mark.name;
+        }
+    }
+    pose := AnimationBlendPose3D { source <- root.rig; sample <- gait.sample; }
+
+    callback configure() -> bool => {
+        root.started = gait.configure([
+            AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
+            AnimationBlendPoint2D { x: 0, y: 1, clip: "Forward", cycle-seconds: 0.8 },
+            AnimationBlendPoint2D { x: 1, y: 0, clip: "Right", cycle-seconds: 1 },
+            AnimationBlendPoint2D { x: 0, y: -1, clip: "Back", cycle-seconds: 1.2 },
+            AnimationBlendPoint2D { x: -1, y: 0, clip: "Left", cycle-seconds: 1 },
+        ], [
+            AnimationBlendTriangle2D { a: 0, b: 1, c: 2 },
+            AnimationBlendTriangle2D { a: 0, b: 2, c: 3 },
+            AnimationBlendTriangle2D { a: 0, b: 3, c: 4 },
+            AnimationBlendTriangle2D { a: 0, b: 4, c: 1 },
+        ]);
+        root.started
+    }
+    callback steer(horizontal: float, forward: float) -> bool => {
+        (root.started || root.configure()) && gait.advance(horizontal, forward, 0)
+    }
+    callback advance(seconds: float) -> bool => {
+        (root.started || root.steer(0.25, 0.5)) && gait.advance(gait.axis-x, gait.axis-y, seconds)
+    }
+    callback next-pose() => {
+        root.playing = false;
+        if root.started || root.steer(0.25, 0.5) { root.advance(root.cycle / 8); }
+    }
+
+    callback export-save() -> [string] => {
+        let empty: [string] = [];
+        root.ready ? [
+            "stride/1", Strings.format("{}", root.horizontal), Strings.format("{}", root.forward),
+            Strings.format("{}", gait.sample.phase), Strings.format("{}", root.contacts), root.foot,
+            root.playing ? "play" : "hold",
+        ] : empty
+    }
+    callback import-save(tokens: [string]) -> bool => {
+        let x = Strings.to-float(Model.at(tokens, 1, ""), 2);
+        let y = Strings.to-float(Model.at(tokens, 2, ""), 2);
+        let phase = Strings.to-float(Model.at(tokens, 3, ""), -1);
+        let count = Strings.to-int(Model.at(tokens, 4, ""), -1);
+        let foot = Model.at(tokens, 5, "");
+        let mode = Model.at(tokens, 6, "");
+        let valid = Model.count(tokens) == 7 && Model.at(tokens, 0, "") == "stride/1"
+            && Math.abs(x) + Math.abs(y) <= 1.00000001 && phase >= 0 && phase < 1
+            && count >= 0 && (count == 0 ? foot == "" : foot == "Left" || foot == "Right")
+            && (mode == "play" || mode == "hold") && root.steer(x, y);
+        if valid {
+            root.phase = phase;
+            root.contacts = count;
+            root.foot = foot;
+            root.playing = mode == "play";
+            root.keyboard = false;
+        }
+        valid
+    }
+
+    controls := GamepadInputMapper { movement-mode: GamepadMovement::XY; }
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        if controls.submit-gamepad(device, connected, left-stick, right-stick, buttons) {
+            root.steer(controls.movement.x, -controls.movement.y);
+        }
+    }
+    clock := GameClock {
+        running <- !root.started || root.playing || root.keyboard || root.key-x != 0 || root.key-y != 0;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => {
+            let pressed = root.key-x != 0 || root.key-y != 0;
+            if pressed { root.steer(root.key-x, root.key-y); }
+            else if root.keyboard { root.steer(controls.movement.x, -controls.movement.y); }
+            root.keyboard = pressed;
+            root.advance(root.playing ? delta : 0);
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- play;
+        game-enabled: true;
+        game-actions: [
+            StrideKey { action: "forward", key: "w" }, StrideKey { action: "forward", key: "ArrowUp" },
+            StrideKey { action: "left", key: "a" }, StrideKey { action: "left", key: "ArrowLeft" },
+            StrideKey { action: "back", key: "s" }, StrideKey { action: "back", key: "ArrowDown" },
+            StrideKey { action: "right", key: "d" }, StrideKey { action: "right", key: "ArrowRight" },
+        ];
+        Rectangle { x: 28px; y: 28px; width: 7px; height: 25px; background: #62e0c6; border-radius: 3px; }
+        Text { x: 47px; y: 19px; text: "Vector Stride"; font-size: 29px; font-weight: 720; color: #eff6ff; }
+        Text { x: 396px; y: 31px; width: 448px; horizontal-alignment: right; font-size: 14px;
+            text: "Drag the pad   /   WASD   /   Left stick"; color: #a2bbd3; }
+
+        Rectangle {
+            x: 26px; y: 80px; width: 252px; height: 268px; border-radius: 16px; background: #152338;
+            Text { x: 17px; y: 14px; text: "01   DIRECTION"; color: #aec4db; font-weight: 650; font-size: 12px; }
+            Text { x: 107px; y: 14px; width: 126px; horizontal-alignment: right; font-size: 12px; color: #74e6ce;
+                text <- Strings.format("{}  /  {}", Math.round(root.horizontal * 100) / 100.0, Math.round(root.forward * 100) / 100.0); }
+            Rectangle { x: 64px; y: 86px; width: 124px; height: 124px; transform-rotation: 45;
+                background: #1c3548; border-width: 1px; border-color: #4d7588; }
+            Rectangle { x: 38px; y: 147px; width: 176px; height: 1px; background: #426277; }
+            Rectangle { x: 125px; y: 60px; width: 1px; height: 176px; background: #426277; }
+            for index in 4 : Rectangle {
+                x <- 122px + (index == 1 ? 88px : index == 3 ? -88px : 0px);
+                y <- 144px + (index == 0 ? -88px : index == 2 ? 88px : 0px);
+                width: 8px; height: 8px; border-radius: 4px; background: #8aa6be;
+            }
+            Text { x: 120px; y: 36px; text: "W"; color: #b9cadd; font-size: 12px; }
+            Text { x: 122px; y: 242px; text: "S"; color: #b9cadd; font-size: 12px; }
+            Text { x: 16px; y: 139px; text: "A"; color: #b9cadd; font-size: 12px; }
+            Text { x: 227px; y: 139px; text: "D"; color: #b9cadd; font-size: 12px; }
+            Rectangle { x: 123px; y: 145px; width: 6px; height: 6px; border-radius: 3px; background: #8aa6be; }
+            Rectangle { x: 126px; y: 146px; height: 3px;
+                width <- 88px * Math.hypot(root.horizontal, root.forward);
+                transform <- Transform2D.around(Transform2D.rotation(Math.to-degrees(Math.atan2(-root.forward, root.horizontal))), Point2D.new(0px, 1.5px));
+                background: #5ee1c3; }
+            Rectangle { x <- 114px + root.horizontal * 88px; y <- 136px - root.forward * 88px;
+                width: 24px; height: 24px; border-radius: 12px; background: #275e63; border-color: #69ebc9; border-width: 2px;
+                Rectangle { x: 7px; y: 7px; width: 10px; height: 10px; border-radius: 5px; background: #abffde; }
+            }
+            pad := TouchArea {
+                x: 16px; y: 38px; width: 220px; height: 220px; cursor-shape: crosshair;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down || (event.kind == PointerEventKind.move && self.pressed) {
+                        root.steer((event.x - 110px) / 88px, (110px - event.y) / 88px);
+                    }
+                }
+            }
+        }
+
+        view := SceneView3D {
+            x: 292px; y: 80px; width: 288px; height: 268px;
+            camera: "eye"; scene-background: #152338; multisampling: true;
+            scene-tone-map: none; ambient-intensity: 0.85;
+            eye := Camera3D { position: Point3D.new(2.4, 2.65, 6.2); look-at-point: Point3D.new(0, 1.23, 0);
+                orthographic-height: 3.68; }
+            Light3D { kind: "directional"; intensity: 1.85;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(0.65, -0.9, -0.5)); }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(2.85, 0.12, 2.85);
+                position: Point3D.new(0, -0.115, 0); color: #46b3aa; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(2.95, 0.086, 2.95);
+                position: Point3D.new(0, -0.043, 0); color: #39516a; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(1.56, 0.008, 0.98);
+                position: Point3D.new(0, 0.005, 0); color: #1f3142; }
+            for step in 16 : Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), step * 22.5);
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.087, 0.012, 0.16);
+                    position: Point3D.new(0, 0.01, 1.27); material: StrideLight { unlit: true };
+                    color <- step == Math.floor(root.phase * 16) ? #81ffe1 : #526e85; }
+            }
+            walker := Model3D { mesh <- root.rig; color: #ffffff; animation-layers <- pose.layers; }
+        }
+        Text { x: 308px; y: 94px; color: #aec4db; text: "02   3D RIG"; font-weight: 650; font-size: 12px; }
+        Text { x: 452px; y: 94px; width: 110px; horizontal-alignment: right; color: #74e6ce; font-size: 12px;
+            text <- root.ready ? Strings.format("{} ms", Math.round(root.cycle * 1000)) : "Loading"; }
+
+        Rectangle { x: 594px; y: 80px; width: 252px; height: 268px; background: #152338; border-radius: 16px;
+            Text { x: 17px; y: 14px; text: "03   2D SPRITE"; color: #aec4db; font-weight: 650; font-size: 12px; }
+            Text { x: 123px; y: 14px; width: 111px; horizontal-alignment: right; font-size: 12px;
+                text <- root.clip; color: #ffc487; }
+            Rectangle { x: 65px; y: 205px; width: 122px; height: 15px; border-radius: 8px; background: #0b1929; }
+            sprite := AnimatedSprite2D {
+                x: 46px; y: 58px; width: 160px; height: 160px;
+                atlas: @image-url("assets/stride-bot.png"); columns: 8; rows: 5;
+                animation <- root.clip; sample-phase <- gait.sample.phase;
+                clips: [
+                    SpriteClip2D { name: "Idle", frames: [0,1,2,3,4,5,6,7], fps: 4, looping: true },
+                    SpriteClip2D { name: "Forward", frames: [8,9,10,11,12,13,14,15], fps: 10, looping: true },
+                    SpriteClip2D { name: "Right", frames: [16,17,18,19,20,21,22,23], fps: 8, looping: true },
+                    SpriteClip2D { name: "Back", frames: [24,25,26,27,28,29,30,31], fps: 7, looping: true },
+                    SpriteClip2D { name: "Left", frames: [32,33,34,35,36,37,38,39], fps: 8, looping: true },
+                ];
+            }
+            Text { x: 14px; y: 232px; width: 224px; horizontal-alignment: center; color: #acbdd2;
+                font-size: 13px; text <- Strings.format("Atlas frame   {}", root.sprite-frame); }
+        }
+
+        MixMeter { x: 28px; y: 371px; label <- gait.sample.clip-a; weight <- root.rest-weight; tint: #95a9c2; }
+        MixMeter { x: 312px; y: 371px; label <- gait.sample.clip-b; weight <- root.stride-weight; tint: #62e0c6; }
+        MixMeter { x: 596px; y: 371px; label <- gait.sample.clip-c; weight <- root.cross-weight; tint: #ffad68; }
+        Rectangle { x: 28px; y: 427px; width: 816px; height: 1px; background: #283851; }
+        Text { x: 28px; y: 452px; font-size: 14px; color: #aec4db;
+            text <- Strings.format("Phase {}%     •     Contacts   {}     {}", Math.round(gait.sample.phase * 100), root.contacts, root.foot); }
+        center := Button { x: 409px; y: 442px; width: 94px; height: 42px; background: #253d59; text: "Idle";
+            clicked => { root.steer(0, 0); } }
+        diagonal := Button { x: 512px; y: 442px; width: 105px; height: 42px; background: #253d59; text: "Diagonal";
+            clicked => { root.steer(0.25, 0.5); } }
+        play := Button { x: 626px; y: 442px; width: 103px; height: 42px; background: #236b73;
+            text <- root.playing ? "Pause" : "Play"; clicked => { root.playing = !root.playing; } }
+        step-button := Button { x: 738px; y: 442px; width: 106px; height: 42px; background: #3258a0; text: "Step 1/8";
+            clicked => { root.next-pose(); } }
+    }
+}

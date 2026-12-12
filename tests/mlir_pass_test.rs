@@ -1669,6 +1669,51 @@ fn scene_plans_share_constant_table_columns_without_freezing_live_bindings() {
 }
 
 #[test]
+fn both_backends_can_consume_typed_update_effects_from_the_native_plan() {
+    use mlir::{OperationKind, UpdateEffect};
+    let module = raw(
+        r#"export component Demo inherits Window {
+            in-out property <string> caption: "caption";
+            in-out property <color> tint: #abc;
+            in-out property <length> size: 40px;
+            Rectangle {
+                background <- root.tint;
+                accessible-name <- root.caption;
+                width <- root.size;
+            }
+        }"#,
+        "typed-effects.xr",
+    );
+    let effect = |module: &Module, property: &str| {
+        let component = module
+            .operations()
+            .find(|op| op.kind() == OperationKind::Component)
+            .unwrap();
+        let window = component
+            .children_of(OperationKind::Element)
+            .next()
+            .unwrap();
+        let item = window.children_of(OperationKind::Element).next().unwrap();
+        let binding = item
+            .children_of(OperationKind::Bind)
+            .find(|op| op.attribute("name") == Some(property))
+            .unwrap();
+        binding.update_effect()
+    };
+    assert!(!effect(&module, "background").can_reuse_layout());
+    let optimized = module.optimize().unwrap();
+    for (name, expected, reusable) in [
+        ("background", UpdateEffect::Paint, true),
+        ("accessible-name", UpdateEffect::Accessibility, true),
+        ("width", UpdateEffect::Unspecified, false),
+    ] {
+        let actual = effect(&optimized, name);
+        assert_eq!(actual, expected);
+        assert_eq!(actual.can_reuse_layout(), reusable);
+    }
+}
+
+#[test]
 fn scene_plans_mark_paint_static_subtrees_and_only_invariant_subexpressions() {
     let optimized = raw(
         r#"export component Demo inherits Window {

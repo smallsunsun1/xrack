@@ -1,7 +1,10 @@
 //! Builds the XR dialect and exposes MLIR's verified and optimized operations.
+pub use xrack_syntax::operation::OperationKind;
 mod lowering;
 pub use lowering::{lower, lower_module};
 mod module;
+mod plan_attributes;
+pub use plan_attributes::UpdateEffect;
 mod update_plan;
 #[cfg(xrack_bazel)]
 use xrack_mlir_bindings as ffi;
@@ -34,7 +37,7 @@ pub use visual::{
 };
 
 mod interface;
-pub use interface::{check_host_interface, host_interface};
+pub use interface::{HostInterface, check_host_interface, host_interface};
 mod record;
 pub use record::{
     RecordComboRef, RecordDeclRef, RecordUpdateRef, StandardTableColumnRef, StandardTableRef,

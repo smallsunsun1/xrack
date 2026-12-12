@@ -4,6 +4,7 @@ use crate::{
     *,
 };
 use std::{cell::RefCell, collections::HashMap};
+use xrack_mlir::OperationKind;
 use xrack_mlir::{
     AliasGraphs, AnimationRef, ComponentAnalysis, GradientRef, Module, OperationRef,
     RecordComboRef, RecordDeclRef, RecordUpdateRef, RepeatRef, StackRead, StandardTableRef,
@@ -48,7 +49,7 @@ pub(crate) fn program(
     let records = Rc::new(
         module
             .operations()
-            .filter(|op| op.name() == "xr.record_decl")
+            .filter(|op| op.kind() == OperationKind::RecordDecl)
             .map(|op| {
                 let record =
                     RecordDeclRef::from_operation(op).map_err(|error| invalid(op, error))?;
@@ -66,7 +67,7 @@ pub(crate) fn program(
                     .variants
                     .into_iter()
                     .map(|variant| {
-                        variant
+                        let fields = variant
                             .fields
                             .into_iter()
                             .map(|field| {
@@ -75,7 +76,11 @@ pub(crate) fn program(
                                     ty: kind(op, &field.ty)?,
                                 })
                             })
-                            .collect::<Result<Vec<_>>>()
+                            .collect::<Result<_>>()?;
+                        Ok(RecordVariant {
+                            name: variant.name,
+                            fields,
+                        })
                     })
                     .collect::<Result<_>>()?;
                 Ok((record.name.to_owned(), RecordSchema { fields, variants }))
@@ -102,8 +107,8 @@ pub(crate) fn program(
     let mut exports = BTreeSet::new();
     let mut globals = BTreeMap::new();
     for op in module.operations() {
-        match op.name() {
-            "xr.component" => {
+        match op.kind() {
+            OperationKind::Component => {
                 let name = attribute(op, "sym_name")?.to_owned();
                 let exported = op.attribute("exported") == Some("true");
                 if op.attribute("global") == Some("true") {
@@ -123,7 +128,8 @@ pub(crate) fn program(
                     ),
                 );
             }
-            "xr.record_decl" | "xr.translation_catalog" | "xr.font" => {}
+            OperationKind::RecordDecl | OperationKind::TranslationCatalog | OperationKind::Font => {
+            }
             _ => return Err(unsupported(op, op.name())),
         }
     }
@@ -143,9 +149,10 @@ pub(crate) fn program(
                 pending.extend(op.children());
                 Some(op)
             })
-            .any(|op| op.name() == "xr.bind" && op.attribute("initial") == Some("true"))
+            .any(|op| op.kind() == OperationKind::Bind && op.attribute("initial") == Some("true"))
         });
     Ok(Program {
+        interface: Rc::new(xrack_mlir::HostInterface::from_module(module).map_err(Error::Invalid)?),
         debugger: source.debugger,
         initialize_once,
         #[cfg(all(feature = "live-reload", unix))]
@@ -418,9 +425,11 @@ fn reference(op: Op<'_>, value: ValueRef<'_>) -> Result<Member> {
     let target = value
         .defining_operation()
         .ok_or_else(|| invalid(op, "missing link endpoint"))?;
-    match target.name() {
-        "xr.read" | "xr.control_read" => member(target, "value"),
-        "xr.check_group_read" => Ok(Member::new(attribute(target, "owner")?, "check-state")),
+    match target.kind() {
+        OperationKind::Read | OperationKind::ControlRead => member(target, "value"),
+        OperationKind::CheckGroupRead => {
+            Ok(Member::new(attribute(target, "owner")?, "check-state"))
+        }
         _ => Err(unsupported(target, target.name())),
     }
 }
@@ -505,12 +514,12 @@ impl<'m> Loader<'m> {
     ) -> Result<Definition> {
         let visual_bindings = op
             .children()
-            .find(|child| child.name() == "xr.element")
+            .find(|child| child.kind() == OperationKind::Element)
             .map(|root| VisualBindings::new(root, use_visual_plan))
             .unwrap_or_default();
         let root_reads = op
             .children()
-            .filter(|child| child.name() == "xr.property")
+            .filter(|child| child.kind() == OperationKind::Property)
             .filter_map(|child| child.attribute("name"))
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -537,12 +546,12 @@ impl<'m> Loader<'m> {
         };
         let mut root = None;
         for child in op.children() {
-            match child.name() {
-                "xr.property" => loader.property("root", child)?,
-                "xr.callback" => loader.callback("root", child)?,
-                "xr.element" => root = Some(loader.element(child)?),
-                "xr.end" => {}
-                _ if child.result_count() != 0 => {}
+            match child.kind() {
+                OperationKind::Property => loader.property("root", child)?,
+                OperationKind::Callback => loader.callback("root", child)?,
+                OperationKind::Element => root = Some(loader.element(child)?),
+                OperationKind::End => {}
+                kind if kind.is_expression() => {}
                 _ => return Err(unsupported(child, child.name())),
             }
         }
@@ -637,8 +646,7 @@ impl<'m> Loader<'m> {
             ty: value_kind(op, input)?,
             source,
             public: owner == "root" && visibility != "private",
-            writable: !matches!(mode, PropertyMode::Formula | PropertyMode::BoundInput)
-                && matches!(visibility, "in" | "in-out"),
+            writable: op.host_writable(),
         };
         self.properties.insert(Member::new(owner, name), property);
         Ok(())
@@ -662,7 +670,7 @@ impl<'m> Loader<'m> {
             .collect::<Result<_>>()?;
         let result = op
             .children()
-            .find(|statement| statement.name() == "xr.return")
+            .find(|statement| statement.kind() == OperationKind::Return)
             .map(|statement| value_kind(statement, operand(statement, 0)?))
             .transpose()?;
         let body = self.statement_block(&mut op.children(), &parameters)?;
@@ -684,8 +692,8 @@ impl<'m> Loader<'m> {
             result,
             body,
             pure: op.attribute("pure") == Some("true"),
-            cache_default: op.attribute("xr.cache_callback_default") == Some("true"),
-            inline_default: op.attribute("xr.inline_callback_default") == Some("true"),
+            cache_default: op.cache_callback_default(),
+            inline_default: op.inline_callback_default(),
             alias: None,
         })
     }
@@ -702,8 +710,8 @@ impl<'m> Loader<'m> {
             let parameters = locals.as_slice();
             let expression =
                 |this: &mut Self, index| this.expression(operand(statement, index)?, parameters);
-            match statement.name() {
-                "xr.local" => {
+            match statement.kind() {
+                OperationKind::Local => {
                     body.push(Statement::Local(expression(self, 0)?));
                     let name = attribute(statement, "name")?;
                     if self.debugger.is_some()
@@ -717,7 +725,7 @@ impl<'m> Loader<'m> {
                         ty: value_type(statement, operand(statement, 0)?)?,
                     });
                 }
-                "xr.if" => {
+                OperationKind::If => {
                     let condition = expression(self, 0)?;
                     let mut branches = statement.regions().map(|region| {
                         self.statement_block(
@@ -733,7 +741,7 @@ impl<'m> Loader<'m> {
                         .ok_or_else(|| invalid(statement, "missing else body"))??;
                     body.push(Statement::If { condition, yes, no });
                 }
-                "xr.for" => {
+                OperationKind::For => {
                     let model = expression(self, 0)?;
                     let model_type = value_type(statement, operand(statement, 0)?)?;
                     let mut locals = parameters.to_vec();
@@ -755,12 +763,12 @@ impl<'m> Loader<'m> {
                         body: self.statement_block(&mut statement.children(), &locals)?,
                     });
                 }
-                "xr.assign" => body.push(Statement::Assign(
+                OperationKind::Assign => body.push(Statement::Assign(
                     member(statement, "name")?,
                     expression(self, 0)?,
                 )),
-                "xr.evaluate" => body.push(Statement::Evaluate(expression(self, 0)?)),
-                "xr.invoke" => {
+                OperationKind::Evaluate => body.push(Statement::Evaluate(expression(self, 0)?)),
+                OperationKind::Invoke => {
                     let arguments = (0..statement.operand_count())
                         .map(|index| expression(self, index))
                         .collect::<Result<_>>()?;
@@ -770,7 +778,7 @@ impl<'m> Loader<'m> {
                         CallSite::from_operation(statement),
                     ));
                 }
-                "xr.log" => {
+                OperationKind::Log => {
                     body.push(Statement::Log {
                         level: expression(self, 0)?,
                         message: expression(self, 1)?,
@@ -778,7 +786,7 @@ impl<'m> Loader<'m> {
                         span: statement.span(),
                     });
                 }
-                "xr.position_child" => {
+                OperationKind::PositionChild => {
                     let view = attribute(statement, "owner")?.to_owned();
                     self.viewport_targets.insert(view.clone());
                     let target = attribute(statement, "target")?.to_owned();
@@ -789,11 +797,13 @@ impl<'m> Loader<'m> {
                         alignments: [expression(self, 0)?, expression(self, 1)?],
                     });
                 }
-                "xr.scroll_command" | "xr.cancel_flick" | "xr.return_to_bounds" => {
+                OperationKind::ScrollCommand
+                | OperationKind::CancelFlick
+                | OperationKind::ReturnToBounds => {
                     let target = attribute(statement, "owner")?.to_owned();
-                    let method = match statement.name() {
-                        "xr.cancel_flick" => "cancel-flick",
-                        "xr.return_to_bounds" => "return-to-bounds",
+                    let method = match statement.kind() {
+                        OperationKind::CancelFlick => "cancel-flick",
+                        OperationKind::ReturnToBounds => "return-to-bounds",
                         _ => attribute(statement, "method")?,
                     };
                     let command = runtime::ScrollCommandMethod::parse(method)
@@ -812,7 +822,7 @@ impl<'m> Loader<'m> {
                     }
                     body.push(Statement::Scroll(target, command, arguments));
                 }
-                "xr.source_selection" => {
+                OperationKind::SourceSelection => {
                     let method = attribute(statement, "method")?;
                     let target = attribute(statement, "owner")?.into();
                     let argument = expression(self, 0)?;
@@ -827,7 +837,7 @@ impl<'m> Loader<'m> {
                         body.push(Statement::SelectSource(target, argument, column));
                     }
                 }
-                "xr.model_edit" => {
+                OperationKind::ModelEdit => {
                     let method = attribute(statement, "method")?;
                     let method = xrack_syntax::builtins::ModelEditKind::parse(method)
                         .ok_or_else(|| unsupported(statement, method))?;
@@ -836,20 +846,20 @@ impl<'m> Loader<'m> {
                         .collect::<Result<_>>()?;
                     body.push(Statement::ModelEdit(expression(self, 0)?, method, args));
                 }
-                "xr.move_navigation_item" => {
+                OperationKind::MoveNavigationItem => {
                     body.push(Statement::MoveNavigationItem(
                         attribute(statement, "owner")?.into(),
                         [expression(self, 0)?, expression(self, 1)?],
                     ));
                 }
-                "xr.set_row_height"
-                | "xr.move_column"
-                | "xr.move_row"
-                | "xr.table_sort_command"
-                | "xr.table_selection_command"
-                | "xr.table_history_command" => {
+                OperationKind::SetRowHeight
+                | OperationKind::MoveColumn
+                | OperationKind::MoveRow
+                | OperationKind::TableSortCommand
+                | OperationKind::TableSelectionCommand
+                | OperationKind::TableHistoryCommand => {
                     let method = statement.attribute("method").unwrap_or(statement.name());
-                    let command = table::Command::parse(method)
+                    let command = table::Command::parse(statement.kind(), method)
                         .ok_or_else(|| unsupported(statement, method))?;
                     let arguments = (0..statement.operand_count())
                         .map(|index| expression(self, index))
@@ -857,8 +867,8 @@ impl<'m> Loader<'m> {
                     let owner = attribute(statement, "owner")?.to_owned();
                     body.push(Statement::Table(owner, command, arguments));
                 }
-                "xr.focus_command" | "xr.text_command" => {
-                    let (owner, method) = if statement.name() == "xr.focus_command" {
+                OperationKind::FocusCommand | OperationKind::TextCommand => {
+                    let (owner, method) = if statement.kind() == OperationKind::FocusCommand {
                         (
                             attribute(statement, "target")?,
                             attribute(statement, "action")?,
@@ -878,7 +888,7 @@ impl<'m> Loader<'m> {
                     self.focus_targets.insert(owner.into());
                     body.push(Statement::Focus(owner.into(), command, arguments));
                 }
-                "xr.scene_touch" => {
+                OperationKind::SceneTouch => {
                     let owner = attribute(statement, "owner")?.to_owned();
                     self.geometry_targets.insert(owner.clone());
                     body.push(Statement::SceneTouch(
@@ -891,7 +901,7 @@ impl<'m> Loader<'m> {
                         ],
                     ));
                 }
-                "xr.scene_hit_touch" => {
+                OperationKind::SceneHitTouch => {
                     let owner = attribute(statement, "owner")?.to_owned();
                     self.geometry_targets.insert(owner.clone());
                     body.push(Statement::SceneHitTouch(
@@ -903,7 +913,7 @@ impl<'m> Loader<'m> {
                         ],
                     ));
                 }
-                "xr.button_click" => {
+                OperationKind::ButtonClick => {
                     let owner = attribute(statement, "owner")?;
                     self.focus_targets.insert(owner.into());
                     self.button_press_targets.insert(owner.into());
@@ -913,12 +923,12 @@ impl<'m> Loader<'m> {
                     }
                     body.push(Statement::ButtonClick(owner.into(), animated));
                 }
-                "xr.button_toggle" => {
+                OperationKind::ButtonToggle => {
                     body.push(Statement::ButtonToggle(
                         attribute(statement, "owner")?.into(),
                     ));
                 }
-                "xr.tree_command" => {
+                OperationKind::TreeCommand => {
                     let method = attribute(statement, "method")?;
                     let command = runtime::TreeCommandMethod::parse(method)
                         .ok_or_else(|| unsupported(statement, method))?;
@@ -934,7 +944,7 @@ impl<'m> Loader<'m> {
                         depth,
                     ));
                 }
-                "xr.media_command" => {
+                OperationKind::MediaCommand => {
                     let command = xrack_resources::visual::MediaEffect::from_operation(statement)
                         .map_err(|error| invalid(statement, error))?;
                     body.push(Statement::Media(
@@ -943,7 +953,7 @@ impl<'m> Loader<'m> {
                             .try_map_position(|position| self.expression(position, parameters))?,
                     ));
                 }
-                "xr.timer_command" => {
+                OperationKind::TimerCommand => {
                     let name = attribute(statement, "command")?;
                     let command = runtime::TimerCommand::parse(name)
                         .ok_or_else(|| unsupported(statement, name))?;
@@ -952,11 +962,11 @@ impl<'m> Loader<'m> {
                         command,
                     ));
                 }
-                "xr.check_group_command" => body.push(Statement::SetCheckGroup(
+                OperationKind::CheckGroupCommand => body.push(Statement::SetCheckGroup(
                     attribute(statement, "owner")?.into(),
                     expression(self, 0)?,
                 )),
-                "xr.navigate" => {
+                OperationKind::Navigate => {
                     let method = attribute(statement, "method")?;
                     let command =
                         runtime::StackNavigationMethod::parse(method).ok_or_else(|| {
@@ -971,24 +981,24 @@ impl<'m> Loader<'m> {
                         argument,
                     ));
                 }
-                "xr.swipe_cancel" => body.push(Statement::SwipeCancel(
+                OperationKind::SwipeCancel => body.push(Statement::SwipeCancel(
                     attribute(statement, "owner")?.into(),
                 )),
-                "xr.split_restore" => body.push(Statement::SplitRestore(
+                OperationKind::SplitRestore => body.push(Statement::SplitRestore(
                     attribute(statement, "owner")?.into(),
                     expression(self, 0)?,
                 )),
-                "xr.popup_command" => body.push(Statement::Popup(
+                OperationKind::PopupCommand => body.push(Statement::Popup(
                     attribute(statement, "owner")?.into(),
                     attribute(statement, "open")? == "true",
                 )),
-                "xr.file_dialog_open" | "xr.native_dialog_open" => {
+                OperationKind::FileDialogOpen | OperationKind::NativeDialogOpen => {
                     body.push(Statement::NativeDialogOpen(
                         attribute(statement, "owner")?.into(),
                     ));
                 }
-                "xr.window_close" => body.push(Statement::WindowClose),
-                "xr.secondary_window_command" => {
+                OperationKind::WindowClose => body.push(Statement::WindowClose),
+                OperationKind::SecondaryWindowCommand => {
                     let command = attribute(statement, "command")?;
                     let command =
                         runtime::SecondaryWindowCommand::parse(command).ok_or_else(|| {
@@ -1002,7 +1012,7 @@ impl<'m> Loader<'m> {
                         command,
                     ));
                 }
-                "xr.window_command" => {
+                OperationKind::WindowCommand => {
                     let name = attribute(statement, "command")?;
                     let command = runtime::WindowCommandMethod::parse(name).ok_or_else(|| {
                         invalid(statement, format_args!("unknown window command {name}"))
@@ -1012,9 +1022,9 @@ impl<'m> Loader<'m> {
                         .transpose()?;
                     body.push(Statement::WindowCommand(command, enabled));
                 }
-                "xr.return" => body.push(Statement::Return(expression(self, 0)?)),
-                "xr.end" => {}
-                _ if statement.result_count() != 0 => {}
+                OperationKind::Return => body.push(Statement::Return(expression(self, 0)?)),
+                OperationKind::End => {}
+                kind if kind.is_expression() => {}
                 _ => return Err(unsupported(statement, statement.name())),
             }
             if body.len() > statement_count
@@ -1024,7 +1034,8 @@ impl<'m> Loader<'m> {
             {
                 debugger.register_location(&location);
                 // A declared local enters scope after the declaration has run.
-                let scope = &locals[..locals.len() - usize::from(statement.name() == "xr.local")];
+                let scope =
+                    &locals[..locals.len() - usize::from(statement.kind() == OperationKind::Local)];
                 let names = scope
                     .iter()
                     .map(|local| {
@@ -1049,7 +1060,7 @@ impl<'m> Loader<'m> {
     fn load_element(&mut self, op: Op<'m>, table_cell: bool) -> Result<Element> {
         let repeat = op
             .children()
-            .find(|child| child.name() == "xr.repeat")
+            .find(|child| child.kind() == OperationKind::Repeat)
             .map(|child| {
                 let repeat =
                     RepeatRef::from_operation(child).map_err(|error| invalid(child, error))?;
@@ -1076,11 +1087,10 @@ impl<'m> Loader<'m> {
                     item: repeat.item.to_owned(),
                     index: repeat.index.map(str::to_owned),
                     positioned: xrack_mlir::repeat_is_positioned(op),
-                    empty: self.use_visual_plan
-                        && child.attribute("xr.empty_repeat") == Some("true"),
+                    empty: self.use_visual_plan && child.is_empty_repeat(),
                     static_count: self
                         .use_visual_plan
-                        .then(|| op.integer_attribute("xr.static_repeat_count"))
+                        .then(|| op.static_repeat_count())
                         .flatten(),
                     scene_cache: self
                         .use_visual_plan
@@ -1142,7 +1152,7 @@ impl<'m> Loader<'m> {
         let key = op
             .attribute("key")
             .unwrap_or(if id.is_empty() { "root" } else { id });
-        let is_instance = op.name() == "xr.instance";
+        let is_instance = op.kind() == OperationKind::Instance;
         match op.item_kind() {
             Some(kind @ (ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)) => {
                 self.timer_order.push((key.into(), kind.is_frame_clock()));
@@ -1310,14 +1320,14 @@ impl<'m> Loader<'m> {
         for input in instance_bindings.inputs {
             let binding = input.operation;
             let value = operand(binding, 0)?;
-            let source = if binding.name() == "xr.bind" {
+            let source = if binding.kind() == OperationKind::Bind {
                 InputSource::Binding {
                     expression: self.expression(value, &[])?,
                     initial: binding.attribute("initial") == Some("true"),
                 }
             } else if value
                 .defining_operation()
-                .is_some_and(|op| op.name() == "xr.read")
+                .is_some_and(|op| op.kind() == OperationKind::Read)
             {
                 InputSource::Linked(reference(binding, value)?)
             } else {
@@ -1360,7 +1370,7 @@ impl<'m> Loader<'m> {
         let mut combo_option = None;
         let mut day_cell = None;
         if op.children().any(|child| {
-            child.name() == "xr.bind"
+            child.kind() == OperationKind::Bind
                 && matches!(
                     child.attribute("name"),
                     Some("persistent-selection" | "game-actions")
@@ -1369,17 +1379,18 @@ impl<'m> Loader<'m> {
             self.focus_targets.insert(key.into());
         }
         if op.children().any(|child| {
-            child.name() == "xr.bind" && child.attribute("name") == Some("pull-to-refresh")
+            child.kind() == OperationKind::Bind
+                && child.attribute("name") == Some("pull-to-refresh")
         }) {
             self.viewport_targets.insert(key.into());
         }
         for child in op.children() {
-            match child.name() {
-                "xr.property" => self.property(key, child)?,
-                "xr.callback" if is_instance => {}
-                "xr.callback" => self.callback(key, child)?,
-                "xr.clipboard_paste" => {}
-                "xr.handler" => {
+            match child.kind() {
+                OperationKind::Property => self.property(key, child)?,
+                OperationKind::Callback if is_instance => {}
+                OperationKind::Callback => self.callback(key, child)?,
+                OperationKind::ClipboardPaste => {}
+                OperationKind::Handler => {
                     let name = attribute(child, "name")?;
                     if runtime::is_focus_handler(name) || name == "editing-finished" {
                         self.focus_targets.insert(key.into());
@@ -1396,16 +1407,16 @@ impl<'m> Loader<'m> {
                     }
                     handlers.insert(name.into(), self.function(child)?);
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::DayCell) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::DayCell) => {
                     day_cell = Some(Box::new(self.element(child)?));
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::SplitHandle) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::SplitHandle) => {
                     split_handle = Some(Box::new(self.element(child)?));
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::SectionHeader) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::SectionHeader) => {
                     section_header = Some(Box::new(self.element(child)?));
                 }
-                "xr.element"
+                OperationKind::Element
                     if matches!(
                         child.item_kind(),
                         Some(
@@ -1417,7 +1428,7 @@ impl<'m> Loader<'m> {
                 {
                     combo_option = Some(Box::new(self.element(child)?));
                 }
-                "xr.element"
+                OperationKind::Element
                     if matches!(
                         child.item_kind(),
                         Some(ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)
@@ -1425,10 +1436,10 @@ impl<'m> Loader<'m> {
                 {
                     timers.push(self.element(child)?)
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::SoundEffect) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::SoundEffect) => {
                     sound_effects.push(self.element(child)?);
                 }
-                "xr.element"
+                OperationKind::Element
                     if matches!(
                         child.item_kind(),
                         Some(ItemKind::Action | ItemKind::ActionGroup | ItemKind::ButtonGroup)
@@ -1436,7 +1447,7 @@ impl<'m> Loader<'m> {
                 {
                     commands.push(self.element(child)?);
                 }
-                "xr.element"
+                OperationKind::Element
                     if matches!(
                         child.item_kind(),
                         Some(ItemKind::FileDialog | ItemKind::MessageDialog)
@@ -1444,19 +1455,19 @@ impl<'m> Loader<'m> {
                 {
                     native_dialogs.push(self.element(child)?);
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::Loader3D) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::Loader3D) => {
                     scene_loaders.push(self.element(child)?);
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::Repeater3D) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::Repeater3D) => {
                     scene_repeaters.push(self.element(child)?);
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::MeshLoader3D) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::MeshLoader3D) => {
                     mesh_loaders.push(self.element(child)?);
                 }
-                "xr.element" if child.item_kind() == Some(ItemKind::SecondaryWindow) => {
+                OperationKind::Element if child.item_kind() == Some(ItemKind::SecondaryWindow) => {
                     secondary_windows.push(self.element(child)?);
                 }
-                "xr.element" | "xr.instance" => {
+                OperationKind::Element | OperationKind::Instance => {
                     let mut element =
                         self.load_element(child, op.item_kind() == Some(ItemKind::TableRow))?;
                     if op.item_kind().is_some_and(ItemKind::is_component_loader)
@@ -1471,28 +1482,28 @@ impl<'m> Loader<'m> {
                     }
                     children.push(element);
                 }
-                "xr.action_ref" => action = Some(attribute(child, "owner")?.into()),
-                "xr.radio_group_ref" | "xr.check_group_ref" => {
+                OperationKind::ActionRef => action = Some(attribute(child, "owner")?.into()),
+                OperationKind::RadioGroupRef | OperationKind::CheckGroupRef => {
                     button_group = Some(group::Membership {
                         key: attribute(child, "group")?.into(),
                         check_property: child.attribute("property").map(str::to_owned),
                     });
                 }
-                "xr.action_group_ref" => {
+                OperationKind::ActionGroupRef => {
                     action_group = Some(action::Membership {
                         group: attribute(child, "group")?.into(),
                         value: attribute(child, "value")?.into(),
                     });
                 }
-                "xr.focus_target" => {
+                OperationKind::FocusTarget => {
                     let target = attribute(child, "target")?;
                     self.focus_targets.insert(target.into());
                     initial_focus = Some(target.into());
                 }
-                "xr.split_fill" => {}
-                "xr.bind" | "xr.instance_link" if is_instance => {}
-                "xr.bind" if child.attribute("name") == Some("clipboard-text") => {}
-                "xr.state_select" => {
+                OperationKind::SplitFill => {}
+                OperationKind::Bind | OperationKind::InstanceLink if is_instance => {}
+                OperationKind::Bind if child.attribute("name") == Some("clipboard-text") => {}
+                OperationKind::StateSelect => {
                     if self
                         .analysis
                         .visual_state_selectors
@@ -1504,7 +1515,7 @@ impl<'m> Loader<'m> {
                         render_selector = Some(self.state_selector(child, result)?);
                     }
                 }
-                "xr.state_set" => {
+                OperationKind::StateSet => {
                     let name = property_name(child)?;
                     read_only_bindings.insert(name);
                     state_bindings
@@ -1512,13 +1523,13 @@ impl<'m> Loader<'m> {
                         .or_default()
                         .push(self.state_case(child)?);
                 }
-                "xr.instance_state" => {}
-                "xr.scroll_target" => {
+                OperationKind::InstanceState => {}
+                OperationKind::ScrollTarget => {
                     let target = attribute(child, "target")?.to_owned();
                     self.viewport_targets.insert(target.clone());
                     scroll_target = Some(target);
                 }
-                "xr.bind" | "xr.control_link"
+                OperationKind::Bind | OperationKind::ControlLink
                     if child
                         .attribute("name")
                         .and_then(viewport::offset_axis)
@@ -1527,7 +1538,7 @@ impl<'m> Loader<'m> {
                     let axis = viewport::offset_axis(attribute(child, "name")?)
                         .ok_or_else(|| invalid(child, "invalid viewport axis"))?;
                     let input = operand(child, 0)?;
-                    let offset = if child.name() == "xr.bind" {
+                    let offset = if child.kind() == OperationKind::Bind {
                         viewport::Offset::Binding {
                             expression: self.visual_binding(child)?,
                             initial: child.attribute("initial") == Some("true"),
@@ -1538,25 +1549,25 @@ impl<'m> Loader<'m> {
                     self.viewport_targets.insert(key.into());
                     offsets.push((axis, offset));
                 }
-                "xr.bind" if child.attribute("name") == Some("row-key-field") => {}
-                "xr.bind"
+                OperationKind::Bind if child.attribute("name") == Some("row-key-field") => {}
+                OperationKind::Bind
                     if child.attribute("name") == Some("row-visible-field")
                         && visible_field.is_some() => {}
-                "xr.bind"
+                OperationKind::Bind
                     if child.attribute("name") == Some("row-height-field")
                         && height_field.is_some() => {}
-                "xr.bind" if child.attribute("name") == Some("section-field") => {}
-                "xr.bind" if child.attribute("name") == Some("typeahead-field") => {}
-                "xr.bind"
+                OperationKind::Bind if child.attribute("name") == Some("section-field") => {}
+                OperationKind::Bind if child.attribute("name") == Some("typeahead-field") => {}
+                OperationKind::Bind
                     if table.is_some()
                         && matches!(
                             child.attribute("name"),
                             Some("model" | "row-header-field")
                         ) => {}
-                "xr.bind"
+                OperationKind::Bind
                     if op.item_kind() == Some(ItemKind::TableColumn)
                         && child.attribute("name") == Some("field") => {}
-                "xr.bind" | "xr.layout_bind" => {
+                OperationKind::Bind | OperationKind::LayoutBind => {
                     let name = property_name(child)?;
                     if name == "exclusive"
                         && matches!(
@@ -1568,7 +1579,7 @@ impl<'m> Loader<'m> {
                             operand(child, 0)?
                                 .defining_operation()
                                 .is_some_and(|literal| {
-                                    literal.name() == "xr.literal"
+                                    literal.kind() == OperationKind::Literal
                                         && literal.attribute("value") == Some("false")
                                 });
                     }
@@ -1584,8 +1595,7 @@ impl<'m> Loader<'m> {
                     let expression = self.visual_binding(child)?;
                     let vector_path = match expression.as_ref() {
                         Expression::Literal(Value::String(commands))
-                            if self.use_visual_plan
-                                && child.attribute("xr.precompiled_path") == Some("true") =>
+                            if self.use_visual_plan && child.has_precompiled_path() =>
                         {
                             self.assets.paths.get(commands).cloned()
                         }
@@ -1599,25 +1609,22 @@ impl<'m> Loader<'m> {
                         expression,
                         prepared_literal: false,
                         paint_only: self.use_visual_plan
-                            && matches!(
-                                child.attribute("xr.update_effect"),
-                                Some("paint" | "accessibility")
-                            ),
+                            && child.update_effect().can_reuse_layout(),
                         vector_path,
                     });
                 }
-                "xr.control_link" => {
+                OperationKind::ControlLink => {
                     let name = property_name(child)?;
                     links.insert(name, reference(child, operand(child, 0)?)?);
                 }
-                "xr.row_link" => {
+                OperationKind::RowLink => {
                     let name = property_name(child)?;
                     row_links.insert(name, self.row_field(child, operand(child, 0)?)?);
                 }
-                "xr.animate" => {
+                OperationKind::Animate => {
                     animations.push((property_name(child)?, self.animation(child)?));
                 }
-                "xr.state_timing" => {
+                OperationKind::StateTiming => {
                     let case = StateCaseRef::from_operation(child)
                         .map_err(|error| invalid(child, error))?;
                     state_timings
@@ -1630,13 +1637,12 @@ impl<'m> Loader<'m> {
                             animation: self.animation(child)?,
                         });
                 }
-                "xr.show_if" => {
-                    static_hidden |=
-                        self.use_visual_plan && child.attribute("xr.static_hidden") == Some("true");
+                OperationKind::ShowIf => {
+                    static_hidden |= self.use_visual_plan && child.is_statically_hidden();
                     conditions.push(self.visual_binding(child)?);
                 }
-                "xr.end" | "xr.repeat" => {}
-                _ if child.result_count() != 0 => {}
+                OperationKind::End | OperationKind::Repeat => {}
+                kind if kind.is_expression() => {}
                 _ => return Err(unsupported(child, child.name())),
             }
         }
@@ -1719,8 +1725,7 @@ impl<'m> Loader<'m> {
                     "x" | "y" | "width" | "height" | "z" | "visible" | "opacity"
                 ) && binding.expression.fixed_literal().is_some()
             });
-        let static_subtree =
-            self.use_visual_plan && op.attribute("xr.static_subtree") == Some("true");
+        let static_subtree = self.use_visual_plan && op.is_static_subtree();
         let literal_properties =
             if state_bindings.is_empty() && controls.is_empty() && !static_subtree {
                 prepare_literal_properties(&visual, &mut bindings)
@@ -1734,7 +1739,7 @@ impl<'m> Loader<'m> {
                     && child.has_scene_loaders
             });
         let click_handler = op.children().find(|child| {
-            child.name() == "xr.handler" && child.attribute("name") == Some("clicked")
+            child.kind() == OperationKind::Handler && child.attribute("name") == Some("clicked")
         });
         let action_source = if op.item_kind() == Some(ItemKind::Button) || click_handler.is_some() {
             trace_location(op).map(|element| {
@@ -1801,12 +1806,8 @@ impl<'m> Loader<'m> {
             visual,
             grid_plan: scene_plan.grid.map(Arc::from),
             paint_plan: scene_plan.paint_order.map(Arc::from),
-            static_subtree: static_subtree.then(|| {
-                static_cache(
-                    op.integer_attribute("xr.static_subtree_group"),
-                    &self.assets.subtrees,
-                )
-            }),
+            static_subtree: static_subtree
+                .then(|| static_cache(op.static_subtree_group(), &self.assets.subtrees)),
             fixed_instance_placement,
             literal_properties,
             static_hidden,
@@ -1847,7 +1848,9 @@ impl<'m> Loader<'m> {
         }
         let model = op
             .children()
-            .find(|child| child.name() == "xr.bind" && child.attribute("name") == Some("model"))
+            .find(|child| {
+                child.kind() == OperationKind::Bind && child.attribute("name") == Some("model")
+            })
             .map(|binding| self.visual_binding(binding))
             .transpose()?;
         let label = xrack_mlir::record_role(op, "text-role")
@@ -1878,7 +1881,7 @@ impl<'m> Loader<'m> {
             xrack_mlir::record_field_path(value).map_err(|error| invalid(op, error))?;
         let parameter = base
             .defining_operation()
-            .filter(|operation| operation.name() == "xr.param")
+            .filter(|operation| operation.kind() == OperationKind::Param)
             .ok_or_else(|| unsupported(op, "row link target"))?;
         if !matches!(
             value_kind(op, base)?,
@@ -2048,9 +2051,9 @@ impl<'m> Loader<'m> {
                 .collect::<Result<_>>()
         };
         let spelling = || attribute(op, "value");
-        let expression = match op.name() {
-            "xr.literal" => Expression::Literal(literal(op, &ty, spelling()?)?),
-            "xr.read" => {
+        let expression = match op.kind() {
+            OperationKind::Literal => Expression::Literal(literal(op, &ty, spelling()?)?),
+            OperationKind::Read => {
                 let member = member(op, "value")?;
                 if member.owner == "root"
                     && member.name != "check-state"
@@ -2061,7 +2064,7 @@ impl<'m> Loader<'m> {
                     Expression::Read(member)
                 }
             }
-            "xr.scene_view_query" => {
+            OperationKind::SceneViewQuery => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
                 let method = spelling()?;
@@ -2075,25 +2078,25 @@ impl<'m> Loader<'m> {
                 }
                 Expression::SceneViewQuery(target, method.into(), arguments(self)?)
             }
-            "xr.camera_2d_query" => {
+            OperationKind::Camera2DQuery => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
                 self.camera_2d_targets.insert(target.clone());
                 Expression::Camera2DQuery(target, spelling()? == "map-to-world", arguments(self)?)
             }
-            "xr.trigger_3d_read" => {
+            OperationKind::Trigger3DRead => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
                 self.physics_body_targets.insert(target.clone());
                 Expression::Trigger3DRead(target, spelling()?.into())
             }
-            "xr.spatial_pose_query" => {
+            OperationKind::SpatialPoseQuery => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
                 self.spatial_pose_targets.insert(target.clone());
                 Expression::SpatialPoseQuery(target, spelling()?.into(), arguments(self)?)
             }
-            "xr.geometry_read" => {
+            OperationKind::GeometryRead => {
                 let target = attribute(op, "owner")?.to_owned();
                 let name = spelling()?;
                 self.geometry_targets.insert(target.clone());
@@ -2129,7 +2132,7 @@ impl<'m> Loader<'m> {
                     Expression::GeometryRead(target, metric)
                 }
             }
-            "xr.viewport_read" | "xr.flick_motion_read" => {
+            OperationKind::ViewportRead | OperationKind::FlickMotionRead => {
                 let target = attribute(op, "owner")?.to_owned();
                 let name = spelling()?;
                 let metric = viewport::Metric::parse(name)
@@ -2137,11 +2140,13 @@ impl<'m> Loader<'m> {
                 self.viewport_targets.insert(target.clone());
                 Expression::ViewportRead(target, metric)
             }
-            "xr.check_group_read" => {
+            OperationKind::CheckGroupRead => {
                 Expression::Read(Member::new(attribute(op, "owner")?, "check-state"))
             }
-            "xr.action_group_read" => Expression::ActionGroupRead(attribute(op, "owner")?.into()),
-            "xr.mesh_loader_read" => Expression::MeshLoaderRead(
+            OperationKind::ActionGroupRead => {
+                Expression::ActionGroupRead(attribute(op, "owner")?.into())
+            }
+            OperationKind::MeshLoaderRead => Expression::MeshLoaderRead(
                 attribute(op, "owner")?.into(),
                 spelling()?.into(),
                 if op.operand_count() == 0 {
@@ -2150,104 +2155,112 @@ impl<'m> Loader<'m> {
                     Some(scene_mount(self, 0)?)
                 },
             ),
-            "xr.native_dialog_read" => {
+            OperationKind::NativeDialogRead => {
                 let name = spelling()?;
                 let field = native_dialog::Read::parse(name).ok_or_else(|| {
                     invalid(op, format_args!("unknown native dialog field {name}"))
                 })?;
                 Expression::NativeDialogRead(attribute(op, "owner")?.into(), field)
             }
-            "xr.window_read" => {
+            OperationKind::WindowRead => {
                 let name = spelling()?;
                 let metric = runtime::WindowMetric::parse(name)
                     .ok_or_else(|| invalid(op, format_args!("unknown window metric {name}")))?;
                 Expression::WindowRead(metric)
             }
-            "xr.window_geometry_read" => Expression::WindowGeometryRead(
+            OperationKind::WindowGeometryRead => Expression::WindowGeometryRead(
                 runtime::WindowGeometryProperty::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown native window geometry property"))?,
             ),
-            "xr.window_application_state" => Expression::WindowApplicationState,
-            "xr.swipe_read" | "xr.scale_rotate_read" => {
+            OperationKind::WindowApplicationState => Expression::WindowApplicationState,
+            OperationKind::SwipeRead | OperationKind::ScaleRotateRead => {
                 let name = spelling()?;
-                let read = gesture::Metric::parse(op.name(), name)
+                let read = gesture::Metric::parse(op.kind(), name)
                     .ok_or_else(|| invalid(op, format_args!("unknown gesture metric {name}")))?;
                 Expression::GestureRead(attribute(op, "owner")?.into(), read)
             }
-            "xr.hover_read" => {
+            OperationKind::HoverRead => {
                 let name = spelling()?;
                 let read = pointer::HoverRead::parse(name)
                     .ok_or_else(|| invalid(op, format_args!("unknown hover property {name}")))?;
                 Expression::HoverRead(attribute(op, "owner")?.into(), read)
             }
-            "xr.touch_area_read" => {
+            OperationKind::TouchAreaRead => {
                 let name = spelling()?;
                 let read = pointer::Read::parse(name)
                     .ok_or_else(|| invalid(op, format_args!("unknown pointer property {name}")))?;
                 Expression::PointerRead(attribute(op, "owner")?.into(), read)
             }
-            "xr.text_command_available" => {
+            OperationKind::TextCommandAvailable => {
                 let member = member(op, "value")?;
                 self.focus_targets.insert(member.owner.clone());
                 self.text_command_targets.insert(member.owner.clone());
                 Expression::TextCommandAvailable(member)
             }
-            "xr.text_selection_read" => {
+            OperationKind::TextSelectionRead => {
                 let member = member(op, "value")?;
                 self.focus_targets.insert(member.owner.clone());
                 self.text_selection_targets.insert(member.owner.clone());
                 Expression::TextSelectionRead(member)
             }
-            "xr.focus_read" => {
+            OperationKind::FocusRead => {
                 let owner = attribute(op, "owner")?;
                 self.focus_targets.insert(owner.into());
                 Expression::FocusRead(owner.into(), spelling()? == "focus-within")
             }
-            "xr.area_2d_read" => {
+            OperationKind::Area2DRead => {
                 let target = attribute(op, "owner")?;
                 self.area_2d_targets.insert(target.into());
                 Expression::Area2DRead(target.into(), spelling()?.into())
             }
-            "xr.game_action_read" => {
+            OperationKind::GameActionRead => {
                 let owner = attribute(op, "owner")?;
                 self.focus_targets.insert(owner.into());
                 Expression::GameActionRead(owner.into(), spelling()?.into(), arguments(self)?)
             }
-            "xr.game_clock_read" => Expression::GameClockTick(attribute(op, "owner")?.to_owned()),
-            "xr.combo_popup_read" => {
+            OperationKind::GameClockRead => {
+                Expression::GameClockTick(attribute(op, "owner")?.to_owned())
+            }
+            OperationKind::ComboPopupRead => {
                 let owner = attribute(op, "owner")?;
                 self.combo_popup_targets.insert(owner.into());
                 Expression::ComboPopupRead(owner.into(), spelling()? == "popup-open")
             }
-            "xr.button_pressed" => {
+            OperationKind::ButtonPressed => {
                 let owner = attribute(op, "owner")?;
                 self.button_press_targets.insert(owner.into());
                 Expression::ButtonPressed(owner.into())
             }
-            "xr.button_checked" => Expression::ButtonChecked(attribute(op, "owner")?.into()),
-            "xr.radio_checked" => Expression::RadioChecked {
+            OperationKind::ButtonChecked => {
+                Expression::ButtonChecked(attribute(op, "owner")?.into())
+            }
+            OperationKind::RadioChecked => Expression::RadioChecked {
                 target: attribute(op, "owner")?.into(),
                 group: spelling()?.into(),
             },
-            "xr.navigation_count" => Expression::NavigationCount(attribute(op, "owner")?.into()),
-            "xr.navigation_index" => Expression::NavigationIndex(attribute(op, "owner")?.into()),
-            "xr.navigation_active" => Expression::NavigationActive {
+            OperationKind::NavigationCount => {
+                Expression::NavigationCount(attribute(op, "owner")?.into())
+            }
+            OperationKind::NavigationIndex => {
+                Expression::NavigationIndex(attribute(op, "owner")?.into())
+            }
+            OperationKind::NavigationActive => Expression::NavigationActive {
                 target: attribute(op, "owner")?.into(),
                 group: spelling()?.into(),
             },
-            "xr.toggle_state_read" => Expression::ToggleStateRead(member(op, "value")?),
-            "xr.numeric_value_read" => Expression::NumericValueRead(member(op, "value")?),
-            "xr.combo_state_read" => {
+            OperationKind::ToggleStateRead => Expression::ToggleStateRead(member(op, "value")?),
+            OperationKind::NumericValueRead => Expression::NumericValueRead(member(op, "value")?),
+            OperationKind::ComboStateRead => {
                 let fallback = default_value(&self.records, &value_kind(op, value)?)
                     .map_err(|error| invalid(op, error))?;
                 Expression::ComboStateRead(member(op, "value")?, fallback)
             }
-            "xr.range_position_read" => {
+            OperationKind::RangePositionRead => {
                 let member = member(op, "value")?;
                 self.range_position_targets.insert(member.owner.clone());
                 Expression::RangePositionRead(member)
             }
-            "xr.dynamic_action" | "xr.dynamic_read" => Expression::Dynamic(
+            OperationKind::DynamicAction | OperationKind::DynamicRead => Expression::Dynamic(
                 attribute(op, "owner")?.into(),
                 attribute(op, "value")?
                     .split(':')
@@ -2257,37 +2270,37 @@ impl<'m> Loader<'m> {
                     .map(|index| argument(self, index))
                     .collect::<Result<_>>()?,
             ),
-            "xr.loader_external_status" => {
+            OperationKind::LoaderExternalStatus => {
                 Expression::LoaderExternalStatus(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.loader_mounted" => {
+            OperationKind::LoaderMounted => {
                 Expression::LoaderMounted(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.loader_external_scene"
-            | "xr.loader_scene"
-            | "xr.loader_3d_external_scene"
-            | "xr.loader_3d_scene" => {
+            OperationKind::LoaderExternalScene
+            | OperationKind::LoaderScene
+            | OperationKind::Loader3DExternalScene
+            | OperationKind::Loader3DScene => {
                 let owner = attribute(op, "owner")?.into();
                 let source = argument(self, 0)?;
                 let placement = if matches!(
-                    op.name(),
-                    "xr.loader_3d_external_scene" | "xr.loader_3d_scene"
+                    op.kind(),
+                    OperationKind::Loader3DExternalScene | OperationKind::Loader3DScene
                 ) {
                     Some(scene_mount(self, 1)?)
                 } else {
                     None
                 };
-                match op.name() {
-                    "xr.loader_external_scene" | "xr.loader_3d_external_scene" => {
+                match op.kind() {
+                    OperationKind::LoaderExternalScene | OperationKind::Loader3DExternalScene => {
                         Expression::LoaderExternalScene(owner, source, placement)
                     }
                     _ => Expression::LoaderScene(owner, source, placement),
                 }
             }
-            "xr.loader_3d_progress" => {
+            OperationKind::Loader3DProgress => {
                 Expression::Loader3DProgress(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.repeater_3d_scene" => Expression::Repeater3DScene(
+            OperationKind::Repeater3DScene => Expression::Repeater3DScene(
                 attribute(op, "owner")?.into(),
                 if op.operand_count() == 0 {
                     None
@@ -2295,34 +2308,36 @@ impl<'m> Loader<'m> {
                     Some(scene_mount(self, 0)?)
                 },
             ),
-            "xr.stack_read" => Expression::StackRead(
+            OperationKind::StackRead => Expression::StackRead(
                 attribute(op, "owner")?.into(),
                 StackRead::from_operation(op).map_err(|error| invalid(op, error))?,
             ),
-            "xr.split_state_read" => Expression::SplitSave(attribute(op, "owner")?.into()),
-            "xr.split_resizing" => Expression::SplitResizing(attribute(op, "owner")?.into()),
-            "xr.tree_query" => {
+            OperationKind::SplitStateRead => Expression::SplitSave(attribute(op, "owner")?.into()),
+            OperationKind::SplitResizing => {
+                Expression::SplitResizing(attribute(op, "owner")?.into())
+            }
+            OperationKind::TreeQuery => {
                 let method = spelling()?;
                 let query = tree::Query::parse(method).ok_or_else(|| unsupported(op, method))?;
                 Expression::TreeQuery(attribute(op, "owner")?.into(), query, argument(self, 0)?)
             }
-            "xr.tree_selection_keys" | "xr.list_selection_keys" => {
+            OperationKind::TreeSelectionKeys | OperationKind::ListSelectionKeys => {
                 Expression::SelectionKeys(attribute(op, "owner")?.into())
             }
-            "xr.list_selection_read" => {
+            OperationKind::ListSelectionRead => {
                 Expression::ListSelectionRead(attribute(op, "owner")?.into())
             }
-            "xr.list_row_selected" => {
+            OperationKind::ListRowSelected => {
                 Expression::ListRowSelected(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.view_count" => Expression::ViewCount {
+            OperationKind::ViewCount => Expression::ViewCount {
                 owner: attribute(op, "owner")?.into(),
                 source: spelling()? == "source-row-count",
             },
-            "xr.view_index" if spelling()? == "view-index-for-key" => {
+            OperationKind::ViewIndex if spelling()? == "view-index-for-key" => {
                 Expression::ViewIndexForKey(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.view_index" => {
+            OperationKind::ViewIndex => {
                 let method = spelling()?;
                 let direction = runtime::ViewIndex::parse(method).ok_or_else(|| {
                     invalid(op, format_args!("unknown view index query {method}"))
@@ -2333,14 +2348,13 @@ impl<'m> Loader<'m> {
                     direction,
                 )
             }
-            "xr.table_selection_read" | "xr.table_sort_read" | "xr.table_history_read" => {
-                Expression::TableRead(
-                    attribute(op, "owner")?.into(),
-                    xrack_mlir::TableRead::from_operation(op)
-                        .map_err(|error| invalid(op, error))?,
-                )
-            }
-            "xr.scroll_control_read" => {
+            OperationKind::TableSelectionRead
+            | OperationKind::TableSortRead
+            | OperationKind::TableHistoryRead => Expression::TableRead(
+                attribute(op, "owner")?.into(),
+                xrack_mlir::TableRead::from_operation(op).map_err(|error| invalid(op, error))?,
+            ),
+            OperationKind::ScrollControlRead => {
                 let member = member(op, "value")?;
                 if matches!(
                     member.name.as_str(),
@@ -2350,50 +2364,58 @@ impl<'m> Loader<'m> {
                 }
                 Expression::ScrollControlRead(member)
             }
-            "xr.instance_table_url" => Expression::Literal(Value::InstanceTable3D(
+            OperationKind::InstanceTableUrl => Expression::Literal(Value::InstanceTable3D(
                 self.assets
                     .instance_tables
                     .get(spelling()?)
                     .cloned()
                     .ok_or_else(|| invalid(op, "unresolved instance table"))?,
             )),
-            "xr.particle_shape_url" => Expression::Literal(Value::String(spelling()?.to_owned())),
-            "xr.text_file" => Expression::Literal(Value::String(attribute(op, "contents")?.into())),
-            "xr.material_shader_url" => Expression::Literal(Value::String(
+            OperationKind::ParticleShapeUrl => {
+                Expression::Literal(Value::String(spelling()?.to_owned()))
+            }
+            OperationKind::TextFile => {
+                Expression::Literal(Value::String(attribute(op, "contents")?.into()))
+            }
+            OperationKind::MaterialShaderUrl => Expression::Literal(Value::String(
                 runtime::material_shader::resource_key(spelling()?),
             )),
-            "xr.sky_shader_url" => Expression::Literal(Value::String(spelling()?.to_owned())),
-            "xr.shader_url" => Expression::Literal(Value::String(
+            OperationKind::SkyShaderUrl => {
+                Expression::Literal(Value::String(spelling()?.to_owned()))
+            }
+            OperationKind::ShaderUrl => Expression::Literal(Value::String(
                 self.assets
                     .effects
                     .get(spelling()?)
                     .ok_or_else(|| invalid(op, "unresolved scene effect shader"))?
                     .to_string(),
             )),
-            "xr.texture_url" | "xr.texture_mip_url" => {
+            OperationKind::TextureUrl | OperationKind::TextureMipUrl => {
                 let mipmaps =
-                    xrack_syntax::texture_source::TextureMipmaps::from_operation(op.name())
+                    xrack_syntax::texture_source::TextureMipmaps::from_operation_kind(op.kind())
                         .ok_or_else(|| invalid(op, "invalid texture URL operation"))?;
                 Expression::Literal(Value::String(runtime::scene3d::texture_resource_key(
                     spelling()?,
                     mipmaps,
                 )))
             }
-            "xr.environment_url" => Expression::Literal(Value::String(
+            OperationKind::EnvironmentUrl => Expression::Literal(Value::String(
                 runtime::scene3d::environment_resource_key(spelling()?),
             )),
-            "xr.mesh_url"
-            | "xr.mesh_lod_url"
-            | "xr.mesh_lightmap_url"
-            | "xr.mesh_lod_lightmap_url" => {
-                let options = runtime::scene3d::MeshImportOptions::from_operation(op.name())
-                    .ok_or_else(|| invalid(op, format_args!("invalid mesh import operation")))?;
+            OperationKind::MeshUrl
+            | OperationKind::MeshLodUrl
+            | OperationKind::MeshLightmapUrl
+            | OperationKind::MeshLodLightmapUrl => {
+                let options = runtime::scene3d::MeshImportOptions::from_operation_kind(op.kind())
+                    .ok_or_else(|| {
+                    invalid(op, format_args!("invalid mesh import operation"))
+                })?;
                 Expression::Literal(Value::String(runtime::scene3d::mesh_resource_key(
                     spelling()?,
                     options,
                 )))
             }
-            "xr.image_url" => {
+            OperationKind::ImageUrl => {
                 let url = spelling()?;
                 let image = if url.is_empty() {
                     ImageAsset::default()
@@ -2406,7 +2428,7 @@ impl<'m> Loader<'m> {
                 };
                 Expression::Literal(Value::ImageAsset(image))
             }
-            "xr.image_dimension" => {
+            OperationKind::ImageDimension => {
                 let axis = match spelling()? {
                     "width" => 0,
                     "height" => 1,
@@ -2414,17 +2436,17 @@ impl<'m> Loader<'m> {
                 };
                 Expression::ImageDimension(argument(self, 0)?, axis)
             }
-            "xr.media_read" => Expression::MediaRead(member(op, "value")?),
-            "xr.text_accepts" => Expression::TextAccepts(attribute(op, "owner")?.into()),
-            "xr.text_validity" => Expression::TextValidity(attribute(op, "owner")?.into()),
-            "xr.image_playback_read" => Expression::ImagePlaybackRead(member(op, "value")?),
-            "xr.nine_slice" => {
+            OperationKind::MediaRead => Expression::MediaRead(member(op, "value")?),
+            OperationKind::TextAccepts => Expression::TextAccepts(attribute(op, "owner")?.into()),
+            OperationKind::TextValidity => Expression::TextValidity(attribute(op, "owner")?.into()),
+            OperationKind::ImagePlaybackRead => Expression::ImagePlaybackRead(member(op, "value")?),
+            OperationKind::NineSlice => {
                 let edges =
                     xrack_resources::nine_slice_edges(op).map_err(|error| invalid(op, error))?;
                 Expression::NineSlice(argument(self, 0)?, edges)
             }
-            "xr.local" | "xr.loop_param" => {
-                let name = if op.name() == "xr.local" {
+            OperationKind::Local | OperationKind::LoopParam => {
+                let name = if op.kind() == OperationKind::Local {
                     attribute(op, "name")?
                 } else {
                     spelling()?
@@ -2436,7 +2458,7 @@ impl<'m> Loader<'m> {
                         .ok_or_else(|| invalid(op, format_args!("unknown loop binding {name}")))?,
                 )
             }
-            "xr.param" => {
+            OperationKind::Param => {
                 let name = spelling()?;
                 if let Some(index) = parameters
                     .iter()
@@ -2469,7 +2491,7 @@ impl<'m> Loader<'m> {
                     return Err(invalid(op, format_args!("unknown parameter {name}")));
                 }
             }
-            "xr.unary" => {
+            OperationKind::Unary => {
                 let operator =
                     UnaryOperator::from_operation(op).map_err(|error| invalid(op, error))?;
                 let input = argument(self, 0)?;
@@ -2478,7 +2500,7 @@ impl<'m> Loader<'m> {
                 }
                 Expression::Unary(operator, input)
             }
-            "xr.concat" => {
+            OperationKind::Concat => {
                 let parts = (0..op.operand_count())
                     .map(|index| {
                         let input = argument(self, index)?;
@@ -2492,12 +2514,12 @@ impl<'m> Loader<'m> {
                     .collect::<Result<Vec<_>>>()?;
                 Expression::Concat(parts)
             }
-            "xr.binary" => Expression::Binary(
+            OperationKind::Binary => Expression::Binary(
                 BinaryOperator::from_operation(op).map_err(|error| invalid(op, error))?,
                 argument(self, 0)?,
                 argument(self, 1)?,
             ),
-            "xr.enum_parameter" => {
+            OperationKind::EnumParameter => {
                 let name = spelling()?;
                 let index = self
                     .enum_bindings
@@ -2506,7 +2528,7 @@ impl<'m> Loader<'m> {
                     .ok_or_else(|| invalid(op, format_args!("unknown enum binding {name}")))?;
                 Expression::Param(parameters.len() + index)
             }
-            "xr.enum_construct" => {
+            OperationKind::EnumConstruct => {
                 let Type::Record(name) = ty else {
                     return Err(invalid(op, "expected enum result"));
                 };
@@ -2532,7 +2554,7 @@ impl<'m> Loader<'m> {
                     base: None,
                 }
             }
-            "xr.enum_match" => {
+            OperationKind::EnumMatch => {
                 let subject = operand(op, 0)?;
                 let Type::Record(name) = value_type(op, subject)? else {
                     return Err(invalid(op, "expected enum scrutinee"));
@@ -2542,20 +2564,27 @@ impl<'m> Loader<'m> {
                     .get(name.as_ref())
                     .ok_or_else(|| invalid(op, "unknown enum schema"))?;
                 let mut cases = Vec::new();
-                for case in op.children().filter(|op| op.name() == "xr.enum_case") {
+                for case in op
+                    .children()
+                    .filter(|op| op.kind() == OperationKind::EnumCase)
+                {
                     let ordinal = case
                         .integer_attribute("ordinal")
                         .and_then(|tag| usize::try_from(tag).ok())
                         .ok_or_else(|| invalid(case, "invalid enum case ordinal"))?;
-                    let fields = schema
+                    let variant = schema
                         .variants
                         .get(ordinal)
                         .ok_or_else(|| invalid(case, "unknown enum case variant"))?;
                     let scope = attribute(case, "name")?;
-                    let names: Vec<_> = fields.iter().map(|field| field.name.clone()).collect();
+                    let names: Vec<_> = variant
+                        .fields
+                        .iter()
+                        .map(|field| field.name.clone())
+                        .collect();
                     let result = case
                         .children()
-                        .find(|child| child.name() == "xr.enum_result")
+                        .find(|child| child.kind() == OperationKind::EnumResult)
                         .ok_or_else(|| invalid(case, "missing enum case result"))?;
                     cases.push((names, result, scope));
                 }
@@ -2580,85 +2609,87 @@ impl<'m> Loader<'m> {
                     cases,
                 }
             }
-            "xr.match_enum" => Expression::MatchEnum(
+            OperationKind::MatchEnum => Expression::MatchEnum(
                 argument(self, 0)?,
                 (1..op.operand_count())
                     .map(|index| argument(self, index))
                     .collect::<Result<_>>()?,
             ),
-            "xr.select" => {
+            OperationKind::Select => {
                 Expression::Select(argument(self, 0)?, argument(self, 1)?, argument(self, 2)?)
             }
-            "xr.cast" | "xr.to_ratio" => Expression::Cast(argument(self, 0)?),
-            "xr.math_function" => {
+            OperationKind::Cast | OperationKind::ToRatio => Expression::Cast(argument(self, 0)?),
+            OperationKind::MathFunction => {
                 let kind = MathFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown math function"))?;
                 Expression::MathFunction(kind, arguments(self)?)
             }
-            "xr.physics_function" => {
+            OperationKind::PhysicsFunction => {
                 let kind = PhysicsFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown physics function"))?;
                 Expression::PhysicsFunction(kind, arguments(self)?)
             }
-            "xr.geometry_function" => {
+            OperationKind::GeometryFunction => {
                 let kind = GeometryFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown geometry function"))?;
                 Expression::GeometryFunction(kind, arguments(self)?)
             }
-            "xr.string_split" => {
+            OperationKind::StringSplit => {
                 Expression::StringFunction(StringFunction::Split, arguments(self)?)
             }
-            "xr.string_join" => Expression::StringFunction(StringFunction::Join, arguments(self)?),
-            "xr.string_function" => {
+            OperationKind::StringJoin => {
+                Expression::StringFunction(StringFunction::Join, arguments(self)?)
+            }
+            OperationKind::StringFunction => {
                 let kind = StringFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown string function"))?;
                 Expression::StringFunction(kind, arguments(self)?)
             }
-            "xr.scene_measure_path" => {
+            OperationKind::SceneMeasurePath => {
                 Expression::SceneMeasurePath(argument(self, 0)?, argument(self, 1)?)
             }
-            "xr.model_filter" | "xr.model_lookup" | "xr.model_sort_by" => {
-                Expression::ModelProjection {
-                    model: argument(self, 0)?,
-                    field: spelling()?.split('.').map(str::to_owned).collect(),
-                    option: argument(self, 1)?,
-                    filter: op.name() != "xr.model_sort_by",
-                    exact: op.name() == "xr.model_lookup",
-                }
-            }
-            "xr.model_count" => Expression::ModelCount(argument(self, 0)?),
-            "xr.model_is_empty" => Expression::ModelIsEmpty(argument(self, 0)?),
-            "xr.model_at" => {
+            OperationKind::ModelFilter
+            | OperationKind::ModelLookup
+            | OperationKind::ModelSortBy => Expression::ModelProjection {
+                model: argument(self, 0)?,
+                field: spelling()?.split('.').map(str::to_owned).collect(),
+                option: argument(self, 1)?,
+                filter: op.kind() != OperationKind::ModelSortBy,
+                exact: op.kind() == OperationKind::ModelLookup,
+            },
+            OperationKind::ModelCount => Expression::ModelCount(argument(self, 0)?),
+            OperationKind::ModelIsEmpty => Expression::ModelIsEmpty(argument(self, 0)?),
+            OperationKind::ModelAt => {
                 Expression::ModelAt(argument(self, 0)?, argument(self, 1)?, argument(self, 2)?)
             }
-            "xr.model_sum_prefix" => Expression::ModelSumPrefix {
+            OperationKind::ModelSumPrefix => Expression::ModelSumPrefix {
                 model: argument(self, 0)?,
                 field: ModelNumberField::parse(spelling()?),
                 end: argument(self, 1)?,
                 sign: argument(self, 2)?,
             },
-            "xr.model_numeric_bound" => Expression::ModelNumericBound {
+            OperationKind::ModelNumericBound => Expression::ModelNumericBound {
                 model: argument(self, 0)?,
                 field: ModelNumberField::parse(spelling()?),
                 fallback: argument(self, 1)?,
                 upper: argument(self, 2)?,
             },
-            "xr.model_nearest_index" => Expression::ModelNearestIndex(
+            OperationKind::ModelNearestIndex => Expression::ModelNearestIndex(
                 argument(self, 0)?,
                 ModelNumberField::parse(spelling()?),
                 argument(self, 1)?,
             ),
-            "xr.model_index_of" => Expression::ModelIndexOf(
+            OperationKind::ModelIndexOf => Expression::ModelIndexOf(
                 argument(self, 0)?,
                 spelling()?.split('.').map(str::to_owned).collect(),
                 argument(self, 1)?,
             ),
-            "xr.color_function" => {
+            OperationKind::ColorFunction => {
                 let kind = ColorFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown color function"))?;
                 Expression::ColorFunction(kind, arguments(self)?)
             }
-            "xr.source_directory" => {
+            OperationKind::SourceDirectory => {
                 let (source, absolute, web) =
                     xrack_resources::visual::canvas_source_paths(op, &self.assets.entry_file);
                 let directory = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
@@ -2668,26 +2699,30 @@ impl<'m> Loader<'m> {
                 };
                 Expression::Literal(Value::String(directory))
             }
-            "xr.locale" => Expression::Locale,
-            "xr.system_color_scheme"
-            | "xr.system_layout_direction"
-            | "xr.system_increased_contrast"
-            | "xr.system_reduce_motion" => Expression::SystemAppearance(
-                xrack_syntax::builtins::SystemAppearanceProperty::from_operation(op.name())
+            OperationKind::Locale => Expression::Locale,
+            OperationKind::SystemColorScheme
+            | OperationKind::SystemLayoutDirection
+            | OperationKind::SystemIncreasedContrast
+            | OperationKind::SystemReduceMotion => Expression::SystemAppearance(
+                xrack_syntax::builtins::SystemAppearanceProperty::from_operation_kind(op.kind())
                     .ok_or_else(|| invalid(op, "unknown system appearance operation"))?,
             ),
-            "xr.format_number" => Expression::FormatNumber(argument(self, 0)?, argument(self, 1)?),
-            "xr.parse_number" => Expression::ParseNumber(argument(self, 0)?, argument(self, 1)?),
-            "xr.format_fixed" => Expression::FormatFixed(
+            OperationKind::FormatNumber => {
+                Expression::FormatNumber(argument(self, 0)?, argument(self, 1)?)
+            }
+            OperationKind::ParseNumber => {
+                Expression::ParseNumber(argument(self, 0)?, argument(self, 1)?)
+            }
+            OperationKind::FormatFixed => Expression::FormatFixed(
                 argument(self, 0)?,
                 spelling()?
                     .parse::<usize>()
                     .map_err(|_| invalid(op, "invalid fixed precision"))?,
             ),
-            "xr.round" => Expression::Round(argument(self, 0)?),
-            "xr.stringify" => Expression::Stringify(argument(self, 0)?),
-            "xr.solid_brush" => Expression::SolidBrush(argument(self, 0)?),
-            "xr.linear_gradient" | "xr.radial_gradient" => {
+            OperationKind::Round => Expression::Round(argument(self, 0)?),
+            OperationKind::Stringify => Expression::Stringify(argument(self, 0)?),
+            OperationKind::SolidBrush => Expression::SolidBrush(argument(self, 0)?),
+            OperationKind::LinearGradient | OperationKind::RadialGradient => {
                 let GradientRef { angle, stops } =
                     GradientRef::from_operation(op).map_err(|error| invalid(op, error))?;
                 let angle = angle
@@ -2714,7 +2749,7 @@ impl<'m> Loader<'m> {
                     cache,
                 }
             }
-            "xr.state_select" => {
+            OperationKind::StateSelect => {
                 let conditions = arguments(self)?;
                 let index = self.selectors.len();
                 let owner = attribute(op, "owner")?;
@@ -2725,7 +2760,7 @@ impl<'m> Loader<'m> {
                 });
                 Expression::StateSelect(index)
             }
-            "xr.translate" => {
+            OperationKind::Translate => {
                 let translation =
                     TranslationRef::from_operation(op).map_err(|error| invalid(op, error))?;
                 Expression::Translate {
@@ -2739,14 +2774,14 @@ impl<'m> Loader<'m> {
                         .collect::<Result<_>>()?,
                 }
             }
-            "xr.markdown" => Expression::Literal(Value::StyledText(
+            OperationKind::Markdown => Expression::Literal(Value::StyledText(
                 self.assets
                     .markdown
                     .get(spelling()?)
                     .ok_or_else(|| invalid(op, "unresolved Markdown literal"))?
                     .clone(),
             )),
-            "xr.make_record" => {
+            OperationKind::MakeRecord => {
                 let Type::Record(name) = ty else {
                     return Err(invalid(op, "expected record result"));
                 };
@@ -2765,7 +2800,7 @@ impl<'m> Loader<'m> {
                     base: None,
                 }
             }
-            "xr.update_record" => {
+            OperationKind::UpdateRecord => {
                 let Type::Record(name) = ty else {
                     return Err(invalid(op, "expected record result"));
                 };
@@ -2783,102 +2818,112 @@ impl<'m> Loader<'m> {
                     base: Some(self.expression(update.base, parameters)?),
                 }
             }
-            "xr.default_record" => {
+            OperationKind::DefaultRecord => {
                 let Type::Record(name) = ty else {
                     return Err(invalid(op, "expected record result"));
                 };
                 Expression::Literal(self.default_record(op, name.into())?)
             }
-            "xr.record_array" => {
+            OperationKind::RecordArray => {
                 let Type::RecordList(name) = ty else {
                     return Err(invalid(op, "expected record list result"));
                 };
                 Expression::RecordArray(name.into(), arguments(self)?)
             }
-            "xr.get_field" => Expression::RecordField(argument(self, 0)?, spelling()?.to_owned()),
-            "xr.date_field"
-            | "xr.time_field"
-            | "xr.font_field"
-            | "xr.point2d_field"
-            | "xr.point3d_field"
-            | "xr.vector3d_field"
-            | "xr.transform3d_field"
-            | "xr.quaternion3d_field"
-            | "xr.rotation_track3d_field"
-            | "xr.hit3d_field"
-            | "xr.physics_contact3d_field"
-            | "xr.physics_hit3d_field"
-            | "xr.bounds3d_field"
-            | "xr.mesh_asset3d_field"
-            | "xr.mesh_node3d_field"
-            | "xr.mesh_material3d_field"
-            | "xr.bounds2d_field"
-            | "xr.viewray3d_field"
-            | "xr.projected_point3d_field"
-            | "xr.surface_anchor3d_field"
-            | "xr.render_stats3d_field"
-            | "xr.instance3d_field"
-            | "xr.instance_table3d_field"
-            | "xr.texture_data2d_field"
-            | "xr.texture_data3d_field"
-            | "xr.walk_result3d_field"
-            | "xr.vector2d_field"
-            | "xr.key_field"
-            | "xr.wheel_field"
-            | "xr.pointer_field"
-            | "xr.touch_point_field" => Expression::BuiltinField(
+            OperationKind::GetField => {
+                Expression::RecordField(argument(self, 0)?, spelling()?.to_owned())
+            }
+            OperationKind::DateField
+            | OperationKind::TimeField
+            | OperationKind::FontField
+            | OperationKind::Point2DField
+            | OperationKind::Point3DField
+            | OperationKind::Vector3DField
+            | OperationKind::Transform3DField
+            | OperationKind::Quaternion3DField
+            | OperationKind::RotationTrack3DField
+            | OperationKind::Hit3DField
+            | OperationKind::PhysicsContact3DField
+            | OperationKind::PhysicsHit3DField
+            | OperationKind::Bounds3DField
+            | OperationKind::MeshAsset3DField
+            | OperationKind::MeshNode3DField
+            | OperationKind::MeshMaterial3DField
+            | OperationKind::Bounds2DField
+            | OperationKind::ViewRay3DField
+            | OperationKind::ProjectedPoint3DField
+            | OperationKind::SurfaceAnchor3DField
+            | OperationKind::RenderStats3DField
+            | OperationKind::Instance3DField
+            | OperationKind::InstanceTable3DField
+            | OperationKind::TextureData2DField
+            | OperationKind::TextureData3DField
+            | OperationKind::WalkResult3DField
+            | OperationKind::Vector2DField
+            | OperationKind::KeyField
+            | OperationKind::WheelField
+            | OperationKind::PointerField
+            | OperationKind::TouchPointField => Expression::BuiltinField(
                 argument(self, 0)?,
                 BuiltinField::from_operation(op).map_err(|error| invalid(op, error))?,
             ),
-            "xr.walk_result3d" => {
+            OperationKind::WalkResult3D => {
                 Expression::MakeWalkResult3D([argument(self, 0)?, argument(self, 1)?])
             }
-            "xr.make_date" => {
+            OperationKind::MakeDate => {
                 Expression::MakeDate([argument(self, 0)?, argument(self, 1)?, argument(self, 2)?])
             }
-            "xr.date_is_valid" => Expression::DateIsValid(argument(self, 0)?),
-            "xr.date_weekday" => Expression::DateWeekday(argument(self, 0)?),
-            "xr.date_months" => Expression::DateMonths(argument(self, 0)?, argument(self, 1)?),
-            "xr.date_month_index" => Expression::DateMonthIndex(
+            OperationKind::DateIsValid => Expression::DateIsValid(argument(self, 0)?),
+            OperationKind::DateWeekday => Expression::DateWeekday(argument(self, 0)?),
+            OperationKind::DateMonths => {
+                Expression::DateMonths(argument(self, 0)?, argument(self, 1)?)
+            }
+            OperationKind::DateMonthIndex => Expression::DateMonthIndex(
                 argument(self, 0)?,
                 argument(self, 1)?,
                 argument(self, 2)?,
             ),
-            "xr.date_parse_iso" => Expression::DateParseIso(argument(self, 0)?, argument(self, 1)?),
-            "xr.date_is_selectable" => Expression::DateIsSelectable(arguments(self)?),
-            "xr.date_add_days" => {
+            OperationKind::DateParseIso => {
+                Expression::DateParseIso(argument(self, 0)?, argument(self, 1)?)
+            }
+            OperationKind::DateIsSelectable => Expression::DateIsSelectable(arguments(self)?),
+            OperationKind::DateAddDays => {
                 Expression::DateAddDays(argument(self, 0)?, argument(self, 1)?, argument(self, 2)?)
             }
-            "xr.date_add_months" => Expression::DateAddMonths(
+            OperationKind::DateAddMonths => Expression::DateAddMonths(
                 argument(self, 0)?,
                 argument(self, 1)?,
                 argument(self, 2)?,
             ),
-            "xr.time_parse_iso" => Expression::TimeParseIso(argument(self, 0)?, argument(self, 1)?),
-            "xr.time_is_valid_iso" => Expression::TimeIsValidIso(argument(self, 0)?),
-            "xr.time_format_iso" => {
+            OperationKind::TimeParseIso => {
+                Expression::TimeParseIso(argument(self, 0)?, argument(self, 1)?)
+            }
+            OperationKind::TimeIsValidIso => Expression::TimeIsValidIso(argument(self, 0)?),
+            OperationKind::TimeFormatIso => {
                 Expression::TimeFormatIso(argument(self, 0)?, argument(self, 1)?)
             }
-            "xr.time_in_range" => {
+            OperationKind::TimeInRange => {
                 Expression::TimeInRange(argument(self, 0)?, argument(self, 1)?, argument(self, 2)?)
             }
-            "xr.make_time" => {
+            OperationKind::MakeTime => {
                 Expression::MakeTime([argument(self, 0)?, argument(self, 1)?, argument(self, 2)?])
             }
-            "xr.make_font" => Expression::MakeFont([
+            OperationKind::MakeFont => Expression::MakeFont([
                 argument(self, 0)?,
                 argument(self, 1)?,
                 argument(self, 2)?,
                 argument(self, 3)?,
             ]),
-            "xr.pointer_buttons" => Expression::PointerButtons(arguments(self)?),
-            "xr.array" => Expression::Array(arguments(self)?),
-            "xr.int_array" => Expression::IntArray(arguments(self)?),
-            "xr.date_array" => Expression::DateArray(arguments(self)?),
-            "xr.hit3d_array" => Expression::Hit3DArray(arguments(self)?),
-            "xr.physics_contact3d_array" => Expression::PhysicsContact3DArray(arguments(self)?),
-            "xr.physics_hit3d_array" => Expression::PhysicsHit3DArray(arguments(self)?),
-            "xr.call" => Expression::Call(
+            OperationKind::PointerButtons => Expression::PointerButtons(arguments(self)?),
+            OperationKind::Array => Expression::Array(arguments(self)?),
+            OperationKind::IntArray => Expression::IntArray(arguments(self)?),
+            OperationKind::DateArray => Expression::DateArray(arguments(self)?),
+            OperationKind::Hit3DArray => Expression::Hit3DArray(arguments(self)?),
+            OperationKind::PhysicsContact3DArray => {
+                Expression::PhysicsContact3DArray(arguments(self)?)
+            }
+            OperationKind::PhysicsHit3DArray => Expression::PhysicsHit3DArray(arguments(self)?),
+            OperationKind::Call => Expression::Call(
                 member(op, "value")?,
                 arguments(self)?,
                 CallSite::from_operation(op),
@@ -2931,7 +2976,7 @@ pub(super) fn default_value(
             let fields = schema
                 .fields
                 .iter()
-                .chain(schema.variants.first().into_iter().flatten())
+                .chain(schema.variants.first().into_iter().flat_map(|v| &v.fields))
                 .map(|field| Ok((field.name.clone(), default_value(records, &field.ty)?)))
                 .collect::<std::result::Result<_, String>>()?;
             Ok(Value::Record(RecordValue::new(name.clone(), fields)))

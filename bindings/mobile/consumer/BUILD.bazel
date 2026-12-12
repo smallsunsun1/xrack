@@ -254,6 +254,14 @@ genrule(
 )
 
 genrule(
+    name = "reading_library_module",
+    srcs = ["//examples/mobile-session:library_module"],
+    outs = ["assets/library.mlir"],
+    cmd = "cp $< $@",
+    tags = ["manual"],
+)
+
+genrule(
     name = "field_reports_module",
     srcs = ["//examples/mobile-adaptive:field_reports_mlir"],
     outs = ["assets/field-reports.mlir"],
@@ -528,6 +536,7 @@ android_binary(
         ":credentials_module",
         ":directory_module",
         ":field_reports_module",
+        ":reading_library_module",
         ":document_picker_module",
         ":open_document_module",
         ":offline_download_module",

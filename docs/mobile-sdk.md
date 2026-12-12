@@ -671,7 +671,7 @@ val stateKey = "com.example.app.editor"
 view.open(module, "Editor", restoring = savedInstanceState?.getByteArray(stateKey))
 
 // Save in Activity.onSaveInstanceState.
-outState.putByteArray(stateKey, view.saveState("draft", "route-path"))
+outState.putByteArray(stateKey, view.saveState("draft", "route-path", "history-y"))
 ```
 
 iOS configures `Info.plist` `UIWindowSceneDelegate` and announces `NSUserActivityTypes` the type of activity to resume. The scene can be updated `scene.userActivity` if it fails, in `stateRestorationActivity(for:)` hand it over to UIKit. Reconnect the scene to retrieve the snapshot from `sceneSession.stateRestorationActivity`. [UIKit scene recovery](https://developer.apple.com/documentation/uikit/uiscenedelegate/staterestorationactivity%28for%3A%29)
@@ -684,28 +684,38 @@ let component = try XRackComponent(module: moduleURL, interface: interfaceURL,
 
 // Update the scene's state restoration activity in sceneWillResignActive.
 let activity = NSUserActivity(activityType: stateKey)
-activity.addUserInfoEntries(from: [stateKey: try component.saveState(["draft", "route-path"])])
+activity.addUserInfoEntries(from: [stateKey: try component.saveState(["draft", "route-path", "history-y"])])
 activity.requiredUserInfoKeys = [stateKey]
 scene.userActivity = activity
 ```
 
-Save the committed `StackView.route-path` in a writable component property alongside the draft. After restoring the properties, invoke `restore-navigation` before mounting the view. Read the path back after `reset-to` so a stale route from an earlier app version falls back to the actual stack.
+Save the committed `StackView.route-path` in a writable component property alongside the draft. After restoring the properties, invoke `restore-navigation` before mounting the view. This example requires the saved root to match the initial page. A missing path, a removed page, or a duplicate ID leaves the initial stack intact. Reading the path back ensures that the next snapshot contains the actual stack.
 
 ```xrack
-in-out property <[string]> route-path: ["home"];
+in-out property <[string]> route-path: navigation.route-path;
+in-out property <length> history-y: 0px;
 callback restore-navigation() => {
-    navigation.reset-to(root.route-path);
+    if Model.at(root.route-path, 0, "") == Model.at(navigation.route-path, 0, "") {
+        navigation.reset-to(root.route-path);
+    }
     root.route-path = navigation.route-path;
 }
 navigation := StackView {
     changed(page, depth) => { root.route-path = navigation.route-path; }
     home := StackPage {}
-    history := StackPage {}
+    history := StackPage {
+        ListView {
+            anchor-fill: parent;
+            row-height: 34px;
+            content-y <-> root.history-y;
+            for row in 1000 : Label { text <- "Order " + (row + 1); }
+        }
+    }
     details := StackPage {}
 }
 ```
 
-The SDK's `RestorationConsumer` example restores a draft, a record list, and the stack that led to the detail page. Run the Android host test with `--test_arg=--restoration`, or run `testSavedSceneRestoresDraftAndStackInANewProcess` in the generated iOS `XRackConsumer` project. Both tests restart the app with a saved draft, return from Details to History and Home, clear the draft and restart again. [Session restoration](../examples/mobile-session/README.md)
+The SDK's `RestorationConsumer` example restores the draft, orders, page stack and archive scroll position. Run the Android host test with `--test_arg=--restoration`, or run `testSavedSceneRestoresDraftAndStackInANewProcess` in the generated iOS `XRackConsumer` project. Both tests restart the app on Details, return to History, check the vertical position of Order 41, then return Home, clear the draft and restart again. [Session restoration](../examples/mobile-session/README.md)
 
 When a link opens the host, apply the saved values and restore navigation before dispatching the route. In Android's `RestorationActivity` example, restore in `onCreate` before handling the initial Intent, and handle new links in `onNewIntent`. In the UIKit example, hold the route while waiting for scene restoration and dispatch it once the snapshot has been applied or the scene becomes active without one. Both examples use `xrack-sdk-restore://home` to read the recovered draft and select Home even if Details was the saved page. The Android `--restoration` test includes this case. Generate the SwiftPM consumer with `make_ios_consumer.py --restoration-links` and run `RestorationLinksUITests` to exercise the corresponding UIKit flow. [Android Activity.onNewIntent](https://developer.android.com/reference/android/app/Activity#onNewIntent(android.content.Intent)) · [UIKit scene restoration callback](https://developer.apple.com/documentation/uikit/uiscenedelegate/scene%28_%3Arestoreinteractionstatewith%3A%29)
 
@@ -835,11 +845,11 @@ Use `--test_arg=--keyboard-geometry` with the Android system keyboard to compare
 
 ## System back in embedded pages
 
-Android's `XRackSurfaceView.handleBack()` and Swift's `XRackView.handleBack()` processes a return. XRack first handles the current edit menu and bomb layer and then tries to return `StackView` to the previous page. `close-on-escape: false` Both the bomb layers and the refusal to leave `leave-requested` consume this return. The root page returns `false` and continues to be navigated by the original host.
+Call `XRackSurfaceView.handleBack()` in Kotlin or `XRackView.handleBack()` in Swift. XRack first checks the edit menu and popups, then tries to return to the previous page in the active `StackView`. A popup with `close-on-escape: false` or a page guard that rejects navigation consumes the request. When the stack is at its root and no other control handles Back, the method returns `false` so the native host can handle it.
 
-Android 13 times, the host can call `view.installSystemBack(activity) { activity.finishAfterTransition() }` in the event that the system predicts return. XRack registers callbacks only when it has a returnable target. Android 14, drag inside the inn follows the slight movement of gestures and zooms in the current content. The elimination of the gestures would restore the indication that the release would only deal with the target at the beginning of the gesture and then carry out the off-page guard. When the system is enabled to reduce the dynamic effects, the gestures can still be returned. [Android BackAnimationCallback](https://developer.android.com/reference/android/window/OnBackAnimationCallback) · [Example of device](../examples/mobile-back/README.md)
+On Android 13 and later, call `view.installSystemBack(activity) { activity.finishAfterTransition() }`. XRack registers a callback when a Back target is available. On Android 14 and later, a predictive gesture moves and scales the content as you drag. Canceling restores the view. Committing checks the original target and runs the page guard. Disabling animations keeps the gesture available. [Android BackAnimationCallback](https://developer.android.com/reference/android/window/OnBackAnimationCallback) · [Device example](../examples/mobile-back/README.md)
 
-The host using AndroidX `ComponentActivity` can get `canHandleBack` and `onBackAvailabilityChanged` back to the dispenser. Relay is only enabled when XRack can consume return, and the root page continues to use the return path of the system or primary navigation component. [AndroidX returns navigation](https://developer.android.com/guide/navigation/navigation-custom-back)
+AndroidX `ComponentActivity` hosts can connect `canHandleBack` and `onBackAvailabilityChanged` to their own dispatcher. Enable the callback while XRack can consume Back and let the host handle navigation at the root. [AndroidX custom Back navigation](https://developer.android.com/guide/navigation/navigation-custom-back)
 
 ```kotlin
 import androidx.activity.OnBackPressedCallback
@@ -856,7 +866,7 @@ onBackPressedDispatcher.addCallback(this, xrackBack)
 view.onBackAvailabilityChanged = { xrackBack.isEnabled = it }
 ```
 
-iOS can call the same entry in the return button of the UIKit navigation bar. Accessible containers embedded in the view are also transferred from UIKit `accessibilityPerformEscape()` to XRack. Set `xrackView.edgeBackEnabled = true` to enable the initial edge of the view, SwiftUI corresponding `XRackContent(component, edgeBackEnabled: true)`. Drags inside the inn will move the current page, reset the page when it slides or cancels, and then release the guard from the page. When XRack reaches the root page, it returns interactively by the outer layer `UINavigationController`. [UIKit gesture priority](https://developer.apple.com/documentation/uikit/uigesturerecognizerdelegate)
+On iOS, connect the navigation bar's Back button to `handleBack()`. UIKit also forwards VoiceOver Escape to XRack through `accessibilityPerformEscape()`. Enable interactive navigation with `xrackView.edgeBackEnabled = true` in UIKit or `XRackContent(component, edgeBackEnabled: true)` in SwiftUI. The page follows the leading-edge swipe. Canceling restores its position and committing checks the page guard. At the root, the enclosing `UINavigationController` can handle the gesture. [UIKit gesture priority](https://developer.apple.com/documentation/uikit/uigesturerecognizerdelegate)
 
 ```swift
 if !xrackView.handleBack() {

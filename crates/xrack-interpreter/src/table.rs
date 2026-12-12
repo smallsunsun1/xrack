@@ -63,13 +63,17 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    pub(crate) fn parse(method: &str) -> Option<Self> {
+    pub(crate) fn parse(kind: xrack_mlir::OperationKind, method: &str) -> Option<Self> {
+        use xrack_mlir::OperationKind;
+        match kind {
+            OperationKind::SetRowHeight => return Some(Self::SetHeight),
+            OperationKind::MoveRow => return Some(Self::MoveRow),
+            OperationKind::MoveColumn => return Some(Self::MoveColumn),
+            _ => {}
+        }
         Some(match method {
-            "xr.set_row_height" => Self::SetHeight,
             "undo" => Self::Undo,
             "redo" => Self::Redo,
-            "xr.move_row" => Self::MoveRow,
-            "xr.move_column" => Self::MoveColumn,
             "sort-by" => Self::Sort,
             "clear-sort" => Self::ClearSort,
             _ => Self::Select(TableSelectionMethod::parse(method)?),

@@ -231,11 +231,18 @@ public final class XRackComponent {
         }
     }
 
-    public init(module: URL, interface: URL, exportedName: String, restoring: Data? = nil) throws {
+    public init(module: URL, interface: URL, exportedName: String, restoring: Data? = nil, expectedInterface: String? = nil) throws {
         guard module.isFileURL && interface.isFileURL else {
             throw XRackError(message: "XRack expects compiled resources in the application bundle")
         }
         let description = try String(contentsOf: interface, encoding: .utf8)
+        if let expectedInterface {
+            let actual = try JSONSerialization.jsonObject(with: Data(description.utf8)) as? NSDictionary
+            let expected = try JSONSerialization.jsonObject(with: Data(expectedInterface.utf8)) as? NSDictionary
+            guard let expected, expected == actual else {
+                throw XRackError(message: "Public interface differs from the generated Swift bindings")
+            }
+        }
         let component = withBytes(module.path) { path in
             withBytes(exportedName) { name in
                 withBytes(description) { metadata in

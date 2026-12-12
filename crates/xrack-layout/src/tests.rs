@@ -6743,6 +6743,50 @@ fn scroll_activity_tracks_each_axis_and_expires_without_a_layout_change() {
 }
 
 #[test]
+fn window_top_command_preserves_horizontal_position_and_scroll_request_order() {
+    use xrack_runtime::{ScrollAction, ScrollRequests, ViewportHandle};
+    let mut view = node("ScrollView", "view");
+    let handle = ViewportHandle::default();
+    view.set_viewport_handle(&handle);
+    length(&mut view, "content-width", 500.0);
+    length(&mut view, "content-height", 400.0);
+    let size = Size::new(100.0, 80.0);
+    let mut input = Interaction::default();
+    let frame = layout_with_input(&view, size, &mut Text, &input);
+    let requests = ScrollRequests::default();
+    let other = ScrollRequests::default();
+    {
+        let _context = requests.enter();
+        handle.request(ScrollAction::To {
+            x: Length(86.0),
+            y: Length(175.0),
+        });
+        ScrollRequests::request_top();
+        handle.request(ScrollAction::By {
+            dx: Length(5.0),
+            dy: Length(23.0),
+        });
+        let _nested = other.enter();
+        ScrollRequests::request_top();
+    }
+    assert!(input.apply_pending_scroll_requests(
+        &view,
+        &frame,
+        requests.drain_pending(),
+        |_, _| None
+    ));
+    let frame = layout_with_input(&view, size, &mut Text, &input);
+    assert_eq!(frame.scroll.unwrap().offset, 23.0);
+    assert_eq!(
+        frame.scroll_on(Orientation::Horizontal).unwrap().offset,
+        91.0
+    );
+    assert!(input.take_scroll_events(&view, &frame).is_empty());
+    assert!(requests.is_empty());
+    assert!(!other.is_empty());
+}
+
+#[test]
 fn relative_scroll_batch_uses_committed_unbound_offsets_and_clamps_each_step() {
     use xrack_runtime::{ScrollAction, ScrollBarStep, ScrollRequest, ViewportHandle};
     let mut view = node("ScrollView", "view");

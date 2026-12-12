@@ -25,6 +25,151 @@ fn navigation_items_complete_actual_selection_state() {
 }
 
 #[test]
+fn stack_commands_offer_signatures_and_only_their_own_page_ids() {
+    let source = concat!(
+        "component App inherits Window { nav := StackView { home := StackPage {} ",
+        "details := StackPage {} } other := StackView { debug := StackPage {} } ",
+        "go := Button { clicked => { nav."
+    );
+    for (name, args) in [
+        ("push", "page: string"),
+        ("replace", "page: string"),
+        ("pop", ""),
+        ("pop-to", "page: string"),
+        ("reset", "page: string"),
+        ("push-pages", "path: [string]"),
+        ("reset-to", "path: [string]"),
+    ] {
+        let items = complete_at(&format!("{source}{name}|"));
+        let signature = format!("{name}({args})");
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == signature),
+            "{items:?}"
+        );
+        let line = format!("{source}{name}(");
+        let help = completion::signature_help(&line, (0, line.len()), None);
+        assert_eq!(help["signatures"][0]["label"], signature);
+    }
+    let unfinished = complete_at(&format!("{source}push(\"d|"));
+    assert_eq!(unfinished.len(), 1);
+    assert_eq!(unfinished[0]["textEdit"]["newText"], "details\"");
+    let conditional = complete_at(
+        "component App inherits Window { nav := StackView { home := StackPage {} } \
+         callback restore() => { if true { for item in 1 { nav.reset-t| } } } }",
+    );
+    assert!(conditional.iter().any(|item| item["label"] == "reset-to"));
+    let path = complete_at(&format!(
+        "{source}reset-to([\"|\", /* keep */ \"home\"]); }} }} }}"
+    ));
+    assert_eq!(path.len(), 1);
+    assert_eq!(path[0]["textEdit"]["newText"], "details");
+    let root = complete_at(
+        r#"component Navigation inherits StackView {
+        initial-page: "de|";
+        home := StackPage {} details := StackPage {}
+    }"#,
+    );
+    assert_eq!(root[0]["label"], "details");
+    let nested = complete_at(&format!(
+        "{source}push-pages([root.compute(1, \"d|\", 3)]); }} }} }}"
+    ));
+    assert!(nested.is_empty());
+    let other = complete_at(
+        r#"component App inherits Window {
+            nav := StackView { a := StackPage {} }
+            callback go() => { nav.reset("a"); }
+        }
+        component Other inherits Window {
+            nav := StackView { b := StackPage {} }
+            callback go() => { nav.reset("|"); }
+        }"#,
+    );
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0]["label"], "b");
+}
+
+#[test]
+fn stack_route_refactoring_tracks_only_literal_page_references() {
+    let source = r#"component App inherits Window {
+        nav := StackView {
+            initial-page: "home";
+            home := StackPage {}
+            details := StackPage {}
+        }
+        other := StackView { unrelated := StackPage {} }
+        button := Button {
+            text: "home";
+            clicked => {
+                /* 🧭 */ nav.pop-to("home");
+                nav.reset-to(["home", "details"]);
+                nav.push("home" + "-extra");
+            }
+        }
+    }
+    component Other inherits Window {
+        nav := StackView { initial-page: "home"; home := StackPage {} }
+    }"#;
+    let marker = source.replace("pop-to(\"home\")", "pop-to(\"ho|me\")");
+    let declaration = location_at(URI, &source.replacen("home :=", "|home :=", 1), "home");
+    assert_eq!(
+        request_at("textDocument/definition", URI, &marker, None),
+        declaration
+    );
+    let highlights = request_at("textDocument/documentHighlight", URI, &marker, None);
+    assert_eq!(highlights.as_array().unwrap().len(), 4);
+    let cursor = marker.find('|').unwrap();
+    let original = analysis::Source::new(source);
+    let (line, character) = original.coordinates(cursor);
+    let messages = exchange(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":URI,"version":1,"text":source}
+        }}),
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{
+            "textDocument":{"uri":URI},"position":{"line":line,"character":character},"newName":"inbox"
+        }}),
+        json!({"jsonrpc":"2.0","id":3,"method":"textDocument/references","params":{
+            "textDocument":{"uri":URI},"position":declaration["range"]["start"],"context":{"includeDeclaration":false}
+        }}),
+        json!({"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{
+            "textDocument":{"uri":URI},"position":declaration["range"]["start"],"newName":"details"
+        }}),
+    ]);
+    let reply = |id| messages.iter().find(|msg| msg["id"] == id).unwrap();
+    assert_eq!(reply(3)["result"].as_array().unwrap().len(), 3);
+    assert!(reply(4)["error"].is_object(), "{}", reply(4));
+    let response = reply(2);
+    let edits = response["result"]["changes"][URI]
+        .as_array()
+        .unwrap_or_else(|| panic!("{response}"));
+    assert_eq!(edits.len(), 4);
+    let mut edited = source.to_string();
+    for edit in edits.iter().rev() {
+        let range = &edit["range"];
+        let offset = |point: &Value| {
+            original
+                .offset_at(
+                    point["line"].as_u64().unwrap() as usize,
+                    point["character"].as_u64().unwrap() as usize,
+                )
+                .unwrap()
+        };
+        let span = offset(&range["start"])..offset(&range["end"]);
+        assert_eq!(&source[span.clone()], "home");
+        edited.replace_range(span, edit["newText"].as_str().unwrap());
+    }
+    assert!(edited.contains("initial-page: \"inbox\""));
+    assert!(edited.contains("inbox := StackPage"));
+    assert!(edited.contains("nav.pop-to(\"inbox\")"));
+    assert!(edited.contains("nav.reset-to([\"inbox\", \"details\"])"));
+    assert!(edited.contains("text: \"home\""));
+    assert!(edited.contains("nav.push(\"home\" + \"-extra\")"));
+    assert!(edited.contains("initial-page: \"home\"; home := StackPage"));
+}
+
+#[test]
 fn stack_route_path_completes_as_a_read_only_string_list() {
     let source = concat!(
         "component Demo inherits Window { nav := StackView { home := StackPage {} } ",
@@ -210,6 +355,53 @@ fn tab_close_properties_and_handler_complete_in_both_tab_containers() {
                 .any(|item| item["label"] == "tab-close-requested")
         );
     }
+}
+
+#[test]
+fn reselecting_tabs_offers_an_index_and_window_scroll_command() {
+    for (kind, header) in [("TabBar", "TabButton"), ("TabWidget", "Tab")] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ tab-res| }} }}"
+        ));
+        assert!(
+            items.iter().any(|item| item["label"] == "tab-reselected"
+                && item["detail"] == "event handler (int)"
+                && item["textEdit"]["newText"] == "tab-reselected(${1:index}) => {\n\t$0\n}"),
+            "{items:?}"
+        );
+        let source = format!(
+            "component App inherits Window {{ out property <int> last: -1; tabs := {kind} {{ {header} {{}} tab-reselected(index) => {{ root.last = index; root.scroll-to-top(); }} }} }}"
+        );
+        let analysis = analysis::analyze(URI, &source, None);
+        assert!(
+            analysis.diagnostics.get(URI).is_none_or(Vec::is_empty),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let items = complete_at(&source.replace("scroll-to-top();", "scroll-to-t|"));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "scroll-to-top" && item["detail"] == "scroll-to-top()")
+        );
+        let (before, _) = source.split_once("scroll-to-top();").unwrap();
+        let call = format!("{before}scroll-to-top(");
+        let help = completion::signature_help(&call, (0, call.len()), None);
+        assert_eq!(help["signatures"][0]["label"], "scroll-to-top()");
+        let invalid = source.replace("tab-reselected(index)", "tab-reselected(index, value)");
+        assert!(
+            analysis::analyze(URI, &invalid, None).diagnostics[URI]
+                .iter()
+                .any(|diagnostic| diagnostic["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("one int parameter")))
+        );
+    }
+    assert!(
+        !complete_at("component App inherits Window { SwipeView { tab-res| } }")
+            .iter()
+            .any(|item| item["label"] == "tab-reselected")
+    );
 }
 
 #[test]

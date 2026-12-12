@@ -114,14 +114,14 @@ impl<'a> Generator<'a> {
         let expression = |op| self.expr_in(op, context);
         let mut statements = TokenStream::new();
         for statement in operations {
-            match statement.name() {
-                "xr.local" => {
+            match statement.kind() {
+                OperationKind::Local => {
                     let name = parameter_ident(statement.attr("name")?);
                     let value = expression(self.operand(statement, 0)?)?;
                     let ty = ty(&value_type(statement)?);
                     statements.extend(quote!(let #name: #ty = #value;));
                 }
-                "xr.if" => {
+                OperationKind::If => {
                     let condition = expression(self.operand(statement, 0)?)?;
                     let mut branches = statement.regions().map(|region| {
                         self.statement_block(
@@ -137,7 +137,7 @@ impl<'a> Generator<'a> {
                         statements.extend(quote!(if #condition { #yes } else { #no }));
                     }
                 }
-                "xr.for" => {
+                OperationKind::For => {
                     let model = self.operand(statement, 0)?;
                     let model_type = value_type(model)?;
                     let values = expression(model)?;
@@ -167,7 +167,7 @@ impl<'a> Generator<'a> {
                         });
                     }
                 }
-                "xr.assign" => {
+                OperationKind::Assign => {
                     let value = expression(self.operand(statement, 0)?)?;
                     statements.extend(self.set_property_in(
                         context.receiver,
@@ -176,15 +176,15 @@ impl<'a> Generator<'a> {
                         &value,
                     ));
                 }
-                "xr.evaluate" => {
+                OperationKind::Evaluate => {
                     let value = expression(self.operand(statement, 0)?)?;
                     statements.extend(quote!(let _ = #value;));
                 }
-                "xr.invoke" => {
+                OperationKind::Invoke => {
                     let call = self.callback_call(statement, statement.attr("name")?, context)?;
                     statements.extend(quote!(let _ = #call;));
                 }
-                "xr.log" => {
+                OperationKind::Log => {
                     let level = expression(self.operand(statement, 0)?)?;
                     let message = expression(self.operand(statement, 1)?)?;
                     let component = self.component_name;
@@ -197,7 +197,7 @@ impl<'a> Generator<'a> {
                         );
                     ));
                 }
-                "xr.navigate" => {
+                OperationKind::Navigate => {
                     let method = stack_navigate_method(owner(statement));
                     let operation =
                         xrack_runtime::StackNavigationMethod::parse(statement.attr("method")?)
@@ -221,7 +221,7 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.media_command" => {
+                OperationKind::MediaCommand => {
                     let slot = media_slot(owner(statement));
                     use xrack_resources::visual::MediaEffect;
                     let command = match MediaEffect::from_operation(statement)? {
@@ -239,7 +239,7 @@ impl<'a> Generator<'a> {
                     };
                     statements.extend(quote!(self.__state.#slot.command(#command);));
                 }
-                "xr.timer_command" => {
+                OperationKind::TimerCommand => {
                     let method = timer_member(statement.attr("owner")?, "command");
                     let command = xrack_runtime::TimerCommand::parse(statement.attr("command")?)
                         .ok_or("unknown timer command")?;
@@ -247,7 +247,7 @@ impl<'a> Generator<'a> {
                     statements
                         .extend(quote!(self.#method(::xrack_runtime::TimerCommand::#command);));
                 }
-                "xr.button_click" => {
+                OperationKind::ButtonClick => {
                     let handle = button_press_handle(statement.attr("owner")?);
                     let method = if statement.attribute("animated") == Some("true") {
                         quote!(try_animate_click)
@@ -263,26 +263,26 @@ impl<'a> Generator<'a> {
                         );
                     });
                 }
-                "xr.button_toggle" => {
+                OperationKind::ButtonToggle => {
                     let target = *self
                         .elements
                         .get(statement.attr("owner")?)
                         .ok_or("unknown button toggle target")?;
                     statements.extend(self.toggle_button(target)?);
                 }
-                "xr.popup_command" => {
+                OperationKind::PopupCommand => {
                     let method = popup_method(statement.attr("owner")?);
                     let open = statement.attr("open")? == "true";
                     statements.extend(quote!(let _ = self.#method(#open, None);));
                 }
-                "xr.file_dialog_open" | "xr.native_dialog_open" => {
+                OperationKind::FileDialogOpen | OperationKind::NativeDialogOpen => {
                     let open = native_dialog_member(statement.attr("owner")?, "open");
                     statements.extend(quote!(self.#open();));
                 }
-                "xr.window_close" => {
+                OperationKind::WindowClose => {
                     statements.extend(quote!(self.__state.__window.request_close();));
                 }
-                "xr.window_command" => {
+                OperationKind::WindowCommand => {
                     let method =
                         xrack_runtime::WindowCommandMethod::parse(statement.attr("command")?)
                             .ok_or("unknown native window command")?;
@@ -294,32 +294,30 @@ impl<'a> Generator<'a> {
                         quote!(::core::option::Option::None)
                     };
                     statements.extend(quote! {
-                        if let ::core::option::Option::Some(__xr_command) =
-                            ::xrack_runtime::WindowCommandMethod::#variant.action(#enabled)
-                        {
-                            self.__state.__window.request(__xr_command);
-                        }
+                        self.__state.__window.request_method(
+                            ::xrack_runtime::WindowCommandMethod::#variant, #enabled,
+                        );
                     });
                 }
-                "xr.scene_touch" | "xr.scene_hit_touch" => {
+                OperationKind::SceneTouch | OperationKind::SceneHitTouch => {
                     let handle = geometry_handle(statement.attr("owner")?);
                     let operands = (0..statement.operand_count())
                         .map(|index| expression(self.operand(statement, index)?))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let method = if statement.name() == "xr.scene_hit_touch" {
+                    let method = if statement.kind() == OperationKind::SceneHitTouch {
                         format_ident!("request_scene_hit_touch")
                     } else {
                         format_ident!("request_scene_touch")
                     };
                     statements.extend(quote!(self.__state.#handle.#method(#(#operands),*);));
                 }
-                "xr.check_group_command" => {
+                OperationKind::CheckGroupCommand => {
                     let set = check_group_method(statement.attr("owner")?, "set");
                     let state = expression(self.operand(statement, 0)?)?;
                     statements.extend(quote!(self.#set(#state);));
                 }
-                "xr.focus_command" | "xr.text_command" => {
-                    let (target, method) = if statement.name() == "xr.focus_command" {
+                OperationKind::FocusCommand | OperationKind::TextCommand => {
+                    let (target, method) = if statement.kind() == OperationKind::FocusCommand {
                         (statement.attr("target")?, statement.attr("action")?)
                     } else {
                         (statement.attr("owner")?, statement.attr("method")?)
@@ -353,11 +351,11 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.swipe_cancel" => {
+                OperationKind::SwipeCancel => {
                     let handle = swipe_handle(statement.attr("owner")?);
                     statements.extend(quote!(self.__state.#handle.cancel();));
                 }
-                "xr.position_child" => {
+                OperationKind::PositionChild => {
                     let viewport = viewport_handle(statement.attr("owner")?);
                     let target = geometry_handle(statement.attr("target")?);
                     let horizontal = expression(self.operand(statement, 0)?)?;
@@ -370,11 +368,13 @@ impl<'a> Generator<'a> {
                         });
                     });
                 }
-                "xr.scroll_command" | "xr.cancel_flick" | "xr.return_to_bounds" => {
+                OperationKind::ScrollCommand
+                | OperationKind::CancelFlick
+                | OperationKind::ReturnToBounds => {
                     let owner = statement.attr("owner")?;
-                    let method = match statement.name() {
-                        "xr.cancel_flick" => "cancel-flick",
-                        "xr.return_to_bounds" => "return-to-bounds",
+                    let method = match statement.kind() {
+                        OperationKind::CancelFlick => "cancel-flick",
+                        OperationKind::ReturnToBounds => "return-to-bounds",
                         _ => statement.attr("method")?,
                     };
                     let method = xrack_runtime::ScrollCommandMethod::parse(method)
@@ -407,7 +407,7 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.source_selection" => {
+                OperationKind::SourceSelection => {
                     let owner = statement.attr("owner")?;
                     let operation = statement.attr("method")?;
                     let method = source_selection_method(owner);
@@ -439,7 +439,7 @@ impl<'a> Generator<'a> {
                         statements.extend(quote!(self.#method(#source, #column);));
                     }
                 }
-                "xr.model_edit" => {
+                OperationKind::ModelEdit => {
                     let method =
                         xrack_syntax::builtins::ModelEditKind::parse(statement.attr("method")?)
                             .ok_or("invalid model edit method")?;
@@ -470,7 +470,7 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.move_navigation_item" => {
+                OperationKind::MoveNavigationItem => {
                     let key = statement.attr("owner")?;
                     let group = *self.elements.get(key).ok_or("unknown navigation control")?;
                     let model = self
@@ -488,22 +488,22 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.move_column" | "xr.move_row" => {
+                OperationKind::MoveColumn | OperationKind::MoveRow => {
                     let owner = statement.attr("owner")?;
-                    let method = if statement.name() == "xr.move_row" {
+                    let method = if statement.kind() == OperationKind::MoveRow {
                         table_move_row_method(owner)
                     } else {
                         table_move_method(owner)
                     };
                     let from = expression(self.operand(statement, 0)?)?;
                     let to = expression(self.operand(statement, 1)?)?;
-                    if statement.name() == "xr.move_row" {
+                    if statement.kind() == OperationKind::MoveRow {
                         statements.extend(quote!(self.#method(#from, #to, None);));
                     } else {
                         statements.extend(quote!(self.#method(#from, #to);));
                     }
                 }
-                "xr.table_selection_command" => {
+                OperationKind::TableSelectionCommand => {
                     let owner = owner(statement);
                     let tree = self.trees.contains_key(owner);
                     let list = self.elements.get(owner).is_some_and(|view| {
@@ -541,7 +541,7 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.table_history_command" => {
+                OperationKind::TableHistoryCommand => {
                     let key = owner(statement);
                     let table = *self.elements.get(key).ok_or("missing history table")?;
                     if table_history_item(table)?.is_some() {
@@ -550,7 +550,7 @@ impl<'a> Generator<'a> {
                         statements.extend(quote!(let _ = self.#method(#redo);));
                     }
                 }
-                "xr.table_sort_command" => {
+                OperationKind::TableSortCommand => {
                     let method = table_sort_method(owner(statement));
                     match statement.attr("method")? {
                         "clear-sort" => {
@@ -570,12 +570,12 @@ impl<'a> Generator<'a> {
                         _ => return Err("unknown table sort command".into()),
                     }
                 }
-                "xr.split_restore" => {
+                OperationKind::SplitRestore => {
                     let restore = split_restore_method(owner(statement));
                     let state = expression(self.operand(statement, 0)?)?;
                     statements.extend(quote!(let _ = self.#restore(&(#state));));
                 }
-                "xr.tree_command" => {
+                OperationKind::TreeCommand => {
                     let method = tree_command_method(owner(statement));
                     let key = expression(self.operand(statement, 0)?)?;
                     let command =
@@ -596,13 +596,13 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.set_row_height" => {
+                OperationKind::SetRowHeight => {
                     let method = table_row_height_method(statement.attr("owner")?);
                     let row = expression(self.operand(statement, 0)?)?;
                     let height = expression(self.operand(statement, 1)?)?;
                     statements.extend(quote!(self.#method(#row, #height);));
                 }
-                "xr.secondary_window_command" => {
+                OperationKind::SecondaryWindowCommand => {
                     let method = secondary_window_member(statement.attr("owner")?, "command");
                     let command =
                         xrack_runtime::SecondaryWindowCommand::parse(statement.attr("command")?)
@@ -612,7 +612,9 @@ impl<'a> Generator<'a> {
                         quote!(self.#method(::xrack_runtime::SecondaryWindowCommand::#variant);),
                     );
                 }
-                _ => {}
+                OperationKind::Return | OperationKind::End => {}
+                kind if kind.is_expression() => {}
+                _ => return Err(format!("unsupported statement {}", statement.name())),
             }
         }
         Ok(statements)

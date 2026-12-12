@@ -9,8 +9,9 @@ impl<'a> Generator<'a> {
         if !matches!(flag, "enabled" | "visible") || action_ref(element).is_none() {
             return Ok(None);
         }
-        let Some(case) =
-            children(element, "xr.state_set").find(|case| case.attribute("name") == Some(flag))
+        let Some(case) = element
+            .children_of(OperationKind::StateSet)
+            .find(|case| case.attribute("name") == Some(flag))
         else {
             return Ok(None);
         };
@@ -57,7 +58,8 @@ impl<'a> Generator<'a> {
         projection: &TableProjection<'_, 'a>,
         map: impl Fn(TokenStream) -> TokenStream,
     ) -> Result<TokenStream, String> {
-        let cases: Vec<_> = children(element, "xr.state_set")
+        let cases: Vec<_> = element
+            .children_of(OperationKind::StateSet)
             .filter(|case| case.attr("name") == Ok(property))
             .collect();
         let Some(first) = cases.first() else {
@@ -271,7 +273,8 @@ impl<'a> Generator<'a> {
         }
         let field = self.record_field_binding(element, "typeahead-field")?;
         if field.is_none()
-            && !children(element, "xr.bind")
+            && !element
+                .children_of(OperationKind::Bind)
                 .any(|binding| binding.attr("name") == Ok("typeahead-enabled"))
         {
             return Ok(TokenStream::new());
@@ -337,7 +340,8 @@ impl<'a> Generator<'a> {
         receiver: &TokenStream,
     ) -> Result<TokenStream, String> {
         if element.require_item_kind() == Ok(ItemKind::StandardTableView)
-            || children(element, "xr.bind")
+            || element
+                .children_of(OperationKind::Bind)
                 .any(|binding| binding.attr("name") == Ok("row-visible-field"))
         {
             let rows = table_rows_model_method(element_key(element)?);

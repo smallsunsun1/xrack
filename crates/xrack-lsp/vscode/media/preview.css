@@ -73,7 +73,8 @@ select:focus-visible, summary:focus-visible {
 select:disabled { opacity: .65; }
 
 .view-controls { display: flex; align-items: center; gap: 4px; }
-.view-controls button, .restore-window {
+#game-file-controls { flex-wrap: wrap; }
+.toolbar button, .restore-window {
     min-height: 26px;
     padding: 2px 7px;
     border: 1px solid var(--vscode-button-border, var(--border));
@@ -84,15 +85,15 @@ select:disabled { opacity: .65; }
     font-size: 11px;
     cursor: pointer;
 }
-.view-controls button:hover, .restore-window:hover {
+.toolbar button:hover, .restore-window:hover {
     background: var(--vscode-button-secondaryHoverBackground, var(--panel));
 }
-.view-controls button[aria-pressed="true"] {
+.toolbar button[aria-pressed="true"] {
     border-color: var(--vscode-focusBorder);
     background: var(--vscode-button-background);
     color: var(--vscode-button-foreground);
 }
-.view-controls button:focus-visible, .restore-window:focus-visible {
+.toolbar button:focus-visible, .restore-window:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: 2px;
 }
@@ -147,30 +148,63 @@ select:disabled { opacity: .65; }
     font: 11px/1.5 var(--vscode-editor-font-family, monospace);
 }
 
-#simulation-summary {
-    font-variant-numeric: tabular-nums;
-}
+#simulation-state { margin: 6px 10px 0; padding: 6px 9px; }
+#simulation-summary { font-variant-numeric: tabular-nums; font-size: 12px; }
 #simulation-values {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 6px 14px;
-    max-height: 18vh;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 3px 5px;
+    max-height: min(16vh, 160px);
     overflow: auto;
-    margin: 8px 0 0;
+    margin: 6px 0 0;
 }
+#watch-result { margin-top: 5px; font-size: 11px; color: var(--muted); }
 #simulation-values:empty { display: none; }
-#simulation-values div { min-width: 0; padding: 4px 6px; border-radius: 4px; }
-#simulation-values dt { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-#simulation-values dd {
-    margin: 3px 0 0;
-    font: 12px/1.4 var(--vscode-editor-font-family, monospace);
+#simulation-values button {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    padding: 3px 5px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    font: 11px/1.35 var(--vscode-font-family);
+    color: var(--muted);
+    background: var(--panel);
+    cursor: pointer;
+}
+#simulation-values button[data-wide="true"] { grid-column: 1 / -1; }
+#simulation-values span, #simulation-values code {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+#simulation-values code {
+    background: transparent;
+    font: 11px/1.35 var(--vscode-editor-font-family, monospace);
     color: var(--vscode-foreground);
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 #simulation-values .changed { background: var(--vscode-editor-wordHighlightBackground, var(--toolbar)); }
-#simulation-values .changed dd { color: var(--accent); }
+#simulation-values .changed code { color: var(--accent); }
+#simulation-values button:hover { background: var(--vscode-list-hoverBackground); }
+#simulation-values button[aria-pressed="true"], #simulation-values button:focus-visible {
+    border-color: var(--vscode-focusBorder);
+}
+#watch-simulation { min-width: 7.4em; }
 #step-simulation:disabled { opacity: .5; cursor: default; }
+@media (max-width: 720px), (max-height: 520px) {
+    .brand { display: none; }
+    .toolbar, .statusbar { padding: 6px 9px; gap: 6px; }
+    .controls { gap: 5px; }
+    .toolbar .view-controls { gap: 3px; }
+    .toolbar .view-controls button { padding: 2px 5px; }
+    .component { font-size: 0; gap: 0; }
+    .component select { max-width: min(130px, 45vw); }
+    .status[data-phase="live"] { order: -1; font-size: 0; border: 0; gap: 0; padding: 0 3px; }
+    .preview-details { max-height: 33vh; }
+    .diagnostics { margin: 6px 10px 0; padding: 5px 8px; }
+}
 
 .canvas {
     grid-row: 3;
@@ -179,7 +213,7 @@ select:disabled { opacity: .65; }
     place-items: center;
     min-width: 0;
     min-height: 0;
-    padding: clamp(12px, 4vw, 36px);
+    padding: clamp(6px, min(3vw, 2vh), 36px);
     background-image: radial-gradient(color-mix(in srgb, var(--muted) 20%, transparent) 1px, transparent 1px);
     background-size: 18px 18px;
     overflow: clip;

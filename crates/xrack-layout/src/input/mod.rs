@@ -22,6 +22,7 @@ pub(crate) mod hover_observers;
 pub(crate) mod keyboard;
 mod menus;
 mod navigation;
+mod page_scroll;
 mod pointer;
 pub(crate) mod pointer_events;
 mod pointer_queries;
@@ -1344,6 +1345,7 @@ pub struct Interaction {
     history: EditHistories,
     scroll_offsets: BTreeMap<Vec<usize>, f32>,
     horizontal_scroll_offsets: BTreeMap<Vec<usize>, f32>,
+    page_viewports: page_scroll::History,
     scroll_selections: BTreeMap<Vec<usize>, ScrollSelection>,
     tree_scroll_roots: BTreeMap<Vec<usize>, (i64, Option<RowKey>)>,
     pub(crate) scroll_anchors: BTreeMap<Vec<usize>, ListAnchor>,

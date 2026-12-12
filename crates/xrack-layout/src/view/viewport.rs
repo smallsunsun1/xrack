@@ -683,6 +683,34 @@ impl Interaction {
         self.refresh_request = None;
     }
 
+    /// Process window-wide and targeted requests together in callback order.
+    pub fn apply_pending_scroll_requests(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        requests: impl IntoIterator<Item = xrack_runtime::QueuedScrollRequest>,
+        mut measure_text: impl FnMut(&Node, &LayoutNode) -> Option<Rc<StyledTextLayout>>,
+    ) -> bool {
+        let mut changed = false;
+        for request in requests {
+            if matches!(request, xrack_runtime::QueuedScrollRequest::ToTop) {
+                if let Some(path) = self.primary_scroll_path(scene, layout)
+                    && let Some(item) = layout.at_path(&path)
+                {
+                    changed |= self.set_viewport_offset(&path, item, Orientation::Vertical, 0.0);
+                }
+            } else if let Some(request) = request.resolve_viewport() {
+                changed |= self.apply_scroll_requests_with_text(
+                    scene,
+                    layout,
+                    [request],
+                    &mut measure_text,
+                );
+            }
+        }
+        changed
+    }
+
     pub fn apply_scroll_requests(
         &mut self,
         scene: &Node,

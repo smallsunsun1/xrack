@@ -7,10 +7,13 @@ impl<'a> Generator<'a> {
         &self,
         component: OperationRef<'a>,
     ) -> Vec<(&'a str, OperationRef<'a>)> {
-        children(component, "xr.callback")
+        component
+            .children_of(OperationKind::Callback)
             .map(|callback| ("root", callback))
             .chain(self.elements.iter().flat_map(|(&key, &element)| {
-                children(element, "xr.callback").map(move |callback| (key, callback))
+                element
+                    .children_of(OperationKind::Callback)
+                    .map(move |callback| (key, callback))
             }))
             .collect()
     }
@@ -23,17 +26,20 @@ impl<'a> Generator<'a> {
         if self.empty_repeat(op) {
             return Ok(());
         }
-        let repeat = children(op, "xr.repeat").next().or(enclosing_repeat);
-        match op.name() {
-            "xr.instance" => {
+        let repeat = op
+            .children_of(OperationKind::Repeat)
+            .next()
+            .or(enclosing_repeat);
+        match op.kind() {
+            OperationKind::Instance => {
                 if repeat.is_none() {
                     self.instances.insert(element_key(op)?, op);
                 }
-                if children(op, "xr.callback").next().is_some() {
+                if op.children_of(OperationKind::Callback).next().is_some() {
                     self.instance_handlers.push((op, repeat));
                 }
             }
-            "xr.element" => {
+            OperationKind::Element => {
                 let key = element_key(op)?;
                 if repeat.is_some() && op.item_kind().is_some_and(ItemKind::is_push_button) {
                     self.repeated_buttons.insert(key);
@@ -65,7 +71,8 @@ impl<'a> Generator<'a> {
                     self.viewport_targets.insert(key);
                 }
                 if op.require_item_kind() == Ok(ItemKind::Flickable)
-                    && children(op, "xr.bind")
+                    && op
+                        .children_of(OperationKind::Bind)
                         .any(|bind| bind.attr("name") == Ok("bounds-behavior"))
                 {
                     self.viewport_targets.insert(key);
@@ -77,17 +84,19 @@ impl<'a> Generator<'a> {
                 if row_height_binding(op).is_some() {
                     self.row_height_views.insert(key);
                 }
-                if children(op, "xr.bind")
+                if op
+                    .children_of(OperationKind::Bind)
                     .any(|binding| binding.attr("name") == Ok("section-field"))
                 {
                     self.sectioned_lists.insert(key);
                 }
-                if let Some(header) = children(op, "xr.element")
+                if let Some(header) = op
+                    .children_of(OperationKind::Element)
                     .find(|child| child.item_kind() == Some(ItemKind::SectionHeader))
                 {
                     self.section_headers.insert(key, header);
                 }
-                if let Some(option) = children(op, "xr.element").find(|child| {
+                if let Some(option) = op.children_of(OperationKind::Element).find(|child| {
                     matches!(
                         child.item_kind(),
                         Some(
@@ -108,27 +117,30 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
-                if children(op, "xr.handler")
+                if op
+                    .children_of(OperationKind::Handler)
                     .any(|handler| matches!(handler.attr("name"), Ok("scrolled" | "flicked")))
                 {
                     self.viewport_targets.insert(key);
                     self.scroll_observers.insert(key);
                 }
-                if children(op, "xr.bind")
+                if op
+                    .children_of(OperationKind::Bind)
                     .any(|binding| binding.attribute("name") == Some("pull-to-refresh"))
-                    || children(op, "xr.handler")
+                    || op
+                        .children_of(OperationKind::Handler)
                         .any(|handler| handler.attribute("name") == Some("refresh-requested"))
                 {
                     self.viewport_targets.insert(key);
                 }
                 if has_editing_finished(op)
-                    || children(op, "xr.bind").any(|bind| {
+                    || op.children_of(OperationKind::Bind).any(|bind| {
                         matches!(
                             bind.attr("name"),
                             Ok("persistent-selection" | "game-actions")
                         )
                     })
-                    || children(op, "xr.handler").any(|handler| {
+                    || op.children_of(OperationKind::Handler).any(|handler| {
                         handler
                             .attribute("name")
                             .is_some_and(xrack_runtime::is_focus_handler)
@@ -139,7 +151,7 @@ impl<'a> Generator<'a> {
                 if matches!(
                     op.item_kind(),
                     Some(ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton)
-                ) && children(op, "xr.handler").any(|handler| {
+                ) && op.children_of(OperationKind::Handler).any(|handler| {
                     matches!(
                         handler.attribute("name"),
                         Some("pressed" | "released" | "canceled")
@@ -211,77 +223,79 @@ impl<'a> Generator<'a> {
                     }
                 }
                 self.element_properties
-                    .extend(children(op, "xr.property").map(|p| (key, p)));
+                    .extend(op.children_of(OperationKind::Property).map(|p| (key, p)));
             }
             _ => {}
         }
         for child in op.children() {
-            match child.name() {
-                "xr.element" | "xr.instance" => self.index(child, repeat)?,
-                "xr.focus_target" => {
+            match child.kind() {
+                OperationKind::Element | OperationKind::Instance => self.index(child, repeat)?,
+                OperationKind::FocusTarget => {
                     self.focus_targets.insert(child.attr("target")?);
                 }
-                "xr.focus_read" | "xr.game_action_read" => {
+                OperationKind::FocusRead | OperationKind::GameActionRead => {
                     self.focus_targets.insert(child.attr("owner")?);
                 }
-                "xr.button_pressed" => {
+                OperationKind::ButtonPressed => {
                     self.button_press_targets.insert(child.attr("owner")?);
                 }
-                "xr.button_checked" => {
+                OperationKind::ButtonChecked => {
                     self.button_checked_targets.insert(child.attr("owner")?);
                 }
-                "xr.toggle_state_read" => {
+                OperationKind::ToggleStateRead => {
                     self.toggle_state_targets.insert(child.attr("owner")?);
                 }
-                "xr.numeric_value_read" => {
+                OperationKind::NumericValueRead => {
                     self.numeric_read_targets
                         .insert((child.attr("owner")?, child.attr("value")?));
                 }
-                "xr.combo_state_read" => {
+                OperationKind::ComboStateRead => {
                     self.combo_state_targets
                         .insert((child.attr("owner")?, child.attr("value")?));
                 }
-                "xr.combo_popup_read" => {
+                OperationKind::ComboPopupRead => {
                     self.combo_popup_targets.insert(child.attr("owner")?);
                 }
-                "xr.range_position_read" => {
+                OperationKind::RangePositionRead => {
                     self.range_position_targets
                         .entry(child.attr("owner")?)
                         .or_default()
                         .insert(child.attr("value")?);
                 }
-                "xr.radio_checked" => {
+                OperationKind::RadioChecked => {
                     self.radio_read_groups.insert(child.attr("value")?);
                 }
-                "xr.navigation_active" => {
+                OperationKind::NavigationActive => {
                     self.navigation_read_groups.insert(child.attr("value")?);
                 }
-                "xr.text_selection_read" | "xr.text_command_available" => {
+                OperationKind::TextSelectionRead | OperationKind::TextCommandAvailable => {
                     self.index_editor_state(child)?;
                 }
-                "xr.text_accepts" | "xr.text_validity" => {
-                    self.text_validation_targets
-                        .insert((child.attr("owner")?, child.name() == "xr.text_validity"));
+                OperationKind::TextAccepts | OperationKind::TextValidity => {
+                    self.text_validation_targets.insert((
+                        child.attr("owner")?,
+                        child.kind() == OperationKind::TextValidity,
+                    ));
                 }
-                "xr.view_count" => {
+                OperationKind::ViewCount => {
                     self.view_count_targets.insert(child.attr("owner")?);
                 }
-                "xr.list_selection_read" => {
+                OperationKind::ListSelectionRead => {
                     let owner = child.attr("owner")?;
                     self.list_selection_targets.insert(owner);
                     self.view_count_targets.insert(owner);
                 }
-                "xr.table_selection_read" | "xr.list_row_selected" => {
+                OperationKind::TableSelectionRead | OperationKind::ListRowSelected => {
                     self.list_selection_info_targets
                         .insert(child.attr("owner")?);
                 }
-                "xr.viewport_read" | "xr.flick_motion_read" => {
+                OperationKind::ViewportRead | OperationKind::FlickMotionRead => {
                     self.viewport_targets.insert(child.attr("owner")?);
                 }
-                "xr.scroll_target" => {
+                OperationKind::ScrollTarget => {
                     self.viewport_targets.insert(child.attr("target")?);
                 }
-                "xr.scene_view_query" => {
+                OperationKind::SceneViewQuery => {
                     let owner = child.attr("owner")?;
                     self.geometry_targets.insert(owner);
                     let method = child.attr("value")?;
@@ -294,34 +308,36 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
-                "xr.camera_2d_query" => {
+                OperationKind::Camera2DQuery => {
                     let owner = child.attr("owner")?;
                     self.geometry_targets.insert(owner);
                     self.camera_2d_targets.insert(owner);
                 }
-                "xr.spatial_pose_query" => {
+                OperationKind::SpatialPoseQuery => {
                     let owner = child.attr("owner")?;
                     self.geometry_targets.insert(owner);
                     self.spatial_pose_targets.insert(owner);
                 }
-                "xr.geometry_read" | "xr.trigger_3d_read" => {
+                OperationKind::GeometryRead | OperationKind::Trigger3DRead => {
                     self.register_geometry_read(child)?;
                 }
-                "xr.area_2d_read" => {
+                OperationKind::Area2DRead => {
                     self.area_2d_targets.insert(child.attr("owner")?);
                 }
-                "xr.scroll_control_read" if observed_scroll_read(child) => {
+                OperationKind::ScrollControlRead if observed_scroll_read(child) => {
                     self.geometry_targets.insert(child.attr("owner")?);
                 }
-                "xr.callback" | "xr.handler" | "xr.clipboard_paste" => {
+                OperationKind::Callback
+                | OperationKind::Handler
+                | OperationKind::ClipboardPaste => {
                     let mut effects: Vec<_> = child.children().collect();
                     while let Some(effect) = effects.pop() {
                         effects.extend(effect.children());
-                        match effect.name() {
-                            "xr.focus_command" => {
+                        match effect.kind() {
+                            OperationKind::FocusCommand => {
                                 self.focus_targets.insert(effect.attr("target")?);
                             }
-                            "xr.button_click" => {
+                            OperationKind::ButtonClick => {
                                 let owner = effect.attr("owner")?;
                                 self.focus_targets.insert(owner);
                                 self.button_press_targets.insert(owner);
@@ -329,55 +345,58 @@ impl<'a> Generator<'a> {
                                     self.button_animation_targets.insert(owner);
                                 }
                             }
-                            "xr.focus_read" | "xr.game_action_read" | "xr.text_command" => {
+                            OperationKind::FocusRead
+                            | OperationKind::GameActionRead
+                            | OperationKind::TextCommand => {
                                 self.focus_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.button_pressed" => {
+                            OperationKind::ButtonPressed => {
                                 self.button_press_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.button_checked" => {
+                            OperationKind::ButtonChecked => {
                                 self.button_checked_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.toggle_state_read" => {
+                            OperationKind::ToggleStateRead => {
                                 self.toggle_state_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.numeric_value_read" => {
+                            OperationKind::NumericValueRead => {
                                 self.numeric_read_targets
                                     .insert((effect.attr("owner")?, effect.attr("value")?));
                             }
-                            "xr.combo_state_read" => {
+                            OperationKind::ComboStateRead => {
                                 self.combo_state_targets
                                     .insert((effect.attr("owner")?, effect.attr("value")?));
                             }
-                            "xr.combo_popup_read" => {
+                            OperationKind::ComboPopupRead => {
                                 self.combo_popup_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.range_position_read" => {
+                            OperationKind::RangePositionRead => {
                                 self.range_position_targets
                                     .entry(effect.attr("owner")?)
                                     .or_default()
                                     .insert(effect.attr("value")?);
                             }
-                            "xr.radio_checked" => {
+                            OperationKind::RadioChecked => {
                                 self.radio_read_groups.insert(effect.attr("value")?);
                             }
-                            "xr.navigation_active" => {
+                            OperationKind::NavigationActive => {
                                 self.navigation_read_groups.insert(effect.attr("value")?);
                             }
-                            "xr.text_selection_read" | "xr.text_command_available" => {
+                            OperationKind::TextSelectionRead
+                            | OperationKind::TextCommandAvailable => {
                                 self.index_editor_state(effect)?;
                             }
-                            "xr.text_accepts" | "xr.text_validity" => {
+                            OperationKind::TextAccepts | OperationKind::TextValidity => {
                                 self.text_validation_targets.insert((
                                     effect.attr("owner")?,
-                                    effect.name() == "xr.text_validity",
+                                    effect.kind() == OperationKind::TextValidity,
                                 ));
                             }
-                            "xr.viewport_read"
-                            | "xr.scroll_command"
-                            | "xr.flick_motion_read"
-                            | "xr.cancel_flick"
-                            | "xr.return_to_bounds" => {
+                            OperationKind::ViewportRead
+                            | OperationKind::ScrollCommand
+                            | OperationKind::FlickMotionRead
+                            | OperationKind::CancelFlick
+                            | OperationKind::ReturnToBounds => {
                                 let owner = effect.attr("owner")?;
                                 let method = effect
                                     .attribute("method")
@@ -385,7 +404,7 @@ impl<'a> Generator<'a> {
                                 if method.is_none_or(|method| method.bar_step().is_none()) {
                                     self.viewport_targets.insert(owner);
                                 }
-                                if effect.name() == "xr.scroll_command"
+                                if effect.kind() == OperationKind::ScrollCommand
                                     && let Some(method) = method
                                 {
                                     if method.uses_source_row() {
@@ -396,23 +415,23 @@ impl<'a> Generator<'a> {
                                     }
                                 }
                             }
-                            "xr.view_count" => {
+                            OperationKind::ViewCount => {
                                 self.view_count_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.list_selection_read" => {
+                            OperationKind::ListSelectionRead => {
                                 let owner = effect.attr("owner")?;
                                 self.list_selection_targets.insert(owner);
                                 self.view_count_targets.insert(owner);
                             }
-                            "xr.table_selection_read" | "xr.list_row_selected" => {
+                            OperationKind::TableSelectionRead | OperationKind::ListRowSelected => {
                                 self.list_selection_info_targets
                                     .insert(effect.attr("owner")?);
                             }
-                            "xr.table_selection_command" => {
+                            OperationKind::TableSelectionCommand => {
                                 self.list_selection_command_targets
                                     .insert(effect.attr("owner")?);
                             }
-                            "xr.scene_view_query" => {
+                            OperationKind::SceneViewQuery => {
                                 let owner = effect.attr("owner")?;
                                 self.geometry_targets.insert(owner);
                                 let method = effect.attr("value")?;
@@ -426,37 +445,37 @@ impl<'a> Generator<'a> {
                                     }
                                 }
                             }
-                            "xr.camera_2d_query" => {
+                            OperationKind::Camera2DQuery => {
                                 let owner = effect.attr("owner")?;
                                 self.geometry_targets.insert(owner);
                                 self.camera_2d_targets.insert(owner);
                             }
-                            "xr.spatial_pose_query" => {
+                            OperationKind::SpatialPoseQuery => {
                                 let owner = effect.attr("owner")?;
                                 self.geometry_targets.insert(owner);
                                 self.spatial_pose_targets.insert(owner);
                             }
-                            "xr.geometry_read" | "xr.trigger_3d_read" => {
+                            OperationKind::GeometryRead | OperationKind::Trigger3DRead => {
                                 self.register_geometry_read(effect)?;
                             }
-                            "xr.area_2d_read" => {
+                            OperationKind::Area2DRead => {
                                 self.area_2d_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.scene_touch" | "xr.scene_hit_touch" => {
+                            OperationKind::SceneTouch | OperationKind::SceneHitTouch => {
                                 self.geometry_targets.insert(effect.attr("owner")?);
                             }
-                            "xr.position_child" => {
+                            OperationKind::PositionChild => {
                                 self.viewport_targets.insert(effect.attr("owner")?);
                                 self.geometry_targets.insert(effect.attr("target")?);
                             }
-                            "xr.scroll_control_read" if observed_scroll_read(effect) => {
+                            OperationKind::ScrollControlRead if observed_scroll_read(effect) => {
                                 self.geometry_targets.insert(effect.attr("owner")?);
                             }
                             _ => {}
                         }
                     }
                 }
-                "xr.bind" | "xr.layout_bind" | "xr.show_if"
+                OperationKind::Bind | OperationKind::LayoutBind | OperationKind::ShowIf
                     if self.use_visual_plan
                         && matches!(
                             VisualCacheGroup::for_binding(child),
@@ -479,7 +498,7 @@ impl<'a> Generator<'a> {
     fn index_editor_state(&mut self, read: OperationRef<'a>) -> Result<(), String> {
         let owner = read.attr("owner")?;
         self.focus_targets.insert(owner);
-        if read.name() == "xr.text_selection_read" {
+        if read.kind() == OperationKind::TextSelectionRead {
             self.text_selection_targets.insert(owner);
         } else {
             self.text_command_targets.insert(owner);
@@ -510,7 +529,7 @@ impl<'a> Generator<'a> {
         if self.static_subtree(element) || self.empty_repeat(element) {
             return Ok(());
         }
-        if let Some(repeat) = children(element, "xr.repeat").next() {
+        if let Some(repeat) = element.children_of(OperationKind::Repeat).next() {
             let model = value_type(self.operand(repeat, 0)?)?;
             if model.repeat_item().is_none() {
                 return Err("repeat requires a supported model".into());
@@ -566,12 +585,14 @@ impl<'a> Generator<'a> {
             .transpose()?;
         if let Some(owner) = loader {
             scope.loaders.insert(owner);
-            if children(element, "xr.bind").any(|bind| bind.attribute("name") == Some("source-url"))
+            if element
+                .children_of(OperationKind::Bind)
+                .any(|bind| bind.attribute("name") == Some("source-url"))
             {
                 scope.external_loaders.insert(owner);
             }
         }
-        for child in children(element, "xr.element").filter(|child| {
+        for child in element.children_of(OperationKind::Element).filter(|child| {
             matches!(
                 child.item_kind(),
                 Some(ItemKind::Repeater3D | ItemKind::Loader3D)

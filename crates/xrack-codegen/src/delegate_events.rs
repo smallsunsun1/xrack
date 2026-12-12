@@ -22,7 +22,7 @@ impl<'a> Generator<'a> {
                 [#(#path,)* 0, ..] if #active => match path { #slot_delegates _ => None },
             });
         }
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let field = instance_field(element_key(element)?);
             let component = ident(element.attr("component")?);
             delegates.extend(quote! {
@@ -352,7 +352,8 @@ impl<'a> Generator<'a> {
                         let source = self.expr(self.operand(model, 0)?)?;
                         let prepare = if toggle {
                             let tristate = if check_state {
-                                let value = children(editor, "xr.bind")
+                                let value = editor
+                                    .children_of(OperationKind::Bind)
                                     .find(|binding| binding.attr("name") == Ok("tristate"))
                                     .map(|binding| self.visual_value(binding, &repeat.row))
                                     .transpose()?
@@ -535,9 +536,9 @@ impl<'a> Generator<'a> {
                     continue;
                 }
                 path.push(index);
-                if let Some(model) = children(child, "xr.repeat").next() {
+                if let Some(model) = child.children_of(OperationKind::Repeat).next() {
                     if element.item_kind() == Some(ItemKind::Loader)
-                        && child.name() == "xr.instance"
+                        && child.kind() == OperationKind::Instance
                     {
                         self.loader_event_arm(child, model, path, delegates)?;
                     } else {
@@ -764,7 +765,8 @@ impl<'a> Generator<'a> {
         resolved_model: Option<TokenStream>,
         body: &TokenStream,
     ) -> Result<TokenStream, String> {
-        let model = children(row, "xr.repeat")
+        let model = row
+            .children_of(OperationKind::Repeat)
             .next()
             .ok_or("missing repeat model")?;
         let parameters = RepeatRef::from_operation(model)?;
@@ -871,7 +873,7 @@ impl<'a> Generator<'a> {
                         });
                     }
                 }
-            } else if children(child, "xr.repeat").next().is_none() {
+            } else if child.children_of(OperationKind::Repeat).next().is_none() {
                 path.push(index);
                 self.repeated_event_targets(row, scope, path, out)?;
                 path.pop();
@@ -910,12 +912,13 @@ impl<'a> Generator<'a> {
                 }
                 Some(self.#activate(|| true, Some(input)))
             }
-        } else if let Some(link) = children(row, "xr.row_link").next() {
+        } else if let Some(link) = row.children_of(OperationKind::RowLink).next() {
             let operand = self.operand(link, 0)?;
             let field = field_access(self.record_path(operand)?);
             let (expected, next, state, tristate_check) = if link.attr("name")? == "check-state" {
                 let scope = &self.visuals.repeats[element_key(row)?].row;
-                let tristate = children(row, "xr.bind")
+                let tristate = row
+                    .children_of(OperationKind::Bind)
                     .find(|binding| binding.attr("name") == Ok("tristate"))
                     .map(|binding| self.visual_value(binding, scope))
                     .transpose()?
@@ -952,8 +955,9 @@ impl<'a> Generator<'a> {
                     || (__xr_model.row_matches(__xr_index, __xr_key, |record| record #field == #expected)
                         #tristate_check))
             };
-            let has_toggled =
-                children(row, "xr.handler").any(|handler| handler.attr("name") == Ok("toggled"));
+            let has_toggled = row
+                .children_of(OperationKind::Handler)
+                .any(|handler| handler.attr("name") == Ok("toggled"));
             let key = element_key(row)?;
             let receiver = quote!(self);
             let context = ExpressionContext {
@@ -1007,8 +1011,9 @@ impl<'a> Generator<'a> {
                 }
                 ::core::option::Option::Some(true)
             }
-        } else if let Some(handler) =
-            children(row, "xr.handler").find(|handler| handler.attr("name") == Ok("clicked"))
+        } else if let Some(handler) = row
+            .children_of(OperationKind::Handler)
+            .find(|handler| handler.attr("name") == Ok("clicked"))
         {
             let statements = self.statements(handler)?;
             quote! {
@@ -1104,7 +1109,7 @@ impl<'a> Generator<'a> {
         });
         let mut checks = Vec::new();
         for (depth, node) in Self::row_path(row, path)?.into_iter().enumerate() {
-            let visibility = if node.name() == "xr.instance" {
+            let visibility = if node.kind() == OperationKind::Instance {
                 let visible = self.row_input_flag(
                     node,
                     "visible",
@@ -1202,7 +1207,7 @@ impl<'a> Generator<'a> {
         node: OperationRef<'a>,
         scope: &VisualScope<'_>,
     ) -> Result<Vec<TokenStream>, String> {
-        children(node, "xr.show_if")
+        node.children_of(OperationKind::ShowIf)
             .map(|guard| self.visual_value(guard, scope))
             .collect()
     }
@@ -1226,8 +1231,10 @@ impl<'a> Generator<'a> {
         let base = node
             .children()
             .find(|binding| {
-                matches!(binding.name(), "xr.bind" | "xr.layout_bind")
-                    && binding.attribute("name") == Some(name)
+                matches!(
+                    binding.kind(),
+                    OperationKind::Bind | OperationKind::LayoutBind
+                ) && binding.attribute("name") == Some(name)
             })
             .map(|binding| self.visual_value(binding, scope).map(wrap))
             .transpose()?

@@ -7,7 +7,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             return Ok(());
         }
         match element.require_item_kind()? {
@@ -85,7 +85,8 @@ impl<'a> Generator<'a> {
                 let available =
                     self.element_allows_routed_input(element, path.is_empty(), &projection)?;
                 let checkable = self.binding_value_or(element, "checkable", quote!(false))?;
-                let activated = children(element, "xr.handler")
+                let activated = element
+                    .children_of(OperationKind::Handler)
                     .find(|handler| handler.attr("name") == Ok("activated"))
                     .map(|handler| self.statements(handler))
                     .transpose()?
@@ -417,7 +418,7 @@ impl<'a> Generator<'a> {
                 let radio = element.require_item_kind()? == ItemKind::RadioGroup;
                 let (model_current, read_option) = if radio
                     && scene_children(element)
-                        .any(|child| children(child, "xr.repeat").next().is_some())
+                        .any(|child| child.children_of(OperationKind::Repeat).next().is_some())
                 {
                     self.radio_group_options(element)?
                 } else {
@@ -459,10 +460,32 @@ impl<'a> Generator<'a> {
                 } else {
                     self.typed_event(element, "changed", &quote!(index as ::core::primitive::i64))?
                 };
+                let (reselect_pattern, reselect) = if element
+                    .children_of(OperationKind::Handler)
+                    .any(|handler| handler.attr("name") == Ok("tab-reselected"))
+                {
+                    let event = self.typed_event(
+                        element,
+                        "tab-reselected",
+                        &quote!(index as ::core::primitive::i64),
+                    )?;
+                    (
+                        quote!(| ::xrack_runtime::ControlAction::ReselectTab(index)),
+                        quote! {
+                            if matches!(action, ::xrack_runtime::ControlAction::ReselectTab(_)) {
+                                #event
+                                return true;
+                            }
+                        },
+                    )
+                } else {
+                    (TokenStream::new(), TokenStream::new())
+                };
                 let move_tab = if matches!(
                     element.item_kind(),
                     Some(ItemKind::TabBar | ItemKind::TabWidget)
-                ) && children(element, "xr.bind")
+                ) && element
+                    .children_of(OperationKind::Bind)
                     .any(|bind| bind.attribute("name") == Some("reorderable"))
                 {
                     self.tab_move_arm(element)?
@@ -472,7 +495,8 @@ impl<'a> Generator<'a> {
                 let close_tab = if matches!(
                     element.item_kind(),
                     Some(ItemKind::TabBar | ItemKind::TabWidget)
-                ) && children(element, "xr.handler")
+                ) && element
+                    .children_of(OperationKind::Handler)
                     .any(|handler| handler.attr("name") == Ok("tab-close-requested"))
                 {
                     let read = self.group_option_reader(element, GroupOptionRead::Close)?;
@@ -502,11 +526,15 @@ impl<'a> Generator<'a> {
                     [#(#path),*] => {
                         #close_tab
                         #move_tab
-                        let ::xrack_runtime::ControlAction::Select(index) = action else { return false; };
+                        let index = match action {
+                            ::xrack_runtime::ControlAction::Select(index) #reselect_pattern => index,
+                            _ => return false,
+                        };
                         let ::core::option::Option::Some(__xr_label) = ::xrack_runtime::prepare_group_selection_with_model(
                             node, index, input, || #model_current,
                             || ::xrack_runtime::ButtonGroupSelection::#selection(#current), #read_option,
                         ) else { return false; };
+                        #reselect
                         #set
                         #event
                         true
@@ -525,7 +553,8 @@ impl<'a> Generator<'a> {
                 let projection = TableProjection::for_input(&receiver);
                 let available =
                     self.element_allows_routed_input(element, path.is_empty(), &projection)?;
-                let delay = children(element, "xr.bind")
+                let delay = element
+                    .children_of(OperationKind::Bind)
                     .find(|binding| binding.attr("name") == Ok("delay"))
                     .map(|binding| {
                         let value = self.visual_value(binding, &self.visuals)?;
@@ -595,7 +624,8 @@ impl<'a> Generator<'a> {
                 } else {
                     let current = self.control_value(element, "current-index", Type::Int)?;
                     let set = self.set_control(element, &quote!(__xr_index))?;
-                    let items = if let Some(binding) = children(element, "xr.bind")
+                    let items = if let Some(binding) = element
+                        .children_of(OperationKind::Bind)
                         .find(|binding| binding.attr("name") == Ok("model"))
                     {
                         let model = self.visual_value(binding, &self.visuals)?;

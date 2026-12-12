@@ -3545,9 +3545,9 @@ fn window_timer_schedule_tracks_the_active_component_layout() {
             &mut Measure,
         )));
         app.sync_window_effects(at(time));
-        assert_eq!(app.timers.deadline(), expected);
+        assert_eq!(app.session.timers.deadline(), expected);
     }
-    assert!(app.timers.next_due(at(280)).unwrap().fire());
+    assert!(app.session.timers.next_due(at(280)).unwrap().fire());
 }
 
 #[test]

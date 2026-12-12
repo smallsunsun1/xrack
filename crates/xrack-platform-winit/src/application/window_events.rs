@@ -855,7 +855,7 @@ impl<C: Component> Application<C> {
                     self.gamepad_occluded = occluded;
                 }
                 if occluded {
-                    self.timers.reset_frame_baselines();
+                    self.session.timers.reset_frame_baselines();
                     self.cancel_scale_rotate();
                     if let Some(state) = &mut self.state {
                         state.finish_client_resize();

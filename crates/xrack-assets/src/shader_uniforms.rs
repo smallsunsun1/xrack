@@ -1,5 +1,5 @@
-pub use xrack_runtime::shader_uniforms::ShaderUniformField;
-use xrack_runtime::shader_uniforms::ShaderUniformType;
+pub use xrack_core::shader_uniforms::ShaderUniformField;
+use xrack_core::shader_uniforms::ShaderUniformType;
 
 pub fn uniform_fields(
     module: &naga::Module,

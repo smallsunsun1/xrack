@@ -1,4 +1,5 @@
 //! Resolve assets and localization catalogs referenced by XR dialect modules.
+use xrack_mlir::OperationKind;
 mod animated_image;
 mod assets;
 mod environment;
@@ -163,18 +164,22 @@ pub fn check_resource_bindings(
     has_fonts: bool,
     has_translations: bool,
 ) -> Result<(), String> {
-    if !has_fonts && let Some(font) = module.operations().find(|op| op.name() == "xr.font") {
+    if !has_fonts
+        && let Some(font) = module
+            .operations()
+            .find(|op| op.kind() == OperationKind::Font)
+    {
         return Err(format!("unresolved font {:?}", font.attr("path")?));
     }
     let mut check = |op: OperationRef<'_>| {
-        match op.name() {
-            "xr.image_url" => {
+        match op.kind() {
+            OperationKind::ImageUrl => {
                 let url = op.attr("value")?;
                 if !url.is_empty() && !has_image(url) {
                     return Err(format!("unresolved image {url:?}"));
                 }
             }
-            "xr.translate" if !has_translations => {
+            OperationKind::Translate if !has_translations => {
                 return Err(localization::MISSING_TRANSLATION_CATALOG.into());
             }
             _ => {}
@@ -213,7 +218,7 @@ fn check_nine_slice_sources(
     lookup: impl Fn(&str) -> Option<([u32; 2], bool)>,
 ) -> Result<(), String> {
     let mut check = |op: OperationRef<'_>| {
-        if op.name() == "xr.nine_slice" {
+        if op.kind() == OperationKind::NineSlice {
             let url = op
                 .operand(0)
                 .and_then(|value| value.defining_operation())
@@ -255,7 +260,7 @@ fn collect_in<'m>(
     op: OperationRef<'m>,
     texts: &mut BTreeMap<&'m str, StyledText>,
 ) -> Result<(), String> {
-    if op.name() == "xr.markdown"
+    if op.kind() == OperationKind::Markdown
         && let std::collections::btree_map::Entry::Vacant(entry) = texts.entry(op.attr("value")?)
     {
         let text = StyledText::from_markdown(entry.key()).map_err(|error| {

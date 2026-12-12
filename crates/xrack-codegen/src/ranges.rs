@@ -7,7 +7,8 @@ impl<'a> Generator<'a> {
         scope: &VisualScope<'_>,
         properties: &[&str],
     ) -> Result<Vec<TokenStream>, String> {
-        children(element, "xr.bind")
+        element
+            .children_of(OperationKind::Bind)
             .filter_map(|binding| {
                 let name = binding.attribute("name")?;
                 properties.contains(&name).then_some((name, binding))
@@ -159,7 +160,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             return Ok(());
         }
         if matches!(
@@ -195,7 +196,10 @@ impl<'a> Generator<'a> {
                 },
             });
         } else if element.require_item_kind() == Ok(ItemKind::ScrollBar)
-            && children(element, "xr.scroll_target").next().is_none()
+            && element
+                .children_of(OperationKind::ScrollTarget)
+                .next()
+                .is_none()
         {
             let position = self.control_value(element, "position", Type::Float)?;
             let prepared = self.range_view_preparation(element, path, position)?;

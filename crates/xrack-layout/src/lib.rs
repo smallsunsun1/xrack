@@ -5,6 +5,9 @@ mod input;
 pub mod item;
 mod overlay;
 mod scene_item_pick;
+mod session;
+#[doc(hidden)]
+pub use session::WindowSession;
 mod text;
 mod view;
 pub use button::{ButtonContent, ButtonPlacement};
@@ -2396,11 +2399,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         {
             return renderer.offset(orientation);
         }
+        let path = match self.input {
+            Some(input) => input.scroll_source_path(&self.path, node)?,
+            None => &self.path,
+        };
         let offsets = match orientation {
             Orientation::Horizontal => self.input.map(Interaction::horizontal_scroll_offsets),
             Orientation::Vertical => Some(self.offsets),
         };
-        offsets.and_then(|offsets| offsets.get(&self.path)).copied()
+        offsets.and_then(|offsets| offsets.get(path)).copied()
     }
 
     fn tree_root_changed(&self, node: &Node) -> bool {
@@ -2664,6 +2671,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         {
             self.path.push(*index);
             self.materialize_visible_rows(component, page, item);
+            layout.missing_descendant_list_rows |= item.has_missing_list_rows();
             self.path.pop();
             scroll_bar::attach(page, item, self.text);
         }
@@ -4259,7 +4267,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .and_then(|input| {
                 list_anchor::ListAnchor::find(
                     &input.scroll_anchors,
-                    &self.path,
+                    input.scroll_source_path(&self.path, node)?,
                     nested.as_ref().map(xrack_runtime::ListRowRenderer::scope),
                 )
             })

@@ -1759,6 +1759,87 @@ fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
 }
 
 #[test]
+fn stack_back_preserves_a_partial_row_across_a_background_insert()
+-> Result<(), Box<dyn std::error::Error>> {
+    use consumer_aot::StackReadingConsumer;
+    use xrack_layout::{Interaction, Size, TextMeasurer, prepare_scene_with_input};
+    use xrack_runtime::{Component, Orientation, StackNavigation};
+
+    struct Text;
+    impl TextMeasurer for Text {
+        fn measure(&mut self, _: &str, _: f32, _: f32) -> Size {
+            Size::new(80.0, 18.0)
+        }
+    }
+
+    fn check<C: Component>(ui: &mut C, cover: impl FnOnce(&mut C), reveal: impl FnOnce(&mut C)) {
+        let mut input = Interaction::default();
+        let prepare = |ui: &C, input: &mut Interaction| {
+            let (scene, layout) = prepare_scene_with_input(
+                ui,
+                ui.render_shared(),
+                Size::new(320.0, 240.0),
+                &mut Text,
+                input,
+            );
+            input.reconcile(&scene, &layout);
+            (scene, layout)
+        };
+        let path = [0, 0, 0];
+        let (_, layout) = prepare(ui, &mut input);
+        assert!(input.accessibility_scroll_to(&layout, &path, Orientation::Vertical, 407.0));
+        let (scene, _) = prepare(ui, &mut input);
+        let list = scene.at_path(&path).unwrap();
+        assert_eq!(list.list.unwrap().first_row, 10);
+        let row = list.children[0].row_key.unwrap();
+        cover(ui);
+        let (covered, _) = prepare(ui, &mut input);
+        assert!(covered.at_path(&path).is_none());
+        reveal(ui);
+        let (scene, layout) = prepare(ui, &mut input);
+        let list = scene.at_path(&path).unwrap();
+        assert_eq!(list.list.unwrap().first_row, 11);
+        assert_eq!(list.children[0].row_key, Some(row));
+        assert!(list.children.len() <= 6);
+        assert_eq!(layout.at_path(&path).unwrap().scroll.unwrap().offset, 447.0);
+        let (_, next) = prepare(ui, &mut input);
+        assert_eq!(next.at_path(&path).unwrap().scroll.unwrap().offset, 447.0);
+    }
+
+    let rows: Vec<String> = (0..1000).map(|row| format!("Order {row}")).collect();
+    let mut generated = StackReadingConsumer::new();
+    generated.set_rows(rows.clone());
+    check(
+        &mut generated,
+        |ui| {
+            assert!(ui.navigate_stack("navigation", StackNavigation::Push("details")));
+            ui.invoke_prepend();
+        },
+        |ui| assert!(ui.navigate_stack("navigation", StackNavigation::Pop)),
+    );
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut interpreted = program.create("StackReadingConsumer")?;
+    interpreted.set("rows", Value::StringList(rows))?;
+    check(
+        &mut interpreted,
+        |ui| {
+            assert!(
+                ui.navigate_stack("navigation", StackNavigation::Push("details"))
+                    .unwrap()
+            );
+            ui.invoke("prepend", &[]).unwrap();
+        },
+        |ui| {
+            assert!(
+                ui.navigate_stack("navigation", StackNavigation::Pop)
+                    .unwrap()
+            )
+        },
+    );
+    Ok(())
+}
+
+#[test]
 fn mobile_restoration_keeps_the_predecessor_of_the_same_detail_page()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::StackNavigation;
@@ -1792,16 +1873,18 @@ fn mobile_restoration_keeps_the_predecessor_of_the_same_detail_page()
             Value::StringList(restored_aot.get_route_path())
         );
     }
-    let stale = vec!["home".to_owned(), "deleted".to_owned()];
-    generated.set_route_path(stale.clone());
-    interpreted.set("route-path", Value::StringList(stale))?;
-    generated.invoke_restore_navigation();
-    interpreted.invoke("restore-navigation", &[])?;
-    assert_eq!(generated.get_route_path(), ["home", "history", "details"]);
-    assert_eq!(
-        interpreted.get("route-path")?,
-        Value::StringList(generated.get_route_path())
-    );
+    for invalid in [vec!["home", "deleted"], vec!["details"], vec![]] {
+        let stale: Vec<_> = invalid.into_iter().map(str::to_owned).collect();
+        generated.set_route_path(stale.clone());
+        interpreted.set("route-path", Value::StringList(stale))?;
+        generated.invoke_restore_navigation();
+        interpreted.invoke("restore-navigation", &[])?;
+        assert_eq!(generated.get_route_path(), ["home", "history", "details"]);
+        assert_eq!(
+            interpreted.get("route-path")?,
+            Value::StringList(generated.get_route_path())
+        );
+    }
     Ok(())
 }
 

@@ -1,5 +1,7 @@
 mod imports;
 mod index_cache;
+mod stack_routes;
+mod state_machine;
 mod symbols;
 mod workspace_index;
 
@@ -1294,6 +1296,7 @@ impl<'a> Items<'a> {
                                 Type::KeyEvent | Type::WheelEvent | Type::PointerEvent => {
                                     "event".into()
                                 }
+                                Type::Int if label == "tab-reselected" => "index".into(),
                                 _ if parameters.len() == 1 => "value".into(),
                                 _ => format!("arg{}", i + 1),
                             });
@@ -1873,6 +1876,7 @@ pub(crate) fn complete_with_imports(
     }
     if let Some(clips) = workspace.and_then(|workspace| {
         imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace)
+            .or_else(|| imports::blend_point_clip_values(text, &source, &tokens, cursor, workspace))
     }) {
         return clips;
     }
@@ -1894,6 +1898,12 @@ pub(crate) fn complete_with_imports(
     let code: Vec<_> = tokens.iter().filter(|t| t.code()).collect();
     if let Some(values) = shortcut_values(text, &source, &tokens, &code, cursor) {
         return values;
+    }
+    if let Some(routes) = stack_routes::complete(text, &source, &tokens, &code, cursor) {
+        return routes;
+    }
+    if let Some(items) = state_machine::complete(text, &source, &tokens, &code, cursor) {
+        return items;
     }
     if tokens.iter().any(|t| t.blocks_completion(cursor)) {
         return vec![];
@@ -2426,6 +2436,28 @@ pub(crate) fn view_child_trigger(header: &str) -> bool {
             .is_some_and(|last| last.range.end == header.len())
             && separator + 1 == head.len()
     })
+}
+
+pub(crate) fn game_literal_trigger(
+    text: &str,
+    cursor: usize,
+    workspace: Option<&Workspace<'_>>,
+) -> Vec<Value> {
+    let tokens = editor_tokens::scan(text);
+    let source = Source::new(text);
+    if let Some(workspace) = workspace
+        && let Some(items) =
+            imports::blend_point_clip_values(text, &source, &tokens, cursor, workspace).or_else(
+                || imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace),
+            )
+    {
+        return items;
+    }
+    if !text.contains("state_machine.xr") {
+        return vec![];
+    }
+    let code = tokens.iter().filter(|t| t.code()).collect::<Vec<_>>();
+    state_machine::complete(text, &source, &tokens, &code, cursor).unwrap_or_default()
 }
 
 pub(crate) fn import_path_trigger(text: &str, cursor: usize) -> bool {
@@ -3330,6 +3362,10 @@ fn qualified<'a>(
     items: &mut Items<'a>,
     workspace: Option<(&Workspace<'_>, &[Token<'_>])>,
 ) {
+    let in_handler = matches!(
+        index.scopes[scope].role,
+        Role::Handler | Role::StatementBlock
+    );
     let mut receiver = Vec::new();
     for pair in head.rchunks_exact(2) {
         if pair[1].text != "." || !name(pair[0].text) {
@@ -3365,7 +3401,7 @@ fn qualified<'a>(
         && builtins::NAMESPACES.contains(&first)
         && index.builtin_namespace_visible(scope, first)
     {
-        let statement = matches!(index.scopes[scope].role, Role::Handler) && head.len() == 2;
+        let statement = in_handler && head.len() == 2;
         for function in builtins::FUNCTIONS
             .iter()
             .filter(|function| function.namespace == first)
@@ -3589,17 +3625,19 @@ fn qualified<'a>(
             if matches!(
                 method.name,
                 "get" | "status" | "is-mounted" | "object-at" | "item"
-            ) || matches!(index.scopes[scope].role, Role::Handler)
+            ) || in_handler
             {
                 items.add(method.name, FUNCTION, &method.signature());
             }
         }
-        if matches!(index.scopes[scope].role, Role::Handler) {
+        if in_handler {
             for method in catalog::focus_methods(kind)
                 .iter()
                 .chain(catalog::text_editor_methods(kind))
                 .chain(index.button_methods(owner, kind))
                 .chain(catalog::timer_methods(kind))
+                .chain(catalog::stack_methods(kind))
+                .chain(catalog::window_methods(kind))
                 .chain(catalog::scroll_bar_methods(kind))
             {
                 items.add(method.name, FUNCTION, &method.signature());
@@ -3636,18 +3674,10 @@ fn qualified<'a>(
                 PROPERTY,
                 "read-only bool",
             );
-            if matches!(role, Role::Handler) {
-                items.words(
-                    "minimize maximize restore toggle-maximized toggle-full-screen",
-                    FUNCTION,
-                    "()",
-                );
-                items.add("set-full-screen", FUNCTION, "(bool)");
-            }
         }
         if kind == "ButtonGroup" {
             items.add("check-state", PROPERTY, "CheckState · non-exclusive groups");
-            if matches!(role, Role::Handler) {
+            if in_handler {
                 items.add("set-check-state", FUNCTION, "(CheckState)");
             }
         }
@@ -3819,7 +3849,7 @@ fn qualified<'a>(
                 items.add(metric, PROPERTY, &format!("read-only {}", ty.name()));
             }
         }
-        if kind == "SwipeGestureHandler" && matches!(role, Role::Handler) {
+        if kind == "SwipeGestureHandler" && in_handler {
             items.add("cancel", FUNCTION, "()");
         }
         if kind == "StandardTableView" {
@@ -3832,7 +3862,7 @@ fn qualified<'a>(
             items.add("current-sort-column", PROPERTY, "read-only int");
             items.add("current-sort-descending", PROPERTY, "read-only bool");
             items.words("can-undo can-redo", PROPERTY, "read-only bool");
-            if matches!(role, Role::Handler) {
+            if in_handler {
                 items.words(
                     "select-cell set-current-cell toggle-cell",
                     FUNCTION,
@@ -3860,12 +3890,12 @@ fn qualified<'a>(
                 .iter()
                 .chain(catalog::tree_selection_methods(kind))
             {
-                if method.result.is_some() || matches!(role, Role::Handler) {
+                if method.result.is_some() || in_handler {
                     items.add(method.name, FUNCTION, &method.signature());
                 }
             }
         }
-        if matches!(role, Role::Handler) {
+        if in_handler {
             for method in catalog::navigation_move_methods(kind) {
                 items.add(method.name, FUNCTION, &method.signature());
             }
@@ -3873,7 +3903,7 @@ fn qualified<'a>(
         if kind == "SplitView" {
             items.add("resizing", PROPERTY, "read-only bool");
             items.add("save-state", FUNCTION, "() -> string");
-            if matches!(role, Role::Handler) {
+            if in_handler {
                 items.add("restore-state", FUNCTION, "(string)");
             }
         }
@@ -3881,7 +3911,7 @@ fn qualified<'a>(
             items.add("is-expanded", FUNCTION, "(int) -> bool");
             items.add("depth", FUNCTION, "(int) -> int");
             items.add("row-for-key", FUNCTION, "(int) -> int");
-            if matches!(role, Role::Handler) {
+            if in_handler {
                 items.words(
                     "expand collapse toggle-expanded expand-to",
                     FUNCTION,
@@ -3905,7 +3935,7 @@ fn qualified<'a>(
                 items.add("selected-keys", PROPERTY, "read-only [int]");
             }
             for method in catalog::row_key_methods(kind).iter().chain(batch) {
-                if method.result.is_some() || matches!(role, Role::Handler) {
+                if method.result.is_some() || in_handler {
                     items.add(method.name, FUNCTION, &method.signature());
                 }
             }
@@ -3921,7 +3951,7 @@ fn qualified<'a>(
                 };
                 items.add(property, PROPERTY, description);
             }
-            if matches!(role, Role::Handler) {
+            if in_handler {
                 for method in catalog::viewport_move_methods(kind)
                     .iter()
                     .chain(catalog::child_position_methods(kind))
@@ -3956,26 +3986,6 @@ fn qualified<'a>(
                 }
             }
         }
-    }
-    if receiver.is_empty()
-        && matches!(index.scopes[scope].role, Role::Handler)
-        && let Some(owner) = owner
-        && matches!(
-            index.scopes[owner].role,
-            Role::Element {
-                kind: "StackView",
-                ..
-            } | Role::Component {
-                base: "StackView",
-                ..
-            }
-        )
-    {
-        items.words(
-            "push pop replace pop-to reset push-pages reset-to",
-            FUNCTION,
-            "StackView navigation",
-        );
     }
     let mut fields = receiver.into_iter().rev().peekable();
     let receiver_type = if let Some(owner) = owner {

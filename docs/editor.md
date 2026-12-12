@@ -36,6 +36,12 @@ Android Java test applications can continue to be extended with Red Hat Java. Ru
 
 Default build tasks **Bazel: Build Counter**; **Bazel: Run Counter** Opens a window, **Bazel: Test workspace** runs a general test, **Bazel: Test native GPU** runs a test that requires a graphic card and font. F5 Build debug version and start CodeLLDB using **XRack: Debug Counter**. Can not open message
 
+### StackView navigation
+
+Type `navigation.` in a handler to see the stack commands and their parameters. In `initial-page` or a command such as `navigation.push("details")`, use completion inside the quotes to choose a page declared on that stack. When editing a path such as `navigation.reset-to(["home", "details"])`, completion excludes IDs already listed in the other entries.
+
+Go to Definition, Find All References and Rename connect a `StackPage` ID to its literal uses in navigation commands and `initial-page`. Route names computed at runtime or stored in application data need a separate migration when you change a page ID. [Mobile session restoration](../examples/mobile-session/README.md)
+
 ### Debug generated MLIR
 
 Install recommended LLVM MLIR extension, run **Bazel: Build XRack MLIR LSP**. Workspace `mlir.server_path` pointed to `bazel-bin/mlir/xrack-mlir-lsp-server`. Windows Add `.exe` at the end of this path. The MLIR extension will start this service, built by Bazel LLVM, in the working area.
@@ -64,6 +70,34 @@ Select the example of the model in the medium **3D Edit** by looking at the inde
 Rust host can `xrack_interpreter::load_mlir_file` load the MLIR text. The list of pictures, fonts and translations is broken down by the directory where the MLIR file is located, and the Fluent file by the directory where the list is located. Creates a stand-alone instance `Program::create` and then operates an open interface `Instance::get`, `set`, `on`, and `invoke`. Dynamic instance realization `xrack_runtime::Component`. When host calls require access to components, you can capture a weak reference `Instance::as_weak()` to return and use `upgrade()` to get examples of survival at execution. If the host has available resources, it can be provided through `Program::from_module_with_assets`. Use `Program::create_with_locale` to enter the shared language environment at creation.
 
 `Instance::string_model`, `record_model` and `touch_points_model` returns the shared model. The host can pass. `RecordList::from_model` Existing record model for packaging, reuse `Instance::set` Bind to writable properties, and keep models and line identities.
+
+### Pause and step a live simulation
+
+Choose **Pause clocks** in **XRack: Open Live Preview** to freeze `GameClock`, `FrameAnimation` and `Timer` callbacks across the preview windows. Clicks, key presses and other input still reach the game. The paused panel shows up to 16 game clocks in the selected window. In the main window it also highlights changes to up to 128 cached public properties. Reading the panel leaves unevaluated bindings alone.
+
+The panel shows scalar values, colors, points, vectors, quaternions, 2D and 3D transforms, enum variants and text. A transform shows its origin (`O`) and basis columns (`X`, `Y`, and in 3D, `Z`). For enums, the watch tracks the variant name only. String previews show the first 256 characters and are hidden when the displayed tree contains a password control.
+
+**Step** advances all windows to the next active fixed tick, including any accumulated fraction and the clock's time scale. With a 60 Hz clock and a 30 Hz clock that started together, the second clock advances every other step. A clock with zero time scale stays stopped. If there is no active fixed clock, each step advances the simulation by approximately 1/60 second. **Resume clocks** continues from the displayed time. Pointer gestures, UI transitions, media and renderer work use their ordinary timing.
+
+Select a property and choose **Next change** to advance until its displayed value changes. The preview checks the value after each step, with a limit of 120 steps per search. **Stop** lets the current step finish. Selecting another property or changing preview windows cancels the search.
+
+In [Chain Drill](../examples/relay-outpost/chain-drill.xr), pause the preview clocks before clicking **Light** and **Heavy**. With the **Fixed** driver, select `hits` and choose **Next change**. At step 4 the first hit lands with Heavy still buffered. Select `move` and choose **Next change** to see the follow-up start at age zero on step 8. Watch `hits` again to see the second hit leave the target with eight hull points at step 13. The game's own **Pause** button stops its clock registration, so leave that button in its playing state for this exercise.
+
+The controls are available in the interpreter's live preview. Reloading the same component keeps the clocks paused and resets the manual step counter. State restoration follows the usual preview reload rules. Debug Preview uses its own breakpoint controls.
+
+### State machine editing
+
+For [GameStateMachine](controls.md#gamestatemachine-for-2d-and-3d), type an opening quote in `start`, `active` or `ticks-in` to complete state IDs. In `send` and the second argument to `send-if`, completion lists declared events. Go to Definition jumps to the matching state or event declarations. Completion also works in `GameState.parent`, `GameState.initial` and the `from` and `to` fields of `GameTransition`.
+
+The language server reads inline record literals from the selected machine in the current document, including unsaved changes and imported aliases. Computed strings and models supplied by application code are resolved at runtime. [Orbit Lock](../examples/relay-outpost/orbit-lock.xr) shows the supported form.
+
+### Keep a game running across edits
+
+In Live Preview open [Orbit Lock](../examples/relay-outpost/orbit-lock.xr), turn on **Keep game**, pause the clocks and start a round. Watch `aligned` until it becomes true, then click **Lock signal**. Change the heading in the unsaved editor. The new layout should show one lock and the same remaining time. **Step** advances from the restored game tick. The manual step counter counts steps since the edit.
+
+**Keep game** is off by default. The option appears for an interpreter preview of a main window with both `export-save() -> [string]` and `import-save(tokens: [string]) -> bool`. The preview calls the active game's exporter and passes a nonempty save to a fresh instance of the same component in the preview process. It does not write a file. Keep export free of gameplay side effects. An empty list means there is no run to transfer. The same size limits apply as for game save files.
+
+Include every value you want to keep in the save. The new instance starts from its own declared inputs to avoid sharing mutable models with the old game. If loading fails, the old game stays active. Fix the edit or turn off **Keep game** to retry with normal preview state restoration. Switching components clears the option. Stage editing, Debug Preview and the compiled fallback use their existing reload behavior.
 
 ### Open game replays in preview
 
@@ -198,6 +232,8 @@ In **Motion Strike**, choose **Step 1 second** to sweep across a thin target in 
 In **Fade Relay**, charge the relay at the dock, enter the ridge station and return. The dock Loader mounts again with its saved charge count. Use **Save rooms** and **Restore rooms** to check that both rooms and the entrance are restored. [Fade Relay](../examples/beacon-relay/fade-relay.xr) · [Revisitable rooms](controls.md#revisitable-rooms-and-world-saves)
 
 In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `count`, `occupants` and `reported` to compare the declared trigger state with the physics query. Disable the sensor or remove a scout to watch the lists update. [Trigger Patrol](../examples/puzzle3d/trigger-patrol.xr)
+
+Open [Vector Stride](../examples/relay-outpost/vector-stride.xr) to test directional animation. Drag the pad or use WASD and watch the 2D atlas and 3D rig share one cycle. Enable **Keep game** to retain the chosen direction, phase, contact count and playback state across edits. **Pause clocks** and **Next change** on `contacts` stop at a footfall. In a blend point inside `gait.configure([...], ...)`, type a quote in `clip` to see the glTF clips from the pose adapter bound to `gait.sample`. The editor requires one unambiguous mesh path. It also understands imported aliases and the one-axis root motion adapter.
 
 Open [Animation Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and select **BlendSpaceRelay**. Drag **Speed** to blend between adjacent clips on the 3D model. The 2D sprite follows the dominant clip at the same phase. Choose **Pause** to scrub **Phase** and inspect both poses together. Use **Step 0.25 s** to cross a contact marker and observe the shared contact counter. [AnimationBlendSpace1D](controls.md#animationblendspace1d)
 

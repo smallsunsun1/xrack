@@ -242,3 +242,199 @@ export component AnimationBlendSpace1D inherits Rectangle {
         valid
     }
 }
+
+// Authored triangles share point indices. Each face is stored in point order,
+// so a shared edge uses the same tie break and rotation order from either side.
+export struct AnimationBlendPoint2D { x: float, y: float, clip: string, cycle-seconds: float }
+export struct AnimationBlendTriangle2D { a: int, b: int, c: int }
+export struct AnimationBlendSample2D {
+    valid: bool, triangle: int, x: float, y: float,
+    clip-a: string, clip-b: string, clip-c: string,
+    weight-a: float, weight-b: float, weight-c: float,
+    dominant-clip: string, phase: float, cycle-seconds: float,
+}
+export struct AnimationBlendStep2D {
+    valid: bool, start-phase: float, phase-travel: float, sample: AnimationBlendSample2D,
+}
+
+struct BlendFace {
+    a: AnimationBlendPoint2D, b: AnimationBlendPoint2D, c: AnimationBlendPoint2D, determinant: float,
+}
+struct BlendProjection { a: float, b: float, c: float, distance: float }
+
+export component AnimationBlendSpace2D inherits Rectangle {
+    in property <[AnimationPhaseMarker1D]> markers;
+    in-out property <float> phase: 0;
+    out property <float> axis-x: 0;
+    out property <float> axis-y: 0;
+    out property <AnimationBlendSample2D> sample <- AnimationBlendSample2D {
+        phase: Math.is-finite(root.phase) ? Math.mod(root.phase, 1) : 0, ..root.pose
+    };
+    out property <AnimationBlendStep2D> last-step;
+    out property <bool> markers-truncated: false;
+    callback marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
+
+    private property <[BlendFace]> faces;
+    private property <[BlendFace]> staged;
+    private property <AnimationBlendPoint2D> missing;
+    private property <AnimationPhaseMarker1D> missing-marker;
+    private property <AnimationBlendSample2D> pose;
+    private property <AnimationBlendSample2D> candidate;
+    private property <AnimationBlendSample2D> invalid;
+    private property <AnimationBlendStep2D> empty-step;
+    private property <float> distance;
+    private property <bool> accepted;
+    private property <bool> advancing;
+    private property <bool> replaced;
+
+    visible: false;
+
+    cues := AnimationMarkerBatch {
+        marker-count <- Model.count(root.markers);
+        marker-at(index) => {
+            let mark = Model.at(root.markers, index, root.missing-marker);
+            TimelineMarker { clip: "", name: mark.phase < 1 ? mark.name : "", position: mark.phase }
+        }
+    }
+
+    pure function valid-point(p: AnimationBlendPoint2D) -> bool {
+        p.clip != "" && Math.is-finite(p.x) && Math.is-finite(p.y)
+            && p.cycle-seconds > 0 && Math.is-finite(p.cycle-seconds)
+    }
+
+    pure function edge-size(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D) -> float {
+        let dx = q.x - p.x;
+        let dy = q.y - p.y;
+        dx * dx + dy * dy
+    }
+
+    callback configure(points: [AnimationBlendPoint2D], triangles: [AnimationBlendTriangle2D]) -> bool => {
+        let count = Model.count(points);
+        root.accepted = count >= 3 && !Model.is-empty(triangles);
+        root.staged = [];
+        for point in points {
+            if !root.valid-point(point) { root.accepted = false; }
+        }
+        for face in triangles {
+            let low = Math.min(face.a, Math.min(face.b, face.c));
+            let high = Math.max(face.a, Math.max(face.b, face.c));
+            if root.accepted && low >= 0 && high < count && face.a != face.b && face.a != face.c && face.b != face.c {
+                let middle = face.a + face.b + face.c - low - high;
+                let a = Model.at(points, low, root.missing);
+                let b = Model.at(points, middle, root.missing);
+                let c = Model.at(points, high, root.missing);
+                let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                let span = Math.max(root.edge-size(a, b), Math.max(root.edge-size(b, c), root.edge-size(c, a)));
+                if Math.is-finite(det) && Math.is-finite(span) && Math.abs(det) > span * 0.000000000001 {
+                    Model.append(root.staged, BlendFace { a: a, b: b, c: c, determinant: det });
+                } else { root.accepted = false; }
+            } else { root.accepted = false; }
+        }
+        let next = root.accepted ? root.locate(root.staged, root.axis-x, root.axis-y) : root.invalid;
+        if next.valid {
+            root.faces = root.staged;
+            root.pose = next;
+            root.last-step = root.empty-step;
+            root.markers-truncated = false;
+            root.replaced = true;
+        }
+        root.staged = [];
+        next.valid
+    }
+
+    // Project onto each closed edge, rotating its two weights back into A/B/C order.
+    pure function edge(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D, slot: int,
+                       x: float, y: float) -> BlendProjection {
+        let dx = q.x - p.x;
+        let dy = q.y - p.y;
+        let t = Math.clamp(((x - p.x) * dx + (y - p.y) * dy) / (dx * dx + dy * dy), 0, 1);
+        let distance = Math.hypot(x - (p.x + t * dx), y - (p.y + t * dy));
+        BlendProjection {
+            a: slot == 0 ? 1 - t : slot == 2 ? t : 0,
+            b: slot == 1 ? 1 - t : slot == 0 ? t : 0,
+            c: slot == 2 ? 1 - t : slot == 1 ? t : 0,
+            distance: distance,
+        }
+    }
+
+    pure function project(face: BlendFace, x: float, y: float) -> BlendProjection {
+        let dx = x - face.a.x;
+        let dy = y - face.a.y;
+        let b = (dx * (face.c.y - face.a.y) - dy * (face.c.x - face.a.x)) / face.determinant;
+        let c = ((face.b.x - face.a.x) * dy - (face.b.y - face.a.y) * dx) / face.determinant;
+        let a = 1 - b - c;
+        let inside = a >= 0 && b >= 0 && c >= 0;
+        let ab = inside ? BlendProjection { a: a, b: b, c: c, distance: 0 } : root.edge(face.a, face.b, 0, x, y);
+        let bc = inside ? ab : root.edge(face.b, face.c, 1, x, y);
+        let ca = inside ? ab : root.edge(face.c, face.a, 2, x, y);
+        let nearest = bc.distance < ab.distance ? bc : ab;
+        ca.distance < nearest.distance ? ca : nearest
+    }
+
+    pure function mix(face: BlendFace, w: BlendProjection, index: int) -> AnimationBlendSample2D {
+        let duration = w.a * face.a.cycle-seconds + w.b * face.b.cycle-seconds + w.c * face.c.cycle-seconds;
+        let dominant = w.a >= w.b && w.a >= w.c ? face.a.clip : w.b >= w.c ? face.b.clip : face.c.clip;
+        AnimationBlendSample2D {
+            valid: duration > 0 && Math.is-finite(duration), triangle: index,
+            x: w.a * face.a.x + w.b * face.b.x + w.c * face.c.x,
+            y: w.a * face.a.y + w.b * face.b.y + w.c * face.c.y,
+            clip-a: face.a.clip, clip-b: face.b.clip, clip-c: face.c.clip,
+            weight-a: w.a, weight-b: w.b, weight-c: w.c, dominant-clip: dominant,
+            phase: 0, cycle-seconds: duration,
+        }
+    }
+
+    callback locate(faces: [BlendFace], x: float, y: float) -> AnimationBlendSample2D => {
+        root.distance = -1;
+        root.candidate = root.invalid;
+        for face[index] in faces {
+            if root.distance != 0 {
+                let w = root.project(face, x, y);
+                if Math.is-finite(w.distance) && (root.distance < 0 || w.distance < root.distance) {
+                    root.distance = w.distance;
+                    root.candidate = root.mix(face, w, index);
+                }
+            }
+        }
+        root.candidate
+    }
+
+    callback advance(x: float, y: float, seconds: float) -> bool => {
+        let ready = !root.advancing && root.pose.valid && Math.is-finite(x)
+            && Math.is-finite(y) && Math.is-finite(seconds);
+        let moved = x != root.axis-x || y != root.axis-y;
+        let pose = ready && moved ? root.locate(root.faces, x, y) : root.pose;
+        let travel = ready && pose.valid ? seconds / pose.cycle-seconds : 0;
+        let valid = ready && pose.valid && Math.is-finite(travel);
+        if valid {
+            root.advancing = true;
+            root.replaced = false;
+            let start = root.sample.phase;
+            let next = cues.advance-position(start, 1, travel, true);
+            let collect = travel != 0 && !Model.is-empty(root.markers);
+            if collect {
+                cues.begin();
+                cues.collect("", start, next, 1, travel, true);
+            }
+            if moved {
+                root.pose = pose;
+                root.axis-x = x;
+                root.axis-y = y;
+            }
+            if travel != 0 { root.phase = next; }
+            root.last-step = AnimationBlendStep2D {
+                valid: true, start-phase: start, phase-travel: travel, sample: root.sample,
+            };
+            root.markers-truncated = collect && cues.overflow;
+            if collect {
+                for marker in cues.take() {
+                    if !root.replaced && root.phase == next {
+                        root.marker-reached(AnimationPhaseMarker1D { name: marker.name, phase: marker.position }, travel < 0);
+                    }
+                }
+            }
+            root.advancing = false;
+        }
+        valid
+    }
+}

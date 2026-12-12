@@ -18,6 +18,11 @@
 #define GET_ATTRDEF_CLASSES
 #include "mlir/XrackAttrs.h.inc"
 
+namespace mlir::OpTrait {
+template <typename Concrete>
+class XrackExpression : public TraitBase<Concrete, XrackExpression> {};
+} // namespace mlir::OpTrait
+
 #define GET_OP_CLASSES
 #include "mlir/XrackOps.h.inc"
 

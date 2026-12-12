@@ -7,10 +7,15 @@ pub enum TextureMipmaps {
 }
 
 impl TextureMipmaps {
-    pub fn from_operation(operation: &str) -> Option<Self> {
+    pub fn from_operation(name: &str) -> Option<Self> {
+        Self::from_operation_kind(crate::operation::OperationKind::parse(name))
+    }
+
+    pub fn from_operation_kind(operation: crate::operation::OperationKind) -> Option<Self> {
+        use crate::operation::OperationKind;
         match operation {
-            "xr.texture_url" => Some(Self::Authored),
-            "xr.texture_mip_url" => Some(Self::Generate),
+            OperationKind::TextureUrl => Some(Self::Authored),
+            OperationKind::TextureMipUrl => Some(Self::Generate),
             _ => None,
         }
     }

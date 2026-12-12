@@ -201,6 +201,16 @@ impl Drop for FrameGuard<'_> {
     }
 }
 
+/// Imported declarations carry a module-local symbol prefix in XR dialect IR.
+pub(crate) fn describe_variant(symbol: &str, variant: &str) -> String {
+    let name = symbol
+        .strip_prefix("XrImport")
+        .and_then(|suffix| suffix.split_once('-'))
+        .filter(|(number, _)| number.parse::<usize>().is_ok())
+        .map_or(symbol, |(_, name)| name);
+    format!("{name}::{variant}")
+}
+
 pub(crate) fn describe(value: &Value) -> String {
     match value {
         Value::Bool(value) => value.to_string(),
@@ -208,6 +218,15 @@ pub(crate) fn describe(value: &Value) -> String {
         Value::Float(value) => value.to_string(),
         Value::Length(value) => format!("{}px", value.0),
         Value::Color(value) => format!("#{:08x}", value.0),
+        Value::Percent(value) => format!("{}%", value.0 * 100.0),
+        Value::Transform2D(value) => {
+            let [a, b, c, d, x, y] = value.coefficients();
+            format!("O({x}px, {y}px) X({a}, {b}) Y({c}, {d})")
+        }
+        Value::Transform3D(value) => {
+            let [a, b, c, d, e, f, g, h, i, x, y, z] = value.coefficients();
+            format!("O({x}, {y}, {z}) X({a}, {b}, {c}) Y({d}, {e}, {f}) Z({g}, {h}, {i})")
+        }
         Value::Point2D(value) => format!("({}px, {}px)", value.x.0, value.y.0),
         Value::Vector2D(value) => format!("({}px, {}px)", value.x.0, value.y.0),
         Value::Point3D(value) => format!("({}, {}, {})", value.x, value.y, value.z),

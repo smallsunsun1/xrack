@@ -9,7 +9,7 @@ impl<'a> Generator<'a> {
         paths: &mut TokenStream,
         handlers: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             let field = instance_field(element_key(element)?);
             paths.extend(quote! {
                 [#(#path,)* rest @ ..] => self.__state.#field.__dispatch_path(rest, event, input),
@@ -20,7 +20,7 @@ impl<'a> Generator<'a> {
         let kind = element.require_item_kind()?;
         let stores_checked = has_button_check_state(element);
         let mut local_handlers = TokenStream::new();
-        for handler in children(element, "xr.handler") {
+        for handler in element.children_of(OperationKind::Handler) {
             let event = handler.attr("name")?;
             if xrack_runtime::supports_untyped_dispatch(kind, event) {
                 let statements = self.statements(handler)?;
@@ -117,7 +117,8 @@ impl<'a> Generator<'a> {
             let projection = check_state_binding(element);
             let (current, tristate, value) = if check_state_control(element) {
                 let current = self.toggle_check_state(element)?;
-                let tristate = children(element, "xr.bind")
+                let tristate = element
+                    .children_of(OperationKind::Bind)
                     .find(|binding| binding.attr("name") == Ok("tristate"))
                     .map(|binding| self.visual_value(binding, &self.visuals))
                     .transpose()?
@@ -181,7 +182,8 @@ impl<'a> Generator<'a> {
             });
         } else if !local_handlers.is_empty() {
             let submission = if matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
-                && children(element, "xr.handler")
+                && element
+                    .children_of(OperationKind::Handler)
                     .any(|handler| handler.attr("name") == Ok("accepted"))
             {
                 let accepts = self.text_acceptance_expression(element)?;
@@ -224,8 +226,11 @@ impl<'a> Generator<'a> {
         let available = self.element_allows_routed_input(element, is_root, &projection)?;
         let read_only = self.binding_value_or(element, "read-only", quote!(false))?;
         let current = self.control_value(element, "text", Type::String)?;
-        let binding =
-            |name| children(element, "xr.bind").find(|binding| binding.attr("name") == Ok(name));
+        let binding = |name| {
+            element
+                .children_of(OperationKind::Bind)
+                .find(|binding| binding.attr("name") == Ok(name))
+        };
         let result_query = match binding("suggestions-for") {
             Some(binding) => {
                 let value = self.visual_value(binding, &self.visuals)?;

@@ -51,6 +51,8 @@ Open **View → Output** and select **XRack Preview** to see UI logs as handlers
 
 Window presentation commands update the preview component's window state inside the panel. If the component calls `minimize()`, use **Restore preview window** to show it again.
 
+Use **Pause clocks** in Live Preview to freeze game, frame and timer callbacks while you interact with the scene. **Step** advances to the next active game tick and highlights changes in cached public properties. You can watch enum variants, positions, rotations and 2D or 3D transforms. When no fixed clock is running, each step advances by about 1/60 second. **Resume clocks** continues from the displayed time. In `examples/relay-outpost/chain-drill.xr`, pause the clocks, click **Light** and **Heavy**, then select `hits` and choose **Next change** to stop at the first hit. Choose it again to reach the second. Each search runs up to 120 steps. **Stop** ends it after the current step.
+
 In the interpreter preview, open **Inspect** to see the rendered element tree and the component's public property declarations. Select an element to highlight its visible bounds. The tree shows which element has focus and which elements are disabled.
 
 In a 3D preview, turn on **3D Edit** and select a model in the image or a node in the **3D scene tree**. The tree groups nodes by viewport and shows cameras, lights, probes, and spatial panels. Selecting a declared node shows its properties and can navigate to its source, including an imported component. **Go to source** reveals the matching declaration. In the current file, edit explicit transform literals and choose **Apply to source** to update the unsaved editor buffer and redraw the preview. Expressions and inherited values stay read-only. A selection outline shows its clipped viewport bounds, including individual instances and mounted 2D panels. Use **Frame selected** to bring the selection into view, then **Reset camera** to return to the authored camera. Framing is scoped to the preview window. After framing, turn on **Navigate** to orbit by dragging, pan with Shift-drag and move the camera with the wheel. Alt + wheel zooms the preview image.
@@ -58,6 +60,16 @@ In a 3D preview, turn on **3D Edit** and select a model in the image or a node i
 Drag a visible X, Y, or Z handle to move the selected model in its parent's coordinate space. The handle and value follow the drag, and releasing applies a single undoable edit and redraws the scene. The preview pauses automatic frame updates while 3D Edit is enabled.
 
 For static mesh references, **Reveal asset** locates the file in Explorer. **Replace mesh…** opens a file picker and updates the selected record. Import options are retained. Inherited mesh references are overridden on the selected record.
+
+### Directional animation
+
+Open `examples/relay-outpost/vector-stride.xr` to try a shared 2D sprite and 3D animation cycle. The editor completes clip names in inline `AnimationBlendPoint2D` records by following the corresponding `AnimationBlendPose3D.sample` binding to the glTF source. **Keep game** preserves the direction, contact count and animation phase while editing.
+
+### Game state machines
+
+With `GameStateMachine` imported from `xrack/ui/state_machine.xr`, type a quote in `start`, `active`, `ticks-in`, `send` or the event argument of `send-if` to complete the state or event names declared inline on that machine. Use **Go to Definition** to find the matching declarations. Open `examples/relay-outpost/orbit-lock.xr` and watch `phase` with **Next change** to see the 3D dial and 2D timer follow the same transitions.
+
+Turn on **Keep game** to transfer a game's save data across unsaved edits in Live Preview. This opt-in control requires both `export-save` and `import-save`. The editor imports the save into a fresh instance before switching to it. Only the data in the game's save transfers. A rejected save keeps the old game running. Turn off **Keep game** to retry without transferring the save. In Orbit Lock, **Save point** and **Restore** are in-game controls. Use **Save Game…** and **Open Game Save…** for files.
 
 ### Game replay files
 

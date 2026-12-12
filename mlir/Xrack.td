@@ -429,8 +429,9 @@ def XR_SetRowHeightOp : XR_Op<"set_row_height", [ParentOneOf<["CallbackOp", "Han
   let hasVerifier = 1;
 }
 
+def XR_Expression : NativeOpTrait<"XrackExpression">;
 class XR_ExpressionOp<string mnemonic, dag operands, TypeConstraint output = XR_Value,
-                      list<Trait> traits = []> : XR_Op<mnemonic, traits> {
+                      list<Trait> traits = []> : XR_Op<mnemonic, !listconcat([XR_Expression], traits)> {
   // The string carries literal spelling or an operator/property name. SSA
   // values themselves use registered XR types and verified operand arities.
   let arguments = !con(operands, (ins StrAttr:$value));

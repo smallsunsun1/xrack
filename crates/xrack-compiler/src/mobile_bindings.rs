@@ -58,6 +58,23 @@ pub fn generate_mobile_bindings(schema: &Value, language: &MobileBindings) -> Re
         lines: Vec::new(),
     };
     generator.header()?;
+    let interface = schema.to_string();
+    if language.swift() {
+        generator.line(
+            1,
+            format!("private static let hostInterface = {interface:?}"),
+        );
+    } else {
+        // Keep every JVM string constant below the class-file UTF-8 limit.
+        generator.line(1, "private val hostInterface = buildString {");
+        let mut remaining = interface.as_str();
+        while !remaining.is_empty() {
+            let (chunk, rest) = remaining.split_at(remaining.floor_char_boundary(16000));
+            generator.line(2, format!("append({chunk:?})").replace('$', "\\$"));
+            remaining = rest;
+        }
+        generator.line(1, "}");
+    }
     for (raw, component) in components {
         if component["global"].as_bool() != Some(true) {
             generator.component(raw, component)?;
@@ -216,12 +233,12 @@ impl Generator<'_> {
                 2,
                 "public init(module: URL, interface: URL, restoring: Data? = nil) throws {",
             );
-            self.line(3, format!("component = try XRackComponent(module: module, interface: interface, exportedName: {raw:?}, restoring: restoring)"));
+            self.line(3, format!("component = try XRackComponent(module: module, interface: interface, exportedName: {raw:?}, restoring: restoring, expectedInterface: XRackUI.hostInterface)"));
         } else {
             self.line(1, format!("public class {name}(public val view: XRackSurfaceView, module: File, restoring: ByteArray? = null) {{"));
             self.line(
                 2,
-                format!("init {{ view.open(module, {raw:?}, restoring) }}"),
+                format!("init {{ view.open(module, {raw:?}, restoring, XRackUI.hostInterface) }}"),
             );
         }
         if swift {

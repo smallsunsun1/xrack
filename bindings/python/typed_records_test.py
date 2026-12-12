@@ -6,10 +6,56 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import xrack
 from xrack.stubgen import generate
 
 
 class GeneratedRecordsTest(unittest.TestCase):
+    def test_generated_contract_rejects_reordered_enum_on_open(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "entry.xr"
+            text = """
+                export enum Status { Idle, Ready }
+                export component App inherits Window {
+                    in-out property <Status> state: Status::Idle;
+                }
+            """
+            source.write_text(text, encoding="utf-8")
+            runtime, _ = generate(source, source.with_suffix(".py"))
+            generated = runpy.run_path(str(runtime))
+            self.assertIsInstance(generated["App"]().state, generated["Status_Idle"])
+            source.write_text(text.replace("Idle, Ready", "Ready, Idle"), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "public interface differs"):
+                generated["App"]()
+
+    def test_nested_collections_validate_values_and_preserve_empty_int_lists(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "entry.xr"
+            source.write_text(
+                """
+                export struct Child { label: string, numbers: [int] }
+                export struct Parent { children: [Child] }
+                export component App inherits Window {
+                    in-out property <Parent> data;
+                    pure callback echo(Parent) -> Parent;
+                    echo(value) => { value }
+                }
+                """,
+                encoding="utf-8",
+            )
+            runtime, _ = generate(source, source.with_suffix(".py"))
+            generated = runpy.run_path(str(runtime))
+            ui = generated["App"]()
+            data = generated["Parent"]([generated["Child"]("one", [])])
+            ui.data = data
+            self.assertEqual(ui.data, data)
+            self.assertEqual(ui.echo(data), data)
+            invalid = xrack.Record("Child", {"label": 123, "numbers": [1]})
+            parent = xrack.Record("Parent", {"children": xrack.RecordList("Child", [invalid])})
+            with self.assertRaisesRegex(RuntimeError, r"children\[0\]\.label"):
+                ui.set("data", parent)
+            self.assertEqual(ui.data, data)
+
     def test_nested_records_and_enum_payloads(self) -> None:
         with tempfile.TemporaryDirectory() as dirname:
             runtime, stub = generate(Path(sys.argv[1]), Path(dirname) / "ui.py")

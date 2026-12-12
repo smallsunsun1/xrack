@@ -20672,7 +20672,13 @@ fn file_event_list_parameters_use_the_by_value_callback_boundary() {
         for (first, second) in [(first, second), (compiled_first, compiled_second)] {
             assert_eq!(first.snapshot(), paths);
             assert_eq!(second.snapshot(), paths);
-            assert!(first.set_row(0, "changed.txt".into()));
+            // Both properties are outputs. VecModel equality compares backing
+            // storage, so independence can be checked without mutating an output.
+            assert_ne!(first, second);
+            assert_ne!(first.row_key(0), second.row_key(0));
+            assert!(first.is_read_only() && second.is_read_only());
+            assert!(!first.set_row(0, "changed.txt".into()));
+            assert_eq!(first.snapshot(), paths);
             assert_eq!(second.snapshot(), paths);
         }
     };

@@ -151,3 +151,16 @@ export component LanguageBlocks inherits Window {
         }
     }
 }
+
+export struct AccessRow { text: string, values: [int] }
+
+export component AccessProbe inherits Window {
+    in-out property <[string]> source: ["initial"];
+    out property <[string]> exposed <- root.source;
+    in-out property <[AccessRow]> rows: [AccessRow { text: "first", values: [1, 2] }];
+    out property <[AccessRow]> visible-rows <- root.rows;
+    out property <AccessRow> first-row <- Model.at(root.rows, 0, AccessRow { text: "fallback", values: [0] });
+    out property <int> count <- Model.count(root.source);
+    out property <length> viewport-width <- root.content-width;
+    out property <length> viewport-height <- root.content-height;
+}

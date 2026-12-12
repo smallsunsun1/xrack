@@ -261,7 +261,25 @@ Repeated page use `for key in model : StackItem { … }`. You can also declare s
 
 When the focus is inside one page, switch to another page restores the last focus control of the target page, and the first focus control is selected when you first enter. The model page remembers the focus by line identity and is reset to return to the control in the same line. When you cut a page with a button outside the layout, the focus remains on the button. Example: Click F6 to cut the page if the focus within the page is maintained, and the model example moves the draft line by F7.
 
-`StackView` The direct sub-elements are static `StackPage` with ID. For example, the path `home := StackPage { ... }` is `"home"`. `initial-page` Sets the initial route, using the first page by default. The event processor can be called `navigation.push("details")`, `pop()`, `replace("summary")`, `pop-to("home")` or `reset("home")`. Navigator `xr.navigate` validates, triggers `changed(page, depth)` when successful. The same route has a position in the inn and the root page can be replaced `reset`. Rust can operate and read the navigator stacks through `navigate_stack(id, action)` and `stack_snapshot(id)`.
+### Reading positions in tabs and pages
+
+`TabWidget`, `SwipeView` and `StackLayout` remember the scroll positions of their page contents while switching pages. For pages created with `for`, moving a model row keeps its reading position. Removing and inserting a row creates a new page with its own position. A bound `content-x` or `content-y` takes precedence on its axis. Keep the selected page tied to a stable `current-value` when reordering the model. [Field library example](../examples/mobile-session/README.md#field-library)
+
+### StackView navigation
+
+Declare each page as a direct child with an ID, for example `home := StackPage { ... }`. Use that ID as the route string. The first page is the initial route unless you set `initial-page`. Each ID can appear once in the active path.
+
+| Command | Effect |
+| --- | --- |
+| `navigation.push("details")` | Opens Details above the current page. |
+| `navigation.pop()` | Returns to the preceding page. |
+| `navigation.replace("summary")` | Replaces the current page while keeping its predecessors. |
+| `navigation.pop-to("home")` | Removes the pages above Home if Home is already in the stack. |
+| `navigation.reset("home")` | Makes Home the only page. |
+| `navigation.push-pages(["history", "details"])` | Appends both pages in one operation. |
+| `navigation.reset-to(["home", "history", "details"])` | Replaces the whole stack and opens Details. |
+
+The path commands accept a nonempty `[string]`. XRack validates the entire path before committing and emits `changed(page, depth)` once when the stack changes. Rust hosts can call `navigate_stack(id, action)` and `stack_snapshot(id)`. In VS Code, complete the page ID inside the quotes or jump to its declaration. [Editing navigation](editor.md#stackview-navigation)
 
 `StackView` exposes four read-only properties in bindings and pure callbacks. `current-page` names the top page, `depth` counts pages, and `can-go-back` reports whether a pop can return to an earlier page. `route-path` returns a `[string]` snapshot of all route IDs from the root to the top. For example, `["home", "history", "details"]` and `["home", "details"]` have the same top page and different Back destinations.
 
@@ -273,19 +291,21 @@ Import `AdaptiveListDetail` from `xrack/ui/adaptive_list_detail.xr`. Fill its `l
 
 Call `show-detail()` after choosing an item, or `show-list()` to return. `expanded` and `detail-open` expose the current state. The detail route participates in the existing StackView Back gesture. The `leave-detail` callback returns a boolean so an editor can protect an unsaved draft. The panes stay mounted across width changes, retaining their inputs and local UI state. [Field Reports example](../examples/mobile-adaptive/README.md)
 
-`StackPage.active` indicates whether the page is located on the top of the stack, `stack-index` returns the zero-based index of the page in the stack and returns `-1` when off the stack. Leaves the top of the stack or removes the middle page, `leave-requested(destination, removing)` returns `false` cancels the entire navigation and shows the confirmation dialogue box in the processor. Checks the top of the stack first, then the other pages that will be removed in the order in which the top to bottom of the stack is checked. You can also declare `callback can-leave-preview <-> preview.leave-requested;` that Rust's `on_can_leave_preview` provides guards.
+### Navigation guards and Back
 
-The `deactivated()`, the `removed()`, the `activated()` and the last notification `StackView.changed(page, depth)` of the outgoing pages after the navigation has been submitted. These processors read the submitted stack status. Initial route passes `active` and `stack-index` are readable, and life cycle events are triggered when navigation is submitted. Run `bazel run //examples/navigation:navigation -- --stack-guard` experience with unsaved draft pages.
+`StackPage.active` identifies the top page. `stack-index` gives a page's zero-based position, or `-1` when it is outside the stack. Use `leave-requested(destination, removing)` to protect unsaved changes. Returning `false` cancels the entire operation. The outgoing page is checked first, followed by any other pages being removed, from top to bottom. To implement a guard in Rust, expose `callback can-leave-preview <-> preview.leave-requested;` and register `on_can_leave_preview`.
 
-`navigation.reset-to(["home", "details", "preview"])` Resumes the navigator with a full path, and `push-pages([...])` adds a path to the existing moor. Path can be derived from `[string]` properties. The entire path is valid and submitted only once and triggers `changed` once only when the route is only routed. Only the final top page is currently required.
+After a commit, XRack sends the relevant `deactivated()`, `removed()`, and `activated()` callbacks in that order, followed by `StackView.changed(page, depth)`. These callbacks see the new stack. Run `bazel run //examples/navigation:navigation -- --stack-guard` to try leaving a page with an unsaved draft.
 
-Only the top page scene is generated, and the declared part status of the page continues to be used when you return. When the focus is in the navigator, the page cut will remember the focus of the original page. Alt+Left or System Return keys can be returned to the previous layer. Returns the request to carry the stack version of the scene, which will be checked in real time at the time of submission. Run `bazel run //examples/navigation:navigation -- --stack` experience.
+XRack generates the active page's scene on demand and preserves each page's local component state. If keyboard focus is within the stack, XRack remembers the focused control for each page. Alt+Left and system Back use the stack revision from the displayed scene, so a delayed request cannot pop a newer page. Run `bazel run //examples/navigation:navigation -- --stack` to try it.
 
-iOS provides the current page `StackView` to UIKit. The return action for VoiceOver first handles the menu, options and layers, and then determines the stack to be returned according to the focus. The focus is performed outside the inn only when only a visible ink can be returned. When Escape is disabled, return to stop at that level. Page returns the following `leave-requested` guards.
+When a new page covers a `StackPage`, XRack remembers the horizontal and vertical scroll positions of its mounted views. Returning to the page restores them within the current content bounds. A replacement view starts with its own position. For lists that change while the page is covered, set `preserve-scroll-anchor: true;` to follow the same record. To restore after process recreation, save a writable property linked to `content-y` with the navigation path. [Reading position example](../examples/mobile-session/README.md)
 
-iOS also supports a slide from the beginning edge of the screen to the inner edge, which is followed by the same return process. RTL layout starts on the right edge. Keeps the current page when a short slide, cancel or continuous operation changes the original return target. Configure the `Drawer` that opens from the same edge to continue using your own drag-and-do position.
+iOS exposes the active page to UIKit. VoiceOver Escape first handles menus and popups, then targets the focused stack. With focus outside the stack, Back navigates only when there is a single eligible visible stack. A popup that blocks Escape consumes the action. Page navigation respects `leave-requested`.
 
-A horizontal cut-off transition of 220 milliseconds can be enabled in `StackView` settings `transition-duration: 220;`. Returns to the ancestral page on the current path by entering from the left and other cut pages from the right. The off-site page follows the layout of the drawing and the top state and keyboard focus are immediately switched. The mouse and touch operation of the region is suspended during the transition period, and the next transition of the continuous navigation will start with the page segment that is being displayed. Default to cut the page immediately, as well as when the length is zero or negative. The current page will be displayed directly during the transition period, depending on geometry.
+iOS also supports swiping inward from the leading edge, on the right in an RTL layout. A short or canceled swipe keeps the current page. If the target changes during the gesture, the gesture is discarded. A `Drawer` opening from the same edge keeps its own drag area. [Back gestures on Android and iOS](../examples/mobile-back/README.md)
+
+Set `transition-duration: 220;` on `StackView` for a 220 ms horizontal transition. Returning to an ancestor brings it in from the left. Other pages enter from the right. The stack state and keyboard focus change immediately. Pointer input in the transitioning region pauses until the animation settles. A new navigation starts from the current frame. A zero or negative duration switches pages immediately, as does a geometry change during a transition.
 
 ## Load components on demand
 
@@ -569,7 +589,28 @@ Android's `//examples/android:navigation_app` displays single groups, tabs, slid
 
 Model driven `Tab` can be used `title: doc.title` and `value: doc.id`. The built-in tab bar will read the row titles and the available status, and the contents of the page will only be created when the first selection is made. The local status of the visited page is maintained along with the model line, including inserting, rearranging or cutting pages in the same model. Run `bazel run //examples/navigation:navigation -- --model-tabs` trial model labels, RTL sidebars and page number indicators.
 
-`TabWidget`, `TabBar` and `SwipeView` read-only `count` provide the total number of items that contain hidden or disabled items. It can be used directly `PageIndicator.count` or toolbar labels. Model changes update the count.
+`TabWidget`, `TabBar` and `SwipeView` expose a read-only `count` including hidden and disabled items. Bind it to `PageIndicator.count` or use it in a toolbar label. The count follows model changes.
+
+On `TabBar` and `TabWidget`, `tab-reselected(index)` runs when the user explicitly activates the selected tab again. The index is the current zero-based position, including after a model move. Switching to a different tab triggers `changed(index)`. Assigning the current value, navigating with arrow keys, or closing a tab does not trigger reselection. Without a handler, activating the selected tab leaves the page alone.
+
+```xr
+export component Feed inherits Window {
+    VerticalLayout {
+        anchor-fill: parent;
+        feed := ListView {
+            vertical-stretch: 1;
+            row-height: 52px;
+            for number in 200 : Label { text <- "Article " + number; }
+        }
+        bar := TabBar {
+            TabButton { text: "Feed"; }
+            tab-reselected(index) => { root.scroll-to-top(); }
+        }
+    }
+}
+```
+
+`root.scroll-to-top()` runs after layout, in order with explicit scroll commands. It returns the largest visible outer vertical scrolling area in the active window layer to the top, preserving horizontal position and the positions of other pages. An open dialog or popup limits the search to its contents. Use `feed.scroll-to(0px, 0px)` instead when targeting a specific view on both axes. The [Field library](../examples/mobile-session/README.md#field-library) uses reselection with repeated tabs and separate reading positions.
 
 `TabBar` Independent Arrange `TabButton`, with `SwipeView` Bind the same two-way. `current-index`. The label can be declared item by item and can be generated from the model by one `for`. A horizontal default measure of width by text can be used `width` to fix an item. Inverted `height`. Scrolling bars, touches, or scrolls in an arranged direction when you go beyond your view. Direction keys and Home / End skip hidden or disabled entries, binding changes and rolling new selections into view. Keeps the index of the hidden label declaration. Run `bazel run //examples/navigation:navigation -- --tab-bar` experience.
 
@@ -2010,7 +2051,7 @@ Use an ordinary `for` directly inside the viewport or a spatial node to place re
 - `Model3D.geometry` Directly receives parameterized shapes or custom vertex, index and material segment records. Effective geometry has priority over `mesh-asset` and `mesh`. The empty shape name or list of empty vertex points has been returned using the existing grid.
 - `instance-table: instancetable3d` can bind `Scene3D.instance-table`, random examples or file forms. It supports `instance-start-index`, `instance-count-override`, `instance-depth-sorting` and `instance-has-transparency` by clicking on the following examples to follow the preparation.
 - Yes. `Model3D` Direct binding of middle `animation`, `animation-time` and `animation-loop` Plays a glTF clip. Configure mixes `animation-to`, `animation-to-time`, `animation-to-loop` and `animation-blend`. `morph-weights` Receives float-point records of the shape change target field. [Declaration Model3D Example](../examples/puzzle3d/model3d_features.xr)
-- `Model3D.animation-layers` Receives animated layer record lists. Each record must be filled `clip: string` and can be used `time`, `looping`, `weight`, `root-node` and `mode` to control sampling, weighting and range of effects. Apply layers in the list order after basic animations are mixed to support `override` and `additive`.
+- `Model3D.animation-layers` Receives animated layer record lists. Each record must be filled `clip: string` and can be used `time`, `looping`, `weight`, `root-node` and `mode` to control sampling, weighting and range of effects. Apply layers in list order after mixing the base clips. Modes include `override`, `additive` and `blend`.
 - `Model3D.animation-node-overrides` Covers the local attitude of the glTF node after the animation layer. Each record must be filled `node: string`, optional `translation: vector3d`, `rotation: quaternion3d`, `scale: vector3d` and `weight: float`. Node can be used only by name, path or `"#源索引"`.
 - `Model3D.skin-joints` is a self-defined geometrically bound skeleton containing `skin-weights`, both of which need to be declared simultaneously. Joint records `node: string` use node paths within `SceneView3D`, for example, `"rig/hinge"`. Optional `inverse-bind` is the matrix record containing `m11` to `m44` floating point fields, with unit matrices omitted. The `joint` of the mosaic weight is the zero-start index of the joint list. When reused `Loader3D`, the joint path is still parsed from the loaded scene. [Example of animated layer and mompi](../examples/puzzle3d/model3d_deformation.xr)
 
@@ -2376,6 +2417,51 @@ Use `markers: [AnimationPhaseMarker1D]` for events shared by the blended clips. 
 
 Open [Blend Space Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and select `BlendSpaceRelay`. Adjust **Speed**, then pause and scrub **Phase**. **Step 0.25 s** advances the clock while paused and updates the shared contact counter when a marker is crossed. Run `bazel run //examples/relay-outpost:play_animation_relay -- --blend-space` to play the same demo in a native window.
 
+#### AnimationBlendSpace2D and AnimationBlendPose3D
+
+Use `AnimationBlendSpace2D` when two inputs, such as forward speed and strafe speed, choose a pose. A single normalized phase drives a dominant 2D sprite clip, a three-way 3D pose and one set of contact events. The two axes are unitless. They can describe movement in either a flat game or a 3D world.
+
+```xr
+import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D, AnimationPhaseMarker1D }
+    from "xrack/ui/animation_graph.xr";
+import { AnimationBlendPose3D } from "xrack/ui/animation_blend3d.xr";
+
+export component Stride inherits Window {
+    in property <string> rig;
+    out property <int> steps;
+    gait := AnimationBlendSpace2D {
+        markers: [AnimationPhaseMarker1D { name: "Left", phase: 0.25 },
+                  AnimationPhaseMarker1D { name: "Right", phase: 0.75 }];
+        marker-reached(mark, reverse) => { root.steps += 1; }
+    }
+    pose := AnimationBlendPose3D { source <- root.rig; sample <- gait.sample; }
+    callback start() -> bool => {
+        gait.configure([
+            AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
+            AnimationBlendPoint2D { x: 0, y: 1, clip: "Forward", cycle-seconds: 0.8 },
+            AnimationBlendPoint2D { x: 1, y: 0, clip: "Right", cycle-seconds: 1 },
+        ], [AnimationBlendTriangle2D { a: 0, b: 1, c: 2 }])
+    }
+    clock := GameClock {
+        step(delta, elapsed, tick) => {
+            if !gait.sample.valid { root.start(); }
+            gait.advance(0.25, 0.5, delta);
+        }
+    }
+    SceneView3D {
+        actor := Model3D { mesh <- root.rig; animation-layers <- pose.layers; }
+    }
+}
+```
+
+- `configure(points: [AnimationBlendPoint2D], triangles: [AnimationBlendTriangle2D]) -> bool` copies the faces. Use zero-based indices and positive, finite cycle durations. Invalid indices, empty clip names and degenerate triangles reject the entire replacement. The previous configuration remains usable.
+- `advance(x: float, y: float, seconds: float) -> bool` interpolates each triangle with barycentric weights. Outside the faces it uses the nearest point on their edges. The first declared face wins an overlap or distance tie. For consistent interpolation, the sampler orders each face by ascending point index. The weights map to `clip-a`, `clip-b`, `clip-c` in that order.
+- `axis-x` and `axis-y` retain the requested input. `sample.x` and `sample.y` are the projected location. The sample also exposes `triangle`, `weight-a`, `weight-b`, `weight-c`, `dominant-clip`, `cycle-seconds`, `phase` and `valid`. The example above mixes 25% Idle, 50% Forward and 25% Right for a 1.15 second cycle.
+- Passing zero seconds changes direction without moving the phase. Negative seconds play backward. `last-step` holds the start phase, signed phase travel and resulting sample. Markers use the same `AnimationPhaseMarker1D` phase coordinates as the one-axis sampler. They fire once per crossing regardless of how many clips contribute. A step delivers at most 128 events and reports `markers-truncated`.
+- Bind `AnimatedSprite2D.animation` to `gait.sample.dominant-clip` and `sample-phase` to `gait.sample.phase`. Equal weights favor the lowest point index. `AnimationBlendPose3D` accepts a mesh `source` or a loaded `asset`. It samples each contributing glTF animation at the shared phase of its own duration and converts the weights into ordered full-pose layers. A missing or zero-duration contributing clip makes `pose.valid` false and clears the layers.
+
+Run `bazel run //examples/relay-outpost:play_vector_stride` or open [Vector Stride](../examples/relay-outpost/vector-stride.xr) in Live Preview. Drag the diamond, press WASD or use the left stick. **Step 1/8** advances one sprite cel and the corresponding glTF pose. **Idle** stops contact events while the idle animation continues.
+
 #### AnimationRootMotion3D
 
 Import `AnimationRootMotion3D` from `xrack/ui/animation3d.xr`. Set `source` to a mesh URL or bind `asset` to a loaded mesh, choose a `clip-name`, and identify its top-level glTF root with `node`. The default selector is `"#0"`. `available` reports whether the clip and root can be sampled.
@@ -2603,6 +2689,70 @@ Import from `xrack/ui/navigation_terrain.xr` `NavigationTerrain3D`. Tie `columns
 After calling `bake() -> bool`, you can bind `geometry` directly to `Model3D.geometry` or put it into a record to `Scene3D.prepare`. `cells` Provides post-submission grid numbers, types, holes and central coordinates for 2D mapping. `plan-cells(from: int, to: int) -> NavigationRoute3D` Find the way with a grid center, `plan(from, to, tolerance)` find the way with a world coordinate. When a map or high-editing certificate fails, the previous mapable and searchable topography remains valid and can be read `issue` for reasons.
 
 **Quarry Route** The slopes are generated first from graphic maps and altitude samples. Click on the 2D map to dig out or fill back the grid, and click on the 3D ground to dig out the trap. When the straight road is cut, there will be a gap between the two views, and the cart will follow the regenerated bypass route. Run `bazel run //examples/relay-outpost:play_quarry_route`, or open an example in VS Code. [Component Source](../crates/xrack/ui/navigation_terrain.xr) · [Quarry Route Example](../examples/relay-outpost/quarry-route.xr)
+
+#### GameStateMachine for 2D and 3D
+
+A `GameStateMachine` runs a hierarchy of states in fixed simulation ticks. Bind one machine to a character, puzzle or round, then use its `current`, `age` and `active(id)` to drive both sprites and 3D nodes. The caller decides when time advances.
+
+```xrack
+import { GameState, GameStateMachine, GameTransition, StateTrigger } from "xrack/ui/state_machine.xr";
+
+export component Signal inherits Window {
+    cycle := GameStateMachine {
+        states: [
+            GameState { id: "round", parent: "", initial: "scan" },
+            GameState { id: "scan", parent: "round", initial: "" },
+            GameState { id: "ready", parent: "round", initial: "" },
+            GameState { id: "idle", parent: "", initial: "" },
+        ];
+        transitions: [
+            GameTransition { from: "scan", to: "ready", on: StateTrigger::Event("found"), guard: "", priority: 0 },
+            GameTransition { from: "round", to: "idle", on: StateTrigger::After(180), guard: "", priority: 1 },
+        ];
+    }
+    clock := GameClock {
+        steps-per-second: 20;
+        running <- cycle.active("round");
+        step(delta, elapsed, tick) => { cycle.step(); }
+    }
+    control := Button {
+        text <- cycle.active("round") ? "Signal found" : "Start";
+        clicked => {
+            if cycle.active("round") { cycle.send("found"); }
+            else { cycle.start("round"); }
+        }
+    }
+}
+```
+
+- Declare each parent before its children. Use unique nonempty IDs. A parent names one direct child as its `initial` state. Leaves use an empty `initial`. An empty `parent` marks a top-level state.
+- `start(initial: string) -> bool` validates and snapshots both lists, resets the clock and follows initial children down to a leaf. A failed start preserves the running graph, its ticket and its time. Check `issue: StateGraphIssue` for the last validation result. Edits to the source lists take effect on the next successful start.
+- `send(event: string) -> bool` takes at most one matching transition. An empty `from` listens for that event in every state. A nonempty `guard` requires `allows(key) -> bool` to return true. The default rejects named guards. Higher priority wins, then the deeper active state, then the first declaration.
+- `step() -> bool` advances one tick on a running machine. `After(n)` requires a named source and a positive tick count. It is eligible only on that source's nth tick. An unselected or denied timeout expires. A parent keeps its deadline across sibling transitions.
+- `tick` counts steps since start, `current` names the leaf, and `age` is its tick count. `active(id)` tests membership in the current path. `ticks-in(id)` returns the age of any active state or `-1` for an inactive one.
+- `exited(id)` runs from the old leaf outward with the old path still visible. Then `entered(id)` runs from the first new ancestor down with the new path visible. `changed(previous, current, ticket)` runs last. A transition targeting an active state exits and re-enters that state, including its initial children. Other common ancestors stay active.
+- Save `ticket` when starting a delayed action. `send-if(ticket: int, event: string) -> bool` rejects a stale completion even if the same leaf has been entered again. `stop() -> bool` exits the active path, clears the ticket and resets the clock. Mutating calls during transition delivery are rejected.
+
+Run `bazel run //examples/relay-outpost:play_orbit_lock` or open [Orbit Lock](../examples/relay-outpost/orbit-lock.xr) in Live Preview. Press **Start run**, then tap the dial when the white light enters the green arc. The second lap reverses direction and the third has a shorter capture window. Three successful locks open the mechanism. The round expires after nine seconds. In Live Preview, use **Pause clocks**, select `phase` and choose **Next change** to inspect each transition.
+
+##### Saving a state machine
+
+Call `snapshot() -> StateMachineSnapshot` to copy a running machine's `tick`, `ticket` and `path: [StateVisit]`. Each visit holds the state's `id` and the tick `since` which it has been active. The first entry is a top-level state and the last is the active leaf. Changing a saved list cannot edit the running path. A stopped machine returns an empty path with ticket zero.
+
+`can-restore(state: StateMachineSnapshot) -> bool` checks times, IDs and parent links without publishing changes. A running machine uses the graph installed at start. A stopped or newly created machine validates its declared lists before accepting a path. `restore(state: StateMachineSnapshot) -> bool` checks again before committing. On success it issues a ticket newer than the saved and local tickets and calls `restored(current: string, ticket: int)` once. It skips `entered`, `exited` and `changed` so that picking up an item or scoring a point is not repeated. Future timeouts use each visit's original start tick. A failed restore leaves the machine unchanged.
+
+Import `StateMachineCodec` from the same module to write a versioned string list. Give each level and ruleset a stable key. Change the key if a save from the old rules would be unsafe to play. The codec checks the key, format and timestamps. The machine checks the path against its graph. For a game with a score, inventory or other data, store the list in one `GameSaveSection` and validate the other sections before committing the restore.
+
+```xrack
+// Inside Signal above, also import StateMachineCodec.
+file := StateMachineCodec {}
+callback export-save() -> [string] => { file.encode("signal/1", cycle.snapshot()) }
+callback import-save(tokens: [string]) -> bool => {
+    cycle.restore(file.decode("signal/1", tokens))
+}
+```
+
+If the game also uses `GameClock.tick`, store the restored machine tick in a seed property bound to `initial-tick`, then call `clock.restart()`. Keep the seed fixed while playing. See [Orbit Lock](../examples/relay-outpost/orbit-lock.xr) for the score checks and clock reset. **Save point** and **Restore** use one slot in memory. To keep it between runs, launch `bazel run //examples/relay-outpost:play_orbit_lock -- --save-file orbit.save.json`. Press **Restore** to read that file. The file also works with **Open Game Save…** in Live Preview.
 
 #### 2D and 3D shared behavioral tree
 
@@ -3566,7 +3716,7 @@ Mokin, pick-up, shadow and glTF internal cameras are mixed with lights. Weights 
 
 #### glTF Animation Layer
 
-The scene line can be used `animation-layers: [BlendLayer]` to supersume multiple segments on the base segment or crossover. Each layer needs `clip: string` to accept a unique name or `"#索引"`. The optional fields are `time: float`, `looping: bool`, `weight: float`, `root-node: string` and `mode: string`. Default starts in 0 seconds, does not recycle, weighs 1, uses `"override"` mode and acts on the entire main asset. Enter the name of the only node, the full path or `"#索引"` which affects only the node and its subtree.
+Set `Model3D.animation-layers` or a scene row's `animation-layers` to a list of records. Each layer needs a `clip: string` with an animation name or a selector such as `"#1"`. Optional fields are `time: float` in seconds, `looping: bool`, `weight: float`, `root-node: string` and `mode: string`. By default a layer starts at zero, plays once and applies an override with weight one to the entire model. Use a unique node name, full path or source index in `root-node` to limit a layer to that subtree.
 
 ```xr
 struct BlendLayer { clip: string, time: float, weight: float, root-node: string, mode: string }
@@ -3576,9 +3726,9 @@ animation-layers: [
 ],
 ```
 
-Layers are applied in the order of the list only to process the channel that the segment contains. `"override"` use the target value when the current value is mixed with the sample value of the spectrometer, weighting to 1. `"additive"` Collapse the margin of the sample value relative to the initial attitude, and rotate with a weighted local four-digit increment. Both modes are active in nodal changes, moss and morph weights, manual `morph-weights` effective after animation. Weights are limited to 0 to 1, zero weights, invalid mode, non-existent or non-exclusive segment and node selections will skip. The top 16 layers of each line processing list.
+Layers apply in list order. `override` interpolates only the channels keyed in its clip. `additive` applies a weighted change relative to the rest pose. `blend` interpolates a complete pose inside the mask, using rest values for missing translation, rotation, scale and morph channels. Rotations follow the shortest arc. Manual morph weights and node overrides apply after the animation layers.
 
-Animated layers continue to re-introduce scenarios, hang-up postures and GPU grids. Edits the list of shared layers that will update the scene. VS Code can complete the clips, mask nodes and modes for intra-line recording. [Animation hybrid example](../examples/puzzle3d/animation_blend.xr)
+VS Code can complete clip names, node selectors and modes in inline layers. [Animation layer example](../examples/puzzle3d/animation_blend.xr)
 
 `animation-node-overrides: [record]` Local gestures that cover the glTF Rig after the base segment, cross transition and animation layer. Record needs `node: string` and accept only name, complete path and `"#源索引"`. The optional channels `translation: vector3d`, `rotation: quaternion3d` and `scale: vector3d` follow the sampled values for omitted channels. The optional `weight: float` default is 1 and values are limited to 0 to 1.
 

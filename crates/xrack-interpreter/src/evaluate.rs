@@ -856,7 +856,38 @@ impl Instance {
     }
 
     pub(crate) fn cached_property(&self, member: &Member) -> Option<Value> {
-        self.0.values.get(member)?.value.cached_value()
+        // The loader resolves and validates alias chains. Follow their mounted
+        // endpoints without reading a lazy expression or invoking a linked input.
+        let mut instance = self;
+        let (mut owner, mut name) = (member.owner.as_str(), member.name.as_str());
+        loop {
+            if let Some(child) = instance.0.children.get()?.get(owner) {
+                instance = child;
+                owner = "root";
+                continue;
+            }
+            let binding = instance.0.values.get_named(owner, name)?;
+            if binding.shadowed_by_control {
+                return None;
+            }
+            if let PropertySource::Alias(target) = &binding.definition.source {
+                owner = &target.owner;
+                name = &target.name;
+                continue;
+            }
+            let Some(mut input) = binding.input.as_deref() else {
+                return binding.value.cached_value();
+            };
+            while let BoundInput::ReadOnly(base) = input {
+                input = base;
+            }
+            return match input {
+                BoundInput::Local(value)
+                | BoundInput::Initial { value, .. }
+                | BoundInput::State { value, .. } => value.cached_value()?.ok(),
+                BoundInput::Linked { .. } | BoundInput::ReadOnly(_) => None,
+            };
+        }
     }
 
     /// The name of this component's definition.

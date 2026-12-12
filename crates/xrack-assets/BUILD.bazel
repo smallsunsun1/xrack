@@ -8,12 +8,36 @@ rust_library(
     name = "xrack_assets",
     srcs = glob(["src/*.rs"]),
     aliases = aliases(),
+    crate_features = ["render"],
     crate_name = "xrack_assets",
     crate_root = "src/lib.rs",
     edition = "2024",
     version = "0.13.0",
     visibility = ["//visibility:public"],
-    deps = ["//crates/xrack-runtime:xrack_runtime"] + all_crate_deps(normal = True),
+    deps = [
+        "//crates/xrack-core:xrack_core",
+        "//crates/xrack-runtime:xrack_runtime",
+    ] + all_crate_deps(normal = True),
+)
+
+# Editor diagnostics need only WGSL validation and the shared type schema.
+rust_library(
+    name = "shader_api",
+    srcs = [
+        "src/files.rs",
+        "src/lib.rs",
+        "src/scene_effect.rs",
+        "src/shader_uniforms.rs",
+    ],
+    crate_name = "xrack_assets",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.13.0",
+    visibility = ["//crates/xrack-lsp:__pkg__"],
+    deps = [
+        "//crates/xrack-core:xrack_core",
+        "@crates//:naga",
+    ],
 )
 
 rust_test(

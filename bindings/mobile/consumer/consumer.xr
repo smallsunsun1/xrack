@@ -699,13 +699,16 @@ export component RestorationConsumer inherits Window {
     in-out property <string> draft: "";
     in-out property <int> save-count: 0;
     in-out property <[MobileOrder]> orders: [];
-    in-out property <[string]> route-path: ["home"];
+    in-out property <[string]> route-path: navigation.route-path;
+    in-out property <length> history-y: 0px;
     out property <int> transient-count: 0;
     out property <string> page <- navigation.current-page;
     out property <string> link-result: "";
     callback restore-navigation();
     restore-navigation => {
-        navigation.reset-to(root.route-path);
+        if Model.at(root.route-path, 0, "") == Model.at(navigation.route-path, 0, "") {
+            navigation.reset-to(root.route-path);
+        }
         root.route-path = navigation.route-path;
     }
     callback open-home-from-link();
@@ -737,6 +740,7 @@ export component RestorationConsumer inherits Window {
             root.draft = "";
             root.save-count += 1;
             Model.clear(root.orders);
+            root.history-y = 0px;
             navigation.reset-to(["home"]);
             root.transient-count += 1;
         }
@@ -765,9 +769,19 @@ export component RestorationConsumer inherits Window {
         history := StackPage {
             Label { text <- "Restoration history"; }
             history-back := Button {
-                y <- 34px; width <- 180px; height <- 44px;
+                y <- 34px; width <- 146px; height <- 44px;
                 text <- "Back to home";
                 clicked => { navigation.pop(); }
+            }
+            archive := ListView {
+                x <- 166px; width <- 134px; height <- 102px;
+                row-height <- 34px;
+                content-y <-> root.history-y;
+                accessible-name <- "Order archive";
+                for row in 1000 : Label {
+                    text <- "Order " + (row + 1);
+                    vertical-alignment: center;
+                }
             }
         }
         details := StackPage {
@@ -779,10 +793,34 @@ export component RestorationConsumer inherits Window {
             }
         }
     }
+    jump := Button {
+        x <- 171px; y <- 118px; width <- 173px; height <- 44px;
+        visible <- root.page == "history";
+        text <- "Jump to order 40";
+        clicked => { archive.scroll-to(0px, 1333px); }
+    }
     Label {
         x <- 16px; y <- 293px; height <- 17px;
         text <- root.link-result;
         visible <- root.link-result != "";
+    }
+}
+
+export component StackReadingConsumer inherits Window {
+    width: 320px; height: 240px;
+    in-out property <[string]> rows: [];
+    callback prepend() => { Model.insert(root.rows, 0, "New"); }
+    navigation := StackView {
+        width: 320px; height: 240px;
+        feed := StackPage {
+            entries := ListView {
+                width: 320px; height: 200px;
+                row-height: 40px;
+                preserve-scroll-anchor: true;
+                for row in root.rows : Label { text <- row; }
+            }
+        }
+        details := StackPage { Label { text: "Details"; } }
     }
 }
 

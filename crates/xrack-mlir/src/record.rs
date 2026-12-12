@@ -1,3 +1,4 @@
+use crate::OperationKind;
 use crate::{OperationRef, RepeatRef, ValueRef, scene_children};
 use xrack_syntax::ast::{EnumShape, EnumVariantSchema, Parameter, Type};
 use xrack_syntax::builtins::ItemKind;
@@ -10,7 +11,7 @@ pub struct RecordDeclRef<'m> {
 
 impl<'m> RecordDeclRef<'m> {
     pub fn from_operation(op: OperationRef<'m>) -> Result<Self, String> {
-        if op.name() != "xr.record_decl" {
+        if op.kind() != OperationKind::RecordDecl {
             return Err(format!(
                 "expected a record declaration, found {}",
                 op.name()
@@ -78,7 +79,7 @@ pub fn record_field_path(mut value: ValueRef<'_>) -> Result<(ValueRef<'_>, Vec<&
     let mut path = Vec::new();
     while let Some(operation) = value
         .defining_operation()
-        .filter(|op| op.name() == "xr.get_field")
+        .filter(|op| op.kind() == OperationKind::GetField)
     {
         path.push(operation.attr("value")?);
         value = operation
@@ -92,7 +93,9 @@ pub fn record_field_path(mut value: ValueRef<'_>) -> Result<(ValueRef<'_>, Vec<&
 pub fn record_role(element: OperationRef<'_>, name: &str) -> Result<Option<String>, String> {
     element
         .children()
-        .find(|binding| binding.name() == "xr.bind" && binding.attribute("name") == Some(name))
+        .find(|binding| {
+            binding.kind() == OperationKind::Bind && binding.attribute("name") == Some(name)
+        })
         .map(|binding| {
             let literal = binding
                 .operand(0)
@@ -122,7 +125,7 @@ impl<'m> RecordComboRef<'m> {
         }
         let Some(model) = element
             .children()
-            .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some("model"))
+            .find(|op| op.kind() == OperationKind::Bind && op.attribute("name") == Some("model"))
         else {
             return Ok(None);
         };
@@ -162,7 +165,7 @@ impl<'m> StandardTableRef<'m> {
     pub fn from_operation(table: OperationRef<'m>) -> Result<Self, String> {
         let model = table
             .children()
-            .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some("model"))
+            .find(|op| op.kind() == OperationKind::Bind && op.attribute("name") == Some("model"))
             .ok_or("standard table requires a model")?;
         let Type::RecordList(record) = model
             .operand(0)
@@ -178,7 +181,7 @@ impl<'m> StandardTableRef<'m> {
                     field: record_role(column, "field")?
                         .ok_or("standard table column requires a field")?,
                     editable: column.children().find(|op| {
-                        op.name() == "xr.bind" && op.attribute("name") == Some("editable")
+                        op.kind() == OperationKind::Bind && op.attribute("name") == Some("editable")
                     }),
                 })
             })
@@ -210,7 +213,7 @@ impl<'m> TreeViewRef<'m> {
             .ok_or("TreeView is missing a row template")?;
         let repeat = RepeatRef::from_operation(
             row.children()
-                .find(|op| op.name() == "xr.repeat")
+                .find(|op| op.kind() == OperationKind::Repeat)
                 .ok_or("TreeRow is missing a repeat")?,
         )?;
         let Type::RecordList(record) = repeat.model.xr_type()? else {
@@ -219,7 +222,7 @@ impl<'m> TreeViewRef<'m> {
         let role = |name| {
             let input = row
                 .children()
-                .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))
+                .find(|op| op.kind() == OperationKind::Bind && op.attribute("name") == Some(name))
                 .and_then(|op| op.operand(0))
                 .ok_or_else(|| format!("TreeRow is missing `{name}`"))?;
             record_field_path(input).map(|(_, path)| path)

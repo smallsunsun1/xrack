@@ -131,6 +131,13 @@ struct PyComponent {
 
 #[pymethods]
 impl PyComponent {
+    fn check_host_interface(&self, expected: &str) -> PyResult<()> {
+        self.instance
+            .current()
+            .check_host_interface(expected)
+            .map_err(runtime_error)
+    }
+
     fn properties(&self) -> Vec<(String, String, bool)> {
         self.instance
             .current()

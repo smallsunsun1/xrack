@@ -1,0 +1,127 @@
+export struct Shelf { name: string, titles: [string] }
+
+component ReadingPage inherits Rectangle {
+    in property <string> shelf;
+    in property <[string]> titles;
+
+    reading := ListView {
+        anchor-fill: parent;
+        accessible-name <- root.shelf + " reading list";
+        background: #edf2ee;
+        row-height: 112px;
+        preserve-scroll-anchor: true;
+        for title[index] in root.titles : Rectangle {
+            Rectangle {
+                width: 100%; height: 102px;
+                background: #ffffff;
+                border-radius: 14px;
+            }
+            Text {
+                x: 18px; y: 18px;
+                font-size: 14px; font-weight: 600;
+                text <- root.shelf + "   /   " + (index + 1);
+                color: #386957;
+            }
+            Label {
+                x: 18px; y: 49px;
+                font-size: 20px; font-weight: 700;
+                text <- title;
+                color: #182f2d;
+            }
+        }
+    }
+}
+
+export component Library inherits Window {
+    title: "Field library";
+    width: 390px; height: 700px;
+    background: #edf2ee;
+    color-scheme: light;
+    in-out property <int> mode: 0;
+    out property <int> last-reselected: -1;
+    out property <int> reselections: 0;
+    out property <int> selections: 0;
+    in-out property <string> selected: "Coast";
+    in-out property <[Shelf]> shelves: [
+        Shelf { name: "Coast", titles: [
+            "The tide line", "Islands at low water", "A salt marsh in winter",
+            "The long ferry", "Between two currents", "A map of the shallows",
+            "Along the estuary", "The lighthouse keeper", "Sea caves", "Under the pier",
+        ] },
+        Shelf { name: "Forest", titles: [
+            "Under the canopy", "Old growth", "A trail of lichen",
+            "After the rains", "Woodland paths", "The return of spring",
+            "Among the ferns", "Night in the pines", "A forest floor", "New leaves",
+        ] },
+        Shelf { name: "Hills", titles: [
+            "Above the clouds", "The first ascent", "Granite faces",
+            "A high meadow", "Along the ridge", "Reading the snow",
+            "The quiet valley", "Meltwater", "A night on the summit", "The last descent",
+        ] },
+    ];
+
+    VerticalLayout {
+        anchor-fill: parent;
+        padding: 16px; spacing: 12px;
+        HorizontalLayout {
+            min-height: 44px; spacing: 12px;
+            Label { text: "Field library"; font-size: 26px; font-weight: 700; color: #182f2d; horizontal-stretch: 1; }
+            pin := Button {
+                text: "Move first";
+                min-height: 44px;
+                enabled <- bar.current-index > 0;
+                clicked => { Model.move(root.shelves, bar.current-index, 0); }
+            }
+        }
+        presentation := ComboBox {
+            model: ["Swipe pages", "Top tabs", "Stacked pages"];
+            current-index <-> root.mode;
+            accessible-name: "Page layout";
+            min-height: 44px;
+        }
+        if root.mode == 0 : pages := SwipeView {
+            vertical-stretch: 1; min-height: 0px;
+            transition-duration: 180;
+            current-value <-> root.selected;
+            for shelf in root.shelves : SwipePage {
+                value <- shelf.name;
+                ReadingPage { anchor-fill: parent; shelf <- shelf.name; titles <- shelf.titles; }
+            }
+        }
+        if root.mode == 1 : tabs := TabWidget {
+            vertical-stretch: 1; min-height: 0px;
+            current-value <-> root.selected;
+            changed(index) => { root.selections += 1; }
+            tab-reselected(index) => {
+                root.last-reselected = index;
+                root.reselections += 1;
+                root.scroll-to-top();
+            }
+            for shelf in root.shelves : Tab {
+                title <- shelf.name;
+                value <- shelf.name;
+                ReadingPage { anchor-fill: parent; shelf <- shelf.name; titles <- shelf.titles; }
+            }
+        }
+        if root.mode == 2 : layers := StackLayout {
+            vertical-stretch: 1; min-height: 0px;
+            current-value <-> root.selected;
+            for shelf in root.shelves : StackItem {
+                value <- shelf.name;
+                ReadingPage { anchor-fill: parent; shelf <- shelf.name; titles <- shelf.titles; }
+            }
+        }
+        bar := TabBar {
+            visible <- root.mode != 1;
+            height: 48px;
+            current-value <-> root.selected;
+            changed(index) => { root.selections += 1; }
+            tab-reselected(index) => {
+                root.last-reselected = index;
+                root.reselections += 1;
+                root.scroll-to-top();
+            }
+            for shelf in root.shelves : TabButton { text <- shelf.name; value <- shelf.name; }
+        }
+    }
+}

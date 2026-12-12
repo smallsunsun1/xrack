@@ -96,7 +96,11 @@ impl Instance {
                 .map(|(_, function)| function.pure)
                 .collect::<Vec<_>>()
         };
-        if self.properties().ne(next.properties())
+        if !self
+            .program()
+            .interface
+            .compatible_component(&program.interface, self.component_name())
+            || self.properties().ne(next.properties())
             || self.callbacks().ne(next.callbacks())
             || purity(self) != purity(&next)
         {

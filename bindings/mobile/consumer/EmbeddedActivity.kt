@@ -67,7 +67,7 @@ open class EmbeddedActivity : Activity() {
         const val BARCODE_CAMERA_PERMISSION = 618
     }
 
-    private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path")
+    private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path", "history-y")
     private val restorationKey = "dev.xrack.consumer.screen-state"
     private val restorationHomeLink = "xrack-sdk-restore://home"
     private var restoration = false
@@ -102,6 +102,7 @@ open class EmbeddedActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val localization = intent.getBooleanExtra("xrack-locales", false)
+        val fieldLibrary = intent.getBooleanExtra("xrack-field-library", false)
         val sound = intent.getBooleanExtra("xrack-sound-effect", false)
         val video = intent.getBooleanExtra("xrack-media-player", false)
         val authentication = intent.getBooleanExtra("xrack-authentication", false)
@@ -125,6 +126,7 @@ open class EmbeddedActivity : Activity() {
             sound -> prepareMediaFixture("sound", "click.wav")
             localization -> XRackSdk.prepareBundledUi(this)
             else -> File(cacheDir, when {
+                fieldLibrary -> "library.mlir"
                 credentials -> "credentials.mlir"
                 location -> "location.mlir"
                 reminders -> "local-notifications.mlir"
@@ -146,6 +148,12 @@ open class EmbeddedActivity : Activity() {
         }
         val view = XRackSurfaceView(this)
         xrack = view
+        if (fieldLibrary) {
+            view.open(module, "Library")
+            XRackSystemBars(content = XRackSystemBarContent.Dark).applyTo(window)
+            setContentView(view)
+            return
+        }
         if (videoPicker) {
             view.open(module, "LibraryVideo")
             showVideoPicker(view)

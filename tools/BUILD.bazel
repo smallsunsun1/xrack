@@ -67,6 +67,7 @@ vscode_package(
         "//crates/xrack-painter:preview_sdk_sources",
         "//crates/xrack-pdf:preview_sdk_sources",
         "//crates/xrack-renderer-wgpu:preview_sdk_sources",
+        "//crates/xrack-core:preview_sdk_sources",
         "//crates/xrack-runtime:preview_sdk_sources",
         "//crates/xrack-syntax:preview_sdk_sources",
     ],

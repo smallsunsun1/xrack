@@ -1,5 +1,5 @@
 {
-  "checksum": "be6a4bc01b80ea03c0a6ec5583e6caab5c0f54d2e53831cb039cbc558258cda6",
+  "checksum": "f18b53623f26ee5bf3729ad07d54ea4ab32df71fd3bac060c3984ea886a8a849",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31000,6 +31000,10 @@
     },
     "xrack-assets 0.13.0": {
       "common_attrs": {
+        "crate_features": [
+          "default",
+          "render"
+        ],
         "deps": [
           {
             "id": "naga 30.0.1",
@@ -31150,6 +31154,29 @@
         {
           "Library": {
             "crate_name": "xrack_compiler",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.13.0"
+    },
+    "xrack-core 0.13.0": {
+      "common_attrs": {
+        "edition": "2024"
+      },
+      "library_target_name": "xrack_core",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-core",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrack_core",
             "crate_root": "src/lib.rs"
           }
         }
@@ -34287,6 +34314,7 @@
     "xrack-build 0.13.0": "crates/xrack-build",
     "xrack-codegen 0.13.0": "crates/xrack-codegen",
     "xrack-compiler 0.13.0": "crates/xrack-compiler",
+    "xrack-core 0.13.0": "crates/xrack-core",
     "xrack-interpreter 0.13.0": "crates/xrack-interpreter",
     "xrack-ir 0.13.0": "crates/xrack-ir",
     "xrack-layout 0.13.0": "crates/xrack-layout",

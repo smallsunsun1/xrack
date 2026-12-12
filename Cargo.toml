@@ -27,6 +27,7 @@ writeable = "0.6"
 unic-langid = "0.9"
 toml = "1.0"
 xrack-parser = { path = "crates/xrack-parser", version = "0.13.0" }
+xrack-core = { path = "crates/xrack-core", version = "0.13.0" }
 xrack-runtime = { path = "crates/xrack-runtime", version = "0.13.0" }
 xrack-assets = { path = "crates/xrack-assets", version = "0.13.0" }
 xrack-syntax = { path = "crates/xrack-syntax", version = "0.13.0" }

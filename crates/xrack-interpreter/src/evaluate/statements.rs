@@ -332,10 +332,9 @@ impl Instance {
                             _ => Err(evaluation("expected a boolean full-screen argument")),
                         })
                         .transpose()?;
-                    let command = method
-                        .action(enabled)
-                        .ok_or_else(|| evaluation("invalid window command arguments"))?;
-                    self.0.window.request(command);
+                    if !self.0.window.request_method(*method, enabled) {
+                        return Err(evaluation("invalid window command arguments"));
+                    }
                 }
                 Statement::Return(expression) => return Ok(Some((expression, locals))),
             }

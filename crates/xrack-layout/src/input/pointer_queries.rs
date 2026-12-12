@@ -282,6 +282,9 @@ impl Interaction {
 
     pub(crate) fn tree_root_changed(&self, path: &[usize], node: &Node) -> bool {
         node.tree.as_ref().is_some_and(|tree| {
+            let Some(path) = self.scroll_source_path(path, node) else {
+                return false;
+            };
             self.tree_scroll_roots
                 .get(path)
                 .is_some_and(|root| *root != tree.root_identity())
@@ -300,6 +303,9 @@ impl Interaction {
         direction: LayoutDirection,
         text_scale: f32,
     ) -> bool {
+        let Some(path) = self.scroll_source_path(path, node) else {
+            return false;
+        };
         self.scroll_selections.get(path).is_some_and(|previous| {
             *previous != ScrollSelection::new(node, columns, direction, text_scale)
         })

@@ -17,6 +17,11 @@ class RecordModelsActivity : Activity() {
         assets.open(module.name).use { source -> module.outputStream().use { source.copyTo(it) } }
         view = XRackSurfaceView(this)
         val ui = XRackUI.RecordModelsConsumer(view, module)
+        val rejected = runCatching {
+            view.open(module, "RecordModelsConsumer", restoring = null, expectedInterface = "{}")
+        }.exceptionOrNull()
+        check(rejected?.message?.contains("public interface differs") == true)
+        // A rejected replacement must leave the previously opened component active.
         val orders = ui.modelOrders()
         val mirror = ui.modelOrderView()
         var previousKey: XRackRowKey? = null

@@ -70,7 +70,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         out: &mut TokenStream,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             return Ok(());
         }
         if matches!(
@@ -140,7 +140,7 @@ impl<'a> Generator<'a> {
         let mut editors = TokenStream::new();
         for (column, cell) in scene_children(row).enumerate() {
             if cell.require_item_kind() == Ok(ItemKind::TableCell)
-                && children(cell, "xr.row_link").next().is_some()
+                && cell.children_of(OperationKind::RowLink).next().is_some()
             {
                 columns.push(column);
                 let editable = self.row_editable(cell, &projection)?;
@@ -181,7 +181,7 @@ impl<'a> Generator<'a> {
         path: &mut Vec<usize>,
         arms: &mut TableClipboardArms,
     ) -> Result<(), String> {
-        if element.name() == "xr.instance" {
+        if element.kind() == OperationKind::Instance {
             return Ok(());
         }
         if matches!(
@@ -366,7 +366,7 @@ impl<'a> Generator<'a> {
         let row_visible = self.row_shown(row, &projection)?;
         let mut arms = TokenStream::new();
         for (column, cell) in scene_children(row).enumerate() {
-            let instance_text = if cell.name() == "xr.instance" {
+            let instance_text = if cell.kind() == OperationKind::Instance {
                 self.analysis
                     .instances
                     .get(element_key(cell)?)
@@ -417,7 +417,8 @@ impl<'a> Generator<'a> {
         element: OperationRef<'a>,
         projection: &TableProjection<'_, 'a>,
     ) -> Result<TokenStream, String> {
-        let mut guards = children(element, "xr.show_if")
+        let mut guards = element
+            .children_of(OperationKind::ShowIf)
             .map(|guard| self.table_projection_value(guard, projection))
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(&owner) = self.view_empty_state_owners.get(element_key(element)?) {
@@ -765,8 +766,10 @@ impl<'a> Generator<'a> {
         let base = element
             .children()
             .find(|binding| {
-                matches!(binding.name(), "xr.bind" | "xr.layout_bind")
-                    && binding.attr("name") == Ok(property)
+                matches!(
+                    binding.kind(),
+                    OperationKind::Bind | OperationKind::LayoutBind
+                ) && binding.attr("name") == Ok(property)
             })
             .map(|binding| self.table_projection_value(binding, projection))
             .transpose()?

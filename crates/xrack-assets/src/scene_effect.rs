@@ -1,13 +1,13 @@
 //! WGSL scene-effect validation shared by compilation and editor diagnostics.
 
 use std::{borrow::Cow, collections::HashSet, fs::File, io::Read, path::Path, sync::Arc};
-use xrack_runtime::scene_effect::{
+use xrack_core::scene_effect::{
     CAPTURE_POSITION_HEADER, DepthInput, EFFECT_CAMERA_FUNCTIONS, EFFECT_CAMERA_HEADER,
     EFFECT_CLOCK_FUNCTIONS, EFFECT_CLOCK_HEADER, EFFECT_UNIFORM_SLOT_LIMIT, EFFECT_VERTEX_HEADER,
     MAX_SOURCE_BYTES, SURFACE_HEADER, shader, shader_interface, write_effect_uniforms_header,
 };
 
-use xrack_runtime::shader_uniforms::ShaderUniformField;
+use xrack_core::shader_uniforms::ShaderUniformField;
 
 pub fn prepare_scene_effect(source: &str) -> Result<(Arc<str>, Vec<ShaderUniformField>), String> {
     if source.len() > MAX_SOURCE_BYTES {
@@ -160,7 +160,7 @@ fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xrack_runtime::scene_effect::{has_effect_vertex, needs_effect_camera};
+    use xrack_core::scene_effect::{has_effect_vertex, needs_effect_camera};
 
     #[test]
     fn a_vertex_function_enables_camera_inputs_only_if_reachable() {

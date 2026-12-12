@@ -55,6 +55,73 @@ final class ConsumerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneLibraryKeepsReadingPositions() {
+        verifyLibrary(XCUIApplication(bundleIdentifier: "dev.xrack.field-library"))
+    }
+
+    @MainActor
+    func testSwiftSDKLibraryKeepsReadingPositions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--field-library"]
+        verifyLibrary(app)
+    }
+
+    @MainActor
+    private func verifyLibrary(_ app: XCUIApplication) {
+        continueAfterFailure = false
+        app.launch()
+        defer { app.terminate() }
+        func item(_ text: String) -> XCUIElement {
+            let result = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", text)).firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 8), app.debugDescription)
+            return result
+        }
+        func swipe(_ from: CGVector, _ to: CGVector) {
+            let origin = app.coordinate(withNormalizedOffset: from)
+            let destination = app.coordinate(withNormalizedOffset: to)
+            origin.press(forDuration: 0.05, thenDragTo: destination)
+        }
+        _ = item("The tide line")
+        for _ in 0..<2 {
+            swipe(CGVector(dx: 0.5, dy: 0.78), CGVector(dx: 0.5, dy: 0.27))
+        }
+        let coastY = item("Sea caves").frame.midY
+        swipe(CGVector(dx: 0.85, dy: 0.5), CGVector(dx: 0.15, dy: 0.5))
+        let forestStart = item("Under the canopy").frame.midY
+        swipe(CGVector(dx: 0.5, dy: 0.72), CGVector(dx: 0.5, dy: 0.31))
+        let forestY = item("A forest floor").frame.midY
+        let originalX = item("Forest").frame.midX
+        item("Move first").tap()
+        XCTAssertLessThan(item("Forest").frame.midX, originalX)
+        XCTAssertEqual(item("A forest floor").frame.midY, forestY, accuracy: 1)
+        swipe(CGVector(dx: 0.85, dy: 0.5), CGVector(dx: 0.15, dy: 0.5))
+        XCTAssertEqual(item("Sea caves").frame.midY, coastY, accuracy: 1)
+        swipe(CGVector(dx: 0.15, dy: 0.5), CGVector(dx: 0.85, dy: 0.5))
+        XCTAssertEqual(item("A forest floor").frame.midY, forestY, accuracy: 1)
+        item("Forest").tap()
+        XCTAssertEqual(item("Under the canopy").frame.midY, forestStart, accuracy: 1)
+        item("Coast").tap()
+        XCTAssertEqual(item("Sea caves").frame.midY, coastY, accuracy: 1)
+
+        for layout in ["Top tabs", "Stacked pages"] {
+            item("Page layout").tap()
+            item(layout).tap()
+            item("Coast").tap()
+            let startY = item("The tide line").frame.midY
+            for _ in 0..<2 {
+                swipe(CGVector(dx: 0.5, dy: 0.78), CGVector(dx: 0.5, dy: 0.31))
+            }
+            let position = item("Sea caves").frame.midY
+            item("Hills").tap()
+            _ = item("Above the clouds")
+            item("Coast").tap()
+            XCTAssertEqual(item("Sea caves").frame.midY, position, accuracy: 1)
+            item("Coast").tap()
+            XCTAssertEqual(item("The tide line").frame.midY, startY, accuracy: 1)
+        }
+    }
+
+    @MainActor
     func testStandaloneAdaptiveReportsKeepsTheDetailAcrossRotation() {
         verifyAdaptiveReports(XCUIApplication(bundleIdentifier: "dev.xrack.mobile-adaptive"), arguments: [])
     }
@@ -1274,6 +1341,10 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertTrue(originalProcess.hasPrefix("xrack-restoration-"))
         app.buttons["Order history"].tap()
         XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
+        app.buttons["Jump to order 40"].tap()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Order 41'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        let readingY = row.frame.midY
         app.buttons["Prepare draft"].tap()
         XCTAssertTrue(app.staticTexts["Restoration details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Transient: 1"].exists)
@@ -1295,6 +1366,8 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Restoration details"].exists)
         app.buttons["Back from details"].tap()
         XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(row.frame.midY, readingY, accuracy: 1)
         app.buttons["Back to home"].tap()
         XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 5))
 

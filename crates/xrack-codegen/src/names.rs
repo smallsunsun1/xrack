@@ -197,11 +197,15 @@ pub(super) fn row_local(index: usize) -> Ident {
 }
 
 pub(super) fn model_binding(element: OperationRef<'_>) -> Option<OperationRef<'_>> {
-    children(element, "xr.bind").find(|binding| binding.attr("name") == Ok("model"))
+    element
+        .children_of(OperationKind::Bind)
+        .find(|binding| binding.attr("name") == Ok("model"))
 }
 
 pub(super) fn row_height_binding(element: OperationRef<'_>) -> Option<OperationRef<'_>> {
-    children(element, "xr.bind").find(|binding| binding.attr("name") == Ok("row-height-field"))
+    element
+        .children_of(OperationKind::Bind)
+        .find(|binding| binding.attr("name") == Ok("row-height-field"))
 }
 
 pub(super) fn combo_items_field(key: &str) -> Ident {
@@ -227,7 +231,8 @@ pub(super) fn combo_value_variant(ty: &Type) -> Result<Ident, String> {
 
 pub(super) fn table_has_managed_columns(element: OperationRef<'_>) -> bool {
     table_columns(element).any(|column| {
-        children(column, "xr.bind")
+        column
+            .children_of(OperationKind::Bind)
             .any(|binding| binding.attribute("name") == Some("__column-rank"))
     })
 }
@@ -246,8 +251,10 @@ pub(super) fn table_history_method(key: &str, action: &str) -> Ident {
 
 pub(super) fn has_read_only_binding(element: OperationRef<'_>, property: &str) -> bool {
     element.children().any(|binding| {
-        matches!(binding.name(), "xr.bind" | "xr.state_set")
-            && binding.attribute("name") == Some(property)
+        matches!(
+            binding.kind(),
+            OperationKind::Bind | OperationKind::StateSet
+        ) && binding.attribute("name") == Some(property)
             && binding.attribute("initial") != Some("true")
     })
 }
@@ -257,7 +264,9 @@ pub(super) fn viewport_bindings(element: OperationRef<'_>) -> impl Iterator<Item
         .into_iter()
         .filter(move |property| {
             control_link(element, property).is_some()
-                || children(element, "xr.bind").any(|binding| binding.attr("name") == Ok(*property))
+                || element
+                    .children_of(OperationKind::Bind)
+                    .any(|binding| binding.attr("name") == Ok(*property))
         })
 }
 
@@ -273,13 +282,15 @@ pub(super) fn instance_field(key: &str) -> Ident {
 }
 
 pub(super) fn radio_group_ref(element: OperationRef<'_>) -> Option<&str> {
-    children(element, "xr.radio_group_ref")
+    element
+        .children_of(OperationKind::RadioGroupRef)
         .next()?
         .attribute("group")
 }
 
 pub(super) fn check_group_ref(element: OperationRef<'_>) -> Option<&str> {
-    children(element, "xr.check_group_ref")
+    element
+        .children_of(OperationKind::CheckGroupRef)
         .next()?
         .attribute("group")
 }
@@ -342,7 +353,7 @@ pub(super) fn repeated_navigation_page(
         return None;
     }
     let page = scene_children(view).next()?;
-    let repeat = children(page, "xr.repeat").next()?;
+    let repeat = page.children_of(OperationKind::Repeat).next()?;
     Some((page, repeat))
 }
 
@@ -420,7 +431,9 @@ pub(super) fn state_selector_name(owner: &str) -> Ident {
 }
 
 pub(super) fn has_editing_finished(element: OperationRef<'_>) -> bool {
-    children(element, "xr.handler").any(|handler| handler.attr("name") == Ok("editing-finished"))
+    element
+        .children_of(OperationKind::Handler)
+        .any(|handler| handler.attr("name") == Ok("editing-finished"))
 }
 
 pub(super) fn focus_handle(owner: &str) -> Ident {

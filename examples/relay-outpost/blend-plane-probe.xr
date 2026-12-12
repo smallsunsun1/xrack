@@ -1,0 +1,45 @@
+import { AnimationBlendPoint2D, AnimationBlendSpace2D, AnimationBlendTriangle2D, AnimationPhaseMarker1D } from "../../crates/xrack/ui/animation_graph.xr";
+
+export component BlendPlaneProbe inherits Window {
+    in-out property <float> phase <-> plane.phase;
+    out property <float> projected-x <- plane.sample.x;
+    out property <float> projected-y <- plane.sample.y;
+    out property <int> face <- plane.sample.triangle;
+    out property <float> a <- plane.sample.weight-a;
+    out property <float> b <- plane.sample.weight-b;
+    out property <float> c <- plane.sample.weight-c;
+    out property <string> dominant <- plane.sample.dominant-clip;
+    out property <float> cycle <- plane.sample.cycle-seconds;
+    out property <float> travel <- plane.last-step.phase-travel;
+    out property <bool> valid <- plane.sample.valid;
+    out property <bool> truncated <- plane.markers-truncated;
+    out property <string> delivered;
+    in property <bool> seek: false;
+    private property <[AnimationBlendPoint2D]> points;
+    private property <[AnimationBlendTriangle2D]> triangles;
+
+    plane := AnimationBlendSpace2D {
+        markers: [AnimationPhaseMarker1D { name: "R", phase: 0.75 }, AnimationPhaseMarker1D { name: "L", phase: 0.25 }];
+        marker-reached(mark, reverse) => {
+            root.delivered += reverse ? "-" + mark.name : "+" + mark.name;
+            if root.seek { root.phase = 0.125; }
+        }
+    }
+    callback setup(fault: int) -> bool => {
+        root.points = [
+            AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
+            AnimationBlendPoint2D { x: 1, y: 0, clip: "East", cycle-seconds: 1 },
+            AnimationBlendPoint2D { x: 0, y: fault == 1 ? 0 : 1, clip: "North", cycle-seconds: 0.5 },
+            AnimationBlendPoint2D { x: -1, y: 0, clip: fault == 2 ? "" : "West", cycle-seconds: fault == 3 ? 0 : 1 },
+        ];
+        root.triangles = [
+            AnimationBlendTriangle2D { a: 2, b: 0, c: 1 },
+            AnimationBlendTriangle2D { a: 0, b: 2, c: fault == 4 ? 4 : fault == 5 ? 0 : 3 },
+        ];
+        let ok = plane.configure(root.points, root.triangles);
+        Model.clear(root.points);
+        Model.clear(root.triangles);
+        ok
+    }
+    callback advance(x: float, y: float, seconds: float) -> bool => { plane.advance(x, y, seconds) }
+}

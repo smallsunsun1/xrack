@@ -1,5 +1,5 @@
 import { AnimationRootMotion3D, RootMotionPoseOverride3D, RootMotionSample3D, RootMotionTranslationOverride3D } from "animation3d.xr";
-import { AnimationBlendStep1D } from "animation_graph.xr";
+import { AnimationBlendSample2D, AnimationBlendStep1D } from "animation_graph.xr";
 
 export struct BlendedRootMotionSample3D {
     valid: bool, from-clip: string, to-clip: string, from-time: float, to-time: float, weight: float,
@@ -63,5 +63,43 @@ export component AnimationBlendRootMotion3D inherits Rectangle {
             pose-rotation: Quaternion3D.slerp(from.pose-rotation, to.pose-rotation, blend.weight),
             pose-scale: root.mix(from.pose-scale, to.pose-scale, blend.weight),
         } : root.invalid
+    }
+}
+
+export struct AnimationPoseLayer3D { clip: string, time: float, weight: float, mode: string }
+
+// Convert barycentric weights to successive full-pose interpolations. Each
+// animation uses its own glTF duration at the shared normalized phase.
+export component AnimationBlendPose3D inherits Rectangle {
+    in property <string> source: "";
+    in property <meshasset3d> asset;
+    in property <AnimationBlendSample2D> sample;
+
+    private property <float> a <- root.sample.weight-a;
+    private property <float> b <- root.sample.weight-b;
+    private property <float> c <- root.sample.weight-c;
+    private property <float> duration-a <- root.duration(root.sample.clip-a, root.a);
+    private property <float> duration-b <- root.duration(root.sample.clip-b, root.b);
+    private property <float> duration-c <- root.duration(root.sample.clip-c, root.c);
+    private property <[AnimationPoseLayer3D]> empty;
+    out property <bool> valid <- root.sample.valid && root.a >= 0 && root.b >= 0 && root.c >= 0
+        && Math.abs(root.a + root.b + root.c - 1) < 0.00000001
+        && root.sample.phase >= 0 && root.sample.phase < 1
+        && root.duration-a > 0 && root.duration-b > 0 && root.duration-c > 0;
+    out property <[AnimationPoseLayer3D]> layers <- root.valid ? [
+        root.layer(root.sample.clip-a, root.duration-a, root.a > 0 ? 1 : 0),
+        root.layer(root.sample.clip-b, root.duration-b, root.b > 0 ? root.b / (root.a + root.b) : 0),
+        root.layer(root.sample.clip-c, root.duration-c, root.c),
+    ] : root.empty;
+
+    visible: false;
+
+    pure function duration(clip: string, weight: float) -> float {
+        weight == 0 ? 1 : clip == "" ? 0 : root.source != ""
+            ? Scene3D.mesh-animation-duration(root.source, clip) : Scene3D.mesh-animation-duration(root.asset, clip)
+    }
+
+    pure function layer(clip: string, seconds: float, weight: float) -> AnimationPoseLayer3D {
+        AnimationPoseLayer3D { clip: clip, time: root.sample.phase * seconds, weight: weight, mode: "blend" }
     }
 }

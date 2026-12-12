@@ -134,6 +134,7 @@ type StaticCache<T> = Rc<OnceCell<Result<T>>>;
 
 #[derive(Clone)]
 pub struct Program {
+    interface: Rc<xrack_mlir::HostInterface>,
     debugger: Option<Rc<debugger::Debugger>>,
     #[cfg(all(feature = "live-reload", unix))]
     update_plan: Rc<serde_json::Value>,
@@ -899,9 +900,14 @@ struct EnumCase {
     result: Expr,
 }
 
+struct RecordVariant {
+    name: String,
+    fields: Vec<RecordField>,
+}
+
 struct RecordSchema {
     fields: Vec<RecordField>,
-    variants: Vec<Vec<RecordField>>,
+    variants: Vec<RecordVariant>,
 }
 
 type RecordSchemas = BTreeMap<String, RecordSchema>;
@@ -1170,12 +1176,24 @@ impl Instance {
                         | ValueType::Vector2D
                         | ValueType::Vector3D
                         | ValueType::Quaternion3D
+                        | ValueType::Transform2D
+                        | ValueType::Transform3D
+                        | ValueType::Percent
                         | ValueType::Color
                 ) || (include_text && *kind == ValueType::String)
+                    || matches!(kind, ValueType::Record(name) if self.program().is_enum_record(name))
             })
             .filter_map(|(name, _, _)| {
                 let value = self.cached_property(&Member::root(name))?;
-                Some((name.to_owned(), debugger::describe(&value)))
+                let description = if let Value::Record(record) = &value {
+                    // Only expose the tag. Variant payloads can contain private text.
+                    let schema = self.program().records.get(record.name())?;
+                    let variant = schema.variants.get(host::enum_index(record)?)?;
+                    debugger::describe_variant(record.name(), &variant.name)
+                } else {
+                    debugger::describe(&value)
+                };
+                Some((name.to_owned(), description))
             })
             .take(128)
             .collect()
@@ -1195,12 +1213,23 @@ impl Instance {
             })
     }
 
+    /// Verify a generated binding against the exact program backing this instance.
+    pub fn check_host_interface(&self, expected: &str) -> Result<()> {
+        self.program()
+            .interface
+            .check(expected)
+            .map_err(Error::Invalid)
+    }
+
     fn read_public_value(&self, name: &str) -> Result<Value> {
         let member = Member::root(name);
         let property = self.require_public(&member, false)?;
-        let value = self.read(&member)?;
+        let mut value = self.read(&member)?;
         self.program()
             .observe_host_value(&property.ty, &value, format_args!("property {name}"))?;
+        if !property.writable {
+            value.make_read_only();
+        }
         Ok(value)
     }
 
@@ -1225,9 +1254,7 @@ impl Instance {
 
     /// Get the shared hit-list model without replacing its row identities.
     pub fn hit3d_model(&self, name: &str) -> Result<xrack_runtime::VecModel<xrack_runtime::Hit3D>> {
-        let member = Member::root(name);
-        self.require_public(&member, false)?;
-        match self.read(&member)? {
+        match self.read_public_value(name)? {
             Value::Hit3DList(model) => Ok(model),
             _ => Err(Error::Evaluation(format!(
                 "property {name} is not a hit list"
@@ -1240,9 +1267,7 @@ impl Instance {
         &self,
         name: &str,
     ) -> Result<xrack_runtime::VecModel<xrack_runtime::PhysicsContact3D>> {
-        let member = Member::root(name);
-        self.require_public(&member, false)?;
-        match self.read(&member)? {
+        match self.read_public_value(name)? {
             Value::PhysicsContact3DList(model) => Ok(model),
             _ => Err(Error::Evaluation(format!(
                 "property {name} is not a physics contact list"
@@ -1254,9 +1279,7 @@ impl Instance {
         &self,
         name: &str,
     ) -> Result<xrack_runtime::VecModel<xrack_runtime::PhysicsHit3D>> {
-        let member = Member::root(name);
-        self.require_public(&member, false)?;
-        match self.read(&member)? {
+        match self.read_public_value(name)? {
             Value::PhysicsHit3DList(model) => Ok(model),
             _ => Err(Error::Evaluation(format!(
                 "property {name} is not a physics hit list"
@@ -1266,9 +1289,7 @@ impl Instance {
 
     /// Get the shared string model without taking a snapshot or replacing row identities.
     pub fn string_model(&self, name: &str) -> Result<xrack_runtime::VecModel<String>> {
-        let member = Member::root(name);
-        self.require_public(&member, false)?;
-        match self.read(&member)? {
+        match self.read_public_value(name)? {
             Value::StringModel(model) => Ok(model),
             _ => Err(Error::Evaluation(format!(
                 "property {name} is not a string list"

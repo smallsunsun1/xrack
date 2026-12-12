@@ -1,4 +1,4 @@
-use super::{canvas_point_near_chord, map_canvas_point, split_canvas_curve};
+use super::image::{canvas_point_near_chord, map_canvas_point, split_canvas_curve};
 use resvg::tiny_skia::{Path, PathBuilder};
 use svgtypes::SimplePathSegment;
 use xrack_runtime::{Transform2D, canvas_clip_line, canvas_curve_length_mod};

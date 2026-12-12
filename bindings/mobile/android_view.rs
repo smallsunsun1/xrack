@@ -97,12 +97,33 @@ fn extent(width: i32, height: i32) -> Result<[u32; 2]> {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'local>(
+    env: EnvUnowned<'local>,
+    view: JObject<'local>,
+    path: JString<'local>,
+    component: JString<'local>,
+    saved: JByteArray<'local>,
+    preferred_locales: JString<'local>,
+) -> i64 {
+    Java_dev_xrack_platform_XRackSurfaceView_nativeOpenChecked(
+        env,
+        view,
+        path,
+        component,
+        saved,
+        preferred_locales,
+        JString::null(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpenChecked<'local>(
     mut env: EnvUnowned<'local>,
     view: JObject<'local>,
     path: JString<'local>,
     component: JString<'local>,
     saved: JByteArray<'local>,
     preferred_locales: JString<'local>,
+    expected_interface: JString<'local>,
 ) -> i64 {
     env.with_env(|env| {
         let context = env
@@ -120,8 +141,16 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'loca
             .then(|| env.convert_byte_array(&saved))
             .transpose()?;
         let tags = preferred_locales.try_to_string(env)?;
+        let expected = (!expected_interface.is_null())
+            .then(|| expected_interface.try_to_string(env))
+            .transpose()?;
         let open = || {
-            let program = load_mlir_file(path).map_err(|error| error.to_string())?;
+            let program = if let Some(expected) = expected {
+                xrack_interpreter::load_checked_mlir_file(path, &expected)
+            } else {
+                load_mlir_file(path)
+            }
+            .map_err(|error| error.to_string())?;
             let locale = LocaleContext::default();
             locale.set_system_locales(tags.split(','));
             let instance = xrack_host::state::open_with_locale(

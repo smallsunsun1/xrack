@@ -383,7 +383,19 @@ struct ModelData<T> {
 
 /// A shared UI-thread model with separately tracked row and length reads.
 /// Cloning the handle shares its data and subscriptions.
-pub struct VecModel<T>(Rc<ModelData<T>>);
+pub struct VecModel<T>(Rc<ModelData<T>>, Option<fn(&T) -> T>);
+
+/// Generated records and enum payloads can contain further live models.
+#[doc(hidden)]
+pub trait ReadOnlyRecord: Clone {
+    fn make_read_only(&mut self);
+
+    fn read_only_record(&self) -> Self {
+        let mut row = self.clone();
+        row.make_read_only();
+        row
+    }
+}
 
 impl<T> fmt::Debug for VecModel<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -395,7 +407,7 @@ impl<T> fmt::Debug for VecModel<T> {
 
 impl<T> Clone for VecModel<T> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(self.0.clone(), self.1)
     }
 }
 
@@ -411,25 +423,57 @@ impl<T> From<Vec<T>> for VecModel<T> {
 }
 
 impl<T> VecModel<T> {
+    /// Share row identities and subscriptions without granting write access.
+    /// As for projections, edits through this handle are rejected.
+    pub fn read_only(&self) -> Self
+    where
+        T: Clone,
+    {
+        Self(self.0.clone(), self.1.or(Some(T::clone)))
+    }
+
+    /// Convert nested handles lazily when a row crosses the host boundary.
+    #[doc(hidden)]
+    pub fn read_only_records(&self) -> Self
+    where
+        T: ReadOnlyRecord,
+    {
+        Self(self.0.clone(), Some(T::read_only_record))
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.1.is_some() || self.0.origin.is_some()
+    }
+
+    fn with_row<R>(&self, row: &T, read: impl FnOnce(&T) -> R) -> R {
+        match self.1 {
+            Some(expose) => read(&expose(row)),
+            None => read(row),
+        }
+    }
+
     fn from_rows(rows: ModelRows<T>) -> Self {
         let id = next_model_id();
         let next_row = rows.len() as u64;
-        Self(Rc::new(ModelData {
-            id,
-            origin: None,
-            rows: RefCell::new(rows),
-            next_row: Cell::new(next_row),
-            revision: Cell::default(),
-            edit_revision: Cell::default(),
-            lifetimes: RefCell::default(),
-            count: ChangeSignal::default(),
-            structure: ChangeSignal::default(),
-            values: ChangeSignal::default(),
-            row_signals: RefCell::default(),
-            projections: RefCell::default(),
-            row_observers: RefCell::default(),
-            text_columns: RefCell::default(),
-        }))
+        Self(
+            Rc::new(ModelData {
+                id,
+                origin: None,
+                rows: RefCell::new(rows),
+                next_row: Cell::new(next_row),
+                revision: Cell::default(),
+                edit_revision: Cell::default(),
+                lifetimes: RefCell::default(),
+                count: ChangeSignal::default(),
+                structure: ChangeSignal::default(),
+                values: ChangeSignal::default(),
+                row_signals: RefCell::default(),
+                projections: RefCell::default(),
+                row_observers: RefCell::default(),
+                text_columns: RefCell::default(),
+            }),
+            None,
+        )
     }
 }
 
@@ -551,15 +595,12 @@ impl<T> VecModel<T> {
         mut visit: impl FnMut(usize, RowKey, &T),
     ) {
         for (index, entry) in self.0.rows.borrow().iter().take(count).enumerate() {
-            visit(
-                index,
-                RowKey {
-                    model: self.0.id,
-                    row: entry.id,
-                    scope: 0,
-                },
-                entry.value,
-            );
+            let key = RowKey {
+                model: self.0.id,
+                row: entry.id,
+                scope: 0,
+            };
+            self.with_row(entry.value, |value| visit(index, key, value));
         }
     }
 
@@ -587,7 +628,7 @@ impl<T> VecModel<T> {
                 .rows
                 .borrow()
                 .get(index)
-                .is_some_and(|entry| entry.id == key.row && matches(entry.value))
+                .is_some_and(|entry| entry.id == key.row && self.with_row(entry.value, matches))
     }
 
     pub(crate) fn project_row_untracked<R>(
@@ -599,7 +640,7 @@ impl<T> VecModel<T> {
             .rows
             .borrow()
             .get(index)
-            .map(|entry| project(entry.value))
+            .map(|entry| self.with_row(entry.value, project))
     }
 
     /// Subscribe to changes in the projected value of existing rows. The caller also tracks
@@ -747,13 +788,13 @@ impl<T> VecModel<T> {
         &self,
         offset: usize,
         limit: usize,
-        map: impl FnMut(&T) -> R,
+        mut map: impl FnMut(&T) -> R,
     ) -> (usize, Vec<R>) {
         let rows = self.0.rows.borrow();
         let items = (offset..rows.len())
             .take(limit)
             .filter_map(|index| rows.get(index).map(|row| row.value))
-            .map(map)
+            .map(|row| self.with_row(row, &mut map))
             .collect();
         (rows.len(), items)
     }
@@ -763,7 +804,7 @@ impl<T> VecModel<T> {
     }
 
     pub fn push(&self, value: T) {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return;
         }
         let index = {
@@ -782,7 +823,7 @@ impl<T> VecModel<T> {
 
     /// Insert at a model index. An index beyond the end leaves the model unchanged.
     pub fn insert(&self, index: usize, value: T) -> bool {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return false;
         }
         {
@@ -802,7 +843,7 @@ impl<T> VecModel<T> {
     }
 
     pub fn remove(&self, index: usize) -> Option<T> {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return None;
         }
         let removed = {
@@ -824,7 +865,7 @@ impl<T> VecModel<T> {
     /// Keep matching rows in source order and notify one structure change.
     /// Projected models are read-only.
     pub fn retain(&self, mut keep: impl FnMut(&T) -> bool) -> usize {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return 0;
         }
         let remove = {
@@ -856,7 +897,7 @@ impl<T> VecModel<T> {
 
     /// Remove every row in a single structure update, keeping the model handle.
     pub fn clear(&self) {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return;
         }
         let removed = self.0.rows.replace(ModelRows::Entries(Vec::new()));
@@ -886,7 +927,14 @@ impl<T> VecModel<T> {
         compare: Option<impl FnMut(&T, &T) -> Comparison>,
     ) -> Vec<usize> {
         let rows = self.0.rows.borrow();
-        let value = |index| rows.get(index).map(|row| row.value);
+        // Never pass an unrestricted nested model to a host predicate or comparator.
+        let exposed = self
+            .1
+            .map(|expose| rows.iter().map(|row| expose(row.value)).collect::<Vec<_>>());
+        let value = |index| match &exposed {
+            Some(values) => values.get(index),
+            None => rows.get(index).map(|row| row.value),
+        };
         let mut order: Vec<_> = (0..rows.len().min(limit))
             .map(|index| base_order.map_or(index, |order| order[index]))
             .filter(|&index| value(index).is_some_and(&include))
@@ -902,7 +950,7 @@ impl<T> VecModel<T> {
 
     /// Move a row to its final index without changing its key or lifetime.
     pub fn move_row(&self, from: usize, to: usize) -> bool {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return false;
         }
         if from == to || from.max(to) >= self.len() {
@@ -925,7 +973,7 @@ impl<T> VecModel<T> {
 
     /// Stably reorder rows, retaining their keys and delegate lifetimes.
     pub fn sort_by(&self, compare: impl FnMut(&T, &T) -> Comparison) -> bool {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return false;
         }
         let order = self.sorted_indices_untracked(usize::MAX, compare);
@@ -1011,10 +1059,14 @@ impl<T> VecModel<T> {
                 .get_or_insert_with(Box::default)
                 .track(key.row);
         }
-        Some(project(row.value))
+        Some(self.with_row(row.value, project))
     }
 
     pub(crate) fn project_row<R>(&self, index: usize, project: impl FnOnce(&T) -> R) -> Option<R> {
+        self.map_row(index, |value| self.with_row(value, project))
+    }
+
+    fn map_row<R>(&self, index: usize, project: impl FnOnce(&T) -> R) -> Option<R> {
         let rows = self.0.rows.borrow();
         if let Some(entry) = rows.get(index) {
             if ChangeSignal::is_tracking() {
@@ -1073,27 +1125,30 @@ impl<T: Clone> VecModel<T> {
             })
             .expect("model projection revision exhausted")
             | (1 << 63);
-        Self(Rc::new(ModelData {
-            id: self.0.id,
-            origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
-            rows: RefCell::new(ModelRows::Entries(
-                indices
-                    .into_iter()
-                    .filter_map(|index| rows.projected(index))
-                    .collect(),
-            )),
-            next_row: Cell::default(),
-            revision: Cell::new(revision),
-            edit_revision: Cell::new(revision),
-            lifetimes: RefCell::default(),
-            count: ChangeSignal::default(),
-            structure: ChangeSignal::default(),
-            values: ChangeSignal::default(),
-            row_signals: RefCell::default(),
-            projections: RefCell::default(),
-            row_observers: RefCell::default(),
-            text_columns: RefCell::default(),
-        }))
+        Self(
+            Rc::new(ModelData {
+                id: self.0.id,
+                origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
+                rows: RefCell::new(ModelRows::Entries(
+                    indices
+                        .into_iter()
+                        .filter_map(|index| rows.projected(index))
+                        .collect(),
+                )),
+                next_row: Cell::default(),
+                revision: Cell::new(revision),
+                edit_revision: Cell::new(revision),
+                lifetimes: RefCell::default(),
+                count: ChangeSignal::default(),
+                structure: ChangeSignal::default(),
+                values: ChangeSignal::default(),
+                row_signals: RefCell::default(),
+                projections: RefCell::default(),
+                row_observers: RefCell::default(),
+                text_columns: RefCell::default(),
+            }),
+            self.1,
+        )
     }
 
     #[doc(hidden)]
@@ -1114,6 +1169,12 @@ impl<T: Clone> VecModel<T> {
         key: &str,
         read: impl Fn(&T) -> Option<&str> + 'static,
     ) -> Self {
+        if self.1.is_some() {
+            return self.project(
+                |row| read(row) == Some(key),
+                None::<fn(&T, &T) -> Comparison>,
+            );
+        }
         let indices = {
             let mut columns = self.0.text_columns.borrow_mut();
             let column = columns
@@ -1138,6 +1199,9 @@ impl<T: Clone> VecModel<T> {
         query: &str,
         read: impl Fn(&T) -> Option<&str> + 'static,
     ) -> Self {
+        if self.1.is_some() {
+            return self.filter_text(query, read);
+        }
         self.0.values.track();
         let query = query.trim().to_lowercase();
         let mut indices: Vec<usize> = {
@@ -1163,6 +1227,12 @@ impl<T: Clone> VecModel<T> {
         descending: bool,
         read: impl Fn(&T) -> Option<&str> + 'static,
     ) -> Self {
+        if self.1.is_some() {
+            return self.sorted(descending, |a, b| match (read(a), read(b)) {
+                (Some(a), Some(b)) => a.cmp(b),
+                _ => Comparison::Equal,
+            });
+        }
         self.0.values.track();
         let indices = {
             let mut columns = self.0.text_columns.borrow_mut();
@@ -1208,7 +1278,7 @@ impl<T: Clone> VecModel<T> {
     }
 
     pub fn row(&self, index: usize) -> Option<T> {
-        self.project_row(index, T::clone)
+        self.map_row(index, self.1.unwrap_or(T::clone))
     }
 
     /// Resolve a DSL model index with the same dependency tracking as a row read.
@@ -1233,7 +1303,7 @@ impl<T: Clone> VecModel<T> {
                 .borrow()
                 .iter()
                 .take(end)
-                .map(|row| field(row.value))
+                .map(|row| self.with_row(row.value, &field))
                 .filter(include)
                 .sum();
         }
@@ -1253,7 +1323,7 @@ impl<T: Clone> VecModel<T> {
             .rows
             .borrow()
             .iter()
-            .map(|row| field(row.value))
+            .map(|row| self.with_row(row.value, &field))
             .filter(|value| value.is_finite())
             .reduce(|left, right| {
                 if upper {
@@ -1280,7 +1350,7 @@ impl<T: Clone> VecModel<T> {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| {
-                let value = field(row.value);
+                let value = self.with_row(row.value, &field);
                 value.is_finite().then_some((index, (value - target).abs()))
             })
             .min_by(|left, right| left.1.total_cmp(&right.1))
@@ -1296,7 +1366,7 @@ impl<T: Clone> VecModel<T> {
                 .rows
                 .borrow()
                 .iter()
-                .position(|row| field(row.value))
+                .position(|row| self.with_row(row.value, &field))
                 .map_or(-1, |index| index as i64);
         }
         (0..self.len())
@@ -1314,13 +1384,17 @@ impl<T: Clone> VecModel<T> {
     pub fn snapshot_untracked(&self) -> Vec<T> {
         let rows = self.0.rows.borrow();
         crate::update_profile::model_work(0, rows.len());
-        rows.iter().map(|entry| entry.value.clone()).collect()
+        let copy = self.1.unwrap_or(T::clone);
+        rows.iter().map(|entry| copy(entry.value)).collect()
     }
 
     /// Transfer an owned model's rows at a by-value boundary. A shared model
     /// still needs a tracked read because its other owners can edit it.
     #[doc(hidden)]
     pub fn into_snapshot(self) -> Vec<T> {
+        if self.1.is_some() {
+            return self.snapshot();
+        }
         match Rc::try_unwrap(self.0) {
             Ok(data) => match data.rows.into_inner() {
                 ModelRows::Entries(rows) => rows.into_iter().map(Entry::into_value).collect(),
@@ -1328,19 +1402,23 @@ impl<T: Clone> VecModel<T> {
                     .filter_map(|i| rows.row(i).map(|row| row.value.clone()))
                     .collect(),
             },
-            Err(data) => Self(data).snapshot(),
+            Err(data) => Self(data, self.1).snapshot(),
         }
     }
 
     /// Consume temporary rows without observing their lifetime as a dependency.
     /// Shared models keep the same tracked reads as ordinary row iteration.
     pub(crate) fn into_rows(self, limit: usize) -> impl Iterator<Item = Option<T>> {
-        let (owned, packed, shared) = match Rc::try_unwrap(self.0) {
-            Ok(data) => match data.rows.into_inner() {
-                ModelRows::Entries(rows) => (Some(rows), None, None),
-                ModelRows::Packed(rows) => (None, Some(rows), None),
-            },
-            Err(data) => (None, None, Some(Self(data))),
+        let (owned, packed, shared) = if self.1.is_some() {
+            (None, None, Some(self))
+        } else {
+            match Rc::try_unwrap(self.0) {
+                Ok(data) => match data.rows.into_inner() {
+                    ModelRows::Entries(rows) => (Some(rows), None, None),
+                    ModelRows::Packed(rows) => (None, Some(rows), None),
+                },
+                Err(data) => (None, None, Some(Self(data, self.1))),
+            }
         };
         let len = shared.as_ref().map_or(0, |model| model.len().min(limit));
         owned
@@ -1441,7 +1519,7 @@ impl<T: PartialEq> VecModel<T> {
         key: RowKey,
         update: impl FnOnce(&T) -> Option<T>,
     ) -> bool {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return false;
         }
         let next = {
@@ -1459,7 +1537,7 @@ impl<T: PartialEq> VecModel<T> {
 
     /// Replace one row. Returns false for an invalid index or equal value.
     pub fn set_row(&self, index: usize, value: T) -> bool {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return false;
         }
         let mut value = value;
@@ -1479,7 +1557,7 @@ impl<T: PartialEq> VecModel<T> {
         stamp: (u64, u64),
         mut values: Vec<(usize, T)>,
     ) -> bool {
-        if self.0.origin.is_some() {
+        if self.is_read_only() {
             return false;
         }
         if self.edit_stamp() != stamp {
@@ -1604,6 +1682,36 @@ mod tests {
     use super::*;
     use crate::Property;
     use std::cell::Cell;
+
+    #[test]
+    fn read_only_handles_reject_all_edits_and_keep_tracking_the_owner() {
+        let source = VecModel::from(vec![20, 10]);
+        let view = source.read_only().clone();
+        let key = view.row_key(0).unwrap();
+        let before = source.edit_stamp();
+        let observed = Property::default();
+        assert_eq!(observed.get(|| view.row(0)), Some(20));
+        view.push(0);
+        assert!(!view.insert(0, 0));
+        assert_eq!(view.remove(0), None);
+        assert_eq!(
+            view.retain(|_| panic!("read-only retain called predicate")),
+            0
+        );
+        assert!(!view.move_row(0, 1));
+        assert!(!view.sort_by(Ord::cmp));
+        assert!(!view.set_row(0, 30));
+        assert!(!view.set_row_if_current(0, key, &20, 30));
+        assert!(!view.update_row_if_key(0, key, |_| panic!("read-only update ran")));
+        view.clear();
+        assert_eq!(source.edit_stamp(), before);
+        assert_eq!(source.snapshot(), [20, 10]);
+        assert!(!observed.is_dirty());
+        assert!(source.set_row(0, 30));
+        assert!(observed.is_dirty());
+        assert_eq!(view.row_key(0), Some(key));
+        assert_eq!(observed.get(|| view.row(0)), Some(30));
+    }
 
     #[test]
     fn row_key_subscribers_survive_reorder_and_see_edits_and_removal() {

@@ -21,6 +21,7 @@ mod desktop;
 mod device_authentication;
 #[cfg(target_os = "macos")]
 mod file_drop;
+#[cfg(test)]
 mod frame;
 mod frame_profiler;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -249,6 +250,7 @@ impl EmbeddedAccessibility {
     }
 }
 use desktop::{DesktopGraphics, HostedWindow, WindowEvents};
+#[cfg(test)]
 use frame::FrameCache;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
@@ -305,10 +307,11 @@ use xrack_layout::{
     Point, PointerDelivery, PointerSequence, PreparedFrame, RangeInput, ScrollBarUpdate,
     ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size, SplitResize,
     StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, Target,
-    TextAreaMotion, TouchTooltip, TumblerScroll, ViewportObservers, WheelAdjustment, WindowEffects,
+    TextAreaMotion, TouchTooltip, TumblerScroll, WheelAdjustment,
 };
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_layout::{ComboGeometry, SpinGeometry};
+use xrack_layout::{TextMeasurer, WindowSession};
 use xrack_renderer_wgpu::{PointerCaret, Renderer, TouchSelectionDrag};
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_runtime::CursorShape;
@@ -317,8 +320,8 @@ use xrack_runtime::{
     ImagePlaybackQueue, KeyPhase, NativeDialogQueue, NativeDialogResult, Node, Orientation,
     PointerButton, PointerEvent, PointerEventKind, PointerHandle, RangeAction, ReturnKey, RowKey,
     RowSelection, SceneTransition, ScrollRequests, SecondaryWindowRegistration, SpinAction,
-    SpinDecimal, TablePaste, TextCommand, TimerQueue, combo_editable, decimal_separator,
-    is_calendar_control, is_multiline_text_input, is_spin_box, spin_editable,
+    SpinDecimal, TablePaste, TextCommand, combo_editable, decimal_separator, is_calendar_control,
+    is_multiline_text_input, is_spin_box, spin_editable,
 };
 pub use xrack_runtime::{EventLoopError, invoke_from_event_loop};
 #[cfg(target_os = "android")]
@@ -415,12 +418,8 @@ struct WindowState {
     android_insets: android::text::WindowInsets,
     #[cfg(not(target_os = "android"))]
     applied_cursor: Cell<Option<CursorIcon>>,
-    frame: FrameCache,
     presentation: WindowPresentation,
     inspection_revision: Option<u64>,
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    safe_area: [f64; 4],
-    window_geometry: xrack_runtime::WindowGeometry,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     system_layout_direction: xrack_runtime::LayoutDirection,
     #[cfg(target_os = "ios")]
@@ -605,14 +604,6 @@ fn android_window_geometry(
     xrack_layout::resolve_window_geometry(viewport, insets.map(logical), keyboard).0
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn inset_content(mut scene: Rc<Node>, insets: [f64; 4]) -> Rc<Node> {
-    if insets != [0.0; 4] {
-        xrack_layout::set_window_safe_area(Rc::make_mut(&mut scene), insets);
-    }
-    scene
-}
-
 impl WindowState {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     fn content_insets(&self) -> [f64; 4] {
@@ -767,12 +758,8 @@ impl WindowState {
             android_file_drop: None,
             #[cfg(not(target_os = "android"))]
             applied_cursor: Cell::new(None),
-            frame: FrameCache::default(),
             presentation: WindowPresentation::default(),
             inspection_revision: None,
-            #[cfg(any(target_os = "ios", target_os = "android"))]
-            safe_area: [0.0; 4],
-            window_geometry: xrack_runtime::WindowGeometry::default(),
             #[cfg(target_os = "ios")]
             system_layout_direction: appearance.layout_direction,
             #[cfg(target_os = "android")]
@@ -1416,7 +1403,7 @@ struct Application<C> {
     animation_wake: Option<Instant>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     animation_frame_rate: u16,
-    timers: TimerQueue,
+    session: WindowSession,
     button_animations: xrack_runtime::ButtonAnimations,
     image_playback: ImagePlaybackQueue,
     media: xrack_runtime::MediaQueue,
@@ -1453,7 +1440,6 @@ struct Application<C> {
     last_pointer_click: Option<(PointerHandle, Option<RowKey>, PointerClick)>,
     last_button_click: Option<ButtonClick<Option<DeviceId>>>,
     scroll_requests: ScrollRequests,
-    viewport_observers: ViewportObservers,
     focus_active: bool,
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     gamepad_occluded: bool,
@@ -1529,7 +1515,7 @@ impl<C: Component> Application<C> {
             animation_wake: None,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             animation_frame_rate: 0,
-            timers: TimerQueue::default(),
+            session: WindowSession::default(),
             button_animations: xrack_runtime::ButtonAnimations::default(),
             image_playback: ImagePlaybackQueue::default(),
             media: xrack_runtime::MediaQueue::default(),
@@ -1565,7 +1551,6 @@ impl<C: Component> Application<C> {
             last_pointer_click: None,
             last_button_click: None,
             scroll_requests: ScrollRequests::default(),
-            viewport_observers: ViewportObservers::default(),
             focus_active: false,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             gamepad_occluded: false,

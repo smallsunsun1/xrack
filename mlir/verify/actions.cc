@@ -472,13 +472,22 @@ LogicalResult ControlLinkOp::verify() {
   return success();
 }
 
-LogicalResult NavigateOp::verify() {
-  auto *parent = (*this)->getParentOp();
+static LogicalResult verifyCommandScope(Operation *op, StringRef purityError) {
+  auto *parent = op->getParentOp();
+  while (isa_and_nonnull<IfOp, ForOp>(parent))
+    parent = parent->getParentOp();
   if (!isa_and_nonnull<HandlerOp, CallbackOp>(parent))
-    return emitOpError("requires a handler or callback parent");
+    return op->emitOpError("requires a handler or callback parent");
   if (auto callback = dyn_cast<CallbackOp>(parent);
       callback && callback.getPure().value_or("false") == "true")
-    return emitOpError("stack navigation is not allowed in a pure callback");
+    return op->emitOpError(purityError);
+  return success();
+}
+
+LogicalResult NavigateOp::verify() {
+  if (failed(verifyCommandScope(
+          *this, "stack navigation is not allowed in a pure callback")))
+    return failure();
   auto method = getMethod();
   const bool page = method == "push" || method == "replace" ||
                     method == "pop-to" || method == "reset";
@@ -503,12 +512,8 @@ LogicalResult TimerCommandOp::verify() {
 }
 
 LogicalResult MediaCommandOp::verify() {
-  auto *parent = (*this)->getParentOp();
-  if (!isa_and_nonnull<HandlerOp, CallbackOp>(parent))
-    return emitOpError("requires a handler or callback parent");
-  if (auto callback = dyn_cast<CallbackOp>(parent);
-      callback && callback.getPure().value_or("false") == "true")
-    return emitOpError("media commands require an impure callback");
+  if (failed(verifyCommandScope(*this, "media commands require an impure callback")))
+    return failure();
   auto method = getMethod();
   if ((method == "seek" && getPosition()) ||
       ((method == "play" || method == "pause" || method == "stop" || method == "go-live") && !getPosition()))
@@ -517,25 +522,16 @@ LogicalResult MediaCommandOp::verify() {
 }
 
 LogicalResult PopupCommandOp::verify() {
-  auto *parent = (*this)->getParentOp();
-  if (!isa_and_nonnull<HandlerOp, CallbackOp>(parent))
-    return emitOpError("requires a handler or callback parent");
-  if (auto callback = dyn_cast<CallbackOp>(parent);
-      callback && callback.getPure().value_or("false") == "true")
-    return emitOpError("popup commands are not allowed in a pure callback");
+  if (failed(verifyCommandScope(
+          *this, "popup commands are not allowed in a pure callback")))
+    return failure();
   if (getOpen() != "true" && getOpen() != "false")
     return emitOpError("requires a boolean open value");
   return success();
 }
 
 static LogicalResult verifyNativeDialogOpen(Operation *op) {
-  auto *parent = op->getParentOp();
-  if (!isa_and_nonnull<HandlerOp, CallbackOp>(parent))
-    return op->emitOpError("requires a handler or callback parent");
-  if (auto callback = dyn_cast<CallbackOp>(parent);
-      callback && callback.getPure().value_or("false") == "true")
-    return op->emitOpError("native dialogs cannot be opened in a pure callback");
-  return success();
+  return verifyCommandScope(op, "native dialogs cannot be opened in a pure callback");
 }
 
 LogicalResult FileDialogOpenOp::verify() { return verifyNativeDialogOpen(*this); }
@@ -872,7 +868,7 @@ LogicalResult WindowCommandOp::verify() {
   if (getCommand() == "set-full-screen" && getEnabled())
     return success();
   if (!getEnabled() && llvm::StringSwitch<bool>(getCommand())
-      .Cases({"minimize", "maximize", "restore", "toggle-maximized", "toggle-full-screen"}, true)
+      .Cases({"minimize", "maximize", "restore", "toggle-maximized", "toggle-full-screen", "scroll-to-top"}, true)
       .Default(false))
     return success();
   return emitOpError("invalid window command or arguments");

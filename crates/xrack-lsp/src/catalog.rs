@@ -12,6 +12,97 @@ pub(crate) fn viewport_move_methods(kind: &str) -> &'static [BuiltinFunction] {
     }
 }
 
+pub(crate) fn window_methods(kind: &str) -> &'static [BuiltinFunction] {
+    if !xrack_ir::semantic::is_window(kind) {
+        return &[];
+    }
+    const fn command(name: &'static str, documentation: &'static str) -> BuiltinFunction {
+        BuiltinFunction {
+            name,
+            parameters: &[],
+            result: None,
+            documentation,
+        }
+    }
+    const METHODS: &[BuiltinFunction] = &[
+        command(
+            "scroll-to-top",
+            "Returns the main vertical viewport of the active page or dialog to the top after layout. Other pages keep their positions.",
+        ),
+        command(
+            "minimize",
+            "Asks the window manager to minimize this window.",
+        ),
+        command(
+            "maximize",
+            "Asks the window manager to maximize this window.",
+        ),
+        command(
+            "restore",
+            "Restores this window to its normal presentation.",
+        ),
+        command("toggle-maximized", "Toggles maximization of this window."),
+        command("toggle-full-screen", "Toggles full-screen presentation."),
+        BuiltinFunction {
+            name: "set-full-screen",
+            parameters: &["enabled: bool"],
+            result: None,
+            documentation: "Requests or exits full-screen presentation.",
+        },
+    ];
+    METHODS
+}
+
+pub(crate) fn stack_methods(kind: &str) -> &'static [BuiltinFunction] {
+    if kind != "StackView" {
+        return &[];
+    }
+    &[
+        BuiltinFunction {
+            name: "push",
+            parameters: &["page: string"],
+            result: None,
+            documentation: "Opens a named StackPage above the current page.",
+        },
+        BuiltinFunction {
+            name: "pop",
+            parameters: &[],
+            result: None,
+            documentation: "Returns to the previous page if one is available.",
+        },
+        BuiltinFunction {
+            name: "replace",
+            parameters: &["page: string"],
+            result: None,
+            documentation: "Replaces the current page and keeps its predecessors.",
+        },
+        BuiltinFunction {
+            name: "pop-to",
+            parameters: &["page: string"],
+            result: None,
+            documentation: "Returns to a page already in the stack, removing the pages above it.",
+        },
+        BuiltinFunction {
+            name: "reset",
+            parameters: &["page: string"],
+            result: None,
+            documentation: "Makes the named page the only page in the stack.",
+        },
+        BuiltinFunction {
+            name: "push-pages",
+            parameters: &["path: [string]"],
+            result: None,
+            documentation: "Appends a nonempty sequence of page IDs in one navigation.",
+        },
+        BuiltinFunction {
+            name: "reset-to",
+            parameters: &["path: [string]"],
+            result: None,
+            documentation: "Restores a route-path snapshot, ordered from the first page to the active page.",
+        },
+    ]
+}
+
 pub(crate) fn child_position_methods(kind: &str) -> &'static [BuiltinFunction] {
     if xrack_ir::semantic::content_viewport(kind) {
         &[POSITION_CHILD_METHOD]
@@ -31,7 +122,7 @@ pub(crate) const ELEMENTS: &str = "DynamicContainer Action ActionGroup AnimatedI
 
 pub(crate) const EVENTS: &str = "trigger-entered trigger-exited contact-entered contact-exited body-contact entered-trigger-body exited-trigger-body shape-hit area-entered area-exited area-crossed object-added object-removed step mounted loaded accepted activated activated-ambiguously applied canceled cancelled capture-key-pressed capture-key-released changed check-state-changed clicked close-requested gamepad-changed closed collapsed deactivated wheel pointer-event hit-test
     column-moved current-cell-changed current-row-changed discarded drag-finished drag-started dropped edited editing-finished entered exited expanded failed files-dropped files-entered files-failed finished focus-changed-event focus-gained focus-lost focus-within-changed help-requested key-pressed key-released leave-requested link-activated month-changed opened position-changed pressed rejected released refresh-requested removed reset resized row-moved search-triggered selected selection-changed
-    application-state-changed double-clicked ended exported flicked full-swiped moved press-and-hold scroll-event scrolled sort-ascending sort-descending started swiped tab-close-requested tab-moved page-moved toggled triggered updated value-selected expanded-changed";
+    application-state-changed double-clicked ended exported flicked full-swiped moved press-and-hold scroll-event scrolled sort-ascending sort-descending started swiped tab-close-requested tab-moved tab-reselected page-moved toggled triggered updated value-selected expanded-changed";
 
 pub(crate) use xrack_ir::builtin_properties::builtin_property_names as property_names;
 

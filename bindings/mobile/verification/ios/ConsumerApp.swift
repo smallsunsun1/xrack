@@ -439,7 +439,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private static let restorationHomeLink = "xrack-sdk-restore://home"
     private static let stateKey = "dev.xrack.consumer.screen-state"
     private static let workspaceKey = "dev.xrack.consumer.workspace"
-    private static let savedProperties = ["draft", "save-count", "orders", "route-path"]
+    private static let savedProperties = ["draft", "save-count", "orders", "route-path", "history-y"]
 
     var window: UIWindow?
     private weak var restorationView: XRackView?
@@ -644,6 +644,12 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--field-library") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "Library")
+                window.overrideUserInterfaceStyle = .light
+                host.view = XRackView(component: component)
+                return
+            }
             if arguments.contains("--adaptive-reports") {
                 let component = try XRackComponent(
                     module: module, interface: interface, exportedName: "FieldReports"

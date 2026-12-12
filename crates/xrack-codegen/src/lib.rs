@@ -1,5 +1,6 @@
 //! Rust token generation from the typed UI operations exported from MLIR.
 
+use xrack_mlir::OperationKind;
 mod assets;
 mod button_groups;
 mod captures;
@@ -162,13 +163,6 @@ fn write_cached_property(field: &Ident, value: &TokenStream, ty: Option<&Type>) 
     quote!(self.__state.#field.set_if_changed_by(#value, #same);)
 }
 
-fn children<'m, 'n>(
-    op: OperationRef<'m>,
-    name: &'n str,
-) -> impl Iterator<Item = OperationRef<'m>> + use<'m, 'n> {
-    op.children().filter(move |child| child.name() == name)
-}
-
 fn owner<'m>(op: OperationRef<'m>) -> &'m str {
     op.attribute("owner").unwrap_or("root")
 }
@@ -183,7 +177,9 @@ fn element_key<'m>(op: OperationRef<'m>) -> Result<&'m str, String> {
 fn getter(owner: &str, name: &str, value_type: &Type) -> Ident {
     if owner == "root" {
         let prefix = if value_type.list_item().is_some() {
-            "model"
+            "__xr_model"
+        } else if matches!(value_type, Type::Record(_)) {
+            "__xr_record"
         } else {
             "get"
         };
@@ -570,9 +566,9 @@ fn collect_static_groups(
     if let Some(group) = GradientRef::static_group(op) {
         gradients.insert(group);
     }
-    if op.name() == "xr.element"
-        && op.attribute("xr.static_subtree") == Some("true")
-        && let Some(group) = op.integer_attribute("xr.static_subtree_group")
+    if op.kind() == OperationKind::Element
+        && op.is_static_subtree()
+        && let Some(group) = op.static_subtree_group()
     {
         scenes.insert(group);
     }
@@ -635,27 +631,28 @@ pub fn generate_with_resolved_assets_at(
 
 fn uses_locale(op: OperationRef<'_>) -> bool {
     matches!(
-        op.name(),
-        "xr.locale" | "xr.format_number" | "xr.parse_number"
+        op.kind(),
+        OperationKind::Locale | OperationKind::FormatNumber | OperationKind::ParseNumber
     ) || op.children().any(uses_locale)
 }
 
 fn uses_system_appearance(op: OperationRef<'_>) -> bool {
-    xrack_syntax::builtins::SystemAppearanceProperty::from_operation(op.name()).is_some()
-        || op.name() == "xr.element"
+    xrack_syntax::builtins::SystemAppearanceProperty::from_operation_kind(op.kind()).is_some()
+        || op.kind() == OperationKind::Element
             && op.item_kind().is_some_and(|kind| {
                 kind == ItemKind::DynamicContainer
                     || kind.is_component_loader()
-                        && children(op, "xr.bind")
+                        && op
+                            .children_of(OperationKind::Bind)
                             .any(|bind| bind.attribute("name") == Some("source-url"))
             })
         || op.children().any(uses_system_appearance)
 }
 
 fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
-    op.name() == "xr.element" && op.item_kind() == Some(ItemKind::SceneView3D)
-        || op.name() == "xr.bind" && op.attribute("name") == Some("preload-meshes")
-        || op.name() == "xr.geometry_function"
+    op.kind() == OperationKind::Element && op.item_kind() == Some(ItemKind::SceneView3D)
+        || op.kind() == OperationKind::Bind && op.attribute("name") == Some("preload-meshes")
+        || op.kind() == OperationKind::GeometryFunction
             && op
                 .attribute("value")
                 .and_then(xrack_syntax::builtins::GeometryFunction::parse)
@@ -669,7 +666,7 @@ fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
                                 | GeometryFunction::QuaternionTrack
                         )
                 })
-        || op.name() == "xr.physics_function"
+        || op.kind() == OperationKind::PhysicsFunction
             && op
                 .attribute("value")
                 .and_then(PhysicsFunction::parse)
@@ -678,10 +675,10 @@ fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
 }
 
 fn binds_scene_environment(op: OperationRef<'_>) -> bool {
-    op.name() == "xr.element"
+    op.kind() == OperationKind::Element
         && op.item_kind() == Some(ItemKind::SceneView3D)
         && op.children().any(|child| {
-            child.name() == "xr.bind"
+            child.kind() == OperationKind::Bind
                 && matches!(
                     child.attribute("name"),
                     Some("environment" | "skybox-source" | "reflection-probes")
@@ -720,7 +717,7 @@ fn generate_with_resources(
     let with_appearance = module.operations().any(uses_system_appearance);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 117,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 118,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };
@@ -923,7 +920,7 @@ fn generate_with_resources(
     let mut enum_types = BTreeMap::new();
     for op in module
         .operations()
-        .filter(|op| op.name() == "xr.record_decl")
+        .filter(|op| op.kind() == OperationKind::RecordDecl)
     {
         let RecordDeclRef {
             name,
@@ -931,6 +928,13 @@ fn generate_with_resources(
             variants,
         } = RecordDeclRef::from_operation(op)?;
         let rust_name = ident(name);
+        let restrict = |field: TokenStream, ty: &Type| match ty {
+            Type::Record(_) => quote!(::xrack_runtime::ReadOnlyRecord::make_read_only(#field);),
+            Type::RecordList(_) => quote!(*#field = (#field).read_only_records();),
+            Type::TouchPoints => TokenStream::new(),
+            ty if ty.list_item().is_some() => quote!(*#field = (#field).read_only();),
+            _ => TokenStream::new(),
+        };
         if let Some(first) = variants.first() {
             use xrack_syntax::ast::EnumShape;
             let declarations = variants.iter().map(|variant| {
@@ -966,6 +970,7 @@ fn generate_with_resources(
                 })
                 .collect::<Vec<_>>();
             let default = enum_variant_tokens(&format_ident!("Self"), first, &values)?;
+            let mut read_only = Vec::new();
             let sizes =
                 variants
                     .iter()
@@ -981,6 +986,12 @@ fn generate_with_resources(
                             .collect();
                         let pattern =
                             enum_variant_tokens(&format_ident!("Self"), variant, &bindings)?;
+                        let guards = variant
+                            .fields
+                            .iter()
+                            .zip(&bindings)
+                            .map(|(field, (_, binding))| restrict(binding.clone(), &field.ty));
+                        read_only.push(quote!(#pattern => { #(#guards)* }));
                         let sizes = variant.fields.iter().zip(bindings).filter_map(
                             |(field, (_, binding))| table_history_payload_size(binding, &field.ty),
                         );
@@ -991,6 +1002,12 @@ fn generate_with_resources(
                 #[allow(non_camel_case_types, non_snake_case)]
                 #[derive(Clone, Debug, PartialEq)]
                 pub enum #rust_name { #(#declarations),* }
+
+                impl ::xrack_runtime::ReadOnlyRecord for #rust_name {
+                    fn make_read_only(&mut self) {
+                        match self { #(#read_only),* }
+                    }
+                }
 
                 impl ::core::default::Default for #rust_name {
                     fn default() -> Self { #default }
@@ -1013,6 +1030,10 @@ fn generate_with_resources(
         } else {
             let names = fields.iter().map(|field| ident(&field.name));
             let types = fields.iter().map(|field| ty(&field.ty));
+            let guards = fields.iter().map(|field| {
+                let name = ident(&field.name);
+                restrict(quote!(&mut self.#name), &field.ty)
+            });
             let sizes = fields.iter().filter_map(|field| {
                 let name = ident(&field.name);
                 table_history_payload_size(quote!(&self.#name), &field.ty)
@@ -1021,6 +1042,10 @@ fn generate_with_resources(
                 #[allow(non_camel_case_types)]
                 #[derive(Clone, Debug, Default, PartialEq)]
                 pub struct #rust_name { #(pub #names: #types),* }
+
+                impl ::xrack_runtime::ReadOnlyRecord for #rust_name {
+                    fn make_read_only(&mut self) { #(#guards)* }
+                }
 
                 impl ::xrack_runtime::TableHistoryPayload for #rust_name {
                     fn history_payload_bytes(&self) -> ::core::primitive::usize {
@@ -1042,13 +1067,13 @@ fn generate_with_resources(
         Some(op)
     })
     .any(|op| {
-        op.name() == "xr.property" && op.attribute("mode") == Some("once")
-            || op.name() == "xr.bind" && op.attribute("initial") == Some("true")
+        op.kind() == OperationKind::Property && op.attribute("mode") == Some("once")
+            || op.kind() == OperationKind::Bind && op.attribute("initial") == Some("true")
     });
     for op in module.operations().filter(|op| {
         !matches!(
-            op.name(),
-            "xr.record_decl" | "xr.font" | "xr.translation_catalog"
+            op.kind(),
+            OperationKind::RecordDecl | OperationKind::Font | OperationKind::TranslationCatalog
         )
     }) {
         let alias_graph = alias_graphs
@@ -1057,7 +1082,8 @@ fn generate_with_resources(
         let callback_graph = callback_graphs
             .get(op.attr("sym_name")?)
             .ok_or("missing callback alias graph")?;
-        let root = children(op, "xr.element")
+        let root = op
+            .children_of(OperationKind::Element)
             .next()
             .ok_or("component has no root element")?;
         let mut generator = Generator {
@@ -1151,7 +1177,7 @@ fn generate_with_resources(
             has_translation_catalog: translations.is_some(),
         };
         generator.index(op, None)?;
-        if let Some(root) = children(op, "xr.element").next() {
+        if let Some(root) = op.children_of(OperationKind::Element).next() {
             let mut visuals = VisualScope::default();
             generator.index_visual_bindings(root, &mut visuals, &mut 0, None)?;
             for &action in generator.actions.values() {

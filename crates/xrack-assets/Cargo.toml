@@ -7,9 +7,14 @@ rust-version.workspace = true
 repository.workspace = true
 description = "Image and vector asset support for XRack UI"
 
+[features]
+default = ["render"]
+render = ["dep:png", "dep:resvg", "dep:svgtypes", "dep:xrack-runtime"]
+
 [dependencies]
+xrack-core.workspace = true
 naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in"] }
-png.workspace = true
-resvg.workspace = true
-svgtypes.workspace = true
-xrack-runtime.workspace = true
+png = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
+svgtypes = { workspace = true, optional = true }
+xrack-runtime = { workspace = true, optional = true }

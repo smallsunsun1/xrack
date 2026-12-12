@@ -2,11 +2,7 @@ use super::*;
 
 impl<C: Component> Application<C> {
     pub(crate) fn sync_window_effects(&mut self, now: Instant) {
-        let effects = self
-            .frame
-            .prepared()
-            .map_or_else(WindowEffects::default, PreparedFrame::window_effects);
-        self.timers.sync(now, effects.timers());
+        let effects = self.session.sync_effects(self.frame.prepared(), now);
         self.button_animations.sync(&effects.button_animations);
         self.native_dialogs.sync(&effects.dialogs());
         self.image_playback.sync(now, effects.playback());
@@ -83,7 +79,7 @@ impl<C: Component> Application<C> {
 
     pub(super) fn tick_timers(&mut self, now: Instant) {
         for _ in 0..64 {
-            let Some(delivery) = self.timers.next_due(now) else {
+            let Some(delivery) = self.session.timers.next_due(now) else {
                 break;
             };
             #[cfg(target_os = "macos")]

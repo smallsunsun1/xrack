@@ -891,6 +891,12 @@ impl Instance {
         let Some(label) = label else {
             return Ok(false);
         };
+        if matches!(
+            input.event(),
+            xrack_runtime::RoutedEvent::Control(xrack_runtime::ControlAction::ReselectTab(_))
+        ) {
+            return self.handler(element, "tab-reselected", &[Value::Int(index as i64)]);
+        }
         let label = Value::String(label);
         let index = Value::Int(index as i64);
         self.set_control_value(

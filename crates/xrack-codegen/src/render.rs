@@ -9,7 +9,7 @@ impl<'a> Generator<'a> {
         next: &mut usize,
         render_content: RenderContent,
     ) -> Result<Ident, String> {
-        let mut guards = children(element, "xr.show_if").peekable();
+        let mut guards = element.children_of(OperationKind::ShowIf).peekable();
         if guards.peek().is_none() {
             return self.render_element_body(element, scope, out, next, render_content);
         }
@@ -24,8 +24,7 @@ impl<'a> Generator<'a> {
         if self.use_visual_plan
             && guards
                 .peek()
-                .and_then(|guard| guard.attribute("xr.static_hidden"))
-                == Some("true")
+                .is_some_and(|guard| guard.is_statically_hidden())
         {
             let name = format_ident!("__xr_hidden_{}", *next);
             *next += 1;
@@ -246,7 +245,7 @@ impl<'a> Generator<'a> {
         } else {
             quote!(::core::option::Option::Some(#id))
         };
-        let binding_op = if element.name() == "xr.instance" {
+        let binding_op = if element.kind() == OperationKind::Instance {
             let key = element_key(element)?;
             let ui = if let Some(&slot) = scope.row_delegates.get(key) {
                 let slot = Literal::usize_unsuffixed(slot);
@@ -259,7 +258,7 @@ impl<'a> Generator<'a> {
                 let mut #name = #ui.render();
                 #name.set_static_id(#id);
             });
-            "xr.layout_bind"
+            OperationKind::LayoutBind
         } else {
             let (kind, application_window) = scene_element(element.require_item_kind()?);
             let variant = format_ident!("{}", kind.name());
@@ -269,7 +268,8 @@ impl<'a> Generator<'a> {
             if application_window {
                 out.extend(quote!(#name.application_window = true;));
             }
-            let handler = children(element, "xr.handler")
+            let handler = element
+                .children_of(OperationKind::Handler)
                 .find(|child| child.attribute("name") == Some("clicked"));
             if (kind == ItemKind::Button || handler.is_some())
                 && let Some(location) = element.source_location()
@@ -306,14 +306,14 @@ impl<'a> Generator<'a> {
             if element.attribute("delegate").is_some() {
                 out.extend(quote!(#name.properties.insert("__item-delegate", ::xrack_runtime::Value::Bool(true));));
             }
-            "xr.bind"
+            OperationKind::Bind
         };
         self.render_state_selection(element, scope, out)?;
         if matches!(
             element.item_kind(),
             Some(ItemKind::FocusScope | ItemKind::CustomItem)
         ) {
-            for handler in children(element, "xr.handler") {
+            for handler in element.children_of(OperationKind::Handler) {
                 if let Some(phase) = key_phase(handler.attr("name")?) {
                     out.extend(
                         quote!(#name.key_handlers |= ::xrack_runtime::KeyPhase::#phase.mask();),
@@ -410,19 +410,22 @@ impl<'a> Generator<'a> {
         if self.pointer_targets.contains(key) {
             let handle = pointer_handle(key);
             out.extend(quote!(#name.set_pointer_handle(Some(self.__state.#handle.clone()));));
-            if let Some(handler) = children(element, "xr.handler")
+            if let Some(handler) = element
+                .children_of(OperationKind::Handler)
                 .find(|handler| handler.attribute("name") == Some("hit-test"))
             {
                 let hit_test = self.render_pointer_hit_test(handler, scope)?;
                 out.extend(quote!(#name.set_pointer_hit_test(#hit_test);));
             }
-            if children(element, "xr.handler")
+            if element
+                .children_of(OperationKind::Handler)
                 .any(|handler| handler.attr("name") == Ok("scroll-event"))
             {
                 out.extend(quote!(#name.scroll_event_handler = true;));
             }
         }
-        if children(element, "xr.handler")
+        if element
+            .children_of(OperationKind::Handler)
             .any(|handler| handler.attr("name") == Ok("press-and-hold"))
         {
             out.extend(quote!(#name.press_and_hold_handler = true;));
@@ -431,13 +434,13 @@ impl<'a> Generator<'a> {
             let handle = viewport_handle(key);
             out.extend(quote!(#name.set_viewport_handle(&self.__state.#handle);));
         }
-        if let Some(target) = children(element, "xr.scroll_target").next() {
+        if let Some(target) = element.children_of(OperationKind::ScrollTarget).next() {
             let handle = viewport_handle(target.attr("target")?);
             out.extend(quote!(#name.set_scroll_target(&self.__state.#handle);));
         }
         if self.geometry_targets.contains(key) {
             let handle = geometry_handle(key);
-            if element.name() == "xr.instance" {
+            if element.kind() == OperationKind::Instance {
                 out.extend(quote!(#name.set_instance_geometry_handle(&self.__state.#handle);));
             } else {
                 out.extend(quote!(#name.set_geometry_handle(&self.__state.#handle);));
@@ -446,12 +449,12 @@ impl<'a> Generator<'a> {
         if element.require_item_kind() == Ok(ItemKind::CustomItem) {
             out.extend(quote!(#name.observe_custom_item_updates();));
         }
-        if let Some(target) = children(element, "xr.focus_target").next() {
+        if let Some(target) = element.children_of(OperationKind::FocusTarget).next() {
             let handle = focus_handle(target.attr("target")?);
             out.extend(quote!(#name.set_initial_focus(&self.__state.#handle);));
         }
         let mut state_overrides = BTreeMap::<_, Vec<_>>::new();
-        for binding in children(element, "xr.state_set") {
+        for binding in element.children_of(OperationKind::StateSet) {
             state_overrides
                 .entry(binding.attr("name")?)
                 .or_default()
@@ -467,9 +470,9 @@ impl<'a> Generator<'a> {
             });
         }
         let record_combo = self.record_combos.get(key);
-        for binding in children(element, binding_op) {
+        for binding in element.children_of(binding_op) {
             let key = binding.attr("name")?;
-            if binding_op == "xr.bind"
+            if binding_op == OperationKind::Bind
                 && matches!(
                     key,
                     "content-x"
@@ -902,20 +905,15 @@ impl<'a> Generator<'a> {
                 }
                 _ => quote!(::xrack_runtime::Value::from(#value)),
             };
-            if binding_op == "xr.layout_bind" {
+            if binding_op == OperationKind::LayoutBind {
                 out.extend(quote!(#name.set_instance_layout_property(#key, #value);));
             } else {
                 out.extend(quote!(#name.properties.insert(#key, #value);));
             }
-            if self.use_visual_plan
-                && matches!(
-                    binding.attribute("xr.update_effect"),
-                    Some("paint" | "accessibility")
-                )
-            {
+            if self.use_visual_plan && binding.update_effect().can_reuse_layout() {
                 out.extend(quote!(#name.mark_paint_only(#key);));
             }
-            if self.use_visual_plan && binding.attribute("xr.precompiled_path") == Some("true") {
+            if self.use_visual_plan && binding.has_precompiled_path() {
                 let commands: String =
                     serde_json::from_str(self.operand(binding, 0)?.attr("value")?)
                         .map_err(|error| error.to_string())?;
@@ -925,7 +923,7 @@ impl<'a> Generator<'a> {
             }
         }
         let follow_authored_model = element.require_item_kind() == Ok(ItemKind::SceneView3D)
-            && children(element, "xr.bind").any(|binding| {
+            && element.children_of(OperationKind::Bind).any(|binding| {
                 matches!(
                     binding.attribute("name"),
                     Some(
@@ -936,11 +934,12 @@ impl<'a> Generator<'a> {
                     )
                 )
             })
-            && children(element, "xr.bind")
+            && element
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("model"))
                 .and_then(operand_type)
                 .is_some_and(|ty| matches!(ty, Type::RecordList(_)));
-        if let Some(link) = children(element, "xr.row_link").next() {
+        if let Some(link) = element.children_of(OperationKind::RowLink).next() {
             let property = link.attr("name")?;
             let flag = if property == "text" {
                 "editable"
@@ -990,7 +989,8 @@ impl<'a> Generator<'a> {
             });
         }
         let registrations = format_ident!("{name}_window_registrations");
-        let canvas_notifications = children(element, "xr.handler")
+        let canvas_notifications = element
+            .children_of(OperationKind::Handler)
             .any(|handler| handler.attribute("name") == Some("canvas-frame-result"));
         let has_window_registrations = matches!(
             element.item_kind(),
@@ -1034,7 +1034,8 @@ impl<'a> Generator<'a> {
                     canvas_owner.upgrade().is_some_and(|ui| { #handler true })
                 });
             });
-            if let Some(binding) = children(element, "xr.bind")
+            if let Some(binding) = element
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("canvas-image-requests"))
             {
                 let requests = self.visual_value(binding, scope)?;
@@ -1048,7 +1049,8 @@ impl<'a> Generator<'a> {
                     }
                 });
             }
-            if let Some(binding) = children(element, "xr.bind")
+            if let Some(binding) = element
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("canvas-request-commands"))
             {
                 let commands = self.visual_value(binding, scope)?;
@@ -1061,7 +1063,8 @@ impl<'a> Generator<'a> {
                     }
                 });
             }
-            if let Some(binding) = children(element, "xr.bind")
+            if let Some(binding) = element
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("canvas-request-sources"))
             {
                 let Some(Type::RecordList(sources)) = operand_type(binding) else {
@@ -1097,7 +1100,7 @@ impl<'a> Generator<'a> {
                 );
             });
         }
-        for animation in children(element, "xr.animate") {
+        for animation in element.children_of(OperationKind::Animate) {
             let key = animation.attr("name")?;
             let timing = self.animation_timing(animation, scope)?;
             out.extend(quote! {
@@ -1128,27 +1131,31 @@ impl<'a> Generator<'a> {
                 self.binding_value_or(effect, "source", quote!(::std::string::String::new()))?;
             let volume = self.binding_value_or(effect, "volume", quote!(1.0_f64))?;
             let muted = self.binding_value_or(effect, "muted", quote!(false))?;
-            let cutoff = children(effect, "xr.bind")
+            let cutoff = effect
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("low-pass-cutoff"))
                 .map(|binding| {
                     let value = self.visual_value(binding, &self.visuals)?;
                     Ok::<_, String>(quote!(.with_sound_low_pass(#value)))
                 })
                 .transpose()?;
-            let loops = children(effect, "xr.bind")
+            let loops = effect
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("loops"))
                 .map(|binding| {
                     let value = self.visual_value(binding, &self.visuals)?;
                     Ok::<_, String>(quote!(.with_sound_loops(#value)))
                 })
                 .transpose()?;
-            let spatial = children(effect, "xr.bind")
+            let spatial = effect
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("spatial"))
                 .map(|binding| {
                     let enabled = self.visual_value(binding, &self.visuals)?;
                     let mut fields = Vec::new();
                     for (name, _) in xrack_syntax::builtins::SOUND_SPATIAL_FIELDS {
-                        if let Some(binding) = children(effect, "xr.bind")
+                        if let Some(binding) = effect
+                            .children_of(OperationKind::Bind)
                             .find(|binding| binding.attribute("name") == Some(*name))
                         {
                             let field = ident(name);
@@ -1419,7 +1426,8 @@ impl<'a> Generator<'a> {
             });
         }
         let radio_blocks = kind == Some(ItemKind::RadioGroup)
-            && scene_children(element).any(|child| children(child, "xr.repeat").next().is_some());
+            && scene_children(element)
+                .any(|child| child.children_of(OperationKind::Repeat).next().is_some());
         let mut swipe_mounts = TokenStream::new();
         let mut table_cells = TokenStream::new();
         let mut table_columns = 0usize;
@@ -1427,7 +1435,7 @@ impl<'a> Generator<'a> {
             if matches!(
                 kind,
                 Some(ItemKind::SwipeView | ItemKind::TabWidget | ItemKind::StackLayout)
-            ) && let Some(repeat) = children(child, "xr.repeat").next()
+            ) && let Some(repeat) = child.children_of(OperationKind::Repeat).next()
             {
                 if !self.empty_repeat(child) {
                     self.append_repeated_navigation_pages(
@@ -1453,7 +1461,8 @@ impl<'a> Generator<'a> {
                 table_columns = index + 1;
                 continue;
             }
-            let repeat_op = children(child, "xr.repeat")
+            let repeat_op = child
+                .children_of(OperationKind::Repeat)
                 .next()
                 .filter(|_| matches!(kind, Some(ItemKind::RadioGroup | ItemKind::TabBar)));
             if let Some(repeat_op) = repeat_op
@@ -1574,7 +1583,8 @@ impl<'a> Generator<'a> {
             });
         }
         if kind == Some(ItemKind::Loader)
-            && let Some(source) = children(element, "xr.bind")
+            && let Some(source) = element
+                .children_of(OperationKind::Bind)
                 .find(|bind| bind.attribute("name") == Some("source-url"))
         {
             let source = self.visual_value(source, scope)?;
@@ -1607,7 +1617,8 @@ impl<'a> Generator<'a> {
             }),
         }
         if kind == Some(ItemKind::Rectangle)
-            && let Some(binding) = children(element, "xr.bind")
+            && let Some(binding) = element
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some("canvas-commands"))
         {
             let source = self.visual_value(binding, scope)?;
@@ -1619,7 +1630,7 @@ impl<'a> Generator<'a> {
         let mut physics_handlers = TokenStream::new();
         let mut physics_events = Vec::new();
         let physics_receiver = quote!(__xr_listener);
-        for handler in children(element, "xr.handler") {
+        for handler in element.children_of(OperationKind::Handler) {
             let event = handler.attr("name")?;
             if !kind.is_some_and(|kind| xrack_syntax::builtins::spatial_physics_event(kind, event))
             {
@@ -1674,7 +1685,8 @@ impl<'a> Generator<'a> {
             if self.area_2d_targets.contains(element_key(element)?) {
                 out.extend(quote!(#name.observe_area_2d_occupancy();));
             }
-            let events: Vec<_> = children(element, "xr.handler")
+            let events: Vec<_> = element
+                .children_of(OperationKind::Handler)
                 .filter_map(|handler| handler.attribute("name"))
                 .filter(|event| xrack_syntax::builtins::AREA_2D_EVENTS.contains(event))
                 .collect();
@@ -1717,7 +1729,8 @@ impl<'a> Generator<'a> {
             let fill = xrack_mlir::split_fill_slot(element)?
                 .map_or_else(|| quote!(None), |slot| quote!(Some(#slot)));
             out.extend(quote!(self.__state.#field.populate(&mut #name, #fill);));
-            if let Some(template) = children(element, "xr.element")
+            if let Some(template) = element
+                .children_of(OperationKind::Element)
                 .find(|child| child.require_item_kind() == Ok(ItemKind::SplitHandle))
             {
                 let mut decoration = TokenStream::new();

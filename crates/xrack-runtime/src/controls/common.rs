@@ -429,6 +429,8 @@ pub enum ControlAction {
     Expander(bool),
     Calendar(crate::CalendarAction),
     Select(usize),
+    /// Explicit activation of the currently displayed tab, never an arrow-key move.
+    ReselectTab(usize),
     ActivateRadioOption,
     MoveTab(TabMove),
     CloseTab(TabClose),
@@ -1854,7 +1856,19 @@ pub fn try_prepare_group_selection_with_model<M, E>(
             }
         }
     };
-    Ok((!unchanged && route.is_current()).then_some(label))
+    // Both the painted header and the live binding must still identify the
+    // same tab. A stale click cannot turn into a new selection or vice versa.
+    let reselect = matches!(
+        route.event(),
+        crate::RoutedEvent::Control(ControlAction::ReselectTab(slot)) if *slot == index
+    );
+    if reselect
+        && (!matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget)
+            || group_index(node) != Some(index))
+    {
+        return Ok(None);
+    }
+    Ok((unchanged == reselect && route.is_current()).then_some(label))
 }
 
 #[doc(hidden)]

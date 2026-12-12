@@ -796,6 +796,7 @@ impl<'a> Scope<'a> {
                 && matches!(
                     method,
                     "minimize"
+                        | "scroll-to-top"
                         | "maximize"
                         | "restore"
                         | "toggle-maximized"

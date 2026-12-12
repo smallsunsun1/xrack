@@ -31,7 +31,8 @@ impl<'a> Generator<'a> {
         let scene_owner = repeat.and_then(|_| {
             self.elements.iter().find_map(|(&owner, &element)| {
                 (element.item_kind() == Some(ItemKind::Repeater3D)
-                    && children(element, "xr.instance")
+                    && element
+                        .children_of(OperationKind::Instance)
                         .any(|child| element_key(child).ok() == Some(key)))
                 .then_some(owner)
             })
@@ -42,7 +43,7 @@ impl<'a> Generator<'a> {
         {
             let binding = input.operation;
             let name = binding.attr("name")?;
-            let value = if binding.name() == "xr.bind" {
+            let value = if binding.kind() == OperationKind::Bind {
                 let expression = self.expr_in(self.operand(binding, 0)?, expression_context)?;
                 let factory = if binding.attribute("initial") == Some("true") {
                     format_ident!("initial_optional")
@@ -151,7 +152,7 @@ impl<'a> Generator<'a> {
     }
 
     pub(super) fn callback_returns(&self, op: OperationRef<'a>) -> Result<TokenStream, String> {
-        children(op, "xr.return")
+        op.children_of(OperationKind::Return)
             .next()
             .map(|result| {
                 let ty = host_ty(&value_type(self.operand(result, 0)?)?);
@@ -162,7 +163,7 @@ impl<'a> Generator<'a> {
     }
 
     pub(super) fn callback_fallback(&self, op: OperationRef<'a>) -> Result<TokenStream, String> {
-        children(op, "xr.return")
+        op.children_of(OperationKind::Return)
             .next()
             .map(|result| {
                 let value = self.operand(result, 0)?;
@@ -333,7 +334,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let receiver = quote!(__ui);
         let context = ExpressionContext::new(&receiver);
-        let (capture, read, write) = if target.name() == "xr.read" {
+        let (capture, read, write) = if target.kind() == OperationKind::Read {
             let read = self.expr_in(target, context)?;
             let write = self.set_property_in(
                 &receiver,

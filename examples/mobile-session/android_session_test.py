@@ -44,6 +44,8 @@ def verify(device: Device) -> None:
     original_pid = device.call("shell", "pidof", PACKAGE)
     device.tap("Order history")
     device.find("Restoration history")
+    device.tap("Jump to order 40")
+    _, reading_y = device.find("Order 41")
     device.tap("Prepare draft")
     device.find("Restoration details")
     device.find("Transient: 1")
@@ -67,6 +69,9 @@ def verify(device: Device) -> None:
         raise AssertionError("The restored activity must run in a new process")
     device.call("shell", "input", "keyevent", "KEYCODE_BACK")
     device.find("Restoration history")
+    _, restored_y = device.find("Order 41")
+    assert abs(reading_y - restored_y) <= 2, (reading_y, restored_y)
+    print(f"PASS standalone archive row restored at y={restored_y}")
     print(
         f"PASS native Android live resume and process restoration ({original_pid} → {restored_pid})"
     )

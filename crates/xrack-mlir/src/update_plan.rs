@@ -1,3 +1,4 @@
+use crate::OperationKind;
 use crate::{Module, OperationRef};
 use serde_json::{Value, json};
 
@@ -8,7 +9,10 @@ impl Module {
     pub fn update_plan(&self) -> Value {
         let mut entries = Vec::new();
         let mut truncated = false;
-        for component in self.operations().filter(|op| op.name() == "xr.component") {
+        for component in self
+            .operations()
+            .filter(|op| op.kind() == OperationKind::Component)
+        {
             if let Some(name) = component.attribute("sym_name") {
                 collect(component, name, None, &mut entries, &mut truncated);
             }
@@ -28,7 +32,7 @@ fn collect(
     entries: &mut Vec<Value>,
     truncated: &mut bool,
 ) {
-    let owner = if op.name() == "xr.element" {
+    let owner = if op.kind() == OperationKind::Element {
         Some(op)
     } else {
         owner

@@ -243,9 +243,19 @@ class XRackSurfaceView @JvmOverloads constructor(
     /** Keep the module and its adjacent resources available until [close]. */
     @JvmOverloads
     fun open(module: File, exportedComponent: String, restoring: ByteArray? = null) {
+        open(module, exportedComponent, restoring, null)
+    }
+
+    /** Check the generated schema before replacing the current component. */
+    fun open(module: File, exportedComponent: String, restoring: ByteArray?, expectedInterface: String?) {
         checkUiThread()
         System.loadLibrary("xrack_mobile_runtime")
-        val next = nativeOpen(module.absolutePath, exportedComponent, restoring, preferredLocaleTags(context))
+        val locales = preferredLocaleTags(context)
+        val next = if (expectedInterface == null) {
+            nativeOpen(module.absolutePath, exportedComponent, restoring, locales)
+        } else {
+            nativeOpenChecked(module.absolutePath, exportedComponent, restoring, locales, expectedInterface)
+        }
         closeComponent()
         handle = next
         applicationLifecycle?.state?.value?.let { publishApplicationState(it, notify = false) }
@@ -1139,6 +1149,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeWebPlacement(handle: Long, anchor: String): IntArray?
     private external fun nativeFileDragPlacement(handle: Long, anchor: String): IntArray?
     private external fun nativeOpen(path: String, component: String, restoring: ByteArray?, preferredLocales: String): Long
+    private external fun nativeOpenChecked(path: String, component: String, restoring: ByteArray?, preferredLocales: String, expectedInterface: String): Long
     private external fun nativeSetLocale(handle: Long, locale: String?)
     private external fun nativeSystemLocales(handle: Long, preferredLocales: String)
     private external fun nativeSaveState(handle: Long, properties: Array<out String>): ByteArray

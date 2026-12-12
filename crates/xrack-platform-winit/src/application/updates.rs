@@ -32,10 +32,7 @@ impl<C: Component> Application<C> {
             || self.input.has_pending_swipe_events()
             || !self.focus_requests.is_empty()
             || !self.scroll_requests.is_empty()
-            || self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.frame.is_dirty())
+            || (self.state.is_some() && self.session.cache().is_dirty())
         {
             self.refresh_after_update(false);
         }
@@ -61,10 +58,7 @@ impl<C: Component> Application<C> {
     ) -> bool {
         let needs_update = redraw_input
             || self.component.scene_dirty()
-            || self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.frame.is_dirty())
+            || (self.state.is_some() && self.session.cache().is_dirty())
             || self.input.has_pending_swipe_events()
             || !self.focus_requests.is_empty()
             || !self.scroll_requests.is_empty();
@@ -161,7 +155,7 @@ impl<C: Component> Application<C> {
             state.ios_keyboard_deadline = None;
         }
         let (geometry, occlusion) = state.ios_content_geometry();
-        if geometry != state.window_geometry || occlusion != state.ios_keyboard_occlusion {
+        if geometry != self.session.geometry() || occlusion != state.ios_keyboard_occlusion {
             self.publish_viewport();
             self.relayout();
         }
@@ -282,7 +276,7 @@ impl<C: Component> Application<C> {
                     y: point.y,
                 }
             });
-        self.viewport_observers.sync_scroll_activity(
+        self.session.observers.sync_scroll_activity(
             self.frame.scene(),
             layout,
             &self.input,

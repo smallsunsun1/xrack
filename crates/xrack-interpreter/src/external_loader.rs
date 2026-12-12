@@ -7,6 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use xrack_mlir::OperationKind;
 use xrack_resources::{EmbeddedTranslations, ResolvedAssets, ResourceImages};
 use xrack_runtime::{ExternalFactory, ExternalSource, LoadedExternal};
 use xrack_syntax::builtins::ItemKind;
@@ -118,7 +119,7 @@ fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFac
         Some(name) => name,
         None => {
             let mut entries = module.operations().filter_map(|op| {
-                (op.name() == "xr.component"
+                (op.kind() == OperationKind::Component
                     && op.attribute("exported") == Some("true")
                     && op.attribute("global") != Some("true"))
                 .then(|| op.attribute("sym_name"))
@@ -138,12 +139,16 @@ fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFac
     let root = module
         .operations()
         .find(|op| {
-            op.name() == "xr.component"
+            op.kind() == OperationKind::Component
                 && op.attribute("sym_name") == Some(selected.as_str())
                 && op.attribute("exported") == Some("true")
                 && op.attribute("global") != Some("true")
         })
-        .and_then(|component| component.children().find(|op| op.name() == "xr.element"))
+        .and_then(|component| {
+            component
+                .children()
+                .find(|op| op.kind() == OperationKind::Element)
+        })
         .ok_or_else(|| format!("external Loader source does not export {selected}"))?;
     if matches!(
         root.item_kind(),

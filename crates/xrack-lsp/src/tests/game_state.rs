@@ -934,3 +934,192 @@ fn game_scheduler_completes_an_aliased_component_and_typed_delivery() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn state_machine_scopes_ids_and_events_to_the_imported_receiver() {
+    let root = workspace_fixture("state-machine");
+    std::fs::write(
+        root.join("state_machine.xr"),
+        include_str!("../../../xrack/ui/state_machine.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let source = r#"import { GameStateMachine as Machine, GameState as Node, GameTransition as Edge, StateTrigger as When } from "state_machine.xr";
+component App inherits Window {
+    lock := Machine {
+        states: [
+            Node { id: "round", parent: "", initial: "sweep" },
+            Node { id: "sweep", parent: "round", initial: "" },
+            Node { id: "done", parent: "", initial: "" },
+        ];
+        transitions: [
+            Edge { from: "sweep", to: "done", on: When::Event("lock"), guard: "", priority: 0 },
+            Edge { from: "round", to: "done", on: When::Event("lock"), guard: "", priority: 1 },
+        ];
+    }
+    other := Machine { states: [Node { id: "secret", parent: "", initial: "" }]; }
+    callback run() => { lock.start("sweep"); }
+}"#;
+    let options = |body: &str| {
+        complete_in(body, Some(&workspace))
+            .iter()
+            .map(|entry| entry["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let edit = |code: &str| source.replace("lock.start(\"sweep\")", code);
+    assert_eq!(
+        options(&edit("lock.start(\"|\")")),
+        ["round", "sweep", "done"]
+    );
+    assert_eq!(options(&edit("lock.ticks-in(\"s|\")")), ["sweep"]);
+    assert_eq!(options(&edit("other.active(\"|\")")), ["secret"]);
+    assert_eq!(
+        options(&edit("lock.send-if(lock.ticket, \"l|\")")),
+        ["lock"]
+    );
+    assert_eq!(options(&edit("lock.send(\"|\")")), ["lock"]);
+    assert!(options(&edit("lock.send(\"l|\" + \"ock\")")).is_empty());
+    assert_eq!(
+        options(&source.replace("initial: \"sweep\"", "initial: \"|\"")),
+        ["sweep"]
+    );
+    assert_eq!(
+        options(&source.replace("parent: \"round\"", "parent: \"|\"")),
+        ["round"]
+    );
+    assert_eq!(
+        options(&source.replace("from: \"sweep\"", "from: \"d|\"")),
+        ["done"]
+    );
+    let open = format!(
+        "{}lock.start(\"s|",
+        source.split("lock.start").next().unwrap()
+    );
+    assert_eq!(
+        complete_in(&open, Some(&workspace))[0]["textEdit"]["newText"],
+        "sweep\""
+    );
+    // VS Code sends a trigger request on the opening quote, separately from manual completion.
+    let automatic = |call: &str| {
+        let draft = edit(call);
+        let at = draft.rfind("\"\"").unwrap() + 1;
+        completion_items(
+            &draft,
+            &json!({"context":{"triggerKind":2, "triggerCharacter":"\""}}),
+            analysis::Source::new(&draft).coordinates(at),
+            Some(&workspace),
+            |_, _| vec![],
+        )
+    };
+    assert_eq!(automatic("lock.send(\"\")")[0]["label"], "lock");
+    assert!(automatic("root.other(\"\")").is_empty());
+    let site = location_at(
+        &uri,
+        &source.replace("id: \"sweep\"", "id: \"|sweep\""),
+        "sweep",
+    );
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &uri,
+            &edit("lock.start(\"swe|ep\")"),
+            Some(&workspace)
+        ),
+        site
+    );
+    for (body, label) in [
+        (
+            r#"import { GameStateMach| } from "state_machine.xr";"#,
+            "GameStateMachine",
+        ),
+        (
+            r#"import { StateTrigger as When } from "state_machine.xr"; component App inherits Window { property <When> trigger: When::Af|; }"#,
+            "After",
+        ),
+        (
+            r#"import { GameStateMachine as Machine } from "state_machine.xr"; component App inherits Window { Machine { ent| } }"#,
+            "entered",
+        ),
+    ] {
+        assert!(options(body).iter().any(|name| name == label), "{body}");
+    }
+    let call = format!(
+        "{}lock.send-if(",
+        source.split("lock.start").next().unwrap()
+    );
+    let help = completion::signature_help(
+        &call,
+        (call.lines().count() - 1, call.lines().last().unwrap().len()),
+        Some(&workspace),
+    );
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "send-if(ticket: int, event: string) -> bool"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn state_machine_saves_complete_aliases_fields_and_restore_signatures() {
+    let root = workspace_fixture("state-machine-saves");
+    let path = root.join("state_machine.xr");
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let module_uri = workspace_file_uri(&path);
+    // The open buffer is authoritative even if the saved module predates snapshots.
+    std::fs::write(
+        &path,
+        "export component GameStateMachine inherits Rectangle {}",
+    )
+    .unwrap();
+    let source = include_str!("../../../xrack/ui/state_machine.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module_uri.as_str(), source)].into_iter()).unwrap();
+    let imports = r#"import { GameStateMachine as Fsm, StateMachineSnapshot as Snap, StateMachineCodec as Codec, StateVisit as Visit } from "state_machine.xr"; "#;
+    for (code, expected) in [
+        (
+            "component Gate inherits Window { logic := Fsm { resto| } }",
+            "restored",
+        ),
+        (
+            "component Gate inherits Window { logic := Fsm {} callback test() => { logic.can-res|; } }",
+            "can-restore",
+        ),
+        (
+            "component Gate inherits Window { property <Snap> saved; property <int> step <- saved.ti|; }",
+            "tick",
+        ),
+        (
+            "component Gate inherits Window { property <Visit> leaf; property <int> entry <- leaf.si|; }",
+            "since",
+        ),
+        (
+            "component Gate inherits Window { file := Codec {} callback open() => { file.dec|; } }",
+            "decode",
+        ),
+    ] {
+        let items = complete_in(&format!("{imports}{code}"), Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{code}: {items:?}"
+        );
+    }
+    for (method, expected) in [
+        ("logic.snapshot", "snapshot() -> StateMachineSnapshot"),
+        (
+            "logic.restore",
+            "restore(state: StateMachineSnapshot) -> bool",
+        ),
+        (
+            "file.encode",
+            "encode(key: string, state: StateMachineSnapshot) -> [string]",
+        ),
+    ] {
+        let call = format!(
+            "{imports}component Gate inherits Window {{ logic := Fsm {{}} file := Codec {{}} callback go() => {{ {method}("
+        );
+        let help = completion::signature_help(&call, (0, call.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], expected);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

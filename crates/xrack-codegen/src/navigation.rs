@@ -17,7 +17,7 @@ impl<'a> Generator<'a> {
         template: OperationRef<'a>,
         scope: &VisualScope<'_>,
     ) -> Result<Option<TokenStream>, String> {
-        let Some(model) = children(template, "xr.repeat").next() else {
+        let Some(model) = template.children_of(OperationKind::Repeat).next() else {
             return Ok(None);
         };
         if self.empty_repeat(template) || self.static_subtree(template) {
@@ -54,7 +54,7 @@ impl<'a> Generator<'a> {
                 let value = option
                     .children()
                     .find(|binding| {
-                        binding.name() == "xr.bind" && binding.attr("name") == Ok("value")
+                        binding.kind() == OperationKind::Bind && binding.attr("name") == Ok("value")
                     })
                     .map(|binding| self.visual_value(binding, scope))
                     .transpose()?
@@ -75,7 +75,9 @@ impl<'a> Generator<'a> {
         Ok(["value", "text"]
             .into_iter()
             .find_map(|name| {
-                children(option, "xr.bind").find(|binding| binding.attr("name") == Ok(name))
+                option
+                    .children_of(OperationKind::Bind)
+                    .find(|binding| binding.attr("name") == Ok(name))
             })
             .map(|binding| self.visual_value(binding, scope))
             .transpose()?
@@ -96,18 +98,20 @@ impl<'a> Generator<'a> {
             if self.empty_repeat(option) {
                 continue;
             }
-            let repeat = children(option, "xr.repeat").next();
+            let repeat = option.children_of(OperationKind::Repeat).next();
             let projection = TableProjection::new(ExpressionContext {
                 repeat_parameters: repeat.is_some(),
                 ..ExpressionContext::new(&receiver)
             });
             let available = self.element_allows_editing(option, &projection)?;
-            let property =
-                if children(option, "xr.bind").any(|binding| binding.attr("name") == Ok("value")) {
-                    "value"
-                } else {
-                    "text"
-                };
+            let property = if option
+                .children_of(OperationKind::Bind)
+                .any(|binding| binding.attr("name") == Ok("value"))
+            {
+                "value"
+            } else {
+                "text"
+            };
             let label = self.row_binding_or(
                 option,
                 property,
@@ -190,7 +194,7 @@ impl<'a> Generator<'a> {
             }
         };
         if let Some(option) = scene_children(group).next()
-            && let Some(repeat) = children(option, "xr.repeat").next()
+            && let Some(repeat) = option.children_of(OperationKind::Repeat).next()
         {
             if self.empty_repeat(option) {
                 return Ok(quote!(::core::option::Option::None));
@@ -301,7 +305,7 @@ impl<'a> Generator<'a> {
         read: GroupOptionRead,
     ) -> Result<TokenStream, String> {
         if let Some(template) = scene_children(element).next()
-            && let Some(model) = children(template, "xr.repeat").next()
+            && let Some(model) = template.children_of(OperationKind::Repeat).next()
         {
             if self.empty_repeat(template) || self.static_subtree(template) {
                 if matches!(read, GroupOptionRead::Close) {
@@ -385,7 +389,7 @@ impl<'a> Generator<'a> {
         let receiver = quote!(self);
         let projection = TableProjection::for_input(&receiver);
         for (declaration, child) in scene_children(element).enumerate() {
-            let option = if let Some(repeat) = children(child, "xr.repeat").next() {
+            let option = if let Some(repeat) = child.children_of(OperationKind::Repeat).next() {
                 let Some(source) = self.group_template_model(child, &self.visuals)? else {
                     continue;
                 };
@@ -493,7 +497,8 @@ impl<'a> Generator<'a> {
             "accessible-description",
         ] {
             let optional = |value| quote!(::core::option::Option::Some(#value));
-            let base = children(page, "xr.bind")
+            let base = page
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attribute("name") == Some(property))
                 .map(|binding| {
                     self.table_projection_value(binding, &projection)
@@ -520,7 +525,8 @@ impl<'a> Generator<'a> {
                 "max-height",
             ] {
                 let optional = |value| quote!(::core::option::Option::Some(::xrack_runtime::Value::from(#value)));
-                let base = children(page, "xr.bind")
+                let base = page
+                    .children_of(OperationKind::Bind)
                     .find(|binding| binding.attr("name") == Ok(property))
                     .map(|binding| {
                         self.table_projection_value(binding, &projection)
@@ -541,7 +547,8 @@ impl<'a> Generator<'a> {
         }
         if kind == ItemKind::Tab {
             let optional = |value| quote!(::core::option::Option::Some(#value));
-            let base = children(page, "xr.bind")
+            let base = page
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attr("name") == Ok("closable"))
                 .map(|binding| {
                     self.table_projection_value(binding, &projection)

@@ -129,15 +129,22 @@ impl Interaction {
             });
         }
         let (&index, path) = target.path.split_last()?;
-        let index = if let Some(row) = list_row(scene, target) {
-            row.index
+        let action = if let Some(row) = list_row(scene, target) {
+            ControlAction::Select(row.index)
         } else {
-            group_item(scene.at_path(path)?, index)?;
-            index
+            let group = scene.at_path(path)?;
+            group_item(group, index)?;
+            if matches!(group.kind, ItemKind::TabBar | ItemKind::TabWidget)
+                && group_index(group) == Some(index)
+            {
+                ControlAction::ReselectTab(index)
+            } else {
+                ControlAction::Select(index)
+            }
         };
         Some(ControlInput {
             path: path.to_vec(),
-            action: ControlAction::Select(index),
+            action,
         })
     }
 

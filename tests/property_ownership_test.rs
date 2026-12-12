@@ -280,3 +280,114 @@ fn language_blocks_match_in_the_interpreter_and_rust_aot() {
     assert_eq!(interpreted.get("selected"), Ok("B".to_owned().into()));
     assert_eq!(interpreted.take_error(), None);
 }
+
+#[test]
+fn output_models_share_reads_but_reject_host_edits_in_both_backends() {
+    let native = property_ownership_ui::AccessProbe::new();
+    let compiled = xrack_compiler::compile(
+        include_str!("property_ownership.xr"),
+        "property_ownership.xr",
+    )
+    .unwrap();
+    let interpreted = xrack_interpreter::load_mlir(&compiled.mlir)
+        .unwrap()
+        .create("AccessProbe")
+        .unwrap();
+    for (source, output) in [
+        (native.model_source(), native.model_exposed()),
+        (
+            interpreted.string_model("source").unwrap(),
+            interpreted.string_model("exposed").unwrap(),
+        ),
+    ] {
+        assert!(output.is_read_only());
+        assert_eq!(output.row_key(0), source.row_key(0));
+        output.clone().push("forbidden".into());
+        assert!(!output.set_row(0, "forbidden".into()));
+        assert!(output.remove(0).is_none());
+        output.clear();
+        assert_eq!(source.snapshot(), ["initial"]);
+        source.push("owner".into());
+        assert_eq!(output.snapshot(), ["initial", "owner"]);
+    }
+    let output = native.model_visible_rows();
+    output.row(0).unwrap().values.clear();
+    output.inspect_rows(0, 1, |row| row.values.clear());
+    output
+        .sorted(false, |_, _| std::cmp::Ordering::Equal)
+        .row(0)
+        .unwrap()
+        .values
+        .clear();
+    native.get_visible_rows()[0].values.clear();
+    native.get_first_row().values.clear();
+    assert_eq!(native.get_rows()[0].values.snapshot(), [1, 2]);
+    native.get_rows()[0].values.push(3);
+    assert_eq!(output.row(0).unwrap().values.snapshot(), [1, 2, 3]);
+    let Value::Record(record) = interpreted.get("first-row").unwrap() else {
+        panic!()
+    };
+    if let Some(Value::IntModel(values)) = record.field("values") {
+        assert!(values.is_read_only());
+        values.clear();
+    }
+    let row = interpreted
+        .record_model("visible-rows")
+        .unwrap()
+        .model()
+        .row(0)
+        .unwrap();
+    if let Some(Value::IntModel(values)) = row.field("values") {
+        assert!(values.is_read_only());
+        assert_eq!(values.snapshot(), [1, 2]);
+    }
+    native.model_visible_rows().clear();
+    interpreted
+        .record_model("visible-rows")
+        .unwrap()
+        .model()
+        .clear();
+    let Value::RecordList(rows) = interpreted.get("visible-rows").unwrap() else {
+        panic!()
+    };
+    rows.model().clear();
+    assert_eq!(native.get_rows().len(), 1);
+    assert_eq!(interpreted.record_model("rows").unwrap().model().len(), 1);
+    assert_eq!(native.get_count(), 2);
+    assert_eq!(interpreted.get("count"), Ok(Value::Int(2)));
+}
+
+#[test]
+fn headless_content_geometry_follows_the_viewport_in_both_backends() {
+    use xrack_testing::{Size, UiDriver};
+    let compiled = xrack_compiler::compile(
+        include_str!("property_ownership.xr"),
+        "property_ownership.xr",
+    )
+    .unwrap();
+    let instance = xrack_interpreter::load_mlir(&compiled.mlir)
+        .unwrap()
+        .create("AccessProbe")
+        .unwrap();
+    let first = Size::new(640.0, 360.0);
+    let mut native = UiDriver::headless(property_ownership_ui::AccessProbe::new(), first);
+    let mut interpreted = UiDriver::headless(instance, first);
+    for viewport in [first, Size::new(800.0, 400.0)] {
+        if viewport != first {
+            native.resize(viewport);
+            interpreted.resize(viewport);
+        }
+        let width = xrack_runtime::Length(viewport.width.into());
+        let height = xrack_runtime::Length(viewport.height.into());
+        assert_eq!(native.component().get_viewport_width(), width);
+        assert_eq!(native.component().get_viewport_height(), height);
+        assert_eq!(
+            interpreted.component().get("viewport-width"),
+            Ok(Value::Length(width))
+        );
+        assert_eq!(
+            interpreted.component().get("viewport-height"),
+            Ok(Value::Length(height))
+        );
+    }
+}

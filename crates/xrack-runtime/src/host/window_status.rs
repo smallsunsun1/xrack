@@ -50,6 +50,7 @@ pub enum WindowCommand {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowCommandMethod {
+    ScrollToTop,
     Minimize,
     Maximize,
     Restore,
@@ -61,6 +62,7 @@ pub enum WindowCommandMethod {
 impl WindowCommandMethod {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
+            "scroll-to-top" => Self::ScrollToTop,
             "minimize" => Self::Minimize,
             "maximize" => Self::Maximize,
             "restore" => Self::Restore,
@@ -182,6 +184,18 @@ impl WindowLifecycle {
 
     pub fn request(&self, command: WindowCommand) {
         self.commands.borrow_mut().push(command);
+    }
+
+    /// Scroll commands must stay in order with commands addressed to individual views.
+    pub fn request_method(&self, method: WindowCommandMethod, enabled: Option<bool>) -> bool {
+        if method == WindowCommandMethod::ScrollToTop && enabled.is_none() {
+            crate::ScrollRequests::request_top();
+        } else if let Some(command) = method.action(enabled) {
+            self.request(command);
+        } else {
+            return false;
+        }
+        true
     }
 
     pub fn take_commands(&self) -> Vec<WindowCommand> {

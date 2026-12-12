@@ -87,6 +87,7 @@ fn completes_model3d_deformation_properties_and_asset_selectors() {
             "Hinge",
         ),
         (r#"animation-layers: [Layer { mode: "ad|" }];"#, "additive"),
+        (r#"animation-layers: [Layer { mode: "bl|" }];"#, "blend"),
         (
             r#"animation-node-overrides <- [Pose { node: "Hi|" }];"#,
             "Hinge",

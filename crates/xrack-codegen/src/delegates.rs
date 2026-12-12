@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn element_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'_>> {
     op.children()
-        .filter(|op| matches!(op.name(), "xr.element" | "xr.instance"))
+        .filter(|op| matches!(op.kind(), OperationKind::Element | OperationKind::Instance))
 }
 
 pub(super) fn has_virtual_rows(element: OperationRef<'_>) -> bool {
@@ -23,7 +23,9 @@ pub(super) fn has_list_visibility(element: OperationRef<'_>) -> bool {
     matches!(
         element.item_kind(),
         Some(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
-    ) && children(element, "xr.bind").any(|binding| binding.attr("name") == Ok("row-visible-field"))
+    ) && element
+        .children_of(OperationKind::Bind)
+        .any(|binding| binding.attr("name") == Ok("row-visible-field"))
 }
 
 pub(super) fn visible_list_model(key: &str) -> Ident {
@@ -58,7 +60,9 @@ pub(super) fn list_multi_selection(element: OperationRef<'_>) -> bool {
     matches!(
         element.require_item_kind(),
         Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
-    ) && children(element, "xr.bind").any(|binding| binding.attr("name") == Ok("multi-select"))
+    ) && element
+        .children_of(OperationKind::Bind)
+        .any(|binding| binding.attr("name") == Ok("multi-select"))
 }
 
 pub(super) fn list_selection_field(key: &str) -> Ident {
@@ -114,7 +118,9 @@ pub(super) fn list_rows_method(key: &str) -> Ident {
 }
 
 pub(super) fn day_cell_template(element: OperationRef<'_>) -> Option<OperationRef<'_>> {
-    children(element, "xr.element").find(|child| child.require_item_kind() == Ok(ItemKind::DayCell))
+    element
+        .children_of(OperationKind::Element)
+        .find(|child| child.require_item_kind() == Ok(ItemKind::DayCell))
 }
 
 pub(super) fn calendar_cells_field(key: &str) -> Ident {
@@ -145,7 +151,8 @@ pub(super) fn static_children(
         if has_empty_state {
             (child.item_kind() == Some(ItemKind::EmptyState)).then_some((0, child))
         } else {
-            children(child, "xr.repeat")
+            child
+                .children_of(OperationKind::Repeat)
                 .next()
                 .is_none()
                 .then_some((index, child))
@@ -189,7 +196,7 @@ pub(super) fn row_editor_paths<'a>(
 ) {
     for (index, child) in static_children(row) {
         path.push(index);
-        if let Some(link) = children(child, "xr.row_link").next() {
+        if let Some(link) = child.children_of(OperationKind::RowLink).next() {
             editors.push((path.clone(), child, link));
         } else {
             row_editor_paths(child, path, editors);
@@ -203,7 +210,7 @@ pub(super) fn row_delegate_paths<'a>(
     path: &mut Vec<usize>,
     delegates: &mut Vec<(Vec<usize>, OperationRef<'a>)>,
 ) {
-    if node.name() == "xr.instance" {
+    if node.kind() == OperationKind::Instance {
         delegates.push((path.clone(), node));
         return;
     }

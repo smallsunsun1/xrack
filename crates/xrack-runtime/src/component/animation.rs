@@ -1,5 +1,5 @@
 use crate::{
-    Brush, Color, GradientStop, ItemKind, Length, Node, Percent, Point3D, Value, Vector3D,
+    Brush, GradientStop, ItemKind, Length, Node, Percent, Point3D, Value, Vector3D,
     scene3d::SceneModel,
 };
 use std::{
@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use xrack_core::mix_color;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Easing(Option<[f64; 4]>);
@@ -408,20 +409,6 @@ fn mix(a: f64, b: f64, amount: f64) -> f64 {
     a * (1.0 - amount) + b * amount
 }
 
-pub(crate) fn mix_color(a: Color, b: Color, amount: f64) -> Color {
-    let channels = [24, 16, 8, 0].map(|shift| {
-        mix(
-            f64::from((a.0 >> shift) & 255),
-            f64::from((b.0 >> shift) & 255),
-            amount,
-        )
-        .round()
-        .clamp(0.0, 255.0) as u32
-    });
-    let [r, g, b, a] = channels;
-    Color((r << 24) | (g << 16) | (b << 8) | a)
-}
-
 fn mix_stops(a: &[GradientStop], b: &[GradientStop], amount: f64) -> Option<Arc<[GradientStop]>> {
     if a.len() != b.len() {
         return None;
@@ -502,6 +489,7 @@ fn interpolate(from: &Value, to: &Value, amount: f64) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Color;
 
     fn time(ms: u64) -> Duration {
         Duration::from_millis(ms)

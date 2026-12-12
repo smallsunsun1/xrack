@@ -141,22 +141,30 @@ impl Interaction {
 
     /// Return the primary vertical viewport in the active layer to its start.
     pub fn scroll_to_top(&mut self, scene: &Node, layout: &LayoutNode) -> bool {
+        self.primary_scroll_path(scene, layout).is_some_and(|path| {
+            self.scroll_to_user_offset(layout, &path, Orientation::Vertical, 0.0)
+        })
+    }
+
+    pub(crate) fn primary_scroll_path(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+    ) -> Option<Vec<usize>> {
         if self.menu_open() || self.choice_open() {
-            return false;
+            return None;
         }
         let scope = self
             .focused_popup(layout)
             .or_else(|| self.active_dialog(layout))
             .unwrap_or_default();
-        let Some((node, item)) = scene.at_path(scope).zip(layout.at_path(scope)) else {
-            return false;
-        };
+        let (node, item) = scene.at_path(scope).zip(layout.at_path(scope))?;
         if self
             .transitioning_stacks
             .iter()
             .any(|path| scope.starts_with(path))
         {
-            return false;
+            return None;
         }
         let mut primary = None;
         primary_vertical_viewport(
@@ -166,9 +174,7 @@ impl Interaction {
             &self.transitioning_stacks,
             &mut primary,
         );
-        primary.is_some_and(|(_, path)| {
-            self.scroll_to_user_offset(layout, &path, Orientation::Vertical, 0.0)
-        })
+        primary.map(|(_, path)| path)
     }
 
     pub(super) fn scroll_to_user_offset(

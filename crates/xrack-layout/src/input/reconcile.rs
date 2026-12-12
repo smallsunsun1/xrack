@@ -146,7 +146,11 @@ impl Interaction {
         {
             self.cancel_press();
         }
+        let covered = self.reconcile_page_viewports(scene);
         self.scroll_offsets.retain(|path, value| {
+            if covered.contains(path) {
+                return true;
+            }
             if let Some(scroll) = layout.at_path(path).and_then(|node| node.scroll) {
                 *value = scroll.offset;
                 true
@@ -155,6 +159,9 @@ impl Interaction {
             }
         });
         self.horizontal_scroll_offsets.retain(|path, value| {
+            if covered.contains(path) {
+                return true;
+            }
             if let Some(scroll) = layout
                 .at_path(path)
                 .and_then(|node| node.scroll_on(Orientation::Horizontal))
@@ -170,13 +177,22 @@ impl Interaction {
             .scroll_offsets
             .keys()
             .filter_map(|path| {
+                if covered.contains(path) {
+                    return Some((path.clone(), *self.tree_scroll_roots.get(path)?));
+                }
                 Some((
                     path.clone(),
                     scene.at_path(path)?.tree.as_ref()?.root_identity(),
                 ))
             })
             .collect();
-        self.scroll_anchors = capture_list_anchors(scene, layout, &self.scroll_anchors);
+        let mut anchors = capture_list_anchors(scene, layout, &self.scroll_anchors);
+        for path in &covered {
+            if let Some(anchor) = self.scroll_anchors.remove(path) {
+                anchors.insert(path.clone(), anchor);
+            }
+        }
+        self.scroll_anchors = anchors;
         for (path, anchor) in &self.scroll_anchors {
             if anchor.scope.is_none()
                 && anchor.offset > 0.0
@@ -185,12 +201,16 @@ impl Interaction {
                 self.scroll_offsets.insert(path.clone(), anchor.offset);
             }
         }
+        self.remember_page_viewports(scene);
         // Preserve the user's scroll between selection and grid reflow changes.
         self.scroll_selections = self
             .scroll_offsets
             .keys()
             .chain(self.horizontal_scroll_offsets.keys())
             .filter_map(|path| {
+                if covered.contains(path) {
+                    return Some((path.clone(), self.scroll_selections.get(path)?.clone()));
+                }
                 let view = scene.at_path(path).filter(|node| {
                     matches!(
                         node.kind,

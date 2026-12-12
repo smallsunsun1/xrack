@@ -4,7 +4,7 @@ use super::*;
 
 impl<'a> Generator<'a> {
     pub(super) fn component(&self, component: OperationRef<'a>) -> Result<TokenStream, String> {
-        if component.name() != "xr.component" {
+        if component.kind() != OperationKind::Component {
             return Err(format!(
                 "unexpected top-level operation {}",
                 component.name()
@@ -24,7 +24,8 @@ impl<'a> Generator<'a> {
         } else {
             TokenStream::new()
         };
-        let root = children(component, "xr.element")
+        let root = component
+            .children_of(OperationKind::Element)
             .next()
             .ok_or("component has no root element")?;
         let root_key = self.root_key;
@@ -146,7 +147,8 @@ impl<'a> Generator<'a> {
                         .clone();
                 }
             } else if kind != ItemKind::ComboOption
-                && !children(self.elements[combo], "xr.bind")
+                && !self.elements[combo]
+                    .children_of(OperationKind::Bind)
                     .any(|binding| binding.attribute("name") == Some("model"))
             {
                 quote!(let #option_data = || __xr_option.index;)
@@ -185,7 +187,7 @@ impl<'a> Generator<'a> {
         }
         for &target in &self.toggle_state_targets {
             let control = self.elements[target];
-            if children(control, "xr.row_link").next().is_some() {
+            if control.children_of(OperationKind::RowLink).next().is_some() {
                 continue;
             }
             let method = toggle_state_method(target);
@@ -196,7 +198,10 @@ impl<'a> Generator<'a> {
         }
         for &(target, property) in &self.numeric_read_targets {
             let control = self.elements[target];
-            if children(control, "xr.row_link").any(|link| link.attr("name") == Ok(property)) {
+            if control
+                .children_of(OperationKind::RowLink)
+                .any(|link| link.attr("name") == Ok(property))
+            {
                 continue;
             }
             let (_, value_type) = controlled_properties(control)
@@ -404,7 +409,7 @@ impl<'a> Generator<'a> {
             }
             let size_getter = scroll_control_getter(key, "size");
             let position_getter = scroll_control_getter(key, "position");
-            if let Some(target) = children(element, "xr.scroll_target").next() {
+            if let Some(target) = element.children_of(OperationKind::ScrollTarget).next() {
                 let viewport = viewport_handle(target.attr("target")?);
                 let orientation = self.binding_value_or(
                     element,
@@ -531,7 +536,8 @@ impl<'a> Generator<'a> {
                 });
             }
         }
-        let properties = children(component, "xr.property")
+        let properties = component
+            .children_of(OperationKind::Property)
             .map(|p| ("root", p))
             .chain(self.element_properties.iter().copied());
         for (owner, property) in properties {
@@ -541,7 +547,11 @@ impl<'a> Generator<'a> {
             let value_type = value_type(init)?;
             let getter = getter(owner, property_name, &value_type);
             let visibility = property.attr("visibility")?;
-            let getter_visibility = if owner == "root" && visibility != "private" {
+            let getter_visibility = if owner == "root"
+                && visibility != "private"
+                && value_type.list_item().is_none()
+                && !matches!(value_type, Type::Record(_))
+            {
                 quote!(pub)
             } else {
                 TokenStream::new()
@@ -551,7 +561,7 @@ impl<'a> Generator<'a> {
             let expression = self.expr(init)?;
             let protected = matches!(property.attribute("mode"), Some("formula" | "bound-input"));
             let once = property.attribute("mode") == Some("once");
-            let writable = owner == "root" && matches!(visibility, "in" | "in-out") && !protected;
+            let writable = owner == "root" && property.host_writable();
             let write_method = property_method("write", owner, property_name);
             let reset_method = property_method("reset", owner, property_name);
             let mut shared_read = quote!(::std::rc::Rc::new(self.#getter()));
@@ -642,10 +652,32 @@ impl<'a> Generator<'a> {
                 fn #write_method(&self, value: #rust_type) { #write }
                 fn #reset_method(&self) { #clear }
             });
+            if owner == "root" && visibility != "private" && matches!(value_type, Type::Record(_)) {
+                let get = format_ident!("get_{}", rust_name(property_name));
+                let value = if writable {
+                    quote!(self.#getter())
+                } else {
+                    quote!({
+                        let mut value = self.#getter();
+                        ::xrack_runtime::ReadOnlyRecord::make_read_only(&mut value);
+                        value
+                    })
+                };
+                methods.extend(quote! {
+                    pub fn #get(&self) -> #rust_type { #value }
+                });
+            }
             if owner == "root" && visibility != "private" && value_type.list_item().is_some() {
                 let snapshot = format_ident!("get_{}", rust_name(property_name));
+                let model = format_ident!("model_{}", rust_name(property_name));
+                let restrict = match &value_type {
+                    Type::RecordList(_) if !writable => quote!(.read_only_records()),
+                    ty if !writable && *ty != Type::TouchPoints => quote!(.read_only()),
+                    _ => TokenStream::new(),
+                };
                 methods.extend(quote! {
-                    pub fn #snapshot(&self) -> #host_type { self.#getter().snapshot() }
+                    pub fn #model(&self) -> #rust_type { self.#getter()#restrict }
+                    pub fn #snapshot(&self) -> #host_type { self.#model().snapshot() }
                 });
             }
             if writable {
@@ -729,7 +761,8 @@ impl<'a> Generator<'a> {
                     continue;
                 };
                 let slot = control_field(key, name);
-                let cases: Vec<_> = children(element, "xr.state_set")
+                let cases: Vec<_> = element
+                    .children_of(OperationKind::StateSet)
                     .filter(|case| case.attribute("name") == Some(name))
                     .collect();
                 let selected = self.state_selector(cases[0])?;
@@ -744,7 +777,8 @@ impl<'a> Generator<'a> {
                     let value = self.visual_expr(value, &self.visuals)?;
                     choices.extend(quote!(#index => ::core::option::Option::Some(#value),));
                 }
-                let base = children(element, "xr.bind")
+                let base = element
+                    .children_of(OperationKind::Bind)
                     .find(|binding| binding.attribute("name") == Some(name))
                     .map(|binding| {
                         self.visual_value(binding, &self.visuals)
@@ -771,12 +805,13 @@ impl<'a> Generator<'a> {
             let read_checked = action_checked_method(key);
             let activate = action_activate_method(key);
             let binding = |name| -> Result<Option<TokenStream>, String> {
-                children(action, "xr.bind")
+                action
+                    .children_of(OperationKind::Bind)
                     .find(|binding| binding.attr("name") == Ok(name))
                     .map(|binding| self.visual_value(binding, &self.visuals))
                     .transpose()
             };
-            let member = children(action, "xr.action_group_ref").next();
+            let member = action.children_of(OperationKind::ActionGroupRef).next();
             let group = member
                 .map(|member| -> Result<_, String> {
                     let name = member.attr("group")?;
@@ -1302,7 +1337,9 @@ impl<'a> Generator<'a> {
             }
 
             let auto_sort = table.require_item_kind() == Ok(ItemKind::StandardTableView)
-                && children(table, "xr.bind").any(|bind| bind.attr("name") == Ok("auto-sort"));
+                && table
+                    .children_of(OperationKind::Bind)
+                    .any(|bind| bind.attr("name") == Ok("auto-sort"));
             let auto_sort_enabled = self.binding_value_or(table, "auto-sort", quote!(false))?;
             let filter_field = self.record_field_binding(table, "filter-field")?;
             let visible_field = self.record_field_binding(table, "row-visible-field")?;
@@ -1660,7 +1697,8 @@ impl<'a> Generator<'a> {
             for page in scene_children(view) {
                 let route = page.attr("id")?;
                 routes.push(route);
-                if let Some(handler) = children(page, "xr.handler")
+                if let Some(handler) = page
+                    .children_of(OperationKind::Handler)
                     .find(|handler| handler.attr("name") == Ok("leave-requested"))
                 {
                     let body = self.typed_event_values(
@@ -1668,7 +1706,8 @@ impl<'a> Generator<'a> {
                         "leave-requested",
                         &[quote!(__xr_destination.to_owned()), quote!(__xr_removing)],
                     )?;
-                    let result = children(handler, "xr.return")
+                    let result = handler
+                        .children_of(OperationKind::Return)
                         .next()
                         .ok_or("missing leave-requested result")?;
                     let result = self.expr(self.operand(result, 0)?)?;
@@ -1685,7 +1724,8 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            let initial = children(view, "xr.bind")
+            let initial = view
+                .children_of(OperationKind::Bind)
                 .find(|binding| binding.attr("name") == Ok("initial-page"))
                 .map(|binding| self.visual_value(binding, &self.visuals))
                 .transpose()?
@@ -1802,7 +1842,7 @@ impl<'a> Generator<'a> {
 
         for &(instance, repeat) in &self.instance_handlers {
             let owner = element_key(instance)?;
-            for callback in children(instance, "xr.callback") {
+            for callback in instance.children_of(OperationKind::Callback) {
                 methods.extend(self.callback_body(owner, callback, repeat)?);
             }
         }
@@ -1887,8 +1927,8 @@ impl<'a> Generator<'a> {
                 let mut fallback = self.callback_fallback(callback)?;
                 if pure
                     && params.is_empty()
-                    && callback.attribute("xr.cache_callback_default") == Some("true")
-                    && let Some(result) = children(callback, "xr.return").next()
+                    && callback.cache_callback_default()
+                    && let Some(result) = callback.children_of(OperationKind::Return).next()
                 {
                     let cache = callback_method("default_cache", owner, name);
                     let ty = host_ty(&value_type(self.operand(result, 0)?)?);
@@ -1907,7 +1947,8 @@ impl<'a> Generator<'a> {
                     quote!(self.__state.#field.set(callback);),
                 )
             };
-            let inline = (callback.attribute("xr.inline_callback_default") == Some("true"))
+            let inline = callback
+                .inline_callback_default()
                 .then(|| quote!(#[inline(always)]));
             methods.extend(quote! {
                 fn #setter(&self, callback: #handle) { #install }
@@ -1922,7 +1963,8 @@ impl<'a> Generator<'a> {
             let mut registrations = TokenStream::new();
             for &window in &self.secondary_windows {
                 let key = element_key(window)?;
-                let child = children(window, "xr.instance")
+                let child = window
+                    .children_of(OperationKind::Instance)
                     .next()
                     .ok_or("missing secondary window component")?;
                 let child = instance_field(element_key(child)?);
@@ -1980,11 +2022,13 @@ impl<'a> Generator<'a> {
             defaults.extend(quote! {
                 __window: ::core::default::Default::default(),
             });
-            let close = if let Some(handler) = children(root, "xr.handler")
+            let close = if let Some(handler) = root
+                .children_of(OperationKind::Handler)
                 .find(|handler| handler.attr("name") == Ok("close-requested"))
             {
                 let statements = self.statements(handler)?;
-                let result = children(handler, "xr.return")
+                let result = handler
+                    .children_of(OperationKind::Return)
                     .next()
                     .ok_or("missing close-requested result")?;
                 let value = self.expr(self.operand(result, 0)?)?;
@@ -1994,7 +2038,8 @@ impl<'a> Generator<'a> {
             };
             let application_state_event =
                 self.typed_event(root, "application-state-changed", &quote!(__xr_state))?;
-            let gamepad = if let Some(handler) = children(root, "xr.handler")
+            let gamepad = if let Some(handler) = root
+                .children_of(OperationKind::Handler)
                 .find(|handler| handler.attr("name") == Ok(GAMEPAD_CHANGED))
             {
                 let parameters: Vec<_> = handler
@@ -2063,7 +2108,7 @@ impl<'a> Generator<'a> {
         };
 
         let groups = button_group_members(root);
-        let exported_scene = children(component, "xr.property")
+        let exported_scene = component.children_of(OperationKind::Property)
             .find(|property| property.attribute("name") == Some("scene")
                 && property.attribute("visibility") != Some("private"))
             .map(|property| self.operand(property, 0).and_then(value_type))

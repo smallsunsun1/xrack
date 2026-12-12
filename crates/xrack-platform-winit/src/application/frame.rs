@@ -29,29 +29,20 @@ impl<C: Component> Application<C> {
             size: [f64::from(viewport.width), f64::from(viewport.height)],
             ..Default::default()
         };
-        if state.window_geometry != geometry {
-            self.component.publish_window_geometry(geometry);
+        #[cfg(target_os = "ios")]
+        let previous_insets = self.session.geometry().content_insets;
+        if self.session.publish_geometry(&self.component, geometry) {
             self.sync_base_scene();
         }
         let Some(state) = &mut self.state else {
             return false;
         };
-        state.window_geometry = geometry;
         #[cfg(target_os = "ios")]
         {
             state.ios_keyboard_occlusion = occlusion;
         }
         #[cfg(target_os = "ios")]
-        let previous_insets = state.safe_area;
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        let insets = {
-            let insets = geometry.content_insets;
-            if insets != state.safe_area {
-                state.safe_area = insets;
-                state.frame = FrameCache::default();
-            }
-            insets
-        };
+        let insets = geometry.content_insets;
         let base = self.transition.sample_shared(&self.base_scene, elapsed);
         if self.frame.layout().is_none() {
             state
@@ -77,26 +68,26 @@ impl<C: Component> Application<C> {
             .has_overscroll()
             .then(|| (base.clone(), self.input.overscroll_frame()));
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        let direction = state.system_layout_direction;
-        let prepare_base = |base| {
-            #[cfg(any(target_os = "ios", target_os = "android"))]
-            let base = inset_content(base, insets);
-            #[cfg(any(target_os = "ios", target_os = "android"))]
-            let base = xrack_layout::apply_system_layout_direction(base, direction);
-            base
+        self.session
+            .set_layout_direction(state.system_layout_direction);
+        let prepare = |component: &C,
+                       session: &mut WindowSession,
+                       state: &mut WindowState,
+                       base,
+                       input: &Interaction| {
+            session.prepare_component(
+                component,
+                base,
+                input,
+                state.renderer.text.typography_revision(),
+                |base, viewport, previous| {
+                    state
+                        .renderer
+                        .prepare_scene_recycling(component, base, viewport, input, previous)
+                },
+            )
         };
-        let mut frame =
-            state
-                .frame
-                .prepare_reusing(base, viewport, &self.input, |base, previous| {
-                    state.renderer.prepare_scene_recycling(
-                        &self.component,
-                        prepare_base(base),
-                        viewport,
-                        &self.input,
-                        previous,
-                    )
-                });
+        let mut frame = prepare(&self.component, &mut self.session, state, base, &self.input);
         let (mut scene, mut layout) = frame.parts();
         #[cfg(target_os = "ios")]
         if let Some(base) = floating_base {
@@ -110,18 +101,7 @@ impl<C: Component> Application<C> {
                 .input
                 .avoid_floating_keyboard(scene, layout, floating_keyboard, caret)
             {
-                frame =
-                    state
-                        .frame
-                        .prepare_reusing(base, viewport, &self.input, |base, previous| {
-                            state.renderer.prepare_scene_recycling(
-                                &self.component,
-                                prepare_base(base),
-                                viewport,
-                                &self.input,
-                                previous,
-                            )
-                        });
+                frame = prepare(&self.component, &mut self.session, state, base, &self.input);
                 (scene, layout) = frame.parts();
             }
         }
@@ -149,17 +129,7 @@ impl<C: Component> Application<C> {
         if let Some(base) = resized_base
             && self.input.reveal_focused_editor(scene, layout)
         {
-            frame = state
-                .frame
-                .prepare_reusing(base, viewport, &self.input, |base, previous| {
-                    state.renderer.prepare_scene_recycling(
-                        &self.component,
-                        prepare_base(base),
-                        viewport,
-                        &self.input,
-                        previous,
-                    )
-                });
+            frame = prepare(&self.component, &mut self.session, state, base, &self.input);
             (scene, layout) = frame.parts();
         }
         #[cfg(target_os = "ios")]
@@ -186,17 +156,7 @@ impl<C: Component> Application<C> {
             let Some(state) = self.state.as_mut() else {
                 return false;
             };
-            frame = state
-                .frame
-                .prepare_reusing(base, viewport, &self.input, |base, previous| {
-                    state.renderer.prepare_scene_recycling(
-                        &self.component,
-                        prepare_base(base),
-                        viewport,
-                        &self.input,
-                        previous,
-                    )
-                });
+            frame = prepare(&self.component, &mut self.session, state, base, &self.input);
             (scene, layout) = frame.parts();
             self.input.reconcile_frame(&frame, native_editor.as_ref());
         }
@@ -212,7 +172,7 @@ impl<C: Component> Application<C> {
             })
             .map(|event| (self.frame.scene().clone(), event));
         if self.scroll_requests.is_empty() {
-            self.viewport_observers.sync_frame(&frame);
+            self.session.observers.sync_frame(&frame);
         }
         if let Some(state) = &self.state {
             self.web_views
@@ -267,7 +227,7 @@ impl<C: Component> Application<C> {
         state.system_layout_direction = appearance.layout_direction;
         let layout_changed = direction_changed && self.base_scene.layout_direction().is_none();
         if layout_changed {
-            state.frame = FrameCache::default();
+            self.session.invalidate_geometry();
         }
         self.update_system_appearance(appearance.scheme, Some(appearance.increased_contrast));
         if layout_changed && self.frame.layout().is_some() {
@@ -295,7 +255,7 @@ impl<C: Component> Application<C> {
             || weight_changed
             || direction_changed && self.base_scene.layout_direction().is_none();
         if layout_changed {
-            state.frame = FrameCache::default();
+            self.session.invalidate_geometry();
         }
         let motion_changed = self.set_reduce_motion(appearance.reduce_motion);
         self.update_system_appearance(appearance.color_scheme, Some(appearance.increased_contrast));
@@ -362,7 +322,7 @@ impl<C: Component> Application<C> {
             let scale_changed = state.renderer.set_text_scale(ios::text_scale());
             let weight_changed = state.renderer.set_system_bold_text(ios::bold_text());
             if scale_changed || weight_changed {
-                state.frame = FrameCache::default();
+                self.session.invalidate_geometry();
                 true
             } else {
                 false

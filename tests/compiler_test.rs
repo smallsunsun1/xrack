@@ -50,6 +50,8 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
         Some(&MobileBindings::Swift),
     )?;
     let swift = fs::read_to_string(output.join("XRackUI.swift"))?;
+    assert!(swift.contains("expectedInterface: XRackUI.hostInterface"));
+    assert!(swift.contains("private static let hostInterface = "));
     assert!(swift.contains("public func getCount() throws -> Swift.Int64"));
     assert!(!swift.contains("func setCount("));
     assert!(swift.contains("getGutter() throws -> XRackLength"));
@@ -68,6 +70,8 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
     pack_runtime_bundle_with_bindings(&entry, None, &output, None, None, Some(&kotlin))?;
     let source = fs::read_to_string(output.join("XRackUI.kt"))?;
     assert!(source.contains("package dev.xrack.testing"));
+    assert!(source.contains("restoring, XRackUI.hostInterface)"));
+    assert!(source.contains("private val hostInterface = buildString"));
     assert!(source.contains("public fun getCount(): kotlin.Long"));
     assert!(!source.contains("fun setCount("));
     assert!(source.contains("getGutter(): dev.xrack.platform.XRackLength"));
@@ -6307,6 +6311,63 @@ fn close_tab_properties_and_event_payload_have_verified_types() {
 }
 
 #[test]
+fn tab_reselection_and_scroll_to_top_have_verified_signatures() {
+    let source = r#"
+        export component App inherits Window {
+            out property <int> revisited: -1;
+            tabs := TabBar {
+                TabButton { text: "Feed"; }
+                tab-reselected(index) => {
+                    root.revisited = index;
+                    root.scroll-to-top();
+                }
+            }
+        }
+    "#;
+    let compiled = compile(source, "reselect.xr").unwrap();
+    let tokens = compiled.rust.to_string();
+    assert!(tokens.contains("ReselectTab") && tokens.contains("ScrollToTop"));
+    for (old, new, expected) in [
+        (
+            "tab-reselected(index)",
+            "tab-reselected(index, value)",
+            "one int parameter",
+        ),
+        (
+            "root.scroll-to-top()",
+            "root.scroll-to-top(1)",
+            "takes no arguments",
+        ),
+    ] {
+        let error = compile(&source.replace(old, new), "reselect.xr")
+            .err()
+            .unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
+    let invalid = source
+        .replace("TabBar", "SwipeView")
+        .replace("TabButton { text: \"Feed\"; }", "SwipePage {}");
+    assert!(analyze(&invalid).is_err());
+    let pure = "component App inherits Window { pure callback check() -> int; check() => { root.scroll-to-top(); 1 } }";
+    assert!(analyze(pure).unwrap_err().contains("pure callback"));
+    let input = lower(source, "reselect.xr");
+    assert!(
+        mlir::process(&input.replace("scroll-to-top", "scroll-to-nowhere"))
+            .unwrap_err()
+            .contains("invalid window command")
+    );
+    let close = lower(
+        &source.replace("tab-reselected(index)", "tab-close-requested(index, value)"),
+        "close.xr",
+    );
+    assert!(
+        mlir::process(&close.replace("tab-close-requested", "tab-reselected"))
+            .unwrap_err()
+            .contains("tab-reselected(int)")
+    );
+}
+
+#[test]
 fn reorderable_tabs_require_a_writable_list_and_typed_move_event() {
     let source = r#"
         export component App inherits Window {
@@ -10165,6 +10226,57 @@ fn swipe_transition_duration_is_verified_in_source_and_mlir() {
         error.contains("transition-duration requires an integer"),
         "{error}"
     );
+}
+
+#[test]
+fn conditional_mobile_commands_require_an_effectful_enclosing_scope() {
+    let source = r#"
+        export component App inherits Window {
+            in property <bool> ready: true;
+            nav := StackView { home := StackPage {} detail := StackPage {} }
+            chime := SoundEffect { source: "click.wav"; }
+            picker := FileDialog { mode: open-files; }
+            tap := Button {
+                popover := PopupWindow {}
+                clicked => { if root.ready { nav.push("detail"); } }
+            }
+            callback run();
+            run => { for step in 1 { if root.ready { COMMAND } } }
+        }
+    "#;
+    for (command, operation, error) in [
+        (
+            "nav.pop();",
+            "xr.navigate",
+            "stack navigation is not allowed",
+        ),
+        (
+            "chime.play();",
+            "xr.media_command",
+            "media commands require",
+        ),
+        (
+            "popover.show();",
+            "xr.popup_command",
+            "popup commands are not allowed",
+        ),
+        (
+            "picker.open();",
+            "xr.native_dialog_open",
+            "native dialogs cannot be opened",
+        ),
+    ] {
+        let sample = source.replace("COMMAND", command);
+        let raw = lower(&sample, "nested-mobile.xr");
+        let compiled = compile(&sample, "nested-mobile.xr").unwrap();
+        assert!(compiled.mlir.contains(operation), "{command}");
+        let pure = raw.replace("name = \"run\"", "name = \"run\", pure = \"true\"");
+        let diagnostic = mlir::process(&pure).unwrap_err();
+        assert!(diagnostic.contains(error), "{command}: {diagnostic}");
+        if command == "picker.open();" {
+            assert!(mlir::process(&raw.replace(operation, "xr.file_dialog_open")).is_ok());
+        }
+    }
 }
 
 #[test]

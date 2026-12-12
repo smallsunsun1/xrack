@@ -11,6 +11,7 @@ use xrack_assets::{
     ImageFormat, MAX_ASSET_BYTES, color_lut_size, image_size, parse_path, validate_image_size,
     vector_bounds, vector_segments,
 };
+use xrack_mlir::OperationKind;
 use xrack_syntax::{builtins::ItemKind, texture_source::TextureMipmaps};
 
 pub(crate) use xrack_assets::files::{asset_path, local_path, read_asset};
@@ -80,7 +81,7 @@ pub fn resolve_assets(
     let mut texture_files = BTreeMap::<(PathBuf, TextureMipmaps), TextureAsset3D>::new();
     let mut cube_files = BTreeMap::<([PathBuf; 6], TextureMipmaps), TextureAsset3D>::new();
     let mut visit = |op: OperationRef<'_>| {
-        if op.name() == "xr.image_url" {
+        if op.kind() == OperationKind::ImageUrl {
             let url = op.attr("value")?;
             if url.is_empty() || assets.images.contains_key(url) {
                 return Ok(());
@@ -95,7 +96,7 @@ pub fn resolve_assets(
             })?;
             assets.inputs.insert(path);
             assets.images.insert(url.to_owned(), image);
-        } else if let Some(options) = MeshImportOptions::from_operation(op.name()) {
+        } else if let Some(options) = MeshImportOptions::from_operation_kind(op.kind()) {
             let url = op.attr("value")?;
             let key = mesh_resource_key(url, options);
             if let std::collections::btree_map::Entry::Vacant(entry) =
@@ -148,7 +149,7 @@ pub fn resolve_assets(
                 };
                 entry.insert(mesh);
             }
-        } else if op.name() == "xr.instance_table_url" {
+        } else if op.kind() == OperationKind::InstanceTableUrl {
             let url = op.attr("value")?;
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 assets.scene.instance_tables.entry(url.to_owned())
@@ -187,7 +188,7 @@ pub fn resolve_assets(
                 assets.inputs.insert(path);
                 entry.insert(table);
             }
-        } else if op.name() == "xr.particle_shape_url" {
+        } else if op.kind() == OperationKind::ParticleShapeUrl {
             let url = op.attr("value")?;
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 assets.scene.point_clouds.entry(url.into())
@@ -215,7 +216,7 @@ pub fn resolve_assets(
                 assets.inputs.insert(path);
                 entry.insert(shape);
             }
-        } else if let Some(mipmaps) = TextureMipmaps::from_operation(op.name()) {
+        } else if let Some(mipmaps) = TextureMipmaps::from_operation_kind(op.kind()) {
             let url = op.attr("value")?;
             let key = texture_resource_key(url, mipmaps);
             if let std::collections::btree_map::Entry::Vacant(entry) =
@@ -306,8 +307,10 @@ pub fn resolve_assets(
                 entry.insert(texture);
             }
         } else if matches!(
-            op.name(),
-            "xr.shader_url" | "xr.material_shader_url" | "xr.sky_shader_url"
+            op.kind(),
+            OperationKind::ShaderUrl
+                | OperationKind::MaterialShaderUrl
+                | OperationKind::SkyShaderUrl
         ) {
             let url = op.attr("value")?;
             let path = || asset_path(base, local_path(url)?, declared.as_ref(), "WGSL shader");
@@ -319,7 +322,7 @@ pub fn resolve_assets(
                     span.line, span.column
                 )
             };
-            if op.name() == "xr.sky_shader_url" {
+            if op.kind() == OperationKind::SkyShaderUrl {
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     assets.scene.sky_shaders.entry(url.to_owned())
                 {
@@ -328,7 +331,7 @@ pub fn resolve_assets(
                     entry.insert(shader);
                     assets.inputs.insert(path);
                 }
-            } else if op.name() == "xr.material_shader_url" {
+            } else if op.kind() == OperationKind::MaterialShaderUrl {
                 let key = xrack_runtime::material_shader::resource_key(url);
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     assets.scene.material_shaders.entry(key)
@@ -347,7 +350,7 @@ pub fn resolve_assets(
                 entry.insert(shader);
                 assets.inputs.insert(path);
             }
-        } else if op.name() == "xr.environment_url" {
+        } else if op.kind() == OperationKind::EnvironmentUrl {
             let url = op.attr("value")?;
             let key = environment_resource_key(url);
             if let std::collections::btree_map::Entry::Vacant(entry) =
@@ -375,7 +378,7 @@ pub fn resolve_assets(
                 entry.insert(probe);
             }
         } else {
-            if op.name() == "xr.element"
+            if op.kind() == OperationKind::Element
                 && op.item_kind() == Some(ItemKind::SceneView3D)
                 && let Some(check) = static_lut_check(op, &filename)?
             {
@@ -455,7 +458,9 @@ struct ShaderBindingCheck<'a, 'm> {
 impl<'m> ShaderBindingCheck<'_, 'm> {
     fn operand(&self, op: OperationRef<'m>, index: usize) -> Option<OperationRef<'m>> {
         let value = op.operand(index)?.defining_operation()?;
-        if value.name() == "xr.read" && value.attribute("owner").unwrap_or("root") == "root" {
+        if value.kind() == OperationKind::Read
+            && value.attribute("owner").unwrap_or("root") == "root"
+        {
             self.initial
                 .get(value.attribute("value")?)
                 .copied()
@@ -470,7 +475,7 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
         item: OperationRef<'m>,
         field: &str,
     ) -> Result<Option<OperationRef<'m>>, String> {
-        if item.name() != "xr.make_record" {
+        if item.kind() != OperationKind::MakeRecord {
             return Ok(None);
         }
         let xrack_syntax::ast::Type::Record(name) =
@@ -492,7 +497,7 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
         uniforms: Option<OperationRef<'m>>,
         fragment: bool,
     ) -> Result<(), String> {
-        if shader.name() != "xr.shader_url" {
+        if shader.kind() != OperationKind::ShaderUrl {
             return Ok(());
         }
         let url = shader.attr("value")?;
@@ -552,7 +557,9 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
     ) -> Result<(), String> {
         use xrack_runtime::material_shader::{capture_augment_uniform_fields, resource_key};
 
-        let Some(shader) = shader.filter(|shader| shader.name() == "xr.material_shader_url") else {
+        let Some(shader) =
+            shader.filter(|shader| shader.kind() == OperationKind::MaterialShaderUrl)
+        else {
             return Ok(());
         };
         let Some(source) = self.materials.get(&resource_key(shader.attr("value")?)) else {
@@ -573,7 +580,7 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
         }
         if let Some(subpasses) = self
             .record_field(row, "subpasses")?
-            .filter(|value| value.name() == "xr.record_array")
+            .filter(|value| value.kind() == OperationKind::RecordArray)
         {
             for index in 0..subpasses.operand_count() {
                 let Some(pass) = self.operand(subpasses, index) else {
@@ -582,11 +589,13 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
                 let mode = self.record_field(pass, "material-mode")?;
                 let shader = match mode {
                     None => parent,
-                    Some(mode) if mode.name() == "xr.literal" => match mode.attribute("value") {
-                        Some("augment") => self.record_field(pass, "augment-shader")?,
-                        Some("original" | "override") => None,
-                        _ => parent,
-                    },
+                    Some(mode) if mode.kind() == OperationKind::Literal => {
+                        match mode.attribute("value") {
+                            Some("augment") => self.record_field(pass, "augment-shader")?,
+                            Some("original" | "override") => None,
+                            _ => parent,
+                        }
+                    }
                     _ => None,
                 };
                 self.augment(pass, shader)?;
@@ -596,7 +605,7 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
     }
 
     fn passes(&self, model: OperationRef<'m>) -> Result<(), String> {
-        if model.name() == "xr.record_array" {
+        if model.kind() == OperationKind::RecordArray {
             for index in 0..model.operand_count() {
                 if let Some(pass) = self.operand(model, index)
                     && let Some(shader) = self.record_field(pass, "shader")?
@@ -626,7 +635,7 @@ fn validate_shader_bindings(
     let records: BTreeMap<_, _> = module
         .operations()
         .filter_map(|op| {
-            (op.name() == "xr.record_decl")
+            (op.kind() == OperationKind::RecordDecl)
                 .then(|| Some((op.attribute("sym_name")?, op.attribute("fields")?)))
                 .flatten()
         })
@@ -637,7 +646,7 @@ fn validate_shader_bindings(
             .children()
             .filter_map(|property| {
                 let name = property.attribute("name")?;
-                if property.name() != "xr.property"
+                if property.kind() != OperationKind::Property
                     || property.attribute("mode") != Some("once")
                     || !name.starts_with("xrack-initial-value-")
                 {
@@ -654,13 +663,13 @@ fn validate_shader_bindings(
             filename,
         };
         walk(component, &mut |element| {
-            if element.name() != "xr.element" {
+            if element.kind() != OperationKind::Element {
                 return Ok(());
             }
             let binding = |name| {
-                let binding = element
-                    .children()
-                    .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))?;
+                let binding = element.children().find(|op| {
+                    op.kind() == OperationKind::Bind && op.attribute("name") == Some(name)
+                })?;
                 check.operand(binding, 0)
             };
             if let Some(shader) = binding("fragment-shader") {
@@ -678,7 +687,7 @@ fn validate_shader_bindings(
                 check.passes(passes)?;
             }
             if let Some(captures) =
-                binding("scene-captures").filter(|value| value.name() == "xr.record_array")
+                binding("scene-captures").filter(|value| value.kind() == OperationKind::RecordArray)
             {
                 for index in 0..captures.operand_count() {
                     if let Some(row) = check.operand(captures, index) {
@@ -699,7 +708,7 @@ fn static_lut_check<'m>(
     let binding = |name| {
         element
             .children()
-            .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))
+            .find(|op| op.kind() == OperationKind::Bind && op.attribute("name") == Some(name))
     };
     let definition =
         |bind: OperationRef<'m>| bind.operand(0).and_then(|value| value.defining_operation());
@@ -709,13 +718,13 @@ fn static_lut_check<'m>(
     let span = image.span();
     let source = image.source_file().unwrap_or(filename);
     let location = || format!("{source}:{}:{}", span.line, span.column);
-    if image.name() == "xr.nine_slice" {
+    if image.kind() == OperationKind::NineSlice {
         return Err(format!(
             "{}: scene-lut requires an unsliced PNG",
             location()
         ));
     }
-    if image.name() != "xr.image_url" {
+    if image.kind() != OperationKind::ImageUrl {
         return Ok(None);
     }
     let url = image.attr("value")?;
@@ -724,7 +733,7 @@ fn static_lut_check<'m>(
     }
     let size = binding("scene-lut-size")
         .and_then(definition)
-        .filter(|op| op.name() == "xr.literal")
+        .filter(|op| op.kind() == OperationKind::Literal)
         .and_then(|op| op.attribute("value"))
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(0);
@@ -800,17 +809,17 @@ fn load_sky_shader(path: &Path) -> Result<Arc<xrack_runtime::scene3d::SkyShader>
 pub fn require_scene_assets(module: &Module, scene: &SceneAssets) -> Result<(), String> {
     for op in module.operations() {
         walk(op, &mut |op| {
-            if let Some(options) = MeshImportOptions::from_operation(op.name()) {
+            if let Some(options) = MeshImportOptions::from_operation_kind(op.kind()) {
                 let url = op.attr("value")?;
                 if !scene.meshes.contains_key(&mesh_resource_key(url, options)) {
                     return Err(format!("unresolved mesh {url:?}"));
                 }
-            } else if op.name() == "xr.particle_shape_url" {
+            } else if op.kind() == OperationKind::ParticleShapeUrl {
                 let url = op.attr("value")?;
                 if !scene.point_clouds.contains_key(url) {
                     return Err(format!("unresolved particle shape {url:?}"));
                 }
-            } else if let Some(mipmaps) = TextureMipmaps::from_operation(op.name()) {
+            } else if let Some(mipmaps) = TextureMipmaps::from_operation_kind(op.kind()) {
                 let url = op.attr("value")?;
                 if !scene
                     .textures
@@ -818,12 +827,12 @@ pub fn require_scene_assets(module: &Module, scene: &SceneAssets) -> Result<(), 
                 {
                     return Err(format!("unresolved texture {url:?}"));
                 }
-            } else if op.name() == "xr.instance_table_url" {
+            } else if op.kind() == OperationKind::InstanceTableUrl {
                 let url = op.attr("value")?;
                 if !scene.instance_tables.contains_key(url) {
                     return Err(format!("unresolved instance table {url:?}"));
                 }
-            } else if op.name() == "xr.material_shader_url" {
+            } else if op.kind() == OperationKind::MaterialShaderUrl {
                 let url = op.attr("value")?;
                 if !scene
                     .material_shaders
@@ -831,17 +840,17 @@ pub fn require_scene_assets(module: &Module, scene: &SceneAssets) -> Result<(), 
                 {
                     return Err(format!("unresolved material shader {url:?}"));
                 }
-            } else if op.name() == "xr.sky_shader_url" {
+            } else if op.kind() == OperationKind::SkyShaderUrl {
                 let url = op.attr("value")?;
                 if !scene.sky_shaders.contains_key(url) {
                     return Err(format!("unresolved sky shader {url:?}"));
                 }
-            } else if op.name() == "xr.shader_url" {
+            } else if op.kind() == OperationKind::ShaderUrl {
                 let url = op.attr("value")?;
                 if !scene.effects.contains_key(url) {
                     return Err(format!("unresolved shader {url:?}"));
                 }
-            } else if op.name() == "xr.environment_url" {
+            } else if op.kind() == OperationKind::EnvironmentUrl {
                 let url = op.attr("value")?;
                 if !scene
                     .environments
@@ -890,7 +899,7 @@ fn collect_path(
     has_plan: &impl Fn(&str) -> bool,
     paths: &mut BTreeMap<String, EmbeddedPath>,
 ) -> Result<(), String> {
-    if op.name() != "xr.element" {
+    if op.kind() != OperationKind::Element {
         return Ok(());
     }
     let kind = op.require_item_kind()?;
@@ -900,19 +909,19 @@ fn collect_path(
         _ => return Ok(()),
     };
     for binding in op.children() {
-        if binding.name() != "xr.bind" || binding.attr("name")? != property {
+        if binding.kind() != OperationKind::Bind || binding.attr("name")? != property {
             continue;
         }
         let Some(literal) = binding
             .operand(0)
             .and_then(|value| value.defining_operation())
-            .filter(|literal| literal.name() == "xr.literal")
+            .filter(|literal| literal.kind() == OperationKind::Literal)
         else {
             continue;
         };
         let commands: String =
             serde_json::from_str(literal.attr("value")?).map_err(|error| error.to_string())?;
-        let planned = use_visual_plan && binding.attribute("xr.precompiled_path") == Some("true");
+        let planned = use_visual_plan && binding.has_precompiled_path();
         if paths.contains_key(&commands) || planned && has_plan(&commands) {
             continue;
         }
@@ -949,7 +958,10 @@ fn resolve_fonts_at(
 ) -> Result<(Vec<Vec<u8>>, BTreeSet<PathBuf>), String> {
     let mut fonts = Vec::new();
     let mut seen_fonts = BTreeSet::new();
-    for op in module.operations().filter(|op| op.name() == "xr.font") {
+    for op in module
+        .operations()
+        .filter(|op| op.kind() == OperationKind::Font)
+    {
         let url = op.attr("path")?;
         let span = op.span();
         let source = op.source_file().unwrap_or(filename);

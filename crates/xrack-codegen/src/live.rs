@@ -1,17 +1,18 @@
 //! Generate the host-facing Rust API for development-mode components.
 
-use crate::{Type, children, host_ty, ident, rust_name};
+use crate::{Type, host_ty, ident, rust_name};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
+use xrack_mlir::OperationKind;
 use xrack_mlir::{Module, OperationRef};
 
 pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<TokenStream, String> {
     module.verify()?;
+    let interface = xrack_mlir::host_interface(module)?.to_string();
     let mut output = TokenStream::new();
-    for component in module
-        .operations()
-        .filter(|op| op.name() == "xr.component" && op.attribute("exported") == Some("true"))
-    {
+    for component in module.operations().filter(|op| {
+        op.kind() == OperationKind::Component && op.attribute("exported") == Some("true")
+    }) {
         let name = component.attr("sym_name")?;
         if component.attribute("global") == Some("true") {
             return Err(format!(
@@ -27,16 +28,13 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             quote!(::xrack_preview::open_live(#filename, #name))
         };
         let mut methods = TokenStream::new();
-        for property in children(component, "xr.property") {
+        for property in component.children_of(OperationKind::Property) {
             let visibility = property.attr("visibility")?;
             if visibility != "private" {
-                methods.extend(property_methods(
-                    property,
-                    matches!(visibility, "in" | "in-out"),
-                )?);
+                methods.extend(property_methods(property, property.host_writable())?);
             }
         }
-        for callback in children(component, "xr.callback") {
+        for callback in component.children_of(OperationKind::Callback) {
             methods.extend(callback_methods(callback)?);
         }
         output.extend(quote! {
@@ -57,7 +55,10 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             #[allow(dead_code, clippy::clone_on_copy)]
             impl #rust_name {
                 pub fn try_new() -> ::core::result::Result<Self, ::std::string::String> {
-                    (#open).map(Self)
+                    let live: ::xrack_preview::LiveComponent<Self> = (#open)?;
+                    live.component().current().check_host_interface(#interface)
+                        .map_err(|error| error.to_string())?;
+                    ::core::result::Result::Ok(Self(live))
                 }
 
                 pub fn new() -> Self {
@@ -319,7 +320,8 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
     let args: Vec<_> = (0..parameters.len())
         .map(|index| format_ident!("arg{index}"))
         .collect();
-    let result = children(callback, "xr.return")
+    let result = callback
+        .children_of(OperationKind::Return)
         .next()
         .map(operand_type)
         .transpose()?;

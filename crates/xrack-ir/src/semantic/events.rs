@@ -96,7 +96,8 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
             ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
         ) && event == "value-selected"
         || builtins::item_navigation_move_event(kind) == Some(event)
-        || matches!(kind, ItemKind::TabBar | ItemKind::TabWidget) && event == "tab-close-requested"
+        || matches!(kind, ItemKind::TabBar | ItemKind::TabWidget)
+            && matches!(event, "tab-close-requested" | "tab-reselected")
         || matches!(
             kind,
             ItemKind::TabWidget

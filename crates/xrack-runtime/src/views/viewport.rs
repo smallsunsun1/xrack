@@ -616,11 +616,7 @@ impl ViewportHandle {
     }
 
     pub fn request(&self, action: ScrollAction) {
-        ACTIVE.with(|active| {
-            if let Some(requests) = &*active.borrow() {
-                requests.0.borrow_mut().push((self.downgrade(), action));
-            }
-        });
+        ScrollRequests::push(QueuedScrollRequest::Viewport(self.downgrade(), action));
     }
 }
 
@@ -629,9 +625,26 @@ pub struct ScrollRequest {
     pub action: ScrollAction,
 }
 
+pub enum QueuedScrollRequest {
+    Viewport(ViewportTarget, ScrollAction),
+    ToTop,
+}
+
+impl QueuedScrollRequest {
+    pub fn resolve_viewport(self) -> Option<ScrollRequest> {
+        let Self::Viewport(target, action) = self else {
+            return None;
+        };
+        Some(ScrollRequest {
+            target: target.resolve()?,
+            action,
+        })
+    }
+}
+
 /// Commands are resolved against the window's newly prepared scene.
 #[derive(Clone, Default)]
-pub struct ScrollRequests(Rc<RefCell<Vec<(ViewportTarget, ScrollAction)>>>);
+pub struct ScrollRequests(Rc<RefCell<Vec<QueuedScrollRequest>>>);
 
 thread_local! {
     static ACTIVE: RefCell<Option<ScrollRequests>> = const { RefCell::new(None) };
@@ -640,19 +653,32 @@ thread_local! {
 pub struct ScrollContext(Option<ScrollRequests>);
 
 impl ScrollRequests {
+    fn push(request: QueuedScrollRequest) {
+        ACTIVE.with(|active| {
+            if let Some(requests) = &*active.borrow() {
+                requests.0.borrow_mut().push(request);
+            }
+        });
+    }
+
+    pub fn request_top() {
+        Self::push(QueuedScrollRequest::ToTop);
+    }
+
     pub fn enter(&self) -> ScrollContext {
         ScrollContext(ACTIVE.with(|active| active.replace(Some(self.clone()))))
     }
 
-    pub fn drain(&self) -> Vec<ScrollRequest> {
+    /// Include window-wide commands, resolved by the host after layout.
+    pub fn drain_pending(&self) -> Vec<QueuedScrollRequest> {
         std::mem::take(&mut *self.0.borrow_mut())
+    }
+
+    /// Drain only concrete viewport requests. Window hosts should use drain_pending.
+    pub fn drain(&self) -> Vec<ScrollRequest> {
+        self.drain_pending()
             .into_iter()
-            .filter_map(|(target, action)| {
-                Some(ScrollRequest {
-                    target: target.resolve()?,
-                    action,
-                })
-            })
+            .filter_map(QueuedScrollRequest::resolve_viewport)
             .collect()
     }
 

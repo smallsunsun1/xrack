@@ -1,0 +1,22 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//bazel:vscode.bzl", "preview_sdk_sources")
+
+preview_sdk_sources()
+
+rust_library(
+    name = "xrack_core",
+    srcs = glob(["src/*.rs"]),
+    compile_data = ["src/texture_footprint.wgsl"],
+    crate_name = "xrack_core",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.13.0",
+    visibility = ["//visibility:public"],
+    deps = ["//crates/xrack-syntax:xrack_syntax"],
+)
+
+rust_test(
+    name = "core_test",
+    size = "small",
+    crate = ":xrack_core",
+)

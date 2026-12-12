@@ -1,3 +1,4 @@
+use crate::OperationKind;
 use crate::ffi;
 use std::{
     cell::Cell,
@@ -141,11 +142,11 @@ impl Module {
             root_to_normalize: &mut Option<OperationRef<'m>>,
         ) {
             for op in parent.children() {
-                if !matches!(op.name(), "xr.element" | "xr.instance") {
+                if !matches!(op.kind(), OperationKind::Element | OperationKind::Instance) {
                     continue;
                 }
                 let key = op.attribute("key").or_else(|| op.attribute("id"));
-                let is_root = parent.name() == "xr.component";
+                let is_root = parent.kind() == OperationKind::Component;
                 if is_root {
                     // The dialect resolves root references through the component.
                     if key != Some("root") {
@@ -160,7 +161,10 @@ impl Module {
             }
         }
 
-        for component in self.operations().filter(|op| op.name() == "xr.component") {
+        for component in self
+            .operations()
+            .filter(|op| op.kind() == OperationKind::Component)
+        {
             let mut used = BTreeSet::from(["root".to_owned()]);
             let mut missing_keys = Vec::new();
             let mut root_to_normalize = None;
@@ -182,7 +186,7 @@ impl Module {
                 self.verified.set(false);
                 let selector = op
                     .children()
-                    .find(|child| child.name() == "xr.state_select");
+                    .find(|child| child.kind() == OperationKind::StateSelect);
                 // The key and the local selector's owner are verified together.
                 // Both attributes belong to the module and are updated before it is shared.
                 unsafe {
@@ -289,7 +293,7 @@ impl Module {
         mut load: impl FnMut(OperationRef<'_>) -> Result<String, String>,
     ) -> Result<Self, String> {
         self.visit_operations(|op| {
-            if op.name() == "xr.text_file" && op.attribute("contents").is_none() {
+            if op.kind() == OperationKind::TextFile && op.attribute("contents").is_none() {
                 let contents = load(op)?;
                 // The consumed module owns the context and every text-file operation.
                 unsafe {
@@ -312,27 +316,30 @@ impl Module {
         mut map: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Self, String> {
         self.visit_operations(|op| {
-            let attribute = match op.name() {
-                "xr.font" | "xr.translation_catalog" => Some("path"),
-                "xr.image_url"
-                | "xr.mesh_url"
-                | "xr.mesh_lod_url"
-                | "xr.mesh_lightmap_url"
-                | "xr.mesh_lod_lightmap_url"
-                | "xr.instance_table_url"
-                | "xr.texture_url"
-                | "xr.texture_mip_url"
-                | "xr.shader_url"
-                | "xr.material_shader_url"
-                | "xr.sky_shader_url"
-                | "xr.environment_url"
-                | "xr.particle_shape_url" => Some("value"),
+            let attribute = match op.kind() {
+                OperationKind::Font | OperationKind::TranslationCatalog => Some("path"),
+                OperationKind::ImageUrl
+                | OperationKind::MeshUrl
+                | OperationKind::MeshLodUrl
+                | OperationKind::MeshLightmapUrl
+                | OperationKind::MeshLodLightmapUrl
+                | OperationKind::InstanceTableUrl
+                | OperationKind::TextureUrl
+                | OperationKind::TextureMipUrl
+                | OperationKind::ShaderUrl
+                | OperationKind::MaterialShaderUrl
+                | OperationKind::SkyShaderUrl
+                | OperationKind::EnvironmentUrl
+                | OperationKind::ParticleShapeUrl => Some("value"),
                 _ => None,
             };
             if let Some(attribute) = attribute {
                 let path = op.attr(attribute)?;
                 if !path.is_empty() {
-                    let mapped = if matches!(op.name(), "xr.texture_url" | "xr.texture_mip_url") {
+                    let mapped = if matches!(
+                        op.kind(),
+                        OperationKind::TextureUrl | OperationKind::TextureMipUrl
+                    ) {
                         xrack_syntax::texture_source::map_paths(path, &mut map)?
                     } else {
                         map(path)?
@@ -361,8 +368,8 @@ impl Module {
         mut map: impl FnMut(OperationRef<'_>) -> Result<String, String>,
     ) -> Result<Self, String> {
         self.visit_operations(|op| {
-            if op.name() == "xr.source_directory"
-                || (op.name() == "xr.element"
+            if op.kind() == OperationKind::SourceDirectory
+                || (op.kind() == OperationKind::Element
                     && matches!(
                         op.item_kind(),
                         Some(
@@ -533,6 +540,17 @@ impl<'m> OperationRef<'m> {
         })
     }
 
+    /// A host cannot replace formulas or values supplied by an enclosing binding.
+    pub fn host_writable(self) -> bool {
+        self.kind() == OperationKind::Property
+            && matches!(self.attribute("visibility"), Some("in" | "in-out"))
+            && !matches!(self.attribute("mode"), Some("formula" | "bound-input"))
+    }
+
+    pub fn kind(self) -> OperationKind {
+        OperationKind::parse(self.name())
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "registered operation names and parsed identifiers are UTF-8"
@@ -672,6 +690,10 @@ impl<'m> OperationRef<'m> {
 
     /// Visit immediate children in region, block and operation order. Use
     /// `regions()` when the distinction between regions matters to the caller.
+    pub fn children_of(self, kind: OperationKind) -> impl Iterator<Item = OperationRef<'m>> {
+        self.children().filter(move |op| op.kind() == kind)
+    }
+
     pub fn children(self) -> impl Iterator<Item = OperationRef<'m>> {
         self.regions()
             .flat_map(RegionRef::blocks)

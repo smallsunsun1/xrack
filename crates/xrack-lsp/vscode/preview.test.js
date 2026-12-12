@@ -7,6 +7,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { runInNewContext } = require('node:vm');
+const { createSimulationControls } = require('./media/preview-simulation');
 
 test('a stage preview uses the current draft to choose its player', () => {
     const load = Module._load;
@@ -91,6 +92,88 @@ test('exports a snapshot only after the current preview chooses a destination', 
     }
 });
 
+test('preview watches stop at changes, at the step limit and on view replacement', () => {
+    const elements = {
+        'simulation-values': { children: [], replaceChildren(...children) { this.children = children; } },
+    };
+    const document = {
+        getElementById: id => elements[id] ??= {},
+        createElement: () => ({
+            dataset: {},
+            append(...children) { this.lastElementChild = children.at(-1); },
+            setAttribute(name, value) { this[name] = value; },
+        }),
+    };
+    const commands = [];
+    let view = 101;
+    const simulation = createSimulationControls(document, command => commands.push(command), () => view);
+    const rows = elements['simulation-values'];
+    const next = elements['watch-simulation'];
+    const step = elements['step-simulation'];
+    const sample = (steps, hits = '0') => simulation.show({
+        paused: true, steps, clocks: [{ tick: String(steps), rate: 30, scale: 1 }],
+        values: [['age', String(steps)], ['hits', hits]],
+    });
+    sample(0);
+    const hits = rows.children[1];
+    assert.equal(next.hidden, true);
+    hits.onclick();
+    assert.equal(hits['aria-pressed'], 'true');
+    next.onclick();
+    assert.equal(step.disabled, true);
+    sample(0); // duplicate redraw
+    sample(1);
+    sample(2);
+    sample(3, '1');
+    assert.deepEqual(commands.map(c => c.expectedSteps), [0, 1, 2]);
+    assert.ok(commands.every(c => c.type === 'step_simulation' && c.inputView === 101));
+    assert.equal(rows.children[1], hits);
+    assert.equal(hits.lastElementChild.textContent, '1');
+    assert.equal(hits.className, 'changed');
+    assert.equal(step.disabled, false);
+    assert.equal(next.textContent, 'Next change');
+
+    next.onclick();
+    assert.equal(next.textContent, 'Stop');
+    next.onclick();
+    sample(4, '1'); // one outstanding request completes after Stop
+    assert.equal(commands.length, 4);
+    next.onclick();
+    for (let n = 5; n <= 124; ++n) sample(n, '1');
+    assert.equal(commands.length, 124);
+    assert.match(elements['watch-result'].textContent, /hits unchanged after 120/);
+    assert.equal(step.disabled, false);
+    next.onclick();
+    simulation.show({ paused: true, steps: 125, clocks: [], values: [] });
+    assert.equal(commands.length, 125);
+    assert.equal(next.hidden, true);
+    sample(126);
+    rows.children[0].onclick();
+    next.onclick();
+    view = 102;
+    sample(127);
+    assert.equal(commands.length, 126);
+    assert.equal(next.hidden, true);
+    rows.children[1].onclick();
+    next.onclick();
+    sample(0);
+    assert.equal(next.hidden, true);
+    assert.equal(commands.length, 127);
+    rows.children[1].onclick();
+    next.onclick();
+    simulation.show({ paused: false });
+    assert.equal(rows.children.length, 0);
+    assert.equal(next.hidden, true);
+    assert.equal(step.hidden, true);
+    sample(0);
+    rows.children[0].onclick();
+    next.onclick();
+    simulation.cancel();
+    sample(1);
+    assert.equal(next.textContent, 'Next change');
+    assert.equal(commands.length, 129);
+});
+
 test('keeps the activated frame interactive when a newer edit fails', { timeout: 5000 }, async () => {
     const events = new EventEmitter();
     const messages = [];
@@ -139,6 +222,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
     };
     const nodeReference = '@xrack-node/0000000000000001/0000000000000002/mesh';
     let instanceRow = 2;
+    const clockActions = [];
+    const simulation = { paused: false, steps: 0, clocks: [], values: [] };
     class PreviewProcess {
         alive = true;
 
@@ -163,7 +248,16 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     events.emit('previewInput', message);
                     return {};
                 case 'select_window':
-                    return { image: 'selected-window', size: [140, 80], window: message.window };
+                    return { image: 'selected-window', size: [140, 80], window: message.window, simulation };
+                case 'pause_simulation':
+                case 'step_simulation':
+                    clockActions.push(message.type);
+                    simulation.paused = message.paused ?? simulation.paused;
+                    if (message.type === 'step_simulation') simulation.steps++;
+                    return {
+                        image: 'clock-' + clockActions.length, size: [140, 80],
+                        simulation: { ...simulation, values: [['hits', String(simulation.steps)]] },
+                    };
                 case 'scale':
                     if (message.scale === 3) return { image: 'resized', size: [140, 80] };
                     instanceRow = 6;
@@ -298,6 +392,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     else events.emit('incoming', message);
                 },
             }),
+            createSimulationControls,
             document: { addEventListener() {}, getElementById: id => elements[id] ?? { addEventListener() {} } },
             navigator: { platform: 'MacIntel' },
             ResizeObserver: class { observe() {} },
@@ -576,6 +671,26 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         events.emit('incoming', { type: 'click', inputView: resized.inputView, x: 90, y: 16 });
         assert.equal(inputs.filter(input => input.x === 90).length, 0);
 
+        // A stale window, an invalid flag and a step during live playback cannot move the clock.
+        const inputView = rootWindow.inputView;
+        events.emit('incoming', { type: 'pause_simulation', inputView: childWindow.inputView, paused: true });
+        events.emit('incoming', { type: 'pause_simulation', inputView, paused: 'true' });
+        events.emit('incoming', { type: 'step_simulation', inputView });
+        events.emit('incoming', { type: 'pause_simulation', inputView, paused: true });
+        assert.equal((await waitForImage('clock-1')).simulation.paused, true);
+        events.emit('incoming', { type: 'step_simulation', inputView });
+        // A watch started on the old image must not skip another step.
+        events.emit('incoming', { type: 'step_simulation', inputView, expectedSteps: 0 });
+        events.emit('incoming', { type: 'step_simulation', inputView, expectedSteps: 1 });
+        const secondStep = await waitForImage('clock-3');
+        assert.deepEqual(secondStep.simulation.values, [['hits', '2']]);
+        assert.equal(secondStep.simulation.steps, 2);
+        events.emit('incoming', { type: 'pause_simulation', inputView, paused: false });
+        assert.equal((await waitForImage('clock-4')).simulation.paused, false);
+        assert.deepEqual(clockActions, [
+            'pause_simulation', 'step_simulation', 'step_simulation', 'pause_simulation',
+        ]);
+
         const closed = once(events, 'Preview window closed');
         events.emit('incoming', { type: 'click', inputView: rootWindow.inputView, x: 12, y: 16 });
         assert.equal((await closed)[0].windowClosed, true);
@@ -807,6 +922,8 @@ test('transfers game files through the preview file picker and guards stale or d
             postMessage(message) {
                 if (message.image) events.emit('frame', message);
                 if (message.gameFileBusy === false) events.emit('done');
+                if (message.error) events.emit('rejectedDraft', message.error);
+                if (!message.image && 'keepGame' in message) events.emit('keep', message.keepGame);
             },
         },
         onDidDispose: on('dispose'),
@@ -815,6 +932,8 @@ test('transfers game files through the preview file picker and guards stale or d
     let defer = false;
     let calls = 0;
     let saveLoads = 0;
+    let keepRequested = false;
+    let rejectDraft = false;
     let stageLoads = 0;
     let stageSaves = 0;
     let deferStageSave = false;
@@ -863,6 +982,8 @@ test('transfers game files through the preview file picker and guards stale or d
         request(message) {
             switch (message.type) {
                 case 'load':
+                    keepRequested = message.keep_game === true;
+                    if (keepRequested && rejectDraft) return { error: 'Invalid game checkpoint' };
                     component = message.component ?? 'Replay';
                     return { image: 'live', size: [120, 80], component, components: ['Replay', 'Other', 'Save', 'Stage'], inputs: [] };
                 case 'activate':
@@ -970,6 +1091,35 @@ test('transfers game files through the preview file picker and guards stale or d
         assert.equal(saveFrame.replayFiles, null);
         assert.deepEqual(saveFrame.gameSaveFiles, { load: true, save: true });
         await new Promise(resolve => setImmediate(resolve));
+        assert.equal(saveFrame.keepGame, false);
+        assert.match(panel.webview.html, /id="keep-game"/);
+        const toggles = [];
+        events.on('keep', enabled => toggles.push(enabled));
+        const toggle = (frame, enabled) => events.emit('incoming', {
+            type: 'keep_game', inputView: frame.inputView, enabled,
+        });
+        toggle({ inputView: saveFrame.inputView + 1 }, true);
+        toggle(saveFrame, 'true');
+        assert.deepEqual(toggles, []);
+        toggle(saveFrame, true);
+        assert.deepEqual(toggles, [true]);
+        const reloaded = once(events, 'frame');
+        events.emit('edit', { document, contentChanges: [{}] });
+        const [kept] = await reloaded;
+        assert(keepRequested && kept.keepGame);
+        rejectDraft = true;
+        const rejected = once(events, 'rejectedDraft');
+        events.emit('edit', { document, contentChanges: [{}] });
+        assert.deepEqual(await rejected, ['Invalid game checkpoint']);
+        await new Promise(resolve => setImmediate(resolve));
+        const retry = once(events, 'frame');
+        toggle(kept, false);
+        const [fresh] = await retry;
+        assert.equal(keepRequested, false);
+        assert.equal(fresh.keepGame, false);
+        assert.deepEqual(toggles, [true, false]);
+        rejectDraft = false;
+        await new Promise(resolve => setImmediate(resolve));
         await transfer('open_game_save_file');
         assert.equal(saveLoads, 1);
         await transfer('write_game_save_file');
@@ -980,6 +1130,8 @@ test('transfers game files through the preview file picker and guards stale or d
         events.emit('incoming', { type: 'select', component: 'Stage' });
         const [stageFrame] = await switchedToStage;
         assert.equal(stageFrame.gameSaveFiles, null);
+        assert.equal(stageFrame.keepGame, null);
+        assert.equal(keepRequested, false);
         assert.deepEqual(stageFrame.stageFiles, { load: true, save: true });
         await new Promise(resolve => setImmediate(resolve));
         events.emit('incoming', { type: 'load_stage', contents: 'raw webview input' });

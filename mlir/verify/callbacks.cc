@@ -76,6 +76,12 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
             return arg && arg->getString("ty") == "int" && arg->getString("name");
           }))
         return handler.emitOpError("requires current-cell-changed(int, int) on a table");
+    } else if (handler.getName() == "tab-reselected") {
+      auto *index = args->size() == 1 ? args->front().getAsObject() : nullptr;
+      if ((kind != ItemKind::TabBar && kind != ItemKind::TabWidget) ||
+          !index || index->getString("ty") != "int" || !index->getString("name") ||
+          !results.empty())
+        return handler.emitOpError("requires tab-reselected(int) on a tab container");
     } else if (handler.getName() == "tab-close-requested") {
       if ((kind != ItemKind::TabBar && kind != ItemKind::TabWidget) ||
           args->size() != 2 || !results.empty())
@@ -470,6 +476,7 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
         !((kind == ItemKind::Tumbler || kind == ItemKind::PathView) &&
           handler.getName() == "value-selected") &&
         handler.getName() != "tab-close-requested" &&
+        handler.getName() != "tab-reselected" &&
         handler.getName() != "tab-moved" && handler.getName() != "page-moved" &&
         handler.getName() != "row-moved" &&
         handler.getName() != "current-cell-changed" &&

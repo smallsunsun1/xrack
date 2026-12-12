@@ -262,6 +262,12 @@ impl Instance {
             {
                 instance.activate_radio_option(element, node, input)
             }
+            ControlAction::ReselectTab(index)
+                if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget)
+                    && element.handlers.contains_key("tab-reselected") =>
+            {
+                instance.select_group(element, node, index, input)
+            }
             ControlAction::Select(index)
                 if matches!(
                     node.kind,
