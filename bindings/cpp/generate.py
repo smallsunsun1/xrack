@@ -13,6 +13,8 @@ SCALARS = {
     "int": "int64_t",
     "float": "double",
     "string": "std::string",
+    "point2d": "xrack::Point2D",
+    "point3d": "xrack::Point3D",
     "length": "xrack::Length",
     "color": "xrack::Color",
 }
@@ -218,14 +220,21 @@ class Generator:
             signature_args = "".join(f", {arg}" for arg in args)
             params = ", ".join(f"const {arg}& arg{i}" for i, arg in enumerate(args))
             values = "".join(f", arg{i}" for i in range(len(args)))
-            names.extend([f"on_{base}", f"invoke_{base}"])
+            names.append(f"invoke_{base}")
+            lines.extend(
+                [
+                    f"    {result} invoke_{base}({params}) {{",
+                    f"        return component_.invoke<{result}>({q(callback)}{values});",
+                    "    }",
+                ]
+            )
+            if spec.get("method"):
+                continue
+            names.append(f"on_{base}")
             lines.extend(
                 [
                     f"    void on_{base}(std::function<{result}({signature})> fn) {{",
                     f"        component_.on<{result}{signature_args}>({q(callback)}, std::move(fn));",
-                    "    }",
-                    f"    {result} invoke_{base}({params}) {{",
-                    f"        return component_.invoke<{result}>({q(callback)}{values});",
                     "    }",
                 ]
             )
@@ -238,6 +247,17 @@ class Generator:
                         "    }",
                     ]
                 )
+        for signal, spec in info.get("signals", {}).items():
+            method = f"connect_{name(signal)}"
+            names.append(method)
+            args = ", ".join(self.type(item["ty"]) for item in spec["parameters"])
+            lines.extend(
+                [
+                    f"    [[nodiscard]] xrack::Connection {method}(std::function<void({args})> fn) {{",
+                    f"        return component_.connect<{args}>({q(signal)}, std::move(fn));",
+                    "    }",
+                ]
+            )
         check_names(names)
         return [*lines, "private:", "    xrack::Component component_;", "};"]
 

@@ -47,6 +47,27 @@ pub(super) fn number(expr: &[Token<'_>]) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
+pub(super) fn coordinate(part: &[Token<'_>], pixels: bool) -> Option<f64> {
+    Some(if pixels {
+        let (last, prefix) = part.split_last()?;
+        if last.text == "px" {
+            number(prefix)?
+        } else {
+            let value = last.text.strip_suffix("px")?.parse::<f64>().ok()?;
+            if !value.is_finite() {
+                return None;
+            }
+            match prefix {
+                [] => value,
+                [minus] if minus.text == "-" => -value,
+                _ => return None,
+            }
+        }
+    } else {
+        number(part)?
+    })
+}
+
 impl<'a> Document<'a> {
     pub(super) fn expression(&self, open: usize, name: &str) -> Option<(usize, usize)> {
         let start = literal_field_value(&self.tokens, open, name)?;
@@ -86,9 +107,26 @@ impl<'a> Document<'a> {
         fields: &[&str],
         parse: impl Fn(&str, &[Token<'_>]) -> Option<Value>,
     ) -> Option<Value> {
+        let open = literal_field_value(&self.tokens, body, key)?;
+        let close = self.tokens[open..].iter().position(|t| t.text == ";")? + open;
+        self.inline_table(&self.tokens[open..close], kind, fields, parse)
+    }
+
+    // The same literal list can be a field inside another record. Require
+    // the closing bracket to end this exact expression, even for nested lists.
+    pub(super) fn inline_table(
+        &self,
+        expr: &[Token<'_>],
+        kind: &str,
+        fields: &[&str],
+        parse: impl Fn(&str, &[Token<'_>]) -> Option<Value>,
+    ) -> Option<Value> {
         let tokens = &self.tokens;
-        let open = literal_field_value(tokens, body, key)?;
-        if tokens.get(open)?.text != "[" {
+        let start = expr.first()?.range.start;
+        let open = tokens
+            .binary_search_by_key(&start, |t| t.range.start)
+            .ok()?;
+        if open == 0 || tokens.get(open)?.text != "[" {
             return None;
         }
         let mut i = open + 1;
@@ -136,7 +174,7 @@ impl<'a> Document<'a> {
             };
             rows.push(json!({"range":self.source.range(start,end),"comma":comma,"fields":values}));
         }
-        if tokens.get(i + 1)?.text != ";" {
+        if i + 1 != open + expr.len() {
             return None;
         }
         let close = tokens[i].range.start;

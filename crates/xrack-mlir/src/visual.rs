@@ -1618,10 +1618,15 @@ impl<'m> AnimationRef<'m> {
 #[derive(Clone)]
 pub enum StackRead {
     CurrentPage,
+    CurrentArgument,
     RoutePath,
+    RouteArguments,
     Depth,
     CanGoBack,
     PageActive(String),
+    PageArgument(String),
+    PageEntries(String),
+    PageEntryIndex(String),
     PageIndex(String),
 }
 
@@ -1639,10 +1644,15 @@ impl StackRead {
         };
         Ok(match op.attr("value")? {
             "current-page" => Self::CurrentPage,
+            "current-argument" => Self::CurrentArgument,
             "route-path" => Self::RoutePath,
+            "route-arguments" => Self::RouteArguments,
             "depth" => Self::Depth,
             "can-go-back" => Self::CanGoBack,
             "active" => Self::PageActive(route()?),
+            "argument" => Self::PageArgument(route()?),
+            "entries" => Self::PageEntries(route()?),
+            "entry-index" => Self::PageEntryIndex(route()?),
             "stack-index" => Self::PageIndex(route()?),
             name => return Err(format!("unknown stack property {name}")),
         })

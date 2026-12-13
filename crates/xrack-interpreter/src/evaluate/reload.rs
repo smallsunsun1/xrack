@@ -102,10 +102,17 @@ impl Instance {
         Ok(())
     }
 
-    pub(crate) fn reloaded_instance(&self, program: &Program) -> Result<Instance> {
+    pub(crate) fn reloaded_instance(
+        &self,
+        program: &Program,
+        host: Option<&xrack_mlir::HostInterface>,
+    ) -> Result<Instance> {
         // The host contract includes method and signal kinds, callback purity,
         // property access and all reachable payload schemas.
-        if !self
+        if let Some(host) = host {
+            host.check_live_component(&program.interface, self.component_name())
+                .map_err(Error::Invalid)?;
+        } else if !self
             .program()
             .interface
             .compatible_component(&program.interface, self.component_name())
@@ -117,6 +124,15 @@ impl Instance {
         }
         let next = program.create(&self.0.name)?;
         for (member, _, value) in self.reload_root_values() {
+            if host.is_some()
+                && !self.host_interface().compatible_property(
+                    &program.interface,
+                    self.component_name(),
+                    &member.name,
+                )
+            {
+                continue;
+            }
             next.set(&member.name, value)?;
         }
         // Remember explicit starts and stops, including completion of a named

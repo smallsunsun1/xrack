@@ -3767,7 +3767,9 @@ impl PreviewScene {
             .prepared_frame()
             .ok_or("embedded view has no frame")?
             .parts();
-        renderer.draw_with_transitions(
+        // Use the same adaptive damage policy as a native window. It retains
+        // its own backing image, never relying on a previous swapchain image.
+        renderer.draw_window_prepared(
             scene,
             layout,
             target,
@@ -3894,7 +3896,9 @@ impl PreviewScene {
         let [width, height] = self.logical_size();
         // Bound readback and PNG transfer for large windows at high display zoom.
         let scale = if scale.is_finite() { scale } else { 1.0 };
-        let pixel_budget = (7_000_000.0 / (width as f32 * height as f32)).sqrt();
+        // A 1280×720 logical viewport at 3× must retain every UHD pixel.
+        const MAX_CAPTURE_PIXELS: f32 = 3840.0 * 2160.0;
+        let pixel_budget = (MAX_CAPTURE_PIXELS / (width as f32 * height as f32)).sqrt();
         let texture_limit =
             renderer.device.limits().max_texture_dimension_2d as f32 / width.max(height) as f32;
         let scale = scale.clamp(1.0, 4.0).min(pixel_budget).min(texture_limit);
@@ -4208,6 +4212,7 @@ impl PreviewScene {
     }
 
     fn layout_preview(&mut self, renderer: &mut Renderer, scene: Rc<Node>) -> PreparedFrame {
+        let _layout = crate::embedded_profile::span(crate::embedded_profile::Phase::Layout);
         self.session.prepare_component(
             &self.component,
             scene,

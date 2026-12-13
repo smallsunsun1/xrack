@@ -214,6 +214,8 @@ def component(
                 f"        {'...' if stub else call}",
             ],
         )
+        if spec.get("method"):
+            continue
         register = (
             f"self.on({callback!r}, _codec.handler(handler, {argument_types!r}, {result_type!r}))"
         )
@@ -221,6 +223,18 @@ def component(
             f"on_{member}",
             [
                 f"    def on_{member}(self, handler: Callable[[{', '.join(hints)}], {handler_result}]) -> None:",
+                f"        {'...' if stub else register}",
+            ],
+        )
+    for signal, spec in schema.get("signals", {}).items():
+        member = f"connect_{identifier(signal)}"
+        args = tuple(item["ty"] for item in spec["parameters"])
+        hints = ", ".join(type_hint(ty, records) for ty in args)
+        register = f"return self.connect({signal!r}, _codec.handler(handler, {args!r}, None))"
+        add(
+            member,
+            [
+                f"    def {member}(self, handler: Callable[[{hints}], None]) -> xrack.Connection:",
                 f"        {'...' if stub else register}",
             ],
         )

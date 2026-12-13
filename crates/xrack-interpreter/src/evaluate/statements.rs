@@ -29,7 +29,7 @@ impl Instance {
         };
         #[cfg(all(feature = "live-reload", unix))]
         if let Some(trace) = self.trace() {
-            return trace.record(&self.0.name, function, None, args, execute);
+            return trace.record(&self.0.name, function, None, args, None, execute);
         }
         execute()
     }
@@ -337,12 +337,8 @@ impl Instance {
                 })?;
                 self.media_slot(target).command(command);
             }
-            Statement::StackNavigate(target, command, argument) => {
-                let argument = argument
-                    .as_ref()
-                    .map(|value| self.evaluate(value, args))
-                    .transpose()?;
-                self.navigate_stack_command(target, *command, argument)?;
+            Statement::StackNavigate(target, command, operands) => {
+                self.navigate_stack_command(target, *command, operands, args)?;
             }
             Statement::SetCheckGroup(target, state) => {
                 self.set_check_group(target, self.evaluate(state, args)?)?;

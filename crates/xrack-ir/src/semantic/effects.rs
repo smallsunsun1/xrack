@@ -991,8 +991,13 @@ impl<'a> Scope<'a> {
                         "stack navigation is not allowed in a pure callback",
                     );
                 }
-                let expected = command.parameters.len();
-                if call.arguments.len() != expected {
+                let maximum = command.parameters.len();
+                if !(maximum.min(1)..=maximum).contains(&call.arguments.len()) {
+                    let expected = if maximum == 2 {
+                        "1 or 2".into()
+                    } else {
+                        maximum.to_string()
+                    };
                     return fail(
                         call.span,
                         format!("stack navigation `{method}` expects {expected} arguments"),
@@ -1011,9 +1016,22 @@ impl<'a> Scope<'a> {
                         )
                     })
                     .transpose()?;
+                let argument = call
+                    .arguments
+                    .get(1)
+                    .map(|value| {
+                        expression_as(
+                            value,
+                            self,
+                            current,
+                            if path { Type::StringList } else { Type::String },
+                        )
+                    })
+                    .transpose()?
+                    .map(Box::new);
                 if let Some(page) = &page {
                     if path {
-                        self.check_stack_path(owner, page)?;
+                        self.check_stack_path(owner, page, argument.as_deref())?;
                     } else {
                         self.check_stack_route(owner, page)?;
                     }
@@ -1022,6 +1040,7 @@ impl<'a> Scope<'a> {
                     owner: owner.into(),
                     method: method.into(),
                     page,
+                    argument,
                     span: call.span,
                 }));
             }

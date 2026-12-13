@@ -44,4 +44,5 @@ rust_test(
     name = "assets_test",
     size = "small",
     crate = ":xrack_assets",
+    crate_features = ["render"],
 )

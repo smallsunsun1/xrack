@@ -171,7 +171,7 @@ export component FootIK3D inherits Rectangle {
 
     private pure function unit(v: vector3d) -> vector3d {
         let length = root.size(v);
-        length > 0 ? Vector3D.new(v.x / length,v.y / length,v.z / length) : Vector3D.new(0,1,0)
+        length > 0 ? Vector3D.normalized(v) : Vector3D.new(0,1,0)
     }
 
     // Rotate the actual bind segment into the solved direction. This also

@@ -44,9 +44,11 @@ Default build tasks **Bazel: Build Counter**; **Bazel: Run Counter** Opens a win
 
 ### StackView navigation
 
-Type `navigation.` in a handler to see the stack commands and their parameters. In `initial-page` or a command such as `navigation.push("details")`, use completion inside the quotes to choose a page declared on that stack. When editing a path such as `navigation.reset-to(["home", "details"])`, completion excludes IDs already listed in the other entries.
+Type `navigation.` in a handler to see the stack commands and their parameters. In `initial-page` or a command such as `navigation.push("details")`, use completion inside the quotes to choose a page declared on that stack. When editing a path such as `navigation.reset-to(["home", "details"])`, completion excludes IDs already listed with the same argument. A distinct argument lets you reuse a page. Dynamic arguments are checked when the path is committed.
 
 Go to Definition, Find All References and Rename connect a `StackPage` ID to its literal uses in navigation commands and `initial-page`. Route names computed at runtime or stored in application data need a separate migration when you change a page ID. [Mobile session restoration](../examples/mobile-session/README.md)
+
+In `navigation.push("details", "57")` completion and rename treat only the first string as a page ID. The same applies to the first list of `reset-to(path, arguments)` and `push-pages(path, arguments)`. Signature help shows the optional second parameter on `pop-to`. Use `details.entries` and `details.entry-index` to select an editor for one record. [Independent page state](controls.md#independent-state-for-repeated-pages)
 
 ### Debug generated MLIR
 
@@ -259,11 +261,86 @@ Create **Pocket Port** with **XRack: Create 2D/3D Game Project…** or open [poc
 1. Click **Charge** and **Store** in the embedded game. Select `power-box / cell`. Click **Carry** and **Cross to Ridge**. The battery and cell keep their tickets as both views change rooms.
 2. Click **Park**, then cross back. With **Show inactive** checked, the dormant cell displays its saved local pose. On the ridge it gets a new ticket and shows its composed coordinates again. **Recall** restores the checkpoint.
 3. Filter by placement, part or kind. **Go to placement** selects `power-box` in the window. **Open prefab** selects `cell` in [port-kit.xr](../examples/beacon-relay/port-kit.xr). **New beacon** creates a runtime placement with a link to its prefab. Select `reserve / bulb` and choose **Retire → Rebuild**. The tree keeps the same selection and the ticket changes. The editor only offers source jumps when it can resolve a declaration.
-4. Type a quote in `world.enter("")` for rooms. In `world.find("power-box", "")` only parts of the battery are suggested. The same room and prefab suggestions work in `world.instantiate(...)`. A prefab part’s `parent` field suggests only its earlier siblings. Go to Definition follows imported library aliases, including unsaved edits.
+4. Type a quote in `world.enter("")` for rooms. In `world.find("power-box", "")` only parts of the battery are suggested. The same room and prefab suggestions work in `world.instantiate(...)`. A prefab part’s `parent` field suggests eligible parts in the same tree, including later declarations. It excludes the current part and its descendants. Go to Definition follows imported library aliases, including unsaved edits.
 
-The panel reads up to 2,048 parts, including inactive and removed parts. It displays integer values and tickets exactly and omits custom payloads. Select a part in **Recent changes** to reveal it in the tree and clear the filter. The list compares successive samples and can miss intermediate actions between frames. The inspector adds its query to a private copy in memory and never saves it in the project.
+The panel reads up to 2,048 parts, including inactive and removed parts. It displays integer values and tickets exactly and omits custom payloads. Select a part in **Recent changes** to reveal it in the tree and clear the filter. The list compares successive samples and can miss intermediate actions between frames. The inspector adds its query to a private copy in memory and never saves that query in the project.
 
 To edit the layout and keep playing, open **Live Preview** and enable **Keep game** there before editing. Pocket Port exports its world and validates it in the new instance. The carrier, charge and runtime placements survive a compatible edit. A mismatched `world-id` fails the import and leaves the previous game running. Each panel owns its own session.
+
+#### Inspecting compound colliders
+
+Open **XRack: Open World Inspector** on [Pocket Port](../examples/beacon-relay/pocket-port.xr). Check **Colliders** and select `scout / body`. The running scene keeps its current room. Solid cyan outlines mark bodies, dashed amber outlines mark sensors and green marks an overlap.
+
+1. Click **Crew →** three times. The 2D and 3D counts each reach one. Click a contact beneath the image to select the other part. **Recent changes** shows the contacts that started or ended between inspected frames. Click **← Crew** once to leave the sensor.
+2. Click **Edit layout** and select `pier / base`. Drag a colored square on either outline to resize around its center. Red, green and blue correspond to X, Y and Z. The wireframe follows the drag. Release writes one unsaved edit and refreshes the simulation. Escape cancels it. An axis pointing directly at the camera, or a rotated child with nonuniform parent scale, may need numeric input.
+3. Set **2D size** X to 80 and click **Apply**. Click **Play**, then **Crew →** twice. The map now detects the courier earlier. Change the sensor mask to 0 in the editor to see both contacts disappear. Use **Undo** and **Redo** for source edits.
+4. Select `scout / body` in **Edit layout**. Choose **2 / 2 · Sphere** in the shape list. Resize the head with its red grip. Its three diameters stay equal. Choose the capsule and use the green grip to change total height. A green contact outline identifies the entire collider, even if just one primitive touched the trigger.
+5. Choose a kind alongside **Add shape**. Set its local offset and size and click **Apply**. All shapes in the collider share its role, layer and mask. **Remove shape** drops the selected primitive. Removing the last one removes the collider and keeps the part. Copying a placement with the same prefab carries its shapes, and deleting the placement removes them together.
+
+If an older project uses a flat inline list of boxes, open the inspector and click **Upgrade box declarations**. The editor adds missing imports and moves each box's size and offset expressions into a one-element `shapes` list in one unsaved edit per world. Choose **Edit layout** and click **Undo** to restore the old declarations. Move internal comments outside the records first. For computed lists, migrate the record constructors in source.
+
+The editor can insert the `WorldCollider`, `WorldShape` and `WorldShapeKind` imports and a literal `colliders` list. It preserves aliases and edits individual numeric literals. Computed tables remain read only. Inside a collider declaration the language server completes `id` from the world's placements and `part` from that placement's prefab. Go to Definition follows the part into the open prefab library. See [GameWorld compound colliders](controls.md#gameworld-compound-colliders) for units and event order.
+
+
+#### Inspecting rigid bodies
+
+Open [Pocket Port](../examples/beacon-relay/pocket-port.xr) with **XRack: Open World Inspector**. Check **Colliders**, select **Dynamics** and pick `scout / body`. In Play, click **Jump** in the map. The inspector reports mass, velocity, angular velocity and whether the body is awake. Gold arrows project velocity into each viewport. Their length is capped to keep the display readable.
+
+1. Click **Edit layout** to start a paused copy of the room. Leave Y at 4.8 and click **Impulse**. A 1 kg courier starts at 4.8 m/s. Click **Step** to advance 1/60 s and see gravity reduce that speed.
+2. Click **Run**, then **Pause**. The clock reports committed steps and simulated time. The preview limits each request to four steps and waits for its image and telemetry before advancing again.
+3. Click **Reset** to discard the simulation. Set mass to 2 and click **Apply**. Apply the same impulse. The initial speed now reads 2.4 m/s. The simulation never writes sampled poses into your document. **Apply**, **Add rigid body** and **Remove rigid body** use the inspector's source history.
+4. Reset and select `dock / deck` to edit friction and restitution. To try free 3D motion, select the courier, switch to **Spatial**, set the gravity multiplier to 0 and enter an initial Z velocity. Click **Apply** and **Step**.
+5. For another placement, give its root a shape and select **Body** in the Shapes tab. In **Dynamics** click **Add rigid body**. Remove that profile before switching to **Sensor** or deleting its last shape.
+
+The language server resolves `WorldRigidBody.id` against placements and completes `WorldBodyMode` through import aliases. Literal profiles can be edited in the panel. Calculated settings stay in source. See [GameWorld rigid bodies](controls.md#gameworld-rigid-bodies) for the simulation API.
+
+
+#### Pausing on an impact
+
+1. Open [Pocket Port](../examples/beacon-relay/pocket-port.xr), run **XRack: Open World Inspector**, then choose **Edit layout → Colliders → Dynamics**. Select `scout / body` in the tree.
+2. Check **Pause on impact** and set **Threshold** to 1 N·s. Leave the Y impulse at 4.8 and click **Impulse → Run**. The preview checks every fixed step in the batch. It pauses on the first step where any pair's summed normal impulse reaches the threshold. If the selected body is outside the strongest pair, the inspector selects that pair's receiver.
+3. Under **Solid contacts**, click a point to highlight it in the map and scene. P is the position in scene coordinates and n is the normal toward the selected body. Hover over a point to read its impulse vector. Coral arrows have a fixed length to show direction. The numeric readout gives the magnitude. A normal pointing along the view axis may project to a dot.
+4. Click `dock / deck` in the contacts row. The same points now show the opposite normals. Click **Step** to inspect the following frame, or uncheck **Pause on impact** and resume. One active pair with zero points is expected when the solver has no new impulses. **Recent changes** lists observed contact transitions.
+
+The breakpoint affects only the private simulation in Edit layout. Play follows the game's clock. **Reset** discards the simulation and reloads the current editor buffer. See [GameWorld solid contacts](controls.md#gameworld-solid-contacts).
+
+
+#### Editing world placements
+
+Open the [Pocket Port](../examples/beacon-relay/pocket-port.xr) World Inspector and click **Edit layout**. The editor mounts the selected room from its declared placements in a private preview. **Play** starts a fresh game. Switching modes discards the previous session’s in-memory game progress.
+
+1. Pick a white marker in the map or 3D view, or choose a tree row. Selecting the cell edits the whole `power-box` placement. Choose **Room** to work on the ridge without playing through the level.
+2. Drag a colored axis. The preview moves the prefab while you drag. **Snap** sets the coordinate interval and Alt temporarily disables snapping. Press Escape to cancel, or release to write one undoable source change. Numeric fields and **Apply** also work for off-screen placements.
+3. Choose another prefab, enter a new ID and click **Place copy**. Move the new placement away from its starting point. The copy inherits the selected placement’s room and lifetime. **Remove** asks for a second click to delete the declaration. Check references in game logic after deleting a named object.
+4. **Undo** and **Redo** operate on unsaved edits in the active file. A manual source edit clears the panel history. An imported list and computed positions remain accessible through source navigation. No editor method is saved in the game.
+
+Use a literal `WorldPlacement` list in the window, either inline or bound directly to a root property. Keep literal IDs, prefab names and room names. A [GameWorldSpace](controls.md#gameworldspace-and-editable-placements) call such as `space.pose(-2, 0.38, 0)` links map and 3D handles. For independent poses use `GameSpawnPose` with literal `Point2D.new` and `Point3D.new` fields. The editor preserves computed fields and only replaces signed numeric arguments it can resolve.
+
+Give the 2D map container and the `SceneView3D` unique names. Place a direct `for part in world.entities` inside each. Use the part’s composed center and position in those local coordinates. The overlay uses the rendered camera, map transforms and clipping. Ambiguous views or invisible pivots omit their handles. The placement editor supports up to 512 declarations.
+
+**Rotate** displays angle rings around the root pivot. The 2D map edits the Z rotation. The 3D view uses the projected X, Y and Z rings. **Scale** uses square handles along the rotated local axes. Set **Snap** to 15° for rotation or 0.5 for scale. Hold Alt (Option on macOS) to bypass snapping. The numeric fields remain available when the camera sees a ring edge-on. **Reset** restores zero angles or unit scale for the current tool.
+
+In Pocket Port, choose `power-box / cell` and rotate the battery 90° on the map. Choose **Scale** and drag the green handle outward until Y reads 2. The cell now sits left of the case in both views. **Place copy** copies the transform with the new ID. **Remove** deletes both declarations in one edit. Undo restores both.
+
+The first edit can create the [WorldTransform](controls.md#rotating-and-scaling-a-prefab) import and the `transforms` list. Existing import aliases are reused. The language server completes transform IDs and links them to placement declarations. A computed vector stays read-only. A computed transforms list must be edited in source before removing or copying placements. The panel uses a private paused scene for drag samples. Only releasing the handle or applying numeric values updates the document.
+
+#### Editing several placements
+
+In **Edit layout**, select the battery and Shift-click the courier in [Pocket Port](../examples/beacon-relay/pocket-port.xr). Command-click on macOS and Ctrl-click also toggle membership. Drag a box over white markers to select the enclosed placements. Hold a modifier to extend a box selection. Each prefab counts once even when you select its children or cover both views. Use **Keep active** to return to one placement. Switching rooms clears the group.
+
+The first selected placement is the active pivot. The coordinate fields display its values. **Move** applies the same displacement to the group. **Individual** keeps each center fixed while adding the active rotation change or multiplying by its per-axis scale ratios. **Active** rotates positions and orientations together around the active root. For **Active** scaling, drag any axis to set a uniform factor. This preserves the relative shape of a group containing differently oriented objects. **Reset each** restores the selected tool’s default on every object without moving their centers. Hold Alt to bypass snapping. Escape cancels the current drag.
+
+Each drag sample submits a single [world batch](controls.md#batch-edits-across-placements). Release commits all placement and transform changes to one unsaved edit. If any required coordinate is computed, unavailable or outside the allowed range, the group stays unchanged. **Copy group** takes a prefix such as `squad`, creates `squad-1`, `squad-2` and so on, and selects the copies. **Remove group** needs a second click and removes matching transforms, too. Undo restores the affected records together. Groups support up to 512 selected declarations within the placement editor’s list limit.
+
+#### Editing prefab hierarchies
+
+In **XRack: Open World Inspector**, enter **Edit layout** and check **Edit shared prefab**. The panel shows the target library and the number of placements of that prefab in the current world. An edit applies to every use of that definition, including uses in other scenes. For a computed placement list with a literal prefab library, choose **Edit prefab** to edit only the shared hierarchy.
+
+1. In [Pocket Port](../examples/beacon-relay/pocket-port.xr), select `power-box / cell`. Drag the cell onto `arm`, or select **arm** under **New parent** and click **Reparent**. The tree displays the arm above the cell even though it appears later in [port-kit.xr](../examples/beacon-relay/port-kit.xr).
+2. **Keep world pose** recalculates the child’s local map offset, position and quaternion. **Keep local offset** changes only the parent name, so the new parent’s transform can move the child. The editor writes one unsaved edit to the defining file. It follows import aliases and checks the source text again after querying the preview.
+3. Click **Undo** or **Redo** to traverse the panel’s history across the window and library. A manual edit invalidates saved offsets. To change just the running instance, use the game’s **Link cell** button or the [runtime API](controls.md#reparenting-prefab-parts).
+
+The first part stays the root. Only mounted parts in the same placement can be linked. Cross-instance drops, cycles and expired handles are rejected. Keep the parent a string literal. To preserve world pose, use a literal `GameSpawnPose` with numeric `Point2D.new` and `Point3D.new` fields and either `Quaternion3D.identity()` or a numeric `Quaternion3D.new`. A computed offset can be retained with **Keep local offset**. Edit a computed parent in source.
 
 #### Clip sequencer
 
@@ -457,6 +534,8 @@ The real-time additional application `XRACK_PROFILE_UI=1` started will also prov
 
 ### Inspect a running application
 
+In **Recent calls**, enable **Signals only** to isolate emissions. Select an event to see its call chain, the number of connected host listeners when it began, and each retained DSL slot in execution order with source locations and elapsed time. Slots recorded under an older source revision remain visible. Trace history is bounded, so some earlier calls may have expired. Values remain hidden unless the app was launched with `XRACK_DEBUG_VALUES=1`.
+
 Start application in the heat load mode, running **XRack: Sync Editor to Running App** in VS Code. Component trees can see component properties, type and writeability of values, and sampling of records and models. attribute next to **Definition** jumps to the statement. **Recent calls** Keeps the recently completed XR Recon Control Processor, which can view the call chain, time-consuming, parameter type, and the corresponding call and defined position of the current source version.
 
 When searching for examples using Bazel, you can clearly specify the session discovery directory.
@@ -465,7 +544,7 @@ When searching for examples using Bazel, you can clearly specify the session dis
 XRACK_LIVE_PROJECT="$PWD" XRACK_DEBUG_VALUES=1 bazel run //examples/async_demo:async_demo_live
 ```
 
-The Live Reload-generated Rust component provides `try_new()`, `try_get_*` and `try_invoke_*` and returns the error of startup, attribute demand and callback, respectively. The step search example `try_new()` reports that the initial loading failed. There are convenient ways to retain the original panic behaviour. The variable host return call triggers AOT Panic, and the interpreter's dynamic call interface returns the re-entry error.
+Generated Rust Live components expose `try_new()`, `try_get_*` and `try_invoke_*` for reporting startup, property evaluation and callback errors. The generated host checks the opened component against the interface used when compiling the Rust application. Adding a UI property or editing an unrelated export can reload in place. Rebuild to use new Rust accessors or change the compiled contract. See [which edits can reload in place](mobile.md#which-edits-can-reload-in-place).
 
 Starts with `XRACK_DEBUG_VALUES=1` the application to capture additional values of the adjuster, the return value and the existing cache of private properties. Private bindings that have not been requested or that have lapsed are shown to be no caches. Call history has a capacity cap. The frame before the heat load is still visible and the source jump is open only to the current version. This panel shows the XR call frame in the interpreter. The stacks and breakpoints within Rust and Python hosts are provided by their respective debuggers.
 

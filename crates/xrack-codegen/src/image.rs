@@ -1,9 +1,13 @@
 use crate::EmbeddedImage;
-use proc_macro2::{Ident, Literal, TokenStream};
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use xrack_runtime::ImageFormat;
 
-pub(crate) fn declaration(name: &Ident, image: &EmbeddedImage) -> TokenStream {
+pub(crate) fn declaration(
+    name: &Ident,
+    image: &EmbeddedImage,
+    buffers: &mut crate::assets::AssetWriter,
+) -> TokenStream {
     let [width, height] = image.size();
     let value = match image {
         EmbeddedImage::Static { format, bytes, .. } => {
@@ -12,7 +16,7 @@ pub(crate) fn declaration(name: &Ident, image: &EmbeddedImage) -> TokenStream {
                 ImageFormat::Svg => quote!(Svg),
                 ImageFormat::Rgba8 => quote!(Rgba8),
             };
-            let bytes = Literal::byte_string(bytes);
+            let bytes = buffers.bytes(bytes);
             quote!(::xrack_runtime::Image::Embedded {
                 format: ::xrack_runtime::ImageFormat::#variant,
                 bytes: #bytes,
@@ -21,7 +25,7 @@ pub(crate) fn declaration(name: &Ident, image: &EmbeddedImage) -> TokenStream {
         }
         EmbeddedImage::Animated { frames, plays, .. } => {
             let frames = frames.iter().map(|(end_ms, png)| {
-                let png = Literal::byte_string(png);
+                let png = buffers.bytes(png);
                 quote!(::xrack_runtime::ImageAnimationFrame { end_ms: #end_ms, png: #png })
             });
             quote!({

@@ -3,7 +3,7 @@ use accesskit_ios::SubclassingAdapter;
 use std::{cell::RefCell, collections::VecDeque, ffi::c_void, ptr::NonNull, rc::Rc};
 
 struct State {
-    tree: RefCell<Option<TreeUpdate>>,
+    tree: RefCell<Option<Rc<TreeUpdate>>>,
     actions: RefCell<VecDeque<ActionRequest>>,
     wake: Box<dyn Fn()>,
 }
@@ -13,7 +13,7 @@ struct Handler(Rc<State>);
 
 impl ActivationHandler for Handler {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        let tree = self.0.tree.borrow().clone();
+        let tree = self.0.tree.borrow().as_deref().cloned();
         if tree.is_none() {
             (self.0.wake)()
         }
@@ -56,9 +56,11 @@ impl EmbeddedAdapter {
         Self { adapter, state }
     }
 
-    pub(crate) fn publish(&mut self, tree: &TreeUpdate) {
-        self.state.tree.replace(Some(tree.clone()));
-        if let Some(events) = self.adapter.update_if_active(|| tree.clone()) {
+    pub(crate) fn publish(&mut self, tree: &Rc<TreeUpdate>) {
+        // Keep the exact current snapshot for late activation. Only copy
+        // nodes when AccessKit actually asks for an owned update.
+        self.state.tree.replace(Some(Rc::clone(tree)));
+        if let Some(events) = self.adapter.update_if_active(|| tree.as_ref().clone()) {
             events.raise();
         }
     }

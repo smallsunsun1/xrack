@@ -37,6 +37,20 @@ pub(super) fn to_java<'local>(
             )?
             .l(),
         Value::String(value) => Ok(env.new_string(value)?.into()),
+        Value::Point2D(p) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackPoint2D"),
+            jni_sig!("(DD)V"),
+            &[JValue::Double(p.x.0), JValue::Double(p.y.0)],
+        ),
+        Value::Point3D(p) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackPoint3D"),
+            jni_sig!("(DDD)V"),
+            &[
+                JValue::Double(p.x),
+                JValue::Double(p.y),
+                JValue::Double(p.z),
+            ],
+        ),
         Value::Length(Length(pixels)) => env.new_object(
             jni_str!("dev/xrack/platform/XRackNativeLength"),
             jni_sig!("(D)V"),
@@ -193,6 +207,30 @@ pub(super) fn from_java(env: &mut Env<'_>, value: JObject<'_>) -> jni::errors::R
             env.call_method(&value, jni_str!("booleanValue"), jni_sig!("()Z"), &[])?
                 .z()?,
         ));
+    }
+    if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackPoint2D"))? {
+        let x = env
+            .call_method(&value, jni_str!("getX"), jni_sig!("()D"), &[])?
+            .d()?;
+        let y = env
+            .call_method(&value, jni_str!("getY"), jni_sig!("()D"), &[])?
+            .d()?;
+        return Ok(Value::Point2D(xrack_runtime::Point2D::new(
+            Length(x),
+            Length(y),
+        )));
+    }
+    if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackPoint3D"))? {
+        let x = env
+            .call_method(&value, jni_str!("getX"), jni_sig!("()D"), &[])?
+            .d()?;
+        let y = env
+            .call_method(&value, jni_str!("getY"), jni_sig!("()D"), &[])?
+            .d()?;
+        let z = env
+            .call_method(&value, jni_str!("getZ"), jni_sig!("()D"), &[])?
+            .d()?;
+        return Ok(Value::Point3D(xrack_runtime::Point3D::new(x, y, z)));
     }
     if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeLength"))? {
         let pixels = env

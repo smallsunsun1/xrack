@@ -2,7 +2,56 @@
 
 use super::*;
 
-pub(super) fn embed_particle_points(assets: &xrack_resources::SceneAssets) -> TokenStream {
+/// The resolver supplies the same prepared data to both output modes.
+/// A packed build emits a single include_bytes! and constant subslices, so
+/// rustc never has to lex escaped vertex buffers as Rust source.
+#[derive(Default)]
+pub(super) struct AssetWriter {
+    data: Option<Vec<u8>>,
+    mesh_images: BTreeMap<usize, Ident>,
+}
+
+impl AssetWriter {
+    pub(super) fn packed() -> Self {
+        Self {
+            data: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn bytes(&mut self, bytes: &[u8]) -> TokenStream {
+        if bytes.is_empty() {
+            return quote!(b"");
+        }
+        let Some(data) = &mut self.data else {
+            let literal = Literal::byte_string(bytes);
+            return quote!(#literal);
+        };
+        let start = data.len();
+        let len = bytes.len();
+        data.extend_from_slice(bytes);
+        quote!(const { __XR_ASSET_BYTES.split_at(#start).1.split_at(#len).0 })
+    }
+
+    pub(super) fn finish(self, name: &str, rust: TokenStream) -> (TokenStream, Vec<u8>) {
+        let data = self.data.unwrap_or_default();
+        let len = data.len();
+        let rust = if len == 0 {
+            rust
+        } else {
+            quote! {
+                static __XR_ASSET_BYTES: &[::core::primitive::u8; #len] = ::core::include_bytes!(#name);
+                #rust
+            }
+        };
+        (rust, data)
+    }
+}
+
+pub(super) fn embed_particle_points(
+    assets: &xrack_resources::SceneAssets,
+    buffers: &mut AssetWriter,
+) -> TokenStream {
     let mut declarations = TokenStream::new();
     let mut embedded = BTreeMap::<Vec<u8>, Ident>::new();
     let keys: Vec<_> = assets.point_clouds.iter().enumerate().map(|(index, (key, shape))| {
@@ -11,7 +60,7 @@ pub(super) fn embed_particle_points(assets: &xrack_resources::SceneAssets) -> To
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let symbol = format_ident!("__XR_PARTICLE_POINTS_{index}");
-                let bytes = Literal::byte_string(entry.key());
+                let bytes = buffers.bytes(entry.key());
                 declarations.extend(quote! {
                     static #symbol: ::std::sync::LazyLock<::core::option::Option<::xrack_runtime::scene3d::ParticlePointCloud>> =
                         ::std::sync::LazyLock::new(|| ::xrack_runtime::scene3d::ParticlePointCloud::from_packed(#bytes));
@@ -32,6 +81,7 @@ pub(super) fn embed_particle_points(assets: &xrack_resources::SceneAssets) -> To
 
 pub(super) fn embed_scene_textures(
     assets: &xrack_resources::SceneAssets,
+    buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
     use xrack_runtime::scene3d::TextureAsset3D;
 
@@ -50,9 +100,7 @@ pub(super) fn embed_scene_textures(
                 let name = format_ident!("__XR_TEXTURE_{index}");
                 let asset = match texture {
                     TextureAsset3D::Image(texture) => {
-                        let packed = proc_macro2::Literal::byte_string(
-                            &xrack_resources::pack_mesh_image(texture)?,
-                        );
+                        let packed = buffers.bytes(&xrack_resources::pack_mesh_image(texture)?);
                         let [width, height] = texture.size();
                         quote! {
                             ::xrack_runtime::scene3d::MeshImage::from_packed([#width, #height], #packed)
@@ -60,9 +108,7 @@ pub(super) fn embed_scene_textures(
                         }
                     }
                     TextureAsset3D::Cubemap(texture) => {
-                        let packed = proc_macro2::Literal::byte_string(
-                            &xrack_resources::pack_cubemap(texture)?,
-                        );
+                        let packed = buffers.bytes(&xrack_resources::pack_cubemap(texture)?);
                         let side = texture.side();
                         let levels = texture.levels();
                         quote! {
@@ -93,6 +139,7 @@ pub(super) fn embed_scene_textures(
 
 pub(super) fn embed_environments(
     assets: &xrack_resources::SceneAssets,
+    buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
     let mut declarations = TokenStream::new();
     let mut entries = TokenStream::new();
@@ -104,8 +151,7 @@ pub(super) fn embed_environments(
             std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let name = format_ident!("__XR_ENVIRONMENT_{next}");
-                let packed =
-                    proc_macro2::Literal::byte_string(&xrack_resources::pack_environment(probe)?);
+                let packed = buffers.bytes(&xrack_resources::pack_environment(probe)?);
                 let diffuse = probe.diffuse().iter().map(|[r, g, b]| quote!([#r, #g, #b]));
                 let upper_diffuse = probe
                     .upper_diffuse()
@@ -135,13 +181,46 @@ pub(super) fn embed_environments(
 
 pub(super) fn embed_scene_meshes(
     assets: &BTreeMap<String, xrack_runtime::scene3d::MeshAsset>,
+    buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
     let mut meshes = MeshEmitter::default();
     let mut entries = TokenStream::new();
     for (key, asset) in assets {
-        let value = meshes.asset(asset)?;
+        let value = meshes.asset(asset, buffers)?;
         entries.extend(quote!(#key => #value,));
     }
+    // One fallible loop per track type avoids a drop ladder with hundreds
+    // of branches in each LazyLock initializer. Keep the loop out of line
+    // so LLVM cannot specialize it for every individual clip.
+    let decoders = (!meshes.rigs.is_empty()).then(|| quote! {
+        #[allow(dead_code)]
+        #[inline(never)]
+        fn __xr_decode_clip(
+            index: ::core::primitive::usize,
+            name: ::core::option::Option<::std::string::String>,
+            data: &[::core::primitive::u8],
+            transforms: &[(::core::primitive::usize, ::xrack_runtime::scene3d::MeshAnimationProperty,
+                ::xrack_runtime::scene3d::MeshInterpolation, [::core::primitive::usize; 3])],
+            morphs: &[(::core::primitive::usize, ::core::primitive::usize,
+                ::xrack_runtime::scene3d::MeshInterpolation, [::core::primitive::usize; 3])],
+        ) -> ::core::option::Option<::xrack_runtime::scene3d::MeshAnimationClip> {
+            let mut tracks = ::std::vec::Vec::with_capacity(transforms.len());
+            for &(node, property, interpolation, [a, b, c]) in transforms {
+                tracks.push(::xrack_runtime::scene3d::MeshAnimationTrack::from_packed(
+                    node, property, interpolation, data.get(a..b)?, data.get(b..c)?
+                )?);
+            }
+            let mut morph_tracks = ::std::vec::Vec::with_capacity(morphs.len());
+            for &(node, width, interpolation, [a, b, c]) in morphs {
+                morph_tracks.push(::xrack_runtime::scene3d::MorphAnimationTrack::from_packed(
+                    node, width, interpolation, data.get(a..b)?, data.get(b..c)?
+                )?);
+            }
+            ::core::option::Option::Some(::xrack_runtime::scene3d::MeshAnimationClip {
+                index, name, tracks, morph_tracks
+            })
+        }
+    });
     let declarations = meshes.declarations;
     Ok(quote! {
         ::std::thread_local! {
@@ -151,6 +230,7 @@ pub(super) fn embed_scene_meshes(
         }
         #[allow(dead_code)]
         fn __xr_scene_mesh(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::MeshAsset> {
+            #decoders
             #declarations
             match key {
                 #entries
@@ -173,26 +253,33 @@ struct MeshEmitter {
     rigs: BTreeMap<usize, Ident>,
     lods: BTreeMap<usize, Ident>,
     variants: BTreeMap<usize, Ident>,
-    images: BTreeMap<usize, Ident>,
     declarations: TokenStream,
 }
 
 impl MeshEmitter {
-    fn mesh(&mut self, mesh: &xrack_runtime::scene3d::Mesh3D) -> Result<Ident, String> {
+    fn mesh(
+        &mut self,
+        mesh: &xrack_runtime::scene3d::Mesh3D,
+        buffers: &mut AssetWriter,
+    ) -> Result<Ident, String> {
         embed_mesh_geometry(
             mesh,
             &mut self.geometry,
             &mut self.vertex_bytes,
-            &mut self.images,
+            buffers,
             &mut self.declarations,
         )
     }
 
-    fn asset(&mut self, asset: &xrack_runtime::scene3d::MeshAsset) -> Result<TokenStream, String> {
+    fn asset(
+        &mut self,
+        asset: &xrack_runtime::scene3d::MeshAsset,
+        buffers: &mut AssetWriter,
+    ) -> Result<TokenStream, String> {
         use xrack_runtime::scene3d::MeshAsset;
         Ok(match asset {
             MeshAsset::Static(mesh) => {
-                let name = self.mesh(mesh)?;
+                let name = self.mesh(mesh, buffers)?;
                 quote!((#name).as_ref().cloned().map(::xrack_runtime::scene3d::MeshAsset::Static))
             }
             MeshAsset::Animated(rig) => {
@@ -204,14 +291,22 @@ impl MeshEmitter {
                     let meshes = rig
                         .meshes()
                         .iter()
-                        .map(|mesh| self.mesh(mesh))
+                        .map(|mesh| self.mesh(mesh, buffers))
                         .collect::<Result<Vec<_>, _>>()?;
                     let catalog = rig.node_catalog().map(|catalog| {
-                        let catalog = embed_mesh_catalog(catalog, &mut self.images, &mut self.declarations)?;
+                        let catalog = embed_mesh_catalog(catalog, buffers, &mut self.declarations)?;
                         Ok::<_, String>(quote!(.and_then(|rig| (#catalog).map(|catalog| rig.with_node_catalog(catalog)))))
                     }).transpose()?;
-                    let nodes = rig.nodes().iter().map(embed_animation_node);
-                    let clips = rig.clips().iter().map(embed_animation_clip);
+                    let nodes = rig
+                        .nodes()
+                        .iter()
+                        .map(|value| embed_animation_node(value, buffers))
+                        .collect::<Vec<_>>();
+                    let clips = rig
+                        .clips()
+                        .iter()
+                        .map(|value| embed_animation_clip(value, buffers))
+                        .collect::<Vec<_>>();
                     let skins = rig.skins().iter().map(embed_mesh_skin);
                     let lights = rig.lights().iter().map(embed_mesh_light);
                     let cameras = rig.cameras().iter().map(embed_mesh_camera);
@@ -239,7 +334,7 @@ impl MeshEmitter {
                     name.clone()
                 } else {
                     let name = format_ident!("PACKED_VARIANTS_{}", self.variants.len());
-                    let primary = self.asset(variants.primary())?;
+                    let primary = self.asset(variants.primary(), buffers)?;
                     let alternatives = variants
                         .alternatives()
                         .iter()
@@ -251,7 +346,7 @@ impl MeshEmitter {
                                     let meshes = rig
                                         .meshes()
                                         .iter()
-                                        .map(|mesh| self.mesh(mesh))
+                                        .map(|mesh| self.mesh(mesh, buffers))
                                         .collect::<Result<Vec<_>, _>>()?;
                                     quote!({
                                         let ::xrack_runtime::scene3d::MeshAsset::Animated(rig) =
@@ -267,7 +362,7 @@ impl MeshEmitter {
                                     })
                                 }
                                 Some(asset) => {
-                                    let alternative = self.asset(asset)?;
+                                    let alternative = self.asset(asset, buffers)?;
                                     quote!(Some((#alternative)?))
                                 }
                                 None => quote!(None),
@@ -296,7 +391,7 @@ impl MeshEmitter {
                     name.clone()
                 } else {
                     let name = format_ident!("PACKED_LODS_{}", self.lods.len());
-                    let primary = self.asset(lods.primary())?;
+                    let primary = self.asset(lods.primary(), buffers)?;
                     let levels = lods
                         .levels()
                         .iter()
@@ -305,7 +400,7 @@ impl MeshEmitter {
                             let meshes = level
                                 .meshes
                                 .iter()
-                                .map(|mesh| self.mesh(mesh))
+                                .map(|mesh| self.mesh(mesh, buffers))
                                 .collect::<Result<Vec<_>, _>>()?;
                             Ok::<_, String>(
                                 quote!((#size, ::std::vec![#((#meshes).as_ref()?.clone()),*])),
@@ -331,7 +426,7 @@ fn embed_mesh_geometry(
     mesh: &xrack_runtime::scene3d::Mesh3D,
     known: &mut BTreeMap<usize, Ident>,
     vertex_bytes: &mut BTreeMap<usize, PackedVertexStreams>,
-    images: &mut BTreeMap<usize, Ident>,
+    buffers: &mut AssetWriter,
     declarations: &mut TokenStream,
 ) -> Result<Ident, String> {
     use xrack_runtime::scene3d::MeshAlphaMode;
@@ -367,7 +462,7 @@ fn embed_mesh_geometry(
             })
             .flat_map(f32::to_le_bytes)
             .collect();
-        let bytes = Literal::byte_string(&bytes);
+        let bytes = buffers.bytes(&bytes);
         let tangents: Vec<_> = mesh
             .tangents()
             .iter()
@@ -375,7 +470,7 @@ fn embed_mesh_geometry(
             .copied()
             .flat_map(i16::to_le_bytes)
             .collect();
-        let tangents = Literal::byte_string(&tangents);
+        let tangents = buffers.bytes(&tangents);
         let vertices_name = format_ident!("PACKED_VERTICES_{stream_index}");
         let tangents_name = format_ident!("PACKED_TANGENTS_{stream_index}");
         declarations.extend(quote! {
@@ -445,20 +540,20 @@ fn embed_mesh_geometry(
                 }
             };
             let base_texture =
-                embed_optional_mesh_texture(&material.base_texture, images, declarations)?;
+                embed_optional_mesh_texture(&material.base_texture, buffers, declarations)?;
             let opacity_texture =
-                embed_optional_mesh_texture(&material.opacity_texture, images, declarations)?;
+                embed_optional_mesh_texture(&material.opacity_texture, buffers, declarations)?;
             let pbr = if let Some(pbr) = &material.pbr {
                 let [mr, emissive_texture, occlusion] = [
                     &pbr.surface_texture,
                     &pbr.emissive_texture,
                     &pbr.occlusion_texture,
                 ]
-                .map(|texture| embed_optional_mesh_texture(texture, images, declarations));
+                .map(|texture| embed_optional_mesh_texture(texture, buffers, declarations));
                 let (mr, emissive_texture, occlusion) = (mr?, emissive_texture?, occlusion?);
                 let separate_surface_maps = if let Some(maps) = pbr.separate_surface_maps.as_deref() {
-                    let metalness = embed_optional_mesh_texture(&maps.metalness, images, declarations)?;
-                    let roughness = embed_optional_mesh_texture(&maps.roughness, images, declarations)?;
+                    let metalness = embed_optional_mesh_texture(&maps.metalness, buffers, declarations)?;
+                    let roughness = embed_optional_mesh_texture(&maps.roughness, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshSurfaceMaps {
                             metalness: #metalness,
@@ -471,8 +566,8 @@ fn embed_mesh_geometry(
                 let sheen = if let Some(sheen) = pbr.sheen.as_deref() {
                     let [r, g, b] = sheen.color;
                     let roughness = sheen.roughness;
-                    let color_texture = embed_optional_mesh_texture(&sheen.color_texture, images, declarations)?;
-                    let roughness_texture = embed_optional_mesh_texture(&sheen.roughness_texture, images, declarations)?;
+                    let color_texture = embed_optional_mesh_texture(&sheen.color_texture, buffers, declarations)?;
+                    let roughness_texture = embed_optional_mesh_texture(&sheen.roughness_texture, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshSheen {
                             color: [#r, #g, #b], roughness: #roughness,
@@ -485,8 +580,8 @@ fn embed_mesh_geometry(
                 let diffuse_transmission = if let Some(term) = pbr.diffuse_transmission.as_deref() {
                     let factor = term.factor;
                     let [r, g, b] = term.color;
-                    let factor_texture = embed_optional_mesh_texture(&term.factor_texture, images, declarations)?;
-                    let color_texture = embed_optional_mesh_texture(&term.color_texture, images, declarations)?;
+                    let factor_texture = embed_optional_mesh_texture(&term.factor_texture, buffers, declarations)?;
+                    let color_texture = embed_optional_mesh_texture(&term.color_texture, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshDiffuseTransmission {
                             factor: #factor, color: [#r, #g, #b],
@@ -500,8 +595,8 @@ fn embed_mesh_geometry(
                     let strength = film.factor;
                     let ior = film.ior;
                     let [min, max] = film.thickness_nm;
-                    let strength_map = embed_optional_mesh_texture(&film.factor_texture, images, declarations)?;
-                    let thickness_map = embed_optional_mesh_texture(&film.thickness_texture, images, declarations)?;
+                    let strength_map = embed_optional_mesh_texture(&film.factor_texture, buffers, declarations)?;
+                    let thickness_map = embed_optional_mesh_texture(&film.thickness_texture, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshIridescence {
                             factor: #strength, ior: #ior, thickness_nm: [#min, #max],
@@ -512,7 +607,7 @@ fn embed_mesh_geometry(
                     quote!(::core::option::Option::None)
                 };
                 let height_map = if let Some(map) = pbr.height_map.as_deref() {
-                    let texture = embed_mesh_texture(&map.texture, images, declarations)?;
+                    let texture = embed_mesh_texture(&map.texture, buffers, declarations)?;
                     let amount = map.amount;
                     let [min, max] = map.samples;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
@@ -524,7 +619,7 @@ fn embed_mesh_geometry(
                     quote!(::core::option::Option::None)
                 };
                 let specular_reflection = if let Some(reflection) = pbr.specular_reflection.as_deref() {
-                    let image = embed_optional_mesh_texture(&reflection.image, images, declarations)?;
+                    let image = embed_optional_mesh_texture(&reflection.image, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshSpecularReflection {
                             image: #image,
@@ -537,7 +632,7 @@ fn embed_mesh_geometry(
                 let anisotropy = if let Some(term) = pbr.anisotropy.as_deref() {
                     let strength = term.strength;
                     let rotation = term.rotation;
-                    let texture = embed_optional_mesh_texture(&term.texture, images, declarations)?;
+                    let texture = embed_optional_mesh_texture(&term.texture, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshAnisotropy {
                             strength: #strength, rotation: #rotation, texture: #texture,
@@ -551,17 +646,17 @@ fn embed_mesh_geometry(
                 let roughness = pbr.roughness;
                 let [r, g, b] = pbr.emissive;
                 let occlusion_strength = pbr.occlusion_strength;
-                let normal_map = embed_mesh_normal(pbr.normal_map.as_ref(), images, declarations)?;
+                let normal_map = embed_mesh_normal(pbr.normal_map.as_ref(), buffers, declarations)?;
                 let clearcoat = if let Some(coat) = &pbr.clearcoat {
                     let amount = coat.amount;
                     let fresnel = embed_fresnel(coat.fresnel);
                     let roughness = coat.roughness;
                     let amount_texture =
-                        embed_optional_mesh_texture(&coat.amount_texture, images, declarations)?;
+                        embed_optional_mesh_texture(&coat.amount_texture, buffers, declarations)?;
                     let roughness_texture =
-                        embed_optional_mesh_texture(&coat.roughness_texture, images, declarations)?;
+                        embed_optional_mesh_texture(&coat.roughness_texture, buffers, declarations)?;
                     let normal_map =
-                        embed_mesh_normal(coat.normal_map.as_ref(), images, declarations)?;
+                        embed_mesh_normal(coat.normal_map.as_ref(), buffers, declarations)?;
                     quote!(::core::option::Option::Some(::xrack_runtime::scene3d::MeshClearcoat {
                         fresnel: #fresnel,
                         amount: #amount,
@@ -580,11 +675,11 @@ fn embed_mesh_geometry(
                     let [sr, sg, sb] = material.color;
                     let specular_texture = embed_optional_mesh_texture(
                         &material.specular_texture,
-                        images,
+                        buffers,
                         declarations,
                     )?;
                     let color_texture =
-                        embed_optional_mesh_texture(&material.color_texture, images, declarations)?;
+                        embed_optional_mesh_texture(&material.color_texture, buffers, declarations)?;
                     quote!(::core::option::Option::Some(::std::boxed::Box::new(
                         ::xrack_runtime::scene3d::MeshDielectric {
                             ior: #ior, specular: #specular, tint: #tint, color: [#sr, #sg, #sb],
@@ -597,12 +692,12 @@ fn embed_mesh_geometry(
                 };
                 let transmission = if let Some(material) = pbr.transmission.as_deref() {
                     let factor = material.factor;
-                    let texture = embed_optional_mesh_texture(&material.texture, images, declarations)?;
+                    let texture = embed_optional_mesh_texture(&material.texture, buffers, declarations)?;
                     let volume = if let Some(volume) = material.volume.as_deref() {
                         let thickness = volume.thickness;
                         let thickness_in_prepared_space = volume.thickness_in_prepared_space;
                         let dispersion = volume.dispersion;
-                        let thickness_texture = embed_optional_mesh_texture(&volume.texture, images, declarations)?;
+                        let thickness_texture = embed_optional_mesh_texture(&volume.texture, buffers, declarations)?;
                         let [r,g,b] = volume.attenuation_color;
                         let distance = match volume.attenuation_distance {
                             Some(distance) => quote!(::core::option::Option::Some(#distance)),
@@ -714,7 +809,7 @@ fn embed_mesh_geometry(
                     .flat_map(f32::to_le_bytes),
             );
         }
-        let bytes = Literal::byte_string(&bytes);
+        let bytes = buffers.bytes(&bytes);
         quote!((#prepared).and_then(|mesh| mesh.with_packed_volume_bases(#bytes)))
     };
     let prepared = if mesh.material_slots().is_empty() {
@@ -743,7 +838,7 @@ fn embed_mesh_geometry(
             .copied()
             .flat_map(f32::to_le_bytes)
             .collect::<Vec<_>>();
-        let bytes = Literal::byte_string(&bytes);
+        let bytes = buffers.bytes(&bytes);
         let min_size = mesh.lightmap_min_size();
         quote!((#prepared).and_then(|mesh| mesh.with_packed_lightmap_uv(#bytes, #min_size)))
     };
@@ -755,7 +850,7 @@ fn embed_mesh_geometry(
             .copied()
             .flat_map(f32::to_le_bytes)
             .collect::<Vec<_>>();
-        let samples = Literal::byte_string(&samples);
+        let samples = buffers.bytes(&samples);
         quote!((#prepared).and_then(|mesh| mesh.with_packed_heightfield([#width, #height], #samples)))
     } else {
         prepared
@@ -766,7 +861,7 @@ fn embed_mesh_geometry(
             .copied()
             .flat_map(|weight| weight.packed())
             .collect();
-        let packed = Literal::byte_string(&packed);
+        let packed = buffers.bytes(&packed);
         quote!((#prepared).and_then(|mesh| mesh.with_packed_skin(#packed)))
     } else {
         prepared
@@ -775,13 +870,13 @@ fn embed_mesh_geometry(
         let count = morph.target_count();
         let names = morph.target_names().iter();
         let packed: Vec<u8> = morph.packed_words().flat_map(u32::to_le_bytes).collect();
-        let packed = Literal::byte_string(&packed);
+        let packed = buffers.bytes(&packed);
         quote!((#prepared).and_then(|mesh| mesh.with_packed_morph(#count, &[#(#names),*], #packed)))
     } else {
         prepared
     };
     let prepared = if let Some(catalog) = mesh.node_catalog() {
-        let catalog = embed_mesh_catalog(catalog, images, declarations)?;
+        let catalog = embed_mesh_catalog(catalog, buffers, declarations)?;
         quote!((#prepared).and_then(|mesh| (#catalog).map(|catalog| mesh.with_node_catalog(catalog))))
     } else {
         prepared
@@ -804,10 +899,10 @@ fn embed_mesh_geometry(
 
 fn embed_mesh_catalog(
     catalog: &xrack_runtime::scene3d::MeshNodeCatalog,
-    images: &mut BTreeMap<usize, Ident>,
+    buffers: &mut AssetWriter,
     declarations: &mut TokenStream,
 ) -> Result<TokenStream, String> {
-    let packed = Literal::byte_string(&catalog.packed());
+    let packed = buffers.bytes(&catalog.packed());
     let base = quote!(::xrack_runtime::scene3d::MeshNodeCatalog::from_packed(#packed));
     if catalog.textures().is_empty() {
         return Ok(base);
@@ -818,7 +913,7 @@ fn embed_mesh_catalog(
         .map(|entry| {
             let source_index = entry.source_index;
             let selector = &entry.selector;
-            let texture = embed_mesh_texture(&entry.texture, images, declarations)?;
+            let texture = embed_mesh_texture(&entry.texture, buffers, declarations)?;
             Ok(quote!(::xrack_runtime::scene3d::MeshAssetTexture {
                 source_index: #source_index,
                 selector: ::std::string::String::from(#selector),
@@ -920,7 +1015,10 @@ fn embed_mesh_light(mount: &xrack_runtime::scene3d::MeshLight) -> TokenStream {
     })
 }
 
-fn embed_animation_node(node: &xrack_runtime::scene3d::MeshAnimationNode) -> TokenStream {
+fn embed_animation_node(
+    node: &xrack_runtime::scene3d::MeshAnimationNode,
+    buffers: &mut AssetWriter,
+) -> TokenStream {
     use xrack_runtime::scene3d::MeshNodeTransform;
     let optional = |index: Option<usize>| {
         index.map_or_else(
@@ -952,10 +1050,10 @@ fn embed_animation_node(node: &xrack_runtime::scene3d::MeshAnimationNode) -> Tok
         || quote!(::core::option::Option::None),
         |instances| {
             let packed: Vec<_> = instances.packed_words().flat_map(f32::to_le_bytes).collect();
-            let packed = Literal::byte_string(&packed);
-            let serialize = |values: &[[f32; 4]]| {
+            let packed = buffers.bytes(&packed);
+            let mut serialize = |values: &[[f32; 4]]| {
                 let bytes: Vec<_> = values.iter().flatten().copied().flat_map(f32::to_le_bytes).collect();
-                Literal::byte_string(&bytes)
+                buffers.bytes(&bytes)
             };
             let colors = serialize(instances.colors());
             let data = serialize(instances.data());
@@ -982,7 +1080,10 @@ fn embed_mesh_skin(skin: &xrack_runtime::scene3d::MeshSkin) -> TokenStream {
     })
 }
 
-fn embed_animation_clip(clip: &xrack_runtime::scene3d::MeshAnimationClip) -> TokenStream {
+fn embed_animation_clip(
+    clip: &xrack_runtime::scene3d::MeshAnimationClip,
+    buffers: &mut AssetWriter,
+) -> TokenStream {
     use xrack_runtime::scene3d::{MeshAnimationProperty, MeshInterpolation};
     let index = clip.index;
     let name = clip.name.as_deref().map_or_else(
@@ -998,75 +1099,62 @@ fn embed_animation_clip(clip: &xrack_runtime::scene3d::MeshAnimationClip) -> Tok
             quote!(::xrack_runtime::scene3d::MeshInterpolation::CubicSpline)
         }
     };
-    let tracks = clip.tracks.iter().map(|track| {
-        let node = track.node;
-        let property = match track.property {
-            MeshAnimationProperty::Translation => {
-                quote!(::xrack_runtime::scene3d::MeshAnimationProperty::Translation)
-            }
-            MeshAnimationProperty::Rotation => {
-                quote!(::xrack_runtime::scene3d::MeshAnimationProperty::Rotation)
-            }
-            MeshAnimationProperty::Scale => {
-                quote!(::xrack_runtime::scene3d::MeshAnimationProperty::Scale)
-            }
-        };
-        let interpolation = interpolation(track.interpolation);
-        let times: Vec<_> = track
-            .times
-            .iter()
-            .copied()
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        let values: Vec<_> = track
-            .values
-            .iter()
-            .flatten()
-            .copied()
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        let times = Literal::byte_string(&times);
-        let values = Literal::byte_string(&values);
-        quote!((::xrack_runtime::scene3d::MeshAnimationTrack::from_packed(
-            #node, #property, #interpolation, #times, #values
-        ))?)
-    });
-    let morph_tracks = clip.morph_tracks.iter().map(|track| {
-        let node = track.node;
-        let width = track.width;
-        let interpolation = interpolation(track.interpolation);
-        let times: Vec<_> = track
-            .times
-            .iter()
-            .copied()
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        let values: Vec<_> = track
-            .values
-            .iter()
-            .copied()
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        let times = Literal::byte_string(&times);
-        let values = Literal::byte_string(&values);
-        quote!((::xrack_runtime::scene3d::MorphAnimationTrack::from_packed(
-            #node, #width, #interpolation, #times, #values
-        ))?)
-    });
-    quote!(::xrack_runtime::scene3d::MeshAnimationClip {
-        index: #index, name: #name, tracks: ::std::vec![#(#tracks),*], morph_tracks: ::std::vec![#(#morph_tracks),*]
-    })
+    // Store one payload per clip. Only the three byte offsets are repeated
+    // per channel, avoiding thousands of independent const slice evaluations.
+    let mut data = Vec::new();
+    let mut append = |times: &[f32], values: &[f32]| {
+        let start = data.len();
+        data.extend(times.iter().copied().flat_map(f32::to_le_bytes));
+        let middle = data.len();
+        data.extend(values.iter().copied().flat_map(f32::to_le_bytes));
+        let end = data.len();
+        quote!([#start, #middle, #end])
+    };
+    let tracks = clip
+        .tracks
+        .iter()
+        .map(|track| {
+            let node = track.node;
+            let property = match track.property {
+                MeshAnimationProperty::Translation => {
+                    quote!(::xrack_runtime::scene3d::MeshAnimationProperty::Translation)
+                }
+                MeshAnimationProperty::Rotation => {
+                    quote!(::xrack_runtime::scene3d::MeshAnimationProperty::Rotation)
+                }
+                MeshAnimationProperty::Scale => {
+                    quote!(::xrack_runtime::scene3d::MeshAnimationProperty::Scale)
+                }
+            };
+            let interpolation = interpolation(track.interpolation);
+            let offsets = append(&track.times, track.values.as_flattened());
+            quote!((#node, #property, #interpolation, #offsets))
+        })
+        .collect::<Vec<_>>();
+    let morph_tracks = clip
+        .morph_tracks
+        .iter()
+        .map(|track| {
+            let node = track.node;
+            let width = track.width;
+            let interpolation = interpolation(track.interpolation);
+            let offsets = append(&track.times, &track.values);
+            quote!((#node, #width, #interpolation, #offsets))
+        })
+        .collect::<Vec<_>>();
+    let data = buffers.bytes(&data);
+    quote!(__xr_decode_clip(#index, #name, #data, &[#(#tracks),*], &[#(#morph_tracks),*])?)
 }
 
 fn embed_mesh_normal(
     normal: Option<&xrack_runtime::scene3d::MeshNormalMap>,
-    images: &mut BTreeMap<usize, Ident>,
+    buffers: &mut AssetWriter,
     declarations: &mut TokenStream,
 ) -> Result<TokenStream, String> {
     let Some(normal) = normal else {
         return Ok(quote!(::core::option::Option::None));
     };
-    let texture = embed_mesh_texture(&normal.texture, images, declarations)?;
+    let texture = embed_mesh_texture(&normal.texture, buffers, declarations)?;
     let scale = normal.scale;
     Ok(
         quote!(::core::option::Option::Some(::xrack_runtime::scene3d::MeshNormalMap {
@@ -1078,38 +1166,36 @@ fn embed_mesh_normal(
 
 fn embed_optional_mesh_texture(
     texture: &Option<xrack_runtime::scene3d::MeshTexture>,
-    images: &mut BTreeMap<usize, Ident>,
+    buffers: &mut AssetWriter,
     declarations: &mut TokenStream,
 ) -> Result<TokenStream, String> {
     match texture {
-        Some(texture) => embed_mesh_texture(texture, images, declarations),
+        Some(texture) => embed_mesh_texture(texture, buffers, declarations),
         None => Ok(quote!(::core::option::Option::None)),
     }
 }
 
 fn embed_mesh_texture(
     texture: &xrack_runtime::scene3d::MeshTexture,
-    images: &mut BTreeMap<usize, Ident>,
+    buffers: &mut AssetWriter,
     declarations: &mut TokenStream,
 ) -> Result<TokenStream, String> {
     use xrack_runtime::scene3d::{TextureFilter, TextureWrap};
     let identity = ::std::sync::Arc::as_ptr(&texture.image) as usize;
-    let next = images.len();
-    let name = match images.entry(identity) {
-        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::btree_map::Entry::Vacant(entry) => {
-            let name = format_ident!("PACKED_MESH_IMAGE_{next}");
-            let [width, height] = texture.image.size();
-            let compressed = xrack_resources::pack_mesh_image(&texture.image)?;
-            let bytes = Literal::byte_string(&compressed);
-            declarations.extend(quote! {
-                static #name: ::std::sync::LazyLock<::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::MeshImage>>> =
-                    ::std::sync::LazyLock::new(|| ::xrack_runtime::scene3d::MeshImage::from_packed([#width, #height], #bytes).map(::std::sync::Arc::new));
-            });
-            entry.insert(name)
-        }
+    let name = if let Some(name) = buffers.mesh_images.get(&identity) {
+        name.clone()
+    } else {
+        let name = format_ident!("PACKED_MESH_IMAGE_{}", buffers.mesh_images.len());
+        let [width, height] = texture.image.size();
+        let compressed = xrack_resources::pack_mesh_image(&texture.image)?;
+        let bytes = buffers.bytes(&compressed);
+        declarations.extend(quote! {
+            static #name: ::std::sync::LazyLock<::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::MeshImage>>> =
+                ::std::sync::LazyLock::new(|| ::xrack_runtime::scene3d::MeshImage::from_packed([#width, #height], #bytes).map(::std::sync::Arc::new));
+        });
+        buffers.mesh_images.insert(identity, name.clone());
+        name
     };
-    let name = &*name;
     let [u, v] = texture.sampling.wrap.map(|wrap| match wrap {
         TextureWrap::Clamp => quote!(::xrack_runtime::scene3d::TextureWrap::Clamp),
         TextureWrap::Repeat => quote!(::xrack_runtime::scene3d::TextureWrap::Repeat),

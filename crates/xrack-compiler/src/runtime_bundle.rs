@@ -105,6 +105,20 @@ pub fn pack_runtime_bundle_with_bindings(
                 resource_path(relative)
             })
         })
+        .and_then(|module| {
+            // The mobile builder stages each edit in a fresh temporary root.
+            // Source locations must be stable without changing UI literals.
+            module.map_source_filenames(|filename| {
+                Path::new(filename)
+                    .strip_prefix(&root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .map_or_else(
+                        || filename.to_owned(),
+                        |path| path.replace(std::path::MAIN_SEPARATOR, "/"),
+                    )
+            })
+        })
         .map_err(CompilerError::Resources)?;
 
     let staging = stage(&absolute_output)?;

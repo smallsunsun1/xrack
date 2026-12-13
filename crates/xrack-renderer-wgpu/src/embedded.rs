@@ -498,17 +498,25 @@ impl EmbeddedView {
         surface: &wgpu::Surface<'_>,
         force: bool,
     ) -> Result<Option<EmbeddedPresent>, String> {
+        use crate::embedded_profile::{Phase, span};
         let sampled = !force
             && self.scene.embedded_frame_animations_active()
             && self.can_reuse_presentation();
         if sampled {
-            self.scene.advance(&mut self.renderer);
+            {
+                let _advance = span(Phase::Scene);
+                self.scene.advance(&mut self.renderer);
+            }
             if self.can_reuse_presentation() {
                 return Ok(None);
             }
         }
         self.invalidate_presentation();
-        let (frame, suboptimal) = match surface.get_current_texture() {
+        let texture = {
+            let _acquire = span(Phase::Acquire);
+            surface.get_current_texture()
+        };
+        let (frame, suboptimal) = match texture {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Timeout => return Ok(Some(EmbeddedPresent::Retry)),
@@ -523,7 +531,10 @@ impl EmbeddedView {
             }
         };
         self.draw_surface_frame(&frame.texture, !sampled)?;
-        self.renderer.queue.present(frame);
+        {
+            let _present = span(Phase::Present);
+            self.renderer.queue.present(frame);
+        }
         self.submitted_frames = self.submitted_frames.saturating_add(1);
         if suboptimal {
             self.configure_surface(surface)?;
@@ -551,8 +562,10 @@ impl EmbeddedView {
             return Err("embedded texture dimensions must match the view".into());
         }
         if advance {
+            let _advance = crate::embedded_profile::span(crate::embedded_profile::Phase::Scene);
             self.scene.advance(&mut self.renderer);
         }
+        let _paint = crate::embedded_profile::span(crate::embedded_profile::Phase::Paint);
         self.scene
             .draw_embedded(&mut self.renderer, target, self.scale)
     }

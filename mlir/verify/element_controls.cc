@@ -313,7 +313,8 @@ LogicalResult ElementVerifier::verifyActionsAndViews(BindOp bind) {
   if (kind == ItemKind::StackPage && name == "visible")
     return child.emitOpError("StackView manages StackPage visibility");
   if (kind == ItemKind::StackPage &&
-      (name == "active" || name == "stack-index"))
+      (name == "active" || name == "stack-index" || name == "argument" ||
+       name == "entries" || name == "entry-index"))
     return child.emitOpError("StackPage state is read-only");
   if (isViewCountProperty(kind, name) || isSelectedIndexProperty(kind, name))
     return child.emitOpError(
@@ -490,8 +491,9 @@ LogicalResult ElementVerifier::verifyListAndStack(BindOp bind) {
       name == "transition-duration" && !isa<IntType>(bind.getInput().getType()))
     return child.emitOpError("transition-duration requires an integer");
   if (kind == ItemKind::StackView &&
-      (name == "current-page" || name == "route-path" || name == "depth" ||
-       name == "can-go-back"))
+      (name == "current-page" || name == "current-argument" ||
+       name == "route-path" || name == "route-arguments" ||
+       name == "depth" || name == "can-go-back"))
     return child.emitOpError("StackView state is read-only");
   if (name == "disabled-weekdays" &&
       (!(kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||

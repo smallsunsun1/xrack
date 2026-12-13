@@ -9,7 +9,9 @@ pub(super) struct Reference {
 
 struct Routes<'a> {
     owner: usize,
-    literals: Vec<&'a Token<'a>>,
+    // An unknown argument may differ at runtime. Only suppress a completion
+    // when the other entry has the same statically known argument.
+    literals: Vec<(&'a Token<'a>, Option<&'a str>)>,
 }
 
 fn is_stack(index: &Index<'_>, owner: usize) -> bool {
@@ -25,7 +27,7 @@ fn is_stack(index: &Index<'_>, owner: usize) -> bool {
     )
 }
 
-fn path_entries<'a>(items: &[&'a Token<'a>]) -> Vec<&'a Token<'a>> {
+fn path_entries<'a>(items: &[&'a Token<'a>]) -> (Vec<Option<&'a Token<'a>>>, usize) {
     let mut literals = Vec::new();
     let mut start = 0;
     let mut depth = 0;
@@ -37,10 +39,12 @@ fn path_entries<'a>(items: &[&'a Token<'a>]) -> Vec<&'a Token<'a>> {
                 if let [literal] = &items[start..i]
                     && literal.quoted()
                 {
-                    literals.push(*literal);
+                    literals.push(Some(*literal));
+                } else {
+                    literals.push(None);
                 }
                 if token.text != "," {
-                    return literals;
+                    return (literals, i + 1);
                 }
                 start = i + 1;
             }
@@ -50,9 +54,9 @@ fn path_entries<'a>(items: &[&'a Token<'a>]) -> Vec<&'a Token<'a>> {
     if let [literal] = &items[start..]
         && literal.text.starts_with('"')
     {
-        literals.push(*literal);
+        literals.push(Some(*literal));
     }
-    literals
+    (literals, items.len())
 }
 
 fn route_arguments<'a>(index: &Index<'a>, tokens: &'a [Token<'a>]) -> Vec<Routes<'a>> {
@@ -105,13 +109,40 @@ fn route_arguments<'a>(index: &Index<'a>, tokens: &'a [Token<'a>]) -> Vec<Routes
             if open.text != "[" {
                 continue;
             }
-            path_entries(rest)
+            let (pages, end) = path_entries(rest);
+            let values = match &rest[end..] {
+                [comma, open, tail @ ..] if comma.text == "," && open.text == "[" => {
+                    Some(path_entries(tail).0)
+                }
+                [comma, ..] if comma.text == "," => Some(Vec::new()),
+                _ => None,
+            };
+            pages
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, page)| {
+                    let argument = match &values {
+                        None => Some(""),
+                        Some(items) => items
+                            .get(slot)
+                            .copied()
+                            .flatten()
+                            .filter(|value| value.quoted())
+                            .map(|value| value.text),
+                    };
+                    Some((page?, argument))
+                })
+                .collect()
         } else {
             let [literal, rest @ ..] = args else { continue };
-            if !literal.text.starts_with('"') || rest.first().is_some_and(|t| t.text != ")") {
+            // Only the first argument names a page. A second string may
+            // happen to contain the same text but belongs to the application.
+            if !literal.text.starts_with('"')
+                || rest.first().is_some_and(|t| !matches!(t.text, ")" | ","))
+            {
                 continue;
             }
-            vec![*literal]
+            vec![(*literal, None)]
         };
         groups.push(Routes { owner, literals });
     }
@@ -148,7 +179,7 @@ pub(super) fn references(
     }
     let mut references = Vec::new();
     for group in route_arguments(index, tokens) {
-        for literal in group.literals {
+        for (literal, _) in group.literals {
             if !literal.quoted() {
                 continue;
             }
@@ -178,17 +209,27 @@ pub(super) fn complete(
         return None;
     }
     let index = Index::new(code, text.len());
-    let group = route_arguments(&index, tokens)
-        .into_iter()
-        .find(|group| group.literals.iter().any(|t| t.range == literal.range))?;
+    let groups = route_arguments(&index, tokens);
+    let (group, argument) = groups.iter().find_map(|group| {
+        group
+            .literals
+            .iter()
+            .find(|(t, _)| t.range == literal.range)
+            .map(|(_, argument)| (group, *argument))
+    })?;
     let start = literal.range.start + 1;
     let range = source.range(start, literal.range.end - usize::from(literal.quoted()));
     let prefix = &text[start..cursor];
     let used = group
         .literals
         .iter()
-        .filter(|other| other.range != literal.range && other.quoted())
-        .map(|other| &other.text[1..other.text.len() - 1])
+        .filter(|(other, value)| {
+            argument.is_some()
+                && *value == argument
+                && other.range != literal.range
+                && other.quoted()
+        })
+        .map(|(other, _)| &other.text[1..other.text.len() - 1])
         .collect::<std::collections::BTreeSet<_>>();
     let items = pages(&index, code)
         .filter(|(owner, page)| *owner == group.owner && page.text.starts_with(prefix))

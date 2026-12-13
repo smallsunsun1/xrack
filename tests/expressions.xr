@@ -610,11 +610,17 @@ export component OverlayTransitionParity inherits Window {
 export component StackPathCommandParity inherits Window {
     out property <string> events: "";
     out property <[string]> routes <- pages.route-path;
+    out property <[string]> arguments <- pages.route-arguments;
+    out property <string> selected <- pages.current-argument;
+    out property <string> covered <- detail.argument;
     out property <[string]> captured: [];
+    out property <[string]> copied-values: [];
     callback capture-and-trim();
     capture-and-trim => {
         root.captured = pages.route-path;
         Model.remove(root.captured, 0);
+        root.copied-values = pages.route-arguments;
+        Model.remove(root.copied-values, 0);
     }
     pure callback path(int) -> [string];
     path(tag) => { ["detail", "review"] }
@@ -622,6 +628,9 @@ export component StackPathCommandParity inherits Window {
     callback replace-path();
     append-path => { pages.push-pages(root.path(1)); }
     replace-path => { pages.reset-to(root.path(2)); }
+    callback append-entries() => { pages.push-pages(root.path(1), root.path(3)); }
+    callback retarget(string);
+    retarget(id) => { pages.replace("review", id); }
 
     pages := StackView {
         changed(page, depth) => { root.events += page + ":" + depth + ";"; }
@@ -636,6 +645,31 @@ export component StackPathCommandParity inherits Window {
             activated => { root.events += "+review;"; }
             deactivated => { root.events += "-review;"; }
             removed => { root.events += "remove-review;"; }
+        }
+    }
+}
+
+export component StackHistoryParity inherits Window {
+    out property <string> selected <- order.argument;
+    out property <string> history: "";
+    out property <[string]> ids <- order.entries;
+    callback begin() => {
+        nav.reset-to(["home", "order", "order"], ["", "57", "81"]);
+        root.history = "";
+    }
+    callback clear-orders() => { nav.reset("home"); }
+    callback back-to-first() => { nav.pop-to("order", "57"); }
+    callback reopen() => { nav.push("order", "81"); }
+    nav := StackView {
+        home := StackPage {}
+        order := StackPage {
+            leave-requested(next, removing) => {
+                root.history += root.selected + "/" + order.entry-index + "/" + order.stack-index + ";";
+                !removing || root.selected != "57"
+            }
+            removed => { root.history += "removed;"; }
+            activated => { root.history += "active=" + order.argument + ";"; }
+            Label { text <- root.selected; }
         }
     }
 }

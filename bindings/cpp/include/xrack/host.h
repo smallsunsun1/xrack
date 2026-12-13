@@ -13,6 +13,7 @@ extern "C" {
 /* Handles belong to the thread that created them unless documented otherwise.
    xrack_post can run from another thread. Returned handles are owned by the caller. */
 typedef struct xrack_component xrack_component;
+typedef struct xrack_connection xrack_connection;
 typedef struct xrack_state_data xrack_state_data;
 typedef struct xrack_state_writer xrack_state_writer;
 typedef struct xrack_value xrack_value;
@@ -57,17 +58,27 @@ xrack_component *xrack_open_with_state(xrack_bytes path, xrack_bytes name,
  * Load returns 1 with an owned result, 0 for a missing key, or -1 on error. */
 int xrack_state_store_load(xrack_bytes directory, xrack_bytes key, xrack_state_data **out);
 int xrack_state_store_save(xrack_bytes directory, xrack_bytes key, xrack_bytes state);
+/* Compare exact snapshot bytes before replacing. NULL means absent, including
+ * deletion for replacement. A non-NULL empty slice is a present empty value.
+ * Returns 1 for a match, 0 for a conflict, or -1 on error. */
+int xrack_state_store_compare_exchange(xrack_bytes directory, xrack_bytes key,
+                                       const xrack_bytes *expected, const xrack_bytes *replacement);
 /* Remove returns 1 when removed, 0 when absent, or -1 on error. */
 int xrack_state_store_remove(xrack_bytes directory, xrack_bytes key);
 /* Stage on the creating thread. Snapshot bytes are copied before returning.
  * A NULL snapshot requests deletion. A non-NULL empty snapshot saves zero bytes.
  * Stage returns 0 on acceptance and -1 on failure. Only accepted requests call
  * completion, exactly once, on a worker or a later producer's thread. The
- * callback receives 1 for applied, 0 for superseded or -1 with a borrowed
- * error message. Keep context alive until the callback, even after drop. */
+ * callback receives 1 for applied, 0 for superseded, -2 for a guarded
+ * writer conflict, or -1 on error. Error messages are borrowed. A conflict
+ * retires the writer. A later stage can report it inline before returning.
+ * Keep context alive until the callback, even after drop. */
 typedef void (*xrack_state_write_fn)(void *context, int outcome, xrack_bytes error);
 xrack_state_writer *xrack_state_writer_new(xrack_bytes directory, xrack_bytes key,
                                           uint64_t interval_ms);
+/* Copies the initial value. NULL expects absence, distinct from an empty value. */
+xrack_state_writer *xrack_state_writer_new_guarded(xrack_bytes directory, xrack_bytes key,
+                                                  const xrack_bytes *expected, uint64_t interval_ms);
 int xrack_state_writer_stage(const xrack_state_writer *writer, const xrack_bytes *snapshot,
                              xrack_state_write_fn completion, void *context);
 /* Both operations request a flush without waiting for the disk. */
@@ -154,6 +165,17 @@ int xrack_view_present(xrack_view *view);
 /* As present, with 3 for an unchanged display tick. Force requests a redraw.
    If submitted is non-null, writes the total number of submitted drawables. */
 int xrack_view_display_frame(xrack_view *view, int force, uint64_t *submitted);
+/* As display_frame. Writes eight exclusive UI thread intervals in nanoseconds:
+   scene, layout, acquire, paint, encode, submit, present, remaining bridge work. */
+int xrack_view_profile_display_frame(xrack_view *view, int force, uint64_t *submitted,
+                                     uint64_t *stages, size_t count);
+/* UIKit thread. A fully visible, enabled anchor yields 1 and four logical
+   coordinates. A hidden, obscured or missing anchor yields 0. Error is -1. */
+int xrack_ios_native_view_bounds(const xrack_view *view, xrack_bytes anchor,
+                                 float *x, float *y, float *width, float *height);
+/* Full x,y,width,height followed by the visible x,y,width,height. */
+int xrack_ios_native_view_region(const xrack_view *view, xrack_bytes anchor,
+                                 float *coordinates, size_t count);
 /* Install accessibility on an empty UIView. Wake schedules a frame after a native
    action. The function consumes context, including on failure. */
 int xrack_view_set_ios_accessibility(xrack_view *view, void *host,
@@ -336,7 +358,14 @@ int xrack_view_next_frame(xrack_view *view, double *seconds);
 /* Mobile display cadence, with zero selecting the native refresh rate. */
 int xrack_view_next_frame_at_animation_rate(xrack_view *view, uint16_t frames_per_second, double *seconds);
 
-/* xrack_on and xrack_post consume user data, including on failure.
+/* A successful connection is owned by the caller. Disconnect consumes it.
+   Listeners are synchronous on the UI thread and leave the result null. */
+xrack_connection *xrack_connect(const xrack_component *component, xrack_bytes name,
+                                xrack_handler_fn handler, void *context, xrack_drop_fn release);
+int xrack_connection_active(const xrack_connection *connection);
+void xrack_disconnect(xrack_connection *connection);
+
+/* xrack_on, xrack_connect and xrack_post consume user data, including on failure.
    Callback arguments are borrowed. A non-null result is transferred to XRack. */
 int xrack_on(const xrack_component *component, xrack_bytes name, xrack_handler_fn handler,
              void *context, xrack_drop_fn release);
@@ -346,8 +375,15 @@ int xrack_post(xrack_job_fn job, void *context, xrack_drop_fn release);
 void xrack_value_drop(xrack_value *value);
 /* Scalar kinds are bool=1, int=2, float=3, and string=4. Other values return 0. */
 int xrack_scalar_kind(const xrack_value *value);
-/* Includes record=5, list=6, length=7, color=8, date=9, and time=10. */
+/* Also record=5, list=6, length=7, color=8, date=9, time=10, point2d=11, point3d=12. */
 int xrack_value_kind(const xrack_value *value);
+/* 2D coordinates are logical pixels, 3D coordinates are world units. */
+typedef struct { double x, y; } xrack_point2d_fields;
+typedef struct { double x, y, z; } xrack_point3d_fields;
+xrack_value *xrack_point2d(xrack_point2d_fields value);
+xrack_value *xrack_point3d(xrack_point3d_fields value);
+int xrack_read_point2d(const xrack_value *value, xrack_point2d_fields *out);
+int xrack_read_point3d(const xrack_value *value, xrack_point3d_fields *out);
 xrack_value *xrack_bool(uint8_t value);
 xrack_value *xrack_int(int64_t value);
 xrack_value *xrack_float(double value);

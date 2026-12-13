@@ -47,6 +47,25 @@ pub enum DragArguments<'a> {
     Position(Length, Length),
 }
 
+impl DragArguments<'_> {
+    /// Convert a drag notification to the shared callback ABI.
+    pub fn into_values(self) -> Vec<crate::Value> {
+        use crate::Value;
+        match self {
+            Self::None => vec![],
+            Self::Action(action) => vec![action.into()],
+            Self::Data(data, action) => {
+                vec![data.to_owned().into(), action.into()]
+            }
+            Self::Files(paths) => {
+                vec![Value::StringModel(paths.to_vec().into())]
+            }
+            Self::Message(message) => vec![message.to_owned().into()],
+            Self::Position(x, y) => vec![x.into(), y.into()],
+        }
+    }
+}
+
 impl DragEvent {
     #[doc(hidden)]
     pub fn notification(&self) -> (&'static str, DragArguments<'_>) {

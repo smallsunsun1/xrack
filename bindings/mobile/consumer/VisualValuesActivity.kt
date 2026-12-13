@@ -4,6 +4,8 @@ import android.app.Activity
 import android.os.Bundle
 import dev.xrack.platform.XRackColor
 import dev.xrack.platform.XRackLength
+import dev.xrack.platform.XRackPoint2D
+import dev.xrack.platform.XRackPoint3D
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.sdk.consumer.visual.XRackUI
 import java.io.File
@@ -28,6 +30,18 @@ class VisualValuesActivity : Activity() {
 
     private fun open(restoring: ByteArray?) {
         ui = XRackUI.VisualValuesConsumer(view, module, restoring)
+        var received = 0
+        val listener = ui.connectProjected {
+            check(it == XRackPoint3D(20.25, 0.0, -3.5))
+            received++
+        }
+        ui.connectProjected { received += 10 }.use {
+            ui.invokeProjectSample(XRackPoint2D(20.25, -3.5))
+        }
+        ui.invokeProjectSample(XRackPoint2D(20.25, -3.5))
+        listener.disconnect()
+        ui.invokeProjectSample(XRackPoint2D(0.0, 0.0))
+        check(received == 12 && !listener.isConnected)
         ui.onApplyValues {
             ui.setSampleColor(XRackColor.fromArgb(androidColor))
             ui.setSampleWidth(sampleWidth)

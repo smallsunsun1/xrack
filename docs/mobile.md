@@ -76,10 +76,83 @@ Use a nonempty explanation of how your app uses each service. A string supplies 
 | `internet`, `network-state` | `INTERNET`, `ACCESS_NETWORK_STATE` respectively | No additional usage string |
 | `notifications` | `POST_NOTIFICATIONS` | No additional usage string |
 | `restore-notifications` | `RECEIVE_BOOT_COMPLETED` and a private boot receiver | No additional usage string |
+| `session-state` | No additional permission | `NSUserActivityTypes` includes `dev.xrack.session-state` |
 
-Use `True` for the four switches in the last three rows and omit unused keys. Enable `notifications` before adding `restore-notifications`. For video capture through the system camera, combine `system-camera` and `system-video-audio`. If the app also accesses a device directly, use the corresponding `camera` or `microphone` key with an explanation covering both uses. Choose one location setting and handle approximate fixes even when precise access is requested. [Android camera intents](https://developer.android.com/media/camera/camera-intents) · [Android location access](https://developer.android.com/training/location/permissions)
+Use `True` for the switches in the last four rows and omit unused keys. Enable `notifications` before adding `restore-notifications`. For video capture through the system camera, combine `system-camera` and `system-video-audio`. If the app also accesses a device directly, use the corresponding `camera` or `microphone` key with an explanation covering both uses. Choose one location setting and handle approximate fixes even when precise access is requested. [Android camera intents](https://developer.android.com/media/camera/camera-intents) · [Android location access](https://developer.android.com/training/location/permissions)
 
 Camera, microphone and location hardware are declared [optional on Android](https://developer.android.com/guide/topics/manifest/uses-feature-element). Handle unavailable devices and denied access in application code. Declaring a capability never opens a prompt. Request permission from a user action and use `window.observe_permission(...)` to refresh when the user returns from Settings. See the [Rust example](../examples/mobile-permissions/app.rs) and [device tests](../examples/mobile-permissions/README.md).
+
+### Restore open pages and drafts
+
+Add `capabilities = {"session-state": True}` to the AOT and Live targets. This configures the UIKit scene activity. Android already provides a saved-state channel. If a custom iOS plist declares its own activity types, include `dev.xrack.session-state` there and omit the capability to avoid competing declarations.
+
+Register `desktop.on_session_state(save, restore)` in setup, before opening the window. The closures run on the UI thread. Capture weak component handles. Return `Ok(Some(bytes))` for a small versioned snapshot or `Ok(None)` to skip the save. The runtime accepts at most 64 KiB. Keep documents and durable drafts in application storage. The OS may start the app without a snapshot.
+
+Both generated Rust hosts expose `page.stack_snapshot("navigation")` and `page.navigate_stack("navigation", action)` for a named `StackView`. Read the route IDs and arguments from one snapshot. After validating the saved data, pass the path and arguments together to `StackNavigation::ResetToWithArguments(&routes, &args)`. Restoration precedes delivery of a new launch link. A missing stack returns `None` on read and `false` for a command. Navigation also returns `false` for an unchanged path or a refused command.
+
+The [Orders session](../examples/mobile-quick-actions/session.rs) pairs each order ID with its draft. It retains a covered editor during a Live update and restores both editors after process recreation. See the [device test](../examples/mobile-quick-actions/README.md#test-both-installed-versions) and the [archive example](../examples/mobile-session/README.md) for restoring scroll position.
+
+### Open a page from a link
+
+Declare routes once in *BUILD.bazel*. Put the map at the top level and pass `deep_links = ROUTES` to both `xr_mobile_application` and `xr_mobile_live_application`.
+
+```python
+ROUTES = {
+    "Inbox": "dev.example.shop://inbox",
+    "Order": "dev.example.shop://orders/{id}",
+}
+```
+
+Bazel registers the schemes with iOS and adds a separate Android intent filter for each destination. The two rules generate independent Rust crates named `app_links`. For an app named `app`, a host test can depend on `:app_links`. The Live target suffixes each private scheme with `.live`, so you can install both apps and test either one. Rebuild and reinstall after changing routes.
+
+```rust
+// In setup, after creating the page and before returning to the event loop.
+let weak = page.as_weak();
+desktop.on_open_url(move |url| {
+    let (Some(link), Some(mut page)) = (app_links::parse(url), weak.upgrade()) else {
+        return;
+    };
+    match link.route {
+        app_links::Route::Inbox => page.invoke_visit(String::new(), "All orders".into()),
+        app_links::Route::Order { id } => {
+            let Ok(number) = id.parse::<std::num::NonZeroU64>() else { return };
+            page.invoke_visit(number.to_string(), format!("Order {number}"));
+        }
+    }
+})?;
+```
+
+The [Orders example](../examples/mobile-quick-actions/README.md) defines `visit(id, title)` in the UI. It passes the validated ID to `navigation.push("order", id)` or `navigation.replace("order", id)`. Each page reads its own [navigation argument](controls.md#page-arguments). The delivery count changes only after the guard accepts the order.
+
+Use `app_links::Route::Order { id: "42".into() }.url(&[("note", "quick review")])` to produce an encoded link for a shortcut. The example also reads `link.query.get("note")`. A cold launch, an already running app and a launcher shortcut use the same callback. If session restoration is enabled, the startup handler runs after restoration.
+
+- Use a lowercase scheme and host, a Rust variant name and whole path segments such as `{id}`. The generator rejects ambiguous patterns. Declare query parameters in application code and keep them out of the pattern.
+- The matcher checks the exact scheme, host and path shape. Path captures are UTF-8 strings. It decodes escapes once, preserves `+` in paths and treats `+` in queries as a space. Invalid escapes, invalid UTF-8, path separators inside captures, dot segments, fragments and duplicate query keys return `None`.
+- An OS registration may match a wider range of links. Always handle an unmatched link, validate application values and check that the current user can access the requested data. For sign-in, give the original callback URL to [BrowserAuthorization](../examples/mobile-browser-auth/README.md) to verify the redirect and state.
+- `deep_links` needs the generated Android manifest. A custom `ios_infoplists` can supply other keys. Keep `CFBundleURLTypes` in a single source.
+
+#### HTTPS links and website files
+
+For the distribution build, declare HTTPS destinations and the public signing identifiers of the apps you intend to associate with the site. Use private schemes with the same route names for Live. See the [two-domain test fixture](../examples/mobile-quick-actions/BUILD.bazel).
+
+```python
+# Arguments to xr_mobile_application(name = "app", ...)
+deep_links = {
+    "Inbox": "https://shop.example.org/inbox",
+    "Order": "https://shop.example.org/orders/{id}",
+},
+link_associations = {
+    "android_sha256": [APP_SIGNING_CERT_SHA256],
+    "ios_app_id_prefix": APP_ID_PREFIX,
+},
+```
+
+Supply either or both platform identifiers. Set `APP_SIGNING_CERT_SHA256` to the colon-separated fingerprint of the certificate that signs the installed app. When using Play App Signing, use the app signing certificate. Set `APP_ID_PREFIX` to the ten-character prefix of the signed Apple application identifier. Build `bazel build //:app_link_associations` and inspect `bazel-bin/app_link_associations/<host>/.well-known/`.
+
+1. Review and merge the generated entries with any associations already served by each domain. Serve `assetlinks.json` and `apple-app-site-association` as JSON over HTTPS at the corresponding paths. [Android website associations](https://developer.android.com/training/app-links/configure-assetlinks) · [Apple app IDs and URL components](https://developer.apple.com/documentation/bundleresources/applinks/details-swift.dictionary)
+2. Android receives `autoVerify` filters for both web schemes. The generated parser accepts only the declared HTTPS origin. [Android App Links](https://developer.android.com/training/app-links/add-applinks)
+3. Enable Associated Domains in the iOS provisioning profile. XRack generates the device entitlement for each declared domain. When you supply your own `ios_options["entitlements"]`, include those `applinks:<host>` entries in that file. [Apple associated domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+4. Verify the signed apps on devices against the deployed sites. Generating these files performs no upload or domain verification.
 
 ### Run on a device and update on save
 
@@ -133,9 +206,27 @@ Open **Edit profile**, type a draft and leave the keyboard up. In `main.xr`, cha
 
 The live app uses a separate identifier ending in `.live`, with its own private data. The first build links the interpreter and target-native MLIR. Subsequent UI saves only request the host's `//:app_live_bundle` Bazel target. Declare imported files and assets under the entry directory in `_UI_SOURCES` and `_UI_ASSETS` in `BUILD.bazel`. The AOT build, UI test and live bundle share these declarations.
 
+Runtime bundles keep source locations relative to the bundle root, including imported files and their original line and column numbers. Rebuilding identical inputs in a fresh staging directory produces the same archive, so the runner can skip sending it and leave the running UI untouched. Standalone `xrackc --emit mlir` keeps the original source paths.
+
 The runner transfers a compiled module and declared resources through Android's debuggable app sandbox or the iOS Simulator app container. The app accepts a complete generation on its UI thread and acknowledges it after validation and rendering the candidate scene. This acknowledgement measures application acceptance. It does not measure display presentation. No network listener or device-side `xrackc` is needed.
 
-Live updates retain Rust callbacks, explicitly assigned writable public root properties, compatible named navigation paths and focus on an unambiguous named text editor. Bind drafts to a writable root property for preservation. A deleted route falls back to the new initial page. Repeated editors, uncommitted IME text, arbitrary private state and pointer captures have no continuity guarantee. A public interface change requires rebuilding the host. Stop the watcher, update any affected Rust code and restart it. A failed update leaves the current UI active.
+Live updates retain Rust callbacks, explicitly assigned writable public root properties, compatible named navigation paths and focus on an unambiguous named text editor. Bind drafts to a writable root property for preservation. A deleted route falls back to the new initial page. Repeated editors, uncommitted IME text, arbitrary private state and pointer captures have no continuity guarantee. A failed update leaves the current UI active.
+
+#### Which edits can reload in place?
+
+The generated Rust host checks the component it opened against the interface compiled into the executable. The same check runs when restarting from the last accepted bundle.
+
+AOT and Live expose the same Rust types for built-in values such as `LayoutDirection`, `ColorScheme`, `KeyboardCapitalization`, `InputPurpose`, `ReturnKey` and `Image`. For example, `out property <LayoutDirection> system-direction <- System.layout-direction();` produces `get_system_direction()` in both modes. The [type fixture](../bindings/mobile/consumer/live_types.xr) and [Rust tests](../bindings/mobile/consumer/live_types_test.rs) exercise property setters, records, callbacks, signals, local images and appearance changes after reload.
+
+| Edit | Result |
+| --- | --- |
+| Add an input, output or in-out property | The UI can use it immediately. Rebuild before calling its new Rust accessors. |
+| Remove or retype a property added since the last host build | The new declaration determines its state. Compatible explicit values on other properties survive. |
+| Edit another exported component | The open component keeps running if its own contract still matches. |
+| Remove or retype a compiled property, change host write access, or change a reachable record or enum | The update is rejected. The diagnostic identifies the member or type. |
+| Add, remove or change a callback, function or signal in the open component | Rebuild the host, including any Rust handlers that need updating. |
+
+For example, while the profile editor is open, add `in property <string> save-title: "Apply";` to `App` and bind the Save button with `text <- root.save-title;`. Save, then continue typing. You can remove the new property and restore the button label in the same edit. Restarting a cached Live app keeps the last accepted UI code. Recovering input after a process restart still needs [session restoration](#restore-open-pages-and-drafts) or [durable storage](desktop.md#recovering-edits-across-cold-launches).
 
 Live mode currently targets one root component per process. A live app needs the runner to populate its cache on first use or after cache eviction. Use the default AOT targets for distribution and physical iOS devices. The live target produces no release App Bundle.
 
@@ -148,10 +239,10 @@ bazel run //bazel:run_ios -- //tools:ios_profile_live --live --device "$udid" --
 
 The fixture watches `tools/mobile/templates/profile.xr.in`. For an existing project, see the [generated BUILD file](../tools/mobile/templates/BUILD.bazel.in) and the [Rust entry point](../tools/mobile/templates/profile.rs.in) for the development-only initialization and shared Rust callbacks.
 
-For regression testing, use a dedicated emulator or simulator. These checks install the development package, reject an incompatible interface, change the active form twice, continue typing and check the original callback with the same process ID. Use the [Simulator input driver](../examples/ios/guide.zh-CN.md) for the iOS test.
+For regression testing, use a dedicated emulator or simulator. These checks install the development package, reject an incompatible interface, change the active form twice, continue typing and check the original callback with the same process ID. They also change and delete the test profile from outside the editor, check both conflict actions and read back the final file. Finally they reject a breaking change, restart the app from its accepted bundle, verify a new process ID and remove the extra property without another restart. Use the [Simulator input driver](../examples/ios/guide.zh-CN.md) for the iOS test.
 
 ```sh
-bazel test //tools:mobile_live_test //bazel:mobile_runner_test
+bazel test //tools:profile_flow_test //tools:mobile_live_test //bazel:mobile_runner_test
 
 bazel build --config=android //tools:android_profile_live
 apk="$(cd bazel-bin && pwd -P)/tools/android_profile_live.apk"
@@ -174,6 +265,8 @@ The same ignored directory holds the portable audio declarations generated by Ba
 For live builds, the [MLIR binding cache](../bazel/mobile_mlir.bzl) reuses the generated Rust C declarations only when the C API header, binding rule and pinned LLVM version still match. A missing or stale cache restores the normal Bazel bindgen path. The target's native libraries are always built for its own architecture.
 
 In the profile app, open **Edit profile**, type a name and turn the phone sideways with the keyboard visible. **Back** should offer to keep editing or discard the changes. After **Save**, wait for **Profile saved**, then relaunch to check local storage. The UI tests exercise the component in isolation. Reading and writing the file happens in the Rust host and requires a running app. See [mobile UI tests](testing.md#mobile-window-scenarios).
+
+If another editor changes the saved name during an edit, the template keeps the local draft and shows the current device value. **Use device** adopts the displayed value without writing. **Keep mine** saves only if that displayed version still matches. A second change prompts again. If the other editor deleted the profile, the same actions let the user accept the deletion or recreate the name. See [conditional saves](desktop.md#recovering-edits-across-cold-launches) and [Kotlin and Swift examples](mobile-sdk.md#resolve-concurrent-edits).
 
 ### Exercise a generated form
 
@@ -330,7 +423,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-The default package supports iPhone and iPad with iOS 18.2 or later. The rule supplies XRack's UIKit scene configuration, a launch screen, and all four iPad interface orientations for multitasking. Use `ios_infoplists` to supply app settings such as permission descriptions and URL schemes. Include a launch screen and all four iPad orientations in a custom plist when you want your app to participate in Split View. Use `ios_options` for icons, entitlements, or a provisioning profile. [Notification example configuration](../examples/mobile-notifications/BUILD.bazel) · [Apple orientation requirements for multitasking](https://developer.apple.com/documentation/uikit/uiviewcontroller/supportedinterfaceorientations)
+The default package supports iPhone and iPad with iOS 18.2 or later. The rule supplies XRack's UIKit scene configuration, a launch screen, and all four iPad interface orientations for multitasking. Use [capabilities](#declare-mobile-capabilities) for permission descriptions and [deep_links](#open-a-page-from-a-link) for URL schemes. Supply extra app settings through `ios_infoplists`. Include a launch screen and all four iPad orientations in a custom plist when you want your app to participate in Split View. Use `ios_options` for icons, entitlements, or a provisioning profile. [Notification example configuration](../examples/mobile-notifications/BUILD.bazel) · [Apple orientation requirements for multitasking](https://developer.apple.com/documentation/uikit/uiviewcontroller/supportedinterfaceorientations)
 
 Standalone iOS windows use the UIKit rendering view's safe-area insets in logical points. Layout and input follow changes to those insets, including changes made by the host view controller while the window keeps the same size. Reserve application-specific margins with the usual `.xr` padding properties. [UIKit safe-area insets](https://developer.apple.com/documentation/uikit/uiview/safeareainsets)
 

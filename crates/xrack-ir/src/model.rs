@@ -368,6 +368,8 @@ pub struct Navigation {
     pub owner: String,
     pub method: String,
     pub page: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument: Option<Box<Expr>>,
     pub span: Span,
 }
 

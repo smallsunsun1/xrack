@@ -67,7 +67,7 @@ impl PhysicsDebugCache {
 }
 
 impl PhysicsWorld3D {
-    /// Return the current solver collider outlines. A body handle of zero selects the entire world.
+    /// Return collider outlines and the anchors of incident joints. Zero selects the entire world.
     pub fn debug_lines(&self, body: i64) -> Option<PhysicsDebugLines> {
         let state = self.0.as_ref()?;
         state.changed.track();
@@ -110,6 +110,24 @@ impl PhysicsWorld3D {
         cache
             .pipeline
             .render_colliders(&mut collector, &world.bodies, &world.colliders);
+        let focus = simulation.bodies.get(&body).copied();
+        for entry in simulation.joints.values() {
+            let Some(joint) = world.impulse_joints.get(entry.handle) else {
+                continue;
+            };
+            if focus.is_some_and(|id| joint.body1() != id && joint.body2() != id) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (
+                world.bodies.get(joint.body1()),
+                world.bodies.get(joint.body2()),
+            ) else {
+                continue;
+            };
+            let first = (*a.position() * joint.data.local_frame1).translation;
+            let second = (*b.position() * joint.data.local_frame2).translation;
+            collector.anchors(first, second);
+        }
         let lines = match previous {
             Some(item) if *item.lines.0 == collector.vertices => item.lines,
             _ => PhysicsDebugLines::from_vertices(collector.vertices),
@@ -153,6 +171,34 @@ struct Collector<'a> {
     vertices: Vec<PhysicsDebugVertex>,
 }
 
+impl Collector<'_> {
+    fn anchors(&mut self, a: Vector, b: Vector) {
+        if !(a.is_finite() && b.is_finite()) {
+            return;
+        }
+        let mut segment = |start: Vector, end: Vector, color: [u8; 4]| {
+            self.vertices
+                .extend([start, end].map(|v| PhysicsDebugVertex {
+                    position: v.to_array(),
+                    color,
+                }));
+        };
+        // Coincident pins still need a visible marker. A distance joint
+        // separates the pins, so display both frames and the actual span.
+        let separate = (a - b).length_squared() > 1e-10;
+        if separate {
+            segment(a, b, [255, 229, 91, 255]);
+        }
+        for axis in [Vector::X, Vector::Y, Vector::Z] {
+            let arm = axis * 0.075;
+            segment(a - arm, a + arm, [255, 102, 133, 255]);
+            if separate {
+                segment(b - arm, b + arm, [100, 241, 255, 255]);
+            }
+        }
+    }
+}
+
 impl DebugRenderBackend for Collector<'_> {
     fn filter_object(&self, object: DebugRenderObject<'_>) -> bool {
         matches!(object, DebugRenderObject::Collider(_, collider)
@@ -191,6 +237,29 @@ impl DebugRenderBackend for Collector<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{PhysicsWorld3D, Point3D, Vector3D};
+
+    #[test]
+    fn joint_overlay_tracks_focused_endpoints_and_detaches() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.02);
+        let p = Point3D::new(0., 0., 0.);
+        let q = Point3D::new(2., 0., 0.);
+        let a = world.add_sphere(p, 0.5, 1., 0., 0.);
+        let b = world.add_sphere(q, 0.5, 1., 0., 0.);
+        let remote = world.add_sphere(Point3D::new(6., 0., 0.), 0.5, 1., 0., 0.);
+        let count = |id| world.debug_lines(id).unwrap().vertices().len();
+        let initial = count(a);
+        let joint = world.add_distance_joint(a, b, p, q, 1., 3.);
+        assert_eq!(count(a), initial + 14);
+        assert_eq!(count(b), initial + 14);
+        assert_eq!(count(remote), initial);
+        assert!(world.remove_joint(joint));
+        assert_eq!(count(a), initial);
+        let pin = world.add_fixed_joint(a, b, p);
+        assert!(pin > 0);
+        assert_eq!(count(a), initial + 6);
+        assert!(world.remove(b));
+        assert_eq!(count(a), initial);
+    }
 
     #[test]
     fn debug_snapshots_follow_committed_shapes_and_reuse_stationary_geometry() {

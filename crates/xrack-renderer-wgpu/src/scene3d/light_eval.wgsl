@@ -25,11 +25,33 @@ struct Lighting {
     ambient: vec4<f32>,
     // Active light count and explicit light list flag.
     settings: vec4<f32>,
-    lights: array<Light, 16>,
+    lights: array<Light, 128>,
     // Strength, signed radius (negative for world units), taps and bias.
     shadow_sampling: array<vec4<f32>, 4>,
     ambient_fill: AmbientFill,
-    scoped_fill: array<ScopedAmbient, 16>,
+    scoped_fill: array<ScopedAmbient, 128>,
+    cluster_origin: vec4<f32>,
+    cluster_scale: vec4<f32>,
+    cells: array<vec4<u32>, 240>,
+}
+
+fn cluster_mask(world: vec3<f32>, count: u32) -> vec4<u32> {
+    if count <= 16u { return vec4<u32>(0u); }
+    let p = (world - lighting.cluster_origin.xyz) * lighting.cluster_scale.xyz;
+    let cell = vec3<u32>(clamp(p, vec3<f32>(0.0), vec3<f32>(9.0, 2.0, 7.0)));
+    return lighting.cells[cell.x + 10u * (cell.y + 3u * cell.z)];
+}
+
+fn next_light(bits: vec4<u32>, start: u32, count: u32) -> u32 {
+    if count <= 16u || start >= count { return start; }
+    var word = start >> 5u;
+    var remaining = bits[word] & (0xffffffffu << (start & 31u));
+    while remaining == 0u {
+        word += 1u;
+        if word >= 4u { return count; }
+        remaining = bits[word];
+    }
+    return 32u * word + firstTrailingBit(remaining);
 }
 
 struct IncidentLight {

@@ -54,6 +54,7 @@ import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackStateStore
 import dev.xrack.platform.XRackStateWriteOutcome
 import dev.xrack.platform.XRackStateWriter
+import dev.xrack.platform.XRackStateWriteConflictException
 import dev.xrack.platform.XRackHapticFeedback
 import dev.xrack.platform.XRackValue
 import java.io.File
@@ -111,7 +112,7 @@ open class EmbeddedActivity : Activity() {
         const val BARCODE_CAMERA_PERMISSION = 618
     }
 
-    private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path", "history-y")
+    private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path", "route-arguments", "history-y")
     private val restorationKey = "dev.xrack.consumer.screen-state"
     private val restorationHomeLink = "xrack-sdk-restore://home"
     private var restoration = false
@@ -738,12 +739,45 @@ open class EmbeddedActivity : Activity() {
             check(removal.await() == XRackStateWriteOutcome.APPLIED)
             check(store.load(key) == null)
             check(runCatching { writer.stage(null) }.isFailure)
+            val other = XRackStateStore(this)
+            val emptyBytes = byteArrayOf()
+            val changed = byteArrayOf(0, 42, -1)
+            check(store.compareExchange(key, null, emptyBytes))
+            check(!other.compareExchange(key, null, changed))
+            check(other.compareExchange(key, emptyBytes, changed))
+            check(!store.compareExchange(key, emptyBytes, null))
+            check(store.load(key)?.contentEquals(changed) == true)
+            check(store.compareExchange(key, changed, null))
+            check(other.load(key) == null)
+            check(runCatching { other.compareExchange("", null, changed) }.isFailure)
+            val base = byteArrayOf(7)
+            store.save(key, base)
+            store.guardedWriter(key, base, 60_000).use { guarded ->
+                base.fill(0)
+                val obsolete = guarded.stage(null)
+                val latest = guarded.stage(emptyBytes)
+                guarded.requestFlush()
+                check(obsolete.await() == XRackStateWriteOutcome.SUPERSEDED)
+                check(latest.await() == XRackStateWriteOutcome.APPLIED)
+                val next = guarded.stage(changed)
+                guarded.requestFlush()
+                check(next.await() == XRackStateWriteOutcome.APPLIED)
+                other.remove(key)
+                val stale = guarded.stage(byteArrayOf(9))
+                guarded.requestFlush()
+                check(runCatching { stale.await() }.exceptionOrNull() is XRackStateWriteConflictException)
+                other.save(key, changed)
+                check(runCatching { guarded.stage(null).await() }.exceptionOrNull() is XRackStateWriteConflictException)
+                check(other.load(key)?.contentEquals(changed) == true)
+            }
+            store.remove(key)
         } finally {
             writer.close()
         }
     }
 
     private fun showStateStore(view: XRackSurfaceView, module: File) {
+        XRackSystemBars().applyTo(window)
         val store = XRackStateStore(this)
         val key = "verification/preferences"
         val loading = TextView(this).apply { text = "Loading preferences" }
@@ -757,22 +791,58 @@ open class EmbeddedActivity : Activity() {
                 val state = store.load(key)
                 view.open(module, "StoredSettingsConsumer", restoring = state)
                 if (state != null) view.setValue("storage-status", XRackValue.String("Preferences restored"))
-                val writer = store.writer(key)
-                stateWriter = writer
+                // Keep the edit pending well past the lifecycle test's timeout.
+                stateWriter = if (intent.getBooleanExtra("xrack-state-store-hold", false)) {
+                    store.guardedWriter(key, state, intervalMillis = 60_000)
+                } else {
+                    store.guardedWriter(key, state)
+                }
+                // The device test starts a second editor from the same snapshot.
+                if (intent.getBooleanExtra("xrack-state-store-peer", false)) {
+                    val competing = XRackSurfaceView(this@EmbeddedActivity).use { peer ->
+                        peer.open(module, "StoredSettingsConsumer", restoring = state)
+                        peer.setInt("item-count", peer.getInt("item-count") + 1)
+                        peer.setValue("theme-choice", XRackValue.String("light"))
+                        peer.saveState("item-count", "theme-choice")
+                    }
+                    check(XRackStateStore(this@EmbeddedActivity).compareExchange(key, state, competing))
+                }
+                suspend fun reviewConflict() {
+                    val latest = store.load(key)
+                    XRackSurfaceView(this@EmbeddedActivity).use { peer ->
+                        peer.open(module, "StoredSettingsConsumer", restoring = latest)
+                        view.setValue("saved-count", peer.getValue("item-count"))
+                        view.setValue("saved-theme", peer.getValue("theme-choice"))
+                    }
+                    val next = store.guardedWriter(key, latest)
+                    stateWriter?.close()
+                    stateWriter = next
+                    view.setValue("saved-exists", XRackValue.Bool(latest != null))
+                    view.setValue("storage-status", XRackValue.String("Preferences changed elsewhere"))
+                    view.setValue("conflict", XRackValue.Bool(true))
+                }
                 fun queue(snapshot: ByteArray?, success: String) {
+                    val writer = stateWriter ?: return
                     stateStoreTask?.cancel()
                     val receipt = writer.stage(snapshot)
+                    view.setValue("writing", XRackValue.Bool(true))
                     view.setValue("storage-status", XRackValue.String("Updating preferences"))
                     stateStoreTask = MainScope().launch {
                         try {
-                            if (receipt.await() == XRackStateWriteOutcome.APPLIED) {
-                                view.setValue("storage-status", XRackValue.String(success))
+                            try {
+                                if (receipt.await() == XRackStateWriteOutcome.APPLIED) {
+                                    view.setValue("conflict", XRackValue.Bool(false))
+                                    view.setValue("storage-status", XRackValue.String(success))
+                                }
+                            } catch (_: XRackStateWriteConflictException) {
+                                reviewConflict()
                             }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
                             view.setValue("storage-status", XRackValue.String("Update failed: ${error.message}"))
                         }
+                        view.setValue("writing", XRackValue.Bool(false))
                     }
                 }
                 view.on("save-preferences") {

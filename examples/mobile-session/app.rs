@@ -14,6 +14,8 @@ struct Snapshot {
     #[serde(default)]
     routes: Vec<String>,
     #[serde(default)]
+    route_arguments: Option<Vec<String>>,
+    #[serde(default)]
     history_y: f64,
 }
 
@@ -49,7 +51,9 @@ fn setup(desktop: &xrack_platform_winit::Desktop) -> Result<(), String> {
         },
     )?;
     desktop.on_open_url(move |url| {
-        if url == "xrack-session://home"
+        if let Some(link) = app_links::parse(url)
+            && link.route == app_links::Route::Home
+            && link.query.is_empty()
             && let Some(mut ui) = links.upgrade()
         {
             ui.invoke_open_home_from_link();
@@ -74,6 +78,9 @@ fn save_state(ui: &RestorationConsumer) -> Result<Vec<u8>, String> {
             })
             .collect(),
         routes: ui.get_route_path(),
+        route_arguments: ui
+            .stack_snapshot("navigation")
+            .map(|snapshot| snapshot.arguments().to_vec()),
         history_y: ui.get_history_y().0,
     };
     serde_json::to_vec(&state).map_err(|error| error.to_string())
@@ -99,15 +106,56 @@ fn restore_state(ui: &mut RestorationConsumer, bytes: &[u8]) -> Result<(), Strin
     );
     // An app update can retire a page. StackView validates the entire path
     // before applying it, independently of the restored draft and orders.
-    ui.set_route_path(state.routes);
     ui.set_history_y(Length(state.history_y));
-    ui.invoke_restore_navigation();
+    if let Some(arguments) = state.route_arguments {
+        ui.invoke_restore_entries(state.routes, arguments);
+    } else {
+        // Snapshots saved before page arguments only contain route IDs.
+        ui.set_route_path(state.routes);
+        ui.set_route_arguments(Vec::new());
+        ui.invoke_restore_navigation();
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_history_can_visit_the_same_page_for_different_orders() {
+        let mut original = RestorationConsumer::new();
+        original.invoke_restore_entries(
+            ["home", "details", "details"].map(str::to_owned).to_vec(),
+            ["", "57", "81"].map(str::to_owned).to_vec(),
+        );
+        let mut restored = RestorationConsumer::new();
+        restore_state(&mut restored, &save_state(&original).unwrap()).unwrap();
+        assert_eq!(restored.get_current_id(), "81");
+        assert!(restored.navigate_stack("navigation", xrack_runtime::StackNavigation::Pop));
+        assert_eq!(restored.get_route_path(), ["home", "details"]);
+        assert_eq!(restored.get_current_id(), "57");
+    }
+
+    #[test]
+    fn restoring_an_order_keeps_its_id_and_the_covered_history_filter() {
+        let mut original = RestorationConsumer::new();
+        original.invoke_restore_entries(
+            ["home", "history", "details"].map(str::to_owned).to_vec(),
+            ["", "待发", "57"].map(str::to_owned).to_vec(),
+        );
+        let mut restored = RestorationConsumer::new();
+        restore_state(&mut restored, &save_state(&original).unwrap()).unwrap();
+        assert_eq!(restored.get_current_id(), "57");
+        assert_eq!(restored.get_route_arguments(), ["", "待发", "57"]);
+        let bad = serde_json::json!({
+            "version": 1, "draft": "still here", "saved_count": 2, "orders": [],
+            "routes": ["home", "details"], "route_arguments": ["81"],
+        });
+        restore_state(&mut restored, bad.to_string().as_bytes()).unwrap();
+        assert_eq!(restored.get_route_arguments(), ["", "待发", "57"]);
+        assert_eq!(restored.get_draft(), "still here");
+    }
 
     #[test]
     fn older_routes_preserve_the_draft_and_save_a_valid_path() {

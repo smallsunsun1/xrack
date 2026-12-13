@@ -25,6 +25,9 @@ pub(super) fn unpack(ty: &Type, value: TokenStream) -> TokenStream {
 fn decode(field: &Parameter) -> Result<TokenStream, String> {
     let name = &field.name;
     let ty = &field.ty;
+    if *ty == Type::Image {
+        return Ok(quote!(record.field(#name)?.host_image()?));
+    }
     let variant = value_variant(ty)?;
     let value = if matches!(ty, Type::Record(_) | Type::RecordList(_)) {
         let inner = unpack(ty, quote!(value.clone()));

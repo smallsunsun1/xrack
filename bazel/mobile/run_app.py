@@ -388,15 +388,15 @@ class Apple:
         time.sleep(0.5)
         with tempfile.TemporaryDirectory() as folder:
             image = Path(folder) / "frame.png"
-            command(
-                "xcrun",
-                "simctl",
-                "io",
-                self.identifier,
-                "screenshot",
-                "--display=primary",
-                str(image),
-            )
+            args = ("xcrun", "simctl", "io", self.identifier, "screenshot")
+            try:
+                command(*args, "--display=primary", str(image))
+            except RunError as error:
+                # iPhone Duo requires an explicit port. Single-display iPhones
+                # on older runtimes have an LCD but no named primary port.
+                if "does not have a 'primary' display port" not in str(error):
+                    raise
+                command(*args, str(image))
             save_screenshot(output, image.read_bytes())
 
 

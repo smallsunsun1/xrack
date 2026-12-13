@@ -29,7 +29,10 @@ rust_library(
     edition = "2024",
     version = "0.13.0",
     visibility = ["//visibility:public"],
-    deps = _DEPS + ["@crates//:serde", "@crates//:serde_json"],
+    deps = _DEPS + [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
 )
 
 rust_test(
@@ -42,4 +45,5 @@ rust_test(
     name = "live_inspect_test",
     size = "small",
     crate = ":xrack_interpreter_live",
+    crate_features = ["live-reload"],
 )

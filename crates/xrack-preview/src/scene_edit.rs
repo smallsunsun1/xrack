@@ -1035,6 +1035,111 @@ fn scene_outline(layout: &LayoutNode, bounds: xrack_runtime::Bounds2D) -> Option
         .then_some(outline)
 }
 
+#[derive(Deserialize)]
+pub(super) struct WorldViews {
+    map: Option<String>,
+    scene: Option<String>,
+}
+
+/// Resolve once in the frame that supplied the image. Ambiguous IDs (for
+/// example a viewport inside a repeater) cannot identify a unique transform.
+#[derive(Default)]
+pub(super) struct WorldProjection<'a> {
+    map: Option<&'a LayoutNode>,
+    scene: Option<(&'a LayoutNode, SceneInputView)>,
+}
+
+impl<'a> WorldProjection<'a> {
+    pub(super) fn new(root: &'a Node, layout: &'a LayoutNode, views: &WorldViews) -> Self {
+        fn unique<'a>(
+            root: &'a Node,
+            layout: &'a LayoutNode,
+            id: &str,
+        ) -> Option<(&'a Node, &'a LayoutNode)> {
+            let mut pending = vec![(root, layout)];
+            let mut found = None;
+            while let Some((node, item)) = pending.pop() {
+                if !item.visible {
+                    continue;
+                }
+                if node.element_id() == Some(id) && found.replace((node, item)).is_some() {
+                    return None;
+                }
+                pending.extend(
+                    item.children_in_paint_order(node)
+                        .map(|(_, child, rect)| (child, rect)),
+                );
+            }
+            found
+        }
+        let find = |id: &str| unique(root, layout, id);
+        Self {
+            map: views.map.as_deref().and_then(find).map(|(_, item)| item),
+            scene: views
+                .scene
+                .as_deref()
+                .and_then(find)
+                .and_then(|(node, item)| {
+                    if node.kind != ItemKind::SceneView3D {
+                        return None;
+                    }
+                    Some((item, SceneInputView::for_view(node, viewport_size(item))?))
+                }),
+        }
+    }
+
+    pub(super) fn clips(&self) -> serde_json::Value {
+        let corners = |layout: &LayoutNode| {
+            let b = layout.bounds;
+            [[0., 0.], [b.width, 0.], [b.width, b.height], [0., b.height]].map(|[x, y]| {
+                let p = layout.map_to_window(Point {
+                    x: b.x + x,
+                    y: b.y + y,
+                });
+                [p.x, p.y]
+            })
+        };
+        serde_json::json!({"map":self.map.map(corners),"scene":self.scene.as_ref().map(|(layout,_)| corners(layout))})
+    }
+
+    pub(super) fn project(
+        &self,
+        center: Point2D,
+        position: xrack_runtime::scene3d::Point3D,
+    ) -> serde_json::Value {
+        let map = self.map.and_then(|layout| {
+            let origin = window_origin(layout, center);
+            if !layout.contains_clip_point(origin)
+                || !layout.bounds.contains(layout.map_from_window(origin)?)
+            {
+                return None;
+            }
+            let axes = [[1., 0.], [0., 1.]].map(|screen_delta| {
+                window_axis(
+                    layout,
+                    center,
+                    xrack_runtime::scene3d::SceneTranslationAxis {
+                        screen_delta,
+                        perspective: 0.,
+                    },
+                )
+                .1
+            });
+            Some(serde_json::json!({"origin":[origin.x,origin.y],"axes":axes}))
+        });
+        let scene = self.scene.as_ref().and_then(|(layout, input)| {
+            let (point, axes) = input.world_translation(position)?;
+            let origin = window_origin(layout, point);
+            if !layout.contains_clip_point(origin) {
+                return None;
+            }
+            let axes = axes.map(|axis| window_axis(layout, point, axis).1);
+            Some(serde_json::json!({"origin":[origin.x,origin.y],"axes":axes}))
+        });
+        serde_json::json!({"map":map, "scene":scene})
+    }
+}
+
 fn window_transform(
     layout: &LayoutNode,
     gizmo: xrack_runtime::scene3d::SceneTranslationGizmo,
@@ -1109,6 +1214,51 @@ mod tests {
         let root = app.try_render()?;
         let layout = xrack_layout::layout(&root, Size::new(320.0, 220.0), &mut Text);
         Ok((root, layout))
+    }
+
+    #[test]
+    fn world_handles_use_layout_and_the_rendered_camera() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use xrack_runtime::scene3d::Point3D;
+        let source = r#"export component Probe inherits Window {
+            chart := Rectangle { x:10px; y:20px; width:100px; height:80px; clip:true; }
+            stage := SceneView3D { x:120px; width:200px; height:220px; camera:"eye";
+                eye := Camera3D { position:Point3D.new(0,2,6); look-at-point:Point3D.new(0,0,0); }
+                Model3D { mesh:"primitive:box"; }
+            }
+        }"#;
+        let (root, layout) = reload_frame(source)?;
+        let names = WorldViews {
+            map: Some("chart".into()),
+            scene: Some("stage".into()),
+        };
+        let views = WorldProjection::new(&root, &layout, &names);
+        let point = Point2D::new(Length(23.), Length(11.));
+        let start = views.project(point, Point3D::new(0., 0., 0.));
+        assert_eq!(start["map"]["origin"], serde_json::json!([33., 31.]));
+        let scene = &start["scene"];
+        let z = &scene["axes"][2];
+        let k = z["perspective"].as_f64().ok_or("missing depth")?;
+        assert!(k.abs() > 0.001);
+        let moved = views.project(
+            Point2D::new(Length(120.), Length(10.)),
+            Point3D::new(0., 0., 0.75),
+        );
+        assert!(moved["map"].is_null());
+        for i in 0..2 {
+            let expected = scene["origin"][i].as_f64().ok_or("missing origin")?
+                + z["screen_delta"][i].as_f64().ok_or("missing delta")? * 0.75 / (1. + 0.75 * k);
+            assert!(
+                (moved["scene"]["origin"][i]
+                    .as_f64()
+                    .ok_or("missing position")?
+                    - expected)
+                    .abs()
+                    < 0.001
+            );
+        }
+        assert!(views.project(point, Point3D::new(0., 0., 200.))["scene"].is_null());
+        Ok(())
     }
 
     #[test]

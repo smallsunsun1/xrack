@@ -170,24 +170,7 @@ pub fn picker_value(kind: ItemKind) -> Option<(&'static str, Type)> {
     }
 }
 
-/// Return the scene node kind and whether it uses application window layout.
-pub fn scene_element(kind: ItemKind) -> (ItemKind, bool) {
-    match kind {
-        ItemKind::ApplicationWindow => (ItemKind::Window, true),
-        ItemKind::StandardTableView => (ItemKind::TableView, false),
-        ItemKind::StandardButton => (ItemKind::Button, false),
-        ItemKind::DayCell
-        | ItemKind::SplitHandle
-        | ItemKind::ComboOption
-        | ItemKind::TumblerOption
-        | ItemKind::PathViewOption => (ItemKind::Rectangle, false),
-        ItemKind::TimePickerPopup
-        | ItemKind::DatePickerPopup
-        | ItemKind::ColorPickerPopup
-        | ItemKind::FontPickerPopup => (ItemKind::Dialog, false),
-        kind => (kind, false),
-    }
-}
+pub use xrack_syntax::builtins::scene_element;
 
 pub fn text_item(element: OperationRef<'_>) -> bool {
     element.item_kind().is_some_and(is_text_input)

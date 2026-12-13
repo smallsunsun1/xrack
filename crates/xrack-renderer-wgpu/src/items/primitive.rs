@@ -267,7 +267,17 @@ impl Renderer {
                 radii,
                 tint,
             } => self.paint_group(clip, 1.0, |renderer| {
-                rectangle::fill_surface(&mut renderer.canvas, bounds, radii, Paint::color(tint));
+                if radii == [0.0; 4] {
+                    rectangle::fill_surface(
+                        &mut renderer.canvas,
+                        bounds,
+                        radii,
+                        Paint::color(tint),
+                    );
+                } else {
+                    let path = renderer.surface_paths.get(bounds, radii, 0.0);
+                    renderer.canvas.fill_path(path, &Paint::color(tint));
+                }
                 Ok(())
             })?,
             Primitive::Shape {

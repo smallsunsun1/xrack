@@ -135,10 +135,10 @@ export component SightSensor3D inherits Rectangle {
         && Math.is-finite(root.forward-length) && root.forward-length > 0
         && root.field-of-view > 0 && root.field-of-view <= 360
         && (root.distance == 0 || root.field-of-view == 360
-            || Vector3D.dot(root.unit(root.offset, root.distance), root.unit(root.forward, root.forward-length))
+            || Vector3D.dot(Vector3D.normalized(root.offset), Vector3D.normalized(root.forward))
                 >= Math.cos(Math.to-radians(root.field-of-view) / 2) - 0.000000000001);
     private property <physicshit3d> hit <- root.in-cone && root.distance > 0
-        ? Physics3D.ray-cast(root.world, root.origin, root.unit(root.offset, root.distance), root.distance,
+        ? Physics3D.ray-cast(root.world, root.origin, Vector3D.normalized(root.offset), root.distance,
             root.group-mask, root.ignore-body, false) : root.miss;
     out property <physicshit3d> occluder <- root.hit.body == root.target-body ? root.miss : root.hit;
     private property <bool> center-visible <- root.in-cone && root.occluder.body == 0
@@ -158,10 +158,6 @@ export component SightSensor3D inherits Rectangle {
 
     public pure function magnitude(value: vector3d) -> float {
         Math.hypot(Math.hypot(value.x, value.y), value.z)
-    }
-
-    public pure function unit(value: vector3d, magnitude: float) -> vector3d {
-        Vector3D.new(value.x / magnitude, value.y / magnitude, value.z / magnitude)
     }
 
     public pure function delay(value: float) -> float {

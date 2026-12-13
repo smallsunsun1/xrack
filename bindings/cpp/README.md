@@ -15,6 +15,20 @@ the generated header with `//bindings/cpp:xrack_cpp`. The SDK checks the
 interface when it opens the MLIR file. Regenerate the header after a change to
 the public schema.
 
+## Signals and fixed functions
+
+Generated functions expose `invoke_*`. Replaceable callbacks additionally expose `on_*`. For signals the generated `connect_*` returns a move-only `xrack::Connection`. Keep it on the component thread. Its destructor disconnects, and `disconnect()` can stop delivery earlier. A disconnected guard can safely outlive the sender.
+
+```cpp
+auto connection = ui.connect_aimed([](xrack::Point3D world) {
+    std::cout << world.x << ", " << world.z << '\n';
+});
+ui.invoke_aim({12.5, 7.0});
+connection.disconnect();
+```
+
+The [binding fixture](../host_probe.xr) uses logical pixels for `point2d` and world units for `point3d`.
+
 ## Prebuilt CMake SDK
 
 The release archives cover macOS ARM64, Linux x64 and ARM64, and Windows MSVC

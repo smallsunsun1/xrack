@@ -4,6 +4,8 @@
 //! placement, pose, and per-object queries. Physics and render statistics live
 //! alongside scene preparation in this module.
 
+mod assets;
+pub use assets::SceneAssets;
 pub(crate) mod bounds;
 pub(crate) mod camera;
 pub(crate) mod cast;
@@ -12,6 +14,8 @@ mod decal;
 pub mod effect;
 pub(crate) mod environment;
 pub(crate) mod fog;
+mod game;
+pub use game::{GameObject3D, GameWorld3D, ObjectId3D, Prefab3D};
 pub(crate) mod hierarchy;
 pub(crate) mod instance_table;
 pub(crate) mod lighting;

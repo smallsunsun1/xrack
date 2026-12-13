@@ -122,6 +122,37 @@ impl HostInterface {
         host_interface(module).map(Self)
     }
 
+    pub fn includes_record(&self, name: &str) -> bool {
+        self.0["records"].get(name).is_some()
+    }
+
+    /// Embed only the selected component and the types it exposes. Otherwise
+    /// each generated facade repeats the schema of every sibling export.
+    pub fn live_component_json(&self, name: &str) -> Result<String, String> {
+        let component = self.0["components"]
+            .get(name)
+            .ok_or_else(|| format!("missing host component {name}"))?;
+        let records = self.component_records(component);
+        Ok(json!({
+            "version": self.0["version"],
+            "components": { (name): component },
+            "records": records,
+        })
+        .to_string())
+    }
+
+    /// Read the contract embedded in a generated Rust host once per instance.
+    pub fn from_json(source: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(source).map_err(|error| error.to_string())?;
+        if value["version"] != 1
+            || !value["components"].is_object()
+            || !value["records"].is_object()
+        {
+            return Err("unsupported XRack host interface".into());
+        }
+        Ok(Self(value))
+    }
+
     pub fn check(&self, expected: &str) -> Result<(), String> {
         let expected: Value = serde_json::from_str(expected).map_err(|error| error.to_string())?;
         if self.0 != expected {
@@ -153,9 +184,58 @@ impl HostInterface {
     /// exports in the same module can evolve during a live editing session.
     pub fn compatible_component(&self, other: &Self, name: &str) -> bool {
         let component = &self.0["components"][name];
-        if component.is_null() || component != &other.0["components"][name] {
-            return false;
+        component == &other.0["components"][name] && self.check_live_component(other, name).is_ok()
+    }
+
+    /// A compiled Rust host can keep using its original accessors while the
+    /// UI experiments with additional properties. Callbacks and signals are
+    /// exact because the application may need to provide a handler or slot.
+    pub fn check_live_component(&self, other: &Self, name: &str) -> Result<(), String> {
+        let component = &self.0["components"][name];
+        let candidate = &other.0["components"][name];
+        let changed = |detail: String| {
+            format!("public interface of {name} changed ({detail}). Rebuild the application.")
+        };
+        if component.is_null() || candidate.is_null() || component["global"] != candidate["global"]
+        {
+            return Err(changed(
+                "missing component or different component kind".into(),
+            ));
         }
+        let properties = component["properties"]
+            .as_object()
+            .ok_or_else(|| changed("missing property declarations".into()))?;
+        for (key, field) in properties {
+            if field != &candidate["properties"][key] {
+                return Err(changed(format!(
+                    "property {key} was removed, retyped or changed access"
+                )));
+            }
+        }
+        for (section, kind) in [("callbacks", "callback"), ("signals", "signal")] {
+            let old = &component[section];
+            let new = &candidate[section];
+            if old != new {
+                let key = [old, new]
+                    .into_iter()
+                    .filter_map(Value::as_object)
+                    .flat_map(|members| members.keys())
+                    .find(|key| old[*key] != new[*key])
+                    .map_or("", String::as_str);
+                return Err(changed(format!(
+                    "{kind} {key} was added, removed or changed"
+                )));
+            }
+        }
+        for (record, schema) in self.component_records(component) {
+            if schema != &other.0["records"][record] {
+                return Err(changed(format!("record or enum {record} changed")));
+            }
+        }
+        Ok(())
+    }
+
+    fn component_records<'a>(&'a self, component: &'a Value) -> BTreeMap<&'a str, &'a Value> {
         let mut pending = Vec::new();
         if let Some(properties) = component["properties"].as_object() {
             pending.extend(properties.values().map(|field| &field["type"]));
@@ -176,8 +256,18 @@ impl HostInterface {
             }
         }
         self.reachable_records(pending)
-            .into_iter()
-            .all(|(name, schema)| schema == &other.0["records"][name])
+    }
+
+    /// Check values carried between two runtime generations. A temporary
+    /// property can outlive a change only if its whole payload still matches.
+    pub fn compatible_property(&self, other: &Self, component: &str, name: &str) -> bool {
+        let property = &self.0["components"][component]["properties"][name];
+        property["writable"] == true
+            && property == &other.0["components"][component]["properties"][name]
+            && self
+                .reachable_records(vec![&property["type"]])
+                .into_iter()
+                .all(|(name, schema)| schema == &other.0["records"][name])
     }
 
     fn reachable_records<'a>(

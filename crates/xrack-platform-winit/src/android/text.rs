@@ -76,6 +76,7 @@ pub(crate) struct TextInput {
     composing: bool,
     applying: bool,
     keyboard_requested: bool,
+    pub(crate) uses_system_back: bool,
     back_mode: i32,
 }
 
@@ -146,7 +147,7 @@ impl TextInput {
             .lock()
             .map_err(|error| error.to_string())?
             .insert(token, events);
-        let input = Self {
+        let mut input = Self {
             app,
             token,
             epoch: 0,
@@ -161,9 +162,19 @@ impl TextInput {
             composing: false,
             applying: false,
             keyboard_requested: false,
+            uses_system_back: false,
             back_mode: 0,
         };
-        input.call_system_method(jni_str!("mountSystemEvents"))?;
+        input.uses_system_back =
+            crate::android::directory::with_activity(&input.app, |env, activity| {
+                env.call_method(
+                    activity,
+                    jni_str!("mountSystemEvents"),
+                    jni_sig!("(J)Z"),
+                    &[JValue::Long(token)],
+                )?
+                .z()
+            })?;
         Ok(input)
     }
 

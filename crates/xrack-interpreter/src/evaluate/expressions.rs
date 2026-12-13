@@ -177,10 +177,7 @@ impl Instance {
                 };
                 Ok(Value::SceneObjects(scene))
             }
-            StackRead(target, read) => Ok(crate::stack::read(
-                self.stack_snapshot_by_key(target)?.as_ref(),
-                read,
-            )),
+            StackRead(target, read) => self.stack_read_by_key(target, read),
             SplitSave(target) => self.save_split_state_by_key(target).map(Value::String),
             SplitResizing(target) => self.split_resizing(target).map(Value::Bool),
             TreeQuery(target, query, key) => {

@@ -470,9 +470,9 @@ pub(crate) const SPLIT_VIEW: &[BuiltinSignature] = &[
 pub(crate) const STACK_VIEW: &[BuiltinSignature] = &[
     method!(
         "push",
-        ["page: string"],
+        ["page: string", "argument: string = \"\""],
         None,
-        "Opens a named StackPage above the current page."
+        "Opens a named StackPage with an optional argument, such as an order ID."
     ),
     method!(
         "pop",
@@ -482,33 +482,33 @@ pub(crate) const STACK_VIEW: &[BuiltinSignature] = &[
     ),
     method!(
         "replace",
-        ["page: string"],
+        ["page: string", "argument: string = \"\""],
         None,
-        "Replaces the current page and keeps its predecessors."
+        "Replaces the current entry, including when only its argument changes."
     ),
     method!(
         "pop-to",
-        ["page: string"],
+        ["page: string", "argument: string (optional)"],
         None,
-        "Returns to a page already in the stack, removing the pages above it."
+        "Returns to the nearest matching page, or to the exact entry when an argument is supplied."
     ),
     method!(
         "reset",
-        ["page: string"],
+        ["page: string", "argument: string = \"\""],
         None,
-        "Makes the named page the only page in the stack."
+        "Makes the named page and optional argument the only entry in the stack."
     ),
     method!(
         "push-pages",
-        ["path: [string]"],
+        ["path: [string]", "arguments: [string] (optional)"],
         None,
-        "Appends a nonempty sequence of page IDs in one navigation."
+        "Appends a nonempty path in one navigation. If supplied, arguments must have one string per page."
     ),
     method!(
         "reset-to",
-        ["path: [string]"],
+        ["path: [string]", "arguments: [string] (optional)"],
         None,
-        "Restores a route-path snapshot, ordered from the first page to the active page."
+        "Restores route-path and an optional matching route-arguments snapshot, from root to top."
     ),
 ];
 

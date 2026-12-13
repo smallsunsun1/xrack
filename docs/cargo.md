@@ -2,6 +2,41 @@
 
 [Back to the project README](../README.md)
 
+## Write a native view entirely in Rust
+
+The source checkout includes [Phase Lock](../examples/rust-native/src/lib.rs), a standalone game with a timing strip, a stack of pickable 3D plates and a restart button. Run it from the repository root.
+
+```sh
+bazel run //examples/rust-native:play
+bazel test //examples/rust-native:native_test
+```
+
+For standalone Cargo development, use `cargo run --manifest-path examples/rust-native/Cargo.toml`. The [example manifest](../examples/rust-native/Cargo.toml) depends only on the local `xrack` crate at runtime. The application needs no `.xr` source, build script, compiler executable or interpreter. The library generates its typed widgets from the built-in item declarations at build time.
+
+```rust
+use xrack::ui::{app, Button, State, Window, px};
+
+fn main() -> Result<(), String> {
+    let count = State::new(0);
+    app(move || {
+        Window::new().width(px(260)).height(px(88)).child(
+            Button::new().id("counter")
+                .x(px(20)).y(px(20)).width(px(220)).height(px(48))
+                .text(format!("Count = {}", count.get()))
+                .on_clicked(count.action(|n| *n += 1))
+        )
+    }).run()
+}
+```
+
+- Create state outside the view. Reads in the view subscribe to changes. The runtime caches the resulting scene until a dependency changes, then runs the view again. Keep the view free of side effects. Use `read` for non-cloneable worlds and `update` for changes. Finish a borrow before accessing the same state again.
+- Compose typed widgets with `child` or `children`. Factor out functions returning a widget or `Element` for mixed children. Give movable siblings unique, stable `id` values. Unnamed siblings use their position as identity.
+- Use `bind_text(&query)`, `bind_checked(&flag)` or `bind_value(&volume)` for editable controls. A setter such as `text(query.get())` supplies a one-way value. Assign changes from callbacks when the application owns the update policy.
+- Pass a persistent `xrack::VecModel<String>` to `StandardListView::model` to render rows on demand. The runtime checks model order before committing a selection.
+- Use `GameClock::new().running(true).steps_per_second(60).on_step(...)` for fixed steps. Its arguments are step seconds, elapsed seconds and tick number. Use `Camera2D` and `Area2D` for overlap events. The [tests](../examples/rust-native/tests/native.rs) cover input routing, collision transitions, clock lifetime and replaying the game.
+- Compose a `SceneView3D` from `Node3D` and `Model3D`. Attach `GeometryHandle::for_scene_view(false)` with `observe` and query `scene_view().pick(point)` in local coordinates after layout. Use `App::with_scene_assets` for prepared meshes, environments and textures. Rust and the DSL share the same resource types and scene preparation.
+- `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. The native API currently rebuilds the view as a unit. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
+
 ## Use XRack in a Cargo project
 
 These instructions use XRack `0.13.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.

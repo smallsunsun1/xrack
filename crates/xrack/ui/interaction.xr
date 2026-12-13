@@ -36,10 +36,6 @@ export component GameInteraction inherits Rectangle {
         Math.hypot(Math.hypot(value.x, value.y), value.z)
     }
 
-    public pure function unit(value: vector3d, magnitude: float) -> vector3d {
-        Vector3D.new(value.x / magnitude, value.y / magnitude, value.z / magnitude)
-    }
-
     public pure function measure(offset: vector3d, forward: vector3d, reach: float) -> InteractionMeasurement {
         let distance = root.magnitude(offset);
         let forward-length = root.magnitude(forward);
@@ -48,7 +44,7 @@ export component GameInteraction inherits Rectangle {
         let valid-field = Math.is-finite(field) && field > 0 && field <= 360;
         let facing = in-range && valid-field && (distance == 0 || field == 360
             || (forward-length > 0 && Math.is-finite(forward-length)
-                && Vector3D.dot(root.unit(offset, distance), root.unit(forward, forward-length))
+                && Vector3D.dot(Vector3D.normalized(offset), Vector3D.normalized(forward))
                     >= Math.cos(Math.to-radians(field) / 2) - 0.000000000001));
         InteractionMeasurement { valid: facing, distance: distance }
     }

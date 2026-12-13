@@ -95,6 +95,7 @@ def verify_saved_state_after_process_death(device: Device) -> None:
     device.find("Orders: 1")
     device.find("Transient: 0")
     device.find("Restoration details")
+    device.find("Order ID: 42")
     device.call("shell", "input", "keyevent", "KEYCODE_BACK")
     device.find("Restoration history")
     _, restored_y = device.find("Order 41")
@@ -1765,12 +1766,27 @@ def verify_motion_sensors(device: Device, standalone: bool = False) -> None:
 
 
 def verify_state_store(device: Device) -> None:
-    def launch(reset: bool = False) -> None:
+    def launch(reset: bool = False, peer: bool = False, hold: bool = False) -> None:
         device.call("shell", "am", "force-stop", PACKAGE)
         device.call(
-            "shell", "am", "start", "-W", "-n", ACTIVITY,
-            "--ez", "xrack-state-store", "true",
-            "--ez", "xrack-state-store-reset", str(reset).lower(),
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-n",
+            ACTIVITY,
+            "--ez",
+            "xrack-state-store",
+            "true",
+            "--ez",
+            "xrack-state-store-reset",
+            str(reset).lower(),
+            "--ez",
+            "xrack-state-store-peer",
+            str(peer).lower(),
+            "--ez",
+            "xrack-state-store-hold",
+            str(hold).lower(),
         )
 
     try:
@@ -1789,6 +1805,49 @@ def verify_state_store(device: Device) -> None:
             device.find("Preferences theme: dark")
             device.find("Temporary: session default")
 
+        for base, decision in [(15, "Use device"), (16, "Keep mine")]:
+            launch(peer=True, hold=decision == "Use device")
+            device.find(f"Preferences count: {base}")
+            device.tap("Auto-save")
+            device.tap("Edit preferences")
+            if decision == "Use device":
+                device.find("Updating preferences")
+                pid = device.call("shell", "pidof", PACKAGE)
+                started = time.monotonic()
+                device.call("shell", "input", "keyevent", "KEYCODE_HOME")
+                device.wait_activity_stopped(PACKAGE)
+                device.call(
+                    "shell",
+                    "am",
+                    "start",
+                    "-W",
+                    "--activity-reorder-to-front",
+                    "-n",
+                    ACTIVITY,
+                )
+                assert device.call("shell", "pidof", PACKAGE) == pid
+                device.find("Preferences changed elsewhere")
+                elapsed = time.monotonic() - started
+                assert elapsed < 30, "The background flush did not bypass the 60s timer"
+                print(f"PASS background flush observed in {elapsed:.2f}s", flush=True)
+            else:
+                device.find("Preferences changed elsewhere")
+            device.find(f"On device: {base + 1} / light")
+            device.find(f"Preferences count: {base + 4}")
+            device.tap(decision)
+            device.find(
+                "Preferences restored"
+                if decision == "Use device"
+                else "Preferences saved"
+            )
+            device.find(f"Preferences count: {16 if decision == 'Use device' else 20}")
+        launch()
+        device.find("Preferences count: 20")
+        device.find("Preferences theme: dark")
+        print(
+            "PASS guarded auto-save, background flush, Use device and Keep mine",
+            flush=True,
+        )
         device.tap("Save then forget")
         device.find("Preferences cleared")
         launch()
@@ -1797,7 +1856,10 @@ def verify_state_store(device: Device) -> None:
         device.find("Preferences theme: system")
         device.tap("Forget preferences")
         device.find("Preferences cleared")
-        print("PASS durable XRack settings survive cold starts and reset independently", flush=True)
+        print(
+            "PASS durable XRack settings survive cold starts and reset independently",
+            flush=True,
+        )
     finally:
         device.call("shell", "am", "force-stop", PACKAGE)
         device.call("shell", "rm", "-f", device.dump)

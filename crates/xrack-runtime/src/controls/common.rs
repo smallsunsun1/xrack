@@ -1948,7 +1948,10 @@ enum SwipePreviewRequest {
 /// The host requests one page for painting without activating it.
 #[doc(hidden)]
 #[derive(Clone, Default)]
-pub struct SwipePreviewHandle(Rc<Property<Option<SwipePreviewRequest>>>);
+pub struct SwipePreviewHandle(
+    Rc<Property<Option<SwipePreviewRequest>>>,
+    std::rc::Weak<Property<Arc<crate::StackSnapshot>>>,
+);
 
 impl std::fmt::Debug for SwipePreviewHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1965,6 +1968,10 @@ impl PartialEq for SwipePreviewHandle {
 }
 
 impl SwipePreviewHandle {
+    pub(crate) fn for_stack(&self, snapshot: &Rc<Property<Arc<crate::StackSnapshot>>>) -> Self {
+        Self(self.0.clone(), Rc::downgrade(snapshot))
+    }
+
     pub fn request(&self, from: (usize, PageIdentity), to: (usize, PageIdentity)) {
         self.0
             .set_if_changed(Some(SwipePreviewRequest::Neighbor { from, to }));
@@ -2231,21 +2238,28 @@ impl Node {
                 return Ok(());
             }
             let eligible = |page: &Node| page.is_visible() && page.boolean(Prop::ENABLED, true);
+            // Two adjacent entries can mount the same declaration. Start the
+            // preview from its empty shell before adding the current children.
+            let preview = self.swipe_preview_handle().and_then(|handle| {
+                let index = handle.back_slot(self)?;
+                let page = self
+                    .children
+                    .get(index)
+                    .filter(|page| eligible(page))?
+                    .clone();
+                Some((handle, index, page))
+            });
             if let Some(index) = self.stack_page_index()
                 && eligible(&self.children[index])
             {
                 mount(index, &mut self.children[index])?;
             }
-            if let Some(index) = self
-                .swipe_preview_handle()
-                .and_then(|handle| handle.back_slot(self))
-                && let Some(mut page) = self
-                    .children
-                    .get(index)
-                    .filter(|page| eligible(page))
-                    .cloned()
-            {
-                mount(index, &mut page)?;
+            if let Some((handle, index, mut page)) = preview {
+                if let (Some(stack), Some(property)) = (self.stack.as_ref(), handle.1.upgrade()) {
+                    stack.with_entry(&property, stack.depth() - 2, || mount(index, &mut page))?;
+                } else {
+                    mount(index, &mut page)?;
+                }
                 self.swipe_preview = Some(Box::new(SwipePreview {
                     page: Some((index, page)),
                 }));

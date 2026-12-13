@@ -78,7 +78,8 @@ fn fog_incident_light(ray: FogRay, distance: f32) -> vec3<f32> {
     let world = ray.origin + ray.direction * distance;
     let g = globals.volume_lighting.y;
     var radiance = vec3<f32>(0.0);
-    for (var index = 0u; index < u32(lighting.settings.x); index += 1u) {
+    let cluster_bits = cluster_mask(world, u32(lighting.settings.x));
+    for (var index = next_light(cluster_bits, 0u, u32(lighting.settings.x)); index < u32(lighting.settings.x); index = next_light(cluster_bits, index + 1u, u32(lighting.settings.x))) {
         let light = lighting.lights[index];
         if light.scope != 0u {
             continue;

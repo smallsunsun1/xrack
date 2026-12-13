@@ -88,21 +88,43 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
-    pub(super) fn check_stack_path(&self, owner: &str, path: &ir::Expr) -> Result<()> {
+    pub(super) fn check_stack_path(
+        &self,
+        owner: &str,
+        path: &ir::Expr,
+        values: Option<&ir::Expr>,
+    ) -> Result<()> {
         if path.op != "array" {
             return Ok(());
         }
         if path.args.is_empty() {
             return fail(path.span, "StackView path requires at least one route");
         }
-        let mut routes = BTreeSet::new();
-        for page in &path.args {
+        if let Some(values) = values
+            && values.op == "array"
+            && values.args.len() != path.args.len()
+        {
+            return fail(values.span, "StackView requires one argument per route");
+        }
+        let mut entries = BTreeSet::new();
+        for (index, page) in path.args.iter().enumerate() {
             self.check_stack_route(owner, page)?;
+            // Dynamic argument lists are checked atomically by StackState.
+            let argument = match values {
+                None => String::new(),
+                Some(values) if values.op == "array" && values.args[index].op == "literal" => {
+                    serde_json::from_str::<String>(&values.args[index].value).unwrap_or_default()
+                }
+                Some(_) => continue,
+            };
             if page.op == "literal"
                 && let Ok(route) = serde_json::from_str::<String>(&page.value)
-                && !routes.insert(route.clone())
+                && !entries.insert((route.clone(), argument))
             {
-                return fail(page.span, format!("duplicate StackPage route `{route}`"));
+                return fail(
+                    page.span,
+                    format!("duplicate StackPage route `{route}` with the same argument"),
+                );
             }
         }
         Ok(())

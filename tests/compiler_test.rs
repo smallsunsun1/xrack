@@ -90,6 +90,10 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
             out property <int> count <- Model.count(root.rows);
             pure callback echo(Entry) -> Entry;
             echo(value) => { value }
+            signal aimed(point: point3d);
+            public function aim(point: point2d) {
+                root.aimed.emit(Point3D.new(point.x / 1px, 0, point.y / 1px));
+            }
         }
         "#,
     )?;
@@ -105,6 +109,8 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
     assert!(swift.contains("expectedInterface: XRackUI.hostInterface"));
     assert!(swift.contains("private static let hostInterface = "));
     assert!(swift.contains("public func getCount() throws -> Swift.Int64"));
+    assert!(swift.contains("func connectAimed(") && swift.contains("func invokeAim("));
+    assert!(!swift.contains("func onAim(") && !swift.contains("func invokeAimed("));
     assert!(!swift.contains("func setCount("));
     assert!(swift.contains("getGutter() throws -> XRackLength"));
     assert!(swift.contains("getHighlight() throws -> XRackColor"));
@@ -129,6 +135,8 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
     assert!(source.contains("getGutter(): dev.xrack.platform.XRackLength"));
     assert!(source.contains("getHighlight(): dev.xrack.platform.XRackColor"));
     assert!(source.contains("public fun setRows(value: kotlin.collections.List<XRackUI.Entry>)"));
+    assert!(source.contains("fun connectAimed(") && source.contains("fun invokeAim("));
+    assert!(!source.contains("fun onAim(") && !source.contains("fun invokeAimed("));
     assert!(source.contains("public data class Ready(public val value0: XRackUI.Entry)"));
     assert!(
         source.contains("modelRows(): dev.xrack.platform.XRackMutableRecordModel<XRackUI.Entry>")
@@ -188,7 +196,11 @@ fn runtime_bundle_relocates_imported_assets_and_replaces_previous_outputs()
     )?;
     let source = r#"
         import { Panel } from "components/panel.xr";
-        export component App inherits Window { Panel {} }
+        export component App inherits Window {
+            title: "/absolute/user/literal.xr";
+            callback save(value: string);
+            Panel {}
+        }
     "#;
     fs::write(&entry, source)?;
     xrack_compiler::pack_runtime_bundle(&entry, None, &output, None, None)?;
@@ -203,6 +215,20 @@ fn runtime_bundle_relocates_imported_assets_and_replaces_previous_outputs()
 
     let module = fs::read_to_string(output.join("ui.mlir"))?;
     assert!(module.contains("XRackResources.bundle/components/panel.xr"));
+    assert!(module.contains(r#"loc("main.xr":"#));
+    assert!(module.contains(r#"loc("components/panel.xr":"#));
+    assert!(module.contains("/absolute/user/literal.xr"));
+    assert!(!module.contains(ui.canonicalize()?.to_str().unwrap()));
+    // Mobile builds stage every generation in a new directory. An unchanged
+    // edit must yield identical bytes so the watcher can suppress the reload.
+    let other = work.join("separate-stage");
+    let second = work.join("second-bundle");
+    fs::rename(&ui, &other)?;
+    xrack_compiler::pack_runtime_bundle(&other.join("main.xr"), None, &second, None, None)?;
+    for file in ["ui.mlir", "ui.json"] {
+        assert_eq!(fs::read(output.join(file))?, fs::read(second.join(file))?);
+    }
+    fs::rename(&other, &ui)?;
     fs::write(
         work.join("external.svg"),
         include_bytes!("../examples/media/assets/nine-slice.svg"),
@@ -10458,6 +10484,8 @@ fn stack_state_reads_are_typed_and_detect_initialization_cycles() {
     );
     for initializer in [
         "nav.current-page",
+        "nav.current-argument",
+        "Model.at(nav.route-arguments, 0, \"home\")",
         "Model.at(nav.route-path, 0, \"home\")",
         "root.route()",
         "nav.depth > 0 ? \"home\" : \"next\"",
@@ -10601,6 +10629,131 @@ fn stack_path_operations_verify_list_arguments_and_literal_routes() {
             .unwrap()
             .contains("duplicate StackPage route")
     );
+}
+
+#[test]
+fn repeated_stack_routes_require_distinct_entry_arguments() {
+    let source = r#"
+        component Orders inherits Window {
+            nav := StackView { home := StackPage {} order := StackPage {} }
+            callback open() => {
+                nav.reset-to(["home", "order", "order"], ["", "57", "81"]);
+                nav.pop-to("order", "57");
+            }
+        }
+    "#;
+    let raw = lower(source, "entries.xr");
+    assert!(mlir::process(&raw).is_ok());
+    assert!(compile(source, "entries.xr").is_ok());
+    let duplicate = source.replace("\"81\"", "\"57\"");
+    let error = compile(&duplicate, "entries.xr").err().unwrap();
+    assert!(error.contains("duplicate StackPage route"), "{error}");
+    let malformed = raw.replace(r#"\2281\22"#, r#"\2257\22"#);
+    assert_ne!(raw, malformed);
+    assert!(
+        mlir::process(&malformed)
+            .unwrap_err()
+            .contains("duplicate StackPage route")
+    );
+    let dynamic = source
+        .replace(
+            "callback open()",
+            "in property <[string]> ids; callback open()",
+        )
+        .replace("[\"\", \"57\", \"81\"]", "root.ids");
+    assert!(compile(&dynamic, "entries.xr").is_ok());
+}
+
+#[test]
+fn stack_arguments_are_typed_and_checked_before_and_after_lowering() {
+    let source = r#"
+        component App inherits Window {
+            out property <string> order-id <- detail.argument;
+            out property <string> current-id <- nav.current-argument;
+            out property <[string]> values <- nav.route-arguments;
+            callback open(string);
+            open(id) => {
+                nav.push("detail", id);
+                nav.replace("detail", "81");
+                nav.reset("home", "recent");
+                nav.push-pages(["detail"], [id]);
+                nav.reset-to(["home", "detail"], ["recent", id]);
+            }
+            nav := StackView {
+                home := StackPage {}
+                detail := StackPage {}
+            }
+        }
+    "#;
+    let raw = lower(source, "order-arguments.xr");
+    let optimized = mlir::process(&raw).unwrap().to_mlir();
+    assert_eq!(optimized.matches("xr.navigate").count(), 5);
+    assert_eq!(optimized.matches("xr.stack_read").count(), 3);
+    compile(source, "order-arguments.xr").unwrap();
+    for (from, to, diagnostic) in [
+        (
+            "nav.push(\"detail\", id)",
+            "nav.push(\"detail\", 7)",
+            "type mismatch",
+        ),
+        (
+            "nav.push(\"detail\", id)",
+            "nav.pop-to(\"detail\", id, id)",
+            "expects 1 or 2",
+        ),
+        ("nav.push(\"detail\", id)", "nav.pop(id)", "expects 0"),
+        (
+            "nav.push(\"detail\", id)",
+            "nav.push(\"detail\", id, id)",
+            "expects 1 or 2",
+        ),
+        ("[\"recent\", id]", "[id]", "one argument per route"),
+        (
+            "detail := StackPage {}",
+            "detail := StackPage { argument: \"x\"; }",
+            "read-only",
+        ),
+        (
+            "home := StackPage {}",
+            "current-argument: \"x\"; home := StackPage {}",
+            "read-only",
+        ),
+        (
+            "home := StackPage {}",
+            "route-arguments: []; home := StackPage {}",
+            "read-only",
+        ),
+    ] {
+        let error = compile(&source.replace(from, to), "order-arguments.xr")
+            .err()
+            .unwrap();
+        assert!(error.contains(diagnostic), "{to}: {error}");
+    }
+    for (from, to, diagnostic) in [
+        (
+            "method = \"replace\"",
+            "method = \"pop\"",
+            "navigation method or arguments",
+        ),
+        (
+            "value = \"argument\"",
+            "value = \"stack-index\"",
+            "typed StackPage",
+        ),
+        (
+            "value = \"current-argument\"",
+            "value = \"depth\"",
+            "typed StackView",
+        ),
+        (
+            "value = \"route-arguments\"",
+            "value = \"current-page\"",
+            "typed StackView",
+        ),
+    ] {
+        let error = mlir::process(&raw.replace(from, to)).unwrap_err();
+        assert!(error.contains(diagnostic), "{to}: {error}");
+    }
 }
 
 #[test]
@@ -11571,6 +11724,49 @@ fn markdown_links_compile_with_a_typed_activation_handler() {
             .err()
             .unwrap()
             .contains("expects one string parameter")
+    );
+}
+
+#[test]
+fn packed_rust_keeps_assets_stable_across_ui_edits_and_inline_output_self_contained() {
+    const SVG: &[u8] = include_bytes!("../examples/media/assets/nine-slice.svg");
+    let dir = std::env::var_os("TEST_TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("xrack-rust-pack-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("nine-slice.svg"), SVG).unwrap();
+    let entry = dir.join("view.xr");
+    let path = entry.to_str().unwrap();
+    let source = r#"export component Packed inherits Window {
+        title: "Before";
+        Image { source: @image-url("nine-slice.svg"); }
+    }"#;
+    let packed = |input: &str| {
+        xrack_compiler::generate_document_with_asset_pack(
+            &parse(input).unwrap(),
+            path,
+            None,
+            "view.rs.bin",
+        )
+        .unwrap()
+    };
+    let (a, first) = packed(source);
+    let (b, second) = packed(&source.replace("Before", "After"));
+    assert_eq!(first, SVG);
+    assert_eq!(first, second);
+    assert_ne!(a.to_string(), b.to_string());
+    assert_eq!(a.to_string().matches("include_bytes !").count(), 1);
+    assert!(a.to_string().contains("view.rs.bin"));
+    let inline = xrack_compiler::generate_document(&parse(source).unwrap(), path, None).unwrap();
+    assert!(!inline.to_string().contains("include_bytes"));
+    let (empty, data) = packed("export component Blank inherits Window {}");
+    assert!(data.is_empty());
+    assert!(!empty.to_string().contains("include_bytes"));
+    let missing = parse(&source.replace("nine-slice.svg", "absent.svg")).unwrap();
+    assert!(
+        xrack_compiler::generate_document_with_asset_pack(&missing, path, None, "missing.rs.bin")
+            .is_err()
     );
 }
 

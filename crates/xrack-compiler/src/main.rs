@@ -97,6 +97,10 @@ struct Args {
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
 
+    /// Put binary resources in FILE.bin for compile-time inclusion by --emit rust.
+    #[arg(long, requires="output", conflicts_with_all=["cargo","check"])]
+    rust_asset_pack: bool,
+
     /// Source and resource tree to package with --emit runtime-bundle. Defaults to the entry directory.
     #[arg(long, value_name = "DIRECTORY")]
     bundle_root: Option<PathBuf>,
@@ -143,6 +147,11 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if args.rust_asset_pack && !matches!(args.emit, Emit::Rust) {
+        return Err(CompilerError::Resources(
+            "--rust-asset-pack requires --emit rust".into(),
+        ));
+    }
     if matches!(args.emit, Emit::StageRoute) {
         let path = PathBuf::from(&args.input);
         let json = fs::read(&path).map_err(|source| CompilerError::Io { path, source })?;
@@ -394,10 +403,20 @@ fn run(args: Args) -> Result<(), CompilerError> {
         | Emit::UiTestRust => {
             unreachable!("handled before emitting text")
         }
-        Emit::Rust => {
-            let tokens = generate_document(&doc, &args.input, assets)?;
+        Emit::Rust if args.rust_asset_pack => {
+            let output = args.output.as_deref().ok_or_else(|| {
+                CompilerError::Resources("--rust-asset-pack requires a Rust output file".into())
+            })?;
+            let path = output.with_added_extension("bin");
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+                CompilerError::Resources("invalid Rust asset pack file name".into())
+            })?;
+            let (tokens, bytes) =
+                xrack_compiler::generate_document_with_asset_pack(&doc, &args.input, assets, name)?;
+            fs::write(&path, bytes).map_err(|source| CompilerError::Io { path, source })?;
             rust_source(tokens)
         }
+        Emit::Rust => rust_source(generate_document(&doc, &args.input, assets)?),
         Emit::Interface | Emit::Swift | Emit::Kotlin => {
             let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
             let schema =

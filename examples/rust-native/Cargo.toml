@@ -1,0 +1,13 @@
+[package]
+name = "xrack-rust-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+xrack = { path = "../../crates/xrack" }
+
+[dev-dependencies]
+xrack-testing = { path = "../../crates/xrack-testing" }

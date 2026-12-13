@@ -305,13 +305,13 @@ impl<'m> Loader<'m> {
                         runtime::StackNavigationMethod::parse(method).ok_or_else(|| {
                             invalid(statement, format_args!("unknown stack command {method}"))
                         })?;
-                    let argument = (command != runtime::StackNavigationMethod::Pop)
-                        .then(|| expression(self, 0))
-                        .transpose()?;
+                    let operands = (0..statement.operand_count())
+                        .map(|index| expression(self, index))
+                        .collect::<Result<_>>()?;
                     body.push(Statement::StackNavigate(
                         attribute(statement, "owner")?.into(),
                         command,
-                        argument,
+                        operands,
                     ));
                 }
                 OperationKind::SwipeCancel => body.push(Statement::SwipeCancel(

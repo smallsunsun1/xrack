@@ -75,6 +75,7 @@ function page(webview, media) {
 </section>
 <section id="calls-section" hidden aria-labelledby="calls-title">
   <h2 id="calls-title">Recent calls</h2>
+  <label><input id="signals-only" type="checkbox"> Signals only</label>
   <p id="calls-status"></p>
   <label hidden id="calls-picker">Call <select id="calls"></select></label>
   <div id="call-stack"></div>

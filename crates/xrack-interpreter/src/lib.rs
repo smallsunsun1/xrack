@@ -862,7 +862,7 @@ enum Statement {
     SplitRestore(String, Expr),
     SwipeCancel(String),
     SetCheckGroup(String, Expr),
-    StackNavigate(String, xrack_runtime::StackNavigationMethod, Option<Expr>),
+    StackNavigate(String, xrack_runtime::StackNavigationMethod, Vec<Expr>),
     Timer(String, xrack_runtime::TimerCommand),
     Media(String, xrack_resources::visual::MediaEffect<Expr>),
     Popup(String, bool),
@@ -1472,6 +1472,26 @@ impl Instance {
         slot: impl Fn(&[Value]) + 'static,
     ) -> Result<xrack_runtime::Connection> {
         Ok(self.signal(name)?.connect(move |args| slot(args)))
+    }
+
+    /// Bind a fallible foreign slot. Delivery continues after a failed listener.
+    /// Hosts retrieve errors through the same channel as other UI events.
+    pub fn connect_host(&self, name: &str, slot: Callback) -> Result<xrack_runtime::Connection> {
+        let owner = self.as_weak();
+        self.connect(name, move |args| {
+            if let Some(instance) = owner.upgrade() {
+                let result = slot(args).map_err(Error::Evaluation).and_then(|value| {
+                    if value.is_some() {
+                        Err(Error::Evaluation(
+                            "a signal listener must return void".into(),
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                });
+                instance.capture_result(result);
+            }
+        })
     }
 
     fn public_callback(&self, name: &str) -> Result<(Member, &Function)> {

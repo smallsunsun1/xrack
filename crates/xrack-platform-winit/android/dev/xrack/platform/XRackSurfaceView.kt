@@ -91,6 +91,8 @@ class XRackSurfaceView @JvmOverloads constructor(
             return if (handle == 0L) 0 else nativeSubmittedFrameCount(handle)
         }
     private val webViews = mutableListOf<XRackAnchoredWebView>()
+    private var nativeViews: List<XRackNativeView> = emptyList()
+    var frameProfiler: XRackFrameProfiler? = null
     private val fileDrags = mutableListOf<XRackFileDragSource>()
     private val nativeDialogs = XRackNativeDialogs(
         context, { handle }, ::nativeTakeDialog, ::nativeDialogIsCurrent, ::nativeFinishDialog, { scheduleFrame() },
@@ -127,6 +129,8 @@ class XRackSurfaceView @JvmOverloads constructor(
     private val expireWindowTouches = Runnable { discardWindowTouches() }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val minimumFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
+    private var lastConnection = 0L
+    private val signalSlots = mutableMapOf<Long, XRackSurfaceView.(List<XRackValue>) -> Unit>()
     private val callbacks = mutableMapOf<String, XRackSurfaceView.(List<XRackValue>) -> XRackValue?>()
     private val density get() = resources.displayMetrics.density
     private var geometryDirty = true
@@ -196,12 +200,17 @@ class XRackSurfaceView @JvmOverloads constructor(
         frameDeadline = null
         if (surfaceAttached && isShown && windowVisibility == View.VISIBLE) {
             val token = handle
+            val profiler = frameProfiler
+            val before = if (profiler != null) submittedFrameCount else 0L
+            val started = if (profiler != null) System.nanoTime() else 0L
             val force = forceNextPresentation
             forceNextPresentation = false
             val delay = try {
                 syncContentGeometry(token)
                 syncAppearance(token)
-                nativePresentAtAnimationRate(token, force, animationFrameRate).also {
+                val next = if (profiler == null) nativePresentAtAnimationRate(token, force, animationFrameRate)
+                    else nativeProfileDisplayFrame(token, force, animationFrameRate, profiler.stages)
+                next.also {
                     if (handle != token || !surfaceAttached) return@FrameCallback
                     val measured = contentMeasure
                     if (sizeToContent && measured != null && !isLayoutRequested &&
@@ -222,12 +231,23 @@ class XRackSurfaceView @JvmOverloads constructor(
                     syncClipboard(token)
                     if (handle == token && surfaceAttached) synchronizeWebViews(token)
                     if (handle == token && surfaceAttached) synchronizeFileDrags(token)
+                    if (nativeViews.isNotEmpty()) {
+                        for (overlay in nativeViews) {
+                            if (handle != token || !surfaceAttached) return@FrameCallback
+                            if (nativeViewRegion(token, overlay.anchor, overlay.region)) {
+                                overlay.synchronize()
+                            } else overlay.suspend()
+                        }
+                    }
                     if (handle == token && surfaceAttached) publishBackMode(nativeBackMode(token))
                     if (handle == token && surfaceAttached) nativeDialogs.synchronize(hasWindowFocus())
                 }
             } catch (error: IllegalStateException) {
                 report(error)
                 -1L
+            }
+            if (handle == token && surfaceAttached && lastRenderError == null) {
+                profiler?.record(System.nanoTime() - started, submittedFrameCount > before)
             }
             if (delay >= 0) scheduleFrame(delay, force = false)
         }
@@ -271,6 +291,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         checkUiThread()
         openHandle()
         require(anchor.isNotBlank()) { "WebView requires a named layout anchor." }
+        require(nativeViews.none { it.anchor == anchor }) { "Native view already occupies the anchor." }
         check(parent is FrameLayout) { "Place XRackSurfaceView directly inside a FrameLayout to attach a WebView." }
         val origin = webOrigin(url)
         return XRackAnchoredWebView(this, anchor, url, origin.takeIf { enableMessages }).also {
@@ -286,6 +307,26 @@ class XRackSurfaceView @JvmOverloads constructor(
     internal fun scheduleWebFrame() = scheduleFrame()
 
     internal fun removeWebView(view: XRackAnchoredWebView) { webViews.remove(view) }
+
+    /** Mount a native plugin over one named, visible and enabled XRack rectangle. */
+    fun attachNativeView(anchor: String, create: (XRackSurfaceView) -> XRackNativeContent): XRackNativeView {
+        checkUiThread()
+        val token = openHandle()
+        require(anchor.isNotBlank() && nativeViews.none { it.anchor == anchor } &&
+            webViews.none { it.anchor == anchor }) { "Expected an unused native view anchor." }
+        check(parent is FrameLayout) { "Place XRackSurfaceView directly in a FrameLayout." }
+        val content = create(this)
+        if (handle != token || nativeViews.any { it.anchor == anchor } || webViews.any { it.anchor == anchor }) {
+            content.onClose()
+            error("Host changed while creating a native view.")
+        }
+        return XRackNativeView(this, anchor, content).also {
+            nativeViews = nativeViews + it
+            scheduleFrame()
+        }
+    }
+
+    internal fun removeNativeView(view: XRackNativeView) { nativeViews = nativeViews - view }
 
     private fun synchronizeWebViews(token: Long) {
         webViews.forEach { view -> view.synchronize(nativeWebPlacement(token, view.anchor)) }
@@ -425,9 +466,34 @@ class XRackSurfaceView @JvmOverloads constructor(
         nativeOn(openHandle(), name, XRackHostCallback { arguments ->
             val view = owner.get() ?: return@XRackHostCallback null
             view.callbacks[name]?.invoke(view, arguments.map(::nativeValue))?.toNative()
-        })
+        }, 0L)
         callbacks[name] = handler
         scheduleFrame()
+    }
+
+    /** A subscription lasts until disconnect or until this component closes. */
+    fun connect(name: String, handler: XRackSurfaceView.(List<XRackValue>) -> Unit): XRackConnection {
+        val token = openHandle()
+        check(lastConnection < Long.MAX_VALUE)
+        val id = ++lastConnection
+        val owner = WeakReference(this)
+        nativeOn(token, name, XRackHostCallback { arguments ->
+            val view = owner.get() ?: return@XRackHostCallback null
+            view.signalSlots[id]?.invoke(view, arguments.map(::nativeValue))
+            null
+        }, id)
+        signalSlots[id] = handler
+        return XRackConnection(owner, id)
+    }
+
+    internal fun hasSignal(id: Long): Boolean {
+        checkUiThread()
+        return signalSlots.containsKey(id)
+    }
+
+    internal fun disconnectSignal(id: Long) {
+        checkUiThread()
+        if (signalSlots.remove(id) != null) nativeDisconnect(openHandle(), id)
     }
 
     /** Read and edit the list currently bound to this public record-list property. */
@@ -508,6 +574,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     }
 
     private fun closeComponent() {
+        nativeViews.forEach(XRackNativeView::close)
         fileDrags.toList().forEach(XRackFileDragSource::close)
         nativeDialogs.close()
         webViews.toList().forEach(XRackAnchoredWebView::close)
@@ -520,6 +587,7 @@ class XRackSurfaceView @JvmOverloads constructor(
             if (sizeToContent) requestLayout()
         }
         callbacks.clear()
+        signalSlots.clear()
         droppedFiles.forEach(XRackOpenedDocuments::close)
         droppedFiles.clear()
     }
@@ -594,6 +662,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == View.VISIBLE) invalidateGeometry() else {
+            nativeViews.forEach(XRackNativeView::suspend)
             webViews.forEach(XRackAnchoredWebView::suspend)
             fileDrags.forEach(XRackFileDragSource::suspendDrag)
             cancelFrame()
@@ -615,6 +684,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         } else {
             cancelFrame()
             if (handle != 0L) nativePauseFrameAnimations(handle)
+            nativeViews.forEach(XRackNativeView::suspend)
             webViews.forEach(XRackAnchoredWebView::suspend)
             fileDrags.forEach(XRackFileDragSource::suspendDrag)
         }
@@ -629,6 +699,7 @@ class XRackSurfaceView @JvmOverloads constructor(
             appearanceDirty = true
             invalidateGeometry()
         } else {
+            nativeViews.forEach(XRackNativeView::suspend)
             discardWindowTouches()
             clearHardwareKeys()
             finishTouchStream()
@@ -1089,6 +1160,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     }
 
     private fun detachSurface() {
+        nativeViews.forEach(XRackNativeView::detach)
         webViews.forEach(XRackAnchoredWebView::suspend)
         fileDrags.forEach(XRackFileDragSource::suspendDrag)
         fileDrop.detach()
@@ -1149,6 +1221,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeWebMessageScript(origin: String, text: String): String
     private external fun nativeWebPlacement(handle: Long, anchor: String): IntArray?
     private external fun nativeFileDragPlacement(handle: Long, anchor: String): IntArray?
+    private external fun nativeViewRegion(handle: Long, anchor: String, output: IntArray): Boolean
     private external fun nativeOpen(path: String, component: String, restoring: ByteArray?, preferredLocales: String): Long
     private external fun nativeOpenChecked(path: String, component: String, restoring: ByteArray?, preferredLocales: String, expectedInterface: String): Long
     private external fun nativeSetLocale(handle: Long, locale: String?)
@@ -1174,6 +1247,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeLeaveFileDrop(handle: Long, sequence: Long)
     private external fun nativeFinishFileDrop(handle: Long, sequence: Long, paths: Array<String>, error: String?): Boolean
     private external fun nativePresentAtAnimationRate(handle: Long, force: Boolean, framesPerSecond: Int): Long
+    private external fun nativeProfileDisplayFrame(handle: Long, force: Boolean, framesPerSecond: Int, stages: LongArray): Long
     private external fun nativeSubmittedFrameCount(handle: Long): Long
     private external fun nativeContact(
         handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean, scroll: FloatArray?,
@@ -1215,7 +1289,8 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeGetValue(handle: Long, property: String): Any
     private external fun nativeSetValue(handle: Long, property: String, value: Any)
     private external fun nativeInvoke(handle: Long, name: String, arguments: Array<Any>): Any?
-    private external fun nativeOn(handle: Long, name: String, callback: XRackHostCallback)
+    private external fun nativeOn(handle: Long, name: String, callback: XRackHostCallback, subscription: Long)
+    private external fun nativeDisconnect(handle: Long, subscription: Long)
     private external fun nativeModelCount(handle: Long, property: String): Int
     private external fun nativeModelRow(handle: Long, property: String, index: Int): Any
     private external fun nativeModelKey(handle: Long, property: String, index: Int): LongArray
@@ -1239,4 +1314,14 @@ class XRackRecordModel internal constructor(view: XRackSurfaceView, private val 
     fun replace(index: Int, row: XRackValue.Record) = view().modelEdit(token, property, 1, index, 0, row)
     fun remove(index: Int) = view().modelEdit(token, property, 2, index, 0, null)
     fun move(from: Int, to: Int) = view().modelEdit(token, property, 3, from, to, null)
+}
+
+/** Close explicitly or use the connection in a use block. A closed view disconnects all slots. */
+class XRackConnection internal constructor(
+    private val owner: WeakReference<XRackSurfaceView>,
+    private val id: Long,
+) : AutoCloseable {
+    val isConnected: Boolean get() = owner.get()?.hasSignal(id) == true
+    fun disconnect() { owner.get()?.disconnectSignal(id) }
+    override fun close() = disconnect()
 }

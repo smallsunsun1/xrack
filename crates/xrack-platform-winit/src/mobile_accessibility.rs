@@ -1,6 +1,7 @@
 use crate::EmbeddedAccessibility;
 use crate::accessibility::{self, Route};
 use accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
+use std::rc::Rc;
 use xrack_renderer_wgpu::{EmbeddedAccessAction, EmbeddedView};
 use xrack_runtime::{ControlAction, ItemKind, Node, RangeAction, SpinAction};
 
@@ -20,7 +21,7 @@ const ACTIONS: &[Action] = &[
 #[derive(Default)]
 pub(crate) struct MobileAccessibility {
     projection: EmbeddedAccessibility,
-    latest: Option<TreeUpdate>,
+    latest: Option<Rc<TreeUpdate>>,
 }
 
 impl MobileAccessibility {
@@ -31,30 +32,27 @@ impl MobileAccessibility {
         let Some((frame, _, _)) = view.frame_context() else {
             return false;
         };
+        let mut supported = Vec::with_capacity(ACTIONS.len());
         for (id, node) in &mut update.nodes {
-            let supported: Vec<_> = ACTIONS
-                .iter()
-                .copied()
-                .filter(|&action| {
-                    node.supports_action(action)
-                        && supports_route(
-                            action,
-                            self.projection.0.route_for_action(*id, action),
-                            frame.scene(),
-                        )
-                })
-                .collect();
+            supported.extend(ACTIONS.iter().copied().filter(|&action| {
+                node.supports_action(action)
+                    && supports_route(
+                        action,
+                        self.projection.0.route_for_action(*id, action),
+                        frame.scene(),
+                    )
+            }));
             node.clear_actions();
             node.clear_custom_actions();
-            for action in supported {
+            for action in supported.drain(..) {
                 node.add_action(action);
             }
         }
-        self.latest = Some(update);
+        self.latest = Some(Rc::new(update));
         true
     }
 
-    pub(crate) fn latest(&self) -> Option<&TreeUpdate> {
+    pub(crate) fn latest(&self) -> Option<&Rc<TreeUpdate>> {
         self.latest.as_ref()
     }
 

@@ -6,7 +6,7 @@ mod web_view;
 
 use jni::{
     Env, EnvUnowned, jni_sig, jni_str,
-    objects::{JByteArray, JFloatArray, JObject, JObjectArray, JString, JValue},
+    objects::{JByteArray, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue},
     strings::JNIString,
     sys::{JNIEnv, jboolean, jobject},
 };
@@ -46,6 +46,7 @@ struct AndroidView {
     component: Instance,
     view: RefCell<Option<MobileEmbeddedView>>,
     submitted_frames: Cell<i64>,
+    connections: RefCell<BTreeMap<i64, xrack_runtime::Connection>>,
 }
 
 thread_local! {
@@ -172,6 +173,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpenChecke
                         component: instance,
                         view: RefCell::new(None),
                         submitted_frames: Cell::new(0),
+                        connections: RefCell::default(),
                     }),
                 );
                 Ok(id)
@@ -488,40 +490,60 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresentAtA
     force: jboolean,
     frames_per_second: i32,
 ) -> i64 {
+    env.with_env(|env| jni_result(env, present_at_rate(token, force, frames_per_second)))
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeProfileDisplayFrame<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    force: jboolean,
+    frames_per_second: i32,
+    stages: JLongArray<'local>,
+) -> i64 {
     env.with_env(|env| {
-        jni_result(
-            env,
-            with_view(token, |component, view| {
-                let rate = u16::try_from(frames_per_second).map_err(|error| error.to_string())?;
-                let Some(view) = view else {
-                    return Ok(-1);
-                };
-                let status = view.present_display_frame(force)?;
-                if status.is_some()
-                    && let Ok(host) = state(token)
-                {
-                    let submitted = view.input().submitted_frame_count();
-                    host.submitted_frames
-                        .set(submitted.min(i64::MAX as u64) as i64);
-                }
-                if let Some(error) = component.take_error() {
-                    return Err(error.to_string());
-                }
-                match status {
-                    Some(EmbeddedPresent::Retry | EmbeddedPresent::Lost) => return Ok(0),
-                    Some(EmbeddedPresent::Occluded) => return Ok(-1),
-                    Some(EmbeddedPresent::Presented) | None => {}
-                }
-                Ok(view
-                    .input()
-                    .next_display_frame_delay_at_rate(rate)
-                    .map_or(-1, |delay| {
-                        delay.as_nanos().div_ceil(1_000_000).min(i64::MAX as u128) as i64
-                    }))
-            }),
-        )
+        let (delay, elapsed) = xrack_platform_winit::measure_embedded_frame(|| {
+            present_at_rate(token, force, frames_per_second)
+        });
+        stages.set_region(env, 0, &elapsed.map(|v| v as i64))?;
+        jni_result(env, delay)
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+fn present_at_rate(token: i64, force: jboolean, frames_per_second: i32) -> Result<i64> {
+    with_view(token, |component, view| {
+        let rate = u16::try_from(frames_per_second).map_err(|error| error.to_string())?;
+        let Some(view) = view else {
+            return Ok(-1);
+        };
+        let status = view.present_display_frame(force)?;
+        if status.is_some()
+            && let Ok(host) = state(token)
+        {
+            let submitted = view.input().submitted_frame_count();
+            host.submitted_frames
+                .set(submitted.min(i64::MAX as u64) as i64);
+        }
+        if let Some(error) = component.take_error() {
+            return Err(error.to_string());
+        }
+        match status {
+            Some(EmbeddedPresent::Retry | EmbeddedPresent::Lost) => return Ok(0),
+            Some(EmbeddedPresent::Occluded) => return Ok(-1),
+            Some(EmbeddedPresent::Presented) | None => {}
+        }
+        Ok(view
+            .input()
+            .next_display_frame_delay_at_rate(rate)
+            .map_or(-1, |delay| {
+                delay.as_nanos().div_ceil(1_000_000).min(i64::MAX as u128) as i64
+            }))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1339,6 +1361,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOn<'local>
     token: i64,
     name: JString<'local>,
     callback: JObject<'local>,
+    subscription: i64,
 ) {
     env.with_env(|env| {
         let name = name.try_to_string(env)?;
@@ -1369,10 +1392,40 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOn<'local>
         jni_result(
             env,
             state(token).and_then(|state| {
-                state
+                if subscription == 0 {
+                    return state
+                        .component
+                        .on(&name, handler)
+                        .map_err(|e| e.to_string());
+                }
+                let connection = state
                     .component
-                    .on(&name, handler)
-                    .map_err(|error| error.to_string())
+                    .connect_host(&name, handler)
+                    .map_err(|e| e.to_string())?;
+                state
+                    .connections
+                    .borrow_mut()
+                    .insert(subscription, connection);
+                Ok(())
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeDisconnect<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    subscription: i64,
+) {
+    env.with_env(|env| {
+        jni_result(
+            env,
+            state(token).map(|view| {
+                let connection = view.connections.borrow_mut().remove(&subscription);
+                drop(connection);
             }),
         )
     })

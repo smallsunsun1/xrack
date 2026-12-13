@@ -28,6 +28,7 @@ final class SessionRestorationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Saved count: 17"].exists)
         XCTAssertTrue(app.staticTexts["Orders: 1"].exists)
         XCTAssertTrue(app.staticTexts["Restoration details"].exists)
+        XCTAssertTrue(app.staticTexts["Order ID: 42"].exists)
         XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
         app.buttons["Back from details"].tap()
         XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))

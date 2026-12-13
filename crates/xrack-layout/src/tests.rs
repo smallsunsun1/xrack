@@ -639,6 +639,7 @@ fn leaf_placement_matches_general_placement() {
                     .insert("layout-direction", LayoutDirection::LeftToRight.into());
             }
             let mut context = LayoutContext {
+                scroll_scene: None,
                 defer_styled_text,
                 text: &mut Text,
                 layout_direction: Some(LayoutDirection::RightToLeft),

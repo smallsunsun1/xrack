@@ -427,11 +427,21 @@ LogicalResult NavigateOp::verify() {
                     method == "pop-to" || method == "reset";
   const bool path = method == "push-pages" || method == "reset-to";
   auto args = getArgs();
-  if ((!page && !path && method != "pop") ||
-      args.size() != (page || path ? 1 : 0) ||
-      (page && !isa<StringType>(args.front().getType())) ||
-      (path && !isa<StringListType>(args.front().getType())))
+  if (method == "pop" && args.empty())
+    return success();
+  if ((!page && !path) || args.empty() || args.size() > 2)
     return emitOpError("invalid StackView navigation method or arguments");
+  for (auto value : args)
+    if ((page && !isa<StringType>(value.getType())) ||
+        (path && !isa<StringListType>(value.getType())))
+      return emitOpError("invalid StackView navigation method or arguments");
+  if (path && args.size() == 2) {
+    auto routes = args[0].getDefiningOp<ArrayOp>();
+    auto arguments = args[1].getDefiningOp<ArrayOp>();
+    if (routes && arguments &&
+        routes.getItems().size() != arguments.getItems().size())
+      return emitOpError("StackView requires one argument per route");
+  }
   return success();
 }
 
@@ -894,12 +904,16 @@ LogicalResult StackReadOp::verify() {
     if (!route.getDefiningOp<LiteralOp>())
       return emitOpError("requires a literal StackPage route");
     if ((name == "active" && isa<BoolType>(type)) ||
-        (name == "stack-index" && isa<IntType>(type)))
+        (name == "argument" && isa<StringType>(type)) ||
+        (name == "entries" && isa<StringListType>(type)) ||
+        ((name == "stack-index" || name == "entry-index") && isa<IntType>(type)))
       return success();
     return emitOpError("requires a typed StackPage state property");
   }
-  if ((name == "current-page" && isa<StringType>(type)) ||
-      (name == "route-path" && isa<StringListType>(type)) ||
+  if (((name == "current-page" || name == "current-argument") &&
+       isa<StringType>(type)) ||
+      ((name == "route-path" || name == "route-arguments") &&
+       isa<StringListType>(type)) ||
       (name == "depth" && isa<IntType>(type)) ||
       (name == "can-go-back" && isa<BoolType>(type)))
     return success();

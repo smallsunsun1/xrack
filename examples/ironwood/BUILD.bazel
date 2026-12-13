@@ -1,0 +1,97 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+_ASSETS = glob(["assets/*.glb", "assets/*.png", "assets/*.svg"])
+
+_NOTICES = [
+    "CREDITS.md",
+    "assets/SOURCES.json",
+    "//:LICENSE-APACHE",
+    "//:LICENSE-MIT",
+] + glob(["assets/licenses/*.txt"])
+
+py_test(
+    name = "asset_licenses_test",
+    size = "small",
+    srcs = ["asset_licenses_test.py"],
+    data = ["CREDITS.md"] + glob(["assets/**"]),
+    python_version = "3.11",
+)
+
+xr_ui_library(
+    name = "ironwood_ui",
+    src = "ironwood.xr",
+    assets = _ASSETS,
+)
+
+rust_library(
+    name = "ironwood_game",
+    srcs = [
+        "lib.rs",
+        "battle.rs",
+        "link.rs",
+        "orders.rs",
+        "routing.rs",
+        "vision.rs",
+    ],
+    crate_root = "lib.rs",
+    edition = "2024",
+    deps = [
+        ":ironwood_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["main.rs"],
+    data = _NOTICES,
+    edition = "2024",
+    deps = [
+        ":ironwood_game",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:clap",
+    ],
+)
+
+rust_test(
+    name = "simulation_test",
+    crate = ":ironwood_game",
+)
+
+rust_test(
+    name = "interaction_test",
+    srcs = ["interaction_test.rs"],
+    edition = "2024",
+    compile_data = ["ironwood.xr"],
+    data = _ASSETS + [
+        "ironwood.xr",
+        "ironwood_ui.rs",
+        "ironwood_ui.rs.bin",
+    ],
+    deps = [
+        ":ironwood_game",
+        ":ironwood_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "gpu_test",
+    srcs = ["gpu_test.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":ironwood_game",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

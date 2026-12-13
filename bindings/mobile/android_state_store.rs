@@ -4,28 +4,57 @@ use jni::{
     sys::{jboolean, jbyteArray, jlong},
 };
 use std::{sync::Arc, time::Duration};
-use xrack_platform_winit::{ApplicationStateStore, ApplicationStateWriter, StateWriteOutcome};
+use xrack_platform_winit::{
+    ApplicationStateStore, ApplicationStateWriter, StateWriteConflict, StateWriteOutcome,
+};
 
 use crate::android_view::jni_result;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeOpen<'local>(
-    mut env: EnvUnowned<'local>,
+    env: EnvUnowned<'local>,
     _: JObject<'local>,
     directory: JString<'local>,
     key: JString<'local>,
+    interval_ms: jlong,
+) -> jlong {
+    open_writer(env, directory, key, None, interval_ms)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeOpenGuarded<'local>(
+    env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    directory: JString<'local>,
+    key: JString<'local>,
+    expected: JByteArray<'local>,
+    interval_ms: jlong,
+) -> jlong {
+    open_writer(env, directory, key, Some(expected), interval_ms)
+}
+
+fn open_writer<'local>(
+    mut env: EnvUnowned<'local>,
+    directory: JString<'local>,
+    key: JString<'local>,
+    expected: Option<JByteArray<'local>>,
     interval_ms: jlong,
 ) -> jlong {
     env.with_env(|env| -> jni::errors::Result<jlong> {
         let store = ApplicationStateStore::new(directory.try_to_string(env)?);
         let key = key.try_to_string(env)?;
         let delay = jni_result(env, u64::try_from(interval_ms).map_err(|e| e.to_string()))?;
-        let writer = jni_result(
-            env,
-            store
-                .writer(&key, Duration::from_millis(delay))
-                .map_err(|e| e.to_string()),
-        )?;
+        let interval = Duration::from_millis(delay);
+        let result = match expected {
+            Some(bytes) => {
+                let base = (!bytes.is_null())
+                    .then(|| env.convert_byte_array(&bytes))
+                    .transpose()?;
+                store.guarded_writer(&key, base, interval)
+            }
+            None => store.writer(&key, interval),
+        };
+        let writer = jni_result(env, result.map_err(|e| e.to_string()))?;
         Ok(Box::into_raw(Box::new(Arc::new(writer))) as jlong)
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
@@ -62,6 +91,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeStage<'loc
                     let (code, message) = match result {
                         Ok(StateWriteOutcome::Applied) => (1, JString::null()),
                         Ok(StateWriteOutcome::Superseded) => (0, JString::null()),
+                        Err(error) if StateWriteConflict::is(&error) => (-2, JString::null()),
                         Err(error) => (-1, env.new_string(error.to_string())?),
                     };
                     env.call_method(
@@ -143,6 +173,34 @@ pub extern "system" fn Java_dev_xrack_platform_XRackStateStore_nativeSave<'local
         )
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackStateStore_nativeCompareExchange<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    directory: JString<'local>,
+    key: JString<'local>,
+    expected: JByteArray<'local>,
+    replacement: JByteArray<'local>,
+) -> jboolean {
+    env.with_env(|env| {
+        let store = ApplicationStateStore::new(directory.try_to_string(env)?);
+        let key = key.try_to_string(env)?;
+        let expected = (!expected.is_null())
+            .then(|| env.convert_byte_array(&expected))
+            .transpose()?;
+        let replacement = (!replacement.is_null())
+            .then(|| env.convert_byte_array(&replacement))
+            .transpose()?;
+        jni_result(
+            env,
+            store
+                .compare_exchange(&key, expected.as_deref(), replacement.as_deref())
+                .map_err(|error| error.to_string()),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
 #[unsafe(no_mangle)]

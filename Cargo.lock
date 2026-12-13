@@ -6153,6 +6153,7 @@ dependencies = [
  "xrack-platform-winit",
  "xrack-renderer-wgpu",
  "xrack-runtime",
+ "xrack-syntax",
 ]
 
 [[package]]

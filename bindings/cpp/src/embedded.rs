@@ -332,6 +332,100 @@ pub unsafe extern "C" fn xrack_view_display_frame(
 }
 
 #[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_profile_display_frame(
+    view: *const Handle<View>,
+    force: i32,
+    submitted: *mut u64,
+    stages: *mut u64,
+    count: usize,
+) -> i32 {
+    ffi(-1, || {
+        if stages.is_null() || count < 8 {
+            return Err("Expected eight display frame intervals".into());
+        }
+        let (status, elapsed) = xrack_platform_winit::measure_embedded_frame(|| {
+            // SAFETY: Same pointer contract as the unprofiled display call.
+            unsafe { xrack_view_display_frame(view, force, submitted) }
+        });
+        // SAFETY: The host supplies count writable elements, separate from submitted.
+        unsafe { ptr::copy_nonoverlapping(elapsed.as_ptr(), stages, elapsed.len()) };
+        Ok(status)
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_native_view_region(
+    view: *const Handle<View>,
+    anchor: Bytes,
+    coordinates: *mut f32,
+    count: usize,
+) -> i32 {
+    ffi(-1, || {
+        if coordinates.is_null() || count < 8 {
+            return Err("Expected eight native view coordinates".into());
+        }
+        let id = unsafe { text(anchor) }?;
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no UIKit surface".into());
+            };
+            let Some([full, clip]) = view.native_view_region(id) else {
+                return Ok(0);
+            };
+            let values = [
+                full.x,
+                full.y,
+                full.width,
+                full.height,
+                clip.x,
+                clip.y,
+                clip.width,
+                clip.height,
+            ];
+            // SAFETY: Caller supplies at least eight writable floats.
+            unsafe { ptr::copy_nonoverlapping(values.as_ptr(), coordinates, values.len()) };
+            Ok(1)
+        })
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_native_view_bounds(
+    view: *const Handle<View>,
+    anchor: Bytes,
+    x: *mut f32,
+    y: *mut f32,
+    width: *mut f32,
+    height: *mut f32,
+) -> i32 {
+    ffi(-1, || {
+        let id = unsafe { text(anchor) }?;
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no UIKit surface".into());
+            };
+            let Some(rect) = view.native_view_bounds(id) else {
+                return Ok(0);
+            };
+            if x.is_null() || y.is_null() || width.is_null() || height.is_null() {
+                return Err("Missing native view bounds output".into());
+            }
+            // SAFETY: The caller supplied non-null writable float pointers for this call.
+            unsafe {
+                write(x, rect.x)?;
+                write(y, rect.y)?;
+                write(width, rect.width)?;
+                write(height, rect.height)?;
+            }
+            Ok(1)
+        })
+    })
+}
+
+#[cfg(target_os = "ios")]
 mod web_view {
     use super::*;
     use xrack_platform_winit::{EmbeddedAppleWebView, WebViewOptions};

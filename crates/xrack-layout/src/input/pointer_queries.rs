@@ -280,9 +280,14 @@ impl Interaction {
         &self.scroll_offsets
     }
 
-    pub(crate) fn tree_root_changed(&self, path: &[usize], node: &Node) -> bool {
+    pub(crate) fn tree_root_changed(
+        &self,
+        path: &[usize],
+        node: &Node,
+        scene: Option<&Node>,
+    ) -> bool {
         node.tree.as_ref().is_some_and(|tree| {
-            let Some(path) = self.scroll_source_path(path, node) else {
+            let Some(path) = self.scroll_source_path(path, node, scene) else {
                 return false;
             };
             self.tree_scroll_roots
@@ -299,11 +304,12 @@ impl Interaction {
         &self,
         node: &Node,
         path: &[usize],
+        scene: Option<&Node>,
         columns: usize,
         direction: LayoutDirection,
         text_scale: f32,
     ) -> bool {
-        let Some(path) = self.scroll_source_path(path, node) else {
+        let Some(path) = self.scroll_source_path(path, node, scene) else {
             return false;
         };
         self.scroll_selections.get(path).is_some_and(|previous| {

@@ -1,25 +1,240 @@
+export struct OrderDraft {
+    number: string,
+    text: string,
+}
+
+component OrderNote inherits Rectangle {
+    in property <string> number;
+    in-out property <string> draft;
+    callback changed(value: string);
+    note := LineEdit {
+        anchor-fill: parent;
+        accessible-name: "Order note";
+        maximum-length: 2048;
+        placeholder-text <- "Note for order " + root.number;
+        text <-> root.draft;
+        edited => { root.changed(root.draft); }
+        accepted => { note.clear-focus(); }
+    }
+}
+
 export component AppLinksConsumer inherits Window {
     width <- 390px;
     height <- 420px;
-    in property <string> route: "No link opened";
-    in property <int> deliveries: 0;
+    in-out property <string> route: "No link opened";
+    in-out property <int> deliveries: 0;
+    in-out property <[OrderDraft]> drafts: [];
     in property <string> status: "Ready to open a link";
     in property <bool> busy: false;
     in property <bool> show-shortcuts: false;
     in property <bool> show-link-actions: true;
+    in property <bool> show-orders: false;
+    in property <int> page-transition: 0;
+    out property <string> selected-order <- order.argument;
+    out property <string> selection <- navigation.current-argument;
+    in-out property <bool> locked: false;
+    private property <bool> blocked: false;
+    in-out property <string> linked-id: "";
+    in-out property <string> linked-title: "";
+    private property <bool> compact <- root.content-height < 540px;
+    private property <bool> editing-compact <- root.show-orders && root.keyboard-visible && root.content-height < 380px;
+    private property <bool> shortcut-actions <- root.show-shortcuts && (!root.show-orders || !root.compact || inbox.active);
     callback open-browser;
     callback open-settings;
     callback open-unhandled;
     callback open-blocked;
     callback install-shortcuts;
     callback clear-shortcuts;
+    callback visit(string, string);
+
+    private pure function note-for(number: string) -> string {
+        let draft = Model.find(root.drafts, item => item.number == number);
+        draft.text
+    }
+
+    private function edit-note(number: string, value: string) {
+        let index = Model.index-of(root.drafts, "number", number);
+        if value == "" {
+            if index >= 0 { Model.remove(root.drafts, index); }
+        } else if index >= 0 {
+            Model.set(root.drafts, index, OrderDraft { number: number, text: value });
+        } else {
+            Model.append(root.drafts, OrderDraft { number: number, text: value });
+        }
+    }
+
+    visit(id, title) => {
+        if id == "" {
+            navigation.reset("inbox");
+        } else if inbox.active {
+            navigation.push("order", id);
+        } else if Model.at(order.entries, 0, "") == id {
+            navigation.pop-to("order", id);
+        } else if order.active {
+            navigation.replace("order", id);
+        } else {
+            navigation.reset-to(["inbox", "order"], ["", id]);
+        }
+        if (id == "" && inbox.active) || (order.active && order.argument == id) {
+            root.linked-id = id;
+            root.linked-title = title;
+            root.route = title;
+            root.deliveries += 1;
+            root.blocked = false;
+        }
+    }
 
     VerticalLayout {
-        padding <- 16px;
-        spacing <- 8px;
-        Label { text <- root.route; wrap <- word-wrap; }
-        Label { text <- "Link deliveries: " + root.deliveries; }
-        Label { text <- root.status; wrap <- word-wrap; }
+        padding <- root.show-orders && !root.compact ? 20px : 12px;
+        spacing <- root.show-orders && !root.compact ? 12px : 6px;
+        Label { visible <- root.show-orders && !root.compact; text: "Order desk"; font-size: 28px; font-weight: 700; }
+        route-label := Label {
+            visible <- !root.editing-compact;
+            text <- root.route;
+            wrap <- word-wrap;
+        }
+        delivery-label := Label { visible <- !root.editing-compact; text <- "Link deliveries: " + root.deliveries; }
+        Label { visible <- !root.editing-compact && (!root.show-orders || root.status != "Ready to open a link"); text <- root.status; wrap <- word-wrap; }
+        navigation := StackView {
+            visible <- root.show-orders;
+            vertical-stretch: 1;
+            max-height: 440px;
+            transition-duration <- root.page-transition;
+            changed(page, depth) => {
+                // Only a committed removal retires a draft. A cancelled Back
+                // or a veto must leave every covered order untouched.
+                for draft in root.drafts {
+                    if !Model.any(order.entries, key => key == draft.number) {
+                        Model.remove(root.drafts, Model.index-of(root.drafts, "number", draft.number));
+                    }
+                }
+            }
+            inbox := StackPage {
+                activated => { root.route = "All orders"; }
+                Rectangle {
+                    anchor-fill: parent;
+                    background: #162a3b;
+                    border-radius: 20px;
+                    VerticalLayout {
+                        anchor-fill: parent;
+                        padding: 20px;
+                        spacing: 12px;
+                        Label { text: "INBOX"; color: #8ee5d1; font-weight: 700; }
+                        Label { text: "Find an order"; color: #ffffff; font-size: 26px; font-weight: 700; }
+                        Label { text: "Open an order link or publish a Home Screen shortcut."; color: #c4d6e4; wrap: word-wrap; }
+                        Rectangle { vertical-stretch: 1; }
+                        sample := Button {
+                            height: 46px;
+                            border-radius: 12px; background: #8ee5d1; color: #102e34;
+                            text: "Open order 42";
+                            clicked => {
+                                navigation.push("order", "42");
+                                root.route = "Order 42";
+                            }
+                        }
+                    }
+                }
+            }
+            order := StackPage {
+                activated => {
+                    root.route = order.argument == root.linked-id ? root.linked-title : "Order " + order.argument;
+                }
+                leave-requested(destination, removing) => {
+                    root.blocked = root.locked && (removing || destination == "order");
+                    !root.blocked
+                }
+                Rectangle {
+                    anchor-fill: parent;
+                    background: #162a3b;
+                    border-radius: 20px;
+                    VerticalLayout {
+                        anchor-fill: parent;
+                        padding <- root.compact ? 10px : 20px;
+                        spacing <- root.compact ? 6px : 12px;
+                        Label { visible <- !root.compact; text: "ORDER DETAILS"; color: #8ee5d1; font-weight: 700; }
+                        order-number := Label { text <- "Order #" + root.selected-order; color: #ffffff; font-size: 26px; font-weight: 700; }
+                        guard-message := Label {
+                            visible <- !root.editing-compact;
+                            text <- root.blocked ? "Unlock to leave this order" : (root.locked ? "This order is locked." : "Open a shipment or try a different order link.");
+                            color: #c4d6e4;
+                            wrap: word-wrap;
+                        }
+                        drafts := StackLayout {
+                            height: 46px;
+                            current-index <- order.entry-index;
+                            for entry in order.entries : StackItem {
+                                value <- entry;
+                                OrderNote {
+                                    anchor-fill: parent;
+                                    number <- entry;
+                                    // Seed a writable editor once. A one-way
+                                    // binding would protect the value from edits.
+                                    draft: root.note-for(entry);
+                                    changed(value) => { root.edit-note(entry, value); }
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                        related := Button {
+                            visible <- !root.editing-compact;
+                            text <- order.entry-index == 0 ? "Open related order" : "Return to order " + Model.at(order.entries, 0, "");
+                            height: 46px;
+                            border-radius: 12px; background: #28475a; color: #ffffff;
+                            clicked => {
+                                if order.entry-index > 0 {
+                                    navigation.pop-to("order", Model.at(order.entries, 0, ""));
+                                } else {
+                                    navigation.push("order", order.argument == "81" ? "57" : "81");
+                                }
+                            }
+                        }
+                        shipment-button := Button {
+                            visible <- !root.editing-compact;
+                            text: "View shipment";
+                            height: 46px;
+                            border-radius: 12px; background: #8ee5d1; color: #102e34;
+                            clicked => { navigation.push("shipment", "S-" + order.argument); }
+                        }
+                        HorizontalLayout {
+                            visible <- !root.editing-compact;
+                            height: 46px; spacing: 8px;
+                            lock-order := Button {
+                                text <- root.locked ? "Unlock order" : "Lock order";
+                                border-radius: 12px; background: #28475a; color: #ffffff;
+                                horizontal-stretch: 1;
+                                clicked => { root.locked = !root.locked; root.blocked = false; }
+                            }
+                            orders-button := Button {
+                                text <- order.entry-index > 0 ? "All orders" : "Back to orders"; horizontal-stretch: 1;
+                                border-radius: 12px; background: #28475a; color: #ffffff;
+                                clicked => { navigation.pop-to("inbox"); }
+                            }
+                        }
+                    }
+                }
+            }
+            shipment := StackPage {
+                Rectangle {
+                    anchor-fill: parent;
+                    background: #153d40;
+                    border-radius: 20px;
+                    VerticalLayout {
+                        anchor-fill: parent;
+                        padding: 20px;
+                        spacing: 12px;
+                        Label { text: "SHIPMENT"; color: #8ee5d1; font-weight: 700; }
+                        shipment-number := Label { text <- "Shipment " + shipment.argument; color: #ffffff; font-size: 26px; font-weight: 700; }
+                        parent-number := Label { text <- "For order #" + order.argument; color: #c4d6e4; }
+                        Rectangle { vertical-stretch: 1; }
+                        previous := Button {
+                            text: "Back to order"; height: 46px;
+                            border-radius: 12px; background: #8ee5d1; color: #102e34;
+                            clicked => { navigation.pop(); }
+                        }
+                    }
+                }
+            }
+        }
         browser := Button {
             text <- "Open browser"; enabled <- !root.busy;
             visible <- root.show-link-actions;
@@ -42,16 +257,18 @@ export component AppLinksConsumer inherits Window {
         }
         shortcuts := Button {
             text: "Publish shortcuts";
-            visible <- root.show-shortcuts;
+            height: 44px; border-radius: 12px;
+            visible <- root.shortcut-actions;
             enabled <- !root.busy;
             clicked => { root.install-shortcuts(); }
         }
         clear := Button {
             text: "Remove shortcuts";
-            visible <- root.show-shortcuts;
+            height: 44px; flat: true;
+            visible <- root.shortcut-actions;
             enabled <- !root.busy;
             clicked => { root.clear-shortcuts(); }
         }
-        Rectangle { vertical-stretch <- 1; }
+        Rectangle { vertical-stretch <- root.show-orders ? 0 : 1; }
     }
 }

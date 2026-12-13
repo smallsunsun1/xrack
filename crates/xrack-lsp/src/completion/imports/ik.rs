@@ -24,24 +24,7 @@ fn coordinates(expr: &[Token<'_>], ty: &str) -> Option<Value> {
     }
     let mut result = Vec::new();
     for part in args.split(|t| t.text == ",") {
-        let n = if ty == "Point2D" {
-            let (last, prefix) = part.split_last()?;
-            if last.text == "px" {
-                number(prefix)?
-            } else {
-                let value = last.text.strip_suffix("px")?.parse::<f64>().ok()?;
-                if !value.is_finite() {
-                    return None;
-                }
-                match prefix {
-                    [] => value,
-                    [minus] if minus.text == "-" => -value,
-                    _ => return None,
-                }
-            }
-        } else {
-            number(part)?
-        };
+        let n = super::edit_records::coordinate(part, ty == "Point2D")?;
         result.push(n);
     }
     (result.len() == if ty == "Point2D" { 2 } else { 3 }).then(|| json!(result))

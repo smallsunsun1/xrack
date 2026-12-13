@@ -14,6 +14,11 @@ export component VisualValuesConsumer inherits Window {
     in-out property <VisualStyle> palette: VisualStyle { accent: #334455ff, spacing: 32.25px };
     in property <string> host-status: "Visual values ready";
 
+    signal projected(position: point3d);
+    public function project-sample(point: point2d) {
+        root.projected.emit(Point3D.new(point.x / 1px, 0, point.y / 1px));
+    }
+
     callback apply-values;
     callback restore-values;
     callback report-style(VisualStyle);

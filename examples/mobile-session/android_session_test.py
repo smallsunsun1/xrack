@@ -48,6 +48,7 @@ def verify(device: Device) -> None:
     _, reading_y = device.find("Order 41")
     device.tap("Prepare draft")
     device.find("Restoration details")
+    device.find("Order ID: 42")
     device.find("Transient: 1")
 
     background(device)
@@ -63,6 +64,7 @@ def verify(device: Device) -> None:
     device.find("Saved count: 17")
     device.find("Orders: 1")
     device.find("Restoration details")
+    device.find("Order ID: 42")
     device.find("Transient: 0")
     restored_pid = device.call("shell", "pidof", PACKAGE)
     if not restored_pid or restored_pid == original_pid:

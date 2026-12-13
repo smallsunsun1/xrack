@@ -99,6 +99,25 @@ class Simulator:
             ),
         )
 
+    def initial_keyboard(self) -> None:
+        """Wait for the first editor and dismiss only the system typing guide."""
+
+        def guide(rows: list[dict[str, Any]]) -> bool:
+            return self.has(rows, "Continue") and any(
+                "sliding your finger" in (row.get("AXLabel") or "") for row in rows
+            )
+
+        rows = self.wait(
+            "keyboard or first-use typing guide",
+            lambda rows: (
+                guide(rows)
+                or any("KeyboardKey" in (row.get("traits") or []) for row in rows)
+            ),
+        )
+        if guide(rows):
+            self.tap("Continue")
+            self.keyboard(True)
+
     def frame(self, label: str) -> dict[str, float]:
         rows: list[dict[str, Any]] = self.wait(
             label, lambda rows: self.has(rows, label)

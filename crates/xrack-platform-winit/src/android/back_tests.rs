@@ -41,7 +41,7 @@ impl TextMeasurer for Measure {
     }
 }
 
-fn prepare(app: &mut Application<Dialogs>) {
+fn prepare<C: Component>(app: &mut Application<C>) {
     app.set_test_scene(app.component.render_shared());
     let frame = Rc::new(layout(
         app.frame.scene(),
@@ -52,14 +52,18 @@ fn prepare(app: &mut Application<Dialogs>) {
     app.set_test_layout(frame);
 }
 
-fn back(app: &mut Application<Dialogs>, state: ElementState, repeat: bool) {
-    assert!(app.android_back_key(&KeyEvent {
+fn back_event(state: ElementState, repeat: bool) -> KeyEvent {
+    KeyEvent {
         logical_key: Key::Named(NamedKey::BrowserBack),
         unmodified_key: Key::Named(NamedKey::BrowserBack),
         text: None,
         state,
         repeat,
-    }));
+    }
+}
+
+fn back<C: Component>(app: &mut Application<C>, state: ElementState, repeat: bool) {
+    assert!(app.android_back_key(&back_event(state, repeat)));
     prepare(app);
 }
 
@@ -70,6 +74,96 @@ fn dialog(id: &'static str, child: Node) -> Node {
     dialog.properties.insert("height", Length(250.0).into());
     dialog.children.push(child);
     dialog
+}
+
+#[test]
+fn dispatcher_back_ignores_native_keys_before_and_after_commit() {
+    use xrack_runtime::{StackNavigation, StackState};
+
+    const PAGES: [&str; 2] = ["home", "order"];
+    struct Orders(StackState);
+
+    impl Component for Orders {
+        fn render(&self) -> Node {
+            let mut root = Node::new("Window", None);
+            let mut stack = Node::new("StackView", Some("orders"));
+            stack.stack = Some(self.0.snapshot(&PAGES, || "home".into()));
+            stack.properties.insert("width", Length(300.0).into());
+            stack.properties.insert("height", Length(400.0).into());
+            stack
+                .children
+                .extend(PAGES.map(|id| Node::new("StackPage", Some(id))));
+            stack.children[1]
+                .children
+                .push(Node::new("Button", Some("related")));
+            root.children.push(stack);
+            root
+        }
+
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+
+        fn control_at(&mut self, _: &Node, _: &[usize], action: ControlAction) -> bool {
+            let ControlAction::StackBack { revision } = action else {
+                return false;
+            };
+            self.0.navigate(
+                &PAGES,
+                || "home".into(),
+                Some(revision),
+                StackNavigation::Pop,
+                |_| {},
+            )
+        }
+    }
+
+    for dispatcher_first in [false, true] {
+        let stack = StackState::default();
+        for id in ["81", "57"] {
+            assert!(stack.navigate(
+                &PAGES,
+                || "home".into(),
+                None,
+                StackNavigation::PushWithArgument("order", id),
+                |_| {}
+            ));
+        }
+        let mut app = Application::new(Orders(stack), LocalExecutor::new(|| {}));
+        prepare(&mut app);
+        let focus = |app: &mut Application<Orders>| {
+            let (scene, layout) = app.frame.prepared().unwrap().parts();
+            let button = app
+                .input
+                .accessibility_target(scene, layout, &[0, 1, 0])
+                .unwrap();
+            app.input.focus_target(scene, layout, button);
+        };
+        focus(&mut app);
+        let current =
+            |app: &Application<Orders>| app.component.0.snapshot(&PAGES, || "home".into());
+        let down = back_event(ElementState::Pressed, false);
+        let up = back_event(ElementState::Released, false);
+        // A cancelled gesture must leave both layers open.
+        app.android_key_input(&down, true);
+        app.android_key_input(&up, true);
+        assert_eq!(current(&app).current_argument(), "57");
+        if dispatcher_first {
+            back(&mut app, ElementState::Pressed, false);
+        }
+        app.android_key_input(&down, true);
+        app.android_key_input(&back_event(ElementState::Pressed, true), true);
+        app.android_key_input(&up, true);
+        if !dispatcher_first {
+            back(&mut app, ElementState::Pressed, false);
+        }
+        assert_eq!(current(&app).current_argument(), "81");
+        // Hosts without a dispatcher still use the native input queue.
+        focus(&mut app);
+        app.android_key_input(&down, false);
+        app.android_key_input(&up, false);
+        assert_eq!(current(&app).current(), Some("home"));
+    }
 }
 
 #[test]

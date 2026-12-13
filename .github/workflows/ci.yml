@@ -189,6 +189,19 @@ jobs:
           //mlir:operation_schema_test //crates/xrack-core:core_test
           //crates/xrack-parser:parser_test //crates/xrack-runtime:property_test
           //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test
+      - name: Test typed signals, game simulations and mobile scaffolding
+        if: matrix.os == 'ubuntu-24.04' && hashFiles('tests/signals.xr') != ''
+        run: >-
+          bazel test --lockfile_mode=update --test_output=errors
+          //tests:signals_test //tests:slots_test //tests:dsl_features_test
+          //bindings/cpp:binding_test //crates/xrack-interpreter:live_inspect_test
+          //examples/ironwood:asset_licenses_test
+          //examples/ironwood:simulation_test //examples/ironwood:interaction_test
+          //examples/beacon-relay:game_world_test //examples/beacon-relay:game_spawning_test
+          //examples/beacon-relay:game_animation_test //examples/relay-outpost:game_animation_test
+          //examples/relay-outpost:game_defense_test //examples/relay-outpost:game_combat_test
+          //tools:mobile_starter_test //tools:profile_template_test //tools:mobile_live_test
+          //tools:new_mobile_app_test //bazel:mobile_runner_test //bazel:mobile_capabilities_test
       - name: Install software Vulkan for pixel regression tests
         if: matrix.os == 'ubuntu-24.04'
         run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers

@@ -22,8 +22,8 @@ use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{
     Image, ImageAsset,
     scene3d::{
-        EnvironmentProbe, InstanceTable3D, MeshAsset, MeshImportOptions, ParticlePointCloud,
-        TextureAsset3D, environment_resource_key, mesh_resource_key, texture_resource_key,
+        InstanceTable3D, MeshAsset, MeshImportOptions, ParticlePointCloud, TextureAsset3D,
+        environment_resource_key, mesh_resource_key, texture_resource_key,
     },
 };
 
@@ -36,17 +36,7 @@ pub struct ResolvedAssets {
     pub inputs: BTreeSet<PathBuf>,
 }
 
-#[derive(Default)]
-pub struct SceneAssets {
-    pub meshes: BTreeMap<String, MeshAsset>,
-    pub point_clouds: BTreeMap<String, ParticlePointCloud>,
-    pub instance_tables: BTreeMap<String, InstanceTable3D>,
-    pub environments: BTreeMap<String, Arc<EnvironmentProbe>>,
-    pub textures: BTreeMap<String, TextureAsset3D>,
-    pub material_shaders: BTreeMap<String, Arc<str>>,
-    pub sky_shaders: BTreeMap<String, Arc<xrack_runtime::scene3d::SkyShader>>,
-    pub effects: BTreeMap<String, Arc<str>>,
-}
+pub use xrack_runtime::scene3d::SceneAssets;
 
 pub(super) fn walk<'m>(
     op: OperationRef<'m>,
@@ -1058,6 +1048,9 @@ pub fn check_loaded_image_sources(images: &BTreeMap<String, ImageAsset>) -> Resu
         match image {
             ImageAsset::Embedded(Image::Empty) => Ok(()),
             ImageAsset::Embedded(Image::Animated(animation)) => {
+                validate_animation(image.size(), animation.frames())
+            }
+            ImageAsset::Embedded(Image::LoadedAnimation(animation)) => {
                 validate_animation(image.size(), animation.frames())
             }
             ImageAsset::Animated(animation) => validate_animation(image.size(), animation.frames()),

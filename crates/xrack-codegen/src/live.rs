@@ -10,15 +10,14 @@ mod records;
 
 pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<TokenStream, String> {
     module.verify()?;
-    let public = xrack_mlir::host_interface(module)?;
-    let interface = public.to_string();
+    let public = xrack_mlir::HostInterface::from_module(module)?;
     let mut output = TokenStream::new();
     for op in module
         .operations()
         .filter(|op| op.kind() == OperationKind::RecordDecl)
     {
         let record = xrack_mlir::RecordDeclRef::from_operation(op)?;
-        if public["records"].get(record.name).is_some() {
+        if public.includes_record(record.name) {
             crate::emit_record_type(&mut output, record.name, &record.fields, &record.variants)?;
             output.extend(records::codec(&record)?);
         }
@@ -27,6 +26,7 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
         op.kind() == OperationKind::Component && op.attribute("exported") == Some("true")
     }) {
         let name = component.attr("sym_name")?;
+        let interface = public.live_component_json(name)?;
         if component.attribute("global") == Some("true") {
             return Err(format!(
                 "live development components do not expose global {name} yet"
@@ -57,6 +57,9 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             pub struct #rust_name(::xrack_preview::LiveComponent<Self>);
 
             impl ::xrack_preview::LiveUi for #rust_name {
+                const HOST_INTERFACE: ::core::option::Option<&'static ::core::primitive::str> =
+                    ::core::option::Option::Some(#interface);
+
                 fn from_live(component: ::xrack_preview::LiveComponent<Self>) -> Self {
                     Self(component)
                 }
@@ -72,8 +75,6 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             impl #rust_name {
                 pub fn try_new() -> ::core::result::Result<Self, ::std::string::String> {
                     let live: ::xrack_preview::LiveComponent<Self> = (#open)?;
-                    live.component().current().check_host_interface(#interface)
-                        .map_err(|error| error.to_string())?;
                     ::core::result::Result::Ok(Self(live))
                 }
 
@@ -87,6 +88,16 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
 
                 pub fn render(&self) -> ::xrack_runtime::Node {
                     ::xrack_runtime::Component::render(self)
+                }
+
+                // Resolve the view against the latest instance on every call.
+                // A reload can remove a named stack or change its page list.
+                pub fn stack_snapshot(&self, id: &str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::StackSnapshot>> {
+                    self.__xr_component().current().stack_snapshot(id).ok()
+                }
+
+                pub fn navigate_stack(&mut self, id: &str, action: ::xrack_runtime::StackNavigation<'_>) -> bool {
+                    self.__xr_component().current().navigate_stack(id, action).unwrap_or(false)
                 }
 
                 fn __xr_component(&self) -> ::xrack_preview::ReloadableInstance {
@@ -143,75 +154,12 @@ fn operand_type(op: OperationRef<'_>) -> Result<Type, String> {
 }
 
 fn value_variant(ty: &Type) -> Result<Ident, String> {
+    // Built-ins share their Rust variant with xrack_runtime::Value. Record
+    // names and DSL spelling aliases must never become generated identifiers.
     let variant = match ty {
-        Type::Record(_) => "Record",
-        Type::RecordList(_) => "RecordList",
-        Type::Bool => "Bool",
-        Type::Int => "Int",
-        Type::Float => "Float",
-        Type::String => "String",
-        Type::StringList => "StringList",
-        Type::IntList => "IntList",
-        Type::DateList => "DateList",
-        Type::Date => "Date",
-        Type::Time => "Time",
-        Type::Font => "Font",
-        Type::StyledText => "StyledText",
-        Type::KeyEvent => "KeyEvent",
-        Type::WheelEvent => "WheelEvent",
-        Type::KeyModifiers => "KeyModifiers",
-        Type::PointerEvent => "PointerEvent",
-        Type::PointerEventKind => "PointerEventKind",
-        Type::PointerButton => "PointerButton",
-        Type::PointerButtons => "PointerButtons",
-        Type::TouchPoint => "TouchPoint",
-        Type::TouchPoints => "TouchPoints",
-        Type::EventResult => "EventResult",
-        Type::CheckState => "CheckState",
-        Type::FocusReason => "FocusReason",
-        Type::ApplicationState => "ApplicationState",
-        Type::Orientation => "Orientation",
-        Type::LogLevel => "LogLevel",
-        Type::Brush => "Brush",
-        Type::Percent => "Percent",
-        Type::Length => "Length",
-        Type::Point2D => "Point2D",
-        Type::Point3D => "Point3D",
-        Type::Vector3D => "Vector3D",
-        Type::Quaternion3D => "Quaternion3D",
-        Type::RotationTrack3D => "RotationTrack3D",
-        Type::Hit3D => "Hit3D",
-        Type::Hit3DList => "Hit3DList",
-        Type::PhysicsContact3D => "PhysicsContact3D",
-        Type::PhysicsHit3D => "PhysicsHit3D",
-        Type::PhysicsContact3DList => "PhysicsContact3DList",
-        Type::PhysicsHit3DList => "PhysicsHit3DList",
-        Type::Bounds2D => "Bounds2D",
-        Type::ViewRay3D => "ViewRay3D",
-        Type::ProjectedPoint3D => "ProjectedPoint3D",
-        Type::SurfaceAnchor3D => "SurfaceAnchor3D",
-        Type::RenderStats3D => "RenderStats3D",
-        Type::Instance3D => "Instance3D",
-        Type::InstanceTable3D => "InstanceTable3D",
-        Type::TextureData2D => "TextureData2D",
-        Type::TextureData3D => "TextureData3D",
-        Type::MeshAsset3D => "MeshAsset3D",
-        Type::MeshNode3D => "MeshNode3D",
-        Type::MeshMaterial3D => "MeshMaterial3D",
-        Type::Bounds3D => "Bounds3D",
-        Type::WalkResult3D => "WalkResult3D",
-        Type::PhysicsWorld3D => "PhysicsWorld3D",
         Type::SceneModel3D => "SceneObjects",
-        Type::Vector2D => "Vector2D",
-        Type::Transform2D => "Transform2D",
-        Type::Transform3D => "Transform3D",
-        Type::Color => "Color",
-        _ => {
-            return Err(format!(
-                "live development bindings do not support {}",
-                ty.name()
-            ));
-        }
+        Type::GradientStop => return Err("gradient stops are internal to brush expressions".into()),
+        ty => ty.variant_name(),
     };
     Ok(format_ident!("{variant}"))
 }
@@ -267,12 +215,18 @@ fn property_methods(property: OperationRef<'_>, writable: bool) -> Result<TokenS
     let get = format_ident!("get_{name_rust}");
     let try_get = format_ident!("try_get_{name_rust}");
     let snapshot = unpack_value(&ty, quote!(value));
+    let from_asset = (ty == Type::Image).then(|| {
+        quote!(
+            ::xrack_runtime::Value::ImageAsset(asset) => ::core::result::Result::Ok(asset.into()),
+        )
+    });
     let mut methods = quote! {
         pub fn #try_get(&self) -> ::core::result::Result<#rust_type, ::std::string::String> {
             let value = self.__xr_component().current().get_snapshot(#name)
                 .map_err(|error| error.to_string())?;
             match value {
                 ::xrack_runtime::Value::#variant(value) => ::core::result::Result::Ok(#snapshot),
+                #from_asset
                 _ => ::core::result::Result::Err(::std::format!("XRack live property {} has an incompatible value", #name)),
             }
         }
@@ -373,6 +327,18 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
     let args: Vec<_> = (0..parameters.len())
         .map(|index| format_ident!("arg{index}"))
         .collect();
+    let patterns: Vec<_> = parameters
+        .iter()
+        .zip(&variants)
+        .zip(&args)
+        .map(|((parameter, variant), arg)| {
+            if parameter.ty == Type::Image {
+                quote!(#arg)
+            } else {
+                quote!(::xrack_runtime::Value::#variant(#arg))
+            }
+        })
+        .collect();
     if callback.attribute("xr.signal") == Some("true") {
         let accessor = ident(name);
         let payload = crate::types::signal_payload(&types);
@@ -381,7 +347,9 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
             .zip(&args)
             .map(|(param, arg)| {
                 let value = quote!(#arg.clone());
-                if matches!(param.ty, Type::Record(_) | Type::RecordList(_)) {
+                if param.ty == Type::Image {
+                    quote!(#arg.host_image()?)
+                } else if matches!(param.ty, Type::Record(_) | Type::RecordList(_)) {
                     let decoded = records::unpack(&param.ty, value);
                     quote!((#decoded)?)
                 } else {
@@ -395,7 +363,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
                 self.__xr_component().signal(#name)
                     .unwrap_or_else(|error| ::core::panic!("XRack live signal {}: {}", #name, error))
                     .project(|args| {
-                        let [#(::xrack_runtime::Value::#variants(#args)),*] = args.as_slice() else {
+                        let [#(#patterns),*] = args.as_slice() else {
                             return ::core::option::Option::None;
                         };
                         ::core::option::Option::Some(#event)
@@ -418,9 +386,16 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
         .transpose()?;
     let unpack = if let Some((ty, variant)) = &result {
         let snapshot = unpack_value(ty, quote!(value));
+        let from_asset = (**ty == Type::Image).then(|| {
+            quote!(
+                ::core::option::Option::Some(::xrack_runtime::Value::ImageAsset(asset)) =>
+                    ::core::result::Result::Ok(asset.into()),
+            )
+        });
         quote! {
             match result {
                 ::core::option::Option::Some(::xrack_runtime::Value::#variant(value)) => ::core::result::Result::Ok(#snapshot),
+                #from_asset
                 _ => ::core::result::Result::Err(::std::format!("XRack live callback {} returned an incompatible value", #name)),
             }
         }
@@ -434,8 +409,13 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
         .map(|((parameter, arg), variant)| pack_value(&parameter.ty, variant, quote!(#arg)));
     let register = (callback.attribute("xr.method") != Some("true")).then(|| {
         let on = format_ident!("on_{name_rust}");
-        let unpacked_args = parameters.iter().zip(&args)
-            .map(|(parameter, arg)| unpack_value(&parameter.ty, quote!(#arg.clone())));
+        let unpacked_args = parameters.iter().zip(&args).map(|(parameter, arg)| {
+            if parameter.ty == Type::Image {
+                quote!(#arg.host_image().ok_or_else(|| ::std::format!("XRack live callback {} expected an image", #name))?)
+            } else {
+                unpack_value(&parameter.ty, quote!(#arg.clone()))
+            }
+        });
         let args_value = quote!(#(#args),*);
         let (call, bind, bound) = if callback.attribute("pure") == Some("true") {
             (
@@ -466,7 +446,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
             pub fn #on(&mut self, callback: impl #bound(#(#types),*) -> #returns + 'static) {
                 #bind
                 self.__xr_component().on(#name, ::std::rc::Rc::new(move |arguments| {
-                    let [#(::xrack_runtime::Value::#variants(#args)),*] = arguments else {
+                    let [#(#patterns),*] = arguments else {
                         return ::core::result::Result::Err(::std::format!("XRack live callback {} received incompatible arguments", #name));
                     };
                     #(let #args = #unpacked_args;)*

@@ -227,6 +227,27 @@ pub fn generate_document(
     )
 }
 
+/// Produce a normal AOT module and its compile-time binary resource input.
+#[doc(hidden)]
+pub fn generate_document_with_asset_pack(
+    document: &ast::Document,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    pack_name: &str,
+) -> Result<(TokenStream, Vec<u8>), CompilerError> {
+    let (module, translations) = prepare(document, filename, declared_assets, &BTreeMap::new())?;
+    let assets = resolve_assets(&module, Path::new(filename), declared_assets)
+        .map_err(CompilerError::Resources)?;
+    codegen::generate_with_asset_pack(
+        &module,
+        &assets,
+        translations.catalog.as_ref(),
+        filename,
+        pack_name,
+    )
+    .map_err(CompilerError::Codegen)
+}
+
 /// Compile a UI for a Cargo build script and report all source and asset files read.
 pub fn compile_with_inputs(
     source: &str,

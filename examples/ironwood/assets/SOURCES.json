@@ -1,0 +1,275 @@
+{
+  "schema": 1,
+  "legal_code": {
+    "id": "CC0-1.0",
+    "url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt",
+    "file": "licenses/CC0-1.0.txt",
+    "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+  },
+  "packs": {
+    "Adventures": {
+      "author": "Kay Lousberg",
+      "repository": "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0",
+      "commit": "672074b73ba276876a19e8816ecdc5241817ab47",
+      "license": "CC0-1.0",
+      "notice": {
+        "path": "LICENSE.txt",
+        "git_blob": "877e44735b5869c10e17a59e3b757905aa390626",
+        "local": "licenses/Adventures.txt",
+        "sha256": "ae322141814056dda0deea7540d74c41d87aee1da319977cd1bd84ee5a923629"
+      }
+    },
+    "Skeletons": {
+      "author": "Kay Lousberg",
+      "repository": "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0",
+      "commit": "15b62b9bad122f72926c10fb14d622c73819fa54",
+      "license": "CC0-1.0",
+      "notice": {
+        "path": "LICENSE.txt",
+        "git_blob": "5de5a1e35003680bd6b97b4c247eed71d51a9fb7",
+        "local": "licenses/Skeletons.txt",
+        "sha256": "5d822abca4e08c5a91d329e5372b3dc605cba8d994f752cb0f7dfdb7a0a79954"
+      }
+    },
+    "Medieval": {
+      "author": "Kay Lousberg",
+      "repository": "https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0",
+      "commit": "84fa4e91af6a88989be7c99e0891cede11f2ca38",
+      "license": "CC0-1.0",
+      "notice": {
+        "path": "LICENSE.txt",
+        "git_blob": "db3b53b5425c48afc0f606bfc0de84e51d834e95",
+        "local": "licenses/Medieval.txt",
+        "sha256": "881e50d3629fba90629bedc65e9e6f47cfab3609598c296dcb7f70ea83174360"
+      }
+    }
+  },
+  "assets": {
+    "Barbarian.glb": {
+      "pack": "Adventures",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+          "git_blob": "66d312ab6dc02b35fb648e7585bfdddb4e02eeef"
+        }
+      ],
+      "sha256": "272b54e926c7cc513f38ae70293a6061da44e7d7e1726cae691b068bfea20829"
+    },
+    "Knight.glb": {
+      "pack": "Adventures",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+          "git_blob": "717b56ca2b5ff5392679774725201ba03a3eefab"
+        }
+      ],
+      "sha256": "729f15baf755003813c934033f754cb63051b9ad503a34c1000e616f0a3d294e"
+    },
+    "Mage.glb": {
+      "pack": "Adventures",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+          "git_blob": "c89f19f6e707f6e07e4632a08876bd6d0172b082"
+        }
+      ],
+      "sha256": "7ad8f3a7e70aece3bcee970fc8a26202dcd82070929bbb0d2ab7d2942517d8d5"
+    },
+    "Skeleton_Mage.glb": {
+      "pack": "Skeletons",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Mage.glb",
+          "git_blob": "5f85aea26b4f33b88080d6eb57d25d1ae5d84d14"
+        }
+      ],
+      "sha256": "d716ceed7ec78dab224ebbb79a86b000d54869723fccbe7abcaedbd0eb33f29c"
+    },
+    "Skeleton_Warrior.glb": {
+      "pack": "Skeletons",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Warrior.glb",
+          "git_blob": "769e85c9e4cee8d1bd0952ddb3e9d26293144581"
+        }
+      ],
+      "sha256": "e29119dc1ec4c14e91e1d374f9b6adffd19f34e225c08fe62b725291032978c0"
+    },
+    "building_barracks_blue.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_barracks_blue.gltf",
+          "git_blob": "aee98cc91e1315ed2dc983c5b7838a3b3b9f4d8f"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_barracks_blue.bin",
+          "git_blob": "1346c5db6f8faf3995212bade3c095464ce1503d"
+        }
+      ],
+      "sha256": "1d6a698c1d8e04bc5fb5a511fbc21fb9207ad99101a439eaa83e953e5964cf00"
+    },
+    "building_castle_blue.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_castle_blue.gltf",
+          "git_blob": "4bef1d6389808a1d9c9b0987dfb77292f65a4145"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_castle_blue.bin",
+          "git_blob": "b1c22c0fffc91d18d0d198d4d09eb9c0c890bdb9"
+        }
+      ],
+      "sha256": "0f9f30728fefdad38df1fb47ee271caae207f29215180a5c44f4b15109583635"
+    },
+    "building_tower_A_blue.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_tower_A_blue.gltf",
+          "git_blob": "db031eb0466f5e551837516b381cf32c1b46baab"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_tower_A_blue.bin",
+          "git_blob": "f97ed43cd0aa1527ffda15efa6e0cd03a484ca61"
+        }
+      ],
+      "sha256": "eab9e0c2bae1fc6105e4bbf8302961784cb8c936f126fe55712686014e960261"
+    },
+    "hexagons_medieval.png": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/hexagons_medieval.png",
+          "git_blob": "14cdc253646e4dba3cb7a267a6f7399b78ba2231"
+        }
+      ],
+      "sha256": "5301a06866ba3be68dcc14cc429bd6d0f69004b72884283715d7e233f2e9782e"
+    },
+    "building_castle_red.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/red/building_castle_red.gltf",
+          "git_blob": "796eeb010c01ce97376749b77233417505646d5d"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/red/building_castle_red.bin",
+          "git_blob": "35907b3093e54b6d75a93f47dbb50a853c731b3b"
+        }
+      ],
+      "sha256": "10bf619401d0013ce065b1f5d0de6f08b7d6b63b356603d7107a1566cdeb22bb"
+    },
+    "building_tower_A_red.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/red/building_tower_A_red.gltf",
+          "git_blob": "fb69ca77b600c5c6c62ff6e4a42b7bca8ffe8914"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/red/building_tower_A_red.bin",
+          "git_blob": "664d25e07fb02dff45abb426ad540fd94d13d8e7"
+        }
+      ],
+      "sha256": "555a44c22e1725fb0257e3a42a5e3edfa27780601035482c8ffcf7bf19a5b7bc"
+    },
+    "mountain_A_grass_trees.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/mountain_A_grass_trees.gltf",
+          "git_blob": "ecc9e36da6e5fb34e19f99e775cdb7ee6f78e249"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/mountain_A_grass_trees.bin",
+          "git_blob": "61bbd3925a753be58fd8b0ef11fda35448f3353f"
+        }
+      ],
+      "sha256": "bb27e9dae6346f480009138c881fd214280f265b22ac88483fbb533c44cc0006"
+    },
+    "rock_single_B.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/rock_single_B.gltf",
+          "git_blob": "3b00fedb74416251e359a24dc1d066df352615a6"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/rock_single_B.bin",
+          "git_blob": "b9e0e51fbdba3ba78e5049c0f74d8de82fb06642"
+        }
+      ],
+      "sha256": "01ecd395096d8486dd57fb499725e112eb073d6d262056841a72b8427c51acb2"
+    },
+    "tree_single_A.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_A.gltf",
+          "git_blob": "0c230093dab0c16d5dd65974917fd95bd119eb04"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_A.bin",
+          "git_blob": "a3baf092cbc2c649bbfc40b9ffe81d6b27dd60ea"
+        }
+      ],
+      "sha256": "2564ab52416816d96d7f046b53bbf4b27db045b243ab6eabdeac1ebbcd2cacb3"
+    },
+    "tree_single_B.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_B.gltf",
+          "git_blob": "174c5b4181ccf0e0c7d6cbf143bd5f0c6d9b4cd4"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/decoration/nature/tree_single_B.bin",
+          "git_blob": "e548757b12d728fbe86291e86521624eedb014c0"
+        }
+      ],
+      "sha256": "6b824dc3e4a9f7da33291abd606519f00e729d3c05e9b6e38fe5ff19f3eb4b6b"
+    },
+    "ridge.glb": {
+      "origin": "Generated for Ironwood from a procedural mesh with seed 47. No external source assets.",
+      "sha256": "9fa07eec31122c8c64bd291830bdc6fc8a3d39e33ace15f5750f467e7fb4615f"
+    },
+    "building_home_A_blue.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_home_A_blue.gltf",
+          "git_blob": "885c5741a74ac355cdf136d7d6753d0ac0eb0568"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_home_A_blue.bin",
+          "git_blob": "e39e8b69221983fa326441b148cfe06318aa6720"
+        }
+      ],
+      "sha256": "0640b971461a3eb566fd0b5eba5aaca753cd9333ad7d0c682e95c1d15b281cf4"
+    },
+    "building_blacksmith_blue.glb": {
+      "pack": "Medieval",
+      "sources": [
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_blacksmith_blue.gltf",
+          "git_blob": "e428d9e8ab287b41537b8985f6521580c678db4b"
+        },
+        {
+          "path": "addons/kaykit_medieval_hexagon_pack/Assets/gltf/buildings/blue/building_blacksmith_blue.bin",
+          "git_blob": "d2b30606ea933e0afeb5bc7cb707dcd7e1cc2c8e"
+        }
+      ],
+      "sha256": "94cf491cd8a4158c27c9cbb0c6018e63bdd503087a3e35a88156bef6bff69caa"
+    },
+    "orders.svg": {
+      "origin": "Original vector command and resource icons drawn for Ironwood. No external source assets.",
+      "sha256": "7c16f6f4ba2cc4794b28be8c101d5983cba8c738f8b06f4e7515e36961cf15ad"
+    },
+    "starfall.svg": {
+      "origin": "Original geometric area effect for the Ironwood hero. No external source assets.",
+      "sha256": "ecf03e0be096e3ea02c0546c4d2511a882acafa57e1a57f2cfc3df89e628adef"
+    }
+  }
+}

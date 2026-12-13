@@ -4046,6 +4046,24 @@ fn translation_gizmo(query: &SceneViewQuery, row: i64) -> Option<SceneTranslatio
     })
 }
 
+impl SceneInputView {
+    /// Project the world-space axes of a game placement, including perspective
+    /// and the active capture's clipping, without needing a render row ID.
+    #[doc(hidden)]
+    pub fn world_translation(
+        &self,
+        point: Point3D,
+    ) -> Option<(Point2D, [SceneTranslationAxis; 3])> {
+        let (projected, axis) = edit_projection(&self.camera, point)?;
+        (projected.inside && self.contains(projected.point)).then(|| {
+            (
+                projected.point,
+                [axis(Vector3::x()), axis(Vector3::y()), axis(Vector3::z())],
+            )
+        })
+    }
+}
+
 fn edit_projection(
     camera: &SceneCamera,
     point: Point3D,

@@ -206,7 +206,8 @@ pub fn check_loaded_nine_slices(
                 image.size(),
                 matches!(
                     image,
-                    ImageAsset::Animated(_) | ImageAsset::Embedded(Image::Animated(_))
+                    ImageAsset::Animated(_)
+                        | ImageAsset::Embedded(Image::Animated(_) | Image::LoadedAnimation(_))
                 ),
             )
         })

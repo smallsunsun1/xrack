@@ -9,9 +9,11 @@ use xrack_platform_winit::{
 xrack_platform_winit::mobile_main!(setup);
 
 const ENDPOINT: &str = "https://localhost:9443/authorize";
-const REDIRECT: &str = "dev.xrack.oauth-demo://return/sign-in";
 
 fn setup(desktop: &Desktop) -> Result<(), String> {
+    let redirect = app_links::Route::SignIn
+        .url(&[])
+        .ok_or("Missing sign-in route")?;
     let page = BrowserSignIn::new();
     let weak = page.as_weak();
     let window = desktop.open(page)?;
@@ -48,7 +50,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
         let Some(mut page) = weak.upgrade() else {
             return;
         };
-        let flow = match BrowserAuthorization::begin(ENDPOINT, "xrack-demo", REDIRECT, "read") {
+        let flow = match BrowserAuthorization::begin(ENDPOINT, "xrack-demo", &redirect, "read") {
             Ok(flow) => flow,
             Err(error) => {
                 page.set_status(error.into());

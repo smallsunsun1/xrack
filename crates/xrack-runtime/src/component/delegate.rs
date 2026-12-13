@@ -26,6 +26,7 @@ struct Input<Item> {
     item: Property<Item>,
     index: Property<i64>,
     detached: Cell<bool>,
+    sampled: bool,
 }
 
 const SCENE_DELEGATE_LIMIT: usize = 4096;
@@ -41,21 +42,40 @@ impl<Item> Clone for RowContext<Item> {
 
 impl<Item: Clone> RowContext<Item> {
     pub(crate) fn new(key: RowKey, index: usize) -> Self {
+        Self::create(key, index, None)
+    }
+
+    fn create(key: RowKey, index: usize, sample: Option<Item>) -> Self {
         let context = Self(Rc::new(Input {
             key: Cell::new(key),
             item: Property::default(),
             index: Property::default(),
             detached: Cell::default(),
+            sampled: sample.is_some(),
         }));
         context.0.index.set(index as i64);
+        if let Some(value) = sample {
+            context.0.item.set(value);
+        }
         context
     }
 
+    /// The caller samples the model's row and structure in the enclosing
+    /// binding. Reads of these temporary copies must not subscribe that
+    /// binding to their destruction at the end of the projection.
     #[doc(hidden)]
     pub fn with_sample(key: RowKey, index: usize, item: Item) -> Self {
-        let input = Self::new(key, index);
-        input.0.item.set(item);
-        input
+        Self::create(key, index, Some(item))
+    }
+
+    fn read<T: Clone>(&self, input: &Property<T>) -> T {
+        if self.0.sampled {
+            input
+                .cached_value()
+                .unwrap_or_else(|| unreachable!("sampled row inputs are initialized"))
+        } else {
+            input.get(|| unreachable!("mounted row inputs are initialized"))
+        }
     }
 
     pub(crate) fn set_key(&self, key: RowKey) {
@@ -63,9 +83,7 @@ impl<Item: Clone> RowContext<Item> {
     }
 
     pub fn item(&self) -> Item {
-        self.0
-            .item
-            .get(|| unreachable!("delegate item is initialized"))
+        self.read(&self.0.item)
     }
 
     #[doc(hidden)]
@@ -90,9 +108,7 @@ impl<Item: Clone> RowContext<Item> {
     }
 
     pub fn index(&self) -> i64 {
-        self.0
-            .index
-            .get(|| unreachable!("delegate index is initialized"))
+        self.read(&self.0.index)
     }
 
     /// Prepare a write through a row input and recheck its source after user code runs.
@@ -1033,6 +1049,43 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_navigation_samples_track_model_changes_not_the_copy() {
+        let model = VecModel::from(vec![12_i64, 34]);
+        let cached = Property::<i64>::default();
+        let read = || {
+            let row = RowContext::with_sample(ListModel::row_key(&model, 0), 0, model.item(0));
+            row.item() + row.index()
+        };
+        assert_eq!(cached.get(read), 12);
+        assert!(!cached.is_dirty());
+        assert_eq!(cached.get(|| unreachable!("must reuse the result")), 12);
+        model.set_row(0, 91);
+        assert!(cached.is_dirty());
+        assert_eq!(cached.get(read), 91);
+        model.move_row(0, 1);
+        assert!(cached.is_dirty());
+        assert_eq!(cached.get(read), 34);
+        assert!(!cached.is_dirty());
+    }
+
+    #[test]
+    fn mounted_rows_still_invalidate_on_item_index_and_removal() {
+        let model = VecModel::from(vec![1_i64]);
+        let row = RowContext::new(ListModel::row_key(&model, 0), 0);
+        row.set_item(1_i64);
+        let cached = Property::<i64>::default();
+        assert_eq!(cached.get(|| row.item() + row.index()), 1);
+        row.set_item(2);
+        assert!(cached.is_dirty());
+        assert_eq!(cached.get(|| row.item() + row.index()), 2);
+        row.0.index.set(1);
+        assert!(cached.is_dirty());
+        assert_eq!(cached.get(|| row.item() + row.index()), 3);
+        drop(row);
+        assert!(cached.is_dirty());
+    }
 
     #[test]
     fn scene_handles_follow_published_rows_and_are_local_to_their_owner() {

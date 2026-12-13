@@ -167,6 +167,16 @@ class SwiftPackageTests(TestCase):
                 "XRackMotionSensors.swift",
                 "XRackPowerMonitor.swift",
                 "XRackStateWriter.swift",
+                "XRackNativeView.swift",
+                "XRackDeliveryInbox.swift",
+                "XRackBackgroundRefresh.swift",
+                "XRackRemoteNotifications.swift",
+                "XRackCameraPreview.swift",
+                "XRackBluetooth.swift",
+                "XRackSystemDestinations.swift",
+                "XRackHostedCheckout.swift",
+                "XRackVoiceJitterBuffer.swift",
+                "XRackFrameProfiler.swift",
             ):
                 entry = f"Sources/XRackMobile/{source}"
                 self.assertIn(entry, archive.namelist())

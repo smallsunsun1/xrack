@@ -63,6 +63,7 @@ public enum XRackHapticFeedback: UInt32 {
 /// A native WebKit overlay anchored to an XRack layout rectangle.
 @MainActor
 public final class XRackAnchoredWebView {
+    fileprivate let anchor: String
     private weak var owner: XRackView?
     private var native: NativeHandle?
 
@@ -70,6 +71,7 @@ public final class XRackAnchoredWebView {
     public private(set) var lastError: XRackError?
 
     fileprivate init(owner: XRackView, anchor: String, url: URL, enableMessages: Bool) throws {
+        self.anchor = anchor
         guard let pointer = withBytes(anchor, { anchor in
             withBytes(url.absoluteString) { xrack_ios_web_view_new(anchor, $0, enableMessages ? 1 : 0) }
         }) else { throw XRackError.runtime() }
@@ -447,6 +449,8 @@ public final class XRackView: UIView {
         }
     }
     private var webViews: [XRackAnchoredWebView] = []
+    private var nativeViews: [XRackNativeView] = []
+    public var frameProfiler: XRackFrameProfiler?
     private var fileDrags: [XRackAnchoredFileDrag] = []
     private var fileDragGeneration: UInt64 = 0
     private var attached = false
@@ -727,6 +731,7 @@ public final class XRackView: UIView {
     public func setComponent(_ component: XRackComponent) {
         if self.component === component { return }
         for view in webViews { view.close() }
+        for overlay in nativeViews { overlay.close() }
         invalidateFileDrags()
         self.component.detach(self)
         detach()
@@ -813,6 +818,9 @@ public final class XRackView: UIView {
 
     /// Mount a webpage over a named, visible rectangle in the prepared XRack layout.
     public func attachWebView(anchor: String, url: URL, enableMessages: Bool = false) throws -> XRackAnchoredWebView {
+        guard !nativeViews.contains(where: { $0.anchor == anchor }) else {
+            throw XRackError(message: "Native view already occupies the anchor.")
+        }
         let web = try XRackAnchoredWebView(owner: self, anchor: anchor, url: url, enableMessages: enableMessages)
         webViews.append(web)
         requestFrame()
@@ -820,6 +828,27 @@ public final class XRackView: UIView {
     }
 
     fileprivate func removeWebView(_ web: XRackAnchoredWebView) { webViews.removeAll { $0 === web } }
+
+    public func attachNativeView(anchor: String, create: (XRackView) throws -> XRackNativeContent) throws -> XRackNativeView {
+        guard !anchor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !nativeViews.contains(where: { $0.anchor == anchor }),
+              !webViews.contains(where: { $0.anchor == anchor }) else {
+            throw XRackError(message: "Expected an unused native view anchor.")
+        }
+        let current = component
+        let content = try create(self)
+        guard component === current, !nativeViews.contains(where: { $0.anchor == anchor }),
+              !webViews.contains(where: { $0.anchor == anchor }) else {
+            content.onClose()
+            throw XRackError(message: "Host changed while creating a native view.")
+        }
+        let overlay = try XRackNativeView(owner: self, anchor: anchor, content: content)
+        nativeViews.append(overlay)
+        requestFrame()
+        return overlay
+    }
+
+    func removeNativeView(_ view: XRackNativeView) { nativeViews.removeAll { $0 === view } }
 
     /// Prepare a batch and make a named region initiate UIKit file drags.
     public func attachFileDrag(anchor: String, files: [URL], maxTotalBytes: UInt64 = 64 * 1024 * 1024) async throws -> XRackAnchoredFileDrag {
@@ -867,6 +896,7 @@ public final class XRackView: UIView {
             updateScreenAwake()
             if isHidden {
                 pauseDrawing()
+                for overlay in nativeViews { overlay.suspend() }
                 for web in webViews { web.suspend() }
                 for source in fileDrags { source.suspend() }
             } else {
@@ -1029,6 +1059,7 @@ public final class XRackView: UIView {
     }
 
     private func deactivate() {
+        for overlay in nativeViews { overlay.suspend() }
         for web in webViews { web.suspend() }
         for source in fileDrags { source.suspend() }
         awakeHostActive = false
@@ -1237,6 +1268,9 @@ public final class XRackView: UIView {
 
     private func drawFrame() {
         guard isHostActive, !isHidden else { return }
+        let profiler = frameProfiler
+        let before = submittedFrameCount
+        let started = profiler == nil ? 0 : CACurrentMediaTime()
         let force = forceNextPresentation
         forceNextPresentation = false
         do throws(XRackError) {
@@ -1248,7 +1282,14 @@ public final class XRackView: UIView {
             let view = handle.pointer
             try syncAppearance(view)
             var submitted: UInt64 = 0
-            let result = xrack_view_display_frame(view, force ? 1 : 0, &submitted)
+            let result: Int32
+            if let profiler {
+                result = profiler.stages.withUnsafeMutableBufferPointer { stages in
+                    xrack_view_profile_display_frame(view, force ? 1 : 0, &submitted, stages.baseAddress, stages.count)
+                }
+            } else {
+                result = xrack_view_display_frame(view, force ? 1 : 0, &submitted)
+            }
             guard native === handle, attached else { return }
             if sizeToContent { refreshContentMeasurements() }
             if result >= 0 { submittedFrameCount = Int64(clamping: submitted) }
@@ -1273,7 +1314,13 @@ public final class XRackView: UIView {
                 if !isHidden {
                     for web in webViews { web.synchronize(view: view, parent: self) }
                     for source in fileDrags { source.synchronize(view: view) }
+                    for overlay in nativeViews {
+                        guard native === handle, attached, !isHidden else { return }
+                        overlay.synchronize(view)
+                    }
                 }
+                guard native === handle, attached else { return }
+                profiler?.record(milliseconds: (CACurrentMediaTime() - started) * 1000, submitted: submittedFrameCount > before)
                 if result == 0 && !presented {
                     presented = true
                     onFirstFrame?()

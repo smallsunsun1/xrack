@@ -127,17 +127,20 @@
         const signature = JSON.stringify(trace);
         if (signature === callsState) return;
         callsState = signature;
-        const frames = trace.frames ?? [];
+        const eventsOnly = byId('signals-only').checked;
+        const frames = (trace.frames ?? []).filter(frame => !eventsOnly || frame.kind === 'signal');
+        if (!frames.some(frame => frame.id === selectedCall)) selectedCall = undefined;
         const selector = byId('calls');
         selector.replaceChildren(...frames.slice().sort((a, b) => b.id - a.id).map(frame => {
-            const option = element('option', '#' + frame.id + ' ' + frame.component + '.' + frame.name);
+            const kind = frame.kind === 'signal' ? 'emit ' : '';
+            const option = element('option', '#' + frame.id + ' ' + kind + frame.component + '.' + frame.name);
             option.value = String(frame.id);
             return option;
         }));
         byId('calls-picker').hidden = !frames.length;
         byId('calls-status').textContent = frames.length
             ? (trace.captureValues ? '' : 'Launch with XRACK_DEBUG_VALUES=1 to capture argument and return values.')
-            : 'Interact with the running app to record calls.';
+            : eventsOnly ? 'No signals in the recent calls.' : 'Interact with the running app to record calls.';
         renderStack();
     }
 
@@ -159,6 +162,20 @@
             const card = element('div', undefined, 'call-frame');
             const title = frame.component + '.' + frame.name;
             card.append(element('h3', title));
+            if (frame.kind === 'signal') {
+                const slots = frames.filter(child => child.parentId === frame.id && child.kind === 'slot');
+                card.append(element('small', frame.hostListeners + ' host listeners · ' + slots.length + ' recorded slots'));
+                for (const slot of slots.sort((a, b) => a.id - b.id)) {
+                    const location = slot.source;
+                    const line = location ? location.file.split(/[\\/]/).at(-1) + ':' + location.line : slot.component;
+                    const text = '#' + slot.id + '  ' + line + '  ·  ' + slot.elapsedMicros + ' μs';
+                    const row = element('p', undefined, 'frame-location');
+                    row.append(location && slot.generation === trace.generation
+                        ? openButton(text, { frame: slot.id, callSite: false })
+                        : element('small', text));
+                    card.append(row);
+                }
+            }
             const prior = frame.generation !== trace.generation;
             card.append(element('small', frame.status + ' · ' + (frame.elapsedMicros / 1000).toFixed(2) + ' ms'
                 + (prior ? ' · Earlier source version' : '')));
@@ -185,6 +202,11 @@
         }
         byId('call-stack').replaceChildren(content);
     }
+
+    byId('signals-only').addEventListener('change', () => {
+        callsState = undefined;
+        showCalls(snapshot?.trace);
+    });
 
     byId('calls').addEventListener('change', event => {
         selectedCall = Number(event.target.value);

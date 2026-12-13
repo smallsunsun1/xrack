@@ -2,6 +2,14 @@
 
 The mobile SDK ships a prebuilt XRack interpreter and native host. Gradle and Xcode can download the `xrackc` version that matches your SDK and compile `.xr` as part of the app build. Replace `X.Y.Z` below with a version published to your dependency source.
 
+## Native view plugins
+
+[Local checks, frame timing and physical-device checklist](mobile-validation.md) · [Optional Firebase Messaging adapter](../bindings/mobile/firebase/README.md)
+
+Native plugins retain their original size during rectangular scrolling and clip both drawing and touches to the visible region. A covered or disabled anchor, an unsupported rotation or scale, or a cut through a rounded corner suspends the overlay. Mount a single native control or WebView on each anchor.
+
+Use a named rectangle as an anchor. Register a factory with `XRackNativeViews` and mount it on `XRackSurfaceView` or `XRackView`. Each mount owns a separate view. The [Order Desk example](../examples/mobile-extensions/README.md) covers native buttons, repeated visits with independent drafts, push payloads, background tasks, bounded frame profiling and optional device integrations.
+
 ## Android
 
 The SDK supports Android API 26 and later. The published AAR includes `arm64-v8a` and `x86_64`, and Android selects the appropriate library for the device or emulator. Set `compileSdk = 36` or later. Kotlin projects need a compiler that can read Kotlin 2.4 metadata. Keep `mavenCentral()` and `google()` in `settings.gradle.kts`. To use the Android SDK archive locally, unzip it and register its `maven/` directory as a Maven repository. [Android ABIs](https://developer.android.com/ndk/guides/abis) · [Publishing an Android AAR](https://developer.android.com/build/publish-library)
@@ -156,6 +164,24 @@ let result = try component.invoke("search", [.string("XRack")])
 ```
 
 Use property and callback APIs on the UI thread. Registering the same callback name replaces its handler. Android releases handlers on `close()`. Swift releases them with the component, which can be accessed through the callback arguments. For asynchronous work such as a network request, declare a callback without a return value, use a Kotlin coroutine or Swift `Task`, and return to the main thread to update properties.
+
+### Connect a signal
+
+Fixed functions generate an `invoke…` method. Callbacks also have an `on…` installer. Signals expose a `connect…` method and can have multiple independent listeners. For example, `signal projected(position: point3d);` generates the following calls.
+
+```kotlin
+val connection = ui.connectProjected { point -> println(point.z) }
+ui.invokeProjectSample(XRackPoint2D(20.25, -3.5))
+connection.close()
+```
+
+```swift
+let connection = try ui.connectProjected { point in print(point.z) }
+try ui.invokeProjectSample(XRackPoint2D(x: 20.25, y: -3.5))
+connection.disconnect()
+```
+
+Keep the Swift connection alive while listening. Android retains listeners until the connection is closed or the view closes. Both APIs run on the UI thread. Values of type `XRackPoint2D` use logical pixels and `XRackPoint3D` uses world units. See the [shared fixture](../bindings/mobile/consumer/visual_values.xr).
 
 ### Generate typed Kotlin and Swift interfaces
 
@@ -716,7 +742,7 @@ val stateKey = "com.example.app.editor"
 view.open(module, "Editor", restoring = savedInstanceState?.getByteArray(stateKey))
 
 // Save in Activity.onSaveInstanceState.
-outState.putByteArray(stateKey, view.saveState("draft", "route-path", "history-y"))
+outState.putByteArray(stateKey, view.saveState("draft", "route-path", "route-arguments", "history-y"))
 ```
 
 iOS configures `Info.plist` `UIWindowSceneDelegate` and announces `NSUserActivityTypes` the type of activity to resume. The scene can be updated `scene.userActivity` if it fails, in `stateRestorationActivity(for:)` hand it over to UIKit. Reconnect the scene to retrieve the snapshot from `sceneSession.stateRestorationActivity`. [UIKit scene recovery](https://developer.apple.com/documentation/uikit/uiscenedelegate/staterestorationactivity%28for%3A%29)
@@ -729,24 +755,33 @@ let component = try XRackComponent(module: moduleURL, interface: interfaceURL,
 
 // Update the scene's state restoration activity in sceneWillResignActive.
 let activity = NSUserActivity(activityType: stateKey)
-activity.addUserInfoEntries(from: [stateKey: try component.saveState(["draft", "route-path", "history-y"])])
+activity.addUserInfoEntries(from: [stateKey: try component.saveState(["draft", "route-path", "route-arguments", "history-y"])])
 activity.requiredUserInfoKeys = [stateKey]
 scene.userActivity = activity
 ```
 
-Save the committed `StackView.route-path` in a writable component property alongside the draft. After restoring the properties, invoke `restore-navigation` before mounting the view. This example requires the saved root to match the initial page. A missing path, a removed page, or a duplicate ID leaves the initial stack intact. Reading the path back ensures that the next snapshot contains the actual stack.
+Save the committed `StackView.route-path` and `route-arguments` in writable component properties alongside the draft. After restoring the properties, invoke `restore-navigation` before mounting the view. An empty argument list in this sample identifies a legacy snapshot. A missing path, a different root, a removed page, a duplicate page and argument pair or a mismatched argument count leaves the initial stack intact. Read back the committed values so the next snapshot contains the actual stack. [Page arguments](controls.md#page-arguments)
 
 ```xrack
 in-out property <[string]> route-path: navigation.route-path;
+in-out property <[string]> route-arguments: [];
 in-out property <length> history-y: 0px;
 callback restore-navigation() => {
     if Model.at(root.route-path, 0, "") == Model.at(navigation.route-path, 0, "") {
-        navigation.reset-to(root.route-path);
+        if Model.count(root.route-arguments) == 0 {
+            navigation.reset-to(root.route-path);
+        } else {
+            navigation.reset-to(root.route-path, root.route-arguments);
+        }
     }
     root.route-path = navigation.route-path;
+    root.route-arguments = navigation.route-arguments;
 }
 navigation := StackView {
-    changed(page, depth) => { root.route-path = navigation.route-path; }
+    changed(page, depth) => {
+        root.route-path = navigation.route-path;
+        root.route-arguments = navigation.route-arguments;
+    }
     home := StackPage {}
     history := StackPage {
         ListView {
@@ -788,6 +823,81 @@ try await store.save(snapshot, for: key)
 ```
 
 Rust mobile hosts use `Desktop::application_state_store()` with their own snapshot bytes. The SDK fixture is `StoredSettingsConsumer`. Its Android `--state-store` test and iOS `testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences` verify replacement, cold launch, and removal.
+
+### Resolve concurrent edits
+
+Keep the exact bytes returned by `load` when opening a record. When the user saves, use that value as the expected snapshot. The same call can create a record, update it or delete it. The comparison runs off the UI thread. A mismatch returns `false` and preserves the other editor's version. Storage errors throw.
+
+```kotlin
+// Capture base when opening the editor, before the user makes changes.
+val base = store.load(key)
+view.open(module, "Preferences", restoring = base)
+// In the save action, keep the local draft until the result is known.
+val next = view.saveState("theme-choice", "font-size")
+if (!store.compareExchange(key, expected = base, replacement = next)) {
+    val latest = store.load(key)
+    // Show latest alongside next. On confirmation, retry against latest.
+}
+```
+
+```swift
+let base = try await store.load(key)
+let component = try XRackComponent(module: moduleURL, interface: interfaceURL,
+                                   exportedName: "Preferences", restoring: base)
+// In the save action
+let next = try component.saveState(["theme-choice", "font-size"])
+if try await !store.compareExchange(key, expected: base, replacement: next) {
+    let latest = try await store.load(key)
+    // Show latest alongside next. On confirmation, retry against latest.
+}
+```
+
+After success, use the saved bytes as the next baseline. A missing value is `null` in Kotlin and `nil` in Swift. Use it for the expected value to create only when absent, or for the replacement to delete only the matching version. Empty data remains a distinct stored value. Comparisons use exact bytes, so include a revision if two identical payloads must be distinguished. Every editor of the record should use conditional updates. An ordinary `writer` or unconditional save can still overwrite an earlier change.
+
+### Protect autosave across editors
+
+Use `guardedWriter` when two views or scenes may edit the same key. Each editor starts with the exact bytes it loaded. A matching write becomes the expected value for the next edit, even when its receipt is no longer observed. A missing initial record uses `null` or `nil`. An empty byte array represents an existing record.
+
+```kotlin
+val base = store.load(key)
+view.open(module, "Preferences", restoring = base)
+val writer = store.guardedWriter(key, expected = base, intervalMillis = 300)
+// In the edit handler, on the UI thread
+val receipt = writer.stage(view.saveState("theme-choice", "font-size"))
+scope.launch {
+    try {
+        if (receipt.await() == XRackStateWriteOutcome.APPLIED) {
+            // Confirm the save if this edit is still current.
+        }
+    } catch (conflict: XRackStateWriteConflictException) {
+        // Preserve the draft and load the saved version for review.
+    } catch (failure: java.io.IOException) {
+        // A storage error can be retried with the same writer.
+    }
+}
+```
+
+```swift
+let base = try await store.load(key)
+let component = try XRackComponent(module: moduleURL, interface: interfaceURL,
+                                   exportedName: "Preferences", restoring: base)
+let writer = try store.guardedWriter(key, expected: base, intervalMillis: 300)
+// In the edit handler, on the main actor
+let receipt = try writer.stage(component.saveState(["theme-choice", "font-size"]))
+Task {
+    do {
+        if try await receipt.value == .applied {
+            // Confirm the save if this edit is still current.
+        }
+    } catch is XRackStateWriteConflict {
+        // Preserve the draft and load the saved version for review.
+    } catch {
+        // Check for cancellation before presenting a storage error.
+    }
+}
+```
+
+A conflict stops that writer, including any pending deletion. Close it and load the current value. Show the saved and local versions together. Create a fresh guarded writer against the version the user reviewed. **Use device** applies that version to the editor without a write. **Keep mine** submits the local snapshot to the fresh writer. Neither flushing nor closing a conflicted writer can overwrite a later edit. The [shared settings screen](../bindings/mobile/consumer/consumer.xr), [Kotlin activity](../bindings/mobile/consumer/EmbeddedActivity.kt) and [Swift scene](../bindings/mobile/verification/ios/ConsumerApp.swift) exercise both choices.
 
 ### Batch frequent edits
 

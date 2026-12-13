@@ -30,27 +30,16 @@ export component GameGuard3D inherits Rectangle {
             && Math.is-finite(root.half-angle) && root.half-angle >= 0 && root.half-angle <= 180
     }
 
-    public pure function unit(value: vector3d) -> vector3d {
-        let peak = Math.max(Math.abs(value.x), Math.max(Math.abs(value.y), Math.abs(value.z)));
-        let valid = peak > 0 && Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z);
-        let scale = valid ? peak : 1;
-        let x = valid ? value.x / scale : 0;
-        let y = valid ? value.y / scale : 0;
-        let z = valid ? value.z / scale : 0;
-        let length = Math.hypot(Math.hypot(x, y), z);
-        length > 0 ? Vector3D.new(x / length, y / length, z / length) : root.zero
-    }
-
     public pure function covers(source: vector3d) -> bool {
-        let front = root.unit(root.facing);
-        let direction = root.unit(source);
+        let front = Vector3D.normalized(root.facing);
+        let direction = Vector3D.normalized(source);
         front != root.zero && direction != root.zero
             && Vector3D.dot(front, direction) >= Math.cos(Math.to-radians(root.half-angle)) - 0.000000000001
     }
 
     public function raise() -> bool {
         let accepted = !root.held && !root.broken && root.stamina > 0 && root.tuned()
-            && root.unit(root.facing) != root.zero;
+            && Vector3D.normalized(root.facing) != root.zero;
         if accepted {
             root.held = true;
             root.parry-left = root.parry-ticks;

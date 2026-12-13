@@ -20,3 +20,12 @@ pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 mod image;
 #[cfg(feature = "render")]
 pub use image::*;
+
+#[cfg(feature = "render")]
+mod pool;
+#[cfg(feature = "render")]
+mod terrain;
+#[cfg(feature = "render")]
+pub use pool::{AssetPool, AssetUsage, Preload};
+#[cfg(feature = "render")]
+pub use terrain::{TerrainCell, TerrainStream};

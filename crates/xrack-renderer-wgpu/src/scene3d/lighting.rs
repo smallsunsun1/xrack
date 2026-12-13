@@ -12,6 +12,84 @@ use super::{append_floats, buffer, shadow::MAX_SHADOW_MAPS};
 
 const MAX_CACHED_LIGHT_SETS: usize = 8;
 
+// World-space Forward+ clusters are reusable across cameras and shadow passes.
+// Four mask words per cell keep the entire uniform below WebGPU's 16 KiB minimum.
+const GRID: [usize; 3] = [10, 3, 8];
+const CELLS: usize = GRID[0] * GRID[1] * GRID[2];
+const UNIFORM_BYTES: usize = 32 + 16 * (6 * MAX_SCENE_LIGHTS + MAX_SHADOW_MAPS + 3 + CELLS);
+const _: () = assert!(MAX_SCENE_LIGHTS == 128 && UNIFORM_BYTES <= 16384);
+
+fn influence(source: SceneLightSource) -> Option<([f32; 3], f32)> {
+    let (position, inv) = match source {
+        SceneLightSource::Directional { .. } => return None,
+        SceneLightSource::Point {
+            position,
+            inverse_range_squared,
+        }
+        | SceneLightSource::Spot {
+            position,
+            inverse_range_squared,
+            ..
+        } => (position, inverse_range_squared),
+    };
+    let radius = inv.sqrt().recip();
+    (radius.is_finite() && radius > 0.0 && position.iter().all(|v| v.is_finite()))
+        .then_some((position, radius))
+}
+
+fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
+    if lights.len() <= 16 {
+        bytes.resize(UNIFORM_BYTES, 0);
+        return;
+    }
+    let mut lower = [f32::INFINITY; 3];
+    let mut upper = [f32::NEG_INFINITY; 3];
+    for (p, r) in lights.iter().filter_map(|l| influence(l.source)) {
+        for a in 0..3 {
+            lower[a] = lower[a].min(p[a] - r);
+            upper[a] = upper[a].max(p[a] + r);
+        }
+    }
+    let mut scale = [0.0; 3];
+    for a in 0..3 {
+        let width = upper[a] - lower[a];
+        if width.is_finite() && width > 1e-6 {
+            scale[a] = GRID[a] as f32 / width;
+        } else {
+            lower[a] = 0.0;
+        }
+    }
+    append_floats(
+        bytes,
+        lower.into_iter().chain([0.0]).chain(scale).chain([0.0]),
+    );
+    let mut cells = [[0u32; 4]; CELLS];
+    for (i, light) in lights.iter().enumerate() {
+        let mut lo = [0; 3];
+        let mut hi = GRID.map(|n| n - 1);
+        if let Some((p, radius)) = influence(light.source) {
+            for a in 0..3 {
+                // Expand outwards for cancellation near boundaries. Out-of-grid
+                // fragments sample an edge cell and still test exact attenuation.
+                let c = (p[a] - lower[a]) * scale[a];
+                let r = radius * scale[a] + 0.0001;
+                lo[a] = ((c - r) as usize).min(hi[a]);
+                hi[a] = ((c + r) as usize).min(hi[a]);
+            }
+        }
+        for z in lo[2]..=hi[2] {
+            for y in lo[1]..=hi[1] {
+                for x in lo[0]..=hi[0] {
+                    cells[x + GRID[0] * (y + GRID[1] * z)][i / 32] |= 1 << (i % 32);
+                }
+            }
+        }
+    }
+    for word in cells.into_iter().flatten() {
+        bytes.extend_from_slice(&word.to_ne_bytes());
+    }
+}
+
 pub(super) struct LightSet {
     lights: Option<Arc<[SceneLight]>>,
     fallback: Option<SceneLight>,
@@ -132,8 +210,7 @@ impl LightSet {
         // This stride matches Light in light_eval.wgsl.
         const LIGHT_STRIDE: usize = 5 * 16;
         let lights_end = 32 + MAX_SCENE_LIGHTS * LIGHT_STRIDE;
-        let mut bytes =
-            Vec::with_capacity(lights_end + 16 * (MAX_SHADOW_MAPS + 1 + MAX_SCENE_LIGHTS));
+        let mut bytes = Vec::with_capacity(UNIFORM_BYTES);
         let mut sampling = [[0.0; 4]; MAX_SHADOW_MAPS];
         let mut ambient_fill = [0.0; 3];
         let mut scoped_fill = [([0.0; 3], 0u32); MAX_SCENE_LIGHTS];
@@ -226,6 +303,8 @@ impl LightSet {
             append_floats(&mut bytes, fill);
             bytes.extend_from_slice(&scope.to_ne_bytes());
         }
+        encode_clusters(&mut bytes, lights);
+        debug_assert_eq!(bytes.len(), UNIFORM_BYTES);
         bytes
     }
 }

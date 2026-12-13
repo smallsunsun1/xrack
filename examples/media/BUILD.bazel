@@ -34,6 +34,7 @@ exports_files(
         "assets/sprite-atlas.png",
     ],
     visibility = [
+        "//bindings/mobile/consumer:__pkg__",
         "//examples/android:__pkg__",
         "//examples/charts:__pkg__",
         "//tests:__pkg__",

@@ -98,18 +98,7 @@ impl Instance {
         }
         let (name, arguments) = event.notification();
         if let Some(handler) = element.handlers.get(name) {
-            let args = match arguments {
-                xrack_runtime::DragArguments::None => vec![],
-                xrack_runtime::DragArguments::Action(action) => vec![action.into()],
-                xrack_runtime::DragArguments::Data(data, action) => {
-                    vec![data.to_owned().into(), action.into()]
-                }
-                xrack_runtime::DragArguments::Files(paths) => {
-                    vec![Value::StringModel(paths.to_vec().into())]
-                }
-                xrack_runtime::DragArguments::Message(message) => vec![message.to_owned().into()],
-                xrack_runtime::DragArguments::Position(x, y) => vec![x.into(), y.into()],
-            };
+            let args = arguments.into_values();
             self.execute(handler, &args)?;
         }
         Ok(true)

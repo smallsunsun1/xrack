@@ -138,7 +138,7 @@ impl<T: LiveUi> LiveComponent<T> {
         let instance = load(&source, &prepared)?
             .create(name)
             .map_err(|error| error.to_string())?;
-        let component = ReloadableInstance::new(instance);
+        let component = ReloadableInstance::for_live::<T>(instance)?;
         let weak = component.as_weak();
         let watch_lifetime = Arc::new(());
         let alive = Arc::downgrade(&watch_lifetime);

@@ -27,28 +27,37 @@ function createRenderer(context, doc) {
 
 // A separate history per panel. Any external edit invalidates all saved
 // offsets, including edits from another panel on the very same document.
-function sourceHistory(doc, source, post) {
-    let historyVersion = doc.version;
+function sourceHistory(main, primary, post) {
+    // One panel may edit both the scene and a shared prefab library. Keep
+    // chronological history, with the original target for every operation.
+    const versions = new Map([[main, main.version]]);
     const undo = [], redo = [];
     const report = () => post({type: 'history', undo: undo.length > 0, redo: redo.length > 0});
     function clear() {
         undo.length = redo.length = 0;
-        historyVersion = doc.version;
+        versions.clear();
+        versions.set(main, main.version);
         report();
     }
-    const apply = async (type, active, plan) => {
+    const apply = async (type, active, plan, target = {doc: main, source: primary}) => {
         if (!active()) throw Error('The source changed. Select the row again.');
         const backwards = type === 'undo';
         const forwards = type === 'redo';
-        if (historyVersion !== doc.version) {
-            undo.length = redo.length = 0;
-            historyVersion = doc.version;
+        for (const [file, version] of versions) {
+            if (file.isClosed || file.version !== version) {
+                clear();
+                break;
+            }
         }
         let entry;
         if (backwards || forwards) {
             entry = (backwards ? undo : redo).at(-1);
             if (!entry) throw Error('The source has changed. There is no edit to restore.');
-        } else {
+            target = entry.target;
+        }
+        const {doc, source} = target;
+        const version = doc.version;
+        if (!entry) {
             const changes = plan(
                 span => doc.getText(range(span)), line => doc.lineAt(line).text.match(/^\s*/)[0],
                 doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n');
@@ -61,6 +70,7 @@ function sourceHistory(doc, source, post) {
                                                 expected: change.expected,
                                                 text: change.text,
                                             })));
+            entry.target = target;
         }
         const edits =
             (backwards ? entry.reverse : entry.forward)
@@ -71,9 +81,9 @@ function sourceHistory(doc, source, post) {
                          expected: edit.expected,
                      }));
         const view = await source();
-        if (!active() || edits.some(edit => doc.getText(edit.range) !== edit.expected))
+        if (!active() || doc.isClosed || doc.version !== version || view.document !== doc ||
+            edits.some(edit => doc.getText(edit.range) !== edit.expected))
             throw Error('The document changed. Reload and retry.');
-        const version = doc.version;
         const applied = await view.edit(builder => {
             for (const edit of edits) builder.replace(edit.range, edit.text);
         }, {undoStopBefore: true, undoStopAfter: true});
@@ -90,7 +100,7 @@ function sourceHistory(doc, source, post) {
             undo.push(entry);
             if (undo.length > 100) undo.shift();
         }
-        historyVersion = doc.version;
+        versions.set(doc, doc.version);
         report();
     };
 

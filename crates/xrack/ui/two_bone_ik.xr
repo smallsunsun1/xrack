@@ -39,10 +39,6 @@ export component TwoBoneIK3D inherits Rectangle {
         Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
     }
 
-    public pure function unit(axis: vector3d, size: float) -> vector3d {
-        Vector3D.new(axis.x / size, axis.y / size, axis.z / size)
-    }
-
     public pure function reject(axis: vector3d, normal: vector3d) -> vector3d {
         let along = Vector3D.dot(axis, normal);
         Vector3D.new(axis.x - normal.x * along, axis.y - normal.y * along, axis.z - normal.z * along)
@@ -51,10 +47,10 @@ export component TwoBoneIK3D inherits Rectangle {
     public pure function bend(aim: vector3d) -> vector3d {
         let pole-size = root.magnitude(root.bend-direction);
         let seed = Math.abs(aim.y) < 0.9 ? Vector3D.new(0, 1, 0) : Vector3D.new(1, 0, 0);
-        let pole = pole-size > 0 ? root.unit(root.bend-direction, pole-size) : seed;
+        let pole = pole-size > 0 ? Vector3D.normalized(root.bend-direction) : seed;
         let projected = root.reject(pole, aim);
         let preferred = root.magnitude(projected) > 0.000000001 ? projected : root.reject(seed, aim);
-        root.unit(preferred, root.magnitude(preferred))
+        Vector3D.normalized(preferred)
     }
 
     public pure function finite(point: point3d) -> bool {
@@ -99,7 +95,7 @@ export component TwoBoneIK3D inherits Rectangle {
         let delta = Vector3D.new(root.target.x - root.anchor.x, root.target.y - root.anchor.y,
             root.target.z - root.anchor.z);
         let distance = root.magnitude(delta);
-        let aim = distance > 0 && Math.is-finite(distance) ? root.unit(delta, distance) : Vector3D.new(1, 0, 0);
+        let aim = distance > 0 && Math.is-finite(distance) ? Vector3D.normalized(delta) : Vector3D.new(1, 0, 0);
         let valid = root.upper-length > 0 && Math.is-finite(root.upper-length)
             && root.lower-length > 0 && Math.is-finite(root.lower-length) && Math.is-finite(distance)
             && Math.is-finite(root.magnitude(root.bend-direction));

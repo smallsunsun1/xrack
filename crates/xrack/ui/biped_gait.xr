@@ -137,7 +137,7 @@ export component BipedGait3D inherits Rectangle {
     }
 
     public pure function unit(axis: vector3d, length: float, fallback: vector3d) -> vector3d {
-        length > 0 && Math.is-finite(length) ? Vector3D.new(axis.x / length, axis.y / length, axis.z / length)
+        length > 0 && Math.is-finite(length) ? Vector3D.normalized(axis)
             : fallback
     }
 

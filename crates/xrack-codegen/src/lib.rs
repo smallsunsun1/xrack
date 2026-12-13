@@ -38,7 +38,10 @@ mod text_input;
 mod types;
 mod view_models;
 
-use assets::{embed_environments, embed_particle_points, embed_scene_meshes, embed_scene_textures};
+use assets::{
+    AssetWriter, embed_environments, embed_particle_points, embed_scene_meshes,
+    embed_scene_textures,
+};
 use captures::{
     project_buffer_inputs, project_model_selection, project_scene_captures,
     project_shader_uniform_record, project_texture_inputs,
@@ -596,6 +599,7 @@ pub fn generate_with_locale(
         translations,
         true,
         "",
+        &mut AssetWriter::default(),
     )
 }
 
@@ -629,7 +633,33 @@ pub fn generate_with_resolved_assets_at(
         translations,
         false,
         entry_file,
+        &mut AssetWriter::default(),
     )
+}
+
+/// As above, but store binary literals in a sibling file included by rustc.
+/// The caller must write the returned bytes next to the generated Rust file.
+#[doc(hidden)]
+pub fn generate_with_asset_pack(
+    module: &Module,
+    assets: &xrack_resources::ResolvedAssets,
+    translations: Option<&EmbeddedTranslations>,
+    entry_file: &str,
+    pack_name: &str,
+) -> Result<(TokenStream, Vec<u8>), String> {
+    let mut buffers = AssetWriter::packed();
+    let rust = generate_with_resources(
+        module,
+        &assets.images,
+        &assets.fonts,
+        &assets.paths,
+        &assets.scene,
+        translations,
+        false,
+        entry_file,
+        &mut buffers,
+    )?;
+    Ok(buffers.finish(pack_name, rust))
 }
 
 fn uses_locale(op: OperationRef<'_>) -> bool {
@@ -699,6 +729,7 @@ fn generate_with_resources(
     translations: Option<&EmbeddedTranslations>,
     validate_asset_data: bool,
     entry_file: &str,
+    buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
     module.verify()?;
     xrack_resources::require_scene_assets(module, scene_assets)?;
@@ -733,7 +764,7 @@ fn generate_with_resources(
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     let name = format_ident!("__XR_INSTANCE_TABLE_{index}");
-                    let bytes = Literal::byte_string(entry.key());
+                    let bytes = buffers.bytes(entry.key());
                     declarations.extend(quote! {
                         static #name: ::std::sync::LazyLock<::xrack_runtime::InstanceTable3D> =
                             ::std::sync::LazyLock::new(|| ::xrack_runtime::InstanceTable3D::from_packed(#bytes).unwrap_or_default());
@@ -753,13 +784,13 @@ fn generate_with_resources(
     }
     let uses_scene = module.operations().any(uses_scene_meshes);
     if !scene_assets.point_clouds.is_empty() || uses_scene {
-        out.extend(embed_particle_points(scene_assets));
+        out.extend(embed_particle_points(scene_assets, buffers));
     }
     if !scene_assets.meshes.is_empty() || uses_scene {
-        out.extend(embed_scene_meshes(&scene_assets.meshes)?);
+        out.extend(embed_scene_meshes(&scene_assets.meshes, buffers)?);
     }
     if !scene_assets.textures.is_empty() || uses_scene {
-        out.extend(embed_scene_textures(scene_assets)?);
+        out.extend(embed_scene_textures(scene_assets, buffers)?);
     }
     if !scene_assets.material_shaders.is_empty() || uses_scene {
         let mut items = TokenStream::new();
@@ -789,7 +820,7 @@ fn generate_with_resources(
         || uses_scene
         || module.operations().any(binds_scene_environment)
     {
-        out.extend(embed_environments(scene_assets)?);
+        out.extend(embed_environments(scene_assets, buffers)?);
     }
     if !scene_assets.sky_shaders.is_empty() || uses_scene {
         let sources = scene_assets.sky_shaders.iter().map(|(url, shader)| {
@@ -892,7 +923,7 @@ fn generate_with_resources(
             }
         });
     }
-    let bytes = fonts.iter().map(|font| Literal::byte_string(font));
+    let bytes = fonts.iter().map(|font| buffers.bytes(font));
     out.extend(quote! {
         #[allow(dead_code)]
         static __XR_FONTS: ::xrack_runtime::EmbeddedFonts =
@@ -910,7 +941,7 @@ fn generate_with_resources(
     let mut image_names = BTreeMap::new();
     for (index, (path, image)) in images.iter().enumerate() {
         let name = format_ident!("__XR_IMAGE_{index}");
-        out.extend(image::declaration(&name, image));
+        out.extend(image::declaration(&name, image, buffers));
         image_names.insert(path.as_str(), name);
     }
     let mut path_names = BTreeMap::new();

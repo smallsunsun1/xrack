@@ -1203,6 +1203,33 @@ mod tests {
     }
 
     #[test]
+    fn signal_frames_count_live_host_connections_and_keep_slot_parentage() {
+        let source = r#"export component App inherits Window {
+            signal score(amount: int);
+            on root.score(value) => { return; }
+            public function hit() { root.score.emit(7); }
+        }"#;
+        let ui = ReloadableInstance::new(program(source).create("App").unwrap());
+        ui.current().attach_trace(Rc::new(Trace::new(false)));
+        let guard = ui.connect("score", |_| {}).unwrap();
+        ui.current().invoke("hit", &[]).unwrap();
+        guard.disconnect();
+        ui.current().invoke("hit", &[]).unwrap();
+        let state = snapshot(&ui, BTreeMap::new());
+        let frames = state["trace"]["frames"].as_array().unwrap();
+        let events: Vec<_> = frames.iter().filter(|f| f["kind"] == "signal").collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["hostListeners"], 1);
+        assert_eq!(events[1]["hostListeners"], 0);
+        assert!(events[0]["parameters"][0].get("value").is_none());
+        assert!(
+            frames
+                .iter()
+                .any(|f| f["kind"] == "slot" && f["parentId"] == events[0]["id"])
+        );
+    }
+
+    #[test]
     fn call_values_are_opt_in_and_record_fields_keep_types() {
         let ui = ReloadableInstance::new(program(UI).create("Search").unwrap());
         ui.current().attach_trace(Rc::new(Trace::new(false)));

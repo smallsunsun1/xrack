@@ -23,6 +23,8 @@ inline void check(int status) {
 
 } // namespace detail
 
+using Point2D = xrack_point2d_fields;
+using Point3D = xrack_point3d_fields;
 struct Length { double pixels; };
 struct Color { uint32_t rgba; };
 using BorrowedValue = const xrack_value*;
@@ -50,6 +52,8 @@ template<> struct Codec<type> {                                      \
 };
 XRACK_SCALAR(int64_t, "int", xrack_int, xrack_read_int)
 XRACK_SCALAR(double, "float", xrack_float, xrack_read_float)
+XRACK_SCALAR(Point2D, "point2d", xrack_point2d, xrack_read_point2d)
+XRACK_SCALAR(Point3D, "point3d", xrack_point3d, xrack_read_point3d)
 #undef XRACK_SCALAR
 
 template<> struct Codec<bool> {
@@ -119,6 +123,17 @@ template<class T> T field(BorrowedValue record, std::string_view name) {
     return Codec<T>::decode(value.get());
 }
 
+class Connection {
+public:
+    explicit Connection(xrack_connection* value) : handle_(value, xrack_disconnect) {
+        if (!handle_) throw std::runtime_error(xrack_last_error());
+    }
+    void disconnect() noexcept { handle_.reset(); }
+    bool is_connected() const noexcept { return handle_ && xrack_connection_active(handle_.get()); }
+private:
+    std::unique_ptr<xrack_connection, decltype(&xrack_disconnect)> handle_;
+};
+
 class Component {
 public:
     Component(std::string_view path, std::string_view name, std::string_view schema)
@@ -160,29 +175,15 @@ public:
     template<class Result, class... Args>
     void on(std::string_view name, std::function<Result(Args...)> handler) {
         using Handler = decltype(handler);
-        auto *context = new Handler(std::move(handler));
-        detail::check(xrack_on(
-            handle_.get(), detail::bytes(name),
-            [](void *user, const xrack_value *const *args, size_t count, xrack_value **result) {
-                try {
-                    if (count != sizeof...(Args)) throw std::runtime_error("callback argument count mismatch");
-                    auto& call = *static_cast<Handler *>(user);
-                    [&]<size_t... I>(std::index_sequence<I...>) {
-                        if constexpr (std::is_void_v<Result>) {
-                            call(Codec<Args>::decode(args[I])...);
-                        } else {
-                            *result = Codec<Result>::encode(call(Codec<Args>::decode(args[I])...)).release();
-                        }
-                    }(std::index_sequence_for<Args...>{});
-                    return 0;
-                } catch (const std::exception& error) {
-                    xrack_set_error(detail::bytes(error.what()));
-                } catch (...) {
-                    xrack_set_error(detail::bytes("C++ callback threw an unknown exception"));
-                }
-                return -1;
-            },
-            context, [](void *user) { delete static_cast<Handler *>(user); }));
+        detail::check(xrack_on(handle_.get(), detail::bytes(name), dispatch<Result, Args...>(),
+            new Handler(std::move(handler)), [](void *user) { delete static_cast<Handler *>(user); }));
+    }
+
+    template<class... Args>
+    [[nodiscard]] Connection connect(std::string_view name, std::function<void(Args...)> handler) {
+        using Handler = decltype(handler);
+        return Connection(xrack_connect(handle_.get(), detail::bytes(name), dispatch<void, Args...>(),
+            new Handler(std::move(handler)), [](void *user) { delete static_cast<Handler *>(user); }));
     }
 
     template<class... Args>
@@ -198,6 +199,30 @@ public:
     }
 
 private:
+    template<class Result, class... Args>
+    static xrack_handler_fn dispatch() {
+        using Handler = std::function<Result(Args...)>;
+        return [](void *user, const xrack_value *const *args, size_t count, xrack_value **result) {
+            try {
+                if (count != sizeof...(Args)) throw std::runtime_error("callback argument count mismatch");
+                auto& call = *static_cast<Handler *>(user);
+                [&]<size_t... I>(std::index_sequence<I...>) {
+                    if constexpr (std::is_void_v<Result>) {
+                        call(Codec<Args>::decode(args[I])...);
+                    } else {
+                        *result = Codec<Result>::encode(call(Codec<Args>::decode(args[I])...)).release();
+                    }
+                }(std::index_sequence_for<Args...>{});
+                return 0;
+            } catch (const std::exception& error) {
+                xrack_set_error(detail::bytes(error.what()));
+            } catch (...) {
+                xrack_set_error(detail::bytes("C++ callback threw an unknown exception"));
+            }
+            return -1;
+        };
+    }
+
     friend class EmbeddedView;
     static xrack_component* open(std::string_view path, std::string_view name, std::string_view schema) {
         if (xrack_host_abi_version() != XRACK_HOST_ABI_VERSION) {

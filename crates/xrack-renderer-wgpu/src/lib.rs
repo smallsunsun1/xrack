@@ -20,6 +20,8 @@ use text::ios_font;
 use text::{cell_glyphs, glyph_masks, label_glyphs, retained_text, styled_ink, styled_text};
 use xrack_runtime::PropertyId as Prop;
 mod embedded;
+mod embedded_profile;
+pub use embedded_profile::measure_embedded_frame;
 pub mod preview;
 pub use embedded::{
     EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedEditorAction,
@@ -1922,6 +1924,7 @@ impl Renderer {
         target: impl Into<xrack_painter::renderer::WGPURenderOutput>,
         transfer: Option<wgpu::CommandBuffer>,
     ) {
+        let encoding = embedded_profile::span(embedded_profile::Phase::Encode);
         if self.rectangle_batches.eager_atlas_submission {
             self.submit_opacity_atlas();
         }
@@ -1935,13 +1938,16 @@ impl Renderer {
         if transfer.is_some() {
             xrack_runtime::update_profile::transfer_window_image();
         }
+        let canvas = self.canvas.flush_to_output(target);
+        drop(encoding);
+        let _submit = embedded_profile::span(embedded_profile::Phase::Submit);
         self.queue.submit(
             rounded
                 .into_iter()
                 .chain(opacity.into_iter().flatten())
                 .chain(commands)
                 .chain(image_coverage)
-                .chain(self.canvas.flush_to_output(target))
+                .chain(canvas)
                 .chain(transfer),
         );
     }
@@ -3734,6 +3740,10 @@ impl Renderer {
         // Keep offscreen cache captures complete during a window repaint.
         let damage = frame.damage.filter(|_| !self.using_capture_canvas());
         let mut display = DisplayList::new(self, batch_clip, scale);
+        display.collect_surfaces = damage.is_none()
+            && frame
+                .cleared_background
+                .is_none_or(|clear| clear.surface.is_none());
         // Cropped glyph quads can replace a band scissor when its only
         // enclosing scissor is the full device-pixel viewport.
         display.viewport_label_masks = batch_images

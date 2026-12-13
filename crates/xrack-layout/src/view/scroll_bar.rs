@@ -80,6 +80,7 @@ pub(crate) fn attach(scene: &Node, layout: &mut LayoutNode, text: &mut impl Text
             continue;
         }
         let mut context = LayoutContext {
+            scroll_scene: None,
             defer_styled_text: false,
             text,
             layout_direction: item.direction_override,

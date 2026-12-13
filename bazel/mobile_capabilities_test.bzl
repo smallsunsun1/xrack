@@ -9,6 +9,12 @@ def _mapping_impl(ctx):
     asserts.equals(env, "", empty.permissions + empty.usage + empty.receiver)
     asserts.equals(env, {}, empty.localized)
 
+    session = resolve_capabilities({"session-state": True}, "en", [])
+    asserts.equals(env, "", session.permissions + session.receiver)
+    asserts.equals(env, {}, session.localized)
+    asserts.true(env, "<key>NSUserActivityTypes</key>" in session.usage)
+    asserts.equals(env, 1, session.usage.count("<string>dev.xrack.session-state</string>"))
+
     media = resolve_capabilities({
         "camera": {"zh-Hans": "拍照", "en": "Check <A> & B"},
         "microphone": "Record a note.",
@@ -97,6 +103,7 @@ def mobile_capabilities_tests(name):
     tests = [":" + name + "_mapping"]
     for case, options, permissions, message in [
         ("unknown", {"camrea": "Scan"}, [], "Unknown XRack mobile capability"),
+        ("session", {"session-state": "yes"}, [], "Set session-state to True"),
         ("blank", {"camera": " "}, [], "nonempty usage description"),
         ("fallback", {"motion": {"fr": "Bouger"}}, [], "fallback usage description"),
         ("path", {"microphone": {"en": "Speak", "../ja": "mic"}}, [], "Invalid locale"),

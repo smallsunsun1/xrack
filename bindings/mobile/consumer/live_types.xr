@@ -1,0 +1,72 @@
+export struct EditorStyle {
+    direction: LayoutDirection,
+    scheme: ColorScheme,
+    purpose: InputPurpose,
+}
+
+export struct Picture {
+    source: image,
+}
+
+// Exercise the built-in property types shared by the two Rust facades.
+export component DeviceOptions inherits Object {
+    in-out property <image> image;
+    in property <image> animation: @image-url("../../../examples/media/assets/pulse.gif");
+    in property <image> still: @image-url("../../../examples/media/assets/sprite-atlas.png");
+    out property <Picture> card <- Picture { source: root.animation };
+    callback process-image(source: image) -> image;
+    signal preview(source: image);
+    public function source-image() -> image { root.animation }
+    public function send-image() -> image {
+        root.preview.emit(root.animation);
+        root.process-image(root.animation)
+    }
+    in-out property <ImageFit> image-fit;
+    in-out property <ImageTileMode> image-tile-mode;
+    in-out property <ImageHorizontalAlignment> image-horizontal-alignment;
+    in-out property <ImageVerticalAlignment> image-vertical-alignment;
+    in-out property <ImageRendering> image-rendering;
+    in-out property <ButtonDisplay> button-display;
+    in-out property <LayoutAlignment> layout-alignment;
+    in-out property <CrossAxisAlignment> cross-axis-alignment;
+    in-out property <FlickDirection> flick-direction;
+    in-out property <FlickBoundsBehavior> flick-bounds-behavior;
+    in-out property <FlickBoundsMovement> flick-bounds-movement;
+    in-out property <LayoutDirection> layout-direction;
+    in-out property <FlexboxLayoutDirection> flexbox-layout-direction;
+    in-out property <FlexboxLayoutWrap> flexbox-layout-wrap;
+    in-out property <DialInputMode> dial-input-mode;
+    in-out property <ScrollBarPolicy> scroll-bar-policy;
+    in-out property <ScrollSnapMode> scroll-snap-mode;
+    in-out property <ScrollAlignment> scroll-alignment;
+    in-out property <TextWrap> text-wrap;
+    in-out property <MouseSelectionMode> mouse-selection-mode;
+    in-out property <InputValidity> input-validity;
+    in-out property <TextHorizontalAlignment> text-horizontal-alignment;
+    in-out property <TextVerticalAlignment> text-vertical-alignment;
+    in-out property <TextOverflow> text-overflow;
+    in-out property <InputType> input-type;
+    in-out property <InputPurpose> input-purpose;
+    in-out property <KeyboardCapitalization> keyboard-capitalization;
+    in-out property <ReturnKey> return-key;
+    in-out property <AccessibleLive> accessible-live;
+    in-out property <CursorShape> cursor-shape;
+    in-out property <ColorScheme> color-scheme;
+    in-out property <SceneToneMap> scene-tone-map;
+    in-out property <FileDialogMode> file-dialog-mode;
+    in-out property <MessageLevel> message-level;
+    in-out property <MessageButtons> message-buttons;
+    in-out property <DialogRole> dialog-role;
+    in-out property <StandardButtonKind> standard-button-kind;
+    in-out property <SwipeSide> swipe-side;
+    in-out property <DragAction> drag-action;
+    in-out property <DrawerEdge> drawer-edge;
+    in-out property <PopupPlacement> popup-placement;
+    in-out property <SelectionTarget> selection-target;
+    in-out property <SelectionGesture> selection-gesture;
+    in-out property <EditorStyle> style;
+    callback choose-key(direction: LayoutDirection, purpose: InputPurpose) -> ReturnKey;
+    public function submit-key() -> ReturnKey {
+        root.choose-key(root.layout-direction, root.input-purpose)
+    }
+}

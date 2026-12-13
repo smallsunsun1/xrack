@@ -26,6 +26,31 @@ fn frame(scene: &Node) -> LayoutNode {
 }
 
 #[test]
+fn replacing_an_argument_transitions_even_when_the_page_id_is_unchanged() {
+    let pages = ["home", "detail"];
+    let state = StackState::default();
+    let render = |action| {
+        assert!(state.navigate(&pages, String::new, None, action, |_| {}));
+        let mut view = node("StackView", "history");
+        view.properties
+            .insert("transition-duration", 200_i64.into());
+        state.attach(&mut view, state.snapshot(&pages, String::new));
+        view.children.extend(pages.map(|id| node("StackPage", id)));
+        view
+    };
+    let old = render(StackNavigation::PushWithArgument("detail", "57"));
+    let new = render(StackNavigation::ReplaceWithArgument("detail", "81"));
+    let mut transitions = StackTransitions::default();
+    transitions.update_with_input(
+        (&old, &frame(&old)),
+        (&new, &frame(&new)),
+        std::time::Instant::now(),
+        None,
+    );
+    assert!(transitions.at(&[]).is_some());
+}
+
+#[test]
 fn system_back_lazily_prepares_the_predecessor_and_resumes_from_either_edge() {
     use std::time::{Duration, Instant};
     let pages = ["detail", "unvisited", "home"];
@@ -288,6 +313,91 @@ fn stack_scroll_returns_to_the_same_viewport_and_drops_replaced_or_removed_pages
     go(StackNavigation::Reset("home"));
     let frame = render(&replacement, &mut input);
     assert_eq!(frame.at_path(&path).unwrap().scroll.unwrap().offset, 0.0);
+    go(StackNavigation::ReplaceWithArgument("home", "order-57"));
+    let frame = render(&replacement, &mut input);
+    assert!(input.accessibility_scroll_to(&frame, &path, Orientation::Vertical, 120.0));
+    render(&replacement, &mut input);
+    go(StackNavigation::PushWithArgument("detail", "S-57"));
+    render(&replacement, &mut input);
+    go(StackNavigation::Pop);
+    let frame = render(&replacement, &mut input);
+    assert_eq!(frame.at_path(&path).unwrap().scroll.unwrap().offset, 120.0);
+    go(StackNavigation::ReplaceWithArgument("home", "order-81"));
+    for _ in 0..2 {
+        let frame = render(&replacement, &mut input);
+        assert_eq!(frame.at_path(&path).unwrap().scroll.unwrap().offset, 0.0);
+    }
+}
+
+#[test]
+fn repeated_stack_entries_keep_their_own_keyed_scroll_positions() {
+    use xrack_runtime::{ItemMounts, Orientation};
+    let state = StackState::default();
+    let pages = ["order"];
+    let go = |action| assert!(state.navigate(&pages, String::new, None, action, |_| {}));
+    let mounts = [ItemMounts::default(), ItemMounts::default()];
+    let render = |input: &mut Interaction| {
+        let stack = state.snapshot(&pages, String::new);
+        let rows = state.page_entries(&stack, "order");
+        let selected = stack.page_entry_index("order");
+        let mut scene = node("StackView", "nav");
+        state.attach(&mut scene, stack);
+        let mut page = node("StackPage", "order");
+        let mut items = node("StackLayout", "layers");
+        length(&mut items, "width", 240.0);
+        length(&mut items, "height", 180.0);
+        items.properties.insert("current-index", selected.into());
+        for (index, owner) in mounts.iter().enumerate().take(rows.len()) {
+            let mut item = node("StackItem", "entry");
+            item.set_row_key(rows.row_key(index));
+            if index as i64 == selected {
+                let mut viewport = node("ScrollView", "reader");
+                viewport.set_item_mount(owner, "reader");
+                length(&mut viewport, "width", 200.0);
+                length(&mut viewport, "height", 100.0);
+                length(&mut viewport, "content-height", 1200.0);
+                item.children.push(viewport);
+            }
+            items.children.push(item);
+        }
+        page.children.push(items);
+        scene.children.push(page);
+        let layout = layout_with_input(&scene, Size::new(240.0, 180.0), &mut Text, input);
+        input.reconcile(&scene, &layout);
+        layout
+    };
+    let first = [0, 0, 0, 0];
+    let second = [0, 0, 1, 0];
+    let mut input = Interaction::default();
+    go(StackNavigation::ResetWithArgument("order", "57"));
+    let frame = render(&mut input);
+    assert!(input.accessibility_scroll_to(&frame, &first, Orientation::Vertical, 120.0));
+    render(&mut input);
+    go(StackNavigation::PushWithArgument("order", "81"));
+    let frame = render(&mut input);
+    assert_eq!(frame.at_path(&second).unwrap().scroll.unwrap().offset, 0.0);
+    assert!(input.accessibility_scroll_to(&frame, &second, Orientation::Vertical, 240.0));
+    render(&mut input);
+    go(StackNavigation::Pop);
+    assert_eq!(
+        render(&mut input)
+            .at_path(&first)
+            .unwrap()
+            .scroll
+            .unwrap()
+            .offset,
+        120.0
+    );
+    go(StackNavigation::PushWithArgument("order", "81"));
+    assert_eq!(
+        render(&mut input)
+            .at_path(&second)
+            .unwrap()
+            .scroll
+            .unwrap()
+            .offset,
+        0.0
+    );
 }
 
 #[test]

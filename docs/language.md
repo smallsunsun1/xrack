@@ -328,6 +328,21 @@ The generated accessor returns a subscribe-only `SignalReceiver<T>`. A slot rece
 
 Rust code can create its own `Signal<T>`, share a receiver with `receiver()` and call `emit(&event)`. Recursive emission returns `SignalError::Reentrant`. The interpreter exposes `instance.connect("damaged", |args| { ... })` with checked `Value` arguments. Connections on a `ReloadableInstance` follow compatible replacements. Changes to the event signature or a nested payload schema require rebuilding the host.
 
+### Scene lifetime and asset budgets
+
+A Rust host can keep several connections and resource handles in a single `xrack_runtime::SceneScope`. Keep the scope with the mounted scene or actor. Clear it before assigning a pooled slot to a new occupant. Its old `SceneToken` becomes invalid before the subscriptions and leases are released.
+
+```rust
+let mut scene = xrack_runtime::SceneScope::new();
+scene.keep(health.damaged().connect(|loss| println!("Damage {loss}")));
+let token = scene.token();
+scene.clear();
+assert!(!token.is_alive());
+```
+
+`xrack_assets::AssetPool::new(bytes, workers)` reserves a caller-specified byte charge before starting a background load. Call `poll()` on the UI thread, obtain the shared asset with `get()`, then keep its lease with `scene.retain(lease)`. Requests for the same key share the first request's job and scene lifetime. When that owner expires, poll to discard the result, then retry from the new scene. Retained leases prevent eviction. `trim()` releases all idle entries. Monitor resident, pinned and in-flight charges with `usage()`. The pool accounts for application-defined CPU costs. GPU texture and layer limits are separate.
+
+
 ## Container components and shared state
 
 The component can be inserted by specifying `@children` the location where the square element is to be called. When omitting the tag, the square element is added to the root of the component. Each component has at most one mark, which must be in the static element level. The inserted element is configured according to the actual container and the attribute reference and callback still uses the role area of the caller.

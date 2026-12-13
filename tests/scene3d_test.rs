@@ -25219,6 +25219,12 @@ fn joint_mechanisms_match_in_aot_and_interpreter() -> TestResult {
         assert!(joint > 0);
     }
     let initial_image = snapshot()?;
+    demo.set_inspect_rig(true);
+    interpreted.set("inspect-rig", Value::Bool(true))?;
+    assert_ne!(initial_image, snapshot()?);
+    demo.set_inspect_rig(false);
+    interpreted.set("inspect-rig", Value::Bool(false))?;
+    assert_eq!(initial_image, snapshot()?);
     let knob = demo.get_knob_position();
     let swing = demo.get_swing_position();
     demo.invoke_nudge();
@@ -38757,7 +38763,7 @@ fn fog_attachments_follow_affine_poses_and_each_camera_lod_in_both_backends() ->
 #[test]
 fn subtree_lod_lights_follow_each_view_and_reuse_gpu_buffers() -> TestResult {
     use subtree_lod_lights_ui::SubtreeLodLightingDemo;
-    use xrack_runtime::scene3d::{MAX_SCENE_LIGHTS, viewport_lighting};
+    use xrack_runtime::scene3d::viewport_lighting;
 
     const NAME: &str = "examples/puzzle3d/subtree_lod_lights.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -38825,7 +38831,10 @@ fn subtree_lod_lights_follow_each_view_and_reuse_gpu_buffers() -> TestResult {
         );
         let (offline, _, _) = viewport_lighting(viewport, Some(model), 1);
         let offline = offline.ok_or("missing offline light list")?;
-        assert_eq!(offline.len(), MAX_SCENE_LIGHTS);
+        // The primary LOD has six three-light rigs or sixteen warm lamps.
+        // With the switch disabled the far branch also supplies its cool fill.
+        let primary = if options.imported { 18 } else { 16 };
+        assert_eq!(offline.len(), primary + usize::from(!options.enabled));
         assert!(offline[0].radiance[0] > offline[0].radiance[2]);
         assert!(offline.iter().all(|light| light.node_rank > 1));
         let stats = [gpu.scene_draw_stats(), preview_gpu.scene_draw_stats()];
@@ -38879,7 +38888,11 @@ fn subtree_lod_lights_follow_each_view_and_reuse_gpu_buffers() -> TestResult {
             enabled: false,
             ..initial
         })?;
-        assert_eq!(all, [split[0]; 2]);
+        assert_eq!(all[0], all[1]);
+        assert!(
+            all[0][0] > split[1][0] && all[0][2] > split[0][2],
+            "both branches should contribute beyond slot 16: {all:?} vs {split:?}"
+        );
     }
     Ok(())
 }

@@ -1,0 +1,172 @@
+use xrack_interpreter::{LiveComponent, LiveUi, Program, ReloadableInstance, load_mlir};
+use xrack_runtime::{
+    ColorScheme, Component, Image, ImageFormat, InputPurpose, LayoutDirection, ReturnKey,
+    SystemAppearance, SystemAppearanceContext,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn open<T: LiveUi>(program: &Program, name: &str) -> Result<(T, ReloadableInstance)> {
+    let live = ReloadableInstance::for_live::<T>(program.create(name)?)?;
+    let page = T::from_live(LiveComponent::with_session(live.clone(), ()));
+    Ok((page, live))
+}
+
+#[test]
+fn appearance_changes_reach_the_same_typed_getter_after_reload() -> Result<()> {
+    let source = include_str!("consumer.xr");
+    let compiled = xrack_compiler::compile(source, "mobile.xr")?;
+    let (live, host) = open::<consumer_live::AppearanceConsumer>(
+        &load_mlir(&compiled.mlir)?,
+        "AppearanceConsumer",
+    )?;
+    let generated = consumer_aot::AppearanceConsumer::new();
+    let appearance = SystemAppearanceContext::default();
+    generated.set_system_appearance_context(appearance.clone());
+    live.set_system_appearance_context(appearance.clone());
+    let contract = consumer_live::AppearanceConsumer::HOST_INTERFACE.ok_or("missing contract")?;
+    assert!(contract.contains("AppearanceConsumer"));
+    assert!(!contract.contains("StoredSettingsConsumer"));
+    assert!(!contract.contains("MobileOrder"));
+    for direction in [LayoutDirection::RightToLeft, LayoutDirection::LeftToRight] {
+        appearance.update(SystemAppearance {
+            layout_direction: direction,
+            ..Default::default()
+        });
+        assert_eq!(generated.get_system_direction(), direction);
+        assert_eq!(live.get_system_direction(), direction);
+        host.reload(&load_mlir(&compiled.mlir)?)?;
+        assert_eq!(live.get_system_direction(), direction);
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_properties_records_and_callbacks_round_trip_on_both_hosts() -> Result<()> {
+    macro_rules! round_trips {
+        ($page:ident, $($set:ident, $get:ident, $ty:ident::$value:ident;)+) => {
+            $(
+                $page.$set(xrack_runtime::$ty::$value);
+                assert_eq!($page.$get(), xrack_runtime::$ty::$value);
+            )+
+        };
+    }
+    macro_rules! exercise {
+        ($module:ident, $page:expr) => {{
+            let mut page = $page;
+            assert_eq!(page.get_image(), Image::Empty);
+            page.set_image(Image::Embedded {
+                format: ImageFormat::Svg,
+                bytes: br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"/>"#,
+                size: [12, 8],
+            });
+            assert_eq!(page.get_image().size(), [12, 8]);
+            round_trips!(page,
+                set_image_fit, get_image_fit, ImageFit::Cover;
+                set_image_tile_mode, get_image_tile_mode, ImageTileMode::Repeat;
+                set_image_horizontal_alignment, get_image_horizontal_alignment, ImageHorizontalAlignment::Center;
+                set_image_vertical_alignment, get_image_vertical_alignment, ImageVerticalAlignment::Center;
+                set_image_rendering, get_image_rendering, ImageRendering::Pixelated;
+                set_button_display, get_button_display, ButtonDisplay::TextOnly;
+                set_layout_alignment, get_layout_alignment, LayoutAlignment::Center;
+                set_cross_axis_alignment, get_cross_axis_alignment, CrossAxisAlignment::Stretch;
+                set_flick_direction, get_flick_direction, FlickDirection::Horizontal;
+                set_flick_bounds_behavior, get_flick_bounds_behavior, FlickBoundsBehavior::DragOverBounds;
+                set_flick_bounds_movement, get_flick_bounds_movement, FlickBoundsMovement::StopAtBounds;
+                set_layout_direction, get_layout_direction, LayoutDirection::RightToLeft;
+                set_flexbox_layout_direction, get_flexbox_layout_direction, FlexboxLayoutDirection::RowReverse;
+                set_flexbox_layout_wrap, get_flexbox_layout_wrap, FlexboxLayoutWrap::NoWrap;
+                set_dial_input_mode, get_dial_input_mode, DialInputMode::Horizontal;
+                set_scroll_bar_policy, get_scroll_bar_policy, ScrollBarPolicy::AlwaysOn;
+                set_scroll_snap_mode, get_scroll_snap_mode, ScrollSnapMode::Always;
+                set_scroll_alignment, get_scroll_alignment, ScrollAlignment::Center;
+                set_text_wrap, get_text_wrap, TextWrap::NoWrap;
+                set_mouse_selection_mode, get_mouse_selection_mode, MouseSelectionMode::Words;
+                set_input_validity, get_input_validity, InputValidity::Intermediate;
+                set_text_horizontal_alignment, get_text_horizontal_alignment, TextHorizontalAlignment::End;
+                set_text_vertical_alignment, get_text_vertical_alignment, TextVerticalAlignment::Center;
+                set_text_overflow, get_text_overflow, TextOverflow::Elide;
+                set_input_type, get_input_type, InputType::Email;
+                set_input_purpose, get_input_purpose, InputPurpose::Email;
+                set_keyboard_capitalization, get_keyboard_capitalization, KeyboardCapitalization::Words;
+                set_return_key, get_return_key, ReturnKey::Send;
+                set_accessible_live, get_accessible_live, AccessibleLive::Polite;
+                set_cursor_shape, get_cursor_shape, CursorShape::Pointer;
+                set_color_scheme, get_color_scheme, ColorScheme::Dark;
+                set_scene_tone_map, get_scene_tone_map, SceneToneMap::Linear;
+                set_file_dialog_mode, get_file_dialog_mode, FileDialogMode::OpenFiles;
+                set_message_level, get_message_level, MessageLevel::Warning;
+                set_message_buttons, get_message_buttons, MessageButtons::OkCancel;
+                set_dialog_role, get_dialog_role, DialogRole::Reject;
+                set_standard_button_kind, get_standard_button_kind, StandardButtonKind::Open;
+                set_swipe_side, get_swipe_side, SwipeSide::Left;
+                set_drag_action, get_drag_action, DragAction::Copy;
+                set_drawer_edge, get_drawer_edge, DrawerEdge::Right;
+                set_popup_placement, get_popup_placement, PopupPlacement::Above;
+                set_selection_target, get_selection_target, SelectionTarget::Cells;
+                set_selection_gesture, get_selection_gesture, SelectionGesture::Drag;
+            );
+            page.set_style($module::EditorStyle {
+                direction: page.get_layout_direction(),
+                scheme: page.get_color_scheme(),
+                purpose: page.get_input_purpose(),
+            });
+            let style = page.get_style();
+            assert_eq!(style.direction, LayoutDirection::RightToLeft);
+            assert_eq!(style.scheme, ColorScheme::Dark);
+            assert_eq!(style.purpose, InputPurpose::Email);
+            page.on_choose_key(|direction, purpose| {
+                assert_eq!(direction, LayoutDirection::RightToLeft);
+                assert_eq!(purpose, InputPurpose::Email);
+                ReturnKey::Next
+            });
+            assert_eq!(page.invoke_submit_key(), ReturnKey::Next);
+        }};
+    }
+    exercise!(options_aot, options_aot::DeviceOptions::new());
+    let (live, _) = open::<options_live::DeviceOptions>(&options_program()?, "DeviceOptions")?;
+    exercise!(options_live, live);
+    Ok(())
+}
+
+fn options_program() -> Result<Program> {
+    let filename = "bindings/mobile/consumer/live_types.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        include_str!("live_types.xr"),
+        filename,
+        Default::default(),
+    )?;
+    Ok(Program::from_module_with_file_resources(&prepared.module, filename, None)?.0)
+}
+
+#[test]
+fn file_images_keep_all_frames_across_the_typed_live_boundary() -> Result<()> {
+    use std::{cell::RefCell, rc::Rc};
+    let generated = options_aot::DeviceOptions::new();
+    let program = options_program()?;
+    let (mut live, host) = open::<options_live::DeviceOptions>(&program, "DeviceOptions")?;
+    let expected = generated.get_animation();
+    let image = live.try_get_animation()?;
+    assert!(image.frame_count() > 1);
+    assert_eq!(image, expected);
+    assert_eq!(image.frame_count(), expected.frame_count());
+    for frame in 0..expected.frame_count() {
+        assert_eq!(image.clone().frame(frame), expected.clone().frame(frame));
+    }
+    assert_eq!(live.try_get_still()?, generated.get_still());
+    assert_eq!(live.try_get_card()?.source, expected);
+    assert_eq!(live.try_invoke_source_image()?, expected);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let events = received.clone();
+    let _slot = live
+        .preview()
+        .connect(move |image| events.borrow_mut().push(image.clone()));
+    live.on_process_image(|image| image);
+    assert_eq!(live.try_invoke_send_image()?, expected);
+    live.set_image(image);
+    host.reload(&options_program()?)?;
+    assert_eq!(live.get_image(), expected);
+    assert_eq!(live.try_invoke_send_image()?, expected);
+    assert_eq!(*received.borrow(), [expected.clone(), expected]);
+    Ok(())
+}

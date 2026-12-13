@@ -1584,10 +1584,32 @@ LogicalResult verification::verifyReferences(ComponentOp component,
             op->emitOpError("StackView path requires at least one route");
             return WalkResult::interrupt();
           }
-          llvm::StringSet<> seen;
-          for (auto item : array.getItems())
-            if (failed(verifyStackRoute(op, view, item, &seen)))
+          // Verify every route, but compare only statically known entry pairs.
+          // Dynamic arguments are validated by the runtime on commit.
+          auto args = navigation.getArgs();
+          auto values =
+              args.size() == 2 ? args[1].getDefiningOp<ArrayOp>() : ArrayOp{};
+          llvm::StringMap<llvm::StringSet<>> entries;
+          for (auto [index, item] : llvm::enumerate(array.getItems())) {
+            llvm::StringSet<> *seen = nullptr;
+            if (args.size() == 1)
+              seen = &entries[""];
+            else if (values && index < values.getItems().size()) {
+              if (auto value =
+                      values.getItems()[index].getDefiningOp<LiteralOp>()) {
+                auto parsed = llvm::json::parse(value.getValue());
+                if (!parsed) {
+                  llvm::consumeError(parsed.takeError());
+                  op->emitOpError("invalid StackPage argument literal");
+                  return WalkResult::interrupt();
+                }
+                if (auto argument = parsed->getAsString())
+                  seen = &entries[*argument];
+              }
+            }
+            if (failed(verifyStackRoute(op, view, item, seen)))
               return WalkResult::interrupt();
+          }
         } else if (isa<StringType>(argument.getType())) {
           result = verifyStackRoute(op, view, argument);
         }

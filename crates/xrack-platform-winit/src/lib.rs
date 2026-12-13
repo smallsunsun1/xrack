@@ -133,7 +133,7 @@ pub use android::text::sampled_font_scale as android_sampled_font_scale;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use app_shortcuts::AppShortcut;
 pub use application_state_store::{
-    ApplicationStateStore, ApplicationStateWriter, StateWriteOutcome,
+    ApplicationStateStore, ApplicationStateWriter, StateWriteConflict, StateWriteOutcome,
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use barcode::{BarcodeFormat, DecodedBarcode};
@@ -212,6 +212,9 @@ pub use web_view::{android_web_message_script, android_web_origin};
 pub use xrack_layout::FontScale as EmbeddedFontScale;
 pub use xrack_layout::Point as EmbeddedPoint;
 pub use xrack_layout::Rect as EmbeddedRect;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(hidden)]
+pub use xrack_renderer_wgpu::measure_embedded_frame;
 pub use xrack_renderer_wgpu::{
     EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedEditorAction,
     EmbeddedKeyboard, EmbeddedPointer, EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit,

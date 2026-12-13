@@ -19,6 +19,7 @@ export component PhysicsJointsDemo inherits Window {
     background <- #15212d;
 
     in-out property <bool> running: false;
+    in-out property <bool> inspect-rig: false;
     in-out property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 0.016);
     out property <bool> forward: true;
     out property <int> ticks: 0;
@@ -178,6 +179,7 @@ export component PhysicsJointsDemo inherits Window {
     ];
     SceneView3D {
         width <- 720px; height <- 420px; model <- root.parts;
+        physics-world <- root.world; physics-debug <- root.inspect-rig;
         camera-yaw <- 14; camera-pitch <- 27; camera-distance <- 10.8;
         scene-background <- #1d3244; ambient-intensity <- 0.42; multisampling <- true;
     }
@@ -191,6 +193,11 @@ export component PhysicsJointsDemo inherits Window {
         x <- 18px; y <- 46px; color <- #b6c7d5;
         text <- "门轴 ID " + root.hinge + "   ·   滑轨 ID " + root.rail
             + (root.accepted ? "" : "   ·   场景更新已拒绝");
+    }
+    debug-button := Button {
+        x: 572px; y: 44px; width: 132px; height: 34px;
+        text <- root.inspect-rig ? "隐藏碰撞体与关节" : "显示碰撞体与关节";
+        clicked => { if root.door == 0 { root.reset(); } root.inspect-rig = !root.inspect-rig; }
     }
     ticks-status := Text { x <- 595px; y <- 16px; color <- #b6c7d5; text <- "步数 " + root.ticks; }
     HorizontalLayout {

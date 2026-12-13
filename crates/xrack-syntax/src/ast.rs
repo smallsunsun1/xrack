@@ -356,6 +356,15 @@ pub enum Type {
 macro_rules! builtin_types {
     ($($variant:ident =>  $($name:literal)|+ $(aliases $($alias:literal)|+)? ,)*) => {
         pub const SOURCE_NAMES: &'static [&'static str] = &[$($($name,)+)*];
+        /// Rust enum identifier, independent of source aliases and wire names.
+        pub const fn variant_name(&self) -> &'static str {
+            match self {
+                $(Self::$variant => stringify!($variant),)*
+                Self::Record(_) => "Record",
+                Self::RecordList(_) => "RecordList",
+                Self::GradientStop => "GradientStop",
+            }
+        }
         fn parse_builtin(value:&str)->Option<Self> {
             match value {
                 $( $($name)|+ $($(| $alias)+)? => Some(Self::$variant),)*

@@ -216,9 +216,11 @@ final class ConsumerUITests: XCTestCase {
     func testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        func launch(reset: Bool = false) {
+        func launch(reset: Bool = false, peer: Bool = false, hold: Bool = false) {
             app.launchArguments = ["--state-store", "--fresh-scene-state"]
             if reset { app.launchArguments.append("--state-store-reset") }
+            if peer { app.launchArguments.append("--state-store-peer") }
+            if hold { app.launchArguments.append("--state-store-hold") }
             app.launch()
         }
 
@@ -239,6 +241,36 @@ final class ConsumerUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Temporary: session default"].exists)
         }
 
+        for (base, decision) in [(15, "Use device"), (16, "Keep mine")] {
+            app.terminate()
+            launch(peer: true, hold: decision == "Use device")
+            XCTAssertTrue(app.staticTexts["Preferences count: \(base)"].waitForExistence(timeout: 15))
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Auto-save'")).firstMatch.tap()
+            app.buttons["Edit preferences"].tap()
+            if decision == "Use device" {
+                XCTAssertTrue(app.staticTexts["Updating preferences"].waitForExistence(timeout: 5))
+                let start = ProcessInfo.processInfo.systemUptime
+                XCUIDevice.shared.press(.home)
+                app.activate()
+                XCTAssertTrue(app.staticTexts["Preferences changed elsewhere"].waitForExistence(timeout: 10))
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                XCTAssertLessThan(elapsed, 30)
+                print("PASS background flush observed in \(elapsed)s")
+            } else {
+                XCTAssertTrue(app.staticTexts["Preferences changed elsewhere"].waitForExistence(timeout: 10))
+            }
+            XCTAssertTrue(app.staticTexts["On device: \(base + 1) / light"].exists)
+            XCTAssertTrue(app.staticTexts["Preferences count: \(base + 4)"].exists)
+            app.buttons[decision].tap()
+            let status = decision == "Use device" ? "Preferences restored" : "Preferences saved"
+            XCTAssertTrue(app.staticTexts[status].waitForExistence(timeout: 5))
+            let result = decision == "Use device" ? 16 : 20
+            XCTAssertTrue(app.staticTexts["Preferences count: \(result)"].exists)
+        }
+        app.terminate()
+        launch()
+        XCTAssertTrue(app.staticTexts["Preferences count: 20"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Preferences theme: dark"].exists)
         app.buttons["Save then forget"].tap()
         XCTAssertTrue(app.staticTexts["Preferences cleared"].waitForExistence(timeout: 5))
         app.terminate()
@@ -1431,6 +1463,7 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
         XCTAssertTrue(app.staticTexts["Orders: 1"].exists)
         XCTAssertTrue(app.staticTexts["Restoration details"].exists)
+        XCTAssertTrue(app.staticTexts["Order ID: 42"].exists)
         app.buttons["Back from details"].tap()
         XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
         XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)

@@ -295,6 +295,17 @@ impl<C: Component> Application<C> {
     }
 
     #[cfg(any(target_os = "android", test))]
+    pub(crate) fn android_key_input(&mut self, event: &KeyEvent, system_back: bool) {
+        // Android can forward a raw key-down even when the dispatcher will
+        // commit (or cancel) Back on key-up. The queues can drain in either
+        // order. Never pass that duplicate through capture or default actions.
+        if system_back && event.logical_key == Key::Named(NamedKey::BrowserBack) {
+            return;
+        }
+        self.keyboard_input(event, false);
+    }
+
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn android_back_key(&mut self, event: &KeyEvent) -> bool {
         if event.logical_key != Key::Named(NamedKey::BrowserBack) {
             return false;

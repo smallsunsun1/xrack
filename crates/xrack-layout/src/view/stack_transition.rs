@@ -323,11 +323,12 @@ impl PageChange {
         match new.kind {
             ItemKind::StackView => {
                 let (before, after) = old.stack.as_ref().zip(new.stack.as_ref())?;
-                let backward =
-                    after.depth() < before.depth() && before.routes().starts_with(after.routes());
+                let backward = after.depth() < before.depth()
+                    && before.routes().starts_with(after.routes())
+                    && before.arguments().starts_with(after.arguments());
                 Some(Self {
                     from: old.stack_page_index(),
-                    changed: before.current() != after.current(),
+                    changed: !before.same_current_entry(after),
                     direction: Some(if backward { -1.0 } else { 1.0 }),
                     orientation: Orientation::Horizontal,
                 })

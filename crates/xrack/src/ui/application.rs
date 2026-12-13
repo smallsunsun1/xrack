@@ -1,0 +1,448 @@
+use super::{Element, Window, events::Listeners};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+use xrack_runtime::scene3d::{SceneAssets, TextureAsset3D};
+use xrack_runtime::{
+    FocusHandle, ItemKind, ItemMounts, KeyPhase, MountedItemId, Node, PointerHandle,
+    PointerHitTest, Property, TimerConfig, TimerSlot, Value, WindowRegistrations,
+    scene3d::PhysicsEventData,
+};
+
+/// Only window kinds can be passed as the root of an application.
+pub trait WindowRoot: Into<Element> {}
+impl WindowRoot for Window {}
+impl WindowRoot for super::ApplicationWindow {}
+
+/// Build a native window. Reads of State or runtime properties during the
+/// view function invalidate the cached snapshot when those values change.
+pub fn app<W: WindowRoot>(view: impl Fn() -> W + 'static) -> App {
+    App::new(move || view().into())
+}
+
+pub struct App {
+    view: Box<dyn Fn() -> Element>,
+    scene: Property<Node>,
+    assets: SceneAssets,
+    mounts: RefCell<HashMap<Identity, Rc<Mount>>>,
+    slots: RefCell<HashMap<MountedItemId, Rc<Mount>>>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct Identity {
+    parent: Option<MountedItemId>,
+    kind: ItemKind,
+    id: Option<std::sync::Arc<str>>,
+    occurrence: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Mount {
+    items: ItemMounts,
+    pub(super) focus: FocusHandle,
+    pointer: std::cell::OnceCell<PointerHandle>,
+    viewport: std::cell::OnceCell<xrack_runtime::ViewportHandle>,
+    combo: std::cell::OnceCell<xrack_runtime::ComboPopupHandle>,
+    pressed: std::cell::OnceCell<xrack_runtime::ButtonPressHandle>,
+    hover: std::cell::OnceCell<xrack_runtime::HoverHandle>,
+    swipe: std::cell::OnceCell<xrack_runtime::SwipeHandle>,
+    scale_rotate: std::cell::OnceCell<xrack_runtime::ScaleRotateHandle>,
+    pub listeners: RefCell<Rc<Listeners>>,
+    rows: RefCell<Option<xrack_runtime::VecModel<String>>>,
+    timer: std::cell::OnceCell<TimerSlot>,
+    config: Cell<Option<TimerConfig>>,
+    completed: Cell<Option<TimerConfig>>,
+}
+
+impl Mount {
+    pub fn emit(&self, event: &str, args: &[Value]) -> bool {
+        let listener = self.listeners.borrow().handlers.get(event).cloned();
+        listener.is_some_and(|f| f(args))
+    }
+    pub fn write(&self, property: &str, value: Value) -> bool {
+        let writer = self.listeners.borrow().writers.get(property).cloned();
+        if let Some(write) = writer {
+            write(value);
+            true
+        } else {
+            false
+        }
+    }
+    pub fn has(&self, event: &str) -> bool {
+        self.listeners.borrow().handlers.contains_key(event)
+    }
+
+    fn register(self: &Rc<Self>, node: &Node, window: &mut WindowRegistrations) {
+        let kind = node.kind;
+        let running = node.boolean("running", false);
+        let config = match kind {
+            ItemKind::GameClock => running.then(|| {
+                TimerConfig::scaled_fixed_step(
+                    node.int("steps-per-second")
+                        .unwrap_or(TimerConfig::DEFAULT_GAME_RATE),
+                    node.int("max-steps-per-frame")
+                        .unwrap_or(TimerConfig::DEFAULT_GAME_MAX_STEPS),
+                    node.number("time-scale")
+                        .unwrap_or(TimerConfig::DEFAULT_GAME_TIME_SCALE),
+                )
+                .with_initial_tick(node.int("initial-tick").unwrap_or(0))
+            }),
+            ItemKind::FrameAnimation => running.then(TimerConfig::frame),
+            ItemKind::Timer => TimerConfig::read(
+                || running,
+                || node.int("interval").unwrap_or(1000),
+                || node.boolean("repeat", false),
+                || node.boolean("triggered-on-start", false),
+            ),
+            _ => return,
+        };
+        // A declarative running(true) on a one-shot timer is an initial
+        // request. Rebuilding an unrelated part of the window must not restart it.
+        if config != self.completed.get() {
+            self.completed.set(None);
+        } else if config.is_some() {
+            return;
+        }
+        self.config.set(config);
+        let Some(config) = config else {
+            return;
+        };
+        let slot = self.timer.get_or_init(|| {
+            if kind == ItemKind::Timer {
+                TimerSlot::default()
+            } else {
+                TimerSlot::frame()
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.timers.push(slot.register(config, move |tick| {
+            let Some(owner) = weak.upgrade() else {
+                return false;
+            };
+            let Some(timer) = owner.timer.get() else {
+                return false;
+            };
+            timer.deliver(
+                &tick,
+                || owner.config.get(),
+                || {
+                    owner.completed.set(Some(config));
+                    owner.config.set(None);
+                    owner.write("running", Value::Bool(false));
+                },
+                || {
+                    if let Some(frame) = tick.frame {
+                        let name = if kind == ItemKind::GameClock {
+                            "step"
+                        } else {
+                            "triggered"
+                        };
+                        owner.emit(
+                            name,
+                            &[
+                                frame.frame_time.into(),
+                                frame.elapsed_time.into(),
+                                frame.current_frame.into(),
+                            ],
+                        );
+                    } else {
+                        owner.emit("triggered", &[]);
+                    }
+                },
+            )
+        }));
+    }
+
+    fn install(self: &Rc<Self>, node: &mut Node, focusable: bool) {
+        node.set_item_mount(&self.items, "self");
+        if focusable {
+            node.set_focus_handle(&self.focus);
+        }
+        node.press_and_hold_handler = self.has("press-and-hold");
+        node.scroll_event_handler = self.has("scroll-event") || self.has("wheel");
+        if matches!(node.kind, ItemKind::FocusScope | ItemKind::CustomItem) {
+            for phase in KeyPhase::ALL {
+                if self.has(phase.handler()) {
+                    node.key_handlers |= phase.mask();
+                }
+            }
+        }
+        if matches!(
+            node.kind,
+            ItemKind::TouchArea | ItemKind::HoverHandler | ItemKind::CustomItem
+        ) {
+            node.set_pointer_handle(Some(self.pointer.get_or_init(Default::default).clone()));
+            if self.has("hit-test") {
+                let weak = Rc::downgrade(self);
+                node.set_pointer_hit_test(PointerHitTest::new(move |p| {
+                    weak.upgrade()
+                        .is_some_and(|m| m.emit("hit-test", &[p.into()]))
+                }));
+            }
+        }
+        match node.kind {
+            ItemKind::ComboBox => {
+                node.set_combo_popup_handle(Some(self.combo.get_or_init(Default::default).clone()))
+            }
+            ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton => node
+                .set_button_press_handle(Some(self.pressed.get_or_init(Default::default).clone())),
+            ItemKind::HoverHandler => {
+                node.set_hover_handle(Some(self.hover.get_or_init(Default::default).clone()))
+            }
+            ItemKind::SwipeGestureHandler => {
+                node.set_swipe_handle(Some(self.swipe.get_or_init(Default::default).clone()))
+            }
+            ItemKind::ScaleRotateGestureHandler => node.set_scale_rotate_handle(Some(
+                self.scale_rotate.get_or_init(Default::default).clone(),
+            )),
+            _ => {}
+        }
+        if node.kind == ItemKind::StandardListView {
+            use xrack_runtime::{
+                ListMetrics, ListModel, ListRowLocator, ListRowRenderer, standard_list_rows,
+            };
+            if let Some(Value::StringModel(rows)) = node.properties.remove("model") {
+                node.list = Some(ListMetrics {
+                    row_count: rows.row_count(),
+                    first_row: 0,
+                });
+                node.standard_list_stamp = Some(ListModel::structure_stamp(&rows));
+                node.set_row_locator(Some(ListRowLocator::new(Rc::new(rows.clone()))));
+                self.rows.replace(Some(rows));
+            } else {
+                self.rows.take();
+                node.list = Some(ListMetrics::default());
+            }
+            if node.list_row_renderer().is_none() {
+                let weak = Rc::downgrade(self);
+                node.set_list_row_renderer(ListRowRenderer::with_columns_and_stamp(
+                    move |range, _, stamp| {
+                        let Some(owner) = weak.upgrade() else {
+                            return vec![];
+                        };
+                        let rows = owner.rows.borrow();
+                        let Some(rows) = rows.as_ref() else {
+                            return vec![];
+                        };
+                        if stamp.is_some_and(|stamp| stamp != ListModel::structure_stamp(rows)) {
+                            return vec![];
+                        }
+                        standard_list_rows(rows, range, |text| text)
+                    },
+                ));
+            }
+        }
+        if node.kind == ItemKind::Area2D {
+            let weak = Rc::downgrade(self);
+            let names = ["area-entered", "area-exited", "area-crossed"]
+                .into_iter()
+                .filter(|name| self.has(name))
+                .collect::<Vec<_>>();
+            if names.is_empty() {
+                return;
+            }
+            node.listen_for_area_2d_events(&names, move |signal, tag, handle, fraction| {
+                if let Some(m) = weak.upgrade() {
+                    let args = [tag.to_owned().into(), handle.into(), fraction.into()];
+                    m.emit(
+                        signal.name(),
+                        &args[..if signal.name() == "area-crossed" {
+                            3
+                        } else {
+                            2
+                        }],
+                    );
+                }
+            });
+        }
+        if matches!(
+            node.kind,
+            ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
+        ) {
+            let weak = Rc::downgrade(self);
+            let names = node
+                .kind
+                .declaration()
+                .events
+                .iter()
+                .map(|event| event.name)
+                .filter(|name| self.has(name))
+                .collect::<Vec<_>>();
+            if names.is_empty() {
+                return;
+            }
+            node.listen_for_physics_reports(&names, move |name, other, data| {
+                if let Some(m) = weak.upgrade() {
+                    match data {
+                        PhysicsEventData::None => m.emit(name, &[other.into()]),
+                        PhysicsEventData::BodyContacts(contacts) => m.emit(
+                            name,
+                            &[other.into(), Value::PhysicsContact3DList(contacts.into())],
+                        ),
+                        PhysicsEventData::ShapeHit(hit) => m.emit(
+                            name,
+                            &[
+                                other.into(),
+                                hit.position.into(),
+                                hit.impulse.into(),
+                                hit.normal.into(),
+                            ],
+                        ),
+                    };
+                }
+            });
+        }
+    }
+}
+
+struct Frame<'a> {
+    assets: &'a SceneAssets,
+    old: HashMap<Identity, Rc<Mount>>,
+    mounts: HashMap<Identity, Rc<Mount>>,
+    slots: HashMap<MountedItemId, Rc<Mount>>,
+    window: WindowRegistrations,
+}
+
+impl Frame<'_> {
+    fn build(
+        &mut self,
+        element: Element,
+        parent: Option<MountedItemId>,
+        occurrence: usize,
+    ) -> Node {
+        let Element {
+            mut node,
+            focusable,
+            viewport,
+            listeners,
+            children,
+        } = element;
+        let key = Identity {
+            parent,
+            kind: node.kind,
+            id: node.shared_element_id(),
+            occurrence,
+        };
+        let supplied = node.focus_handle();
+        let mount = self
+            .old
+            .remove(&key)
+            .filter(|m| supplied.as_ref().is_none_or(|handle| handle == &m.focus))
+            .unwrap_or_else(|| {
+                Rc::new(Mount {
+                    focus: supplied.unwrap_or_default(),
+                    ..Default::default()
+                })
+            });
+        mount.listeners.replace(Rc::new(listeners));
+        mount.install(&mut node, focusable);
+        if viewport {
+            let handle = mount.viewport.get_or_init(|| {
+                use xrack_runtime::ViewportHandle;
+                if matches!(
+                    node.kind,
+                    ItemKind::Flickable | ItemKind::Tumbler | ItemKind::PathView
+                ) {
+                    ViewportHandle::for_flickable(true)
+                } else {
+                    ViewportHandle::with_scroll_notifications()
+                }
+            });
+            node.set_viewport_handle(handle);
+        }
+        mount.register(&node, &mut self.window);
+        let id = node.mounted_item().map(|m| m.id());
+        if let Some(id) = id {
+            self.slots.insert(id, mount.clone());
+        }
+        self.mounts.insert(key, mount);
+        let mut counts = HashMap::new();
+        for (index, child) in children.into_iter().enumerate() {
+            let order = if let Some(name) = child.node.shared_element_id() {
+                let n = counts.entry((child.node.kind, name)).or_insert(0);
+                *n += 1;
+                *n - 1
+            } else {
+                index
+            };
+            let clock = matches!(
+                child.node.kind,
+                ItemKind::GameClock | ItemKind::FrameAnimation | ItemKind::Timer
+            );
+            let rendered = self.build(child, id, order);
+            if !clock {
+                node.children.push(rendered);
+            }
+        }
+        if node.kind == ItemKind::SceneView3D {
+            let environment = |key: &str| self.assets.environments.get(key).cloned();
+            let texture = |key: &str| self.assets.textures.get(key).cloned();
+            for name in ["environment", "skybox-source"] {
+                if let Some(key) = node.text(name) {
+                    let probe = environment(key);
+                    node.set_property(name, Value::SceneEnvironment(probe));
+                }
+            }
+            if let Some(key) = node.text("skybox-texture") {
+                let sky = texture(key).and_then(TextureAsset3D::into_cubemap);
+                node.set_property("skybox-texture", Value::SceneCubemap(sky));
+            }
+            node.apply_scene_environment_settings(environment, texture);
+            node.prepare_spatial_view(
+                false,
+                |key| self.assets.meshes.get(key).cloned(),
+                (environment, texture),
+            );
+        }
+        if node.kind == ItemKind::RangeSlider {
+            node.add_range_thumbs();
+        }
+        node
+    }
+}
+
+impl App {
+    pub(super) fn new(view: impl Fn() -> Element + 'static) -> Self {
+        Self {
+            view: Box::new(view),
+            assets: SceneAssets::default(),
+            scene: Property::default(),
+            mounts: RefCell::default(),
+            slots: RefCell::default(),
+        }
+    }
+    /// Supply named meshes, environments and textures for SceneView3D.
+    pub fn with_scene_assets(mut self, assets: SceneAssets) -> Self {
+        self.assets = assets;
+        self.scene = Property::default();
+        self
+    }
+    pub fn run(self) -> Result<(), String> {
+        crate::run(self)
+    }
+    pub(super) fn current(&self) -> Rc<Node> {
+        self.scene.get_shared(|| {
+            let element = (self.view)();
+            let mut frame = Frame {
+                assets: &self.assets,
+                old: self.mounts.take(),
+                mounts: HashMap::new(),
+                slots: HashMap::new(),
+                window: WindowRegistrations::default(),
+            };
+            let mut node = frame.build(element, None, 0);
+            node.set_window_registrations(frame.window);
+            self.mounts.replace(frame.mounts);
+            self.slots.replace(frame.slots);
+            node
+        })
+    }
+    pub(super) fn mount(&self, node: &Node) -> Option<Rc<Mount>> {
+        self.slots.borrow().get(&node.mounted_item()?.id()).cloned()
+    }
+    pub(super) fn dirty(&self) -> bool {
+        self.scene.is_dirty()
+    }
+}

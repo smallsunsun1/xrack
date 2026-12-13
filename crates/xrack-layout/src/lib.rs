@@ -1953,6 +1953,7 @@ fn layout_current_window(
     let bounds = Rect::new(0.0, 0.0, viewport.width.max(0.0), viewport.height.max(0.0));
     let safe_viewport = window_safe_area(scene, bounds);
     let mut layout = LayoutContext {
+        scroll_scene: Some(scene),
         defer_styled_text: false,
         text,
         layout_direction: None,
@@ -2079,6 +2080,7 @@ pub fn layout_choice_option(
     text: &mut impl TextMeasurer,
 ) -> LayoutNode {
     LayoutContext {
+        scroll_scene: None,
         defer_styled_text: false,
         text,
         layout_direction: Some(direction),
@@ -2208,6 +2210,9 @@ fn prepare_scene_with_offsets(
     if scene.contains_scene_feature(xrack_runtime::SceneFeature::VirtualList) {
         let viewport = Rect::new(0.0, 0.0, viewport.width.max(0.0), viewport.height.max(0.0));
         LayoutContext {
+            // Visible virtual rows own their offsets. The viewport itself was
+            // resolved by layout_current_window before row materialization.
+            scroll_scene: None,
             defer_styled_text: false,
             text,
             layout_direction: None,
@@ -2361,6 +2366,7 @@ fn outside_clip(bounds: Rect, clip: Rect) -> bool {
 }
 
 struct LayoutContext<'a, T> {
+    scroll_scene: Option<&'a Node>,
     defer_styled_text: bool,
     text: &'a mut T,
     layout_direction: Option<LayoutDirection>,
@@ -2400,7 +2406,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             return renderer.offset(orientation);
         }
         let path = match self.input {
-            Some(input) => input.scroll_source_path(&self.path, node)?,
+            Some(input) => input.scroll_source_path(&self.path, node, self.scroll_scene)?,
             None => &self.path,
         };
         let offsets = match orientation {
@@ -2419,7 +2425,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 .is_some_and(|tree| renderer.tree_root_changed(tree.root_identity()))
         } else {
             self.input
-                .is_some_and(|input| input.tree_root_changed(&self.path, node))
+                .is_some_and(|input| input.tree_root_changed(&self.path, node, self.scroll_scene))
         }
     }
 
@@ -3451,6 +3457,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         input.scroll_selection_changed(
                             node,
                             &self.path,
+                            self.scroll_scene,
                             1,
                             direction,
                             self.text.text_scale(),
@@ -3702,6 +3709,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     input.scroll_selection_changed(
                         node,
                         &self.path,
+                        self.scroll_scene,
                         1,
                         direction,
                         self.text.text_scale(),
@@ -4267,7 +4275,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .and_then(|input| {
                 list_anchor::ListAnchor::find(
                     &input.scroll_anchors,
-                    input.scroll_source_path(&self.path, node)?,
+                    input.scroll_source_path(&self.path, node, self.scroll_scene)?,
                     nested.as_ref().map(xrack_runtime::ListRowRenderer::scope),
                 )
             })
@@ -4288,6 +4296,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                                 input.scroll_selection_changed(
                                     node,
                                     &self.path,
+                                    self.scroll_scene,
                                     cells.columns,
                                     self.layout_direction.unwrap_or_default(),
                                     self.text.text_scale(),

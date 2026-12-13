@@ -161,6 +161,10 @@ class MobileProjectTest(TestCase):
                     self.assertIn("CAPABILITIES = {}", capabilities)
                 if template == "profile":
                     self.assertIn("load_async", (destination / "main.rs").read_text())
+                    self.assertIn(
+                        "compare_exchange_async", (destination / "main.rs").read_text()
+                    )
+                    self.assertIn("Keep mine", (destination / "main.xr").read_text())
                     self.assertNotIn("android.permission.INTERNET", build)
                     self.assertIn("system_back", [s["type"] for s in test["steps"]])
             invalid = Path(root) / "unknown"

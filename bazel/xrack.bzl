@@ -53,18 +53,38 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
     asset_args = "".join([" --asset \"$(location %s)\"" % asset for asset in assets])
     source_args = "".join([" --source \"$(location %s)\"" % file for file in sources])
     imports = "XRACK_IMPORT_PATH=crates " if ui_sdk_imports else ""
+
+    # Keep large resources out of the Rust source. The companion is consumed by
+    # include_bytes! in the same package and never needed in runtime runfiles.
+    packed = [generated + ".bin"] if assets and not live_host else []
+    pack_arg = " --rust-asset-pack" if packed else ""
     native.genrule(
         name = name + "_codegen",
         srcs = [src] + assets + sources,
-        outs = [generated],
+        outs = [generated] + packed,
         tools = [compiler],
-        cmd = imports + '"$(execpath %s)" --emit %s --restrict-assets --restrict-sources%s%s -o "$@" "$(location %s)"' % (compiler, "rust-live" if live_host else "rust", asset_args, source_args, src),
+        cmd = imports + '"$(execpath %s)" --emit %s%s --restrict-assets --restrict-sources%s%s -o "$(location :%s)" "$(location %s)"' % (compiler, "rust-live" if live_host else "rust", pack_arg, asset_args, source_args, generated, src),
     )
+
+    # A mobile Live app builds its wrapper in a cross-compiled configuration.
+    # Also materialize the host copy named by rust-project.json on editor sync.
+    source = generated
+    if mobile_live:
+        rust_generated_source(
+            name = name + "_rust_src",
+            src = generated,
+        )
+        source = ":" + name + "_rust_src"
     rust_library(
         name = name,
         crate_name = crate_name or name.replace("-", "_"),
-        srcs = [generated],
+        srcs = [source],
+        compile_data = packed,
         crate_root = generated,
+        rustc_flags = select({
+            Label("//bazel:fast_ui_enabled"): ["-Copt-level=0"],
+            "//conditions:default": [],
+        }),
         edition = "2024",
         # The compiler tests verify the generated source. Lint the generator itself.
         tags = ["no-clippy"],

@@ -1,0 +1,27 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "xrack_rust_native",
+    srcs = ["src/lib.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack:xrack"],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    deps = [":xrack_rust_native"],
+)
+
+rust_test(
+    name = "native_test",
+    size = "small",
+    srcs = ["tests/native.rs"],
+    edition = "2024",
+    deps = [
+        ":xrack_rust_native",
+        "//crates/xrack:xrack",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)

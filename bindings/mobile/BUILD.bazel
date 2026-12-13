@@ -1,5 +1,5 @@
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
-load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
 load(":android_sdk.bzl", "android_sdk_library", "android_universal_aar")
 
@@ -81,6 +81,13 @@ filegroup(
     ),
 )
 
+py_library(
+    name = "sdk_sources",
+    srcs = ["package_sdk.py"],
+    data = [":swift_package_sources"],
+    visibility = ["//examples/mobile-extensions:__pkg__"],
+)
+
 # AAR assembly only reads its host archive and native libraries.
 py_binary(
     name = "assemble_aar",
@@ -158,5 +165,6 @@ apple_static_xcframework(
     minimum_os_versions = {"ios": "18.2"},
     public_hdrs = ["//bindings/cpp:host_headers"],
     tags = ["manual"],
+    visibility = ["//examples/mobile-extensions:__pkg__"],
     deps = ["//bindings/cpp:native"],
 )

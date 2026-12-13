@@ -26859,6 +26859,66 @@ fn stack_commands_keep_page_state_and_reject_stale_back_requests() {
 }
 
 #[test]
+fn covered_stack_entry_guards_use_their_own_cached_arguments_before_commit() {
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("expressions.xr"),
+        "expressions.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let actual = Program::from_module(&preview.module)
+        .unwrap()
+        .create("StackHistoryParity")
+        .unwrap();
+    let mut compiled = expressions_ui::StackHistoryParity::new();
+    let check =
+        |ui: &expressions_ui::StackHistoryParity, top: &str, history: &str, ids: &[&str]| {
+            assert_eq!(ui.get_selected(), top);
+            assert_eq!(ui.get_history(), history);
+            assert_eq!(ui.get_ids(), ids);
+            assert_eq!(actual.get("selected").unwrap(), Value::String(top.into()));
+            assert_eq!(
+                actual.get("history").unwrap(),
+                Value::String(history.into())
+            );
+            assert_eq!(actual.get("ids").unwrap(), Value::StringList(ui.get_ids()));
+        };
+    actual.invoke("begin", &[]).unwrap();
+    compiled.invoke_begin();
+    check(&compiled, "81", "", &["57", "81"]);
+    let previous = actual.stack_snapshot("nav").unwrap();
+    let before = compiled.stack_snapshot("nav").unwrap();
+    actual.invoke("clear-orders", &[]).unwrap();
+    compiled.invoke_clear_orders();
+    check(&compiled, "81", "81/1/2;57/0/1;", &["57", "81"]);
+    assert_eq!(
+        actual.stack_snapshot("nav").unwrap().revision(),
+        previous.revision()
+    );
+    assert_eq!(
+        compiled.stack_snapshot("nav").unwrap().revision(),
+        before.revision()
+    );
+    actual.invoke("back-to-first", &[]).unwrap();
+    compiled.invoke_back_to_first();
+    check(
+        &compiled,
+        "57",
+        "81/1/2;57/0/1;81/1/2;removed;active=57;",
+        &["57"],
+    );
+    actual.invoke("reopen", &[]).unwrap();
+    compiled.invoke_reopen();
+    check(
+        &compiled,
+        "81",
+        "81/1/2;57/0/1;81/1/2;removed;active=57;57/0/1;active=81;",
+        &["57", "81"],
+    );
+    assert_eq!(actual.take_error(), None);
+}
+
+#[test]
 fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -26879,6 +26939,7 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
         reads.borrow_mut().push(tag);
         match tag {
             1 => vec!["detail".to_owned(), "review".to_owned()],
+            3 => vec!["订单 57".to_owned(), "未审核".to_owned()],
             _ => vec!["home".to_owned()],
         }
     };
@@ -26938,6 +26999,45 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
     assert_eq!(compiled.get_events(), events);
     assert_eq!(actual_reads.take(), [1, 2]);
     assert_eq!(compiled_reads.take(), [1, 2]);
+
+    actual.invoke("append-entries", &[]).unwrap();
+    compiled.invoke_append_entries();
+    assert_eq!(actual_reads.take(), [1, 3]);
+    assert_eq!(compiled_reads.take(), [1, 3]);
+    actual.invoke("capture-and-trim", &[]).unwrap();
+    compiled.invoke_capture_and_trim();
+    assert_eq!(compiled.get_arguments(), ["", "订单 57", "未审核"]);
+    assert_eq!(compiled.get_copied_values(), ["订单 57", "未审核"]);
+    assert_eq!(
+        actual.get("arguments").unwrap(),
+        Value::StringList(compiled.get_arguments())
+    );
+    assert_eq!(
+        actual.get("copied-values").unwrap(),
+        Value::StringList(compiled.get_copied_values())
+    );
+    assert_eq!(compiled.get_covered(), "订单 57");
+    assert_eq!(
+        actual.get("covered").unwrap(),
+        Value::String(compiled.get_covered())
+    );
+    for _ in 0..2 {
+        actual
+            .invoke("retarget", &[Value::String("已审核".into())])
+            .unwrap();
+        compiled.invoke_retarget("已审核".into());
+    }
+    check_path(&compiled, &["home", "detail", "review"]);
+    assert_eq!(compiled.get_selected(), "已审核");
+    assert_eq!(
+        actual.get("selected").unwrap(),
+        Value::String(compiled.get_selected())
+    );
+    assert_eq!(compiled.get_copied_values(), ["订单 57", "未审核"]);
+    let expected =
+        format!("{events}-home;+review;review:3;-review;remove-review;+review;review:3;");
+    assert_eq!(compiled.get_events(), expected);
+    assert_eq!(actual.get("events").unwrap(), Value::String(expected));
     assert_eq!(actual.take_error(), None);
 }
 

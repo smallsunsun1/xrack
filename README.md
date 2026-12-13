@@ -8,7 +8,7 @@ XRack is a declarative framework for native apps, inspired by Slint. Describe co
 
 - **Desktop applications.** Compose forms, charts, Canvas, and virtualized tables in a native window. Use the desktop host for multiple windows, native dialogs, and background work that updates the UI on its owning thread. [Desktop guide](docs/desktop.md) · [Models and virtualization](docs/models.md)
 - **Interactive 3D tools.** Put `SceneView3D` next to ordinary controls and bind cameras, lights, models, and materials in `.xr`. Load glTF scenes, pick objects, edit transforms, or build custom WGSL materials and render captures. [3D guide](docs/scene3d.md)
-- **2D and 3D games.** Use fixed-step updates, game actions, tile-based movement, and a 2D camera. Beacon Relay displays one game state in both a tile map and a 3D scene. [Beacon Relay source](examples/beacon-relay/relay.xr)
+- **2D and 3D games.** Use fixed-step updates, game actions, tile-based movement, and a 2D camera. Beacon Relay displays one game state in both a tile map and a 3D scene. [Beacon Relay source](examples/beacon-relay/relay.xr) · [Ironwood, a real-time strategy demo](examples/ironwood/README.md)
 - **Mobile applications.** Build an Android or iOS app from the same Rust and `.xr` sources, or embed an XRack view in an existing Android or iOS project with the mobile SDK. [Mobile app guide](docs/mobile.md) · [Mobile SDK guide](docs/mobile-sdk.md)
 
 ## Get started
@@ -18,6 +18,10 @@ XRack is a declarative framework for native apps, inspired by Slint. Describe co
 In VS Code, install the [XRack extension](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack), open an `.xr` file, and run **XRack: Open Live Preview**. The preview follows the current editor buffer.
 
 Run **XRack: Create 2D/3D Game Project…** to start with Switchyard, a playable puzzle with editable `.xrstage` levels, a native Cargo build and a scripted playthrough. [Game starter workflow](docs/editor.md#start-a-2d3d-game-project)
+
+### Write the entire app in Rust
+
+[Build a Rust view](docs/cargo.md#write-a-native-view-entirely-in-rust) with typed widgets, local state and event handlers. Try the [Phase Lock game](examples/rust-native/src/lib.rs) with `bazel run //examples/rust-native:play`. Its Cargo project depends directly on the local runtime and needs no `.xr` files.
 
 ### Add XRack to a Cargo project
 

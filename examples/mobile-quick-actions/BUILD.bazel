@@ -1,5 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_test")
-load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application", "xr_mobile_live_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 xr_ui_library(
@@ -7,14 +8,126 @@ xr_ui_library(
     src = "//bindings/mobile/consumer:app_links.xr",
 )
 
+_ROUTES = {
+    "Inbox": "dev.xrack.orders://inbox",
+    "Order": "dev.xrack.orders://orders/{id}",
+}
+
+_SESSION_DEPS = [
+    "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:unicode-segmentation",
+]
+
 xr_mobile_application(
     name = "app",
     src = "app.rs",
+    srcs = ["orders.rs", "session.rs"],
     android_application_id = "dev.xrack.quick_actions",
+    capabilities = {"session-state": True},
+    deep_links = _ROUTES,
     display_name = "XRack Orders",
     ios_bundle_id = "dev.xrack.quick-actions",
-    deps = [":quick_actions_ui"],
+    deps = [":quick_actions_ui"] + _SESSION_DEPS,
 )
+
+xr_mobile_live_application(
+    name = "app_live",
+    src = "app.rs",
+    srcs = ["orders.rs", "session.rs"],
+    android_application_id = "dev.xrack.quick_actions",
+    capabilities = {"session-state": True},
+    deep_links = _ROUTES,
+    display_name = "XRack Orders",
+    ios_bundle_id = "dev.xrack.quick-actions",
+    ui = "//bindings/mobile/consumer:app_links.xr",
+    ui_crate = "quick_actions_ui",
+    deps = _SESSION_DEPS,
+)
+
+# The public identifiers below are test fixtures, not publishing credentials.
+xr_mobile_application(
+    name = "web",
+    src = "app.rs",
+    srcs = ["orders.rs", "session.rs"],
+    android_application_id = "dev.xrack.web_orders",
+    capabilities = {"session-state": True},
+    deep_links = {
+        "Inbox": "https://inbox.example.org",
+        "Order": "https://shop.example.org/orders/{id}",
+    },
+    display_name = "XRack Web Orders",
+    ios_bundle_id = "dev.xrack.web-orders",
+    link_associations = {
+        "android_sha256": [":".join(["ab"] * 32)],
+        "ios_app_id_prefix": "XRACKSIM00",
+    },
+    deps = [":quick_actions_ui"] + _SESSION_DEPS,
+)
+
+py_test(
+    name = "link_metadata_test",
+    size = "small",
+    srcs = ["link_metadata_test.py"],
+    args = [
+        "$(rlocationpath :android_web_manifest)",
+        "$(rlocationpath :ios_web_info_plist)",
+        "$(rlocationpath :ios_web_domains_plist)",
+        "$(rlocationpaths :web_link_associations)",
+    ],
+    data = [
+        ":android_web_manifest",
+        ":ios_web_domains_plist",
+        ":ios_web_info_plist",
+        ":web_link_associations",
+    ],
+    python_version = "3.11",
+    deps = ["@rules_python//python/runfiles"],
+)
+
+rust_test(
+    name = "link_test",
+    size = "small",
+    srcs = [
+        "link_test.rs",
+        "orders.rs",
+    ],
+    compile_data = ["//bindings/mobile/consumer:app_links.xr"],
+    crate_root = "link_test.rs",
+    edition = "2024",
+    deps = [
+        ":app_links",
+        ":quick_actions_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+# Compile the same Rust host and assertions with the generated AOT and
+# development facades. The Live test installs a real interpreted component.
+[
+    rust_test(
+        name = name,
+        size = "small",
+        srcs = ["session_test.rs", "orders.rs", "session.rs"],
+        compile_data = ["//bindings/mobile/consumer:app_links.xr"],
+        crate_root = "session_test.rs",
+        crate_features = ["xrack-mobile-live"] if live else [],
+        edition = "2024",
+        deps = [
+            ":app_links",
+            ":app_live_ui" if live else ":quick_actions_ui",
+            "//crates/xrack-testing:xrack_testing",
+        ] + _SESSION_DEPS + ([
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+        ] if live else []),
+    )
+    for name, live in [("session_test", False), ("live_session_test", True)]
+]
 
 py_test(
     name = "android_ui_test",
@@ -24,7 +137,11 @@ py_test(
     data = ["@androidsdk//:platform-tools/adb"],
     main = "android_ui_test.py",
     python_version = "3.11",
-    tags = ["external", "local", "manual"],
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
     target_compatible_with = ["@platforms//os:macos"],
     deps = ["//examples/android:uiautomator"],
 )

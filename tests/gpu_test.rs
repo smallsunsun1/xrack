@@ -11626,6 +11626,75 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn moving_card_groups_keep_clip_stack_and_overlapping_text_pixels()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{Color, Length, Node};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = Interaction::default();
+    let mut window = Node::new("Window", None);
+    window
+        .properties
+        .insert("background", Color(0xf2f5ffff).into());
+    for i in 0..12 {
+        let mut panel = Node::new("Rectangle", None);
+        for (key, value) in [
+            ("x", 7.0),
+            ("y", i as f64 * 27.0 - 8.0),
+            ("width", 171.0),
+            ("height", 31.0),
+            ("border-radius", 8.0),
+        ] {
+            panel.properties.insert(key, Length(value).into());
+        }
+        panel
+            .properties
+            .insert("background", Color(0x155a85e8).into());
+        let mut label = Node::new("Text", None);
+        label.properties.insert("x", Length(6.0).into());
+        label.properties.insert("y", Length(7.0).into());
+        label.properties.insert("color", Color(0xffffffff).into());
+        label
+            .properties
+            .insert("text", format!("Dispatch {i}").into());
+        panel.children.push(label);
+        if i == 2 {
+            // A late unsupported child must roll back the partially collected panel.
+            let mut stroke = Node::new("Rectangle", None);
+            stroke.properties.insert("width", Length(20.0).into());
+            stroke.properties.insert("height", Length(14.0).into());
+            stroke.properties.insert("border-width", Length(2.0).into());
+            stroke
+                .properties
+                .insert("border-color", Color(0xea7020ff).into());
+            panel.children.push(stroke);
+        } else if i == 4 {
+            panel.properties.insert("clip", true.into());
+        } else if i == 6 {
+            panel.properties.insert("opacity", 0.75.into());
+        }
+        window.children.push(panel);
+    }
+    for (scale, x) in [(1.0, 7.0), (1.5, -2.25), (2.0, 19.125), (3.0, 7.5)] {
+        window.children[1].properties.insert("x", Length(x).into());
+        renderer.set_display_batching_enabled(false);
+        let reference = renderer.snapshot(&window, 194, 276, scale, &input)?;
+        renderer.set_display_batching_enabled(true);
+        let frame = renderer.snapshot(&window, 194, 276, scale, &input)?;
+        assert_eq!(reference.layout, frame.layout);
+        let mismatch = reference
+            .rgba
+            .iter()
+            .zip(&frame.rgba)
+            .position(|(a, b)| a != b);
+        assert_eq!(mismatch, None, "mismatched channel at scale {scale}, x={x}");
+    }
+    Ok(())
+}
+
+#[test]
 fn fractional_window_rectangles_batch_inside_unpainted_groups()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_renderer_wgpu::RenderDevice;

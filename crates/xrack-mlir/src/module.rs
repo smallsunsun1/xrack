@@ -393,6 +393,38 @@ impl Module {
         Ok(self)
     }
 
+    /// Change source filenames after resolving resources. Preserve authored
+    /// ranges, call sites and fused locations, including block arguments.
+    pub fn map_source_filenames(self, map: impl Fn(&str) -> String) -> Result<Self, String> {
+        let mut cache = std::collections::HashMap::new();
+        let mut remap = |loc| map_location(loc, &map, &mut cache, 0);
+        // Locations are immutable, interned in this module's context. Updating
+        // an operation or argument location does not invalidate the traversal.
+        unsafe {
+            let root = ffi::mlirModuleGetOperation(self.raw);
+            ffi::mlirOperationSetLocation(root, remap(ffi::mlirOperationGetLocation(root))?);
+        }
+        self.visit_operations(|op| {
+            unsafe {
+                ffi::mlirOperationSetLocation(
+                    op.raw,
+                    remap(ffi::mlirOperationGetLocation(op.raw))?,
+                );
+                for block in op.regions().flat_map(|region| region.blocks()) {
+                    for i in 0..ffi::mlirBlockGetNumArguments(block.raw) {
+                        let arg = ffi::mlirBlockGetArgument(block.raw, i);
+                        ffi::mlirBlockArgumentSetLocation(
+                            arg,
+                            remap(ffi::mlirValueGetLocation(arg))?,
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(self)
+    }
+
     /// Serialize verified IR for an in-process handoff. The native context
     /// and all borrowed operation handles remain on their originating thread.
     #[doc(hidden)]
@@ -768,6 +800,72 @@ impl<'m> OperationRef<'m> {
         };
         std::str::from_utf8(unsafe { bytes(name) }).ok()
     }
+}
+
+fn map_location(
+    location: ffi::MlirLocation,
+    map: &impl Fn(&str) -> String,
+    cache: &mut std::collections::HashMap<*const c_void, ffi::MlirLocation>,
+    depth: usize,
+) -> Result<ffi::MlirLocation, String> {
+    if let Some(&cached) = cache.get(&location.ptr) {
+        return Ok(cached);
+    }
+    if depth >= 64 {
+        return Err("MLIR source location nesting exceeds 64 levels".into());
+    }
+    let mut child = |loc| map_location(loc, map, cache, depth + 1);
+    // Getters require their specific location kind. Rebuild in the same
+    // context so all nested locations and metadata remain valid.
+    let updated = unsafe {
+        let context = ffi::mlirLocationGetContext(location);
+        if ffi::mlirLocationIsAFileLineColRange(location) {
+            let name =
+                ffi::mlirIdentifierStr(ffi::mlirLocationFileLineColRangeGetFilename(location));
+            let old = std::str::from_utf8(bytes(name)).map_err(|error| error.to_string())?;
+            let new = map(old);
+            if old == new {
+                location
+            } else {
+                ffi::mlirLocationFileLineColRangeGet(
+                    context,
+                    string_ref(&new),
+                    ffi::mlirLocationFileLineColRangeGetStartLine(location) as u32,
+                    ffi::mlirLocationFileLineColRangeGetStartColumn(location) as u32,
+                    ffi::mlirLocationFileLineColRangeGetEndLine(location) as u32,
+                    ffi::mlirLocationFileLineColRangeGetEndColumn(location) as u32,
+                )
+            }
+        } else if ffi::mlirLocationIsAName(location) {
+            ffi::mlirLocationNameGet(
+                context,
+                ffi::mlirIdentifierStr(ffi::mlirLocationNameGetName(location)),
+                child(ffi::mlirLocationNameGetChildLoc(location))?,
+            )
+        } else if ffi::mlirLocationIsACallSite(location) {
+            ffi::mlirLocationCallSiteGet(
+                child(ffi::mlirLocationCallSiteGetCallee(location))?,
+                child(ffi::mlirLocationCallSiteGetCaller(location))?,
+            )
+        } else if ffi::mlirLocationIsAFused(location) {
+            let count = ffi::mlirLocationFusedGetNumLocations(location) as usize;
+            let mut parts = vec![location; count];
+            ffi::mlirLocationFusedGetLocations(location, parts.as_mut_ptr());
+            for part in &mut parts {
+                *part = child(*part)?;
+            }
+            ffi::mlirLocationFusedGet(
+                context,
+                count as isize,
+                parts.as_ptr(),
+                ffi::mlirLocationFusedGetMetadata(location),
+            )
+        } else {
+            location
+        }
+    };
+    cache.insert(location.ptr, updated);
+    Ok(updated)
 }
 
 fn primary_file_location(location: ffi::MlirLocation, depth: usize) -> Option<ffi::MlirLocation> {

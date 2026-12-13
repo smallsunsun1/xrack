@@ -401,7 +401,11 @@ impl<C: Component> HostedWindow for Application<C> {
             AndroidEvent::Key(physical, event) => {
                 let (event, modifiers) = self.android_keyboard.translate(physical, event);
                 self.modifiers = modifiers;
-                self.keyboard_input(&event, false);
+                let system_back = state
+                    .android_text
+                    .as_ref()
+                    .is_some_and(|input| input.uses_system_back);
+                self.android_key_input(&event, system_back);
             }
             AndroidEvent::ConfigurationChanged => {
                 let scheme = android_color_scheme(&state.android_app);

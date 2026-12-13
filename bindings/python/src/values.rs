@@ -322,7 +322,7 @@ macro_rules! bridge_values {
             #[pymodule_export]
             use super::{GradientStop, RecordModel, load_mesh_file, $($wrapper,)+ $($name),+};
             #[pymodule_export]
-            use crate::{PyComponent, PyProgram, call_on_ui, interface_json, load_file, load_mlir_file, post};
+            use crate::{PyComponent, PyConnection, PyProgram, call_on_ui, interface_json, load_file, load_mlir_file, post};
         }
     };
 }

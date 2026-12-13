@@ -1,0 +1,459 @@
+export struct Figure {
+    kind: int, x: float, z: float, size: float, yaw: float, clip: string, phase: float,
+    radius: float, health: float, height: float, chosen: bool, enemy: bool, flash: bool,
+}
+
+export struct Mark { x: float, z: float, text: string, heal: bool, phase: float }
+export struct Effect { x: float, z: float, radius: float, kind: int, phase: float }
+
+component Sigil inherits Image {
+    in property <int> glyph;
+    source: @image-url("assets/orders.svg");
+    image-fit: fill;
+    source-clip-x <- root.glyph * 128;
+    source-clip-y: 0; source-clip-width: 128; source-clip-height: 128;
+}
+
+component OrderKey inherits Button {
+    in property <string> keycap;
+    in property <string> caption;
+    in property <string> note;
+    in property <int> symbol;
+    in property <bool> ready: true;
+    in property <bool> active: false;
+    signal invoke();
+    width: 86px; height: 69px; padding: 0px;
+    border-width: 1px; border-radius: 3px;
+    border-color <- root.active ? #ffd58e : self.has-focus ? #b99c65 : #66573f;
+    text <- root.caption; clicked => { root.invoke.emit(); }
+    background <- self.pressed || root.active ? @linear-gradient(0deg,#815638,#503725)
+        : @linear-gradient(180deg,#34403f,#182120);
+    ButtonContent {
+        Rectangle { x: 2px; y: 2px; width: 82px; height: 65px;
+            border-color: #122024; border-width: 1px; border-radius: 2px; }
+        Sigil { x: 6px; y: 6px; width: 32px; height: 32px; glyph <- root.symbol; }
+        Text { x: 40px; y: 13px; color: #fcf1d8; text <- root.caption; font-size: 13px; font-weight: 700; }
+        Rectangle { x: 6px; y: 45px; width: 18px; height: 17px; background: #101614;
+            Text { width: 18px; height: 17px; horizontal-alignment: center; vertical-alignment: center;
+                font-size: 11px; font-weight: 780; color: #e8c378; text <- root.keycap; }
+        }
+        Text { x: 25px; y: 44px; width: 54px; height: 18px; text <- root.note;
+            vertical-alignment: center; horizontal-alignment: center; color <- root.ready ? #e0c895 : #fa9479; font-size: 11px; font-weight: 560; }
+        Rectangle { visible <- !root.ready; x: 3px; y: 3px; width: 80px; height: 38px; background: #0b161887; }
+    }
+}
+
+component MenuKey inherits Button {
+    in property <string> label;
+    signal invoke();
+    width: 69px; height: 29px; padding: 0px;
+    border-width: 1px; border-color: #7b6647; border-radius: 3px;
+    background <- self.pressed ? #6c4934 : #172324;
+    text <- root.label;
+    clicked => { root.invoke.emit(); }
+    ButtonContent {
+        Text { width: 69px; height: 29px; horizontal-alignment: center; vertical-alignment: center;
+            color: #ffdf9f; font-size: 12px; font-weight: 600; text <- root.label; }
+    }
+}
+
+
+export component Ironwood inherits Window {
+    title: "铁木 · 暮岭围城    IRONWOOD";
+    width: 1280px; height: 720px; background: #101918;
+    in property <[Figure]> figures;
+    in property <[Figure]> scenery;
+    in property <string> selection: "守望者";
+    in property <string> detail: "";
+    in property <string> treasury: "";
+    in property <string> timer: "00:00";
+    in property <string> hint: "";
+    in property <string> result: "";
+    in property <bool> debug: false;
+    in property <bool> paused: false;
+    in property <bool> uhd: false;
+    in property <bool> playing: false;
+    in property <bool> spectator: false;
+    in property <float> beacon-x: -100;
+    in property <float> beacon-y: -100;
+    in property <float> pan-x: 0;
+    in property <float> pan-z: 0;
+    in property <float> zoom: 1;
+    in property <float> glow: 0.0;
+    in property <image> veil;
+    in property <image> mini;
+    in property <[Effect]> effects;
+    in property <[Mark]> marks;
+    in property <int> timber: 0;
+    in property <int> gold: 0;
+    in property <int> portrait: 11;
+    in property <float> hp: 1;
+    in property <float> energy: 1;
+    in property <float> experience: 0;
+    in property <string> hero: "";
+    in property <string> status: "";
+    in property <string> target: "";
+    in property <string> raid: "";
+    in property <string> mode: "";
+    in property <string> blast-label: "";
+    in property <string> heal-label: "";
+    in property <string> upgrade-label: "";
+    in property <float> progress: 0;
+    in property <int> stock-limit: 0;
+    in property <float> cursor-radius: 0;
+    in property <bool> can-train: false;
+    in property <bool> can-blast: false;
+    in property <bool> can-heal: false;
+    in property <float> rally-x: -500;
+    in property <float> rally-y: -500;
+    in property <float> world-time: 0;
+    signal frame();
+    signal issue(code: string, x: float, y: float, to-x: float, to-y: float);
+    out property <string> last-order: "";
+    out property <bool> selecting: false;
+    out property <float> target-x: 0;
+    out property <float> target-y: 0;
+    private property <length> down-x: 0px;
+    private property <length> down-y: 0px;
+    private property <length> pointer-x: 0px;
+    private property <length> pointer-y: 0px;
+    private property <length> wide <- root.content-width > 0px ? root.content-width : 1280px;
+    private property <length> tall <- root.content-height > 0px ? root.content-height : 720px;
+    private property <float> fit <- Math.min(root.wide / 1280px, root.tall / 720px);
+    function send(code: string, x: float, y: float, tx: float, ty: float) {
+        root.last-order = code;
+        root.target-x = tx;
+        root.target-y = ty;
+        root.issue.emit(code, x, y, tx, ty);
+    }
+    function action(code: string) { root.send(code, 0, 0, 0, 0); }
+    mounted => { keys.focus(); if root.uhd { root.set-full-screen(true); } }
+    clock := GameClock {
+        steps-per-second: 20;
+        running <- root.playing && (root.spectator || (!root.paused && root.result == ""));
+        step(delta, elapsed, tick) => { root.frame.emit(); }
+    }
+    keys := FocusScope {
+        width <- root.wide; height <- root.tall;
+        capture-key-pressed(event) => {
+            if !event.repeat || event.key == "ArrowLeft" || event.key == "ArrowRight"
+                || event.key == "ArrowUp" || event.key == "ArrowDown" { if (event.modifiers.control || event.modifiers.meta) && (event.key == "3" || event.key == "4" || event.key == "5"
+                    || event.key == "6" || event.key == "7" || event.key == "8" || event.key == "9") {
+                    root.action("save" + event.key);
+                } else { root.action(event.key); } }
+            accept
+        }
+        Rectangle {
+            width: 1280px; height: 720px;
+            transform <- Transform2D.compose(Transform2D.scale(root.fit, root.fit),
+                Transform2D.translation((root.wide - 1280px * root.fit) / 2, (root.tall - 720px * root.fit) / 2));
+            stage := SceneView3D {
+                width: 1280px; height: 720px;
+                texture-width <- root.uhd ? 3840 : 0; texture-height <- root.uhd ? 2160 : 0;
+                camera: "eye"; scene-background: #254747; scene-tone-map: none;
+                ambient-color: #c7dcff; ambient-intensity: 0.98; shadows: true; shadow-map-size: 2048;
+                eye := Camera3D {
+                    position <- Point3D.new(root.pan-x, 24, root.pan-z + 18);
+                    look-at-point <- Point3D.new(root.pan-x, 0, root.pan-z);
+                    orthographic-height <- 16 / root.zoom;
+                }
+                Light3D {
+                    kind: "directional"; intensity: 1.85; casts-shadow: true;
+                    shadow-filter: "pcf16"; shadow-strength: 0.79;
+                    color: #ffe3b2; orientation: Quaternion3D.look-rotation(Vector3D.new(0.65, -0.85, -0.4));
+                }
+                for lamp in 20 : Light3D {
+                    kind: "point"; range: 2.3; color: #f8ad51;
+                    position <- Point3D.new(lamp * 1.18 - 11, 1.0, lamp % 2 == 0 ? -5.2 : 5.2);
+                    intensity: 0.32;
+                }
+                Light3D {
+                    kind: "point"; range: 4.0; color: #7dcdff;
+                    position: Point3D.new(-8.3, 1.2, 2.2); intensity <- root.glow;
+                }
+                Model3D { mesh: @mesh-url("assets/ridge.glb"); scale: Vector3D.new(1.36, 1, 1.32); casts-shadow: false; }
+                for burst in root.effects : Light3D {
+                    kind: "point"; range <- burst.kind < 2 ? 1.35 : 4;
+                    color <- burst.kind == 3 ? #5af798 : burst.kind == 1 ? #ff7343 : #49baff;
+                    intensity <- burst.kind < 2 ? 0.62 : (1 - burst.phase) * 5.5;
+                    position <- Point3D.new(burst.x, 1.45, burst.z);
+                }
+                for prop in root.scenery : Model3D {
+                    mesh <- prop.kind == 10 ? @mesh-url("assets/tree_single_A.glb")
+                        : prop.kind == 11 ? @mesh-url("assets/tree_single_B.glb")
+                        : prop.kind == 12 ? @mesh-url("assets/mountain_A_grass_trees.glb")
+                        : @mesh-url("assets/rock_single_B.glb");
+                    position <- Point3D.new(prop.x, -0.03, prop.z);
+                    scale <- Vector3D.new(prop.size, prop.size, prop.size);
+                    orientation <- Quaternion3D.from-euler(Vector3D.new(0, prop.yaw, 0));
+                }
+                for f in root.figures : Model3D {
+                    mesh <- f.kind == 0 || f.kind == 11 ? @mesh-url("assets/Knight.glb")
+                        : f.kind == 1 ? @mesh-url("assets/Barbarian.glb")
+                        : f.kind == 2 ? @mesh-url("assets/Mage.glb")
+                        : f.kind == 3 ? @mesh-url("assets/Skeleton_Warrior.glb")
+                        : f.kind == 4 ? @mesh-url("assets/Skeleton_Mage.glb")
+                        : f.kind == 5 ? @mesh-url("assets/building_castle_blue.glb")
+                        : f.kind == 6 ? @mesh-url("assets/building_castle_red.glb")
+                        : f.kind == 7 ? @mesh-url("assets/building_barracks_blue.glb")
+                        : f.kind == 8 ? @mesh-url("assets/building_tower_A_blue.glb")
+                        : f.kind == 9 ? @mesh-url("assets/building_tower_A_red.glb")
+                        : f.kind == 12 ? @mesh-url("assets/building_blacksmith_blue.glb")
+                        : f.kind == 13 ? @mesh-url("assets/building_home_A_blue.glb")
+                        : @mesh-url("assets/tree_single_B.glb");
+                    position <- Point3D.new(f.x, 0, f.z);
+                    scale <- Vector3D.new(f.size, f.size, f.size);
+                    orientation <- Quaternion3D.from-euler(Vector3D.new(0, f.yaw, 0));
+                    animation <- f.clip; animation-time <- f.phase; animation-loop: true;
+                    color <- f.flash ? #ff7661 : f.kind == 11 ? #ffe1a3 : #ffffff;
+                }
+            }
+            Image {
+                x <- 640px - (root.pan-x + 20) * root.zoom * 45px;
+                y <- 360px - (root.pan-z + 12) * root.zoom * 36px;
+                width <- 1800px * root.zoom; height <- 864px * root.zoom;
+                image-fit: fill; source <- root.veil;
+            }
+            for f in root.figures : Rectangle {
+                visible <- f.kind == 12;
+                x <- 602px + (f.x - root.pan-x) * root.zoom * 45px;
+                y <- 335px + ((f.z - root.pan-z) * 36px - 46px) * root.zoom;
+                width: 76px; height: 22px; border-color: #a18246; border-width: 1px;
+                background: #231f13e0; border-radius: 3px;
+                Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/orders.svg"); source-clip-x: 1792; source-clip-width: 128; source-clip-height: 128; image-fit: fill; }
+                Text { x: 26px; height: 22px; color: #ffdb88; font-size: 12px; vertical-alignment: center;
+                    text <- "赤金矿"; }
+            }
+            for fx in root.effects : Rectangle {
+                x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
+                y <- 360px + (fx.z - root.pan-z - fx.radius) * root.zoom * 36px;
+                width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * 72px;
+                border-radius: 300px; border-width <- fx.kind <= 1 ? 2px : 1px;
+                border-color <- fx.kind == 3 ? #80ffb8 : fx.kind == 2 ? #aceeff : fx.kind == 1 ? #ffad61 : #71eaff;
+                background <- fx.kind <= 1 ? #fff7c8 : fx.kind == 2 ? #4388fb09 : #3ede932a;
+                opacity <- 1 - fx.phase * 0.8;
+            }
+            for fx in root.effects : Image {
+                visible <- fx.kind >= 2;
+                x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
+                y <- 360px + (fx.z - root.pan-z - fx.radius) * root.zoom * 36px;
+                width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * 72px;
+                source: @image-url("assets/starfall.svg"); image-fit: fill;
+                colorize <- fx.kind == 2 ? #a2eaff : #86ffac;
+                opacity <- 1 - fx.phase * fx.phase;
+            }
+            for fx in root.effects : Rectangle {
+                visible <- fx.kind == 2;
+                x <- 636px + (fx.x - root.pan-x) * root.zoom * 45px;
+                y <- 360px + (fx.z - root.pan-z - 4) * root.zoom * 36px;
+                width: 9px; height <- 144px * root.zoom;
+                background: @linear-gradient(180deg,#81e6ff00,#bafaffbb,#ffffffee);
+                opacity <- 1 - fx.phase;
+                Rectangle { x: -8px; y: 0px; width: 25px; height: 100%; background: @linear-gradient(180deg,#92eaff00,#65caff66); }
+            }
+            for n in root.marks : Text {
+                x <- 623px + (n.x - root.pan-x) * root.zoom * 45px;
+                y <- 332px + ((n.z - root.pan-z) * 36px - 46px) * root.zoom - 34px * n.phase;
+                width: 44px; horizontal-alignment: center; font-weight: 790; font-size: 17px; text <- n.text;
+                color <- n.heal ? #91ffbf : #ffc47c; opacity <- 1 - n.phase * n.phase;
+            }
+            Rectangle {
+                visible <- root.rally-x > 0;
+                x <- root.rally-x * 1px; y <- root.rally-y * 1px - 32px;
+                width: 2px; height: 32px; background: #ffe39b;
+                Rectangle { width: 28px; height: 16px; background: #337cc7; border-color: #f2ca7c; border-width: 1px; }
+            }
+            Rectangle {
+                visible <- root.cursor-radius > 0 && !root.spectator && root.pointer-y < 544px;
+                x <- root.pointer-x - root.cursor-radius * root.zoom * 45px;
+                y <- root.pointer-y - root.cursor-radius * root.zoom * 36px;
+                width <- root.cursor-radius * root.zoom * 90px;
+                height <- root.cursor-radius * root.zoom * 72px;
+                border-width: 2px; border-radius <- root.mode == "e" ? 300px : 7px;
+                border-color <- root.mode == "e" ? #b1eaff : #ffd790;
+                background <- root.mode == "e" ? #689aef46 : #ffd48545;
+            }
+
+            for f in root.figures : Rectangle {
+                visible <- f.chosen || root.debug;
+                x <- 640px + (f.x - root.pan-x - f.radius) * root.zoom * 45px;
+                y <- 360px + (f.z - root.pan-z - f.radius) * root.zoom * 36px;
+                width <- f.radius * root.zoom * 90px; height <- f.radius * root.zoom * 72px;
+                border-width: 2px; border-radius: 100px;
+                border-color <- root.debug || f.kind == 11 ? #ffe282 : #8affcc; background: #92ffce12;
+            }
+            for f in root.figures : Rectangle {
+                visible <- f.kind != 10 && f.kind != 12;
+                x <- 621px + (f.x - root.pan-x) * root.zoom * 45px;
+                y <- 343px + ((f.z - root.pan-z) * 36px - f.height * 27px) * root.zoom;
+                width: 38px; height: 6px; background: #101a1b; border-radius: 2px;
+                Rectangle { x: 1px; y: 1px; width <- 36px * f.health; height: 4px;
+                    background <- f.enemy ? #f5694c : f.chosen ? #91ffbd : #53bac8; }
+            }
+            Rectangle {
+                x <- root.beacon-x * 1px - 13px; y <- root.beacon-y * 1px - 10px;
+                width: 26px; height: 20px; border-radius: 16px; border-width: 2px; border-color: #ffe68d;
+            }
+            Rectangle {
+                visible <- root.selecting; x <- Math.min(root.down-x, root.pointer-x); y <- Math.min(root.down-y, root.pointer-y);
+                width <- Math.abs(root.down-x - root.pointer-x); height <- Math.abs(root.down-y - root.pointer-y);
+                border-width: 1px; border-color: #a5ffdb; background: #80e2bd26;
+            }
+            field := TouchArea {
+                y: 0px; width: 1280px; height: 544px; accepted-buttons: [primary, secondary];
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down {
+                        keys.focus();
+                        root.down-x = e.x; root.down-y = e.y;
+                        root.selecting = e.button == PointerButton.primary;
+                    }
+                    root.pointer-x = e.x; root.pointer-y = e.y;
+                    if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                        root.selecting = false;
+                        if e.kind == PointerEventKind.up && e.inside {
+                            root.send(e.button == PointerButton.secondary ? (e.modifiers.shift ? "append" : "order") : e.modifiers.shift ? "extend" : "select",
+                                root.down-x / 1px, root.down-y / 1px, e.x / 1px, e.y / 1px);
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: 1280px; height: 49px; background: @linear-gradient(180deg, #192b2d, #101b1cf5);
+                Rectangle { y: 47px; width: 1280px; height: 2px; background: #b79862; }
+                Text { x: 18px; y: 9px; text: "铁 木  ·  暮 岭"; color: #f3d899; font-size: 20px; font-weight: 780; }
+                Text { x: 170px; y: 16px; text <- root.spectator ? "观战中" : "IRONWOOD"; color: #bbad87; font-size: 12px; font-weight: 720; }
+                Text { x: 278px; y: 12px; text <- root.paused ? "已暂停" : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
+                Sigil { x: 542px; y: 8px; glyph: 14; width: 30px; height: 30px; }
+                Text { x: 575px; y: 11px; text <- "" + root.gold; color: #ffd16e; font-weight: 770; font-size: 18px; }
+                Sigil { x: 644px; y: 8px; glyph: 15; width: 30px; height: 30px; }
+                Text { x: 677px; y: 11px; text <- "" + root.timber; color: #edc48a; font-weight: 770; font-size: 18px; }
+                Sigil { x: 748px; y: 8px; glyph: 2; width: 30px; height: 30px; }
+                Text { x: 782px; y: 11px; text <- root.treasury; color: #c5e3dc; font-size: 18px; font-weight: 670; }
+                Text { x: 939px; y: 13px; color: #e4d7ad; text <- root.timer; font-size: 16px; font-weight: 680; }
+                key-z := MenuKey { x: 1039px; y: 9px; label: "视角 Z"; invoke => { root.action("z"); } }
+                key-p := MenuKey { x: 1115px; y: 9px; label <- root.paused ? "继续 P" : "暂停 P"; invoke => { root.action("p"); } }
+                key-r := MenuKey { x: 1191px; y: 9px; label: "重开 R"; invoke => { root.action("r"); } }
+            }
+            Rectangle {
+                x: 19px; y: 65px; width: 188px; height: 59px; background: #0c191ee8;
+                border-width: 1px; border-color: #a28755; border-radius: 4px;
+                Sigil { x: 7px; y: 9px; width: 40px; height: 40px; glyph: 9; }
+                Text { x: 54px; y: 9px; font-size: 14px; font-weight: 680; color: #ffe1a2; text <- root.hero; }
+                Rectangle { x: 54px; y: 34px; width: 119px; height: 7px; background: #050e14;
+                    Rectangle { width <- root.energy * 119px; height: 7px; background: #3888d1; } }
+                Rectangle { x: 54px; y: 44px; width: 119px; height: 4px; background: #050e14;
+                    Rectangle { width <- root.experience * 119px; height: 4px; background: #d8a25b; } }
+                hero-select := TouchArea { width: 100%; height: 100%; clicked => { root.action("f1"); } }
+            }
+            Rectangle { x: 1076px; y: 66px; width: 184px; height: 32px; background: #18191ee0; border-radius: 3px;
+                Text { width: 184px; height: 32px; font-size: 14px; color: #f2c796; font-weight: 660;
+                    horizontal-alignment: center; vertical-alignment: center; text <- root.raid; }
+            }
+            Rectangle {
+                x: 16px; y: 499px; width: 539px; height: 33px; background: #0c191edd; border-radius: 3px;
+                Rectangle { width: 3px; height: 33px; background: #d3ae68; }
+                Text { x: 12px; height: 33px; vertical-alignment: center; text <- root.hint; color: #ffe3ac; font-size: 14px; font-weight: 570; }
+            }
+            Rectangle {
+                y: 544px; width: 1280px; height: 176px;
+                background: @linear-gradient(180deg,#34403e,#172627 15%,#101b1d 86%,#222e2f);
+                Rectangle { width: 1280px; height: 4px; background: @linear-gradient(0deg,#66492a,#f5da98,#ae8648); }
+                Rectangle { y: 7px; width: 1280px; height: 1px; background: #66573f; }
+                Rectangle { x: 14px; y: 16px; width: 238px; height: 146px; border-width: 2px; border-color: #9f864f; background: #080e13; }
+                Rectangle { x: 18px; y: 20px; width: 230px; height: 138px; background: #212c26; clip: true;
+                    Image { width: 230px; height: 138px; source <- root.mini; image-fit: fill; }
+                    Rectangle { x: 188px; y: 49px; width: 9px; height: 9px; border-width: 2px; border-color: #f28066; }
+                    for f in root.figures : Rectangle {
+                        x <- 113px + f.x * 5.75px; y <- 67px + f.z * 5.75px;
+                        width <- f.kind == 5 || f.kind == 6 || f.kind == 11 || f.kind == 12 ? 7px : 4px;
+                        height <- f.kind == 5 || f.kind == 6 || f.kind == 11 || f.kind == 12 ? 7px : 4px;
+                        background <- f.kind == 10 ? #8ab957 : f.kind == 12 ? #ffd770 : f.enemy ? #ff795c : f.chosen ? #ffec96 : #77d4ff;
+                    }
+                    Rectangle {
+                        x <- 115px + (root.pan-x - 14.22 / root.zoom) * 5.75px;
+                        y <- 69px + (root.pan-z - 8.64 / root.zoom) * 5.75px;
+                        width <- 163.56px / root.zoom; height <- 79.2px / root.zoom;
+                        border-width: 1px; border-color: #fff8d8; background: #f8faea0d;
+                    }
+                    radar := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary];
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.up && e.inside {
+                                root.send(e.button == PointerButton.secondary ? (e.modifiers.shift ? "map-append" : "map-order") : "map",
+                                    0, 0, (e.x - 115px) / 5.75px, (e.y - 69px) / 5.75px);
+                            }
+                        }
+                    }
+                }
+                Rectangle { x: 264px; y: 12px; width: 1px; height: 155px; background: #90794b; }
+                Rectangle { x: 277px; y: 19px; width: 113px; height: 141px; border-width: 2px; border-color: #b39561; background: #071117; }
+                SceneView3D {
+                    x: 281px; y: 23px; width: 105px; height: 133px; camera: "face";
+                    texture-width: 315; texture-height: 399;
+                    scene-background: #294247; scene-tone-map: none; ambient-intensity: 1.22;
+                    face := Camera3D { position: Point3D.new(0.75, 1.55, 3.8); look-at-point: Point3D.new(0, 1.34, 0); orthographic-height: 1.86; }
+                    Light3D { kind: "directional"; intensity: 2.6;
+                        orientation: Quaternion3D.look-rotation(Vector3D.new(0.6, -0.6, -0.5)); }
+                    Model3D {
+                        mesh <- root.portrait == 1 ? @mesh-url("assets/Barbarian.glb")
+                            : root.portrait == 2 ? @mesh-url("assets/Mage.glb")
+                            : root.portrait == 5 ? @mesh-url("assets/building_castle_blue.glb")
+                            : root.portrait == 7 ? @mesh-url("assets/building_barracks_blue.glb")
+                            : root.portrait == 8 ? @mesh-url("assets/building_tower_A_blue.glb")
+                            : root.portrait == 13 ? @mesh-url("assets/building_home_A_blue.glb")
+                            : @mesh-url("assets/Knight.glb");
+                        animation <- root.portrait < 3 || root.portrait == 11 ? "Idle" : "";
+                        animation-time <- root.world-time; animation-loop: true;
+                        scale <- root.portrait == 5 ? Vector3D.new(0.54,0.54,0.54) : Vector3D.new(1,1,1);
+                        position <- root.portrait == 13 ? Point3D.new(0,0.75,0) : Point3D.new(0,0,0);
+                    }
+                }
+                Text { x: 405px; y: 21px; text <- root.selection; color: #f4d592; font-size: 20px; font-weight: 720; }
+                Rectangle { x: 405px; y: 57px; width: 185px; height: 13px; background: #091311;
+                    Rectangle { x: 1px; y: 1px; width <- root.hp * 183px; height: 11px;
+                        background: @linear-gradient(180deg,#8ad8a3,#237d62); }
+                }
+                Text { x: 405px; y: 75px; text <- root.detail; color: #cae1d1; font-size: 13px; font-weight: 600; }
+                Text { x: 405px; y: 104px; text <- root.status; color: #ccc4a8; font-size: 13px; }
+                Rectangle { x: 405px; y: 136px; width: 185px; height: 7px; background: #0a1314;
+                    Rectangle { width <- root.progress * 185px; height: 7px; background: #c8a362; }
+                }
+                Rectangle { x: 606px; y: 12px; width: 1px; height: 155px; background: #90794b; }
+
+                key-a := OrderKey { x: 621px; y: 17px; symbol: 0; keycap: "A"; caption: "进攻"; note: "选区域";
+                    active <- root.mode == "a"; invoke => { root.action("a"); } }
+                key-s := OrderKey { x: 714px; y: 17px; symbol: 1; keycap: "S"; caption: "停手"; note: "清队列";
+                    active <- root.mode == "s"; invoke => { root.action("s"); } }
+                key-1 := OrderKey { x: 807px; y: 17px; symbol: 2; keycap: "1"; caption: "全军"; note: "作战队";
+                    active <- root.mode == "1"; invoke => { root.action("1"); } }
+                key-2 := OrderKey { x: 900px; y: 17px; symbol: 3; keycap: "2"; caption: "工匠"; note: "采集";
+                    active <- root.mode == "2"; invoke => { root.action("2"); } }
+                key-w := OrderKey { x: 993px; y: 17px; symbol: 4; keycap: "W"; caption: "招募"; note: "25 金";
+                    ready <- root.gold >= 25 && root.stock-limit > 0; active <- root.mode == "w"; invoke => { root.action("w"); } }
+                key-b := OrderKey { x: 1086px; y: 17px; symbol: 5; keycap: "B"; caption: "兵营"; note: "35 / 60";
+                    ready <- root.gold >= 35 && root.timber >= 60; active <- root.mode == "b"; invoke => { root.action("b"); } }
+                key-f := OrderKey { x: 1179px; y: 17px; symbol: 6; keycap: "F"; caption: "民居"; note: "10 / 35";
+                    ready <- root.gold >= 10 && root.timber >= 35; active <- root.mode == "f"; invoke => { root.action("f"); } }
+                key-e := OrderKey { x: 621px; y: 93px; symbol: 7; keycap: "E"; caption: "星落"; note <- root.blast-label;
+                    ready <- root.can-blast; active <- root.mode == "e"; invoke => { root.action("e"); } }
+                key-d := OrderKey { x: 714px; y: 93px; symbol: 8; keycap: "D"; caption: "春潮"; note <- root.heal-label;
+                    ready <- root.can-heal; active <- root.mode == "d"; invoke => { root.action("d"); } }
+                key-q := OrderKey { x: 807px; y: 93px; symbol: 9; keycap: "Q"; caption: "铁卫"; note: "40 / 10";
+                    ready <- root.can-train && root.gold >= 40 && root.timber >= 10; active <- root.mode == "q"; invoke => { root.action("q"); } }
+                key-m := OrderKey { x: 900px; y: 93px; symbol: 10; keycap: "M"; caption: "术师"; note: "60 / 20";
+                    ready <- root.can-train && root.gold >= 60 && root.timber >= 20; active <- root.mode == "m"; invoke => { root.action("m"); } }
+                key-t := OrderKey { x: 993px; y: 93px; symbol: 11; keycap: "T"; caption: "哨塔"; note: "25 / 45";
+                    ready <- root.gold >= 25 && root.timber >= 45; active <- root.mode == "t"; invoke => { root.action("t"); } }
+                key-u := OrderKey { x: 1086px; y: 93px; symbol: 12; keycap: "U"; caption: "锻造"; note <- root.upgrade-label;
+                    active <- root.mode == "u"; invoke => { root.action("u"); } }
+                key-x := OrderKey { x: 1179px; y: 93px; symbol: 13; keycap: "X"; caption: "撤单"; note: "退资源";
+                    active <- root.mode == "x"; invoke => { root.action("x"); } }
+            }
+            Rectangle {
+                visible <- root.result != ""; x: 420px; y: 210px; width: 440px; height: 150px;
+                background: #0d1c1bf4; border-color: #cfa96a; border-width: 2px;
+                Text { y: 28px; width: 440px; text <- root.result; horizontal-alignment: center; font-size: 33px; color: #ffd688; font-weight: 790; }
+                Text { y: 92px; width: 440px; text <- root.timer + "    ·    按 R 重新开战"; horizontal-alignment: center; font-size: 16px; color: #c3d2ca; }
+            }
+        }
+    }
+}

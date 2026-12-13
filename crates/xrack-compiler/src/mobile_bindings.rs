@@ -22,7 +22,19 @@ impl MobileBindings {
     }
 }
 
-const SCALARS: [(&str, &str, &str, &str); 6] = [
+const SCALARS: [(&str, &str, &str, &str); 8] = [
+    (
+        "point2d",
+        "Point2D",
+        "XRackPoint2D",
+        "dev.xrack.platform.XRackPoint2D",
+    ),
+    (
+        "point3d",
+        "Point3D",
+        "XRackPoint3D",
+        "dev.xrack.platform.XRackPoint3D",
+    ),
     ("bool", "Bool", "Swift.Bool", "kotlin.Boolean"),
     ("int", "Int", "Swift.Int64", "kotlin.Long"),
     ("float", "Float", "Swift.Double", "kotlin.Double"),
@@ -195,7 +207,7 @@ impl Generator<'_> {
                 format!("XRackValue.List({element:?}, {value}.map {{ {item} }})")
             });
         }
-        let short = upper_name(ty)?;
+        let short = codec_name(ty)?;
         Ok(if self.records.contains_key(ty) {
             format!("XRackUI.encodeNamed{short}({value})")
         } else if self.language.swift() {
@@ -220,7 +232,7 @@ impl Generator<'_> {
         } else {
             "decode"
         };
-        Ok(format!("XRackUI.{prefix}{}({value})", upper_name(ty)?))
+        Ok(format!("XRackUI.{prefix}{}({value})", codec_name(ty)?))
     }
 
     fn component(&mut self, raw: &str, spec: &Value) -> Result<()> {
@@ -282,7 +294,14 @@ impl Generator<'_> {
         for (key, spec) in object(&spec["callbacks"])? {
             let name = upper_name(key)?;
             unique(&mut callbacks, &name, raw)?;
-            self.callback(key, &name, spec)?;
+            self.callback(key, &name, spec, false)?;
+        }
+        if let Some(events) = spec.get("signals") {
+            for (key, event) in object(events)? {
+                let name = upper_name(key)?;
+                unique(&mut callbacks, &name, raw)?;
+                self.callback(key, &name, event, true)?;
+            }
         }
         self.line(1, "}");
         self.line(0, "");
@@ -328,7 +347,7 @@ impl Generator<'_> {
         Ok(())
     }
 
-    fn callback(&mut self, raw: &str, name: &str, spec: &Value) -> Result<()> {
+    fn callback(&mut self, raw: &str, name: &str, spec: &Value, signal: bool) -> Result<()> {
         let swift = self.language.swift();
         let parameters = array(&spec["parameters"])?;
         let types = parameters
@@ -369,6 +388,22 @@ impl Generator<'_> {
             format!("view.invoke({raw:?}, {args})")
         };
         let handler = format!("handler({decoded})");
+        if signal {
+            if swift {
+                self.line(2, format!("public func connect{name}(_ handler: @escaping ({types}) throws -> Void) throws -> XRackConnection {{"));
+                self.line(3, format!("try component.connect({raw:?}) {{ _, values in"));
+                self.line(4, format!("guard values.count == {} else {{ throw BindingError.invalid(\"{raw} argument count\") }}", parameters.len()));
+                self.line(4, format!("try {handler}"));
+            } else {
+                self.line(2, format!("public fun connect{name}(handler: ({types}) -> kotlin.Unit): dev.xrack.platform.XRackConnection {{"));
+                self.line(3, format!("return view.connect({raw:?}) {{ values ->"));
+                self.line(4, format!("check(values.size == {})", parameters.len()));
+                self.line(4, handler);
+            }
+            self.line(3, "}");
+            self.line(2, "}");
+            return Ok(());
+        }
         let invoke = result.map(|ty| self.decode(ty, &call)).transpose()?;
         let output = result.map(|ty| self.encode(ty, "result")).transpose()?;
         if swift {
@@ -381,6 +416,9 @@ impl Generator<'_> {
                 invoke.map_or_else(|| format!("_ = try {call}"), |value| format!("try {value}")),
             );
             self.line(2, "}");
+            if spec["method"] == true {
+                return Ok(());
+            }
             self.line(2, format!("public func on{name}(_ handler: @escaping ({types}) throws -> {return_type}) throws {{"));
             self.line(3, format!("try component.on({raw:?}) {{ _, values in"));
             self.line(4, format!("guard values.count == {} else {{ throw BindingError.invalid(\"{raw} argument count\") }}", parameters.len()));
@@ -391,6 +429,9 @@ impl Generator<'_> {
             );
             self.line(3, invoke.map_or(call, |value| format!("return {value}")));
             self.line(2, "}");
+            if spec["method"] == true {
+                return Ok(());
+            }
             self.line(
                 2,
                 format!("public fun on{name}(handler: ({types}) -> {return_type}) {{"),
@@ -798,6 +839,14 @@ fn string(value: &Value) -> Result<&str> {
 
 fn list_element(ty: &str) -> Option<&str> {
     ty.strip_prefix('[')?.strip_suffix(']')
+}
+
+fn codec_name(ty: &str) -> Result<String> {
+    if let Some((_, name, ..)) = SCALARS.iter().find(|(t, ..)| *t == ty) {
+        Ok((*name).into())
+    } else {
+        upper_name(ty)
+    }
 }
 
 fn upper_name(raw: &str) -> Result<String> {

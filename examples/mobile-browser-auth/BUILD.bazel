@@ -10,10 +10,9 @@ xr_mobile_application(
     name = "app",
     src = "app.rs",
     android_application_id = "dev.xrack.browser_auth",
-    android_manifest = "AndroidManifest.xml",
+    deep_links = {"SignIn": "dev.xrack.oauth-demo://return/sign-in"},
     display_name = "XRack Sign-in",
     ios_bundle_id = "dev.xrack.browser-auth",
-    ios_infoplists = ["Info.plist"],
     deps = [":signin_ui"],
 )
 

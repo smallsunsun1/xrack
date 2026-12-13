@@ -1,0 +1,204 @@
+export struct OrderEntry {
+    key: string,
+    number: string,
+    draft: string,
+}
+
+component OrderEditor inherits Rectangle {
+    in-out property <string> draft;
+    callback changed(string);
+    editor := TextEdit {
+        width <- 100%; height <- 48px;
+        accessible-name <- "Private draft";
+        text <-> root.draft;
+        edited(value) => { root.changed(value); }
+    }
+}
+
+// An entry identifies one visit. Two visits to the same order keep separate drafts.
+export component OrderWorkspace inherits Window {
+    width <- 390px;
+    height <- 640px;
+    background <- #f3f6fc;
+    color-scheme <- light;
+    accent-color <- #2854c5;
+
+    in-out property <[OrderEntry]> visits: [OrderEntry { key: "0", number: "57", draft: "" }];
+    in-out property <int> serial: 0;
+    in-out property <bool> show-native: true;
+    in property <string> frame-report: "Tap the native button to sample host work";
+    out property <int> depth <- Model.count(root.visits);
+    property <OrderEntry> top <- Model.at(root.visits, root.depth - 1, OrderEntry { key: "", number: "", draft: "" });
+    out property <string> current-order <- root.top.number;
+    out property <string> current-note <- root.top.draft;
+
+    callback open-order(number: string);
+    open-order(number) => {
+        if number != "" {
+            root.serial += 1;
+            Model.append(root.visits, OrderEntry { key: "" + root.serial, number: number, draft: "" });
+        }
+    }
+    callback edit-note(note: string);
+    edit-note(note) => {
+        if root.depth > 0 {
+            Model.set(root.visits, root.depth - 1, OrderEntry { draft: note, ..root.top });
+        }
+    }
+    callback pop-visit();
+    pop-visit => {
+        if root.depth > 1 { Model.remove(root.visits, root.depth - 1); }
+    }
+
+    VerticalLayout {
+        padding <- 20px;
+        spacing <- 14px;
+        Label { text <- "ORDER DESK"; color <- #2854c5; font-size <- 14px; }
+        title := Label { text <- "Order " + root.current-order; font-size <- 28px; }
+        count := Label { text <- "Visit " + root.top.key + "  /  Depth " + root.depth; }
+        layers := StackLayout {
+            height <- 68px;
+            current-index <- root.depth - 1;
+            for visit in root.visits : StackItem {
+                value <- visit.key;
+                OrderEditor {
+                    width <- 100%; height <- 48px;
+                    draft <- visit.draft;
+                    changed(note) => { root.edit-note(note); }
+                }
+            }
+        }
+        preview := Label { text <- "Draft: " + root.current-note; }
+        portal := Rectangle {
+            height <- 56px;
+            background <- #e2eaff;
+            border-radius <- 12px;
+            visible <- root.show-native;
+        }
+        next := Button { text <- "Open order 81"; height <- 48px; clicked => { root.open-order("81"); } }
+        back := Button {
+            text <- "Previous visit"; enabled <- root.depth > 1; height <- 48px;
+            clicked => { root.pop-visit(); }
+        }
+        toggle := Button { text <- "Toggle native button"; height <- 48px; clicked => { root.show-native = !root.show-native; } }
+        Label { text <- root.frame-report; font-size <- 13px; color <- #405576; wrap <- word-wrap; }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}
+
+// A separate root keeps the order benchmark independent of the clip test.
+export component NativeClipProbe inherits Window {
+    width <- 390px;
+    height <- 640px;
+    color-scheme <- light;
+    background <- #f3f6fc;
+    in property <string> frame-report: "";
+    out property <string> current-order <- "57";
+    private property <bool> cropped: true;
+    private property <bool> active: true;
+    private property <int> native-count: 0;
+    private property <int> behind-count: 0;
+    callback open-order(number: string);
+    callback release-view();
+    open-order(number) => { root.native-count += 1; }
+    status := Label {
+        x <- 24px; y <- 40px; width <- 300px;
+        text <- "Native " + root.native-count + " / Behind " + root.behind-count;
+    }
+    behind := Button {
+        x <- 20px; y <- 96px; width <- 92px; height <- 60px;
+        text <- "Behind";
+        clicked => { root.behind-count += 1; }
+    }
+    viewport := Rectangle {
+        x <- 120px; y <- 96px; width <- 228px; height <- 60px;
+        clip <- true;
+        portal := TouchArea {
+            x <- root.cropped ? -96px : 0px;
+            width <- 228px; height <- 60px;
+            enabled <- root.active;
+        }
+    }
+    move := Button {
+        x <- 20px; y <- 200px; width <- 300px; height <- 50px;
+        text <- "Move anchor";
+        clicked => { root.cropped = !root.cropped; }
+    }
+    disable := Button {
+        x <- 20px; y <- 268px; width <- 300px; height <- 50px;
+        text <- "Change enabled";
+        clicked => { root.active = !root.active; }
+    }
+    release := Button {
+        x <- 20px; y <- 336px; width <- 300px; height <- 50px;
+        text <- "Release native view";
+        clicked => { root.release-view(); }
+    }
+}
+
+// These three independent roots exercise the same mobile display callback.
+export component MotionList inherits Window {
+    width: 390px; height: 720px; background: #f3f6fc;
+    out property <int> changes: 0;
+    Text { x: 20px; y: 16px; text: "Orders    /    10,000"; color: #1d3356; font-size: 22px; }
+    feed := ListView {
+        anchor-fill: parent; anchor-left-margin: 12px; anchor-right-margin: 12px;
+        anchor-top-margin: 58px; anchor-bottom-margin: 20px;
+        row-height: 76px;
+        scrolled => { root.changes += 1; }
+        for index in 10000 : Rectangle {
+            Rectangle {
+                width: 100%; height: 69px; background: #ffffff; border-radius: 12px;
+                Rectangle {
+                    x: 12px; y: 13px; width: 42px; height: 42px; border-radius: 12px;
+                    background <- index % 3 == 0 ? #d9f4ef : #e3ecff;
+                    Text { x: 10px; y: 11px; text <- "" + (index % 90 + 10); font-size: 16px; color: #22508a; }
+                }
+                Text { x: 68px; y: 11px; text <- "Order  " + (index + 10000); font-size: 16px; color: #182f50; }
+                Text { x: 68px; y: 36px; text <- index % 3 == 0 ? "Ready for pickup" : "In transit"; color: #59718e; }
+                Rectangle {
+                    x: 222px; y: 28px; width: 76px; height: 8px; border-radius: 4px; background: #edf2fc;
+                    Rectangle { width <- 18px + (index % 6) * 10px; height: 8px; border-radius: 4px; background: #208673; }
+                }
+            }
+        }
+    }
+}
+
+export component MotionCards inherits Window {
+    width: 390px; height: 720px; background: #f3f6fc;
+    out property <int> changes: 0;
+    callback start();
+    start => { root.changes += 1; }
+    Text { x: 20px; y: 16px; text: "Dispatch    /    Live"; color: #1d3356; font-size: 22px; }
+    for index in 18 : Rectangle {
+        x <- root.changes % 2 == 1 ? 176px - (index % 4) * 14px : 16px;
+        y <- 58px + index * 31px;
+        width: 152px; height: 27px; border-radius: 8px;
+        background <- index % 3 == 0 ? #13695c : #234a94;
+        animate x { duration: 3600ms; }
+        Rectangle { x: 9px; y: 8px; width: 10px; height: 10px; border-radius: 5px; background: #acdfd9; }
+        Text { x: 26px; y: 4px; text <- "Shipment  " + (800 + index); color: #ffffff; font-size: 13px; }
+    }
+}
+
+export component MotionDrag inherits Window {
+    width: 390px; height: 720px; background: #f3f6fc;
+    out property <int> changes: 0;
+    out property <length> cursor: 28px;
+    Text { x: 20px; y: 16px; text: "Timeline    /    Scrub"; color: #1d3356; font-size: 22px; }
+    for index in 18 : Rectangle {
+        x: 12px; y <- 66px + index * 31px; width: 324px;
+        height: 26px; background: #ffffff; border-radius: 6px;
+        Rectangle {
+            width <- 42px + (index % 7) * 32px; height: 26px; border-radius: 6px;
+            background <- index % 2 == 0 ? #d9f4ef : #e3ecff;
+        }
+        Text { x: 12px; y: 4px; text <- "Lane  " + (index + 1); color: #234a94; font-size: 13px; }
+    }
+    marker := Rectangle { x <- root.cursor; y: 60px; width: 4px; height: 570px; background: #176d65; }
+    scrub := TouchArea {
+        width: 100%; height: 100%;
+        moved => { root.cursor = scrub.mouse-x; root.changes += 1; }
+    }
+}

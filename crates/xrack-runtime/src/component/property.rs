@@ -9,7 +9,7 @@ use std::{
 thread_local! {
     static INPUT_PATHS: RefCell<Vec<InputPath>> = const { RefCell::new(Vec::new()) };
     static EVALUATING: RefCell<EvaluationContext> = const {
-        RefCell::new(EvaluationContext { binding: None, watches: Vec::new() })
+        RefCell::new(EvaluationContext { binding: None, watches: Vec::new(), projections: Vec::new() })
     };
 }
 
@@ -29,6 +29,14 @@ struct InputState {
 struct EvaluationContext {
     binding: Option<Rc<DependencyNode>>,
     watches: Vec<Rc<ReadWatch>>,
+    projections: Vec<HashMap<*const DependencyNode, Weak<DependencyNode>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Normal,
+    ReuseOnly,
+    Projected,
 }
 
 /// Observe writes to dependencies read while preparing a transaction.
@@ -318,17 +326,28 @@ struct DependencyNode {
 }
 
 impl DependencyNode {
-    fn track(self: &Rc<Self>) {
+    fn track(self: &Rc<Self>) -> ReadMode {
         EVALUATING.with(|current| {
             let current = current.borrow();
+            let mode = if current.projections.is_empty() {
+                ReadMode::Normal
+            } else if current
+                .projections
+                .iter()
+                .any(|set| set.contains_key(&Rc::as_ptr(self)))
+            {
+                ReadMode::Projected
+            } else {
+                ReadMode::ReuseOnly
+            };
             for watch in &current.watches {
                 watch.observe(self);
             }
             let Some(binding) = current.binding.as_ref() else {
-                return;
+                return mode;
             };
             if Rc::ptr_eq(self, binding) {
-                return;
+                return mode;
             }
             let link = binding.sources.borrow_mut().observe(self);
             let install = match link {
@@ -346,7 +365,8 @@ impl DependencyNode {
             if install {
                 self.dependents.borrow_mut().push(Rc::downgrade(binding));
             }
-        });
+            mode
+        })
     }
 
     fn detach(&self) {
@@ -820,6 +840,40 @@ impl<T> Property<T> {
         self.replace(Stored::Explicit(PropertyValue::Owned(value)), true);
     }
 
+    /// Read a covered stack entry from an immutable snapshot. The stack owns
+    /// this property and disallows navigation during the operation. Keep the
+    /// committed dependency graph and cached values intact, even on error.
+    pub(crate) fn with_projected_value<R>(&self, value: T, run: impl FnOnce() -> R) -> R {
+        struct Restore<'a, T>(&'a Property<T>, Stored<T>);
+        impl<T> Drop for Restore<'_, T> {
+            fn drop(&mut self) {
+                self.0
+                    .value
+                    .replace(std::mem::replace(&mut self.1, Stored::Unset));
+                EVALUATING.with(|context| {
+                    context.borrow_mut().projections.pop();
+                });
+            }
+        }
+        let mut affected = HashMap::new();
+        let mut pending = Vec::new();
+        self.dependency.push_dependents(&mut pending);
+        while let Some(node) = pending.pop() {
+            if affected
+                .insert(Rc::as_ptr(&node), Rc::downgrade(&node))
+                .is_none()
+            {
+                node.push_dependents(&mut pending);
+            }
+        }
+        EVALUATING.with(|context| context.borrow_mut().projections.push(affected));
+        let stored = self
+            .value
+            .replace(Stored::Explicit(PropertyValue::Owned(value)));
+        let _restore = Restore(self, stored);
+        run()
+    }
+
     /// Inspect whether a cached binding needs reevaluation without tracking a read.
     pub fn is_dirty(&self) -> bool {
         self.dependency.dirty.get()
@@ -943,15 +997,21 @@ impl<T: Clone> Property<T> {
             !self.dependency.evaluating.get(),
             "cyclic property evaluation"
         );
-        self.dependency.track();
-        if let Some(value) = self.share_current() {
+        let mode = self.dependency.track();
+        if (mode != ReadMode::Projected || matches!(*self.value.borrow(), Stored::Explicit(_)))
+            && let Some(value) = self.share_current()
+        {
             crate::update_profile::property(false);
             return Ok(value);
         }
-        let value = Rc::new(self.evaluate_binding(|| match &self.binding {
+        let read = || match &self.binding {
             Some(binding) => Ok(binding()),
             None => default(),
-        })?);
+        };
+        if mode != ReadMode::Normal {
+            return self.read_projected(read).map(Rc::new);
+        }
+        let value = Rc::new(self.evaluate_binding(read)?);
         if !self.dependency.dirty.get() {
             self.value
                 .replace(Stored::Cached(PropertyValue::Shared(value.clone())));
@@ -987,16 +1047,21 @@ impl<T: Clone> Property<T> {
             !self.dependency.evaluating.get(),
             "cyclic property evaluation"
         );
-        self.dependency.track();
+        let mode = self.dependency.track();
         match &*self.value.borrow() {
             Stored::Explicit(value) => return Ok(value.value().clone()),
-            Stored::Cached(value) if !self.dependency.dirty.get() => {
+            Stored::Cached(value)
+                if mode != ReadMode::Projected && !self.dependency.dirty.get() =>
+            {
                 crate::update_profile::property(false);
                 return Ok(value.value().clone());
             }
             Stored::Unset | Stored::Cached(_) => {}
         }
 
+        if mode != ReadMode::Normal {
+            return self.read_projected(read);
+        }
         let value = self.evaluate_binding(read)?;
         if !self.dependency.dirty.get() {
             let cached = value.clone();
@@ -1006,6 +1071,20 @@ impl<T: Clone> Property<T> {
             }
         }
         Ok(value)
+    }
+
+    fn read_projected<E>(&self, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        // Track reads in the outer render, without caching projected results
+        // or replacing the original binding's dependencies.
+        struct Reset<'a>(&'a Cell<bool>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        self.dependency.evaluating.set(true);
+        let _reset = Reset(&self.dependency.evaluating);
+        read()
     }
 
     fn evaluate_binding<E>(&self, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {

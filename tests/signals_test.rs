@@ -100,6 +100,71 @@ fn reload_preserves_connections_once_and_rejects_changed_payloads() {
 }
 
 #[test]
+fn a_generated_host_checks_only_the_contract_it_compiled() {
+    let host = program(SOURCE, true);
+    let extended = SOURCE
+        .replace(
+            "out property <int> hp:",
+            "in property <bool> expanded; out property <int> hp:",
+        )
+        .replace(
+            "out property <string> log;",
+            "in property <int> other; out property <string> log;",
+        );
+    let next = program(&extended, true);
+    let required = host.host_interface();
+    required
+        .check_live_component(next.host_interface(), "Vitals")
+        .unwrap();
+    assert!(!required.compatible_component(next.host_interface(), "Vitals"));
+    for (from, to, detail) in [
+        ("Normal, Critical", "Normal, Dodged, Critical", "HitKind"),
+        (
+            "callback allowed",
+            "pure callback allowed",
+            "callback allowed",
+        ),
+        (
+            "signal retired();",
+            "signal retired(); signal extra();",
+            "signal extra",
+        ),
+        (
+            "out property <int> hp:",
+            "in-out property <int> hp:",
+            "property hp",
+        ),
+    ] {
+        let candidate = program(&extended.replace(from, to), false);
+        let error = required
+            .check_live_component(candidate.host_interface(), "Vitals")
+            .unwrap_err();
+        assert!(error.contains(detail), "{error}");
+    }
+    let other = program(
+        &SOURCE.replace(
+            "out property <string> log;",
+            "in property <bool> new-field; out property <string> log;",
+        ),
+        false,
+    );
+    assert!(required.compatible_component(other.host_interface(), "Vitals"));
+    // Another component's own generated host still needs all of its original members.
+    let incomplete = program(
+        &SOURCE.replace(
+            "out property <string> log;",
+            "private property <string> log;",
+        ),
+        true,
+    );
+    assert!(
+        required
+            .check_live_component(incomplete.host_interface(), "Arena")
+            .is_err()
+    );
+}
+
+#[test]
 fn generated_aot_and_live_bindings_share_typed_payloads() {
     macro_rules! check {
         ($module:ident, $ui:expr) => {{

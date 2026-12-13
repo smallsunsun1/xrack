@@ -27,6 +27,7 @@ fn reloading_keeps_committed_stack_routes_without_replaying_page_callbacks() {
             in-out property <int> visits: 0;
             in-out property <string> draft: "";
             out property <string> active-page <- nav.current-page;
+            out property <string> selected <- nav.current-argument;
             nav := StackView {
                 initial-page: "home";
                 home := StackPage {}
@@ -41,7 +42,7 @@ fn reloading_keeps_committed_stack_routes_without_replaying_page_callbacks() {
     let ui = ReloadableInstance::new(program(source).create("App").unwrap());
     let mut old = ui.current();
     assert!(
-        old.navigate_stack("nav", StackNavigation::Push("entry"))
+        old.navigate_stack("nav", StackNavigation::PushWithArgument("entry", "57"))
             .unwrap()
     );
     old.set("draft", Value::String("unfinished".into()))
@@ -52,6 +53,8 @@ fn reloading_keeps_committed_stack_routes_without_replaying_page_callbacks() {
     let stack = next.stack_snapshot("nav").unwrap();
     assert_ne!(stack.revision(), revision);
     assert_eq!(stack.current(), Some("entry"));
+    assert_eq!(stack.arguments(), ["", "57"]);
+    assert_eq!(next.get("selected").unwrap(), Value::String("57".into()));
     assert_eq!(stack.depth(), 2);
     assert_eq!(next.get("visits").unwrap(), Value::Int(1));
     assert_eq!(

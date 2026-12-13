@@ -15,6 +15,7 @@ aar_import(
     aar = "//bindings/mobile:android_sdk",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
+    visibility = ["//examples/mobile-extensions:__pkg__"],
     deps = [
         "@rules_kotlin//kotlin/compiler:kotlin-stdlib",
         "@xrack_android_maven//:androidx_core_core",
@@ -646,6 +647,48 @@ rust_test(
 xr_ui_library(
     name = "composition_host_aot",
     src = "composition_host.xr",
+)
+
+xr_ui_library(
+    name = "consumer_live",
+    src = "consumer.xr",
+    mobile_live = True,
+)
+
+_OPTION_IMAGES = [
+    "//examples/media:assets/pulse.gif",
+    "//examples/media:assets/sprite-atlas.png",
+]
+
+xr_ui_library(
+    name = "options_aot",
+    src = "live_types.xr",
+    assets = _OPTION_IMAGES,
+)
+
+xr_ui_library(
+    name = "options_live",
+    src = "live_types.xr",
+    assets = _OPTION_IMAGES,
+    mobile_live = True,
+)
+
+rust_test(
+    name = "live_types_test",
+    size = "small",
+    srcs = ["live_types_test.rs"],
+    compile_data = ["consumer.xr", "live_types.xr"],
+    data = ["live_types.xr"] + _OPTION_IMAGES,
+    edition = "2024",
+    deps = [
+        ":consumer_aot",
+        ":consumer_live",
+        ":options_aot",
+        ":options_live",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
 )
 
 rust_test(

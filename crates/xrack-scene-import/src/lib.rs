@@ -1,5 +1,7 @@
 //! Shared file-backed 3D resource preparation for the compiler and applications.
 
+mod library;
+pub use library::{MeshLibrary, MeshRequest};
 mod heightfield;
 mod lightmap_unwrap;
 mod mesh;

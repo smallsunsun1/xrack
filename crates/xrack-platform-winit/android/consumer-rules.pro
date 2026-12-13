@@ -33,6 +33,17 @@
 -keepclassmembers class * implements dev.xrack.platform.XRackHostCallback {
     java.lang.Object dispatch(java.lang.Object[]);
 }
+-keep class dev.xrack.platform.XRackPoint2D {
+    <init>(double,double);
+    double getX();
+    double getY();
+}
+-keep class dev.xrack.platform.XRackPoint3D {
+    <init>(double,double,double);
+    double getX();
+    double getY();
+    double getZ();
+}
 -keep class dev.xrack.platform.XRackNativeLength {
     <init>(double);
     double getPixels();

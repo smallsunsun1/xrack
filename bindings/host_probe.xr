@@ -24,6 +24,10 @@ export component HostProbe inherits Window {
     out property <int> count <- Model.count(root.rows);
     in-out property <bool> auto-search: false;
     callback search(string);
+    signal selected(row: SearchRow, index: int);
+    signal aimed(at: point3d);
+    public function aim(at: point2d) { root.aimed.emit(Point3D.new(at.x / 1px, 0, at.y / 1px)); }
+    public function select(row: SearchRow, index: int) { root.selected.emit(row, index); }
     pure callback echo(SearchRow) -> SearchRow;
     echo(value) => { value }
 

@@ -229,15 +229,36 @@ impl MobileEmbeddedView {
 
     #[doc(hidden)]
     pub fn file_drag_bounds(&self, anchor: &str) -> Option<crate::EmbeddedRect> {
+        self.native_view_bounds(anchor)
+    }
+
+    /// Fully visible and enabled interactive rectangle in host-local logical pixels.
+    pub fn native_view_bounds(&self, anchor: &str) -> Option<crate::EmbeddedRect> {
         self.attachment.as_ref()?;
         let (frame, input, _) = self.view.frame_context()?;
         crate::web_view::file_drag_anchor_bounds(frame.scene(), frame.layout(), input, anchor)
     }
 
+    /// Full content and its visible rectangular portion, both in host coordinates.
+    pub fn native_view_region(&self, anchor: &str) -> Option<[crate::EmbeddedRect; 2]> {
+        self.attachment.as_ref()?;
+        let (frame, input, _) = self.view.frame_context()?;
+        crate::web_view::native_region(frame.scene(), frame.layout(), input, anchor)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn native_region_pixels(&self, anchor: &str) -> Option<[i32; 8]> {
+        let scale = f64::from(self.view.scale());
+        let [full, clip] = self.native_view_region(anchor)?;
+        let [x, y, w, h] = crate::web_view::pixel_bounds(full, scale);
+        let [left, top, width, height] = crate::web_view::pixel_bounds(clip, scale);
+        Some([x, y, w, h, left, top, width, height])
+    }
+
     #[cfg(target_os = "android")]
     #[doc(hidden)]
     pub fn file_drag_placement(&self, anchor: &str) -> Option<[i32; 4]> {
-        self.file_drag_bounds(anchor)
+        self.native_view_bounds(anchor)
             .map(|bounds| crate::web_view::pixel_bounds(bounds, f64::from(self.view.scale())))
     }
 

@@ -78,6 +78,9 @@ impl<'a> Timeline<'a> {
     fn for_image(image: &'a ImageAsset) -> Option<Self> {
         match image {
             ImageAsset::Embedded(Image::Animated(animation)) => Some(Self::Embedded(animation)),
+            ImageAsset::Embedded(Image::LoadedAnimation(animation)) => {
+                Some(Self::Loaded(animation))
+            }
             ImageAsset::Animated(animation) => Some(Self::Loaded(animation)),
             _ => None,
         }

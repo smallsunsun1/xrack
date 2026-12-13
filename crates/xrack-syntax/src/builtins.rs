@@ -422,6 +422,25 @@ pub fn builtin_element(name: &str) -> Option<&'static str> {
 pub const TABLE_SELECTION_PARTS: [ItemKind; 2] =
     [ItemKind::SelectionStartHandle, ItemKind::SelectionEndHandle];
 
+/// Return the scene node kind and whether it uses application window layout.
+pub fn scene_element(kind: ItemKind) -> (ItemKind, bool) {
+    match kind {
+        ItemKind::ApplicationWindow => (ItemKind::Window, true),
+        ItemKind::StandardTableView => (ItemKind::TableView, false),
+        ItemKind::StandardButton => (ItemKind::Button, false),
+        ItemKind::DayCell
+        | ItemKind::SplitHandle
+        | ItemKind::ComboOption
+        | ItemKind::TumblerOption
+        | ItemKind::PathViewOption => (ItemKind::Rectangle, false),
+        ItemKind::TimePickerPopup
+        | ItemKind::DatePickerPopup
+        | ItemKind::ColorPickerPopup
+        | ItemKind::FontPickerPopup => (ItemKind::Dialog, false),
+        kind => (kind, false),
+    }
+}
+
 pub fn navigation_group(kind: &str) -> bool {
     ItemKind::from_name(kind).is_some_and(ItemKind::is_navigation_group)
 }

@@ -73,12 +73,12 @@ def ios_usage_resources(name, locales):
         targets.append(":" + target)
     return targets
 
-def ios_usage_fragment(name, usage):
-    target = name + "_usage_plist"
+def ios_plist_fragment(name, contents):
+    target = name + "_plist"
     _strings(
         name = target,
-        out = name + "_usage.plist",
-        text = '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s\n</dict></plist>\n' % usage,
+        out = name + ".plist",
+        text = '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s\n</dict></plist>\n' % contents,
     )
     return ":" + target
 
@@ -113,7 +113,7 @@ def resolve_capabilities(capabilities, region, android_permissions):
                     fail("Use consistent locale spelling for %s" % locale)
                 languages[locale.lower()] = locale
             descriptions[plist_key] = entries
-        elif key not in _ANDROID:
+        elif key != "session-state" and key not in _ANDROID:
             fail("Unknown XRack mobile capability %r" % key)
         elif value != True:
             fail("Set %s to True or omit it from capabilities" % key)
@@ -150,6 +150,9 @@ def resolve_capabilities(capabilities, region, android_permissions):
     ])
     if "location" in capabilities:
         ios += "\n    <key>NSLocationDefaultAccuracyReduced</key><true/>"
+    if "session-state" in capabilities:
+        ios += "\n    <key>NSUserActivityTypes</key><array><string>dev.xrack.session-state</string></array>"
+
     # Fill untranslated keys with the fallback so every table is complete.
     localized = {}
     if len(languages) > 1:

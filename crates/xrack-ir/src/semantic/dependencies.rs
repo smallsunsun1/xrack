@@ -907,6 +907,9 @@ fn collect_bindings(
                             if let Some(page) = &navigation.page {
                                 dependencies(page, &path, &mut deps);
                             }
+                            if let Some(argument) = &navigation.argument {
+                                dependencies(argument, &path, &mut deps);
+                            }
                         }
                         ir::Statement::SceneTouch(command) => {
                             for arg in command.input.operands() {

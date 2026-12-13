@@ -146,6 +146,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         super.onResume()
         location.setForeground(true)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        // singleTop can pause and resume for onNewIntent without changing
+        // window focus. The current stack may still have the same Back mode.
+        reconcileSystemBack()
         publishAppearance()
         systemBars?.applyTo(window)
     }
@@ -523,7 +526,10 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
-    private fun mountSystemEvents(token: Long) {
+    private fun mountSystemEvents(token: Long): Boolean {
+        // The native input queue can receive the same Back as the window
+        // dispatcher. Tell the event loop which one owns navigation.
+        val usesSystemBack = Build.VERSION.SDK_INT >= 33 && applicationInfo.targetSdkVersion >= 33
         runOnUiThread {
             if (isDestroyed || token < systemToken) return@runOnUiThread
             systemToken = token
@@ -533,20 +539,30 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             }
             lastAppearance = null
             publishAppearance()
-            if (Build.VERSION.SDK_INT >= 33 && applicationInfo.targetSdkVersion >= 33 && systemBack == null) {
+            if (usesSystemBack && systemBack == null) {
                 systemBack = XRackSystemBack(this) { phase, progress ->
                     systemBackGesture(systemToken, phase, progress)
                 }
+                reconcileSystemBack()
             }
         }
+        return usesSystemBack
     }
 
     private fun syncSystemBack(token: Long, mode: Int) {
         runOnUiThread {
             if (token == systemToken && !isDestroyed) {
                 systemBackMode = mode
-                if (hasWindowFocus()) systemBack?.update(mode)
+                reconcileSystemBack()
             }
+        }
+    }
+
+    private fun reconcileSystemBack(focused: Boolean = hasWindowFocus()) {
+        if (focused && lifecycle.currentState == Lifecycle.State.RESUMED) {
+            systemBack?.update(systemBackMode)
+        } else {
+            systemBack?.suspendBack()
         }
     }
 
@@ -1039,10 +1055,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         if (hasFocus) {
             publishAppearance()
             systemBars?.applyTo(window)
-            systemBack?.update(systemBackMode)
-        } else {
-            systemBack?.suspendBack()
         }
+        reconcileSystemBack(hasFocus)
         if (shareCallback != null && shareFocusChanged(pending, hasFocus)) complete(pending, 0, "")
     }
 

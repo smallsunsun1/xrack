@@ -1580,13 +1580,14 @@ impl ParticlePipelines {
                     );
                     lit.push_str("\n");
                     lit.push_str(include_str!("light_eval.wgsl"));
-                    lit.push_str(&format!("\n@group(0) @binding({PARTICLE_LIGHT_BINDING}) var<uniform> particle_lighting: Lighting;\n"));
+                    lit.push_str(&format!("\n@group(0) @binding({PARTICLE_LIGHT_BINDING}) var<uniform> lighting: Lighting;\n"));
                     lit.push_str(
                         r#"
 fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
-    var irradiance = particle_lighting.ambient.rgb;
-    for (var index = 0u; index < u32(particle_lighting.settings.x); index++) {
-        irradiance += incident_light(particle_lighting.lights[index], world).radiance;
+    var irradiance = lighting.ambient.rgb;
+    let cluster_bits = cluster_mask(world, u32(lighting.settings.x));
+    for (var index = next_light(cluster_bits, 0u, u32(lighting.settings.x)); index < u32(lighting.settings.x); index = next_light(cluster_bits, index + 1u, u32(lighting.settings.x))) {
+        irradiance += incident_light(lighting.lights[index], world).radiance;
     }
     return min(irradiance, vec3<f32>(1000000.0));
 }

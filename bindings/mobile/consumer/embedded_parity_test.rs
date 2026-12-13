@@ -1905,6 +1905,62 @@ fn native_back_preview_is_live_and_cannot_cross_tab_boundaries()
 }
 
 #[test]
+fn native_back_previews_an_earlier_entry_of_the_same_page_without_changing_the_current_binding()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::StackNavigation;
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut interpreted = program.create("BackConsumer")?;
+    let mut generated = BackConsumer::new();
+    let routes = ["home", "details", "details"].map(str::to_owned);
+    let args = ["", "57", "81"].map(str::to_owned);
+    let open = StackNavigation::ResetToWithArguments(&routes, &args);
+    assert!(generated.navigate_stack("navigation", open));
+    assert!(interpreted.navigate_stack("navigation", open)?);
+    generated.set_allow_leave(true);
+    interpreted.set("allow-leave", Value::Bool(true))?;
+    let weak = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 300], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 300], 1.0)?,
+    ];
+    let generated = weak.upgrade().ok_or("missing BackConsumer")?;
+    let previous = Some([0x9c, 0xde, 0xd0, 0xff]);
+    let top = Some([0xf5, 0xe5, 0xce, 0xff]);
+    for (index, view) in views.iter_mut().enumerate() {
+        let check_id = |expected: &str| {
+            if index == 0 {
+                assert_eq!(generated.get_detail_id(), expected);
+            } else {
+                assert_eq!(
+                    interpreted.get("detail-id").unwrap(),
+                    Value::String(expected.into())
+                );
+            }
+        };
+        check_id("81");
+        let initial = view.snapshot()?;
+        assert_eq!(initial.pixel(42, 244), top);
+        for (distance, edge) in [(96.0, 42), (-96.0, 296)] {
+            view.begin_back_gesture();
+            assert!(view.update_back_gesture(distance));
+            let moving = view.snapshot()?;
+            assert_eq!(moving.pixel(edge, 244), previous);
+            assert_eq!(moving.pixel(154, 244), top);
+            check_id("81");
+            view.cancel_back_gesture();
+            assert_eq!(view.snapshot()?.rgba, initial.rgba);
+        }
+        view.begin_back_gesture();
+        assert!(view.update_back_gesture(180.0));
+        view.commit_back_gesture();
+        assert_eq!(view.snapshot()?.pixel(42, 244), previous);
+        check_id("57");
+    }
+    Ok(())
+}
+
+#[test]
 fn native_back_return_keeps_the_release_pixels_and_does_not_pop_after_a_veto()
 -> Result<(), Box<dyn std::error::Error>> {
     let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
@@ -2195,6 +2251,42 @@ fn stack_back_preserves_a_partial_row_across_a_background_insert()
 }
 
 #[test]
+fn mobile_restoration_keeps_arguments_aligned_through_back_and_invalid_restores()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::StackNavigation;
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut interpreted = program.create("RestorationConsumer")?;
+    let mut generated = RestorationConsumer::new();
+    let path = ["home", "history", "details"].map(str::to_owned).to_vec();
+    let expected = ["", "待发", "57"].map(str::to_owned).to_vec();
+    for values in [expected.clone(), vec!["wrong".into()], vec![]] {
+        generated.invoke_restore_entries(path.clone(), values.clone());
+        interpreted.invoke(
+            "restore-entries",
+            &[Value::StringList(path.clone()), Value::StringList(values)],
+        )?;
+        assert_eq!(generated.get_route_arguments(), expected);
+        assert_eq!(
+            interpreted.get("route-arguments")?,
+            Value::StringList(expected.clone())
+        );
+        assert_eq!(generated.get_current_id(), "57");
+        assert_eq!(interpreted.get("current-id")?, Value::String("57".into()));
+    }
+    assert!(generated.navigate_stack("navigation", StackNavigation::Pop));
+    assert!(interpreted.navigate_stack("navigation", StackNavigation::Pop)?);
+    assert_eq!(generated.get_current_id(), "待发");
+    assert_eq!(interpreted.get("current-id")?, Value::String("待发".into()));
+    assert_eq!(generated.get_route_arguments(), ["", "待发"]);
+    assert_eq!(
+        interpreted.get("route-arguments")?,
+        Value::StringList(generated.get_route_arguments())
+    );
+    Ok(())
+}
+
+#[test]
 fn mobile_restoration_keeps_the_predecessor_of_the_same_detail_page()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::StackNavigation;
@@ -2257,7 +2349,13 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     };
     prepare(&mut source);
     prepare(&mut aot_source);
-    let fields = ["draft", "save-count", "orders", "route-path"];
+    let fields = [
+        "draft",
+        "save-count",
+        "orders",
+        "route-path",
+        "route-arguments",
+    ];
     let saved = state::save(&source, &fields)?;
     source.set("draft", Value::String("changed after capture".into()))?;
     source.edit_record_rows("orders", RecordRowEdit::Remove(0))?;
@@ -2267,6 +2365,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     expected.set_save_count(aot_source.get_save_count());
     expected.set_orders(aot_source.get_orders());
     expected.set_route_path(aot_source.get_route_path());
+    expected.set_route_arguments(aot_source.get_route_arguments());
     expected.invoke_restore_navigation();
 
     let mut restored = state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
@@ -2305,6 +2404,8 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
         .stack_snapshot("navigation")
         .ok_or("missing AOT stack")?;
     assert_eq!(stack.routes(), expected_stack.routes());
+    assert_eq!(stack.arguments(), expected_stack.arguments());
+    assert_eq!(stack.arguments(), ["", "42"]);
     assert_eq!(stack.depth(), 2);
     assert_eq!(restored.get("page")?, Value::String("details".into()));
 

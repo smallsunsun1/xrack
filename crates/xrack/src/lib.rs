@@ -1,4 +1,5 @@
 //! Cargo-facing API for XRack applications.
+pub mod ui;
 pub use xrack_assets as assets;
 #[cfg(feature = "interpreter")]
 pub use xrack_interpreter as interpreter;
@@ -23,8 +24,8 @@ pub use xrack_platform_winit::{
 };
 pub use xrack_platform_winit::{
     ApplicationStateStore, ApplicationStateWriter, Desktop, DesktopTray, DesktopWindow,
-    FrameProfileOptions, LocalTask, PresentationProfile, SpawnLocalError, StateWriteOutcome,
-    TaskCancelled, spawn_local,
+    FrameProfileOptions, LocalTask, PresentationProfile, SpawnLocalError, StateWriteConflict,
+    StateWriteOutcome, TaskCancelled, spawn_local,
 };
 pub use xrack_platform_winit::{
     EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view,

@@ -444,7 +444,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private static let restorationHomeLink = "xrack-sdk-restore://home"
     private static let stateKey = "dev.xrack.consumer.screen-state"
     private static let workspaceKey = "dev.xrack.consumer.workspace"
-    private static let savedProperties = ["draft", "save-count", "orders", "route-path", "history-y"]
+    private static let savedProperties = ["draft", "save-count", "orders", "route-path", "route-arguments", "history-y"]
 
     var window: UIWindow?
     private weak var restorationView: XRackView?
@@ -2597,22 +2597,86 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             try writer.stage(nil)
             throw CocoaError(.fileWriteUnknown)
         } catch is XRackError { }
+        let other = XRackStateStore()
+        let changed = Data([0, 42, 255])
+        guard try await store.compareExchange(key, expected: nil, replacement: Data()),
+              try await !other.compareExchange(key, expected: nil, replacement: changed),
+              try await other.compareExchange(key, expected: Data(), replacement: changed),
+              try await !store.compareExchange(key, expected: Data(), replacement: nil),
+              try await store.load(key) == changed,
+              try await store.compareExchange(key, expected: changed, replacement: nil),
+              try await other.load(key) == nil else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            _ = try await store.compareExchange("", expected: nil, replacement: changed)
+            throw CocoaError(.fileWriteUnknown)
+        } catch is XRackError { }
+        var base = Data([7])
+        try await store.save(base, for: key)
+        let guarded = try store.guardedWriter(key, expected: base, intervalMillis: 60_000)
+        defer { guarded.close() }
+        base[0] = 0
+        let obsolete = try guarded.stage(nil)
+        let replacement = try guarded.stage(Data())
+        try guarded.requestFlush()
+        guard try await obsolete.value == .superseded, try await replacement.value == .applied else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let next = try guarded.stage(changed)
+        try guarded.requestFlush()
+        guard try await next.value == .applied, try await other.remove(key) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let stale = try guarded.stage(Data([9]))
+        try guarded.requestFlush()
+        do {
+            _ = try await stale.value
+            throw CocoaError(.fileWriteUnknown)
+        } catch is XRackStateWriteConflict { }
+        try await other.save(changed, for: key)
+        do {
+            _ = try await guarded.stage(nil).value
+            throw CocoaError(.fileWriteUnknown)
+        } catch is XRackStateWriteConflict { }
+        guard try await other.load(key) == changed, try await store.remove(key) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
-    private func queuePreferences(_ snapshot: Data?, for component: XRackComponent) throws {
+    private func queuePreferences(_ snapshot: Data?, for component: XRackComponent,
+                                  store: XRackStateStore, key: String, module: URL, interface: URL) throws {
         guard let stateWriter else { return }
         stateUpdate?.cancel()
         let receipt = try stateWriter.stage(snapshot)
         let message = snapshot == nil ? "Preferences cleared" : "Preferences saved"
+        try component.set("writing", to: .bool(true))
         try component.set("storage-status", to: .string("Updating preferences"))
-        stateUpdate = Task { [weak component] in
+        stateUpdate = Task { [weak self, weak component] in
             do {
-                guard try await receipt.value == .applied, !Task.isCancelled else { return }
-                try component?.set("storage-status", to: .string(message))
+                do {
+                    guard try await receipt.value == .applied, !Task.isCancelled else { return }
+                    try component?.set("conflict", to: .bool(false))
+                    try component?.set("storage-status", to: .string(message))
+                } catch is XRackStateWriteConflict {
+                    let latest = try await store.load(key)
+                    guard let self, let component, !Task.isCancelled else { return }
+                    let peer = try XRackComponent(module: module, interface: interface,
+                        exportedName: "StoredSettingsConsumer", restoring: latest)
+                    try component.set("saved-count", to: peer.value("item-count"))
+                    try component.set("saved-theme", to: peer.value("theme-choice"))
+                    let writer = try store.guardedWriter(key, expected: latest)
+                    self.stateWriter?.close()
+                    self.stateWriter = writer
+                    try component.set("saved-exists", to: .bool(latest != nil))
+                    try component.set("storage-status", to: .string("Preferences changed elsewhere"))
+                    try component.set("conflict", to: .bool(true))
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 try? component?.set("storage-status", to: .string("Update failed: \(error)"))
             }
+            try? component?.set("writing", to: .bool(false))
         }
     }
 
@@ -2628,17 +2692,33 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 }
                 let saved = try await store.load(key)
                 guard let self, let window, !Task.isCancelled else { return }
-                self.stateWriter = try store.writer(key)
+                // Keep the edit pending well past the lifecycle test's timeout.
+                if ProcessInfo.processInfo.arguments.contains("--state-store-hold") {
+                    self.stateWriter = try store.guardedWriter(key, expected: saved, intervalMillis: 60_000)
+                } else {
+                    self.stateWriter = try store.guardedWriter(key, expected: saved)
+                }
                 let component = try XRackComponent(module: module, interface: interface,
                     exportedName: "StoredSettingsConsumer", restoring: saved)
                 if saved != nil { try component.set("storage-status", to: .string("Preferences restored")) }
+                if ProcessInfo.processInfo.arguments.contains("--state-store-peer") {
+                    let peer = try XRackComponent(module: module, interface: interface,
+                        exportedName: "StoredSettingsConsumer", restoring: saved)
+                    try peer.setInt("item-count", to: peer.int("item-count") + 1)
+                    try peer.set("theme-choice", to: .string("light"))
+                    let competing = try peer.saveState(["item-count", "theme-choice"])
+                    guard try await XRackStateStore().compareExchange(key, expected: saved, replacement: competing) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    guard !Task.isCancelled else { return }
+                }
                 try component.on("save-preferences") { [weak self] current, _ in
                     let state = try current.saveState(["item-count", "theme-choice"])
-                    try self?.queuePreferences(state, for: current)
+                    try self?.queuePreferences(state, for: current, store: store, key: key, module: module, interface: interface)
                     return nil
                 }
                 try component.on("clear-preferences") { [weak self] current, _ in
-                    try self?.queuePreferences(nil, for: current)
+                    try self?.queuePreferences(nil, for: current, store: store, key: key, module: module, interface: interface)
                     return nil
                 }
                 window.rootViewController = XRackViewController(component: component)

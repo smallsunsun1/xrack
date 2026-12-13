@@ -6,6 +6,9 @@
 
 template<class T> concept CountWritable = requires(T& ui) { ui.set_count(1); };
 static_assert(!CountWritable<probe::HostProbe>);
+template<class T> concept CanOverrideSelect = requires { &T::on_select; };
+template<class T> concept CanInvokeSelected = requires { &T::invoke_selected; };
+static_assert(!CanOverrideSelect<probe::HostProbe> && !CanInvokeSelected<probe::HostProbe>);
 
 void require(bool condition) {
     if (!condition) throw std::runtime_error("C++ binding test assertion failed");
@@ -30,6 +33,20 @@ void check_calendar_values() {
 
 void check_state_write_failures(std::string_view file) {
     using xrack::detail::bytes;
+    const xrack_bytes empty{nullptr, 0};
+    const xrack_bytes invalid{nullptr, 1};
+    const auto current = bytes("current");
+    const auto key = bytes("state-cas");
+    require(xrack_state_store_compare_exchange(bytes(file), key, nullptr, &current) == -1);
+    if (const char *tmp = std::getenv("TEST_TMPDIR")) {
+        const auto directory = bytes(tmp);
+        require(xrack_state_store_compare_exchange(directory, key, nullptr, &empty) == 1);
+        require(xrack_state_store_compare_exchange(directory, key, nullptr, &current) == 0);
+        require(xrack_state_store_compare_exchange(directory, key, &empty, &current) == 1);
+        require(xrack_state_store_compare_exchange(directory, key, &empty, nullptr) == 0);
+        require(xrack_state_store_compare_exchange(directory, key, &invalid, nullptr) == -1);
+        require(xrack_state_store_compare_exchange(directory, key, &current, nullptr) == 1);
+    }
     // An existing MLIR file cannot be used as a state directory.
     require(xrack_state_writer_new(bytes(file), bytes(""), 0) == nullptr);
     auto writer = xrack_state_writer_new(bytes(file), bytes("prefs"), 60000);
@@ -57,6 +74,21 @@ void check_state_write_failures(std::string_view file) {
     require(replaced.get() == Result{0, ""});
     const auto [code, error] = failed.get();
     require(code == -1 && !error.empty());
+
+    if (const char *tmp = std::getenv("TEST_TMPDIR")) {
+        const auto directory = bytes(tmp);
+        require(xrack_state_writer_new_guarded(directory, key, &invalid, 0) == nullptr);
+        writer = xrack_state_writer_new_guarded(directory, key, nullptr, 0);
+        require(writer != nullptr);
+        require(stage(&empty).get() == Result{1, ""});
+        require(stage(&snapshot).get() == Result{1, ""});
+        require(xrack_state_store_save(directory, key, current) == 0);
+        require(stage(nullptr).get().first == -2);
+        // An already conflicted writer must also reject the next inline stage.
+        require(stage(&snapshot).get().first == -2);
+        xrack_state_writer_drop(writer);
+        require(xrack_state_store_compare_exchange(directory, key, &current, nullptr) == 1);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -66,6 +98,24 @@ int main(int argc, char **argv) {
         check_state_write_failures(argv[1]);
         probe::HostProbe ui(argv[1]);
         probe::SearchRow row{"XRack", {"Shenzhen", {"desktop", "UI"}}, 0.75};
+        xrack::Point3D target{};
+        auto aim = ui.connect_aimed([&](xrack::Point3D point) { target = point; });
+        ui.invoke_aim({1.25, -2.5});
+        require(target.x == 1.25 && target.y == 0 && target.z == -2.5);
+        int total = 0;
+        auto a = ui.connect_selected([&](probe::SearchRow item, int64_t index) {
+            if (item.place.name == row.place.name) total += static_cast<int>(index);
+        });
+        {
+            auto b = ui.connect_selected([&](probe::SearchRow, int64_t) { total += 10; });
+            ui.invoke_select(row, 2);
+            require(total == 12 && b.is_connected());
+        }
+        ui.invoke_select(row, 3);
+        a.disconnect();
+        a.disconnect();
+        ui.invoke_select(row, 5);
+        require(total == 15 && !a.is_connected());
         ui.set_rows({row});
         require(ui.get_count() == 1);
         auto rows = ui.get_rows();

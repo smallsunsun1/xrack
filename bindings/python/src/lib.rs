@@ -122,6 +122,19 @@ impl PyProgram {
     }
 }
 
+#[pyclass(name = "Connection", unsendable)]
+struct PyConnection(xrack_runtime::Connection);
+
+#[pymethods]
+impl PyConnection {
+    fn disconnect(&self) {
+        self.0.disconnect();
+    }
+    fn is_connected(&self) -> bool {
+        self.0.is_connected()
+    }
+}
+
 #[pyclass(name = "Component", unsendable)]
 struct PyComponent {
     instance: ReloadableInstance,
@@ -208,6 +221,40 @@ impl PyComponent {
     fn reset(&self, name: &str) -> PyResult<()> {
         self.writable_type(name)?;
         self.instance.current().reset(name).map_err(runtime_error)
+    }
+
+    fn signals(&self) -> Vec<(String, Vec<String>)> {
+        self.instance
+            .current()
+            .signals()
+            .map(|(name, params)| {
+                (
+                    name.to_owned(),
+                    params.iter().cloned().map(type_name).collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn connect(&self, name: &str, handler_ref: PythonCallback) -> PyResult<PyConnection> {
+        self.instance
+            .connect(name, move |args| {
+                Python::attach(|py| {
+                    let dispatch = || -> PyResult<()> {
+                        let handler = handler_ref.0.bind(py).call0()?;
+                        if !handler.is_none() {
+                            let args = PyTuple::new(py, args.iter().cloned().map(PythonValue))?;
+                            handler.call1(args)?;
+                        }
+                        Ok(())
+                    };
+                    if let Err(error) = dispatch() {
+                        error.write_unraisable(py, Some(handler_ref.0.bind(py)));
+                    }
+                });
+            })
+            .map(PyConnection)
+            .map_err(runtime_error)
     }
 
     fn callback_returns_value(&self, name: &str) -> PyResult<bool> {

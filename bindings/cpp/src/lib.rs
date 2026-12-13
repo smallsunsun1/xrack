@@ -366,6 +366,32 @@ pub unsafe extern "C" fn xrack_check_events(component: *const Handle<Instance>) 
     })
 }
 
+fn host_handler(handler: Handler, context: Rc<Context>) -> xrack_interpreter::Callback {
+    Rc::new(move |args| {
+        let borrowed: Vec<_> = args
+            .iter()
+            .cloned()
+            .map(|value| Handle {
+                owner: thread::current().id(),
+                value,
+            })
+            .collect();
+        let pointers: Vec<_> = borrowed.iter().map(ptr::from_ref).collect();
+        let mut out = ptr::null_mut();
+        let status = handler(context.user, pointers.as_ptr(), pointers.len(), &mut out);
+        let out = if out.is_null() {
+            None
+        } else {
+            Some(unsafe { Box::from_raw(out) }.value)
+        };
+        if status == 0 {
+            Ok(out)
+        } else {
+            Err(ERROR.with_borrow(|message| message.to_string_lossy().into_owned()))
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_on(
     component: *const Handle<Instance>,
@@ -378,36 +404,40 @@ pub unsafe extern "C" fn xrack_on(
     ffi(-1, || {
         let component = unsafe { handle(component)? }.clone();
         component
-            .on(
-                unsafe { text(name)? },
-                Rc::new(move |args| {
-                    let borrowed: Vec<_> = args
-                        .iter()
-                        .cloned()
-                        .map(|value| Handle {
-                            owner: thread::current().id(),
-                            value,
-                        })
-                        .collect();
-                    let pointers: Vec<_> = borrowed.iter().map(ptr::from_ref).collect();
-                    let mut out = ptr::null_mut();
-                    let status = handler(context.user, pointers.as_ptr(), pointers.len(), &mut out);
-                    let out = if out.is_null() {
-                        None
-                    } else {
-                        Some(unsafe { Box::from_raw(out) }.value)
-                    };
-                    if status == 0 {
-                        Ok(out)
-                    } else {
-                        Err(ERROR.with_borrow(|message| message.to_string_lossy().into_owned()))
-                    }
-                }),
-            )
+            .on(unsafe { text(name)? }, host_handler(handler, context))
             .map_err(|e| e.to_string())?;
         Ok(0)
     })
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_connect(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    handler: Handler,
+    user: *mut c_void,
+    release: DropFn,
+) -> *mut Handle<xrack_runtime::Connection> {
+    let context = Rc::new(Context { user, release });
+    ffi(ptr::null_mut(), || {
+        let component = unsafe { handle(component)? }.clone();
+        component
+            .connect_host(unsafe { text(name)? }, host_handler(handler, context))
+            .map(Handle::new)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_connection_active(
+    connection: *const Handle<xrack_runtime::Connection>,
+) -> i32 {
+    ffi(0, || {
+        Ok(i32::from(unsafe { handle(connection)? }.is_connected()))
+    })
+}
+
+drop_handle!(xrack_disconnect, xrack_runtime::Connection);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn xrack_post(job: JobFn, user: *mut c_void, release: DropFn) -> i32 {

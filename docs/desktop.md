@@ -134,7 +134,7 @@ Independent Android and iOS applications can `window.set_system_bars(MobileSyste
 
 ### Mobile session restoration
 
-In a standalone Rust app, register `desktop.on_session_state(save, restore)?` during startup. Both callbacks run on the UI thread. Return `Ok(Some(bytes))` with up to 64 KiB of state, or `Ok(None)` to skip the snapshot. In the restore callback, validate the version and fields before updating the component. Useful fields include a draft, the selected record ID, and the complete `StackView.route-path` so Back returns to the correct page.
+In a standalone Rust app, register `desktop.on_session_state(save, restore)?` during startup. Both callbacks run on the UI thread. Return `Ok(Some(bytes))` with up to 64 KiB of state, or `Ok(None)` to skip the snapshot. In the restore callback, validate the version and fields before updating the component. Save a draft and the matching `StackView.route-path` and `StackView.route-arguments` lists. This lets Back return to the same page with the same record or filter. [Page arguments](controls.md#page-arguments)
 
 Android stores the snapshot in the Activity's saved state. iOS uses the UIKit scene's `NSUserActivity`. Declare `dev.xrack.session-state` in `NSUserActivityTypes` in your iOS `Info.plist`. Returning to a live process keeps the existing component. XRack applies a system snapshot once during startup. Store durable business data separately in application storage. [Session example](../examples/mobile-session/README.md) · [Android saved state](https://developer.android.com/topic/libraries/architecture/saving-states) · [UIKit scene restoration](https://developer.apple.com/documentation/uikit/uiscenesession/staterestorationactivity)
 
@@ -143,6 +143,54 @@ When an app registers session restoration, launch URLs and document requests wai
 ### Recovering edits across cold launches
 
 On Android and iOS, `desktop.application_state_store()?` opens a private directory for snapshots that should survive a fresh launch. The synchronous `load`, `save` and `remove` methods take a key of 1 to 96 UTF-8 bytes. Perform these operations off the UI thread. Use one shared `ApplicationStateWriter` per frequently updated key to order writes and removals.
+
+When two editors can change the same record, keep the bytes loaded when editing began. Pass them to `compare_exchange_async` on save. This runs the comparison and conditional update off the UI thread. A worker can also call `compare_exchange(key, expected.as_deref(), replacement.as_deref())` directly.
+
+```rust
+let key = "profile/name";
+let base = store.load_async(key).await?;
+// Keep base alongside the draft for the entire edit.
+let next = draft.as_bytes().to_vec();
+if store.compare_exchange_async(key, base, Some(next.clone())).await? {
+    // Remember Some(next) as the base for another edit.
+} else {
+    let latest = store.load_async(key).await?;
+    // Keep the draft and show latest. Retry only against the value reviewed.
+}
+```
+
+`None` as the expected value requires a missing key. `None` as the replacement requests deletion. An empty byte vector is present. Matching bytes return `true`, including a no-op. Different bytes return `false` and leave storage intact. I/O failures return an error. Comparing bytes cannot detect a change followed by a return to the same value. Include a revision in the payload if that distinction matters.
+
+All participating editors must check the value they loaded. A plain `save`, `remove` or `writer` still commits unconditionally and can replace a later edit. The store coordinates commits through a stable lock file in its private directory. Direct filesystem writes bypass this coordination. See the [profile template](../tools/mobile/templates/profile.rs.in) for a complete conflict flow.
+
+#### Autosave with more than one editor
+
+Create a guarded writer for each editor from the same bytes used to populate its form. An absent key and an empty file are distinct. Keep the writer for the entire editing session. Stage the change inside the edit handler, before scheduling the task that awaits its receipt.
+
+```rust
+use std::time::Duration;
+use xrack::{StateWriteConflict, StateWriteOutcome};
+
+let key = "draft-v1";
+let initial = store.load_async(key).await?;
+// Initialize the editor from initial before passing it to the writer.
+let writer = store.guarded_writer(key, initial, Duration::from_millis(300))?;
+let receipt = writer.stage(Some(draft.into_bytes()));
+match receipt.await {
+    Ok(StateWriteOutcome::Applied) => { /* Update the saved indicator. */ }
+    Ok(StateWriteOutcome::Superseded) => { /* A newer edit is queued. */ }
+    Err(error) if StateWriteConflict::is(&error) => {
+        let latest = store.load_async(key).await?;
+        // Keep the local draft and show latest for review.
+        // Start a fresh guarded writer against the reviewed bytes.
+    }
+    Err(error) => return Err(error),
+}
+```
+
+The worker advances its expected value only after publication. A conflict retires that writer. Pending edits and future stages report a conflict even if the file changes back. Cancellation of a receipt does not cancel a write. Encoding and filesystem errors leave the previous baseline in place for a retry. To keep local changes after a conflict, submit them to a fresh guarded writer using the bytes the user just reviewed. Another concurrent change will prompt again. To use the saved version, replace the form contents without writing.
+
+#### Batch writes with a single owner
 
 ```rust
 let writer = store.writer("draft-v1", std::time::Duration::from_millis(300))?;
@@ -201,9 +249,11 @@ Create an observation with `window.observe_permission(permission)?` and await `u
 
 For a standalone project, declare [mobile capabilities](mobile.md#declare-mobile-capabilities) in the Bazel build. The `camera` and `microphone` entries generate Android's `CAMERA` and `RECORD_AUDIO` permissions and Apple's `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`. An embedded SDK host declares access in its own manifest or Info.plist. [Permission example](../examples/mobile-permissions/README.md)
 
-Use the `Desktop::on_open_url` registration link entry in the same start-up closed package. The links that are sent to the system when it is created for application and the links that are opened in operation are given to the same callback. XRack passes URLs to business code, and the page selection is determined by the business code according to the protocol and path allowed. Pocket Tasks opens comments with `xrack-pocket://notes` and returns the task page with `xrack-pocket://tasks`.
+## Receive links on Android and iOS
 
-Android uses `XRackActivity` as links statements `VIEW`, `DEFAULT` and `BROWSABLE` on the Activity of Manifest. Single window application `singleTop` to pass the new entrance to the existing Activity on the top of the stack. iOS merges XRack 's `SceneInfo.plist` to the App 's Info. list and declares a custom protocol by `CFBundleURLTypes`. The HTTPS link uses the system configured Android App Links or iOS Universal Links. [Android Deep Links](https://developer.android.com/guide/navigation/design/deep-link) · [iOS Universal Links](https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app)
+Register `Desktop::on_open_url` during setup. It delivers both launch URLs and links opened while the app is running. A standalone Bazel application can [declare routes once](mobile.md#open-a-page-from-a-link) and match them in Rust with `app_links::parse`. The [Orders example](../examples/mobile-quick-actions/README.md) shows a custom scheme with an order ID, a decoded query parameter and an inbox route.
+
+For a custom Android manifest, add `VIEW`, `DEFAULT` and `BROWSABLE` to the activity's intent filters. With `singleTop`, a new link to the activity at the top of the stack arrives through `onNewIntent`. On iOS, register custom schemes under `CFBundleURLTypes`. HTTPS links also require website association. [Android deep links](https://developer.android.com/training/app-links/create-deeplinks) · [Apple custom URL schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
 
 ### App icon shortcuts
 

@@ -338,6 +338,37 @@ class DeviceTest(TestCase):
             self.assertFalse((tmp / ".xrack-await-frame").exists())
             self.assertEqual(image.read_bytes(), b"prior")
 
+    def test_simulator_capture_handles_both_display_layouts(self) -> None:
+        for primary in (True, False):
+            with self.subTest(primary=primary), tempfile.TemporaryDirectory() as root:
+                image = Path(root) / "capture.png"
+
+                def capture(*args: str) -> str:
+                    if not primary and "--display=primary" in args:
+                        raise RunError("Device does not have a 'primary' display port")
+                    Path(args[-1]).write_bytes(b"\x89PNG\r\n\x1a\nframe")
+                    return ""
+
+                with (
+                    patch("run_app.time.sleep"),
+                    patch("run_app.command", side_effect=capture) as run,
+                ):
+                    Apple("SIM", False, True).capture(image)
+                self.assertEqual(run.call_count, 1 if primary else 2)
+                self.assertIn("--display=primary", run.call_args_list[0].args)
+                self.assertEqual(image.read_bytes(), b"\x89PNG\r\n\x1a\nframe")
+
+    def test_capture_preserves_unrelated_simulator_errors(self) -> None:
+        with (
+            patch("run_app.time.sleep"),
+            patch(
+                "run_app.command", side_effect=RunError("Simulator disconnected")
+            ) as run,
+        ):
+            with self.assertRaisesRegex(RunError, "disconnected"):
+                Apple("SIM", False, True).capture(Path("unused.png"))
+        self.assertEqual(run.call_count, 1)
+
     def test_preserve_previous_capture_when_command_returns_invalid_data(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             image = Path(root) / "capture.png"

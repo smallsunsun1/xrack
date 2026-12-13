@@ -37,6 +37,73 @@ fn preferences_save_and_clear_are_delivered_in_source_order()
     Ok(())
 }
 
+#[test]
+fn auto_save_keeps_both_versions_until_the_user_chooses() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::{cell::Cell, rc::Rc};
+    fn check<C: Component>(page: C, writes: &Cell<usize>, conflict: impl Fn(&mut C, bool)) {
+        let mut ui = UiDriver::headless(page, Size::new(390.0, 700.0));
+        ui.click("autosave");
+        ui.click("edit");
+        assert_eq!(writes.get(), 1);
+        ui.update(|page| conflict(page, true));
+        assert_eq!(ui.node("count").text("text"), Some("Preferences count: 11"));
+        assert_eq!(ui.node("saved").text("text"), Some("On device: 8 / light"));
+        assert!(ui.try_click("edit").is_err());
+        assert!(ui.try_click("forget").is_err());
+        assert!(ui.try_click("keep-mine").is_err());
+        assert!(ui.try_click("use-device").is_err());
+        ui.update(|page| conflict(page, false));
+        ui.click("use-device");
+        assert_eq!(writes.get(), 1);
+        assert_eq!(ui.node("count").text("text"), Some("Preferences count: 8"));
+        assert_eq!(
+            ui.node("theme").text("text"),
+            Some("Preferences theme: light")
+        );
+        ui.click("edit");
+        assert_eq!(writes.get(), 2);
+        ui.update(|page| conflict(page, false));
+        ui.click("keep-mine");
+        assert_eq!(writes.replace(0), 3);
+        assert_eq!(ui.node("count").text("text"), Some("Preferences count: 12"));
+        assert_eq!(
+            ui.node("theme").text("text"),
+            Some("Preferences theme: dark")
+        );
+    }
+    let writes = Rc::new(Cell::new(0));
+    let mut page = StoredSettingsConsumer::new();
+    let counter = writes.clone();
+    page.on_save_preferences(move || counter.set(counter.get() + 1));
+    check(page, &writes, |page, busy| {
+        page.set_saved_count(8);
+        page.set_saved_theme("light".into());
+        page.set_saved_exists(true);
+        page.set_conflict(true);
+        page.set_writing(busy);
+    });
+    let compiled = xrack_compiler::compile(include_str!("consumer.xr"), "consumer.xr")?;
+    let page = load_mlir(&compiled.mlir)?.create("StoredSettingsConsumer")?;
+    let counter = writes.clone();
+    page.on(
+        "save-preferences",
+        Rc::new(move |_| {
+            counter.set(counter.get() + 1);
+            Ok(None)
+        }),
+    )?;
+    check(page, &writes, |page, busy| {
+        page.set("saved-count", HostValue::Int(8)).unwrap();
+        page.set("saved-theme", HostValue::String("light".into()))
+            .unwrap();
+        page.set("saved-exists", HostValue::Bool(true)).unwrap();
+        page.set("conflict", HostValue::Bool(true)).unwrap();
+        page.set("writing", HostValue::Bool(busy)).unwrap();
+    });
+    Ok(())
+}
+
 fn check_host_update<C: Component>(component: C, update: impl FnOnce(&mut C)) {
     let mut ui = UiDriver::headless(component, Size::new(340.0, 210.0));
     assert_eq!(ui.node("counter").text("text"), Some("XRack count: 0"));

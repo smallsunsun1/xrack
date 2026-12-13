@@ -1,18 +1,28 @@
 use app_ui::App;
-use std::time::Duration;
-use xrack_platform_winit::{Desktop, StateWriteOutcome, spawn_local};
+use xrack_platform_winit::{ApplicationStateStore, Desktop, spawn_local};
 
 xrack_platform_winit::mobile_main!(setup);
 
 const NAME: &str = "profile/name";
 
+async fn load_name(store: &ApplicationStateStore) -> std::io::Result<Option<String>> {
+    store
+        .load_async(NAME)
+        .await?
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(std::io::Error::other)
+}
+
+fn remember(page: &mut App, value: Option<String>) {
+    page.set_saved_exists(value.is_some());
+    page.set_saved_name(value.unwrap_or_default());
+}
+
 fn setup(desktop: &Desktop) -> Result<(), String> {
     #[cfg(feature = "xrack-mobile-live")]
     xrack_preview::initialize(desktop.application_cache_dir()?)?;
     let store = desktop.application_state_store()?;
-    let writer = store
-        .writer(NAME, Duration::ZERO)
-        .map_err(|e| e.to_string())?;
     #[cfg(feature = "xrack-mobile-live")]
     let page = App::try_new()?;
     #[cfg(not(feature = "xrack-mobile-live"))]
@@ -22,25 +32,25 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let mut page = weak.upgrade().ok_or("Profile window closed")?;
 
     let loading = weak.clone();
+    let reader = store.clone();
     page.on_load_profile(move || {
         let Some(mut page) = loading.upgrade() else {
             return;
         };
         page.set_busy(true);
         page.set_status("Loading profile".into());
-        let store = store.clone();
+        let store = reader.clone();
         let owner = loading.clone();
         if spawn_local(async move {
-            let saved = store.load_async(NAME).await.and_then(|data| {
-                String::from_utf8(data.unwrap_or_default()).map_err(std::io::Error::other)
-            });
+            let saved = load_name(&store).await;
             let Some(mut page) = owner.upgrade() else {
                 return;
             };
             page.set_load_failed(saved.is_err());
             match saved {
                 Ok(name) => {
-                    page.set_display_name(name);
+                    remember(&mut page, name);
+                    page.set_display_name(page.get_saved_name());
                     page.set_status("On this device".into());
                 }
                 Err(_) => page.set_status("Could not load profile".into()),
@@ -61,22 +71,41 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
         };
         page.set_busy(true);
         page.set_status("Saving profile".into());
-        let saved = writer.stage(Some(name.into_bytes()));
+        let expected = page
+            .get_saved_exists()
+            .then(|| page.get_saved_name().into_bytes());
+        let store = store.clone();
         let owner = weak.clone();
         if spawn_local(async move {
-            let applied = matches!(saved.await, Ok(StateWriteOutcome::Applied));
+            let result = match store
+                .compare_exchange_async(NAME, expected, Some(name.as_bytes().to_vec()))
+                .await
+            {
+                Ok(true) => Ok((true, Some(name))),
+                // Show the conflicting value. A later retry must still match
+                // this exact version, even if another editor saves again.
+                Ok(false) => load_name(&store).await.map(|latest| (false, latest)),
+                Err(error) => Err(error),
+            };
             let Some(mut page) = owner.upgrade() else {
                 return;
             };
-            page.set_save_failed(!applied);
-            page.set_status(
-                if applied {
-                    "Profile saved"
-                } else {
-                    "Could not save profile"
+            page.set_save_failed(result.is_err());
+            match result {
+                Ok((applied, latest)) => {
+                    remember(&mut page, latest);
+                    page.set_conflict(!applied);
+                    page.set_status(
+                        if applied {
+                            "Profile saved"
+                        } else {
+                            "Profile changed elsewhere"
+                        }
+                        .into(),
+                    );
                 }
-                .into(),
-            );
+                Err(_) => page.set_status("Could not save profile".into()),
+            }
             page.set_busy(false);
         })
         .is_err()

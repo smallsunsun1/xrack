@@ -13,6 +13,25 @@ fn raw(source: &str, filename: &str) -> Module {
     module
 }
 
+#[test]
+fn bundle_path_mapping_preserves_nested_source_locations() {
+    let source = raw("export component App inherits Window {}", "staging/main.xr")
+        .to_mlir()
+        .replace(
+            r#"loc("staging/main.xr":1:1)"#,
+            r#"loc(fused<"origin">["Panel"("staging/card.xr":3:5 to 4:7), callsite("staging/main.xr":1:1 at "sdk.xr":6:3)])"#,
+        );
+    let module = Module::parse(&source).unwrap();
+    let before = module.to_mlir();
+    assert!(before.contains("origin") && before.contains("callsite"));
+    let mapped = module
+        .map_source_filenames(|file| file.trim_start_matches("staging/").to_owned())
+        .unwrap();
+    assert_eq!(mapped.to_mlir(), before.replace("staging/", ""));
+    let op = mapped.operations().next().unwrap();
+    assert_eq!(op.source_location(), Some(("card.xr", 3, 5)));
+}
+
 fn member<'m>(parent: OperationRef<'m>, kind: &str, name: &str) -> OperationRef<'m> {
     parent
         .children()

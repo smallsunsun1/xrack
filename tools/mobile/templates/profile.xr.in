@@ -13,8 +13,11 @@ export component App inherits Window {
     in-out property <string> draft: "";
     in property <bool> busy: false;
     in property <bool> load-failed: false;
-    in property <bool> save-failed: false;
-    in property <string> status: "On this device";
+    in-out property <bool> save-failed: false;
+    in-out property <string> status: "On this device";
+    in property <bool> saved-exists: false;
+    in property <string> saved-name: "";
+    in-out property <bool> conflict: false;
     out property <string> page <- navigation.current-page;
     out property <bool> confirming: false;
     out property <bool> keyboard-shown <- root.keyboard-visible;
@@ -40,7 +43,7 @@ export component App inherits Window {
             Rectangle {
                 anchor-center-in: parent;
                 width <- root.panel-width;
-                height <- root.compact ? 148px : 252px;
+                height <- root.conflict ? (root.compact ? 168px : 296px) : (root.compact ? 148px : 252px);
                 border-radius: 24px;
                 background <- root.surface;
                 VerticalLayout {
@@ -56,15 +59,46 @@ export component App inherits Window {
                         overflow: elide;
                     }
                     summary := Label {
-                        text <- root.display-name == "" ? "Your profile" : root.display-name;
+                        text <- root.conflict ? "Your draft: " + root.draft : (root.display-name == "" ? "Your profile" : root.display-name);
                         color <- root.ink;
-                        font-size <- root.compact ? 22px : 32px;
+                        font-size <- root.conflict ? 19px : (root.compact ? 22px : 32px);
                         font-weight: 700;
                         overflow: elide;
                         vertical-stretch: 1;
                     }
                     storage := Label { text <- root.status; color <- root.muted; }
+                    saved := Label {
+                        visible <- root.conflict;
+                        text <- root.saved-exists ? "On device: " + root.saved-name : "Profile deleted on device";
+                        color <- root.ink;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        visible <- root.conflict;
+                        spacing: 8px;
+                        height: 48px;
+                        use-device := Button {
+                            text: "Use device";
+                            primary: false;
+                            horizontal-stretch: 1;
+                            enabled <- !root.busy;
+                            clicked => {
+                                root.display-name = root.saved-name;
+                                root.draft = root.saved-name;
+                                root.conflict = false;
+                                root.save-failed = false;
+                                root.status = "On this device";
+                            }
+                        }
+                        keep-mine := Button {
+                            text: "Keep mine";
+                            horizontal-stretch: 1;
+                            enabled <- !root.busy;
+                            clicked => { root.persist(root.draft); }
+                        }
+                    }
                     edit := Button {
+                        visible <- !root.conflict;
                         height: 48px;
                         enabled <- !root.busy;
                         text <- root.load-failed ? "Retry loading" : root.save-failed ? "Retry saving" : "Edit profile";

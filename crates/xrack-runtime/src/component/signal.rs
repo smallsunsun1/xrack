@@ -44,6 +44,55 @@ impl Drop for Connection {
     }
 }
 
+/// Weak identity for one scene or one use of a pooled entity. It is safe to
+/// send this to a worker. Check it on the UI thread before committing a result.
+#[derive(Clone)]
+pub struct SceneToken(std::sync::Weak<()>);
+
+impl SceneToken {
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+/// Owns the subscriptions and resource leases for one scene or actor. Fields
+/// drop in declaration order so stale work is invalidated before unmount.
+#[derive(Default)]
+pub struct SceneScope {
+    lifetime: std::sync::Arc<()>,
+    connections: Vec<Connection>,
+    leases: Vec<Box<dyn std::any::Any>>,
+}
+
+impl SceneScope {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn token(&self) -> SceneToken {
+        SceneToken(std::sync::Arc::downgrade(&self.lifetime))
+    }
+
+    /// Retain an RAII resource (for example an asset lease or a timer guard).
+    pub fn retain<T: 'static>(&mut self, lease: T) {
+        self.leases.push(Box::new(lease));
+    }
+
+    pub fn keep(&mut self, connection: Connection) {
+        self.connections.push(connection);
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.connections.iter().filter(|c| c.is_connected()).count()
+    }
+
+    pub fn clear(&mut self) {
+        self.lifetime = std::sync::Arc::new(());
+        self.connections.clear();
+        self.leases.clear();
+    }
+}
+
 type Alive = Rc<dyn Fn() -> bool>;
 type Slot<T> = Box<dyn Fn(&T)>;
 
@@ -283,6 +332,56 @@ impl<T: 'static> SignalReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_reset_invalidates_work_before_releasing_resources() {
+        struct Guard(SceneToken, Rc<Cell<bool>>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.1.set(!self.0.is_alive());
+            }
+        }
+        let mut scene = SceneScope::new();
+        let dropped = Rc::new(Cell::new(false));
+        let old = scene.token();
+        scene.retain(Guard(old.clone(), dropped.clone()));
+        scene.clear();
+        assert!(dropped.get() && !old.is_alive());
+        let fresh = scene.token();
+        assert!(fresh.is_alive());
+        drop(scene);
+        assert!(!fresh.is_alive());
+    }
+
+    #[test]
+    fn clearing_a_scene_skips_its_later_slots_and_does_not_capture_reused_entities() {
+        let source = Signal::<i32>::new();
+        let group = Rc::new(RefCell::new(SceneScope::new()));
+        let calls = Rc::new(Cell::new(0));
+        let before = group.clone();
+        let _despawn = source.receiver().connect(move |id| {
+            if *id == 1 {
+                before.borrow_mut().clear();
+            }
+        });
+        for _ in 0..2 {
+            let hits = calls.clone();
+            group
+                .borrow_mut()
+                .keep(source.receiver().connect(move |_| hits.set(hits.get() + 1)));
+        }
+        assert_eq!(group.borrow().active_count(), 2);
+        source.emit(&1).unwrap();
+        assert_eq!(calls.get(), 0);
+        let hits = calls.clone();
+        group
+            .borrow_mut()
+            .keep(source.receiver().connect(move |_| hits.set(hits.get() + 1)));
+        source.emit(&2).unwrap();
+        assert_eq!(calls.get(), 1);
+        group.borrow_mut().clear();
+        assert_eq!(source.listener_count(), 1);
+    }
 
     #[test]
     fn changes_during_delivery_use_registration_order_and_live_membership() {

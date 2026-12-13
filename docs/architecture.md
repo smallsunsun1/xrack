@@ -69,7 +69,7 @@ Timers, animation pictures, media and raw dialogue boxes are registered and publ
 
 The native window, embedded view, editor preview, and headless `UiDriver` each own a `WindowSession`. The host publishes logical geometry before rendering so bindings see the new content size immediately. The session applies insets and layout direction, tracks typography changes, and prepares a matched scene and layout through `FrameCache`. Hosts supply their own clocks and text metrics. They reconcile input before publishing observations and synchronizing timer registrations from the presented frame.
 
-Generated bindings check the public interface before using an instance. Live reload compares the active component and the records and enum payloads reachable from its public members. Read-only model handles preserve row keys and notifications. Rows exposed to the host also restrict write access to nested models.
+Generated Rust Live bindings retain the compiled host interface for the lifetime of the session. Both startup and reload check the active component's required properties, callback and signal signatures, and reachable record and enum payloads. Additional UI properties can change between saves. Their values carry forward only when the name, write access and full type still match. A standalone `ReloadableInstance::new` keeps the exact active-component check. The full interface check used by native SDK bindings remains strict. Read-only model handles preserve row keys and notifications. Rows exposed to the host also restrict write access to nested models.
 
 ## MLIR pipeline
 

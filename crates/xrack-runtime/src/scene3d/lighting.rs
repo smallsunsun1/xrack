@@ -8,7 +8,7 @@ use crate::{
 use nalgebra::{UnitQuaternion, Vector3};
 use std::sync::Arc;
 
-pub const MAX_SCENE_LIGHTS: usize = 16;
+pub const MAX_SCENE_LIGHTS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneLight {

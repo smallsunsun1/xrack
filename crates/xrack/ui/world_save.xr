@@ -1,4 +1,4 @@
-import { WorldSnapshot, WorldItem, WorldLifetime, WorldPlacement } from "game_world.xr";
+import { WorldSnapshot, WorldSavedMotion, WorldMotorTarget, WorldItem, WorldLifetime, WorldPlacement } from "game_world.xr";
 import { GameSpawnPose } from "spawn_pool.xr";
 import { GameSaveCodec, GameSaveSection } from "game_save.xr";
 
@@ -13,7 +13,8 @@ export component GameWorldCodec inherits Rectangle {
     public function encode(snapshot: WorldSnapshot) -> [string] {
         if snapshot.world == "" || snapshot.room == "" { return root.missing.tokens; }
         let mut parts: [GameSaveSection] = [
-            GameSaveSection { id: "world", tokens: ["xrack-world-1", snapshot.world, snapshot.room, "" + Model.count(snapshot.spawned)] },
+            GameSaveSection { id: "world", tokens: ["xrack-world-4", snapshot.world, snapshot.room,
+                "" + Model.count(snapshot.spawned), "" + Model.count(snapshot.motions), "" + Model.count(snapshot.targets)] },
         ];
         for row[i] in snapshot.spawned {
             let lifetime = match row.lifetime { World => "world", Room => "room", Visit => "visit" };
@@ -26,6 +27,15 @@ export component GameWorldCodec inherits Rectangle {
                 Strings.format("{}", p.orientation.z), Strings.format("{}", p.orientation.w),
             ] });
         }
+        for m[i] in snapshot.motions {
+            Model.append(parts,GameSaveSection {id:"motion/" + i,tokens:[
+                m.id, Strings.format("{}",m.velocity.x), Strings.format("{}",m.velocity.y), Strings.format("{}",m.velocity.z),
+                Strings.format("{}",m.angular-velocity.x), Strings.format("{}",m.angular-velocity.y), Strings.format("{}",m.angular-velocity.z)
+            ]});
+        }
+        for t[i] in snapshot.targets {
+            Model.append(parts, GameSaveSection {id:"motor/" + i, tokens:[t.id,Strings.format("{}",t.target)]});
+        }
         for row[i] in snapshot.items {
             let lifetime = match row.lifetime { World => "world", Room => "room", Visit => "visit" };
             let p = row.pose;
@@ -37,6 +47,14 @@ export component GameWorldCodec inherits Rectangle {
                 Strings.format("{}", p.orientation.x), Strings.format("{}", p.orientation.y),
                 Strings.format("{}", p.orientation.z), Strings.format("{}", p.orientation.w),
             ];
+            if row.parent < 0 {
+                Model.append(fields, Strings.format("{}", row.rotation.x));
+                Model.append(fields, Strings.format("{}", row.rotation.y));
+                Model.append(fields, Strings.format("{}", row.rotation.z));
+                Model.append(fields, Strings.format("{}", row.scale.x));
+                Model.append(fields, Strings.format("{}", row.scale.y));
+                Model.append(fields, Strings.format("{}", row.scale.z));
+            }
             for token in row.data { Model.append(fields, token); }
             Model.append(parts, GameSaveSection { id: "part/" + i, tokens: fields });
         }
@@ -50,18 +68,45 @@ export component GameWorldCodec inherits Rectangle {
     public function decode(tokens: [string]) -> WorldSnapshot {
         let archive = codec.decode(tokens);
         let header = Model.at(archive.sections, 0, root.missing);
-        if !archive.valid || header.id != "world" || Model.count(header.tokens) != 4
-            || Model.at(header.tokens, 0, "") != "xrack-world-1" { return root.invalid; }
+        let schema = Model.at(header.tokens, 0, "");
+        let motors = schema == "xrack-world-4";
+        let motion = motors || schema == "xrack-world-3";
+        if !archive.valid || header.id != "world" || Model.count(header.tokens) != (motors ? 6 : motion ? 5 : 4)
+            || (!motion && schema != "xrack-world-1" && schema != "xrack-world-2") { return root.invalid; }
+        let moving = motion ? Strings.to-int(Model.at(header.tokens,4,""),-1) : 0;
+        if moving < 0 || moving > (Model.count(archive.sections)-1)/2 { return root.invalid; }
+        let count-targets = motors ? Strings.to-int(Model.at(header.tokens,5,""),-1) : 0;
+        if count-targets < 0 || count-targets > Model.count(archive.sections) - 1 { return root.invalid; }
+        let mut targets: [WorldMotorTarget] = [];
+        let mut motions: [WorldSavedMotion] = [];
+        let mut anchor = -1;
         let count = Strings.to-int(Model.at(header.tokens, 3, ""), -1);
         if count < 0 || count > (Model.count(archive.sections) - 1) / 2 { return root.invalid; }
+        if count + moving + count-targets >= Model.count(archive.sections) { return root.invalid; }
         let mut spawned: [WorldPlacement] = [];
         let mut items: [WorldItem] = [];
         for section[i] in archive.sections {
             if i == 0 { continue; }
             let f = section.tokens;
+            if i > count && i <= count + moving {
+                if section.id != "motion/" + (i - count - 1) || Model.count(f) != 7 { return root.invalid; }
+                for n in 6 {
+                    if !Strings.is-float(Model.at(f,n+1,"")) || !Math.is-finite(root.scalar(f,n+1)) { return root.invalid; }
+                }
+                Model.append(motions,WorldSavedMotion {id:Model.at(f,0,""),
+                    velocity:Vector3D.new(root.scalar(f,1),root.scalar(f,2),root.scalar(f,3)),
+                    angular-velocity:Vector3D.new(root.scalar(f,4),root.scalar(f,5),root.scalar(f,6))});
+                continue;
+            }
+            if i > count + moving && i <= count + moving + count-targets {
+                if section.id != "motor/" + (i - count - moving - 1) || Model.count(f) != 2
+                    || !Strings.is-float(Model.at(f,1,"")) || !Math.is-finite(root.scalar(f,1)) { return root.invalid; }
+                Model.append(targets,WorldMotorTarget {id:Model.at(f,0,""),target:root.scalar(f,1)});
+                continue;
+            }
             let dynamic = i <= count;
             if dynamic ? section.id != "spawn/" + (i - 1) || Model.count(f) != 13
-                : section.id != "part/" + (i - 1 - count) || Model.count(f) < 18 { return root.invalid; }
+                : section.id != "part/" + (i - 1 - count - moving - count-targets) || Model.count(f) < 18 { return root.invalid; }
             let offset = dynamic ? 4 : 9;
             let mode = Model.at(f, dynamic ? 3 : 5, "");
             if mode != "world" && mode != "room" && mode != "visit" { return root.invalid; }
@@ -91,14 +136,28 @@ export component GameWorldCodec inherits Rectangle {
             let removed = Model.at(f, 7, "");
             let counter = Model.at(f, 8, "");
             if !Strings.is-int(parent) || !Strings.is-int(counter) || (removed != "0" && removed != "1") { return root.invalid; }
+            let first = Strings.to-int(parent,-1) == -1;
+            if first { anchor = Model.count(items); }
+            let extended = first && schema != "xrack-world-1";
+            let begin = extended ? 24 : 18;
+            if Model.count(f) < begin { return root.invalid; }
+            if extended {
+                for n in 6 {
+                    let v = root.scalar(f, n + 18);
+                    if !Strings.is-float(Model.at(f, n + 18, "")) || !Math.is-finite(v)
+                        || (n >= 3 && (v < 0.01 || v > 100)) { return root.invalid; }
+                }
+            }
             let mut data: [string] = [];
-            for n in Model.count(f) - 18 { Model.append(data, Model.at(f, n + 18, "")); }
+            for n in Model.count(f) - begin { Model.append(data, Model.at(f, n + begin, "")); }
             Model.append(items, WorldItem {
                 id: Model.at(f,0,""), prefab: Model.at(f,1,""), part: Model.at(f,2,""), kind: Model.at(f,3,""),
-                parent: Strings.to-int(parent,-1), lifetime: life,
+                parent: Strings.to-int(parent,-1), lifetime: life, anchor: anchor,
+                rotation: extended ? Vector3D.new(root.scalar(f,18),root.scalar(f,19),root.scalar(f,20)) : Vector3D.new(0,0,0),
+                scale: extended ? Vector3D.new(root.scalar(f,21),root.scalar(f,22),root.scalar(f,23)) : Vector3D.new(1,1,1),
                 room: Model.at(f,6,""), removed: removed == "1", value: Strings.to-int(counter,0), data: data, pose: pose,
             });
         }
-        WorldSnapshot { world: Model.at(header.tokens,1,""), room: Model.at(header.tokens,2,""), items: items, spawned: spawned }
+        WorldSnapshot { world: Model.at(header.tokens,1,""), room: Model.at(header.tokens,2,""), items: items, spawned: spawned, motions:motions, targets:targets }
     }
 }

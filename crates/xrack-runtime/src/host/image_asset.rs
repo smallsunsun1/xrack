@@ -28,6 +28,10 @@ impl PartialEq for ImageAsset {
             | (Self::Animated(loaded), Self::Embedded(Image::Animated(embedded))) => {
                 embedded.matches_loaded(loaded)
             }
+            (Self::Embedded(Image::LoadedAnimation(embedded)), Self::Animated(loaded))
+            | (Self::Animated(loaded), Self::Embedded(Image::LoadedAnimation(embedded))) => {
+                embedded == loaded.as_ref()
+            }
             (Self::Loaded(_), Self::Embedded(_)) | (Self::Embedded(_), Self::Loaded(_)) => {
                 let (Some(left), Some(right)) = (self.pixels(), other.pixels()) else {
                     return false;
@@ -56,7 +60,33 @@ impl From<Image> for ImageAsset {
     fn from(image: Image) -> Self {
         match image {
             Image::Loaded(image) => Self::Loaded(image),
+            Image::LoadedAnimation(animation) => Self::Animated(Rc::new(animation)),
             embedded => Self::Embedded(embedded),
+        }
+    }
+}
+
+impl From<ImageAsset> for Image {
+    fn from(asset: ImageAsset) -> Self {
+        match asset {
+            ImageAsset::Embedded(image) => image,
+            ImageAsset::Loaded(image) => Self::Loaded(image),
+            ImageAsset::Animated(animation) => {
+                Self::LoadedAnimation(Rc::unwrap_or_clone(animation))
+            }
+        }
+    }
+}
+
+impl crate::Value {
+    /// Return a typed Rust image for host inputs and file-backed UI assets.
+    /// A loaded animation retains its complete timeline across the boundary.
+    #[doc(hidden)]
+    pub fn host_image(&self) -> Option<Image> {
+        match self {
+            Self::Image(image) => Some(image.clone()),
+            Self::ImageAsset(asset) => Some(asset.clone().into()),
+            _ => None,
         }
     }
 }
@@ -270,10 +300,10 @@ impl fmt::Debug for LoadedImage {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedAnimation {
     pub(crate) size: [u32; 2],
-    pub(crate) frames: Vec<(u32, LoadedImage)>,
+    pub(crate) frames: Arc<[(u32, LoadedImage)]>,
     pub(crate) plays: u32,
 }
 

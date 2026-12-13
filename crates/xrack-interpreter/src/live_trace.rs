@@ -60,6 +60,7 @@ impl Trace {
         function: &Function,
         call_site: Option<&Source>,
         args: &[Value],
+        host_listeners: Option<usize>,
         execute: impl FnOnce() -> Result<Option<Value>, Error>,
     ) -> Result<Option<Value>, Error> {
         let id = self.next_id.get();
@@ -96,6 +97,10 @@ impl Trace {
             "generation": generation,
             "component": component,
             "name": function.name,
+            "kind": if host_listeners.is_some() { "signal" }
+                else if function.signal || function.name.starts_with("xr-slot-") { "slot" }
+                else if function.method { "function" } else { "callback" },
+            "hostListeners": host_listeners,
             "source": function.location,
             "callSite": call_site,
             "parameters": parameters,

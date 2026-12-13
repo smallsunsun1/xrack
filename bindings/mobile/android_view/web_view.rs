@@ -2,7 +2,35 @@ use super::{jni_result, with_view};
 use jni::{
     EnvUnowned,
     objects::{JIntArray, JObject, JString},
+    sys::jboolean,
 };
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeViewRegion<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    handle: i64,
+    anchor: JString<'local>,
+    output: JIntArray<'local>,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        let anchor = anchor.try_to_string(env)?;
+        let region = jni_result(
+            env,
+            with_view(handle, |_, view| {
+                Ok(view
+                    .as_ref()
+                    .and_then(|view| view.native_region_pixels(&anchor)))
+            }),
+        )?;
+        let Some(region) = region else {
+            return Ok(false);
+        };
+        output.set_region(env, 0, &region)?;
+        Ok(true)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeWebOrigin<'local>(

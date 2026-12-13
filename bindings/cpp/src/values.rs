@@ -53,6 +53,8 @@ pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
             Value::Color(_) => 8,
             Value::Date(_) => 9,
             Value::Time(_) => 10,
+            Value::Point2D(_) => 11,
+            Value::Point3D(_) => 12,
             value => scalar_kind(value),
         })
     })
@@ -75,6 +77,39 @@ scalar!(
     Color,
     Color,
     |v: Color| v.0
+);
+
+#[repr(C)]
+pub struct Point2Fields {
+    x: f64,
+    y: f64,
+}
+#[repr(C)]
+pub struct Point3Fields {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+scalar!(
+    xrack_point2d,
+    xrack_read_point2d,
+    Point2Fields,
+    Point2D,
+    |v: Point2Fields| xrack_runtime::Point2D::new(Length(v.x), Length(v.y)),
+    |v: xrack_runtime::Point2D| Point2Fields { x: v.x.0, y: v.y.0 }
+);
+scalar!(
+    xrack_point3d,
+    xrack_read_point3d,
+    Point3Fields,
+    Point3D,
+    |v: Point3Fields| xrack_runtime::Point3D::new(v.x, v.y, v.z),
+    |v: xrack_runtime::Point3D| Point3Fields {
+        x: v.x,
+        y: v.y,
+        z: v.z
+    }
 );
 
 #[repr(C)]

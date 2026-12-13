@@ -1784,7 +1784,8 @@ fn scene_incident_light(light: Light, world: vec3<f32>) -> IncidentLight {
 
 fn debug_shadow(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     var visibility = 1.0;
-    for (var index = 0u; index < scene_light_count(); index += 1u) {
+    let cluster_bits = cluster_mask(vertex.world_and_lightmap_v.xyz, scene_light_count());
+    for (var index = next_light(cluster_bits, 0u, scene_light_count()); index < scene_light_count(); index = next_light(cluster_bits, index + 1u, scene_light_count())) {
         let light = lighting.lights[index];
         if light.radiance.w <= 0.0 || !light_reaches(light, vertex.instance_metadata.z & 65535u) {
             continue;
@@ -2060,7 +2061,8 @@ fn shade_pbr(
     let mixed_bake = baked.a == 3.0;
     let diffuse_factor = select(diffuse_albedo / pi, vec3<f32>(0.0), full_diffuse_bake);
     var direct = vec3<f32>(0.0);
-    for (var index = 0u; index < scene_light_count(); index += 1u) {
+    let cluster_bits = cluster_mask(vertex.world_and_lightmap_v.xyz, scene_light_count());
+    for (var index = next_light(cluster_bits, 0u, scene_light_count()); index < scene_light_count(); index = next_light(cluster_bits, index + 1u, scene_light_count())) {
         let light = lighting.lights[index];
         if !light_reaches(light, vertex.instance_metadata.z & 65535u)
             || (BAKED_LIGHTMAP && mixed_bake && light.cone.z > 0.5) {
@@ -2188,7 +2190,8 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     if SCREEN_INDIRECT_LIGHT {
         record_diffuse(normal, tint * ambient, tint * indirect);
     }
-    for (var index = 0u; index < scene_light_count(); index += 1u) {
+    let cluster_bits = cluster_mask(vertex.world_and_lightmap_v.xyz, scene_light_count());
+    for (var index = next_light(cluster_bits, 0u, scene_light_count()); index < scene_light_count(); index = next_light(cluster_bits, index + 1u, scene_light_count())) {
         let light = lighting.lights[index];
         if !light_reaches(light, vertex.instance_metadata.z & 65535u) {
             continue;

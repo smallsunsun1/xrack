@@ -1,3 +1,4 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 _UI_MODULES = glob(["ui/**/*.xr"], allow_empty = False)
@@ -15,7 +16,16 @@ filegroup(
 
 exports_files(_UI_MODULES, visibility = ["//visibility:public"])
 
+cargo_build_script(
+    name = "widgets",
+    srcs = ["build.rs"],
+    crate_root = "build.rs",
+    edition = "2024",
+    deps = ["//crates/xrack-syntax:xrack_syntax"],
+)
+
 _RUNTIME_DEPS = [
+    ":widgets",
     "//crates/xrack-assets:xrack_assets",
     "//crates/xrack-layout:xrack_layout",
     "//crates/xrack-pdf:xrack_pdf",
@@ -31,7 +41,8 @@ _MEDIA_FEATURES = select({
 
 rust_library(
     name = "xrack",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
     crate_features = _MEDIA_FEATURES,
     edition = "2024",
     version = "0.13.0",
@@ -41,7 +52,8 @@ rust_library(
 
 rust_library(
     name = "xrack_with_interpreter",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
     crate_features = ["interpreter"] + _MEDIA_FEATURES,
     crate_name = "xrack",
     edition = "2024",

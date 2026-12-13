@@ -456,7 +456,7 @@ export component PortKit inherits Object {
     let workspace =
         completion::Workspace::new(&uri, std::iter::once((library.as_str(), kit))).unwrap();
     let text = r#"import { PortKit as Kit } from "kit.xr";
-import { GameWorld as World, WorldPlacement as Place } from "game_world.xr";
+import { GameWorld as World, WorldPlacement as Place, WorldTransform as Form } from "game_world.xr";
 export component Demo inherits Window {
     deck := Kit {}
     area := World {
@@ -475,9 +475,34 @@ export component Demo inherits Window {
     let edit = |call: &str| text.replace(r#"area.find("box","cell")"#, call);
     for (prefix, expected) in [
         ("area.rev|", "revision"),
+        ("area.col|", "colliders"),
+        ("area.map-ov|", "map-overlaps"),
+        ("area.scene-ov|", "scene-overlaps"),
+        ("area.overl|", "overlaps"),
+        ("area.rigid-|", "rigid-bodies"),
+        ("area.step-p|", "step-physics"),
+        ("area.apply-i|", "apply-impulse"),
+        ("area.motion-o|", "motion-of"),
+        ("area.cont|", "contacts"),
+        ("area.contact-o|", "contact-of"),
+        ("area.joint-o|", "joint-of"),
+        ("area.joint-a|", "joint-active"),
+        ("area.joint-s|", "joint-states"),
+        ("area.drive-j|", "drive-joint"),
+        ("area.touch|", "touching"),
+        ("area.report-c|", "report-contacts"),
         ("area.part-a|", "part-at"),
         ("area.handle-a|", "handle-at"),
         ("area.instant|", "instantiate"),
+        ("area.set-local-p|", "set-local-position"),
+        ("area.set-tr|", "set-transform"),
+        ("area.apply-e|", "apply-edits"),
+        ("area.edit-o|", "edit-of"),
+        ("area.transform-o|", "transform-of"),
+        ("area.matrix-o|", "matrix-of"),
+        ("area.repar|", "reparent"),
+        ("area.can-re|", "can-reparent"),
+        ("area.relative-p|", "relative-pose"),
     ] {
         let labels = ask(&edit(prefix));
         assert!(
@@ -491,6 +516,185 @@ export component Demo inherits Window {
     assert_eq!(ask(&edit(r#"area.find("box","|")"#)), ["case", "cell"]);
     assert_eq!(ask(&edit(r#"area.find("lamp","|")"#)), ["beam"]);
     assert_eq!(ask(&edit(r#"area.enter("|")"#)), ["dock", "ridge"]);
+    let physics = text
+        .replace("WorldTransform as Form", "WorldCollider as Cuboid")
+        .replace(
+            "area := World {",
+            r#"area := World {
+        colliders: [Cuboid {id:"box", part:"cell", sensor:true, layer:8, mask:4294967295,
+            map-size:Vector2D.new(15px,20px), map-offset:Vector2D.new(-2px,0px),
+            size:Vector3D.new(1, 2.75, 3), offset:Vector3D.new(0,0,0)}];"#,
+        );
+    assert_eq!(
+        ask(&physics.replacen(r#"id:"box""#, r#"id:"|""#, 1)),
+        ["box", "lamp"]
+    );
+    assert_eq!(
+        ask(&physics.replace(r#"part:"cell""#, r#"part:"|""#)),
+        ["case", "cell"]
+    );
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &uri,
+            &physics.replace(r#"part:"cell""#, r#"part:"ce|ll""#),
+            Some(&workspace)
+        ),
+        location_at(&library, &kit.replacen("cell", "|cell", 1), "cell")
+    );
+    let report = workspace.game_worlds(&physics, 3);
+    let table = &report["worlds"][0]["colliders"];
+    assert_eq!(table["kind"], "Cuboid");
+    let fields = &table["rows"][0]["fields"];
+    assert_eq!(fields["sensor"]["value"], true);
+    assert_eq!(fields["mask"]["value"], 4294967295_u32);
+    assert_eq!(table["legacy"], true);
+    assert_eq!(table["import"]["text"], "WorldShape, WorldShapeKind, ");
+    let compound = physics
+        .replace("WorldCollider as Cuboid","WorldCollider as Cuboid, WorldShape as Form, WorldShapeKind as Geometry")
+        .replace("map-size:Vector2D","shapes:[Form {kind:Geometry::Box, map-size:Vector2D")
+        .replace("offset:Vector3D.new(0,0,0)}];",r#"offset:Vector3D.new(0,0,0)},
+            Form {kind:Geometry::Capsule,map-size:Vector2D.new(10px,15px),map-offset:Vector2D.new(2px,0px),
+            size:Vector3D.new(1,2,1),offset:Vector3D.new(0,-0.25,0)}]}];"#);
+    let report = workspace.game_worlds(&compound, 5);
+    let nested = &report["worlds"][0]["colliders"];
+    assert_eq!(nested["shape"], "Form");
+    assert_eq!(nested["variant"], "Geometry");
+    assert!(nested["import"].is_null());
+    let shapes = &nested["rows"][0]["fields"]["shapes"]["value"]["rows"];
+    assert_eq!(shapes[0]["fields"]["kind"]["value"], "Box");
+    assert_eq!(
+        shapes[0]["fields"]["map-offset"]["value"][0]["expected"],
+        "-2px"
+    );
+    assert_eq!(shapes[1]["fields"]["offset"]["value"][1]["value"], -0.25);
+    assert!(
+        ask(&compound.replace("Geometry::Capsule", "Geometry::Ca|"))
+            .iter()
+            .any(|n| n == "Capsule")
+    );
+    let simulation = text
+        .replace(
+            "WorldTransform as Form",
+            "WorldRigidBody as RB, WorldBodyMode as Mode",
+        )
+        .replace(
+            "area := World {",
+            r#"area := World {
+            rigid-bodies: [RB {id:"box", mode:Mode::Planar, mass:1.25,gravity-scale:-0.5,
+                friction:0.4,restitution:0.2,lock-rotation:true,
+                velocity:Vector3D.new(-3,0,0),angular-velocity:Vector3D.new(0,0,0)}];"#,
+        );
+    let body = &workspace.game_worlds(&simulation, 6)["worlds"][0]["bodies"];
+    assert_eq!(body["kind"], "RB");
+    assert_eq!(body["variant"], "Mode");
+    let props = &body["rows"][0]["fields"];
+    assert_eq!(props["mode"]["value"], "Planar");
+    assert_eq!(props["mass"]["value"], 1.25);
+    assert_eq!(props["gravity-scale"]["value"], -0.5);
+    assert_eq!(props["velocity"]["value"][0]["expected"], "-3");
+    assert_eq!(props["lock-rotation"]["value"], true);
+    assert_eq!(
+        ask(&simulation.replacen(r#"id:"box""#, r#"id:"|""#, 1)),
+        ["box", "lamp"]
+    );
+    assert!(
+        ask(&simulation.replace("Mode::Planar", "Mode::Sp|"))
+            .iter()
+            .any(|n| n == "Spatial")
+    );
+    let rig=simulation
+        .replace("WorldRigidBody as RB", "WorldJoint as Link, WorldJointKind as Joint, WorldJointMotor as Motor, WorldRigidBody as RB")
+        .replace("rigid-bodies: [RB {", r#"joints:[Link {id:"rail",kind:Joint::Prismatic,first:"lamp",second:"box",
+            first-anchor:Point3D.new(-2,0,0),second-anchor:Point3D.new(0,0,0),
+            first-rotation:Vector3D.new(0,0,90),second-rotation:Vector3D.new(0,0,90),min:0,max:1.5}];
+        motors:[Motor {id:"rail",target:1,stiffness:80,damping:16,max-force:200}];
+        rigid-bodies: [RB {id:"lamp",mode:Mode::Fixed},RB {"#);
+    let report = workspace.game_worlds(&rig, 7);
+    let j = &report["worlds"][0]["joints"];
+    assert_eq!(j["kind"], "Link");
+    assert_eq!(j["variant"], "Joint");
+    let fields = &j["rows"][0]["fields"];
+    assert_eq!(fields["kind"]["value"], "Prismatic");
+    assert_eq!(fields["first-anchor"]["value"][0]["expected"], "-2");
+    assert_eq!(fields["second-rotation"]["value"][2]["value"], 90.);
+    assert_eq!(
+        report["worlds"][0]["motors"]["rows"][0]["fields"]["max-force"]["value"],
+        200.
+    );
+    assert_eq!(
+        ask(&rig.replace(r#"first:"lamp""#, r#"first:"|""#)),
+        ["lamp"]
+    );
+    assert_eq!(
+        ask(&rig.replace(r#"second:"box""#, r#"second:"|""#)),
+        ["box"]
+    );
+    assert_eq!(
+        ask(&rig.replace(r#"Motor {id:"rail""#, r#"Motor {id:"r|""#)),
+        ["rail"]
+    );
+    assert!(
+        ask(&rig.replace("Joint::Prismatic", "Joint::Pr|"))
+            .iter()
+            .any(|s| s == "Prismatic")
+    );
+    let query = |call: &str| rig.replace(r#"area.find("box","cell")"#, call);
+    assert_eq!(ask(&query(r#"area.drive-joint("|",0)"#)), ["rail"]);
+    assert_eq!(ask(&query(r#"area.joint-of("|")"#)), ["rail"]);
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &uri,
+            &query(r#"area.joint-active("r|ail")"#),
+            Some(&workspace)
+        ),
+        location_at(
+            &uri,
+            &rig.replace(r#"Link {id:"rail""#, r#"Link {id:"|rail""#),
+            "rail"
+        )
+    );
+    let auto = workspace.game_worlds(text, 4);
+    assert_eq!(
+        auto["worlds"][0]["joints"]["import"]["text"],
+        "WorldJoint, WorldJointKind, "
+    );
+    assert_eq!(
+        auto["worlds"][0]["motors"]["import"]["text"],
+        "WorldJointMotor, "
+    );
+    assert_eq!(
+        auto["worlds"][0]["bodies"]["import"]["text"],
+        "WorldRigidBody, WorldBodyMode, "
+    );
+    assert_eq!(
+        auto["worlds"][0]["colliders"]["import"]["text"],
+        "WorldCollider, WorldShape, WorldShapeKind, "
+    );
+    let computed = workspace.game_worlds(
+        &physics.replace("colliders: [", "colliders <- factory(["),
+        5,
+    );
+    assert!(computed["worlds"][0]["colliders"].is_null());
+    let shaped = text.replace("area := World {", r#"area := World { transforms:[Form {id:"box", rotation: Vector3D.new(0,0,0),scale:Vector3D.new(1,1,1)}];"#);
+    assert_eq!(
+        ask(&shaped.replacen(r#"id:"box""#, r#"id:"|""#, 1)),
+        ["box", "lamp"]
+    );
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &uri,
+            &shaped.replacen(r#"id:"box""#, r#"id:"b|ox""#, 1),
+            Some(&workspace)
+        ),
+        location_at(
+            &uri,
+            &shaped.replace(r#"Place { id:"box""#, r#"Place { id:"|box""#),
+            "box"
+        )
+    );
     assert_eq!(
         ask(&edit(
             r#"area.instantiate(Place { room:"|", prefab:"Battery" })"#
@@ -510,6 +714,31 @@ export component Demo inherits Window {
     );
     assert_eq!(parents.len(), 1, "{parents:?}");
     assert_eq!(parents[0]["label"], "case");
+    let nested=kit.replace(r#"Piece {id:"cell", parent:"case"}"#,r#"Piece {id:"cell",parent:"arm"},Piece {id:"cover",parent:"cell"},Piece {id:"cap",parent:"cover"},Piece {id:"arm",parent:"case"}"#);
+    let candidates = complete_in(
+        &nested.replace(r#"parent:"arm""#, r#"parent:"|""#),
+        Some(&kit_workspace),
+    );
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|v| v["label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["case", "arm"]
+    );
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &library,
+            &nested.replace(r#"parent:"arm""#, r#"parent:"ar|m""#),
+            Some(&kit_workspace)
+        ),
+        location_at(
+            &library,
+            &nested.replace(r#"id:"arm""#, r#"id:"|arm""#),
+            "arm"
+        )
+    );
     assert_eq!(
         request_at(
             "textDocument/definition",
@@ -567,5 +796,138 @@ export component Demo inherits Window {
     assert_eq!(model["library"], library);
     assert_eq!(model["placements"][0]["prefab"], "Battery");
     assert_eq!(model["prefabs"][0]["parts"][1]["name"], "cell");
+    assert_eq!(
+        model["prefabs"][0]["parts"][1]["parent"]["expected"],
+        r#""case""#
+    );
+    assert!(
+        model["prefabs"][0]["source"]["expected"]
+            .as_str()
+            .unwrap()
+            .contains("Battery")
+    );
+    let literal=kit.replace("export component PortKit",r#"import { GameSpawnPose as Pose } from "spawn_pool.xr";
+export component PortKit"#).replace(r#"parent:"case""#,r#"parent:"case",offset:Pose {center:Point2D.new(-2px,3px),position:Point3D.new(1,2,-3),orientation:Quaternion3D.identity()}"#);
+    let edges = |input: &str| {
+        completion::Workspace::new(&uri, std::iter::once((library.as_str(), input)))
+            .unwrap()
+            .game_worlds(text, 3)["worlds"][0]["prefabs"][0]["parts"][1]["offset"]
+            .clone()
+    };
+    let offset = edges(&literal);
+    assert_eq!(offset["center"][0]["expected"], "-2px");
+    assert_eq!(offset["position"][2]["value"], -3.);
+    assert_eq!(offset["orientation"]["value"], json!([0., 0., 0., 1.]));
+    assert!(edges(&literal.replace("-2px", "root.left")).is_null());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn placement_edits_use_typed_aliases_exact_literals_and_their_own_views() {
+    let root = workspace_fixture("world-layout");
+    std::fs::write(
+        root.join("game_world.xr"),
+        include_str!("../../../xrack/ui/game_world.xr"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("spawn_pool.xr"),
+        include_str!("../../../xrack/ui/spawn_pool.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("scene.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let src = r#"import { GameWorld as Level, WorldPlacement as Put, GameWorldSpace as Grid, WorldLifetime as Life, WorldTransform as Shape } from "game_world.xr";
+import { GameSpawnPose as Pose } from "spawn_pool.xr";
+export component Playground inherits Window {
+    grid := Grid {}
+    level := Level {
+        rooms: ["gate","hall"];
+        placements: [
+            Put { id:"高台🌙", room:"gate", lifetime:Life::Room, prefab:"A", pose:grid.pose(-2.50, /* height */ 1, 0) },
+            Put { id:"lamp", room:"hall", prefab:"A", lifetime:Life::Room, pose:Pose {center:Point2D.new(-4px,10px),position:Point3D.new(5,0,-4),orientation:root.spin} },
+            Put { id:"bound",room:"",lifetime:Life::World,prefab:"A",pose:grid.pose(root.value, 0, 0) },
+        ];
+    }
+    map := Rectangle { for part in level.entities : Rectangle {} }
+    view := SceneView3D { for piece in level.entities : Model3D {} }
+    other := Level { rooms: ["gate"]; }
+    unrelated := SceneView3D { for piece in other.entities : Model3D {} }
+}"#;
+    let inspect = |text: &str| workspace.game_worlds(text, 42)["worlds"][0].clone();
+    let result = inspect(src);
+    assert_eq!(result["views"], json!({"map":"map","scene":"view"}));
+    assert_eq!(result["rooms"][1]["name"], "hall");
+    assert_eq!(result["transforms"]["kind"], "Shape");
+    assert_eq!(result["edit"]["import"]["text"], "WorldEdit, ");
+    let aliased = inspect(&src.replace(
+        "GameWorld as Level",
+        "GameWorld as Level, WorldEdit as Delta",
+    ));
+    assert_eq!(aliased["edit"]["kind"], "Delta");
+    assert!(aliased["edit"].get("import").is_none());
+    let shadowed = inspect(&src.replace(
+        "export component Playground",
+        "struct WorldEdit { value:int } export component Playground",
+    ));
+    assert_eq!(
+        shadowed["edit"]["import"]["text"],
+        "WorldEdit as WorldEdit2, "
+    );
+    let plain = src.replace(", WorldTransform as Shape", "");
+    let added = inspect(&plain);
+    assert_eq!(added["transforms"]["kind"], "WorldTransform");
+    assert_eq!(added["transforms"]["import"]["text"], "WorldTransform, ");
+    let conflict = plain.replace(
+        "export component Playground",
+        "struct WorldTransform { tag:string } export component Playground",
+    );
+    assert_eq!(
+        inspect(&conflict)["transforms"]["import"]["text"],
+        "WorldTransform as WorldTransform2, "
+    );
+    assert!(result["transforms"]["insert"].is_object());
+    let variant = |expr: &str| {
+        inspect(&src.replace(
+            "level := Level {",
+            &format!("level := Level {{ transforms: {expr};"),
+        ))
+    };
+    let shapes = variant(
+        r#"[Shape {id:"lamp", rotation:Vector3D.new(0,-31.5,0), scale:Vector3D.new(1,2,3)}]"#,
+    );
+    let fields = &shapes["transforms"]["rows"][0]["fields"];
+    assert_eq!(fields["rotation"]["value"][1]["expected"], "-31.5");
+    assert_eq!(fields["scale"]["value"][2]["value"], 3.);
+    assert_eq!(variant("[]")["transforms"]["kind"], "Shape");
+    assert!(variant("root.transforms")["transforms"].is_null());
+    let driven = variant(r#"[Shape {id:"lamp", rotation:root.spin, scale:Vector3D.new(1,1,1)}]"#);
+    assert!(driven["transforms"]["rows"][0]["fields"]["rotation"]["value"].is_null());
+    let rows = &result["table"]["rows"];
+    let pose = &rows[0]["fields"]["pose"]["value"];
+    assert_eq!(pose["space"], "grid");
+    assert_eq!(pose["position"][0]["expected"], "-2.50");
+    assert_eq!(
+        pose["position"][0]["range"],
+        location_at(&uri, &src.replace("-2.50", "|-2.50"), "-2.50")["range"]
+    );
+    assert_eq!(pose["position"][1]["expected"], "1");
+    assert_eq!(
+        rows[1]["fields"]["pose"]["value"]["center"][0]["value"],
+        -4.0
+    );
+    assert_eq!(
+        rows[1]["fields"]["pose"]["value"]["position"][2]["value"],
+        -4.0
+    );
+    assert!(rows[2]["fields"]["pose"]["value"].is_null());
+    for locked in [
+        src.replace("grid := Grid", "grid := Rectangle"),
+        src.replace("-2.50", "- /*keep*/ 2.50"),
+    ] {
+        assert!(inspect(&locked)["table"]["rows"][0]["fields"]["pose"]["value"].is_null());
+    }
+    let ambiguous = inspect(&src.replace("in other.entities", "in level.entities"));
+    assert!(ambiguous["views"]["scene"].is_null());
     std::fs::remove_dir_all(root).unwrap();
 }

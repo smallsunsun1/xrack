@@ -11,7 +11,15 @@ pub(super) struct History {
 #[derive(Clone, Debug)]
 struct Viewport {
     owner: MountedItem,
-    pages: Vec<(usize, PageIdentity)>,
+    pages: Vec<Page>,
+}
+
+#[derive(Clone, Debug)]
+struct Page {
+    depth: usize,
+    identity: PageIdentity,
+    // The same mounted ScrollView can be reused for another record.
+    argument: Option<Box<str>>,
 }
 
 impl Viewport {
@@ -27,7 +35,18 @@ impl Viewport {
                     | ItemKind::TabWidget
                     | ItemKind::SwipeView
             ) {
-                pages.push((depth, PageIdentity::of(child, slot)));
+                let argument = if let Some(stack) = &node.stack {
+                    let route = child.text("__stack-route").or_else(|| child.element_id())?;
+                    stack.index_of(route)?;
+                    Some(stack.page_argument(route).into())
+                } else {
+                    None
+                };
+                pages.push(Page {
+                    depth,
+                    identity: PageIdentity::of(child, slot),
+                    argument,
+                });
             }
             node = child;
         }
@@ -49,10 +68,12 @@ impl Viewport {
         let mut path = Cow::Borrowed(old);
         let mut node = scene;
         let mut start = 0;
-        for (depth, id) in &self.pages {
-            let view = node.at_path(&path[start..*depth])?;
-            let slot = path[*depth];
-            let matches = |child: &Node, index| match id {
+        let mut covered_entry = false;
+        for page in &self.pages {
+            let depth = page.depth;
+            let view = node.at_path(&path[start..depth])?;
+            let slot = path[depth];
+            let matches = |child: &Node, index| match &page.identity {
                 PageIdentity::Row(key) => child.routing_row_key() == Some(*key),
                 PageIdentity::Named(name) => child.element_id() == Some(name.as_ref()),
                 PageIdentity::Slot(index_before, kind) => {
@@ -65,7 +86,7 @@ impl Viewport {
                 let (index, _) = view
                     .materialized_children()
                     .find(|(i, page)| matches(page, *i))?;
-                path.to_mut()[*depth] = index;
+                path.to_mut()[depth] = index;
                 index
             };
             node = view.child_at(slot)?;
@@ -73,7 +94,11 @@ impl Viewport {
                 ItemKind::StackView => {
                     let stack = view.stack.as_ref()?;
                     let route = node.text("__stack-route").or_else(|| node.element_id())?;
-                    stack.index_of(route)?;
+                    let argument = page.argument.as_deref()?;
+                    stack.entry_index(route, argument)?;
+                    // A keyed StackItem further down may still own this
+                    // viewport while another entry of the same page is on top.
+                    covered_entry |= argument != stack.page_argument(route);
                     stack.current() == Some(route)
                 }
                 ItemKind::TabWidget | ItemKind::StackLayout | ItemKind::SwipeView => {
@@ -84,7 +109,11 @@ impl Viewport {
             if !selected {
                 return Some((path, true));
             }
-            start = *depth + 1;
+            start = depth + 1;
+        }
+        if covered_entry {
+            // The same unkeyed control is serving a different record.
+            return None;
         }
         let item = node.at_path(&path[start..])?;
         (item.mounted_item() == Some(&self.owner)).then_some((path, false))
@@ -111,10 +140,19 @@ impl Interaction {
         &'a self,
         path: &'a [usize],
         view: &Node,
+        scene: Option<&Node>,
     ) -> Option<&'a [usize]> {
         if let Some(item) = view.mounted_item()
             && let Some(source) = self.page_viewports.paths.get(&item.id())
         {
+            // Layout precedes reconcile. Do not show the previous entry's
+            // offset or anchor even for the first frame of the new entry.
+            if let Some(scene) = scene
+                && let Some(viewport) = self.page_viewports.views.get(source)
+                && viewport.pages.iter().any(|page| page.argument.is_some())
+            {
+                viewport.locate(scene, source)?;
+            }
             return item.is_live().then_some(source.as_slice());
         }
         (!self.page_viewports.views.contains_key(path)).then_some(path)

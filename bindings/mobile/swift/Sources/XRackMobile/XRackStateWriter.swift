@@ -6,6 +6,10 @@ public enum XRackStateWriteOutcome: Sendable, Equatable {
     case superseded
 }
 
+public struct XRackStateWriteConflict: LocalizedError, Sendable {
+    public var errorDescription: String? { "The saved state changed in another editor" }
+}
+
 /// Orders snapshots and removals of one key. A new pending change replaces
 /// the previous one without extending the first change's deadline.
 @MainActor public final class XRackStateWriter {
@@ -14,6 +18,18 @@ public enum XRackStateWriteOutcome: Sendable, Equatable {
     init(directory: URL, key: String, intervalMillis: UInt64) throws {
         let pointer = withBytes(directory.path) { path in
             withBytes(key) { xrack_state_writer_new(path, $0, intervalMillis) }
+        }
+        guard let pointer else { throw XRackError.runtime() }
+        native = NativeHandle(pointer) { xrack_state_writer_drop($0) }
+    }
+
+    init(directory: URL, key: String, expected: Data?, intervalMillis: UInt64) throws {
+        let pointer = withBytes(directory.path) { path in
+            withBytes(key) { name in
+                XRackStateStore.withSnapshot(expected) { base in
+                    xrack_state_writer_new_guarded(path, name, base, intervalMillis)
+                }
+            }
         }
         guard let pointer else { throw XRackError.runtime() }
         native = NativeHandle(pointer) { xrack_state_writer_drop($0) }
@@ -40,6 +56,9 @@ public enum XRackStateWriteOutcome: Sendable, Equatable {
             switch outcome {
             case 1: sink.yield(.applied)
             case 0: sink.yield(.superseded)
+            case -2:
+                sink.finish(throwing: XRackStateWriteConflict())
+                return
             default:
                 sink.finish(throwing: XRackError(message: decodeBytes(message)))
                 return

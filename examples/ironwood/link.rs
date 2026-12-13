@@ -1,0 +1,215 @@
+//! Optional, one-way local spectator. Both processes start at tick zero and
+//! consume exactly the same ordered input and fixed-step events. No host
+//! handles, executable code or arbitrary-length payloads cross the socket.
+use crate::battle::{Battle, Pos};
+use std::{
+    io::{self, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    sync::mpsc::{self, Receiver, SyncSender},
+    time::Duration,
+};
+
+const COMMANDS: &[&str] = &[
+    "select",
+    "extend",
+    "order",
+    "map",
+    "1",
+    "2",
+    "a",
+    "b",
+    "t",
+    "q",
+    "w",
+    "m",
+    "s",
+    "z",
+    "p",
+    " ",
+    "r",
+    "i",
+    "f3",
+    "escape",
+    "arrowleft",
+    "arrowright",
+    "arrowup",
+    "arrowdown",
+    "[",
+    "]",
+    "0",
+    "e",
+    "d",
+    "f",
+    "f1",
+    "h",
+    "u",
+    "x",
+    "append",
+    "map-order",
+    "map-append",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "save3",
+    "save4",
+    "save5",
+    "save6",
+    "save7",
+    "save8",
+    "save9",
+];
+const HELLO: &[u8; 4] = b"IW02";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Event {
+    Step,
+    Input(u8, Pos, Pos),
+}
+impl Event {
+    pub fn input(code: &str, a: Pos, p: Pos) -> Option<Self> {
+        let i = COMMANDS
+            .iter()
+            .position(|key| key.eq_ignore_ascii_case(code))?;
+        Some(Self::Input(i as u8, a, p))
+    }
+    pub fn apply(self, game: &mut Battle) {
+        match self {
+            Self::Step => game.step(),
+            Self::Input(code, a, p) => game.input(COMMANDS[usize::from(code)], a, p),
+        }
+    }
+    fn write(self, w: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Step => w.write_all(&[0]),
+            Self::Input(code, a, p) => {
+                let mut data = [0u8; 33];
+                data[0] = code + 1;
+                for (chunk, v) in data[1..].chunks_exact_mut(8).zip([a.0, a.1, p.0, p.1]) {
+                    chunk.copy_from_slice(&v.to_le_bytes());
+                }
+                w.write_all(&data)
+            }
+        }
+    }
+    fn read(r: &mut impl Read) -> io::Result<Self> {
+        let mut tag = [0u8];
+        r.read_exact(&mut tag)?;
+        if tag[0] == 0 {
+            return Ok(Self::Step);
+        }
+        if usize::from(tag[0]) > COMMANDS.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown command",
+            ));
+        }
+        let mut xy = [0.; 4];
+        for v in &mut xy {
+            let mut data = [0u8; 8];
+            r.read_exact(&mut data)?;
+            *v = f64::from_le_bytes(data);
+            if !v.is_finite() || v.abs() > 16384. {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid coordinate",
+                ));
+            }
+        }
+        Ok(Self::Input(
+            tag[0] - 1,
+            Pos(xy[0], xy[1]),
+            Pos(xy[2], xy[3]),
+        ))
+    }
+}
+
+pub(crate) fn serve(port: u16) -> io::Result<SyncSender<Event>> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    eprintln!(
+        "Waiting for an Ironwood spectator on {}",
+        listener.local_addr()?
+    );
+    let (mut stream, _) = listener.accept()?;
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(HELLO)?;
+    let (tx, rx) = mpsc::sync_channel::<Event>(256);
+    std::thread::Builder::new()
+        .name("ironwood-feed".into())
+        .spawn(move || {
+            for event in rx {
+                if event.write(&mut stream).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(tx)
+}
+pub(crate) fn watch(port: u16) -> io::Result<Receiver<Event>> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut hello = [0u8; 4];
+    stream.read_exact(&mut hello)?;
+    if &hello != HELLO {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incompatible spectator feed",
+        ));
+    }
+    stream.set_read_timeout(None)?;
+    let (tx, rx) = mpsc::sync_channel(256);
+    std::thread::Builder::new()
+        .name("ironwood-watch".into())
+        .spawn(move || {
+            while let Ok(event) = Event::read(&mut stream) {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spectator_replays_the_same_march_over_loopback() -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.write_all(HELLO)?;
+            Event::input("order", Pos(0., 0.), Pos(607., 325.))
+                .unwrap()
+                .write(&mut stream)?;
+            for _ in 0..38 {
+                Event::Step.write(&mut stream)?;
+            }
+            Ok(())
+        });
+        let rx = watch(port)?;
+        let mut host = Battle::new();
+        let mut client = Battle::new();
+        host.input("order", Pos(0., 0.), Pos(607., 325.));
+        for _ in 0..38 {
+            host.step();
+        }
+        for _ in 0..39 {
+            rx.recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .apply(&mut client);
+        }
+        server.join().unwrap()?;
+        assert_eq!(client.tick, 38);
+        let positions = |g: &Battle| g.bodies().iter().map(|b| b.pos).collect::<Vec<_>>();
+        assert_eq!(positions(&host), positions(&client));
+        assert!(Event::read(&mut &[255][..]).is_err());
+        assert!(Event::read(&mut &[1, 2][..]).is_err());
+        Ok(())
+    }
+}

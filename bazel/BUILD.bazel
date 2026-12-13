@@ -1,9 +1,34 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load(":mobile_capabilities_test.bzl", "mobile_capabilities_tests")
+load(":mobile_links_test.bzl", "mobile_link_tests")
+
+bool_flag(
+    name = "fast_ui",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "fast_ui_enabled",
+    flag_values = {":fast_ui": "true"},
+    visibility = ["//visibility:public"],
+)
 
 mobile_capabilities_tests(name = "mobile_capabilities_test")
+
+mobile_link_tests(name = "mobile_links_test")
+
+rust_library(
+    name = "xrack_link_codec",
+    srcs = ["mobile/link_codec.rs"],
+    crate_root = "mobile/link_codec.rs",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = ["@crates//:percent-encoding"],
+)
 
 rust_binary(
     name = "mobile_icon",
@@ -170,6 +195,7 @@ exports_files([
     "mobile/Info.plist.in",
     "mobile/SimulatorKeychain.entitlements",
     "mobile/launcher.svg",
+    "mobile/links.rs.in",
     "mobile_app.bzl",
     "openssl_windows_ssize_max.patch",
     "openssl_windows_winstore.patch",

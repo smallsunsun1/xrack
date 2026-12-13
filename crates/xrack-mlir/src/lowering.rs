@@ -470,7 +470,10 @@ impl Builder<'_> {
                     self.emit("log", *span, &[level, message], &[], &[])?;
                 }
                 ir::Statement::Navigate(navigation) => {
-                    let operands = self.operands(navigation.page.as_slice())?;
+                    let mut operands = self.operands(navigation.page.as_slice())?;
+                    if let Some(argument) = &navigation.argument {
+                        operands.push(self.expr(argument)?);
+                    }
                     let attrs = self
                         .strings(&[("owner", &navigation.owner), ("method", &navigation.method)]);
                     self.emit("navigate", navigation.span, &operands, &[], &attrs)?;

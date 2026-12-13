@@ -82,6 +82,35 @@ class BindingTest(unittest.TestCase):
         self.program = xrack.load_file(sys.argv[1])
         self.ui = self.program.create("AsyncDemo")
 
+    def test_typed_signals_have_independent_lifetimes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "arena.xr"
+            source.write_text(
+                """export struct Hit { amount: int }
+                export component Arena inherits Window {
+                    signal damaged(report: Hit);
+                    public function hit(n: int) { root.damaged.emit(Hit { amount: n }); }
+                }""",
+                encoding="utf-8",
+            )
+            result, _ = generate(source, Path(directory) / "arena.py")
+            arena = runpy.run_path(str(result))["Arena"]()
+            self.assertFalse(hasattr(arena, "on_hit"))
+            self.assertFalse(hasattr(arena, "damaged"))
+            hits: list[int] = []
+            first = arena.connect_damaged(lambda report: hits.append(report.amount))
+            with arena.connect_damaged(lambda report: hits.append(-report.amount)):
+                arena.hit(4)
+            arena.hit(3)
+            self.assertTrue(first.is_connected())
+            first.disconnect()
+            first.disconnect()
+            arena.hit(2)
+            self.assertFalse(first.is_connected())
+            self.assertEqual(hits, [4, -4, 3])
+            with self.assertRaises(RuntimeError):
+                arena.connect("hit", lambda: None)
+
     def test_load_properties_and_callback_round_trip(self) -> None:
         self.assertEqual(self.program.components(), ["AsyncDemo"])
         self.ui.set("query", "汉字")

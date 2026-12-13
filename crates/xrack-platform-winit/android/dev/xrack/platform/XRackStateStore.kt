@@ -25,6 +25,15 @@ class XRackStateStore(context: Context) {
         withContext(Dispatchers.IO) { nativeSave(directory, key, snapshot) }
     }
 
+    /** Write only if the stored bytes equal [expected]. Null means absent.
+     * A null replacement deletes the key. A conflict returns false.
+     */
+    suspend fun compareExchange(key: String, expected: ByteArray?, replacement: ByteArray?): Boolean {
+        val base = expected?.copyOf()
+        val next = replacement?.copyOf()
+        return withContext(Dispatchers.IO) { nativeCompareExchange(directory, key, base, next) }
+    }
+
     /** Delete the snapshot and report whether it existed. */
     suspend fun remove(key: String): Boolean = withContext(Dispatchers.IO) {
         nativeRemove(directory, key)
@@ -36,16 +45,32 @@ class XRackStateStore(context: Context) {
         return XRackStateWriter(directory, key, intervalMillis)
     }
 
+    /** Copy the version read before editing. Null expects an absent record.
+     * On conflict, review the latest snapshot and start a new writer.
+     */
+    fun guardedWriter(key: String, expected: ByteArray?, intervalMillis: Long = 300): XRackStateWriter {
+        require(intervalMillis >= 0) { "The write interval must be nonnegative" }
+        return XRackStateWriter(directory, key, intervalMillis, guarded = true, expected = expected)
+    }
+
     private external fun nativeLoad(directory: String, key: String): ByteArray?
     private external fun nativeSave(directory: String, key: String, state: ByteArray)
+    private external fun nativeCompareExchange(
+        directory: String, key: String, expected: ByteArray?, replacement: ByteArray?,
+    ): Boolean
     private external fun nativeRemove(directory: String, key: String): Boolean
 }
 
 enum class XRackStateWriteOutcome { APPLIED, SUPERSEDED }
 
+class XRackStateWriteConflictException : java.io.IOException("The saved state changed in another editor")
+
 /** Serializes snapshots for one key. Pending changes coalesce without extending the deadline. */
-class XRackStateWriter internal constructor(directory: String, key: String, intervalMillis: Long) : AutoCloseable {
-    private var handle = nativeOpen(directory, key, intervalMillis)
+class XRackStateWriter internal constructor(
+    directory: String, key: String, intervalMillis: Long, guarded: Boolean = false, expected: ByteArray? = null,
+) : AutoCloseable {
+    private var handle = if (guarded) nativeOpenGuarded(directory, key, expected, intervalMillis)
+        else nativeOpen(directory, key, intervalMillis)
 
     /** Copies and queues immediately. Null removes the key. Cancelling the observer leaves the write queued. */
     @Synchronized
@@ -79,12 +104,16 @@ class XRackStateWriter internal constructor(directory: String, key: String, inte
             when (outcome) {
                 1 -> result.complete(XRackStateWriteOutcome.APPLIED)
                 0 -> result.complete(XRackStateWriteOutcome.SUPERSEDED)
+                -2 -> result.completeExceptionally(XRackStateWriteConflictException())
                 else -> result.completeExceptionally(java.io.IOException(message))
             }
         }
     }
 
     private external fun nativeOpen(directory: String, key: String, intervalMillis: Long): Long
+    private external fun nativeOpenGuarded(
+        directory: String, key: String, expected: ByteArray?, intervalMillis: Long,
+    ): Long
     private external fun nativeStage(handle: Long, state: ByteArray?, completion: Completion)
     private external fun nativeFlush(handle: Long)
     private external fun nativeClose(handle: Long)

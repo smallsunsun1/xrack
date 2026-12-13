@@ -63,12 +63,6 @@ export component RaceCourse3D inherits Rectangle {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    public pure function unit(axis: vector3d) -> vector3d {
-        let size = Math.hypot(Math.hypot(axis.x, axis.y), axis.z);
-        Math.is-finite(size) && size > 0 ? Vector3D.new(axis.x / size, axis.y / size, axis.z / size)
-            : Vector3D.new(0, 0, 0)
-    }
-
     public pure function offset(from: point3d, to: point3d) -> vector3d {
         Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
     }
@@ -96,14 +90,14 @@ export component RaceCourse3D inherits Rectangle {
             root.valid = true;
             for gate in gates {
                 if root.valid {
-                    let forward = root.unit(gate.forward);
-                    let side = Vector3D.cross(root.unit(gate.up), forward);
+                    let forward = Vector3D.normalized(gate.forward);
+                    let side = Vector3D.cross(Vector3D.normalized(gate.up), forward);
                     root.valid = gate.id != "" && Model.index-of(root.staging, "id", gate.id) < 0
                         && root.finite(gate.center) && Vector3D.dot(side, side) > 0.000000000001
                         && Math.is-finite(gate.half-width) && gate.half-width > 0
                         && Math.is-finite(gate.half-height) && gate.half-height > 0;
                     if root.valid {
-                        let right = root.unit(side);
+                        let right = Vector3D.normalized(side);
                         Model.append(root.staging, RaceGateFrame {
                             id: gate.id, center: gate.center, forward: forward, right: right,
                             up: Vector3D.cross(forward, right), half-width: gate.half-width, half-height: gate.half-height,

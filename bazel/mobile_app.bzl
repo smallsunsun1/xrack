@@ -5,7 +5,9 @@ load("@rules_apple//apple:ios.bzl", "ios_application")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
-load("//bazel:mobile_capabilities.bzl", "ios_usage_fragment", "ios_usage_resources", "resolve_capabilities", _xml = "xml_escape")
+load("//bazel:mobile_associations.bzl", "mobile_link_associations")
+load("//bazel:mobile_capabilities.bzl", "ios_plist_fragment", "ios_usage_resources", "resolve_capabilities", _xml = "xml_escape")
+load("//bazel:mobile_links.bzl", "mobile_link_library", "resolve_deep_links")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 _ANDROID_ACTIVITY = Label("//crates/xrack-platform-winit/android:activity")
@@ -151,7 +153,9 @@ def xr_mobile_application(
         app_icon_background = None,
         ios_development_region = None,
         mobile_live = False,
-        capabilities = {}):
+        capabilities = {},
+        deep_links = {},
+        link_associations = {}):
     """Declare android_<name>, android_<name>_bundle, ios_<name> and ios_<name>_device_binary.
 
     The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
@@ -164,6 +168,10 @@ def xr_mobile_application(
     configuration resource included in android_resources (for example "@xml/locales").
     Add permissions by name with android_permissions when using the generated manifest.
     capabilities maps mobile services to usage descriptions or boolean opt-ins.
+    deep_links maps Rust enum variants to URL patterns such as
+    {"Order": "dev.example.shop://orders/{id}"}. This supplies the app_links crate.
+    For HTTPS routes, link_associations accepts android_sha256 fingerprints and
+    ios_app_id_prefix to produce the <name>_link_associations website files.
     Localized descriptions must include a fallback in ios_development_region.
     ios_development_region sets the generated Info.plist's fallback language (default en).
     app_icon accepts a PNG or SVG foreground. The solid background defaults to white.
@@ -216,6 +224,21 @@ def xr_mobile_application(
     if not region:
         fail("ios_development_region must be a nonempty language identifier")
     services = resolve_capabilities(capabilities, region, android_permissions)
+    links = resolve_deep_links(deep_links, ios_bundle_id, mobile_live)
+    if links.routes:
+        if android_manifest != None:
+            fail("deep_links requires the generated Android manifest")
+        mobile_link_library(name + "_links", links.routes)
+        deps = deps + [":" + name + "_links"]
+    if link_associations != {}:
+        mobile_link_associations(name + "_link_associations", links.routes, android_application_id, ios_bundle_id, link_associations)
+    if links.entitlements and "entitlements" not in apple:
+        # Preserve the simulator keychain configuration if requested.
+        entitlements = ios_plist_fragment(ios_target + "_domains", links.entitlements)
+        apple["entitlements"] = select({
+            Label("@apple_support//constraints:device"): entitlements,
+            "//conditions:default": _IOS_SIM_KEYCHAIN if ios_keychain else None,
+        })
     if android_manifest == None:
         android_manifest = android_target + "_AndroidManifest.xml"
         locale_attribute = ""
@@ -230,6 +253,7 @@ def xr_mobile_application(
             "@XRACK_NATIVE_LIBRARY@": _xml(android_library),
             "@XRACK_PERMISSIONS@": services.permissions,
             "@XRACK_RECEIVERS@": services.receiver,
+            "@XRACK_LINK_FILTERS@": links.android,
         })
         _expand_metadata(
             name = android_target + "_manifest",
@@ -251,14 +275,14 @@ def xr_mobile_application(
             template = _IOS_INFO_PLIST,
             substitutions = metadata | {
                 "@XRACK_DEVELOPMENT_REGION@": _xml(region),
-                "@XRACK_USAGE@": services.usage,
+                "@XRACK_USAGE@": services.usage + links.plist,
             },
         )
         ios_infoplists = [info_plist]
     elif ios_development_region != None:
         fail("Set CFBundleDevelopmentRegion in the supplied ios_infoplists")
-    elif services.usage:
-        ios_infoplists = ios_infoplists + [ios_usage_fragment(ios_target, services.usage)]
+    elif services.usage or links.plist:
+        ios_infoplists = ios_infoplists + [ios_plist_fragment(ios_target + "_metadata", services.usage + links.plist)]
 
     rust_shared_library(
         name = android_native,

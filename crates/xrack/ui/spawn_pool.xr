@@ -278,7 +278,7 @@ export component GameSpawnPool inherits Rectangle {
         root.link-count += 1;
     }
 
-    private pure function accepts-parent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
+    public pure function accepts-parent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
         let row = root.get(child);
         let base = root.get(owner);
         if root.notifying || !row.active || !base.active { return false; }
@@ -308,7 +308,31 @@ export component GameSpawnPool inherits Rectangle {
             root.write-pose(slot, pose);
             return true;
         }
-        let mut pending: [SpawnPlacement] = [SpawnPlacement { slot: slot, pose: pose }];
+        root.place-all([SpawnPlacement { slot: slot, pose: pose }])
+    }
+
+    // Every root has a disjoint subtree. Check all generations and poses
+    // before traversing any children, then publish only the complete plan.
+    public function move-roots(handles: [GameSpawnHandle], poses: [GameSpawnPose]) -> bool {
+        if root.notifying || Model.is-empty(handles) || Model.count(handles) > root.active-count
+            || Model.count(handles) != Model.count(poses) { return false; }
+        let mut seeds: [SpawnPlacement] = [];
+        let mut seen: [int] = [];
+        for i in root.capacity { Model.append(seen, 0); }
+        for handle[i] in handles {
+            let slot = root.get(handle);
+            let edge = root.link(handle.slot);
+            let pose = Model.at(poses, i, root.origin);
+            if !slot.active || edge.owner >= 0 || Model.at(seen, handle.slot, 1) != 0
+                || !root.valid-pose(pose) { return false; }
+            Model.set(seen, handle.slot, 1);
+            Model.append(seeds, SpawnPlacement { slot: handle.slot, pose: pose });
+        }
+        root.place-all(seeds)
+    }
+
+    private function place-all(seeds: [SpawnPlacement]) -> bool {
+        let mut pending: [SpawnPlacement] = seeds;
         let missing = SpawnPlacement { slot: -1, pose: root.origin };
         for index in root.capacity {
             if index >= Model.count(pending) { break; }
@@ -337,9 +361,52 @@ export component GameSpawnPool inherits Rectangle {
         true
     }
 
+    private pure function depth(slot: int) -> int {
+        let mut cursor = slot;
+        for level in root.capacity {
+            let link = root.link(cursor);
+            if link.owner < 0 { return level; }
+            cursor = link.owner;
+        }
+        root.capacity
+    }
+
+    public pure function relative-pose(child: GameSpawnHandle, owner: GameSpawnHandle) -> GameSpawnPose {
+        let current = root.get(child);
+        let base = root.get(owner);
+        if !current.active || !base.active { return root.origin; }
+        // Cancel shared ancestors before composing. Subtracting two absolute
+        // poses loses small offsets when the prefab is far from the origin.
+        let mut a = current.slot;
+        let mut b = base.slot;
+        let mut left = root.origin;
+        let mut right = root.origin;
+        let mut da = root.depth(a);
+        let mut db = root.depth(b);
+        for _ in root.capacity {
+            if a == b { return root.relative(right, left); }
+            if da == 0 && db == 0 { break; }
+            let up-a = da >= db;
+            let up-b = db >= da;
+            if up-a {
+                let edge = root.link(a);
+                left = root.compose(edge.offset, left);
+                a = edge.owner;
+                da -= 1;
+            }
+            if up-b {
+                let edge = root.link(b);
+                right = root.compose(edge.offset, right);
+                b = edge.owner;
+                db -= 1;
+            }
+        }
+        root.relative(root.pose-of(base), root.pose-of(current))
+    }
+
     public function reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
         if !root.accepts-parent(child, owner) { return false; }
-        let offset = root.relative(root.pose-of(root.get(owner)), root.pose-of(root.get(child)));
+        let offset = root.relative-pose(child, owner);
         if !root.valid-pose(offset) { return false; }
         root.unlink(child.slot);
         root.connect(child.slot, owner.slot, offset);

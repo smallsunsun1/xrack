@@ -201,10 +201,18 @@ impl<'a> Generator<'a> {
         let snapshot = quote!(#receiver.#snapshot());
         Ok(match StackRead::from_operation(op)? {
             StackRead::CurrentPage => quote!(#snapshot.current_page()),
+            StackRead::CurrentArgument => quote!(#snapshot.current_argument().to_owned()),
             StackRead::RoutePath => quote!(#snapshot.route_path()),
+            StackRead::RouteArguments => quote!(#snapshot.route_arguments()),
             StackRead::Depth => quote!(#snapshot.depth() as ::core::primitive::i64),
             StackRead::CanGoBack => quote!(#snapshot.can_go_back()),
             StackRead::PageActive(route) => quote!(#snapshot.page_active(#route)),
+            StackRead::PageArgument(route) => quote!(#snapshot.page_argument(#route).to_owned()),
+            StackRead::PageEntries(route) => {
+                let field = crate::stack_field(owner(op));
+                quote!(#receiver.__state.#field.page_entries(&#snapshot, #route))
+            }
+            StackRead::PageEntryIndex(route) => quote!(#snapshot.page_entry_index(#route)),
             StackRead::PageIndex(route) => quote!(#snapshot.page_index(#route)),
         })
     }

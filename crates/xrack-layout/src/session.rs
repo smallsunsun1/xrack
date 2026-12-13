@@ -1,7 +1,10 @@
 use crate::{
     FrameCache, Interaction, LayoutNode, LayoutObservers, PreparedFrame, Size, WindowEffects,
 };
-use std::{rc::Rc, time::Instant};
+use std::{
+    rc::{Rc, Weak},
+    time::Instant,
+};
 use xrack_runtime::{Component, LayoutDirection, Node, TimerQueue, WindowGeometry};
 
 /// Per-window lifecycle shared by native, embedded, preview and headless hosts.
@@ -10,6 +13,9 @@ use xrack_runtime::{Component, LayoutDirection, Node, TimerQueue, WindowGeometry
 pub struct WindowSession {
     geometry: Option<WindowGeometry>,
     direction: LayoutDirection,
+    // The frame cache owns the adjusted root. Never keep an old authored
+    // tree alive just to recognize it on the next scroll tick.
+    window_root: Option<(Weak<Node>, Weak<Node>)>,
     cache: FrameCache,
     pub observers: LayoutObservers,
     component_observers: xrack_runtime::ComponentObservers,
@@ -54,6 +60,7 @@ impl WindowSession {
             return false;
         }
         if self.geometry().content_insets != geometry.content_insets {
+            self.window_root = None;
             self.cache.invalidate_geometry();
         }
         self.geometry = Some(geometry);
@@ -74,6 +81,7 @@ impl WindowSession {
     pub fn set_layout_direction(&mut self, direction: LayoutDirection) {
         if self.direction != direction {
             self.direction = direction;
+            self.window_root = None;
             self.cache.invalidate_geometry();
         }
     }
@@ -127,14 +135,34 @@ impl WindowSession {
         let [width, height] = geometry.size;
         let viewport = Size::new(width as f32, height as f32);
         self.cache.update_typography(typography);
+        // Supply host defaults before checking the cache. Applying them in
+        // resolve would make every inset window look like it created dynamic
+        // rows and disable projection even for a simple position change.
+        let scene = self.window_scene(scene, geometry.content_insets);
         self.cache
-            .prepare_reusing(scene, viewport, input, |mut scene, previous| {
-                if geometry.content_insets != [0.0; 4] {
-                    crate::set_window_safe_area(Rc::make_mut(&mut scene), geometry.content_insets);
-                }
-                let scene = crate::apply_system_layout_direction(scene, self.direction);
+            .prepare_reusing(scene, viewport, input, |scene, previous| {
                 resolve(scene, viewport, previous)
             })
+    }
+
+    fn window_scene(&mut self, scene: Rc<Node>, insets: [f64; 4]) -> Rc<Node> {
+        if insets == [0.0; 4] && self.direction != LayoutDirection::RightToLeft {
+            return scene;
+        }
+        let source = Rc::downgrade(&scene);
+        if let Some((last, adjusted)) = &self.window_root
+            && last.ptr_eq(&source)
+            && let Some(root) = adjusted.upgrade()
+        {
+            return root;
+        }
+        let mut root = scene;
+        if insets != [0.0; 4] {
+            crate::set_window_safe_area(Rc::make_mut(&mut root), insets);
+        }
+        let root = crate::apply_system_layout_direction(root, self.direction);
+        self.window_root = Some((source, Rc::downgrade(&root)));
+        root
     }
 
     pub fn sync_observers(&mut self, frame: &PreparedFrame, input: &Interaction, now: Instant) {
@@ -272,6 +300,59 @@ mod tests {
                 assert_eq!(rows[0].children[0].text("text"), Some("updated"));
             }
         }
+    }
+
+    #[test]
+    fn an_inset_window_can_project_motion_without_losing_its_safe_area() {
+        use xrack_runtime::Length;
+        let view = View::default();
+        let input = Interaction::default();
+        let mut session = WindowSession::default();
+        let mut geometry = WindowGeometry {
+            size: [380.0, 720.0],
+            content_insets: [12.0, 48.0, 12.0, 24.0],
+            ..Default::default()
+        };
+        session.publish_geometry(&view, geometry);
+        let scene = |x| {
+            let mut root = view.render();
+            let mut thumb = Node::new("Rectangle", None);
+            for (key, value) in [("x", x), ("width", 20.0), ("height", 20.0)] {
+                thumb.properties.insert(key, Length(value).into());
+            }
+            root.children.push(thumb);
+            Rc::new(root)
+        };
+        let prepare = |session: &mut WindowSession, root| {
+            session.prepare(root, &input, None, |scene, size, _| {
+                crate::prepare_scene_with_input(&view, scene, size, &mut Text, &input)
+            })
+        };
+        let root = scene(8.0);
+        let first = prepare(&mut session, root.clone());
+        let idle = prepare(&mut session, root.clone());
+        assert_eq!(idle.preparation(), FramePreparation::Reused);
+        assert!(Rc::ptr_eq(first.scene(), idle.scene()));
+        assert_ne!(
+            crate::window_safe_area(&root, idle.layout().bounds),
+            crate::window_safe_area(idle.scene(), idle.layout().bounds)
+        );
+        let next = scene(50.0);
+        let moved = prepare(&mut session, next.clone());
+        assert_eq!(moved.preparation(), FramePreparation::Reprojected);
+        assert_eq!(
+            moved.layout().children[0].bounds,
+            Rect::new(62.0, 48.0, 20.0, 20.0)
+        );
+        assert_eq!(first.layout().children[0].bounds.x, 20.0);
+        geometry.content_insets = [0.0, 12.0, 0.0, 8.0];
+        session.publish_geometry(&view, geometry);
+        let rotated = prepare(&mut session, next);
+        assert_eq!(rotated.preparation(), FramePreparation::LaidOut);
+        assert_eq!(
+            rotated.layout().children[0].bounds,
+            Rect::new(50.0, 12.0, 20.0, 20.0)
+        );
     }
 
     #[test]

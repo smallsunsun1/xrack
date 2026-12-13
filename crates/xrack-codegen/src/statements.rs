@@ -281,15 +281,26 @@ impl<'a> Generator<'a> {
                         xrack_runtime::StackNavigationMethod::parse(statement.attr("method")?)
                             .ok_or("unknown StackView navigation method")?;
                     let variant = format_ident!("{operation:?}");
-                    let argument = if operation == xrack_runtime::StackNavigationMethod::Pop {
-                        quote!(::xrack_runtime::StackNavigationArgument::None)
-                    } else {
-                        let value = expression(self.operand(statement, 0)?)?;
-                        if operation.uses_path() {
-                            quote!(::xrack_runtime::StackNavigationArgument::Path(&(#value).snapshot()))
-                        } else {
-                            quote!(::xrack_runtime::StackNavigationArgument::Route(&(#value)))
+                    let values = (0..statement.operand_count())
+                        .map(|index| expression(self.operand(statement, index)?))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let argument = match values.as_slice() {
+                        [] => quote!(::xrack_runtime::StackNavigationArgument::None),
+                        [path] if operation.uses_path() => {
+                            quote!(::xrack_runtime::StackNavigationArgument::Path(&(#path).snapshot()))
                         }
+                        [path, args] if operation.uses_path() => {
+                            quote!(::xrack_runtime::StackNavigationArgument::PathWithArguments(
+                                &(#path).snapshot(), &(#args).snapshot()
+                            ))
+                        }
+                        [page] => quote!(::xrack_runtime::StackNavigationArgument::Route(&(#page))),
+                        [page, arg] => {
+                            quote!(::xrack_runtime::StackNavigationArgument::RouteWithArgument(
+                                &(#page), &(#arg)
+                            ))
+                        }
+                        _ => return Err("invalid StackView navigation arguments".into()),
                     };
                     statements.extend(quote! {
                         if let ::core::option::Option::Some(__xr_navigation) =

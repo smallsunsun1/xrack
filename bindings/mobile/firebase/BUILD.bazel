@@ -1,0 +1,4 @@
+exports_files(
+    ["XRackFirebaseMessagingService.kt"],
+    visibility = ["//visibility:public"],
+)

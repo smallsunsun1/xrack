@@ -131,7 +131,9 @@ pub use combo::{
 };
 #[doc(hidden)]
 pub use component::observation::ComponentObservers;
-pub use component::signal::{Connection, Signal, SignalError, SignalReceiver};
+pub use component::signal::{
+    Connection, SceneScope, SceneToken, Signal, SignalError, SignalReceiver,
+};
 pub use control_semantics::{
     ActionKey, ControlAction, DialogCommand, DialogRole, PopupPlacement, SpinAction, SpinRange,
     StandardButtonKind, SwipeSide, TabClose, TabMove, TableColumnOrder, TableHeader, TableSort,
@@ -1246,6 +1248,8 @@ pub enum Image {
         size: [u32; 2],
     },
     Animated(&'static ImageAnimation),
+    /// Runtime-loaded frames. Clones share the timeline and decoded assets.
+    LoadedAnimation(LoadedAnimation),
     Loaded(LoadedImage),
     NineSliced {
         format: ImageFormat,
@@ -1306,6 +1310,11 @@ impl PartialEq for Image {
                 },
             ) => (a, b, c, d) == (w, x, y, z),
             (Self::Animated(left), Self::Animated(right)) => left == right,
+            (Self::LoadedAnimation(left), Self::LoadedAnimation(right)) => left == right,
+            (Self::Animated(embedded), Self::LoadedAnimation(loaded))
+            | (Self::LoadedAnimation(loaded), Self::Animated(embedded)) => {
+                embedded.matches_loaded(loaded)
+            }
             (Self::Loaded(left), Self::Loaded(right)) => left == right,
             (Self::Loaded(_), _) | (_, Self::Loaded(_)) => {
                 ImageAsset::from(self.clone()) == ImageAsset::from(other.clone())
@@ -1323,6 +1332,7 @@ impl Image {
             Self::Loaded(image) => image.size(),
             Self::Empty => [0, 0],
             Self::Animated(animation) => animation.size(),
+            Self::LoadedAnimation(animation) => animation.size,
             Self::Embedded { size, .. } | Self::NineSliced { size, .. } => *size,
         }
     }
@@ -1331,6 +1341,7 @@ impl Image {
         match self {
             Self::Empty => 0,
             Self::Animated(animation) => animation.frame_count(),
+            Self::LoadedAnimation(animation) => animation.frames.len(),
             _ => 1,
         }
     }
@@ -1338,6 +1349,11 @@ impl Image {
     pub fn frame(self, index: usize) -> Self {
         match self {
             Self::Animated(animation) => animation.frame(index),
+            Self::LoadedAnimation(animation) => animation
+                .frames
+                .get(index)
+                .or_else(|| animation.frames.first())
+                .map_or(Self::Empty, |(_, image)| Self::Loaded(image.clone())),
             _ => self,
         }
     }

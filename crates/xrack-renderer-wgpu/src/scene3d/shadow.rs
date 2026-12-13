@@ -1152,7 +1152,6 @@ struct ParticleCaster {
     corners: [[f32; 3]; 8],
 }
 
-#[derive(Default)]
 struct ShadowPlan<'a> {
     objects: &'a [SceneObject],
     sections: SectionPlanes,
@@ -1163,6 +1162,22 @@ struct ShadowPlan<'a> {
     cascade_ends: [[f32; MAX_CASCADES]; MAX_SHADOW_MAPS],
     cascade_reference: [[f32; 4]; MAX_SHADOW_MAPS],
     fit_bounds: u64,
+}
+
+impl Default for ShadowPlan<'_> {
+    fn default() -> Self {
+        Self {
+            objects: &[],
+            sections: SectionPlanes::default(),
+            views: Vec::new(),
+            slots: [0; MAX_SCENE_LIGHTS],
+            sizes: [0; MAX_SHADOW_MAPS],
+            parameters: [[0.; 4]; MAX_SHADOW_MAPS],
+            cascade_ends: [[0.; MAX_CASCADES]; MAX_SHADOW_MAPS],
+            cascade_reference: [[0.; 4]; MAX_SHADOW_MAPS],
+            fit_bounds: 0,
+        }
+    }
 }
 
 impl<'a> ShadowPlan<'a> {

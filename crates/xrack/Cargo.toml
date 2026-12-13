@@ -16,6 +16,9 @@ xrack-assets.workspace = true
 xrack-pdf.workspace = true
 xrack-interpreter = { workspace = true, optional = true, features = ["bundled"] }
 
+[build-dependencies]
+xrack-syntax.workspace = true
+
 [features]
 media = ["xrack-platform-winit/media"]
 interpreter = ["dep:xrack-interpreter"]

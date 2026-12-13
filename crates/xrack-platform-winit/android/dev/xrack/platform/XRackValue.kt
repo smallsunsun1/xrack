@@ -3,6 +3,12 @@ package dev.xrack.platform
 import java.time.LocalDate
 import java.time.LocalTime
 
+/** Coordinates in logical pixels. */
+data class XRackPoint2D(val x: Double, val y: Double)
+
+/** Coordinates in scene units. */
+data class XRackPoint3D(val x: Double, val y: Double, val z: Double)
+
 /** An XRack length in logical pixels. */
 @JvmInline value class XRackLength(val pixels: Double)
 
@@ -21,6 +27,8 @@ import java.time.LocalTime
 
 /** A value shared by an XRack component and its native host. */
 sealed interface XRackValue {
+    data class Point2D(val value: XRackPoint2D) : XRackValue
+    data class Point3D(val value: XRackPoint3D) : XRackValue
     data class Bool(val value: Boolean) : XRackValue
     data class Int(val value: Long) : XRackValue
     data class Float(val value: Double) : XRackValue
@@ -46,6 +54,8 @@ internal fun XRackValue.toNative(): Any = when (this) {
     is XRackValue.Int -> value
     is XRackValue.Float -> value
     is XRackValue.String -> value
+    is XRackValue.Point2D -> value
+    is XRackValue.Point3D -> value
     is XRackValue.Length -> XRackNativeLength(value.pixels)
     is XRackValue.Color -> XRackNativeColor(value.rgba.toInt())
     is XRackValue.Date -> XRackNativeDate(value.year, value.monthValue, value.dayOfMonth)
@@ -65,6 +75,8 @@ internal fun nativeValue(value: Any): XRackValue = when (value) {
     is Long -> XRackValue.Int(value)
     is Double -> XRackValue.Float(value)
     is String -> XRackValue.String(value)
+    is XRackPoint2D -> XRackValue.Point2D(value)
+    is XRackPoint3D -> XRackValue.Point3D(value)
     is XRackNativeLength -> XRackValue.Length(XRackLength(value.pixels))
     is XRackNativeColor -> XRackValue.Color(XRackColor(value.rgba.toUInt()))
     is XRackNativeDate -> XRackValue.Date(LocalDate.of(value.year, value.month, value.day))

@@ -519,6 +519,52 @@ fn anchor_bounds(scene: &Node, layout: &LayoutNode, id: &str) -> Option<Rect> {
     resolve_anchor_bounds(scene, layout, id, false)
 }
 
+/// Native controls have separate layout and hit-test rectangles. Keep the
+/// original size when the host clips part of a scrolling child.
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+pub(crate) fn native_region(
+    scene: &Node,
+    layout: &LayoutNode,
+    input: &Interaction,
+    id: &str,
+) -> Option<[Rect; 2]> {
+    fn resolve(scene: &Node, item: &LayoutNode, id: &str) -> Option<[Rect; 2]> {
+        if !item.visible || !item.enabled || scene.opacity() <= 0.0 {
+            return None;
+        }
+        if scene.element_id() != Some(id) {
+            return scene
+                .materialized_children()
+                .find_map(|(i, child)| resolve(child, item.children.get(i)?, id));
+        }
+        if item.world_transform().axis_scales() != Some([1.0, 1.0]) {
+            return None;
+        }
+        let full = item.window_bounds(item.bounds);
+        let visible = item.visible_window_bounds(item.bounds);
+        if visible.width <= 0.0 || visible.height <= 0.0 {
+            return None;
+        }
+        // A rectangular UIKit/Android clip cannot reproduce an intersecting
+        // rounded corner or rotated clip. Never expose a hidden hit target.
+        if item.has_ancestor_clip_chain() {
+            for x in [visible.x, (visible.x + visible.width).next_down()] {
+                for y in [visible.y, (visible.y + visible.height).next_down()] {
+                    if !item.contains_clip_point(xrack_layout::Point { x, y }) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some([full, visible])
+    }
+    if covered(scene, layout, input) {
+        None
+    } else {
+        resolve(scene, layout, id)
+    }
+}
+
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn file_drag_anchor_bounds(
     scene: &Node,
@@ -590,6 +636,31 @@ impl NativeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_region_preserves_content_coordinates_under_clipping() {
+        use xrack_layout::{Size, TextMeasurer, layout};
+        struct Measure;
+        impl TextMeasurer for Measure {
+            fn measure(&mut self, _: &str, _: f32, _: f32) -> Size {
+                Size::new(0.0, 0.0)
+            }
+        }
+        let scene = Node::new("Rectangle", Some("plugin"));
+        let mut item = layout(&scene, Size::new(110.0, 70.0), &mut Measure);
+        let input = Interaction::default();
+        item.clip = Rect::new(15.0, 21.0, 95.0, 32.0);
+        assert_eq!(
+            native_region(&scene, &item, &input, "plugin"),
+            Some([item.bounds, item.clip])
+        );
+        assert!(native_region(&scene, &item, &input, "other").is_none());
+        item.enabled = false;
+        assert!(native_region(&scene, &item, &input, "plugin").is_none());
+        item.enabled = true;
+        item.clip = Rect::new(0.0, 100.0, 110.0, 10.0);
+        assert!(native_region(&scene, &item, &input, "plugin").is_none());
+    }
 
     #[test]
     fn a_disabled_or_hidden_region_cannot_start_a_file_drag() {

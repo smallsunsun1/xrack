@@ -42,12 +42,29 @@ public struct XRackColor: Equatable, Sendable {
     }
 }
 
+/// A position in logical pixels.
+public struct XRackPoint2D: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public init(x: Double, y: Double) { self.x = x; self.y = y }
+}
+
+/// A position in scene units.
+public struct XRackPoint3D: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let z: Double
+    public init(x: Double, y: Double, z: Double) { self.x = x; self.y = y; self.z = z }
+}
+
 /// A value shared by the component and its native host. Collections carry their XRack type.
 public indirect enum XRackValue: Equatable, Sendable {
     case bool(Bool)
     case int(Int64)
     case float(Double)
     case string(String)
+    case point2d(XRackPoint2D)
+    case point3d(XRackPoint3D)
     case length(XRackLength)
     case color(XRackColor)
     case date(DateComponents)
@@ -113,6 +130,14 @@ public indirect enum XRackValue: Equatable, Sendable {
             var fields = xrack_time_fields()
             guard xrack_read_time(pointer, &fields) == 0 else { throw XRackError.runtime() }
             self = .time(DateComponents(hour: Int(fields.hour), minute: Int(fields.minute), second: Int(fields.second)))
+        case 11:
+            var p = xrack_point2d_fields()
+            guard xrack_read_point2d(pointer, &p) == 0 else { throw XRackError.runtime() }
+            self = .point2d(XRackPoint2D(x: p.x, y: p.y))
+        case 12:
+            var p = xrack_point3d_fields()
+            guard xrack_read_point3d(pointer, &p) == 0 else { throw XRackError.runtime() }
+            self = .point3d(XRackPoint3D(x: p.x, y: p.y, z: p.z))
         case 0:
             throw XRackError(message: "Unsupported XRack value for the mobile SDK")
         default:
@@ -134,6 +159,8 @@ public indirect enum XRackValue: Equatable, Sendable {
         case .float(let input): value = xrack_float(input)
         case .string(let input): value = withBytes(input) { xrack_string($0) }
         case .length(let input): value = xrack_length(input.pixels)
+        case .point2d(let p): value = xrack_point2d(xrack_point2d_fields(x: p.x, y: p.y))
+        case .point3d(let p): value = xrack_point3d(xrack_point3d_fields(x: p.x, y: p.y, z: p.z))
         case .color(let input): value = xrack_color(input.rgba)
         case .date(let input):
             guard let year = input.year, let month = input.month, let day = input.day else {
@@ -173,6 +200,12 @@ public struct XRackStateStore: Sendable {
         try XRackStateWriter(directory: directory, key: key, intervalMillis: intervalMillis)
     }
 
+    /// Start with the bytes loaded before editing. Nil expects an absent record.
+    /// On conflict, review the latest snapshot and start a new writer.
+    @MainActor public func guardedWriter(_ key: String, expected: Data?, intervalMillis: UInt64 = 300) throws -> XRackStateWriter {
+        try XRackStateWriter(directory: directory, key: key, expected: expected, intervalMillis: intervalMillis)
+    }
+
     /// Read a snapshot for XRackComponent's restoring initializer.
     public func load(_ key: String) async throws -> Data? {
         try await Task.detached(priority: .utility) { () throws -> Data? in
@@ -204,6 +237,32 @@ public struct XRackStateStore: Sendable {
             }
             guard status == 0 else { throw XRackError.runtime() }
         }.value
+    }
+
+    /// Replace a snapshot only if its bytes still match. Nil represents an
+    /// absent key. A nil replacement deletes the snapshot. Conflicts return false.
+    public func compareExchange(_ key: String, expected: Data?, replacement: Data?) async throws -> Bool {
+        try await Task.detached(priority: .utility) {
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in
+                    Self.withSnapshot(expected) { base in
+                        Self.withSnapshot(replacement) { next in
+                            xrack_state_store_compare_exchange(path, name, base, next)
+                        }
+                    }
+                }
+            }
+            guard status >= 0 else { throw XRackError.runtime() }
+            return status == 1
+        }.value
+    }
+
+    static func withSnapshot<T>(_ snapshot: Data?, _ body: (UnsafePointer<xrack_bytes>?) -> T) -> T {
+        guard let snapshot else { return body(nil) }
+        return snapshot.withUnsafeBytes { bytes in
+            let slice = xrack_bytes(data: bytes.bindMemory(to: CChar.self).baseAddress, size: bytes.count)
+            return withUnsafePointer(to: slice) { body($0) }
+        }
     }
 
     /// Delete the snapshot and report whether it existed.
@@ -324,33 +383,53 @@ public final class XRackComponent {
         return try result.map(XRackValue.init)
     }
 
-    /// Replace a callback's handler. Its context is retained until replaced or the component is released.
+    private static let dispatch: xrack_handler_fn = { context, arguments, count, output in
+        guard let context, let output else { return -1 }
+        let callback = Unmanaged<Callback>.fromOpaque(context).takeUnretainedValue()
+        do {
+            // Decode borrowed C memory synchronously. Only Swift values enter the actor.
+            let inputs = try UnsafeBufferPointer(start: arguments, count: count).map { pointer in
+                guard let pointer else { throw XRackError(message: "Missing XRack callback argument") }
+                return try XRackValue(pointer)
+            }
+            let value = try MainActor.assumeIsolated { () throws -> XRackValue? in
+                guard let owner = callback.owner else { throw XRackError(message: "XRack component closed") }
+                return try callback.handler(owner, inputs)
+            }
+            output.pointee = try value?.makeNative()
+            return 0
+        } catch {
+            withBytes(error.localizedDescription) { xrack_set_error($0) }
+            return -1
+        }
+    }
+
+    private static let release: xrack_drop_fn = { context in
+        if let context { Unmanaged<Callback>.fromOpaque(context).release() }
+    }
+
+    /// Replace a callback's handler.
     public func on(_ name: String, _ handler: @escaping (XRackComponent, [XRackValue]) throws -> XRackValue?) throws {
         let context = Unmanaged.passRetained(Callback(self, handler)).toOpaque()
         let status = withBytes(name) {
-            xrack_on(pointer, $0, { context, arguments, count, output in
-                MainActor.assumeIsolated {
-                    guard let context, let output else { return -1 }
-                    let callback = Unmanaged<Callback>.fromOpaque(context).takeUnretainedValue()
-                    guard let owner = callback.owner else { return -1 }
-                    do {
-                        let inputs = try UnsafeBufferPointer(start: arguments, count: count).map { pointer in
-                            guard let pointer else { throw XRackError(message: "Missing XRack callback argument") }
-                            return try XRackValue(pointer)
-                        }
-                        output.pointee = try callback.handler(owner, inputs)?.makeNative()
-                        return 0
-                    } catch {
-                        withBytes(error.localizedDescription) { xrack_set_error($0) }
-                        return -1
-                    }
-                }
-            }, context, { context in
-                if let context { Unmanaged<Callback>.fromOpaque(context).release() }
-            })
+            xrack_on(pointer, $0, Self.dispatch, context, Self.release)
         }
         guard status == 0 else { throw XRackError.runtime() }
         requestFrames()
+    }
+
+    /// Keep the returned connection to keep receiving events.
+    public func connect(_ name: String, _ handler: @escaping (XRackComponent, [XRackValue]) throws -> Void) throws -> XRackConnection {
+        let callback = Callback(self) { owner, args in
+            try handler(owner, args)
+            return nil
+        }
+        let context = Unmanaged.passRetained(callback).toOpaque()
+        let result = withBytes(name) {
+            xrack_connect(pointer, $0, Self.dispatch, context, Self.release)
+        }
+        guard let result else { throw XRackError.runtime() }
+        return XRackConnection(result)
     }
 
     public func recordModel(_ property: String) throws -> XRackRecordModel {
@@ -429,4 +508,17 @@ public final class XRackRecordModel {
         guard status == 0 else { throw XRackError.runtime() }
         component.requestFrames()
     }
+}
+
+/// A main-thread subscription that disconnects when released.
+@MainActor public final class XRackConnection {
+    private var token: NativeHandle?
+    fileprivate init(_ pointer: OpaquePointer) {
+        token = NativeHandle(pointer) { xrack_disconnect($0) }
+    }
+    public var isConnected: Bool {
+        guard let token else { return false }
+        return xrack_connection_active(token.pointer) != 0
+    }
+    public func disconnect() { token = nil }
 }

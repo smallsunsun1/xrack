@@ -19,6 +19,7 @@ from .values import MeshAsset3D, RecordModel, StringModel, Value
 
 __all__ = [
     "Component",
+    "Connection",
     "Program",
     "load_file",
     "load_mesh_file",
@@ -105,6 +106,29 @@ class _AsyncRuntime:
         self.thread.join()
 
 
+class Connection:
+    """Keep this guard while listening. Disconnect on the UI thread."""
+
+    def __init__(self, native: _native.Connection, slot: Callable[..., None]) -> None:
+        self._native = native
+        self._slot: Callable[..., None] | None = slot
+
+    def is_connected(self) -> bool:
+        _check_ui_thread()
+        return self._native.is_connected()
+
+    def disconnect(self) -> None:
+        _check_ui_thread()
+        self._native.disconnect()
+        self._slot = None
+
+    def __enter__(self) -> Connection:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.disconnect()
+
+
 class Component:
     """A single XRack component. UI methods execute on the main thread."""
 
@@ -143,6 +167,26 @@ class Component:
     async def invoke_async(self, name: str, *arguments: Value) -> Value | None:
         """Invoke a callback on the UI thread and return its immediate XRack result."""
         return await self.call_on_ui(self.invoke, name, *arguments)
+
+    def signals(self) -> list[tuple[str, list[str]]]:
+        _check_ui_thread()
+        return self._instance.signals()
+
+    def connect(self, name: str, handler: Callable[..., None]) -> Connection:
+        """Subscribe a synchronous listener without replacing any existing listener."""
+        _check_ui_thread()
+        if not callable(handler) or inspect.iscoroutinefunction(handler):
+            raise TypeError("a signal requires a synchronous callable")
+
+        def dispatch(*args: Value) -> None:
+            result: object = handler(*args)
+            if inspect.isawaitable(result):
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise TypeError("signal listeners must be synchronous")
+
+        # Only Python owns the handler, so cycles through bound methods remain collectible.
+        return Connection(self._instance.connect(name, weakref.ref(dispatch)), dispatch)
 
     def on(self, name: str, handler: Handler) -> None:
         """Register a Python callable. A coroutine handler requires a void callback."""

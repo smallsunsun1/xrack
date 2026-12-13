@@ -80,6 +80,17 @@ Format Python sources with `bazel run //bindings/python:format -- <files>`.
 
 Run the binding tests with `bazel test //bindings/python:binding_test`. On a desktop session, run `bazel test //bindings/python:window_test` to exercise an actual window, and add `--test_arg=--close-early` to test cancellation.
 
+## Signals
+
+`ui.signals()` returns names and parameter types. Keep the `Connection` returned by `ui.connect(name, handler)` while listening. Connect and disconnect on the UI thread. A signal handler is synchronous and returns no result. A context manager scopes the subscription.
+
+```python
+with ui.connect("score", lambda player, points: print(player, points)):
+    ui.invoke("hit", 2)
+```
+
+The generated wrapper spells this subscription `connect_score(handler)` and decodes typed payloads. Fixed functions have a callable wrapper without an `on_*` override. Use `on` only for replaceable callbacks.
+
 ## PyPI releases
 
 The Python workflow builds CPython 3.11+ wheels for macOS ARM64, Linux ARM64 and x86-64, and Windows ARM64 and x86-64. The macOS wheel targets macOS 13 or later. Linux wheels are repaired and checked for the manylinux glibc 2.39 baseline. Each job installs its wheel into a clean virtual environment and runs the binding tests.

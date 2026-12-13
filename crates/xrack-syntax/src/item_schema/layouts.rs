@@ -270,6 +270,9 @@ builtin_item!(
     [],
     properties {
         "active": Bool => ReadOnly,
+        "argument": String => ReadOnly,
+        "entries": StringList => ReadOnly,
+        "entry-index": Int => ReadOnly,
         "cache-rendering-hint": Bool => Binding,
         "cross-axis-self-alignment": CrossAxisAlignment => Binding,
         "enabled": Bool => Binding,
@@ -297,10 +300,12 @@ builtin_item!(
     [Focusable],
     properties {
         "can-go-back": Bool => ReadOnly,
+        "current-argument": String => ReadOnly,
         "current-page": String => ReadOnly,
         "depth": Int => ReadOnly,
         "enabled": Bool => Binding,
         "initial-page": String => Binding,
+        "route-arguments": StringList => ReadOnly,
         "route-path": StringList => ReadOnly,
         "transition-duration": Int => Binding,
     }

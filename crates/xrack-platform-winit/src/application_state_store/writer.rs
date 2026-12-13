@@ -16,6 +16,25 @@ pub enum StateWriteOutcome {
     Superseded,
 }
 
+/// A guarded writer no longer owns the version it read. Reload the key and
+/// resolve the conflict before creating a writer for that reviewed version.
+#[derive(Debug)]
+pub struct StateWriteConflict;
+
+impl StateWriteConflict {
+    pub fn is(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|source| source.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for StateWriteConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The saved state changed in another editor")
+    }
+}
+
+impl std::error::Error for StateWriteConflict {}
+
 type Completion = Box<dyn FnOnce(io::Result<StateWriteOutcome>) + Send>;
 
 // A client callback must not kill the worker or unwind into another producer.
@@ -34,6 +53,7 @@ struct State {
     pending: Option<Pending>,
     flush: bool,
     closed: bool,
+    conflicted: bool,
 }
 
 #[derive(Default)]
@@ -70,9 +90,9 @@ impl Queue {
     }
 }
 
-/// Serializes background writes to one application state key. Keep one writer
-/// per key, sharing it with `Rc` or `Arc`. Direct store operations and other
-/// writers do not participate in its ordering.
+/// Serializes background writes to one application state key. Share the
+/// writer within an editing session. For independent editors, open a
+/// [guarded writer](ApplicationStateStore::guarded_writer) for each one.
 pub struct ApplicationStateWriter {
     queue: Arc<Queue>,
 }
@@ -85,9 +105,37 @@ impl ApplicationStateStore {
         self.path(key)?;
         let store = self.clone();
         let key = key.to_owned();
-        ApplicationStateWriter::start(interval, move |bytes| match bytes {
-            Some(bytes) => store.save(&key, bytes),
-            None => store.remove(&key).map(|_| ()),
+        ApplicationStateWriter::start(interval, move |bytes| {
+            match bytes {
+                Some(bytes) => store.save(&key, &bytes)?,
+                None => {
+                    store.remove(&key)?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// Coalesce edits against the exact value read at the start of editing.
+    /// `None` expects a missing key. Each successful write or removal becomes
+    /// the base for the next change, even when its receipt has been dropped.
+    /// A mismatch fails outstanding and subsequent changes with
+    /// [StateWriteConflict]. Reopen after the user has reviewed the new data.
+    pub fn guarded_writer(
+        &self,
+        key: &str,
+        mut expected: Option<Vec<u8>>,
+        interval: Duration,
+    ) -> io::Result<ApplicationStateWriter> {
+        self.path(key)?;
+        let store = self.clone();
+        let key = key.to_owned();
+        ApplicationStateWriter::start(interval, move |bytes| {
+            let applied = store.compare_exchange(&key, expected.as_deref(), bytes.as_deref())?;
+            if applied {
+                expected = bytes;
+            }
+            Ok(applied)
         })
     }
 }
@@ -95,7 +143,7 @@ impl ApplicationStateStore {
 impl ApplicationStateWriter {
     fn start(
         interval: Duration,
-        write: impl Fn(Option<&[u8]>) -> io::Result<()> + Send + 'static,
+        mut write: impl FnMut(Option<Vec<u8>>) -> io::Result<bool> + Send + 'static,
     ) -> io::Result<Self> {
         let queue = Arc::new(Queue::default());
         let worker = queue.clone();
@@ -107,9 +155,28 @@ impl ApplicationStateWriter {
                     let result = catch_unwind(change.encode)
                         .map_err(|_| io::Error::other("XRack state encoder panicked"))
                         .and_then(|result| result)
-                        .and_then(|bytes| write(bytes.as_deref()))
-                        .map(|()| StateWriteOutcome::Applied);
-                    complete(change.completion, result);
+                        .and_then(&mut write);
+                    match result {
+                        Ok(true) => complete(change.completion, Ok(StateWriteOutcome::Applied)),
+                        Err(error) => complete(change.completion, Err(error)),
+                        Ok(false) => {
+                            // Stop accepting changes before notifying observers.
+                            // An observer can reenter stage() or close the writer.
+                            let pending = {
+                                let mut state = worker.lock();
+                                state.conflicted = true;
+                                state.pending.take()
+                            };
+                            complete(change.completion, Err(io::Error::other(StateWriteConflict)));
+                            if let Some(change) = pending {
+                                complete(
+                                    change.completion,
+                                    Err(io::Error::other(StateWriteConflict)),
+                                );
+                            }
+                            return;
+                        }
+                    }
                 }
             })?;
         Ok(Self { queue })
@@ -145,7 +212,7 @@ impl ApplicationStateWriter {
     }
 
     /// Submit a snapshot for native async hosts. The callback runs once, on
-    /// the worker or inline on a replacing producer for superseded changes.
+    /// the worker or inline for superseded changes and already conflicted writers.
     /// It runs outside the queue lock. Dispatch UI work to the UI thread.
     pub fn stage_with_completion(
         &self,
@@ -162,6 +229,11 @@ impl ApplicationStateWriter {
     ) {
         let previous = {
             let mut state = self.queue.lock();
+            if state.conflicted {
+                drop(state);
+                complete(completion, Err(io::Error::other(StateWriteConflict)));
+                return;
+            }
             let queued_at = state
                 .pending
                 .as_ref()
@@ -204,6 +276,106 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn guarded_writer_tracks_its_commits_without_using_the_receipt_as_a_baseline() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let store = ApplicationStateStore::new(root.path());
+        let delay = Duration::from_secs(60);
+        let writer = store.guarded_writer("note", None, delay)?;
+        let stale = writer.stage_with(|| panic!("superseded input was encoded"));
+        let first = writer.stage(Some(vec![]));
+        writer.request_flush();
+        assert_eq!(block_on(stale)?, StateWriteOutcome::Superseded);
+        assert_eq!(block_on(first)?, StateWriteOutcome::Applied);
+        assert_eq!(store.load("note")?, Some(vec![]));
+
+        let (started, ready) = mpsc::channel();
+        let (send, wait) = mpsc::channel();
+        drop(writer.stage_with(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Some(vec![1]))
+        }));
+        writer.request_flush();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let erase = writer.stage(None);
+        writer.request_flush();
+        send.send(()).unwrap();
+        assert_eq!(block_on(erase)?, StateWriteOutcome::Applied);
+        assert_eq!(store.load("note")?, None);
+        let create = writer.stage(Some(vec![2]));
+        drop(writer);
+        assert_eq!(block_on(create)?, StateWriteOutcome::Applied);
+        assert_eq!(store.load("note")?, Some(vec![2]));
+        Ok(())
+    }
+
+    #[test]
+    fn conflict_stops_queued_deletion_and_reentrant_writes_even_if_bytes_change_back()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = ApplicationStateStore::new(root.path());
+        store.save("note", b"base")?;
+        let writer = Arc::new(store.guarded_writer("note", store.load("note")?, Duration::ZERO)?);
+        let (started, ready) = mpsc::channel();
+        let (send, wait) = mpsc::channel();
+        let change = writer.stage_with(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Some(b"mine".to_vec()))
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handle = writer.clone();
+        writer.stage_with_completion(None, move |result| {
+            let nested = block_on(handle.stage(Some(b"again".to_vec())));
+            tx.send((result, nested)).unwrap();
+        });
+        store.save("note", b"other")?;
+        writer.request_flush();
+        send.send(()).unwrap();
+        let (pending, nested) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for result in [block_on(change), pending, nested] {
+            assert!(StateWriteConflict::is(&result.unwrap_err()));
+        }
+        assert_eq!(store.load("note")?.as_deref(), Some(b"other".as_slice()));
+        store.save("note", b"base")?;
+        let late = writer.stage_with(|| panic!("a conflicted writer must not encode"));
+        drop(writer);
+        assert!(StateWriteConflict::is(&block_on(late).unwrap_err()));
+        let fresh = store.guarded_writer("note", store.load("note")?, Duration::ZERO)?;
+        assert_eq!(
+            block_on(fresh.stage(Some(vec![9])))?,
+            StateWriteOutcome::Applied
+        );
+        assert_eq!(store.load("note")?, Some(vec![9]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_encode_or_io_does_not_advance_or_poison_the_expected_value() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = ApplicationStateStore::new(root.path());
+        let writer = store.guarded_writer("note", None, Duration::ZERO)?;
+        let failed = block_on(writer.stage_with(|| Err(io::ErrorKind::InvalidData.into())));
+        assert!(!StateWriteConflict::is(&failed.unwrap_err()));
+        std::fs::write(&store.directory, b"blocked")?;
+        let failed = block_on(writer.stage(Some(vec![1])));
+        assert!(!StateWriteConflict::is(&failed.unwrap_err()));
+        std::fs::remove_file(&store.directory)?;
+        assert_eq!(
+            block_on(writer.stage(Some(vec![2])))?,
+            StateWriteOutcome::Applied
+        );
+        store.remove("note")?;
+        let last = writer.stage(Some(vec![3]));
+        drop(writer);
+        assert!(StateWriteConflict::is(&block_on(last).unwrap_err()));
+        assert_eq!(store.load("note")?, None);
+        Ok(())
+    }
+
+    #[test]
     fn snapshots_coalesce_and_deleting_cannot_resurrect_an_older_snapshot() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let store = ApplicationStateStore::new(root.path());
@@ -230,11 +402,12 @@ mod tests {
         let (started, read) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let writer = ApplicationStateWriter::start(Duration::ZERO, move |bytes| {
-            started.send(bytes.map(<[u8]>::to_vec)).unwrap();
-            if bytes.is_some() {
+            let saving = bytes.is_some();
+            started.send(bytes).unwrap();
+            if saving {
                 gate.recv_timeout(Duration::from_secs(5)).unwrap();
             }
-            Ok(())
+            Ok(true)
         })?;
         drop(writer.stage(Some(vec![1])));
         assert_eq!(

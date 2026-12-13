@@ -4,6 +4,8 @@
 
 See [models and virtual views](models.md) for lists, trees, and tables. The [examples directory](../examples/) contains complete runnable control demos.
 
+For native Rust, use [`xrack::ui`](cargo.md#write-a-native-view-entirely-in-rust). Built-in property names become snake_case methods, for example `font-size` becomes `font_size(px(16))`. Event callbacks use `on_`, as in `Button::new().on_clicked(...)`. The [Rust game](../examples/rust-native/src/lib.rs) combines controls with a 3D viewport.
+
 ## Themes, layout, and animation
 
 Set `color-scheme: system;` to follow the host theme, or use `light` or `dark` to select a fixed palette. Bind `accent-color` to application state to style buttons, sliders, focus indicators, and selections. The theme also applies to menus and popups in the window. Explicit control backgrounds and foregrounds override the palette. Omitting theme properties keeps the original colors. Run `bazel run //examples/controls:controls -- --theme` to switch among the three modes.
@@ -291,23 +293,91 @@ When the focus is inside one page, switch to another page restores the last focu
 
 ### StackView navigation
 
-Declare each page as a direct child with an ID, for example `home := StackPage { ... }`. Use that ID as the route string. The first page is the initial route unless you set `initial-page`. Each ID can appear once in the active path.
+Declare each page as a direct child with an ID, for example `home := StackPage { ... }`. Use that ID as the route string. The first page is the initial route unless you set `initial-page`. A page can appear several times with different arguments. The pair of page ID and argument must be unique within the path. An omitted argument counts as the empty string.
 
 | Command | Effect |
 | --- | --- |
 | `navigation.push("details")` | Opens Details above the current page. |
+| `navigation.push("details", "57")` | Opens order 57. The argument belongs to this stack entry. |
 | `navigation.pop()` | Returns to the preceding page. |
 | `navigation.replace("summary")` | Replaces the current page while keeping its predecessors. |
+| `navigation.replace("details", "81")` | Replaces the current entry with order 81, including when Details is already active. |
 | `navigation.pop-to("home")` | Removes the pages above Home if Home is already in the stack. |
+| `navigation.pop-to("details", "57")` | Returns to order 57, even when another order is on top. |
 | `navigation.reset("home")` | Makes Home the only page. |
 | `navigation.push-pages(["history", "details"])` | Appends both pages in one operation. |
 | `navigation.reset-to(["home", "history", "details"])` | Replaces the whole stack and opens Details. |
+| `navigation.reset-to(["home", "history", "details"], ["", "pending", "57"])` | Restores three pages with a history filter and an order ID. |
 
 The path commands accept a nonempty `[string]`. XRack validates the entire path before committing and emits `changed(page, depth)` once when the stack changes. Rust hosts can call `navigate_stack(id, action)` and `stack_snapshot(id)`. In VS Code, complete the page ID inside the quotes or jump to its declaration. [Editing navigation](editor.md#stackview-navigation)
 
-`StackView` exposes four read-only properties in bindings and pure callbacks. `current-page` names the top page, `depth` counts pages, and `can-go-back` reports whether a pop can return to an earlier page. `route-path` returns a `[string]` snapshot of all route IDs from the root to the top. For example, `["home", "history", "details"]` and `["home", "details"]` have the same top page and different Back destinations.
+`StackView` exposes read-only properties in bindings and pure callbacks. `current-page` names the top page, `depth` counts pages, and `can-go-back` reports whether a pop can return to an earlier page. `route-path` returns a `[string]` snapshot of all route IDs from the root to the top. For example, `["home", "history", "details"]` and `["home", "details"]` have the same top page and different Back destinations.
 
 Read `navigation.route-path` in `changed` to save the committed path, then call `navigation.reset-to(saved-path)` when restoring a session. Editing a copy of the list leaves the stack intact. A rejected navigation keeps the previous path. The compiler lowers these reads to `xr.stack_read` and rejects cycles through `initial-page`. [Mobile session example](../examples/mobile-session/README.md)
+
+### Page arguments
+
+Use the optional second string on `push`, `replace` and `reset` to pass a record ID or filter. `StackView.current-argument` follows the active page. `StackPage.argument` remains available while another page covers it. A page outside the path, or one opened without an argument, returns `""`.
+
+```xr
+navigation := StackView {
+    inbox := StackPage {
+        open-order := Button { text: "Open order"; clicked => { navigation.push("details", "57"); } }
+    }
+    details := StackPage {
+        track := Button {
+            text <- "Track order " + details.argument;
+            clicked => { navigation.push("shipment", "S-" + details.argument); }
+        }
+    }
+    shipment := StackPage {
+        Label { text <- shipment.argument + " for order " + details.argument; }
+    }
+}
+```
+
+Save `route-arguments` alongside `route-path`. The two lists are detached snapshots in the same order. Both `push-pages` and `reset-to` accept a second list with exactly one string per supplied page. Omit the list for empty arguments. A length mismatch in array literals produces a diagnostic. A dynamic mismatch leaves the current stack and its revision untouched.
+
+Changing only the argument with `replace` checks `leave-requested` with `removing` set to true. The guard reads the old argument. If accepted, the departing entry receives `deactivated` and `removed`, then the new entry receives `activated` and the stack emits `changed`. These notifications see the committed values. Replacing an entry with the same page and argument does nothing.
+
+Rust hosts can use `StackNavigation::PushWithArgument("details", "57")`, `ReplaceWithArgument`, `PopToWithArgument`, `ResetWithArgument`, `PushPagesWithArguments` or `ResetToWithArguments`. Inspect `StackSnapshot::arguments()` with `routes()` and use `entry_index(page, argument)` to find a specific entry. [Orders app on Android and iOS](../examples/mobile-quick-actions/README.md)
+
+### Independent state for repeated pages
+
+Call `navigation.push("details", "57")` and then `navigation.push("details", "81")` to keep both orders in history. Back returns to order 57. `pop-to("details")` selects the nearest matching entry, including the current one. Supply the second argument to target a particular record. A missing target leaves the stack intact.
+
+Use `StackPage.entries` as the read-only model of arguments for that page. Its rows keep their identity when the path is reordered. `entry-index` selects the current row within this model, while `stack-index` counts all pages in the path. Both return `-1` for a page outside the stack. For the path `["home", "details", "details"]` with arguments `["", "57", "81"]`, the details page has entries `["57", "81"]`, entry index 1 and stack index 2.
+
+```xr
+component OrderEditor inherits Rectangle {
+    private property <string> draft: "";
+    LineEdit { anchor-fill: parent; text <-> root.draft; }
+}
+
+export component Orders inherits Window {
+    navigation := StackView {
+        anchor-fill: parent;
+        home := StackPage {
+            open-orders := Button {
+                text: "Open orders";
+                clicked => { navigation.push-pages(["details", "details"], ["57", "81"]); }
+            }
+        }
+        details := StackPage {
+            StackLayout {
+                anchor-fill: parent;
+                current-index <- details.entry-index;
+                for key in details.entries : StackItem {
+                    value <- key;
+                    OrderEditor { anchor-fill: parent; }
+                }
+            }
+        }
+    }
+}
+```
+
+Each `OrderEditor` owns its draft. Popping and reopening a record creates a fresh editor. A property declared on the window remains shared. Save drafts separately when they must survive process recreation. In a Back preview, bindings in the covered page read its own `argument` and `entry-index`. The stack's current page and argument stay committed until release. A multi-entry removal checks each departing record's guard with its own argument, from the top down. A veto preserves the whole stack.
 
 ### Adaptive list and detail
 
@@ -327,7 +397,7 @@ During an interactive system Back gesture, `StackView` previews the preceding ro
 
 With a positive `transition-duration`, a canceled gesture or a rejected pop slides the current page back from its release position. A successful pop continues toward the preceding page. The duration scales with the distance left to travel. For example, releasing halfway takes half the configured duration in either direction. A stale target, a resized viewport or reduced motion discards the return animation. [System Back example](../examples/mobile-back/README.md)
 
-When a new page covers a `StackPage`, XRack remembers the horizontal and vertical scroll positions of its mounted views. Returning to the page restores them within the current content bounds. A replacement view starts with its own position. For lists that change while the page is covered, set `preserve-scroll-anchor: true;` to follow the same record. To restore after process recreation, save a writable property linked to `content-y` with the navigation path. [Reading position example](../examples/mobile-session/README.md)
+When a new page covers a `StackPage`, XRack remembers the horizontal and vertical scroll positions of its mounted views. Returning to the page restores them within the current content bounds. Replacing the view or changing the page argument starts with that entry's own position. For lists that change while the page is covered, set `preserve-scroll-anchor: true;` to follow the same record. To restore after process recreation, save a writable property linked to `content-y` with the navigation path. [Reading position example](../examples/mobile-session/README.md)
 
 iOS exposes the active page to UIKit. VoiceOver Escape first handles menus and popups, then targets the focused stack. With focus outside the stack, Back navigates only when there is a single eligible visible stack. A popup that blocks Escape consumes the action. Page navigation respects `leave-requested`.
 
@@ -860,6 +930,8 @@ The touch device can also press the display hint long, waiting to take the longe
 ♪ iOS will put ♪ `visible` For True Plain Text `Tooltip` Provides Voiceover as a hint to the control. When text is bound to update, the hint is updated. The control `accessible-description` and the frames have operational tips that are given priority. Custom layout tips can be used on the control `accessible-description` to provide a reading.
 
 ## Images and paths
+
+Both generated Rust hosts expose an `image` property as `xrack_runtime::Image`. An empty image has zero frames. AOT can use `Image::Animated` for embedded frames. Live uses `Image::LoadedAnimation` for a GIF loaded from a file. If you match the enum exhaustively, handle both cases. Use `size()`, `frame_count()` and `image.clone().frame(index)` to inspect either representation. Passing an animation through a property, record, callback or signal preserves its frame timing and repeat count.
 
 `Image` for `source: @image-url("assets/icon.svg");` references to `.xr` local PNG or SVG. The image is `!xr.image` embedded in Rust bytes by checking the resource through MLIR. Support `image-fit: fill | contain | cover | preserve`. Layout default `contain`, other locations default `fill`. SVG supports independent vector graphics, which are then constructed by display size and DPI grid. SVG text and off-link resources are not supported at this time.
 
@@ -5732,7 +5804,7 @@ struct SceneLight3D {
 - `"point"` Lights from `x`, `y` and `z` in all directions, with default using square inverse decay.
 - `"spot"` lumines along a conical area on a point light, `inner-angle` and `outer-angle` are half an angle in degrees. The inner cone is kept to maximum brightness and the outer cone edge is smoothed down to zero.
 
-`intensity` is linear and `color` is sRGB. For point and spot lights, `range: 0` means unlimited range. A positive range is the distance at which attenuation reaches zero. Each viewport reads the first 16 records and skips zero-intensity or invalid entries. `ambient-color` and `ambient-intensity` set constant ambient light and default to white and 1.
+`intensity` is linear and `color` is sRGB. For point and spot lights, `range: 0` means unlimited range. A positive range is the distance at which attenuation reaches zero. Each view supports up to 128 active lights. Above 16 lights, the renderer bins finite point and spot lights into a 10 × 3 × 8 world-space grid. Surface, fog and particle shading iterate the relevant mask in scene order. Directional lights and lights of unlimited range affect all cells. The shadow map budget remains four. `ambient-color` and `ambient-intensity` set constant ambient light and default to white and 1.
 
 Lights and spotlights can be set `constant-fade`, `linear-fade` and `quadratic-fade` in `Light3D`, `lights` records or `imported-light-overrides`. All three fields `float`. Distance `d` (world unit), direct light strength multiplied by `1 / (constant-fade + linear-fade * d + quadratic-fade * d²)`. The default factor is `(0, 0, 1)`. For example `(1, 0, 0)` maintains equal strength within the range of light, `(0, 1, 0)` uses distance inverse. The negative factor is zero, the non-limited value is used as the original value, and the three coefficients are treated at zero `(1, 0, 0)` at zero.
 
@@ -6086,7 +6158,7 @@ The above settings are being implemented in reverse. The world-class configurati
 
 #### 3D Collision Body Debug View
 
-Here. `SceneView3D.physics-world` We have to check it out. `physicsworld3d` Yes, I do. `SceneView3D.physics-debug` Switch collision line frames. Debug the default to close. `SceneView3D.physics-debug-body` is 0 to display all effective collisions in the world, and only the shape is shown when entering the handle.
+Bind `SceneView3D.physics-world` to a `physicsworld3d` and enable `physics-debug` to display solver colliders and live joint anchors. The overlay is off by default. A pink cross marks the first anchor. A cyan cross and a yellow line show the second anchor and the span when the two points differ. Set `physics-debug-body` to a body handle to isolate its shapes and incident joints, or use zero for the entire world. The [joint rig](../examples/puzzle3d/physics_joints.xr) lets you change limits, replace a collider and step the simulation while inspecting the overlay.
 
 The line frame uses the collision geometry and submission position of the solver, which consists of base maps, complexes, concussion meshes, triangulation meshes and altitude field. Blue for stationary, orange for dynamic, cyan for kinetics, purple for induction. Line frames are folded after the lens is synthesized, and the contours of the block area are still visible. The view can show only the line frame or bind the visual model. [Example of collision body debugging](../examples/puzzle3d/physics_debug.xr)
 
@@ -6483,7 +6555,7 @@ export component Crossing inherits Window {
 }
 ```
 
-Give each placement a unique world-wide ID. Define a prefab with one root part whose parent is empty. Each subsequent part names an earlier part in that prefab. Part offsets are relative to their parent. The root offset composes with the placement pose. Call `start(destination: string) -> bool` to validate the definitions and start fresh. Use `enter(destination: string) -> bool` for a different room.
+Give each placement a unique world-wide ID. Define a prefab with one root part whose parent is empty. Every other part names a parent in the same prefab. A parent can be declared after its children. Cycles and additional roots are rejected. Part offsets are relative to their parent. The root offset composes with the placement pose. Call `start(destination: string) -> bool` to validate the definitions and start fresh. Use `enter(destination: string) -> bool` for a different room.
 
 | Lifetime | Placement room | Behaviour on return |
 | --- | --- | --- |
@@ -6497,7 +6569,210 @@ Give each placement a unique world-wide ID. Define a prefab with one root part w
 - `count` counts mounted parts. Iterate `part-count` with `part-at(index)` and `handle-at(index)` to include dormant and removed parts. `revision` changes once per committed mutation. `visit` advances on successful start, entry or restore.
 - Signals `exited(entity: WorldEntity)`, `entered(entity: WorldEntity)` and `changed(previous: string, current: string)` observe committed state, in that order. Nested writes are rejected while `busy` is true. Invalid definitions or failed staging keep the old room live. Read `status: WorldStatus` for the cause. The active part budget `capacity` defaults to 256. Incoming and outgoing parts share a pool of up to 2,048 slots during staging.
 
-Use `snapshot() -> WorldSnapshot` and `restore(saved: WorldSnapshot) -> bool` for an in-memory checkpoint. For a file, import `GameWorldCodec` from `xrack/ui/world_save.xr`. Pass `encode(world.snapshot())` to the save system and `decode(tokens)` to `world.restore`. The archive includes runtime placements, local poses, values and string payloads. Restore validates the definitions and mounts fresh handles. Bump `world-id` when changing the meaning of saved fields. [World implementation](../crates/xrack/ui/game_world.xr) · [Archive format](../crates/xrack/ui/world_save.xr) · [Playthrough](../examples/beacon-relay/pocket-port.xrtest)
+Use `snapshot() -> WorldSnapshot` and `restore(saved: WorldSnapshot) -> bool` for an in-memory checkpoint. For a file, import `GameWorldCodec` from `xrack/ui/world_save.xr`. Pass `encode(world.snapshot())` to the save system and `decode(tokens)` to `world.restore`. The archive includes runtime placements, local poses, dynamic velocities, values and string payloads. Restore validates the definitions and mounts fresh handles. Bump `world-id` when changing the meaning of saved fields. [World implementation](../crates/xrack/ui/game_world.xr) · [Archive format](../crates/xrack/ui/world_save.xr) · [Playthrough](../examples/beacon-relay/pocket-port.xrtest)
+
+#### GameWorldSpace and editable placements
+
+Import `GameWorldSpace` alongside `GameWorld` from `xrack/ui/game_world.xr`. A space turns a 3D point into logical pixels on a map. Set `origin: point2d` and the three `vector2d` inputs `x-axis`, `y-axis` and `z-axis`. Each vector describes the displacement on the map for one unit along that world axis. The defaults draw X to the right and Y upwards, with Z hidden. To display an XZ floor plan, set `y-axis` to zero and give `z-axis` a vertical displacement.
+
+```xr
+space := GameWorldSpace {
+    origin: Point2D.new(158px, 133px);
+    x-axis: Vector2D.new(35px, 0px);
+    y-axis: Vector2D.new(0px, -32px);
+    z-axis: Vector2D.new(0px, 0px);
+}
+```
+
+`project(p: point3d) -> point2d` computes the map center. `pose(x: float, y: float, z: float) -> GameSpawnPose` pairs that center with the supplied 3D position and an identity rotation. For example, `space.pose(-2, 0.38, 0)` puts the [Pocket Port](../examples/beacon-relay/pocket-port.xr) battery at (88, 120.84) pixels. Its cell follows its parent with the offsets in [port-kit.xr](../examples/beacon-relay/port-kit.xr). The projection supplies a placement or movement target when called. Each mounted part keeps its own saved pose.
+
+Use `world.set-local-position(handle: GameSpawnHandle, center: point2d, position: point3d) -> bool` to move an active part while preserving its local orientation and the offsets of its descendants. A root takes world coordinates and a child takes coordinates in its parent’s space. Pass a complete pose to `move-local` to change orientation too. Both operations reject expired handles.
+
+[Edit the room layout in VS Code](editor.md#editing-world-placements)
+
+#### Rotating and scaling a prefab
+
+Import `WorldTransform` with `GameWorld`. Match each transform to a declared placement by its unique ID. The `transforms: [WorldTransform]` input is optional. The default is zero rotation and unit scale. Placement poses and prefab offsets use the same types as before.
+
+```xr
+// Inside GameWorld, alongside the placements list.
+transforms: [
+    WorldTransform {
+        id: "power-box",
+        rotation: Vector3D.new(0, 0, 90),
+        scale: Vector3D.new(1, 2, 1),
+    },
+];
+```
+
+The mounted root is the pivot. XRack scales offsets along local X, Y and Z and applies the X, Y and Z Euler rotations in degrees. A nested child inherits the placement transform once. On the 2D map, X and Y scale the corresponding offsets. Z rotation uses the opposite sign in screen coordinates because positive screen Y points down. The 3D orientation also includes the part’s original rotation.
+
+- Read `transform-of(handle: GameSpawnHandle) -> WorldTransform` on any part. Use `set-transform(handle: GameSpawnHandle, angles: vector3d, factors: vector3d) -> bool` for a mounted instance, including one created at runtime. Angles must be finite. Each scale factor must be in the range 0.01 to 100. Rejected writes leave the revision unchanged.
+- Read the transformed center, position and orientation from `spatial(handle)` or `slots`. For a 2D delegate, apply `map-transform(handle) -> transform2d` about the visual center. For a 3D delegate, multiply the original dimensions by the scale factors. [Pocket Port](../examples/beacon-relay/pocket-port.xr) demonstrates both bindings.
+- `matrix-of(handle: GameSpawnHandle) -> transform3d` maps part-local points and normals through the complete affine basis. It preserves shear from nonuniform scale combined with an already rotated part. Separate orientation and scale bindings on a model cannot express that shear. This matrix omits the mesh’s own intrinsic dimensions.
+- Carrying, parking and saving preserve runtime transforms. Respawning restores the authored transform. The codec writes `xrack-world-3` archives. It reads v2 transforms and uses identity transforms for v1. Earlier formats use the initial velocity from the body profile. The `WorldItem` record now includes `anchor`, `rotation` and `scale`. The root row stores the values for all its parts. Prefer `snapshot()` to assembling these records by hand.
+
+[Use the transform handles in VS Code](editor.md#editing-world-placements)
+
+#### GameWorld compound colliders
+
+Import `WorldCollider`, `WorldShape` and `WorldShapeKind` from `xrack/ui/game_world.xr`. The courier in [Pocket Port](../examples/beacon-relay/pocket-port.xr) has a capsule body and a spherical head. They share one collider and a single layer and mask. A nearby sensor reports one arrival even when both shapes touch it. Gaps between shapes remain open.
+
+```xr
+// Inside GameWorld with the scout and pier placements.
+colliders: [
+    WorldCollider { id: "scout", part: "body", sensor: false, layer: 1, mask: 2, shapes: [
+        WorldShape { kind: WorldShapeKind::Capsule,
+            map-offset: Vector2D.new(0px,2px), map-size: Vector2D.new(14px,18px),
+            offset: Vector3D.new(0,0.55,0), size: Vector3D.new(0.6,1.1,0.6) },
+        WorldShape { kind: WorldShapeKind::Sphere,
+            map-offset: Vector2D.new(0px,-3px), map-size: Vector2D.new(18px,18px),
+            offset: Vector3D.new(0,1.22,0), size: Vector3D.new(0.6,0.6,0.6) },
+    ] },
+    WorldCollider { id: "pier", part: "base", sensor: true, layer: 2, mask: 1, shapes: [
+        WorldShape { kind: WorldShapeKind::Box,
+            map-offset: Vector2D.new(0px,0px), map-size: Vector2D.new(46px,48px),
+            offset: Vector3D.new(0,0,0), size: Vector3D.new(1.3,1.5,1.2) },
+    ] },
+];
+overlap-changed(pair, planar, entering) => {
+    if !planar && entering { root.arrivals += 1; }
+}
+```
+
+Declare `out property <int> arrivals;` on the window. Pick the map or the scene for a gameplay action so that simultaneous hits only award it once.
+
+- `colliders: [WorldCollider]` is read on start and restore. Each declared placement part can own one collider with a nonempty `shapes: [WorldShape]` list. Unknown or duplicate targets, invalid dimensions and out-of-range masks reject a start with `WorldStatus::InvalidCollider`. The previous world stays mounted. Dimensions are positive full extents. Sizes and absolute offsets are bounded by 1,000,000.
+- Use `WorldShapeKind::Box` for a rectangle on the map and an oriented box in the scene. `WorldShapeKind::Sphere` draws a circle on the map. For a sphere, use equal dimensions within each space. For `WorldShapeKind::Capsule`, X is the diameter, Z equals X and Y is the total height including the caps. Height must be at least the diameter. A capsule of equal height and diameter behaves like a sphere.
+- Map offsets and sizes are logical pixels. Map shapes follow the part center and the placement's XY scale and negative roll. Scene offsets and sizes are local world units. The scene box follows the composed orientation. For a rotated child under nonuniform scale, the rigid box encloses the sheared shape in its local axes. Rounded caps grow with the largest axis scale. The capsule also expands to contain lateral shear of its spine. This conservative approximation can start a contact earlier under nonuniform scaling.
+- Each space has its own Rapier query world. A sensor only reports bodies. Both layer and mask are unsigned 32-bit bitsets. Each layer must share a bit with the other mask. Set a mask to zero to mute the whole collider. Queries sample the committed poses, so a fast object can pass through a thin box between updates. Use a shape cast for a swept test. These shapes only detect overlaps. Use the dynamic body APIs to resolve motion and apply forces.
+- `volumes: [WorldVolume]` contains one row per active shape. Each row includes the collider index `index`, zero-based shape index `piece`, `kind`, handle, layer, mask, role and resolved geometry. `map-overlaps` and `scene-overlaps` contain `[WorldOverlap]` with `sensor` and `body` handles. Check `collisions-ready` before consuming the lists. Use `world.overlaps(sensor, body, planar)` for a single pair, with `true` for the map. It returns false for expired handles. `world.index(handle)` returns the mounted part index or −1.
+- `overlap-changed(pair: WorldOverlap, planar: bool, entering: bool)` fires once per transition in each space after the revision changes. Departures precede arrivals. A retired part can have an expired ticket in a departure. Repeated movement inside a sensor keeps the pair. A new ticket at the same position creates a fresh pair. Handlers see the committed world and can update application state. Schedule further world mutations after notification, when `busy` clears.
+
+See [inspecting compound colliders](editor.md#inspecting-compound-colliders) to change bounds and filters while working on a level.
+
+
+#### GameWorld rigid bodies
+
+Import `WorldRigidBody`, `WorldBodyMode` and `WorldMotion` from `xrack/ui/game_world.xr`. In [Pocket Port](../examples/beacon-relay/pocket-port.xr), the courier uses a dynamic compound collider. The deck below it uses a fixed box. The solver reads the 3D shapes, layers and masks from the root parts' [colliders](#gameworld-compound-colliders). The courier's mask of 6 accepts the beacon on layer 2 and the deck on layer 4.
+
+```xr
+// Inside the GameWorld, with a GameWorldSpace named space in the window.
+map-motion(delta) => { space.displacement(delta) }
+rigid-bodies: [
+    WorldRigidBody {
+        id: "scout", mode: WorldBodyMode::Planar, mass: 1, gravity-scale: 1,
+        friction: 0.45, restitution: 0.25, lock-rotation: true,
+        velocity: Vector3D.new(0,0,0), angular-velocity: Vector3D.new(0,0,0),
+    },
+    WorldRigidBody {
+        id: "dock", mode: WorldBodyMode::Fixed, mass: 1, gravity-scale: 1,
+        friction: 0.65, restitution: 0.15, lock-rotation: true,
+        velocity: Vector3D.new(0,0,0), angular-velocity: Vector3D.new(0,0,0),
+    },
+];
+```
+
+Declare one profile per placement ID. A profile requires a non-sensor collider on the root part. The world checks the declarations before mounting. Missing root geometry, duplicate body IDs, invalid numbers and initial velocities along locked axes reject the start with `WorldStatus::InvalidBody`.
+
+| Mode | Motion |
+| --- | --- |
+| `Fixed` | Static level geometry. The solver ignores the mass and velocity settings. |
+| `Planar` | Moves in the scene's XY plane at a fixed Z. Rotation is about Z. |
+| `Spatial` | Free motion along all three scene axes. |
+
+Set `lock-rotation` to freeze all rotation. Initial `velocity` is in world units per second and `angular-velocity` is in radians per second. Use zero in each locked component. Mass is in kilograms, with a minimum of 0.0001. Friction is nonnegative, restitution ranges from 0 to 1 and `gravity-scale` multiplies the world's `gravity: vector3d`, initially (0, −9.81, 0). A multiplier of zero disables gravity on one body. A negative value reverses it. Set `contact-prediction` to bound speculative contacts in scene units. The default is 0.1. Zero disables prediction. The maximum absolute input magnitude for mass, gravity, its multiplier, friction, initial velocity components and impulses is 1,000,000.
+
+```xr
+// In the window. The same application owns both views and the clock.
+public function launch() -> bool {
+    world.apply-impulse(world.find("scout","body"), Vector3D.new(0,4.8,0))
+}
+clock := GameClock {
+    steps-per-second: 60;
+    running <- world.room != "";
+    step(delta,elapsed,ticks) => { world.step-physics(); }
+}
+```
+
+- `apply-impulse(handle, amount: vector3d) -> bool` changes velocity immediately. The amount is in N·s when a world unit is a meter. A fixed, inactive or expired body rejects the impulse.
+- `step-physics() -> bool` runs one 1/60 s Rapier step. Call it once per simulation tick. All dynamic roots move in a single committed edit before overlap events are delivered. `physics-ready` reports whether the physics bodies synchronized.
+- `map-motion(delta: vector3d) -> vector2d` maps displacement into logical pixels. Its default is 100 pixels per unit with Y flipped. Bind it to `GameWorldSpace.displacement` to match your placement basis. The 2D and 3D views share a trajectory. The map's independent sensor geometry stays available for map hit tests.
+- Read `motions: [WorldMotion]` or `motion-of(handle)` for the handle, mode, pose, mass, linear and angular velocity and sleep state. The result has a zero ticket for an unknown handle. Native body IDs stay private.
+- A retained placement keeps its velocity on room changes. Unloading a part retires the corresponding body. A fresh mount uses the profile's initial velocities. Checkpoints store live dynamic velocities under the placement ID. Restore validates them against the new profile before mounting fresh handles. Contact caches and sleep timers are rebuilt.
+
+[Inspecting rigid bodies in VS Code](editor.md#inspecting-rigid-bodies)
+
+
+#### GameWorld solid contacts
+
+A fixed step can leave two bodies touching without a new impulse. It can also resolve a brief impact before the bodies separate. Use `touching` for the solver's active contact set and `contact-solved` for the points where it applied a normal impulse. Sensor overlaps remain independent. [Pocket Port](../examples/beacon-relay/pocket-port.xr) measures the landing of the courier on the deck.
+
+```xr
+// In the window. Use the existing world and its pilot and dock handles.
+out property <float> peak;
+out property <bool> on-deck <- world.touching(root.pilot, root.dock);
+private property <WorldContact> feet <- world.contact-of(root.pilot, root.dock);
+
+// Inside GameWorld, alongside rigid-bodies.
+report-contacts: true;
+contact-solved(pair) => {
+    if pair.body.ticket == root.pilot.ticket && pair.other.ticket == root.dock.ticket {
+        root.peak = Math.max(root.peak, pair.normal-impulse);
+    }
+}
+```
+
+Import `WorldContact` and `WorldContactPoint` from `xrack/ui/game_world.xr` to declare typed properties or functions.
+
+- `report-contacts: bool` defaults to true. Set it to false to skip collecting solid contacts. Changing this setting takes effect on synchronization or the next physics step.
+- `contacts: [WorldContact]` contains each reported body pair once. Each record has a live `key`, `body` and `other` handles, a `touching` flag, `points: [WorldContactPoint]` and `normal-impulse: float`. The dynamic body receives the report. When both are dynamic, the earlier spawn ticket receives it. Use the key only within the current game session.
+- `touching(a: GameSpawnHandle, b: GameSpawnHandle) -> bool` accepts either order. A sleeping pair can remain active with zero points. Contact prediction can keep a pair active across a small gap.
+- `contact-of(a: GameSpawnHandle, b: GameSpawnHandle) -> WorldContact` orients the report toward `a`. An absent pair gives an empty key. A point's `position: point3d` is in scene coordinates. Its `normal: vector3d` and `impulse: vector3d` point toward the receiver. Reversing the query reverses these vectors and keeps the position and `normal-impulse` magnitude. The pair total adds the point magnitudes for one step, in N·s when a unit is a meter. Several solver samples can occupy the same position.
+- `contact-changed(pair: WorldContact, entering: bool)` reports entry or exit once per transition, even across compound shapes. Exits carry the previous record and can refer to a retired ticket. Moving a body explicitly invalidates its old contact. Editing an unrelated root preserves it. Checkpoints rebuild transient contacts on the next physical step.
+- `contact-solved(pair: WorldContact)` fires once for each pair with positive impulse on a committed step. Resting bodies can also receive a small supporting impulse. Pocket Port counts the first impulse above 0.5 N·s during a jump and tracks the largest one until the next launch. The handlers run after the poses and contact list have been published, with world writes blocked during notification.
+
+[Pause on impact in the World Inspector](editor.md#pausing-on-an-impact)
+
+
+#### Reparenting prefab parts
+
+A placement has one fixed root, its first declared part. The remaining parts form a tree. Parent names can refer forward or backward within the same `GamePrefab`. XRack resolves dependencies before attaching children and preserves declaration indices, tickets and delegate keys during a runtime reparent. Inspect the current relationship with `parent-of(handle: GameSpawnHandle) -> GameSpawnHandle`.
+
+```xr
+// In Pocket Port, root.lamp and root.arm are active handles.
+if world.can-reparent(root.lamp, root.arm) {
+    world.reparent(root.lamp, root.arm, true);
+}
+```
+
+- `can-reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool` checks topology and generations. A root, expired handle, current parent, descendant or part of another placement cannot be used for this change.
+- `reparent(child: GameSpawnHandle, owner: GameSpawnHandle, keep-world: bool) -> bool` moves the entire child subtree. Pass `true` to keep the current 2D center, 3D position and orientation. Pass `false` to reuse the local offset relative to the new parent. The placement’s rotation and scale continue to apply once to the whole tree.
+- `relative-pose(child: GameSpawnHandle, owner: GameSpawnHandle) -> GameSpawnPose` returns the child’s pose relative to the proposed parent. Call `can-reparent` before using it to edit a link. The calculation removes common ancestors before composing the two local frames. The underlying `GameSpawnPool` exposes `relative-pose` and `accepts-parent` for direct pool users.
+- After a successful change, `revision` advances once and `reparented(child: GameSpawnHandle, previous: GameSpawnHandle, current: GameSpawnHandle)` observes the committed relationship. No entry, exit or room change is emitted. Nested writes, invalid links and invalid poses are rejected.
+- A runtime parent belongs to that instance. Room archives and checkpoints preserve it. A visit reset or explicit respawn uses the authored hierarchy again. Restoring a malformed tree leaves the current room intact.
+
+In [Pocket Port](../examples/beacon-relay/pocket-port.xr), click **Link cell → Extend → Unlink cell → Retract**. The cell rises with the arm and stays up when the arm retracts. The new dock changes the sample’s save layout to `pocket-port/3`. Start a fresh game for this sample. [Edit the shared definition](editor.md#editing-prefab-hierarchies)
+
+#### Batch edits across placements
+
+Import `WorldEdit` with `GameWorld`. Use `edit-of(handle: GameSpawnHandle) -> WorldEdit` to read the mounted root of a placement, including when the handle names a child. The record holds the current `index` and `ticket`, plus an absolute `center: point2d`, `position: point3d`, `rotation: vector3d` and `scale: vector3d`. Preserve the index and ticket in each edit. Build a new edit after remounting or restoring the game.
+
+```xr
+// In Pocket Port, move the courier and the battery together.
+let a = world.edit-of(root.pilot);
+let b = world.edit-of(root.lamp);
+let next-a = space.pose(a.position.x + 0.5, a.position.y, a.position.z);
+let next-b = space.pose(b.position.x + 0.5, b.position.y, b.position.z);
+world.apply-edits([
+    WorldEdit { center:next-a.center, position:next-a.position, ..a },
+    WorldEdit { center:next-b.center, position:next-b.position, ..b },
+])
+```
+
+`apply-edits(edits: [WorldEdit]) -> bool` validates every root and its attached subtree. Duplicate roots, direct child indices, expired tickets, invalid scale factors and empty lists reject the entire operation. A successful operation preserves mount tickets, delegate row keys and the visit counter. It advances `revision` once. Keep the map and scene positions consistent by projecting through the same space. [Pocket Port](../examples/beacon-relay/pocket-port.xr) uses this for both **Crew** buttons. The [layout editor](editor.md#editing-several-placements) uses the same operation for drag samples.
+
+For a standalone `GameSpawnPool`, `move-roots(handles: [GameSpawnHandle], poses: [GameSpawnPose]) -> bool` takes equal-length lists of distinct mounted roots and absolute poses. It validates and composes every descendant before publishing the batch. Attachments keep their local offsets.
 
 #### Shared 2D and 3D object pool
 

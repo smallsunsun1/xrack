@@ -105,30 +105,117 @@ export component StoredSettingsConsumer inherits Window {
     in-out property <int> item-count: 7;
     in-out property <string> theme-choice: "system";
     private property <string> temporary-note: "session default";
-    in property <string> storage-status: "Preferences ready";
+    in-out property <string> storage-status: "Preferences ready";
+    in property <bool> writing: false;
+    in-out property <bool> conflict: false;
+    in property <bool> saved-exists: false;
+    in property <int> saved-count: 7;
+    in property <string> saved-theme: "system";
+    private property <bool> auto-save: false;
     callback save-preferences();
     callback clear-preferences();
 
-    VerticalLayout {
-        padding <- 16px;
-        spacing <- 8px;
-        Label { text <- "Preferences count: " + root.item-count; }
-        Label { text <- "Preferences theme: " + root.theme-choice; }
-        Label { text <- "Temporary: " + root.temporary-note; }
-        Label { text <- root.storage-status; }
-        edit := Button {
-            text <- "Edit preferences";
-            clicked => {
-                root.item-count += 4;
-                root.theme-choice = "dark";
-                root.temporary-note = "edited";
+    color-scheme: system;
+    private property <bool> dark <- System.color-scheme() == ColorScheme.dark;
+    private property <color> ink <- root.dark ? #eff6ff : #10273c;
+    private property <color> muted <- root.dark ? #aabfd0 : #50657b;
+    private property <color> card <- root.dark ? #192d40 : #ffffff;
+    background <- root.dark ? #0e1b2b : #eff4f8;
+    accent-color: #247368;
+
+    ScrollView {
+        anchor-fill: parent;
+        horizontal-scroll-bar-policy: always-off;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            alignment: LayoutAlignment.center;
+            Label {
+                text <- root.conflict ? "Review changes" : "Preferences";
+                font-size: 28px; font-weight: 700; color <- root.ink;
             }
-        }
-        save := Button { text <- "Save preferences"; clicked => { root.save-preferences(); } }
-        forget := Button { text <- "Forget preferences"; clicked => { root.clear-preferences(); } }
-        save-then-forget := Button {
-            text <- "Save then forget";
-            clicked => { root.save-preferences(); root.clear-preferences(); }
+            Label { text <- root.storage-status; color <- root.muted; wrap: word-wrap; }
+            Rectangle {
+                height: 140px; border-radius: 18px; background <- root.card;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+                    Label {
+                        text <- root.conflict ? "THIS EDITOR" : "CURRENT SETTINGS";
+                        font-size: 12px; font-weight: 700;
+                        color <- root.dark ? #79dec3 : #216d62;
+                    }
+                    count := Label {
+                        text <- "Preferences count: " + root.item-count;
+                        font-size: 19px; font-weight: 600; color <- root.ink;
+                    }
+                    theme := Label { text <- "Preferences theme: " + root.theme-choice; color <- root.ink; }
+                    Label { text <- "Temporary: " + root.temporary-note; color <- root.muted; }
+                }
+            }
+            Rectangle {
+                visible <- root.conflict;
+                height: 90px; border-radius: 18px;
+                background <- root.dark ? #34302a : #ffefd3;
+                VerticalLayout {
+                    padding: 16px; spacing: 6px;
+                    Label {
+                        text: "SAVED VERSION"; font-size: 12px; font-weight: 700;
+                        color <- root.dark ? #ffd180 : #804907;
+                    }
+                    saved := Label {
+                        text <- root.saved-exists ? "On device: " + root.saved-count + " / " + root.saved-theme : "Preferences deleted on device";
+                        font-size: 18px; font-weight: 600; color <- root.ink; wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                visible <- root.conflict;
+                height: 48px; spacing: 10px;
+                use-device := Button {
+                    enabled <- !root.writing;
+                    text: "Use device"; primary: false; horizontal-stretch: 1;
+                    clicked => {
+                        root.item-count = root.saved-count;
+                        root.theme-choice = root.saved-theme;
+                        root.storage-status = root.saved-exists ? "Preferences restored" : "Preferences ready";
+                        root.conflict = false;
+                    }
+                }
+                keep-mine := Button {
+                    enabled <- !root.writing;
+                    text: "Keep mine"; horizontal-stretch: 1;
+                    clicked => { root.save-preferences(); }
+                }
+            }
+            autosave := CheckBox {
+                visible <- !root.conflict; height: 44px;
+                text: "Auto-save";
+                checked <-> root.auto-save;
+            }
+            edit := Button {
+                visible <- !root.conflict; height: 48px;
+                text: "Edit preferences";
+                clicked => {
+                    root.item-count += 4;
+                    root.theme-choice = "dark";
+                    root.temporary-note = "edited";
+                    if root.auto-save { root.save-preferences(); }
+                }
+            }
+            save := Button {
+                visible <- !root.conflict; height: 48px; primary: false;
+                text: "Save preferences"; clicked => { root.save-preferences(); }
+            }
+            forget := Button {
+                visible <- !root.conflict; height: 48px; primary: false;
+                text: "Forget preferences"; clicked => { root.clear-preferences(); }
+            }
+            save-then-forget := Button {
+                visible <- !root.conflict; height: 48px; primary: false;
+                text: "Save then forget";
+                clicked => { root.save-preferences(); root.clear-preferences(); }
+            }
         }
     }
 }
@@ -709,6 +796,7 @@ export component BackConsumer inherits Window {
     in-out property <bool> protect-notice: false;
     out property <int> leave-attempts: 0;
     out property <string> page <- navigation.current-page;
+    out property <string> detail-id <- details.argument;
 
     open-details := Button {
         x <- 16px; y <- 16px; width <- 142px; height <- 36px;
@@ -729,7 +817,10 @@ export component BackConsumer inherits Window {
             Label { text <- "Navigation home"; color: #163451; font-weight: 600; }
         }
         details := StackPage {
-            Rectangle { width: 100%; height: 100%; background: #f5e5ce; }
+            Rectangle {
+                width: 100%; height: 100%;
+                background <- root.detail-id == "57" ? #9cded0 : #f5e5ce;
+            }
             leave-requested(destination, removing) => {
                 root.leave-attempts += 1;
                 root.allow-leave
@@ -805,16 +896,30 @@ export component RestorationConsumer inherits Window {
     in-out property <int> save-count: 0;
     in-out property <[MobileOrder]> orders: [];
     in-out property <[string]> route-path: navigation.route-path;
+    // An empty list identifies an older host snapshot with route IDs only.
+    in-out property <[string]> route-arguments: [];
+    out property <string> current-id <- navigation.current-argument;
     in-out property <length> history-y: 0px;
     out property <int> transient-count: 0;
     out property <string> page <- navigation.current-page;
     out property <string> link-result: "";
     callback restore-navigation();
+    callback restore-entries([string], [string]);
+    restore-entries(path, values) => {
+        if Model.at(path, 0, "") == Model.at(navigation.route-path, 0, "") {
+            navigation.reset-to(path, values);
+        }
+        root.route-path = navigation.route-path;
+        root.route-arguments = navigation.route-arguments;
+    }
     restore-navigation => {
-        if Model.at(root.route-path, 0, "") == Model.at(navigation.route-path, 0, "") {
+        if Model.count(root.route-arguments) > 0 {
+            root.restore-entries(root.route-path, root.route-arguments);
+        } else if Model.at(root.route-path, 0, "") == Model.at(navigation.route-path, 0, "") {
             navigation.reset-to(root.route-path);
         }
         root.route-path = navigation.route-path;
+        root.route-arguments = navigation.route-arguments;
     }
     callback open-home-from-link();
     open-home-from-link => {
@@ -834,7 +939,7 @@ export component RestorationConsumer inherits Window {
                 identifiers: [42],
             });
             root.transient-count += 1;
-            navigation.push("details");
+            navigation.push("details", "42");
         }
     }
     clear-draft := Button {
@@ -862,13 +967,14 @@ export component RestorationConsumer inherits Window {
         initial-page: "home";
         changed(page, depth) => {
             root.route-path = navigation.route-path;
+            root.route-arguments = navigation.route-arguments;
         }
         home := StackPage {
             Label { text <- "Restoration home"; }
             history-button := Button {
                 y <- 34px; width <- 180px; height <- 44px;
                 text <- "Order history";
-                clicked => { navigation.push("history"); }
+                clicked => { navigation.push("history", "all"); }
             }
         }
         history := StackPage {
@@ -891,6 +997,11 @@ export component RestorationConsumer inherits Window {
         }
         details := StackPage {
             Label { text <- "Restoration details"; }
+            Label {
+                x: 190px; y: 44px; width: 110px;
+                text <- "Order ID: " + details.argument;
+                visible <- details.argument != "";
+            }
             details-back := Button {
                 y <- 34px; width <- 180px; height <- 44px;
                 text <- "Back from details";

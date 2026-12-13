@@ -32,13 +32,16 @@ fn stack_commands_offer_signatures_and_only_their_own_page_ids() {
         "go := Button { clicked => { nav."
     );
     for (name, args) in [
-        ("push", "page: string"),
-        ("replace", "page: string"),
+        ("push", "page: string, argument: string = \"\""),
+        ("replace", "page: string, argument: string = \"\""),
         ("pop", ""),
-        ("pop-to", "page: string"),
-        ("reset", "page: string"),
-        ("push-pages", "path: [string]"),
-        ("reset-to", "path: [string]"),
+        ("pop-to", "page: string, argument: string (optional)"),
+        ("reset", "page: string, argument: string = \"\""),
+        (
+            "push-pages",
+            "path: [string], arguments: [string] (optional)",
+        ),
+        ("reset-to", "path: [string], arguments: [string] (optional)"),
     ] {
         let items = complete_at(&format!("{source}{name}|"));
         let signature = format!("{name}({args})");
@@ -55,6 +58,14 @@ fn stack_commands_offer_signatures_and_only_their_own_page_ids() {
     let unfinished = complete_at(&format!("{source}push(\"d|"));
     assert_eq!(unfinished.len(), 1);
     assert_eq!(unfinished[0]["textEdit"]["newText"], "details\"");
+    let with_argument = complete_at(&format!("{source}push(\"d|\", \"details\"); }} }} }}"));
+    assert_eq!(with_argument[0]["label"], "details");
+    for line in ["push(\"home\", \"d|\")", "reset-to([\"home\"], [\"d|\"])"] {
+        assert!(complete_at(&format!("{source}{line}; }} }} }}")).is_empty());
+    }
+    let second = format!("{source}replace(\"details\", ");
+    let help = completion::signature_help(&second, (0, second.len()), None);
+    assert_eq!(help["activeParameter"], 1, "{help}");
     let conditional = complete_at(
         "component App inherits Window { nav := StackView { home := StackPage {} } \
          callback restore() => { if true { for item in 1 { nav.reset-t| } } } }",
@@ -65,6 +76,21 @@ fn stack_commands_offer_signatures_and_only_their_own_page_ids() {
     ));
     assert_eq!(path.len(), 1);
     assert_eq!(path[0]["textEdit"]["newText"], "details");
+    for (arguments, allowed) in [
+        (r#"["57", "81"]"#, true),
+        (r#"["57", "57"]"#, false),
+        ("root.values", true),
+        (r#"[root.choose(1, 2), "57"]"#, true),
+    ] {
+        let path = complete_at(&format!(
+            "{source}reset-to([\"details\", \"d|\"], {arguments}); }} }} }}"
+        ));
+        assert_eq!(
+            path.iter().any(|item| item["label"] == "details"),
+            allowed,
+            "{arguments}: {path:?}"
+        );
+    }
     let root = complete_at(
         r#"component Navigation inherits StackView {
         initial-page: "de|";
@@ -103,7 +129,8 @@ fn stack_route_refactoring_tracks_only_literal_page_references() {
             text: "home";
             clicked => {
                 /* 🧭 */ nav.pop-to("home");
-                nav.reset-to(["home", "details"]);
+                nav.reset-to(["home", "details"], ["home", "details"]);
+                nav.replace("home", "home");
                 nav.push("home" + "-extra");
             }
         }
@@ -118,7 +145,7 @@ fn stack_route_refactoring_tracks_only_literal_page_references() {
         declaration
     );
     let highlights = request_at("textDocument/documentHighlight", URI, &marker, None);
-    assert_eq!(highlights.as_array().unwrap().len(), 4);
+    assert_eq!(highlights.as_array().unwrap().len(), 5);
     let cursor = marker.find('|').unwrap();
     let original = analysis::Source::new(source);
     let (line, character) = original.coordinates(cursor);
@@ -138,13 +165,13 @@ fn stack_route_refactoring_tracks_only_literal_page_references() {
         }}),
     ]);
     let reply = |id| messages.iter().find(|msg| msg["id"] == id).unwrap();
-    assert_eq!(reply(3)["result"].as_array().unwrap().len(), 3);
+    assert_eq!(reply(3)["result"].as_array().unwrap().len(), 4);
     assert!(reply(4)["error"].is_object(), "{}", reply(4));
     let response = reply(2);
     let edits = response["result"]["changes"][URI]
         .as_array()
         .unwrap_or_else(|| panic!("{response}"));
-    assert_eq!(edits.len(), 4);
+    assert_eq!(edits.len(), 5);
     let mut edited = source.to_string();
     for edit in edits.iter().rev() {
         let range = &edit["range"];
@@ -163,7 +190,8 @@ fn stack_route_refactoring_tracks_only_literal_page_references() {
     assert!(edited.contains("initial-page: \"inbox\""));
     assert!(edited.contains("inbox := StackPage"));
     assert!(edited.contains("nav.pop-to(\"inbox\")"));
-    assert!(edited.contains("nav.reset-to([\"inbox\", \"details\"])"));
+    assert!(edited.contains("nav.reset-to([\"inbox\", \"details\"], [\"home\", \"details\"])"));
+    assert!(edited.contains("nav.replace(\"inbox\", \"home\")"));
     assert!(edited.contains("text: \"home\""));
     assert!(edited.contains("nav.push(\"home\" + \"-extra\")"));
     assert!(edited.contains("initial-page: \"home\"; home := StackPage"));
@@ -212,7 +240,13 @@ fn stack_page_completions_offer_lifecycle_and_read_only_state() {
         "component Demo inherits Window { nav := StackView { home := StackPage {} } ",
         "Text { text: home.| } }",
     ));
-    for property in ["active", "stack-index"] {
+    for property in [
+        "active",
+        "stack-index",
+        "argument",
+        "entries",
+        "entry-index",
+    ] {
         assert!(
             state.iter().any(|item| item["label"] == property),
             "{state:?}"
@@ -224,9 +258,64 @@ fn stack_page_completions_offer_lifecycle_and_read_only_state() {
     for event in ["leave-requested", "activated", "deactivated", "removed"] {
         assert!(members.iter().any(|item| item["label"] == event));
     }
-    for property in ["active", "stack-index"] {
+    for property in [
+        "active",
+        "stack-index",
+        "argument",
+        "entries",
+        "entry-index",
+    ] {
         assert!(!members.iter().any(|item| item["label"] == property));
     }
+}
+
+#[test]
+fn stack_arguments_are_read_only_and_validate_array_lengths() {
+    let source = r#"component App inherits Window {
+        nav := StackView { home := StackPage {} detail := StackPage {} }
+        out property <string> active-id <- nav.current-argument;
+        out property <string> detail-id <- detail.argument;
+        out property <int> detail-entry <- detail.entry-index;
+        out property <[string]> records <- detail.entries;
+        out property <[string]> saved <- nav.route-arguments;
+        callback open() => { nav.reset-to(["home", "detail"], ["", "57"]); }
+    }"#;
+    let analysis = analysis::analyze(URI, source, None);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    for (name, ty) in [
+        ("current-argument", "string"),
+        ("route-arguments", "[string]"),
+    ] {
+        let items = complete_at(&source.replace(&format!("nav.{name}"), "nav.|"));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == format!("read-only {ty}")),
+            "{items:?}"
+        );
+    }
+    let invalid = source.replace(r#"["", "57"]"#, r#"["57"]"#);
+    let repeated = source.replace(r#"["home", "detail"]"#, r#"["detail", "detail"]"#);
+    assert!(
+        analysis::analyze(URI, &repeated, None)
+            .diagnostics
+            .is_empty()
+    );
+    let duplicate = repeated.replace(r#"["", "57"]"#, r#"["57", "57"]"#);
+    assert!(
+        !analysis::analyze(URI, &duplicate, None)
+            .diagnostics
+            .is_empty()
+    );
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
 }
 
 #[test]

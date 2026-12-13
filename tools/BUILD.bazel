@@ -2,7 +2,7 @@ load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("@xrack_vscode_version//:version.bzl", "VERSION")
-load("//bazel:mobile_app.bzl", "xr_mobile_live_application")
+load("//bazel:mobile_app.bzl", "xr_mobile_application", "xr_mobile_live_application")
 load("//bazel:vscode.bzl", "vscode_package")
 load("//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
 
@@ -42,6 +42,36 @@ xr_mobile_live_application(
     ui = ":profile_template_source",
 )
 
+xr_ui_library(
+    name = "profile_ui",
+    src = ":profile_template_source",
+    crate_name = "app_ui",
+)
+
+xr_mobile_application(
+    name = "profile",
+    src = ":profile_live_main",
+    android_application_id = "dev.xrack.profile",
+    display_name = "Pocket ID",
+    ios_bundle_id = "dev.xrack.profile",
+    deps = [":profile_ui"],
+)
+
+rust_test(
+    name = "profile_flow_test",
+    size = "small",
+    srcs = ["mobile/profile_flow_test.rs"],
+    data = [":profile_template_source"],
+    edition = "2024",
+    deps = [
+        ":profile_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 rust_test(
     name = "mobile_live_test",
     size = "small",
@@ -55,6 +85,108 @@ rust_test(
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
         "@crates//:tempfile",
+    ],
+)
+
+py_binary(
+    name = "motion_profile",
+    testonly = True,
+    srcs = ["mobile/motion_profile.py"],
+    args = ["--adb=$(rlocationpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "mobile/motion_profile.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+        "//examples/ios:simulator_driver",
+    ],
+)
+
+py_binary(
+    name = "order_profile",
+    testonly = True,
+    srcs = [
+        "mobile/order_profile.py",
+        "mobile/order_report.py",
+    ],
+    args = ["--adb=$(rlocationpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    imports = ["mobile"],
+    main = "mobile/order_profile.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+    ],
+)
+
+py_test(
+    name = "order_profile_test",
+    size = "small",
+    srcs = [
+        "mobile/motion_profile.py",
+        "mobile/order_profile.py",
+        "mobile/order_profile_test.py",
+        "mobile/order_report.py",
+    ],
+    imports = ["mobile"],
+    main = "mobile/order_profile_test.py",
+    python_version = "3.11",
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+        "//examples/ios:simulator_driver",
+    ],
+)
+
+py_test(
+    name = "mobile_extension_device_test",
+    size = "medium",
+    srcs = ["mobile/mobile_extension_device_test.py"],
+    args = ["--adb=$(rlocationpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+        "//examples/ios:simulator_driver",
+    ],
+)
+
+py_test(
+    name = "mobile_link_device_test",
+    size = "medium",
+    srcs = ["mobile/mobile_link_device_test.py"],
+    args = [
+        "--adb=$(rlocationpath @androidsdk//:platform-tools/adb)",
+        "--aapt2=$(rlocationpath @androidsdk//:aapt2)",
+    ],
+    data = [
+        "@androidsdk//:aapt2",
+        "@androidsdk//:platform-tools/adb",
+    ],
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+        "//examples/ios:simulator_driver",
     ],
 )
 

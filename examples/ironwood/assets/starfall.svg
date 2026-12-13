@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="768" viewBox="-128 -128 256 256">
+  <defs>
+    <radialGradient id="a">
+      <stop stop-color="#defaff" stop-opacity=".34"/>
+      <stop offset=".42" stop-color="#87e8ff" stop-opacity=".07"/>
+      <stop offset=".78" stop-color="#4491ec" stop-opacity=".2"/>
+      <stop offset=".88" stop-color="#86e7ff" stop-opacity=".53"/>
+      <stop offset="1" stop-color="#4698ff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="arc" stroke-linejoin="round">
+      <path d="M-30-99L-10-105 0-116 10-105 30-99 0-101Z" fill="#c0f7ff" stroke="none"/>
+      <path d="M0-92L5-81 0-71 -5-81Z" stroke-width="1.8"/>
+      <path d="M-14-95L0-64 14-95M-21-92L0-53 21-92" stroke-opacity=".75"/>
+      <path d="M-32-87L-31-78 -25-80M32-87L31-78 25-80" stroke-width="2"/>
+      <path d="M0-125L2-118 9-116 2-114 0-108 -2-114 -9-116 -2-118Z" fill="#fff" stroke="none"/>
+    </g>
+  </defs>
+  <circle r="128" fill="url(#a)"/>
+  <g stroke="#adf4ff" fill="none">
+    <circle r="110" stroke-width="2.1"/>
+    <circle r="104" stroke-width="1" stroke-dasharray="3 6"/>
+    <circle r="97" stroke-width=".95"/>
+    <circle r="94" stroke-width="1.2" stroke-dasharray="1 4"/>
+    <path d="M0-79L79 0 0 79 -79 0Z M-56-56H56V56H-56Z" stroke-opacity=".58"/>
+    <use href="#arc"/><use href="#arc" transform="rotate(45)"/><use href="#arc" transform="rotate(90)"/>
+    <use href="#arc" transform="rotate(135)"/><use href="#arc" transform="rotate(180)"/>
+    <use href="#arc" transform="rotate(225)"/><use href="#arc" transform="rotate(270)"/>
+    <use href="#arc" transform="rotate(315)"/>
+  </g>
+</svg>

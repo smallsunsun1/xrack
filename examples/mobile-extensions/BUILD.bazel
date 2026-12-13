@@ -1,0 +1,73 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "orders_ui",
+    src = "orders.xr",
+)
+
+genrule(
+    name = "module",
+    srcs = ["orders.xr"],
+    outs = ["assets/orders.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    data = [":module"],
+    edition = "2024",
+    deps = [
+        ":orders_ui",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+kt_android_library(
+    name = "host",
+    srcs = ["OrdersActivity.kt"],
+    manifest = "AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = ["//bindings/mobile/consumer:published_sdk"],
+)
+
+android_binary(
+    name = "android_app",
+    assets = [":module"],
+    assets_dir = "assets",
+    manifest = "AndroidManifest.xml",
+    manifest_values = {"applicationId": "dev.xrack.extensions"},
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":host"],
+)
+
+py_binary(
+    name = "ios_package",
+    srcs = ["ios_package.py"],
+    args = [
+        "--compiler=$(rootpath //crates/xrack-compiler:xrackc)",
+        "--framework=$(rootpath //bindings/mobile:XRackMobileCore)",
+    ],
+    data = [
+        "OrdersApp.swift",
+        "ServiceChecks.swift",
+        "orders.xr",
+        "//bindings/mobile:XRackMobileCore",
+        "//crates/xrack-compiler:xrackc",
+    ],
+    python_version = "3.11",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//bindings/mobile:sdk_sources"],
+)

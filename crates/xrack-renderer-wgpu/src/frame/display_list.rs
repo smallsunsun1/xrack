@@ -27,6 +27,7 @@ pub(crate) struct DisplayList<'a> {
     clip: Rect,
     scale: f32,
     pub(crate) viewport_label_masks: bool,
+    pub(crate) collect_surfaces: bool,
     first: Option<Primitive<'a>>,
     rest: Vec<Primitive<'a>>,
 }
@@ -1282,6 +1283,7 @@ impl<'a> DisplayList<'a> {
             clip,
             scale,
             viewport_label_masks: false,
+            collect_surfaces: false,
             first: None,
             rest: Vec::new(),
         }
@@ -1531,6 +1533,9 @@ fn edge_reach(dpi: f32) -> f32 {
 fn reorder_bounds(item: &Primitive<'_>, transform: CanvasTransform, fringe: f32) -> Option<Rect> {
     let (bounds, antialiased) = match item {
         Primitive::Rectangle(rect) => (rect.square_bounds()?, rect.uses_mask()),
+        // A surface clips its own raster, unlike a retained atlas tile. Use
+        // the full shape (including the AA fringe) as a conservative barrier.
+        Primitive::RoundedSurface { bounds, .. } => (*bounds, true),
         Primitive::Image {
             bounds,
             clip,
@@ -2880,10 +2885,38 @@ impl Renderer {
         theme: Palette,
         depth: usize,
     ) -> bool {
-        if depth == 0
-            || layout.child_clip_shape().is_some()
-            || !Self::is_unpainted_group(node, layout)
-        {
+        if depth == 0 || layout.child_clip_shape().is_some() {
+            return false;
+        }
+        if node.properties.contains_key(Prop::BACKGROUND) {
+            // Ordinary cards do not need a separate canvas traversal for
+            // each background and label. Preserve the original shape and
+            // scissor, including partial rows. try_append rolls everything
+            // back if a descendant needs effects or its own paint context.
+            if !display.collect_surfaces
+                || !square_batch
+                || node.is_item_delegate()
+                || node.boolean("__canvas-device-coverage", false)
+                || layout.has_ancestor_clip_chain()
+                || !layout.local_transform().is_identity()
+                || layout.table_pane_clip().is_some()
+                || layout.scroll.is_some()
+                || node.opacity() != 1.0
+                || !crate::rectangle::plain_surface(node, layout)
+            {
+                return false;
+            }
+            let Some(tint) = node.color(Prop::BACKGROUND) else {
+                return false;
+            };
+            let bounds = layout.bounds;
+            display.push(Primitive::RoundedSurface {
+                bounds,
+                clip: layout.clip.intersect(bounds),
+                radii: xrack_layout::corner_radii(node, bounds),
+                tint: color(tint),
+            });
+        } else if !Self::is_unpainted_group(node, layout) {
             return false;
         }
 

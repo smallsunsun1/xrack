@@ -57,8 +57,9 @@ pub fn open_live<T: LiveUi>(_source: &str, name: &str) -> Result<LiveComponent<T
         .ok_or("Mobile live host was not initialized")?;
     let id = generation(&root, "current").ok_or("Start this development app with --live")?;
     let program = load(&root, &id)?;
-    let component =
-        ReloadableInstance::new(program.create(name).map_err(|error| error.to_string())?);
+    let component = ReloadableInstance::for_live::<T>(
+        program.create(name).map_err(|error| error.to_string())?,
+    )?;
     let weak = component.as_weak();
     let session = Arc::new(());
     let alive = Arc::downgrade(&session);
@@ -69,12 +70,26 @@ pub fn open_live<T: LiveUi>(_source: &str, name: &str) -> Result<LiveComponent<T
             let mut active = id;
             let mut retired: Option<String> = None;
             let interval = Duration::from_millis(120);
-            while alive.strong_count() > 0 {
+            loop {
                 thread::sleep(interval);
+                // The last handle can be dropped while this thread sleeps.
+                // Do not post an old generation into a replacement UI loop.
+                if alive.strong_count() == 0 {
+                    break;
+                }
                 let Some(request) = generation(&root, "request").filter(|id| id != &previous)
                 else {
                     continue;
                 };
+                // A rejected generation is removed after validation. On the
+                // next launch its request marker can still be present.
+                if fs::read_to_string(root.join("response"))
+                    .ok()
+                    .is_some_and(|reply| reply.lines().next() == Some(request.as_str()))
+                {
+                    previous = request;
+                    continue;
+                }
                 let next = request.clone();
                 let directory = root.clone();
                 let (completed, result) = mpsc::sync_channel(1);
@@ -94,6 +109,9 @@ pub fn open_live<T: LiveUi>(_source: &str, name: &str) -> Result<LiveComponent<T
                     continue;
                 }
                 let Ok(applied) = result.recv() else { break };
+                if alive.strong_count() == 0 {
+                    break;
+                }
                 let status = match applied {
                     Ok(false) => {
                         discard(&root, &request);

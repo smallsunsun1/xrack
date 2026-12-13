@@ -13,7 +13,7 @@ def verify(ui: Simulator) -> None:
     ui.launch("On this device")
     ui.label("Your profile")
     ui.tap("Edit profile")
-    ui.keyboard(True)
+    ui.initial_keyboard()
     for key in (30, 31, 32):
         ui.key(key)
     ui.value("Display name", "123")

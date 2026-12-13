@@ -193,6 +193,9 @@ impl Instance {
                 function,
                 _site.and_then(|site| site.0.as_deref()),
                 &arguments,
+                function
+                    .signal
+                    .then(|| self.signal_source(member).listener_count()),
                 execute,
             )?,
             None => execute()?,

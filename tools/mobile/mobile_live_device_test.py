@@ -45,16 +45,7 @@ def exercise(args: argparse.Namespace, package: Path, entry: Path) -> None:
         ios.bundle = live.app_id
         ios.idb("connect", ios.udid)
         ios.tap("Edit profile")
-        ios.wait(
-            "keyboard or input tutorial",
-            lambda rows: (
-                ios.has(rows, "Continue")
-                or any("KeyboardKey" in row.get("traits", []) for row in rows)
-            ),
-        )
-        if ios.has(ios.tree(), "Continue"):
-            ios.tap("Continue")
-        ios.keyboard(True)
+        ios.initial_keyboard()
         ios.key(4, command=True)  # Select any value saved by an earlier run.
         for key in (30, 31, 32):
             ios.key(key)
@@ -92,13 +83,22 @@ def exercise(args: argparse.Namespace, package: Path, entry: Path) -> None:
             )
         )
     except RunError as error:
-        assert "public interface" in str(error), str(error)
+        assert "callback new-api" in str(error), str(error)
     else:
         raise AssertionError("Accepted incompatible host callbacks")
     verify_editor("Save")
     assert pid() == process
     for caption in ("Apply", "Store"):
-        live.reload(compile_ui(original.replace('"Save"', f'"{caption}"')))
+        # Neither this export nor the new property was in the installed
+        # Rust facade. Change both while the original editor owns the IME.
+        extended = (
+            original.replace(
+                "callback persist(",
+                f'in property <string> save-title: "{caption}"; callback persist(',
+            ).replace('text: "Save";', "text <- root.save-title;")
+            + f"\nexport component Other inherits Window {{ callback on-{caption.lower()}(); }}\n"
+        )
+        live.reload(compile_ui(extended))
         verify_editor(caption)
         assert pid() == process
     runner.capture(artifacts / "updated.png")
@@ -119,6 +119,147 @@ def exercise(args: argparse.Namespace, package: Path, entry: Path) -> None:
     runner.capture(artifacts / "saved.png")
     print(
         f"PASS {live.app_id} stayed in PID {process} through rejection, two reloads and Save"
+    )
+
+    # Simulate an independent editor in this disposable Live app's sandbox.
+    # Publish between UI actions so no test depends on scheduling a race.
+    filename = "profile/name".encode().hex() + ".state"
+
+    def replace_from_other_editor(value: str | None) -> None:
+        if android:
+            path = f"files/xrack-state/{filename}"
+            if value is None:
+                live.android(f"rm {path}")
+            else:
+                assert value.isdecimal()
+                live.android(
+                    f"printf %s {value} > {path}.next && mv {path}.next {path}"
+                )
+        else:
+            assert live.cache is not None
+            file = (
+                live.cache.parent.parent
+                / "Application Support"
+                / "xrack-state"
+                / filename
+            )
+            if value is None:
+                file.unlink()
+            else:
+                temporary = file.with_suffix(".next")
+                temporary.write_text(value, encoding="utf-8")
+                temporary.replace(file)
+
+    def stored_name() -> str:
+        if android:
+            return live.android(f"cat files/xrack-state/{filename}")
+        assert live.cache is not None
+        return (
+            live.cache.parent.parent / "Application Support" / "xrack-state" / filename
+        ).read_text(encoding="utf-8")
+
+    def tap(text: str) -> None:
+        if android:
+            phone.tap(text)
+        else:
+            ios.tap(text)
+
+    def label(text: str) -> None:
+        if android:
+            phone.find(text)
+        else:
+            ios.label(text)
+
+    def edit_name(value: str) -> None:
+        tap("Edit profile")
+        if android:
+            phone.wait_keyboard_visible(True)
+            phone.call(
+                "shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"
+            )
+            phone.call("shell", "input", "text", value)
+            phone.find(value)
+        else:
+            ios.keyboard(True)
+            ios.key(4, command=True)
+            for digit in value:
+                ios.key(39 if digit == "0" else 29 + int(digit))
+            ios.value("Display name", value)
+
+    assert stored_name() == "1234"
+    edit_name("2222")
+    replace_from_other_editor("3333")
+    tap("Store")
+    label("Profile changed elsewhere")
+    label("Your draft: 2222")
+    label("On device: 3333")
+    assert stored_name() == "3333"
+    runner.capture(artifacts / "conflict.png")
+    replace_from_other_editor("4444")
+    tap("Keep mine")
+    label("On device: 4444")
+    label("Your draft: 2222")
+    assert stored_name() == "4444"
+    tap("Use device")
+    label("4444")
+    assert stored_name() == "4444"
+    edit_name("5555")
+    replace_from_other_editor(None)
+    tap("Store")
+    label("Profile deleted on device")
+    label("Your draft: 5555")
+    runner.capture(artifacts / "deleted.png")
+    tap("Keep mine")
+    label("Profile saved")
+    label("5555")
+    assert stored_name() == "5555"
+    assert pid() == process
+    print(
+        f"PASS {live.app_id} preserved the draft through two conflicts and a deletion"
+    )
+
+    # Restart with the accepted on-device bundle, without staging another
+    # initial generation. A rejected change must not replace that bundle.
+    try:
+        live.reload(
+            compile_ui(
+                original.replace(
+                    "in property <bool> busy:", "out property <bool> busy:"
+                )
+            )
+        )
+    except RunError as error:
+        assert "property busy" in str(error), str(error)
+    else:
+        raise AssertionError("Accepted a read-only property in place of a Rust setter")
+    if android:
+        phone.call("shell", "am", "force-stop", live.app_id)
+        phone.call(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-n",
+            f"{live.app_id}/dev.xrack.platform.XRackActivity",
+        )
+    else:
+        ios.simctl("terminate", ios.udid, live.app_id)
+        ios.simctl("launch", ios.udid, live.app_id)
+    label("5555")
+    restarted = pid()
+    assert restarted.isdecimal() and restarted != process, (process, restarted)
+    tap("Edit profile")
+    label("Store")
+    runner.capture(artifacts / "after-restart.png")
+    live.reload(compile_ui(original))
+    label("Save")
+    if android:
+        phone.find("5555")
+    else:
+        ios.value("Display name", "5555")
+    assert pid() == restarted
+    print(
+        f"PASS accepted generation survived restart {process} -> {restarted} and removal of the extra properties"
     )
 
 

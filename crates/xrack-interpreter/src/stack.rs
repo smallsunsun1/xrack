@@ -1,18 +1,23 @@
-use crate::{Element, Error, Instance, Result};
+use crate::{Element, Error, Expr, Instance, Result};
 use std::sync::Arc;
 use xrack_mlir::StackRead;
 use xrack_runtime::{
     StackEvent, StackNavigation, StackNavigationArgument, StackNavigationMethod, StackSnapshot,
-    Value,
+    StackState, Value,
 };
 
-pub(crate) fn read(snapshot: &StackSnapshot, read: &StackRead) -> Value {
+fn read(state: &StackState, snapshot: &StackSnapshot, read: &StackRead) -> Value {
     match read {
         StackRead::CurrentPage => snapshot.current_page().into(),
+        StackRead::CurrentArgument => Value::String(snapshot.current_argument().to_owned()),
         StackRead::RoutePath => Value::StringModel(snapshot.route_path()),
+        StackRead::RouteArguments => Value::StringModel(snapshot.route_arguments()),
         StackRead::Depth => (snapshot.depth() as i64).into(),
         StackRead::CanGoBack => snapshot.can_go_back().into(),
         StackRead::PageActive(route) => snapshot.page_active(route).into(),
+        StackRead::PageArgument(route) => Value::String(snapshot.page_argument(route).to_owned()),
+        StackRead::PageEntries(route) => Value::StringModel(state.page_entries(snapshot, route)),
+        StackRead::PageEntryIndex(route) => snapshot.page_entry_index(route).into(),
         StackRead::PageIndex(route) => snapshot.page_index(route).into(),
     }
 }
@@ -34,9 +39,11 @@ impl Instance {
         self.navigate_stack_view(view, None, action, None)
     }
 
-    pub(crate) fn stack_snapshot_by_key(&self, key: &str) -> Result<Arc<StackSnapshot>> {
+    pub(crate) fn stack_read_by_key(&self, key: &str, query: &StackRead) -> Result<Value> {
         let (owner, view) = self.element_owner(key)?;
-        owner.stack_snapshot_for(view)
+        let state = owner.stack_state(view);
+        let snapshot = state.try_snapshot(routes(view)?, || owner.initial_route(view))?;
+        Ok(read(&state, &snapshot, query))
     }
 
     fn initial_route(&self, view: &Element) -> Result<String> {
@@ -57,16 +64,38 @@ impl Instance {
         &self,
         id: &str,
         method: StackNavigationMethod,
-        argument: Option<Value>,
+        operands: &[Expr],
+        locals: &[Value],
     ) -> Result<bool> {
-        let (owner, view) = self.element_owner(id)?;
-        let path;
-        let argument = match argument.as_ref() {
-            None => StackNavigationArgument::None,
-            Some(Value::String(route)) => StackNavigationArgument::Route(route),
-            Some(Value::StringModel(model)) => {
-                path = model.snapshot();
+        let string = |operand: &Expr| match self.evaluate(operand, locals)? {
+            Value::String(value) => Ok(value),
+            _ => Err(Error::Evaluation("expected a stack string".into())),
+        };
+        // Take a snapshot before evaluating the next operand, as in Rust AOT.
+        let list = |operand: &Expr| match self.evaluate(operand, locals)? {
+            Value::StringModel(value) => Ok(value.snapshot()),
+            _ => Err(Error::Evaluation("expected a stack string list".into())),
+        };
+        let (page, value, path, values);
+        let argument = match operands {
+            [] => StackNavigationArgument::None,
+            [pages] if method.uses_path() => {
+                path = list(pages)?;
                 StackNavigationArgument::Path(&path)
+            }
+            [pages, args] if method.uses_path() => {
+                path = list(pages)?;
+                values = list(args)?;
+                StackNavigationArgument::PathWithArguments(&path, &values)
+            }
+            [route] => {
+                page = string(route)?;
+                StackNavigationArgument::Route(&page)
+            }
+            [route, arg] => {
+                page = string(route)?;
+                value = string(arg)?;
+                StackNavigationArgument::RouteWithArgument(&page, &value)
             }
             _ => {
                 return Err(Error::Evaluation(
@@ -74,6 +103,7 @@ impl Instance {
                 ));
             }
         };
+        let (owner, view) = self.element_owner(id)?;
         let action = method
             .action(argument)
             .ok_or_else(|| Error::Evaluation("invalid stack navigation arguments".into()))?;

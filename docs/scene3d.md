@@ -56,6 +56,55 @@ export component BoxDemo inherits Window {
 - **2D and 3D synthesis**. A window can be used `render-mode: "underlay"` or `"overlay"` to select a drawing layer for a relatively ordinary content. It also uses the visual output as the texture of other elements.
 - **Physics and particles**. `Physics3D` Provides world, joints and space queries. `particle-emitters` and `particle-affectors` describe the launcher and the influencer, respectively, and can set tails, models and light for particles.
 
+## Host objects and streaming
+
+[Ironwood](../examples/ironwood/README.md) runs a fixed-step battle in Rust.
+The host sends positions, poses and health to the generated component. The
+same camera projection drives both selection and the health overlays.
+
+```rust
+use std::rc::Rc;
+use xrack_runtime::scene3d::{GameWorld3D, Prefab3D};
+
+let mut world = GameWorld3D::default();
+let prefab = Rc::new(Prefab3D::new(100_u32));
+let unit = world.spawn(prefab.clone());
+let sibling = world.spawn(prefab.clone());
+if let Some(node) = world.get_mut(unit) {
+    *node.edit() -= 10;
+}
+world.refresh(&prefab, &Rc::new(Prefab3D::new(120)));
+assert_eq!(world.get(unit).map(|o| *o.component()), Some(90));
+assert_eq!(world.get(sibling).map(|o| *o.component()), Some(120));
+```
+
+Each `GameObject3D<T>` has one typed component payload, a local transform and
+a `SceneScope`. A payload may hold multiple application components. The first
+`edit()` clones the whole payload. `reset_component()` resumes inheritance.
+`set_local(None)` removes a transform override. `refresh` updates matching
+defaults and preserves the existing child topology. To move a subtree while
+preserving its world placement, call `reparent(id, parent, true)`. It returns
+false for a missing object, a cycle or a noninvertible new parent.
+
+Attach connections and leases to the object's scope. Transfer ownership of
+physics handles with `own_body` and `own_joint`. Despawning a subtree retires
+children first. Object IDs are local to the running process. A scene token
+expires when its owner is dropped, so a worker can discard late results.
+
+For host-selected meshes, create an `xrack_scene_import::MeshRequest` from a
+path, import options and a revision. `MeshLibrary::request` uses a bounded
+worker pool. Call `poll` on the UI thread and hold the returned `Rc<MeshFile>`
+from `get` while using it. Watch the paths in `MeshFile::inputs` and advance
+the revision on edits. The caller supplies the byte reservation. This budget
+covers CPU data and is separate from GPU residency.
+
+`xrack_assets::TerrainStream` accepts ordered integer cell coordinates and a
+level of detail. Each update expires departing cells, reuses cached values,
+then loads up to the supplied number of cold cells synchronously. Use
+`TerrainCell::relative_to` to subtract the origin before conversion to floating
+point. Ironwood uses the stream for scenery around the camera. Its ground mesh
+stays resident.
+
 ## Find examples by feature
 
 [3D charts](controls.md#3d-charts) can be used if the data is a column, scatter or height grid. `charts3d.xr` Based on the same `SceneView3D`, provide coordinates, data series and click pick-up. Run `bazel run //examples/charts:charts3d` experience three components.

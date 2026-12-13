@@ -1,5 +1,8 @@
 use xrack_platform_winit::Desktop;
 
+mod orders;
+mod session;
+
 xrack_platform_winit::mobile_main!(setup);
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -7,32 +10,50 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     use quick_actions_ui::AppLinksConsumer;
     use xrack_platform_winit::{AppShortcut, spawn_local};
 
-    const FIRST: &str = "xrack-sdk-links://orders/42?note=quick%20review";
-    const SECOND: &str = "xrack-sdk-links://orders/43?note=next%20order";
+    #[cfg(feature = "xrack-mobile-live")]
+    xrack_preview::initialize(desktop.application_cache_dir()?)?;
+    #[cfg(feature = "xrack-mobile-live")]
+    let mut page = AppLinksConsumer::try_new()?;
+    #[cfg(not(feature = "xrack-mobile-live"))]
     let mut page = AppLinksConsumer::new();
     page.set_show_shortcuts(true);
     page.set_show_link_actions(false);
+    page.set_show_orders(true);
+    page.set_page_transition(200);
+    let save = page.as_weak();
+    let restore = page.as_weak();
+    desktop.on_session_state(
+        move || save.upgrade().map(|page| session::save(&page)).transpose(),
+        move |bytes| {
+            if let Some(mut page) = restore.upgrade() {
+                session::restore(&mut page, bytes)?;
+            }
+            Ok(())
+        },
+    )?;
     let weak = page.as_weak();
     desktop.on_open_url(move |route| {
-        let Some(mut page) = weak.upgrade() else {
+        let (Some(target), Some(mut page)) = (orders::destination(route), weak.upgrade()) else {
             return;
         };
-        let summary = match route {
-            FIRST => "Order 42: quick review",
-            SECOND => "Order 43: next order",
-            _ => return,
-        };
-        page.set_route(summary.into());
-        page.set_deliveries(page.get_deliveries() + 1);
+        page.invoke_visit(target.order, target.title);
     })?;
     let actions = [
-        ("order-42", "Review order 42", FIRST),
-        ("order-43", "Review order 43", SECOND),
+        (
+            "order-42",
+            "Review order 42",
+            orders::link("42", "quick review")?,
+        ),
+        (
+            "order-43",
+            "Review order 43",
+            orders::link("43", "next order")?,
+        ),
     ]
     .map(|(id, title, route)| AppShortcut {
         id: id.into(),
         title: title.into(),
-        route: route.into(),
+        route,
         subtitle: None,
     });
     let host = desktop.clone();
