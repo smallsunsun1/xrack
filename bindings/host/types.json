@@ -1,0 +1,112 @@
+[
+  {
+    "name": "point2d",
+    "variant": "Point2D",
+    "rust": "::xrack_runtime::Point2D",
+    "python": "xrack.Point2D",
+    "cpp": "xrack::Point2D",
+    "swift": "XRackPoint2D",
+    "kotlin": "dev.xrack.platform.XRackPoint2D",
+    "model": false
+  },
+  {
+    "name": "point3d",
+    "variant": "Point3D",
+    "rust": "::xrack_runtime::Point3D",
+    "python": "xrack.Point3D",
+    "cpp": "xrack::Point3D",
+    "swift": "XRackPoint3D",
+    "kotlin": "dev.xrack.platform.XRackPoint3D",
+    "model": false
+  },
+  {
+    "name": "bool",
+    "variant": "Bool",
+    "rust": "::core::primitive::bool",
+    "python": "bool",
+    "cpp": "bool",
+    "swift": "Swift.Bool",
+    "kotlin": "kotlin.Boolean",
+    "model": false
+  },
+  {
+    "name": "int",
+    "variant": "Int",
+    "rust": "::core::primitive::i64",
+    "python": "int",
+    "cpp": "int64_t",
+    "swift": "Swift.Int64",
+    "kotlin": "kotlin.Long",
+    "model": true
+  },
+  {
+    "name": "float",
+    "variant": "Float",
+    "rust": "::core::primitive::f64",
+    "python": "float",
+    "cpp": "double",
+    "swift": "Swift.Double",
+    "kotlin": "kotlin.Double",
+    "model": false
+  },
+  {
+    "name": "string",
+    "variant": "String",
+    "rust": "::std::string::String",
+    "python": "str",
+    "cpp": "std::string",
+    "swift": "Swift.String",
+    "kotlin": "kotlin.String",
+    "model": true
+  },
+  {
+    "name": "Date",
+    "variant": "Date",
+    "rust": "::xrack_runtime::Date",
+    "python": "xrack.Date",
+    "cpp": null,
+    "swift": "Foundation.DateComponents",
+    "kotlin": "java.time.LocalDate",
+    "model": true
+  },
+  {
+    "name": "Time",
+    "variant": "Time",
+    "rust": "::xrack_runtime::Time",
+    "python": "xrack.Time",
+    "cpp": null,
+    "swift": "Foundation.DateComponents",
+    "kotlin": "java.time.LocalTime",
+    "model": false
+  },
+  {
+    "name": "ColorScheme",
+    "variant": "ColorScheme",
+    "rust": "::xrack_runtime::ColorScheme",
+    "python": "xrack.ColorScheme",
+    "cpp": null,
+    "swift": "XRackColorScheme",
+    "kotlin": "dev.xrack.platform.XRackColorScheme",
+    "model": false
+  },
+  {
+    "name": "length",
+    "variant": "Length",
+    "rust": "::xrack_runtime::Length",
+    "python": "xrack.Length",
+    "cpp": "xrack::Length",
+    "swift": "XRackLength",
+    "kotlin": "dev.xrack.platform.XRackLength",
+    "model": false
+  },
+  {
+    "name": "color",
+    "variant": "Color",
+    "rust": "::xrack_runtime::Color",
+    "python": "xrack.Color",
+    "cpp": "xrack::Color",
+    "swift": "XRackColor",
+    "kotlin": "dev.xrack.platform.XRackColor",
+    "model": false
+  }
+]

@@ -25,7 +25,7 @@ fn frame(views: &mut [View; 2], native: &StrideRun, live: &Instance) -> TestResu
         (node.origin.x - body.x).abs() < 1e-5 && (node.origin.z - body.z).abs() < 1e-5,
         "{node:?} {body:?}"
     );
-    assert_eq!(live.get("visual-root")?, Value::MeshNode3D(node));
+    assert_eq!(live.get("visual-root")?, Value::from(node));
     assert_eq!(live.get("frame-index")?, native.get_frame_index().into());
     assert_eq!(
         live.get("map-position")?,

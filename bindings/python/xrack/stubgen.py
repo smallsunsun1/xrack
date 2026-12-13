@@ -94,14 +94,30 @@ class _RecordCodec:
         return invoke
 
 
+# Begin generated host types from bindings/host/types.json
+SCALARS = {
+    "point2d": "xrack.Point2D",
+    "point3d": "xrack.Point3D",
+    "bool": "bool",
+    "int": "int",
+    "float": "float",
+    "string": "str",
+    "Date": "xrack.Date",
+    "Time": "xrack.Time",
+    "ColorScheme": "xrack.ColorScheme",
+    "length": "xrack.Length",
+    "color": "xrack.Color",
+}
+# End generated host types
+
+
 def type_hint(ty: str, records: dict[str, Any]) -> str:
     if ty in records:
         return identifier(ty)
     if ty.startswith("[") and ty.endswith("]"):
         return f"list[{type_hint(ty[1:-1], records)}]"
-    primitive = {"string": "str", "int": "int", "float": "float", "bool": "bool"}
-    if ty in primitive:
-        return primitive[ty]
+    if ty in SCALARS:
+        return SCALARS[ty]
     native = {member.lower(): member for member in xrack.__all__}
     match = native.get(ty.replace("-", "").lower())
     return f"xrack.{match}" if match else "xrack.Value"

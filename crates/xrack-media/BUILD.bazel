@@ -330,6 +330,7 @@ VOICE_SRCS = [
     "src/lib.rs",
     "src/sound.rs",
     "src/voice.rs",
+    "src/voice/jitter.rs",
     "src/voice/recording.rs",
 ]
 

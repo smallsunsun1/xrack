@@ -37,6 +37,20 @@ rust_binary(
 )
 
 rust_binary(
+    name = "native_calls",
+    srcs = ["native_calls.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack-syntax:xrack_syntax"],
+)
+
+genrule(
+    name = "native_calls_inc",
+    outs = ["XrackNativeCalls.inc"],
+    cmd = "$(location :native_calls) > $@",
+    tools = [":native_calls"],
+)
+
+rust_binary(
     name = "item_schema",
     srcs = ["item_schema.rs"],
     edition = "2024",
@@ -113,6 +127,7 @@ cc_library(
         "verify/geometry.cc",
         "verify/item_schema.cc",
         ":item_schema_inc",
+        ":native_calls_inc",
         "verify/literals.cc",
         "verify/module.h",
         "verify/physics.cc",

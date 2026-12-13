@@ -287,7 +287,7 @@ fn action_trace_keeps_source_row_and_result_across_backends()
 
     let aot_calls = Calls::default();
     let aot_events = aot_calls.clone();
-    let mut compiled = table_workload_ui::TraceTable::new();
+    let mut compiled = table_workload_probes::TraceTable::new();
     compiled.set_records(vec!["Alpha".into(), "Beta".into()]);
     compiled.on_refresh_record(move |name| {
         if let Some(action) = action_trace::current() {
@@ -366,9 +366,10 @@ fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dy
             );
         }
     }
-    check(table_workload_ui::PropertyEffectProbe::new(), |app, n| {
-        app.set_phase(n)
-    });
+    check(
+        table_workload_probes::PropertyEffectProbe::new(),
+        |app, n| app.set_phase(n),
+    );
     let source = include_str!("table_workload.xr");
     let module = xrack_compiler::compile(source, "table_workload.xr")?;
     let app = xrack_interpreter::load_mlir(&module.mlir)?.create("PropertyEffectProbe")?;

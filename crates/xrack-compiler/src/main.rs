@@ -1,4 +1,6 @@
 mod bake_cli;
+mod rust_emit;
+use rust_emit::{rust_source, write_output};
 mod ui_test_cli;
 
 use clap::{Parser, ValueEnum};
@@ -6,8 +8,8 @@ use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use std::{fs, io, path::PathBuf, process::ExitCode};
 use xrack_compiler::{
     CompilerError, MobileBindings, anchor_warning_messages, check_document,
-    compile_cargo_with_warnings, export_mlir, export_mlir_to, generate_document,
-    generate_live_document, mlir, parse, parse_document, semantic,
+    compile_cargo_with_warnings, export_mlir, export_mlir_to, mlir, parse, parse_document,
+    semantic,
 };
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -107,9 +109,9 @@ struct Args {
     #[arg(long, requires = "rust_asset_pack")]
     split_meshes: bool,
 
-    /// Generate only this exported entry and its component dependencies.
+    /// Select an exported entry and its dependencies. Repeat to compile a group.
     #[arg(long, value_name="NAME", conflicts_with_all=["check","cargo"])]
-    rust_component: Option<String>,
+    rust_component: Vec<String>,
 
     /// Source and resource tree to package with --emit runtime-bundle. Defaults to the entry directory.
     #[arg(long, value_name = "DIRECTORY")]
@@ -157,7 +159,7 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
-    if args.rust_component.is_some() && !matches!(args.emit, Emit::Rust) {
+    if !args.rust_component.is_empty() && !matches!(args.emit, Emit::Rust) {
         return Err(CompilerError::Resources(
             "--rust-component requires --emit rust".into(),
         ));
@@ -171,6 +173,29 @@ fn run(args: Args) -> Result<(), CompilerError> {
         return Err(CompilerError::Resources(
             "--rust-asset-pack requires --emit rust".into(),
         ));
+    }
+    if !args.check
+        && !args.cargo
+        && let Some(mode) = match args.emit {
+            Emit::Rust => Some(rust_emit::Mode::Aot),
+            Emit::RustLive => Some(rust_emit::Mode::Live),
+            Emit::RustMeshes => Some(rust_emit::Mode::Meshes),
+            _ => None,
+        }
+    {
+        return rust_emit::Job {
+            mode,
+            input: &args.input,
+            output: args.output,
+            components: &args.rust_component,
+            pack: args.rust_asset_pack,
+            split: args.split_meshes,
+            assets: (args.restrict_assets || !args.assets.is_empty())
+                .then_some(args.assets.as_slice()),
+            sources: (args.restrict_sources || !args.sources.is_empty())
+                .then_some(args.sources.as_slice()),
+        }
+        .generate();
     }
     if matches!(args.emit, Emit::StageRoute) {
         let path = PathBuf::from(&args.input);
@@ -317,12 +342,6 @@ fn run(args: Args) -> Result<(), CompilerError> {
     };
     let assets =
         (args.restrict_assets || !args.assets.is_empty()).then_some(args.assets.as_slice());
-    if matches!(args.emit, Emit::RustMeshes) {
-        let (path, name) = pack_file(&args)?;
-        let (tokens, bytes) = xrack_compiler::generate_mesh_library(&source, &args.assets, &name)?;
-        write_bytes(path, bytes)?;
-        return write_output(args.output, rust_source(tokens));
-    }
     let sources =
         (args.restrict_sources || !args.sources.is_empty()).then_some(args.sources.as_slice());
     if matches!(args.emit, Emit::Package) && !args.check {
@@ -393,14 +412,11 @@ fn run(args: Args) -> Result<(), CompilerError> {
         }
         return Ok(());
     }
-    let mut doc = if matches!(args.emit, Emit::Ast) && !args.check {
+    let doc = if matches!(args.emit, Emit::Ast) && !args.check {
         parse(&source).map_err(diagnostic)?
     } else {
         parse_document(&source, &args.input, sources)?
     };
-    if let Some(component) = &args.rust_component {
-        xrack_compiler::select_component(&mut doc, component)?;
-    }
     let text = match args.emit {
         _ if args.check => {
             check_document(&doc, &args.input, assets)?;
@@ -433,20 +449,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
         | Emit::UiTestRust => {
             unreachable!("handled before emitting text")
         }
-        Emit::Rust if args.rust_asset_pack => {
-            let (path, name) = pack_file(&args)?;
-            let (tokens, bytes) = if args.split_meshes {
-                let (tokens, bytes, plan) =
-                    xrack_compiler::generate_split_document(&doc, &args.input, assets, &name)?;
-                write_bytes(path.with_extension("meshes.json"), plan)?;
-                (tokens, bytes)
-            } else {
-                xrack_compiler::generate_document_with_asset_pack(&doc, &args.input, assets, &name)?
-            };
-            write_bytes(path, bytes)?;
-            rust_source(tokens)
-        }
-        Emit::Rust => rust_source(generate_document(&doc, &args.input, assets)?),
+        Emit::Rust | Emit::RustLive => unreachable!("handled by the Rust generator"),
         Emit::Interface | Emit::Swift | Emit::Kotlin => {
             let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
             let schema =
@@ -465,7 +468,6 @@ fn run(args: Args) -> Result<(), CompilerError> {
                 _ => serde_json::to_string_pretty(&schema)?,
             }
         }
-        Emit::RustLive => rust_source(generate_live_document(&doc, &args.input, assets)?),
     };
     if !matches!(args.emit, Emit::Ast) {
         for warning in anchor_warning_messages(&doc, &args.input) {
@@ -511,39 +513,6 @@ fn use_facade_runtime(tokens: TokenStream) -> TokenStream {
         }
     }
     result
-}
-
-fn rust_source(tokens: impl std::fmt::Display) -> String {
-    format!("// Generated by xrackc. Edit the .xr source file.\n{tokens}\n")
-}
-
-fn pack_file(args: &Args) -> Result<(PathBuf, String), CompilerError> {
-    let path = args
-        .output
-        .as_deref()
-        .ok_or_else(|| {
-            CompilerError::Resources("resource pack requires a Rust output file".into())
-        })?
-        .with_added_extension("bin");
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| CompilerError::Resources("invalid Rust asset pack file name".into()))?
-        .to_owned();
-    Ok((path, name))
-}
-
-fn write_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<(), CompilerError> {
-    fs::write(&path, bytes).map_err(|source| CompilerError::Io { path, source })
-}
-
-fn write_output(output: Option<PathBuf>, text: String) -> Result<(), CompilerError> {
-    if let Some(path) = output {
-        fs::write(&path, text).map_err(|source| CompilerError::Io { path, source })?;
-    } else {
-        println!("{text}");
-    }
-    Ok(())
 }
 
 fn main() -> ExitCode {

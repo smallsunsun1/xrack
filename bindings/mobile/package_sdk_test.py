@@ -16,6 +16,7 @@ from package_sdk import (
     check_aar,
     check_gradle_consumer_dex,
     dependency_pom,
+    include_android_sources,
     include_swift_package,
     swift_manifest,
 )
@@ -89,6 +90,8 @@ def host_aar(
             "XRackStateWriteOutcome",
             "XRackSurfaceView",
             "XRackSurfaceView$Global",
+            "XRackProperty",
+            "XRackMutableProperty",
             "XRackRowKey",
             "XRackReadOnlyRecordModel",
             "XRackMutableRecordModel",
@@ -96,6 +99,10 @@ def host_aar(
             "XRackVoicePlayback",
             "XRackVoiceRecorder",
             "XRackVoiceNative",
+            "XRackServices",
+            "XRackFrameProfiler",
+            "XRackDeliveryInbox",
+            "XRackVoiceJitterBuffer",
             "XRackAudioFocus",
             "XRackColor",
             "XRackLength",
@@ -200,6 +207,22 @@ class SwiftPackageTests(TestCase):
 
 
 class AndroidPackageTests(TestCase):
+    def test_platform_sources_keep_their_jvm_paths(self) -> None:
+        with ZipFile(BytesIO(), "w") as archive:
+            include_android_sources(
+                archive, Path(__file__).parents[2] / "platforms/android"
+            )
+            for path in (
+                "XRackActivity.kt",
+                "XRackSurfaceView.kt",
+                "XRackServices.kt",
+                "XRackFileDragView.kt",
+                "XRackInputOptions.kt",
+                "compose/XRackContent.kt",
+            ):
+                self.assertIn(f"dev/xrack/platform/{path}", archive.namelist())
+            self.assertFalse(any("firebase" in path for path in archive.namelist()))
+
     def test_color_scheme_getter_is_an_instance_method_returning_an_int(self) -> None:
         xml = (
             '<api><package name="dev.xrack.platform"><class name="XRackAudioFocus">'

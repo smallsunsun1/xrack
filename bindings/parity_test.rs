@@ -364,3 +364,49 @@ fn saved_enum_names_survive_reordering_in_properties_payloads_and_lists()
     assert!(state::open(&program, "App", Some(&serde_json::to_vec(&bad_tag)?)).is_err());
     Ok(())
 }
+
+// Each portable scalar is exercised through an actual property and callback.
+// Use the same field names and wire types for the two mobile generators.
+#[test]
+fn portable_scalar_contract_generates_exact_mobile_getters()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_compiler::{MobileBindings, generate_mobile_bindings};
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!("host/types.json"))?;
+    let mut source = String::from("export component Probe inherits Window {");
+    for row in &rows {
+        let ty = row["name"].as_str().unwrap();
+        let name = row["variant"].as_str().unwrap().to_ascii_lowercase();
+        source.push_str(&format!(
+            " in-out property <{ty}> test-{name}; callback accept-{name}({ty});"
+        ));
+        if row["model"] == true {
+            source.push_str(&format!(" in-out property <[{ty}]> list-{name};"));
+        }
+    }
+    source.push('}');
+    let prepared =
+        xrack_compiler::prepare_preview(&source, "host-contract.xr", Default::default())?;
+    let schema = xrack_compiler::host_interface(&prepared.module)?;
+    let swift = generate_mobile_bindings(&schema, &MobileBindings::Swift)?;
+    let kotlin =
+        generate_mobile_bindings(&schema, &MobileBindings::Kotlin("dev.xrack.probe".into()))?;
+    for row in &rows {
+        let mut name = row["variant"].as_str().unwrap().to_ascii_lowercase();
+        name[..1].make_ascii_uppercase();
+        let sw = row["swift"].as_str().unwrap();
+        let kt = row["kotlin"].as_str().unwrap();
+        assert!(
+            swift.contains(&format!("getTest{name}() throws -> {sw} ")),
+            "{name}"
+        );
+        assert!(
+            kotlin.contains(&format!("getTest{name}(): {kt} ")),
+            "{name}"
+        );
+        if row["model"] == true {
+            assert!(swift.contains(&format!("getList{name}() throws -> [{sw}] ")));
+            assert!(kotlin.contains(&format!("getList{name}(): kotlin.collections.List<{kt}> ")));
+        }
+    }
+    Ok(())
+}

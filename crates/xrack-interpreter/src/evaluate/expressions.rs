@@ -469,9 +469,12 @@ impl Instance {
                 self.program(),
                 &self.0.binding_lifetime,
             ),
-            GeometryFunction(kind, inputs) => {
-                geometry_function(*kind, &self.arguments(inputs, args)?, self.program())
-            }
+            GeometryFunction(kind, inputs) => geometry_function(
+                *kind,
+                &self.arguments(inputs, args)?,
+                self.program(),
+                &self.0.binding_lifetime,
+            ),
             StringFunction(kind, inputs) => {
                 let mut owned = [None, None, None];
                 let mut shared = [None, None, None];

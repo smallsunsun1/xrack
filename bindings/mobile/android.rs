@@ -1,4 +1,5 @@
 mod android_browser_authorization;
+mod android_services;
 mod android_state_store;
 mod android_view;
 mod android_voice;

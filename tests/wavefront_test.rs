@@ -614,28 +614,25 @@ fn gltf_node_queries_preserve_names_indices_and_transforms_in_both_backends() ->
     assert_eq!(pivot.origin, Point3D::new(5.5, 1.5, 0.0));
     assert_eq!(app.get_compiled(), pivot);
     assert_eq!(app.get_posed(), pivot);
-    assert_eq!(dynamic.get("posed")?, Value::MeshNode3D(pivot.clone()));
-    assert_eq!(dynamic.get("selected")?, Value::MeshNode3D(pivot.clone()));
-    assert_eq!(dynamic.get("compiled")?, Value::MeshNode3D(pivot));
+    assert_eq!(dynamic.get("posed")?, Value::from(pivot.clone()));
+    assert_eq!(dynamic.get("selected")?, Value::from(pivot.clone()));
+    assert_eq!(dynamic.get("compiled")?, Value::from(pivot));
     assert_eq!(app.get_indices(), [0, 1, 2, 3, 4, 5]);
     assert_eq!(app.get_compiled_meshes(), [3]);
     let rig = app.get_compiled_rig();
     assert!(rig.valid() && rig.has_mesh && rig.path == "/#3/Rear table");
     assert_eq!(rig.source_index, 0);
     assert!((rig.origin.z + 1.3).abs() < 1e-5);
-    assert_eq!(dynamic.get("compiled-rig")?, Value::MeshNode3D(rig.clone()));
+    assert_eq!(dynamic.get("compiled-rig")?, Value::from(rig.clone()));
 
     for selector in ["Pivot", "#6", "/Workshop/Cabinet/Pivot", "#2"] {
         app.set_selector(selector.into());
         dynamic.set("selector", Value::String(selector.into()))?;
         let aot = compiled.render(&mut first)?.to_vec();
         assert!(aot == preview.render(&mut second)?);
-        assert_eq!(
-            dynamic.get("selected")?,
-            Value::MeshNode3D(app.get_selected())
-        );
+        assert_eq!(dynamic.get("selected")?, Value::from(app.get_selected()));
         assert_eq!(app.get_posed(), app.get_selected());
-        assert_eq!(dynamic.get("posed")?, Value::MeshNode3D(app.get_posed()));
+        assert_eq!(dynamic.get("posed")?, Value::from(app.get_posed()));
         if selector == "/Workshop/Cabinet/Pivot" {
             assert_eq!(app.get_selected().source_index, 5);
             assert_ne!(aot, first_pose);
@@ -655,6 +652,6 @@ fn gltf_node_queries_preserve_names_indices_and_transforms_in_both_backends() ->
     wait(&app, &mut compiled, &mut preview, &mut first, &mut second)?;
     assert_eq!(app.get_selected(), rig);
     assert_eq!(app.get_indices(), [2, 0, 4, 5]);
-    assert_eq!(dynamic.get("selected")?, Value::MeshNode3D(rig));
+    assert_eq!(dynamic.get("selected")?, Value::from(rig));
     Ok(())
 }

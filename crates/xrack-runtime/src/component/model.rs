@@ -1435,6 +1435,14 @@ impl<T: Clone> VecModel<T> {
         self.snapshot_untracked()
     }
 
+    /// By-value fields can be temporary ABI projections. Track future edits
+    /// without invalidating the reader when the projection itself is dropped.
+    #[doc(hidden)]
+    pub fn snapshot_field(&self) -> Vec<T> {
+        self.snapshot_stamp();
+        self.snapshot_untracked()
+    }
+
     /// Copy rows that the caller has already sampled from the live model.
     #[doc(hidden)]
     pub fn snapshot_untracked(&self) -> Vec<T> {

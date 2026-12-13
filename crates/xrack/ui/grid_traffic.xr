@@ -2,11 +2,9 @@ export enum GridMoveStatus { Moved, Stayed, InvalidStep, Blocked, Contested, Cro
 export struct GridMoveIntent { id: string, from: int, to: int, priority: int }
 export struct GridMove { id: string, from: int, requested: int, cell: int, status: GridMoveStatus }
 
-struct GridTrafficEntry {
-    intent: GridMoveIntent, source-key: string, target-key: string, depends-on: int,
-    processed: bool, resolved: bool, status: GridMoveStatus,
-}
-struct GridTrafficClaim { target-key: string, intent: GridMoveIntent }
+struct TrafficCandidate { intent: GridMoveIntent, status: GridMoveStatus }
+struct TrafficInput { columns: int, cells: int, rotation: bool, turn: int, entries: [TrafficCandidate] }
+struct TrafficResult { valid: bool, moves: [GridMove], turn: int }
 
 export component GridTraffic inherits Rectangle {
     in property <int> columns: 1;
@@ -16,18 +14,8 @@ export component GridTraffic inherits Rectangle {
 
     out property <[GridMove]> moves;
 
-    private property <[GridTrafficEntry]> entries;
-    private property <[GridTrafficClaim]> claims;
-    private property <[GridMove]> staged;
-    private property <GridTrafficEntry> missing;
+    private property <TrafficResult> empty;
     private property <int> turn: 0;
-    private property <int> winner;
-    private property <int> candidate-count;
-    private property <int> priority;
-    private property <bool> valid;
-    private property <bool> crossing;
-    private property <bool> progressing;
-
     visible: false;
 
     pure callback can-enter(intent: GridMoveIntent, cell: int) -> bool => { true }
@@ -57,121 +45,21 @@ export component GridTraffic inherits Rectangle {
             : clear ? GridMoveStatus::Moved : GridMoveStatus::Blocked
     }
 
-    public function prepare(intents: [GridMoveIntent]) -> bool {
-        root.entries = [];
-        root.candidate-count = 0;
-        root.valid = root.columns > 0 && root.cell-count >= 0;
-        for intent in intents {
-            if root.valid {
-                let key = Strings.format("{}", intent.from);
-                root.valid = intent.id != "" && intent.from >= 0 && intent.from < root.cell-count
-                    && Model.index-of(root.entries, "intent.id", intent.id) < 0
-                    && Model.index-of(root.entries, "source-key", key) < 0;
-                if root.valid {
-                    let result = root.status(intent);
-                    if result == GridMoveStatus::Moved { root.candidate-count += 1; }
-                    Model.append(root.entries, GridTrafficEntry {
-                        intent: intent, source-key: key, target-key: Strings.format("{}", intent.to),
-                        depends-on: -1, processed: result != GridMoveStatus::Moved,
-                        resolved: result != GridMoveStatus::Moved, status: result,
-                    });
-                }
-            }
-        }
-        root.valid
-    }
-
-    public pure function crosses(first: GridMoveIntent, second: GridMoveIntent) -> bool {
-        let af = root.column(first.from);
-        let at = root.column(first.to);
-        let bf = root.column(second.from);
-        let bt = root.column(second.to);
-        let ay = root.line(first.from);
-        let az = root.line(first.to);
-        let by = root.line(second.from);
-        let bz = root.line(second.to);
-        root.slant(first) && root.slant(second)
-            && Math.min(af, at) == Math.min(bf, bt) && Math.min(ay, az) == Math.min(by, bz)
-            && ((af < at) == (ay < az)) != ((bf < bt) == (by < bz))
-    }
-
-    public function choose(count: int, start: int) {
-        root.winner = -1;
-        for offset in count {
-            let row = (start + offset) % count;
-            let entry = Model.at(root.entries, row, root.missing);
-            if !entry.processed && (root.winner < 0 || entry.intent.priority > root.priority) {
-                root.winner = row;
-                root.priority = entry.intent.priority;
-            }
-        }
-    }
-
-    public function claim(row: int) {
-        let entry = Model.at(root.entries, row, root.missing);
-        let contested = Model.index-of(root.claims, "target-key", entry.target-key) >= 0;
-        root.crossing = false;
-        if !contested && root.slant(entry.intent) {
-            for prior in root.claims {
-                if root.crosses(entry.intent, prior.intent) { root.crossing = true; }
-            }
-        }
-        let granted = !contested && !root.crossing;
-        let depends = granted ? Model.index-of(root.entries, "source-key", entry.target-key) : -1;
-        let result = contested ? GridMoveStatus::Contested : root.crossing ? GridMoveStatus::Crossing : GridMoveStatus::Moved;
-        if granted { Model.append(root.claims, GridTrafficClaim { target-key: entry.target-key, intent: entry.intent }); }
-        Model.set(root.entries, row, GridTrafficEntry {
-            processed: true, resolved: !granted || depends < 0, depends-on: depends, status: result, ..entry
-        });
-    }
-
-    public function settle(count: int) {
-        root.progressing = true;
-        for pass in root.candidate-count {
-            if root.progressing {
-                root.progressing = false;
-                for row in count {
-                    let entry = Model.at(root.entries, row, root.missing);
-                    if !entry.resolved {
-                        let peer = Model.at(root.entries, entry.depends-on, root.missing);
-                        if peer.resolved {
-                            Model.set(root.entries, row, GridTrafficEntry { resolved: true,
-                                status: peer.status == GridMoveStatus::Moved ? GridMoveStatus::Moved : GridMoveStatus::Occupied, ..entry });
-                            root.progressing = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    // Keep the application's can-enter callback in declaration order.
     public function resolve(intents: [GridMoveIntent]) -> bool {
-        let accepted = root.prepare(intents);
-        if accepted {
-            let count = Model.count(root.entries);
-            let start = count > 0 ? root.turn % count : 0;
-            root.claims = [];
-            for reservation in root.candidate-count {
-                root.choose(count, start);
-                if root.winner >= 0 { root.claim(root.winner); }
-            }
-            root.settle(count);
-            root.staged = [];
-            for entry[row] in root.entries {
-                let peer = Model.at(root.entries, entry.depends-on, root.missing);
-                // Each cell has at most one incoming claim. Unsolved components are pure cycles.
-                let result = entry.resolved ? entry.status
-                    : root.allow-rotation && peer.depends-on != row ? GridMoveStatus::Moved : GridMoveStatus::Cycle;
-                let intent = entry.intent;
-                Model.append(root.staged, GridMove { id: intent.id, from: intent.from, requested: intent.to,
-                    cell: result == GridMoveStatus::Moved ? intent.to : intent.from, status: result });
-            }
-            root.moves = root.staged;
-            root.staged = [];
-            root.claims = [];
-            root.turn = count > 0 ? (start + 1) % count : 0;
+        if root.columns <= 0 || root.cell-count < 0 { return false; }
+        let mut entries: [TrafficCandidate] = [];
+        for intent in intents {
+            if intent.id == "" || intent.from < 0 || intent.from >= root.cell-count { return false; }
+            Model.append(entries, TrafficCandidate { intent: intent, status: root.status(intent) });
         }
-        root.entries = [];
-        accepted
+        let answer = Native.traffic(TrafficInput {
+            columns: root.columns, cells: root.cell-count, rotation: root.allow-rotation, turn: root.turn, entries: entries,
+        }, root.empty);
+        if answer.valid {
+            root.turn = answer.turn;
+            root.moves = answer.moves;
+        }
+        answer.valid
     }
 }

@@ -1716,6 +1716,7 @@ pub const NAMESPACES: &[&str] = &[
     "TextureData2D",
     "Tiles2D",
     "WorldRuntime",
+    "Native",
     "Navigation3D",
     "TextureData3D",
     "Scene3D",
@@ -1766,17 +1767,19 @@ pub enum FunctionKind {
 }
 
 macro_rules! operations {
-    ($name:ident { $($variant:ident => $spelling:literal),+ $(,)? }) => {
+    (@parse $name:ident) => { None };
+    (@parse $name:ident, $native:ident) => { crate::native::$native::parse($name).map(Self::Native) };
+    ($name:ident $(+ $native:ident)? { $($variant:ident => $spelling:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($variant),+ $(, Native(crate::native::$native))? }
 
         impl $name {
             pub const fn name(self) -> &'static str {
-                match self { $(Self::$variant => $spelling),+ }
+                match self { $(Self::$variant => $spelling,)+ $(Self::Native(value) => crate::native::$native::name(value),)? }
             }
 
             pub fn parse(name: &str) -> Option<Self> {
-                match name { $($spelling => Some(Self::$variant)),+, _ => None }
+                match name { $($spelling => Some(Self::$variant),)+ _ => operations!(@parse name $(, $native)?) }
             }
         }
     };
@@ -1855,7 +1858,7 @@ impl SystemAppearanceProperty {
     }
 }
 
-operations!(GeometryFunction {
+operations!(GeometryFunction + NativeOp {
     Point => "point",
     Vector => "vector",
     Identity => "identity",
@@ -1941,6 +1944,8 @@ operations!(GeometryFunction {
     TileFlowField => "tile-flow-field",
     TilePlanTraffic => "tile-plan-traffic",
     TileReachCosts => "tile-reach-costs",
+    SpawnApply => "spawn-apply", SpawnInspect => "spawn-inspect",
+    SpawnBodies => "spawn-bodies", SpawnSensors => "spawn-sensors",
     WorldApply => "world-apply", WorldQuery => "world-query",
     WorldEncode => "world-encode", WorldDecode => "world-decode",
     BundleEncode => "bundle-encode", BundleDecode => "bundle-decode",
@@ -2041,6 +2046,11 @@ operations!(GeometryFunction {
 impl GeometryFunction {
     pub fn world_layouts(self) -> Option<(&'static [&'static str], Option<usize>)> {
         Some(match self {
+            Self::Native(op) => (op.signature().layouts, op.signature().template),
+            Self::SpawnApply => (&["PoolRequest", "PoolUpdate"], Some(1)),
+            Self::SpawnInspect => (&["PoolRequest", "PoolRead"], Some(1)),
+            Self::SpawnBodies => (&["BodyRequest", "BodyUpdate", ""], Some(1)),
+            Self::SpawnSensors => (&["SensorRequest", "SensorUpdate", ""], Some(1)),
             Self::WorldApply => (&["WorldConfig", "WorldFrame", "WorldRequest", ""], Some(1)),
             Self::WorldQuery => (&["WorldFrame", "WorldRequest"], Some(0)),
             Self::WorldEncode => (&["WorldSnapshot"], None),
@@ -2052,6 +2062,11 @@ impl GeometryFunction {
     }
     pub fn result(self) -> Type {
         match self {
+            Self::Native(op) => op.signature().output(),
+            Self::SpawnApply => Type::Record("PoolUpdate".into()),
+            Self::SpawnInspect => Type::Record("PoolRead".into()),
+            Self::SpawnBodies => Type::Record("BodyUpdate".into()),
+            Self::SpawnSensors => Type::Record("SensorUpdate".into()),
             Self::WorldApply | Self::WorldQuery => Type::Record("WorldFrame".into()),
             Self::WorldDecode => Type::Record("WorldSnapshot".into()),
             Self::BundleDecode => Type::Record("GameSaveBundle".into()),
@@ -2821,6 +2836,7 @@ impl Parameter {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Function {
     pub namespace: &'static str,
     pub member: &'static str,
@@ -5076,6 +5092,10 @@ const fn geometry(
     documentation: &'static str,
 ) -> Function {
     let (namespace, member, result) = match kind {
+        GeometryFunction::SpawnApply => ("WorldRuntime", "spawn", "PoolUpdate"),
+        GeometryFunction::SpawnInspect => ("WorldRuntime", "inspect-pool", "PoolRead"),
+        GeometryFunction::SpawnBodies => ("WorldRuntime", "bodies", "BodyUpdate"),
+        GeometryFunction::SpawnSensors => ("WorldRuntime", "sensors", "SensorUpdate"),
         GeometryFunction::WorldApply => ("WorldRuntime", "apply", "WorldFrame"),
         GeometryFunction::WorldQuery => ("WorldRuntime", "query", "WorldFrame"),
         GeometryFunction::WorldEncode => ("WorldRuntime", "encode", "[string]"),
@@ -5673,7 +5693,7 @@ const CAMERA_RECT: &[Parameter] = &[
     LAYER_MASK,
 ];
 
-pub const FUNCTIONS: &[Function] = &[
+const STANDARD_FUNCTIONS: &[Function] = &[
     physics(
         PhysicsFunction::New,
         &[
@@ -7253,6 +7273,40 @@ pub const FUNCTIONS: &[Function] = &[
         "Resolves a Canvas image source to the URL used for loading and image status lookups.",
     ),
     geometry(
+        GeometryFunction::SpawnApply,
+        &[
+            Parameter::new("request: PoolRequest"),
+            Parameter::new("result: PoolUpdate"),
+        ],
+        "Apply a spawn pool command and return committed row and lifecycle changes.",
+    ),
+    geometry(
+        GeometryFunction::SpawnInspect,
+        &[
+            Parameter::new("request: PoolRequest"),
+            Parameter::new("result: PoolRead"),
+        ],
+        "Read a pose, live generation, or detached checkpoint of this component's pool.",
+    ),
+    geometry(
+        GeometryFunction::SpawnBodies,
+        &[
+            Parameter::new("request: BodyRequest"),
+            Parameter::new("result: BodyUpdate"),
+            PHYSICS_WORLD,
+        ],
+        "Synchronize or sample this component's rigid bodies.",
+    ),
+    geometry(
+        GeometryFunction::SpawnSensors,
+        &[
+            Parameter::new("request: SensorRequest"),
+            Parameter::new("result: SensorUpdate"),
+            PHYSICS_WORLD,
+        ],
+        "Synchronize pooled volumes or drain a simulation batch once.",
+    ),
+    geometry(
         GeometryFunction::WorldApply,
         &[
             Parameter::new("config: WorldConfig"),
@@ -7286,7 +7340,7 @@ pub const FUNCTIONS: &[Function] = &[
     geometry(
         GeometryFunction::BundleEncode,
         &[Parameter::new(
-            "bundle: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload",
+            "bundle: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload | SpawnArchive",
         )],
         "Encode named save sections, inventory stacks or objective events.",
     ),
@@ -7294,7 +7348,9 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::BundleDecode,
         &[
             Parameter::with_type("tokens: [string]", &Type::StringList),
-            Parameter::new("empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload"),
+            Parameter::new(
+                "empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload | SpawnArchive",
+            ),
         ],
         "Decode and validate a save payload using the supplied record layout.",
     ),
@@ -8907,6 +8963,21 @@ pub const FUNCTIONS: &[Function] = &[
         "Emits an error-level UI event. Shorthand for `Log.write(LogLevel.error, message)`.",
     ),
 ];
+
+pub const FUNCTIONS: &[Function] = &{
+    let mut all = [STANDARD_FUNCTIONS[0]; STANDARD_FUNCTIONS.len() + crate::native::CATALOG.len()];
+    let mut i = 0;
+    while i < STANDARD_FUNCTIONS.len() {
+        all[i] = STANDARD_FUNCTIONS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < crate::native::CATALOG.len() {
+        all[i + j] = crate::native::CATALOG[j].declaration;
+        j += 1;
+    }
+    all
+};
 
 pub fn function(namespace: &str, member: &str) -> Option<&'static Function> {
     FUNCTIONS

@@ -1932,6 +1932,40 @@ def verify_state_store(device: Device) -> None:
         device.call("shell", "rm", "-f", device.dump)
 
 
+def verify_compose_bindings(device: Device) -> None:
+    package = "dev.xrack.compose.consumer"
+
+    def verify(count: int, favorite: str) -> None:
+        device.find(f"Native {count} · {favorite}")
+        device.find(f"Derived {count * 2}")
+        device.find(f"XRack {count} · {favorite}")
+
+    try:
+        device.call("shell", "am", "force-stop", package)
+        device.call(
+            "shell", "am", "start", "-W", "-n", f"{package}/.MainActivity",
+            "--ez", "bindings", "true",
+        )
+        verify(0, "Regular")
+        device.tap("Native increment")
+        verify(1, "Regular")
+        device.tap("XRack increment")
+        verify(2, "Regular")
+        device.tap("Native favorite")
+        verify(2, "Starred")
+        device.tap("XRack favorite")
+        verify(2, "Regular")
+        device.tap("Revert write")
+        verify(2, "Regular")
+        device.tap("Replace component")
+        verify(0, "Regular")
+        device.tap("XRack favorite")
+        verify(0, "Starred")
+    finally:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "rm", "-f", device.dump)
+
+
 def verify_compose_list(device: Device) -> None:
     package = "dev.xrack.compose.consumer"
     activity = f"{package}/.MainActivity"
@@ -2341,6 +2375,7 @@ def main() -> None:
     parser.add_argument("--parent-scroll", action="store_true")
     parser.add_argument("--content-size", action="store_true")
     parser.add_argument("--compose-list", action="store_true")
+    parser.add_argument("--compose-bindings", action="store_true")
     parser.add_argument("--state-store", action="store_true")
     parser.add_argument("--motion", action="store_true")
     parser.add_argument("--motion-standalone", action="store_true")
@@ -2382,6 +2417,10 @@ def main() -> None:
             device.call("shell", "rm", "-f", device.dump)
         if not (args.voice_capture or args.voice_pcm):
             return
+    if args.compose_bindings:
+        device.call("install", "-r", str(args.apk.resolve()))
+        verify_compose_bindings(device)
+        return
     if args.compose_list:
         device.call("install", "-r", str(args.apk.resolve()))
         verify_compose_list(device)

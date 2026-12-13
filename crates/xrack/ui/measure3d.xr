@@ -162,13 +162,7 @@ export component SceneMeasure3D inherits TouchArea {
     }
 
     public pure function accepts-point(position: point3d) -> bool {
-        let has-predecessor = root.last-point-valid;
-        let from = root.last-point;
-        let segment = has-predecessor ? Math.hypot(position.x - from.x,
-            Math.hypot(position.y - from.y, position.z - from.z)) : 0;
-        let minimum = Math.is-finite(root.minimum-segment) ? Math.max(0, root.minimum-segment) : 0.0001;
-        Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
-            && Math.is-finite(root.total-distance + segment) && (!has-predecessor || segment > minimum)
+        Native.accept-point(position, root.last-point, root.last-point-valid, root.total-distance, root.minimum-segment)
     }
 
     public function measure-at(point: point2d) -> bool {

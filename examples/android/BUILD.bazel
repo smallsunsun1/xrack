@@ -104,7 +104,7 @@ android_binary(
     tags = ["manual"],
     deps = [
         ":mobile_navigation",
-        "//crates/xrack-platform-winit/android:activity",
+        "//platforms/android:native_host",
     ],
 )
 
@@ -643,7 +643,7 @@ android_binary(
     tags = ["manual"],
     deps = [
         ":mobile_controls",
-        "//crates/xrack-platform-winit/android:activity",
+        "//platforms/android:native_host",
     ],
 )
 
@@ -966,7 +966,7 @@ android_binary(
     tags = ["manual"],
     deps = [
         ":mobile_table",
-        "//crates/xrack-platform-winit/android:activity",
+        "//platforms/android:native_host",
     ],
 )
 
@@ -1254,7 +1254,7 @@ rust_shared_library(
 
 _POCKET_TASKS_ANDROID_DEPS = [
     ":pocket_tasks",
-    "//crates/xrack-platform-winit/android:activity",
+    "//platforms/android:native_host",
 ]
 
 _POCKET_TASKS_ANDROID_RESOURCES = ["res/values/styles.xml"]
@@ -1269,7 +1269,7 @@ android_binary(
 
 android_application(
     name = "app_bundle",
-    bundle_config_file = "//crates/xrack-platform-winit/android:BundleConfig.pb.json",
+    bundle_config_file = "//platforms/android:BundleConfig.pb.json",
     manifest = "AndroidManifest.xml",
     manifest_values = {"applicationId": "dev.xrack.android_demo"},
     resource_files = _POCKET_TASKS_ANDROID_RESOURCES,

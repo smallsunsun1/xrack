@@ -964,16 +964,11 @@ export component FollowCamera2D inherits Rectangle {
     }
 
     public pure function lead(speed: length, limit: length) -> length {
-        let cap = Math.is-finite(limit / 1px) ? Math.max(0px, limit) : 0px;
-        root.look-ahead > 0 && Math.is-finite(root.look-ahead) && Math.is-finite(speed / 1px)
-            ? Math.clamp(speed * root.look-ahead, -cap, cap) : 0px
+        Native.lead(speed, limit, root.look-ahead)
     }
 
     public pure function follow-axis(current: length, target: length, margin: length, weight: float) -> length {
-        let radius = Math.is-finite(margin / 1px) ? Math.max(0px, margin) : 0px;
-        let error = target - current;
-        let outside = Math.max(0px, error - radius) + Math.min(0px, error + radius);
-        Math.is-finite(outside / 1px) ? current + outside * weight : current
+        Native.follow-axis(current, target, margin, weight)
     }
 
     public pure function noise(index: int, axis: int) -> float {
@@ -1018,8 +1013,7 @@ export component FollowCamera2D inherits Rectangle {
         if seconds > 0 && Math.is-finite(seconds) {
             if root.finite-point(root.target) {
                 let at = root.follow-center;
-                let weight = root.half-life > 0 && Math.is-finite(root.half-life)
-                    ? 1 - Math.pow(0.5, seconds / root.half-life) : 1.0;
+                let weight = Native.follow-weight(seconds, root.half-life);
                 root.settled = Point2D.new(
                     root.follow-axis(at.x, root.target.x + root.lead(root.velocity.x, root.look-ahead-limit.x), root.dead-zone.x, weight),
                     root.follow-axis(at.y, root.target.y + root.lead(root.velocity.y, root.look-ahead-limit.y), root.dead-zone.y, weight));

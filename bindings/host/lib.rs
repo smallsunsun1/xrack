@@ -1,5 +1,6 @@
 //! Value and state conversions shared by the native C and Android JNI hosts.
 
+pub mod mobile;
 pub mod state;
 
 use xrack_interpreter::Instance;

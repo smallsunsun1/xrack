@@ -2,10 +2,19 @@ use super::*;
 
 pub(super) fn ty(t: &Type) -> TokenStream {
     match t {
+        // Begin generated host types from bindings/host/types.json
+        Type::Point2D => quote!(::xrack_runtime::Point2D),
+        Type::Point3D => quote!(::xrack_runtime::Point3D),
+        Type::Bool => quote!(::core::primitive::bool),
         Type::Int => quote!(::core::primitive::i64),
         Type::Float => quote!(::core::primitive::f64),
-        Type::Bool => quote!(::core::primitive::bool),
         Type::String => quote!(::std::string::String),
+        Type::Date => quote!(::xrack_runtime::Date),
+        Type::Time => quote!(::xrack_runtime::Time),
+        Type::ColorScheme => quote!(::xrack_runtime::ColorScheme),
+        Type::Length => quote!(::xrack_runtime::Length),
+        Type::Color => quote!(::xrack_runtime::Color),
+        // End generated host types
         Type::StyledText => quote!(::xrack_runtime::StyledText),
         Type::IntList => quote!(::xrack_runtime::VecModel<::core::primitive::i64>),
         Type::DateList => quote!(::xrack_runtime::VecModel<::xrack_runtime::Date>),
@@ -18,9 +27,6 @@ pub(super) fn ty(t: &Type) -> TokenStream {
             let name = ident(name);
             quote!(::xrack_runtime::VecModel<#name>)
         }
-        Type::Length => quote!(::xrack_runtime::Length),
-        Type::Point2D => quote!(::xrack_runtime::Point2D),
-        Type::Point3D => quote!(::xrack_runtime::Point3D),
         Type::Vector3D => quote!(::xrack_runtime::Vector3D),
         Type::Quaternion3D => quote!(::xrack_runtime::Quaternion3D),
         Type::RotationTrack3D => quote!(::xrack_runtime::RotationTrack3D),
@@ -54,7 +60,6 @@ pub(super) fn ty(t: &Type) -> TokenStream {
         Type::Transform2D => quote!(::xrack_runtime::Transform2D),
         Type::Transform3D => quote!(::xrack_runtime::Transform3D),
         Type::Percent => quote!(::xrack_runtime::Percent),
-        Type::Color => quote!(::xrack_runtime::Color),
         Type::Brush => quote!(::xrack_runtime::Brush),
         Type::Image => quote!(::xrack_runtime::Image),
         Type::LogLevel => quote!(::xrack_runtime::LogLevel),
@@ -87,7 +92,6 @@ pub(super) fn ty(t: &Type) -> TokenStream {
         Type::ReturnKey => quote!(::xrack_runtime::ReturnKey),
         Type::AccessibleLive => quote!(::xrack_runtime::AccessibleLive),
         Type::CursorShape => quote!(::xrack_runtime::CursorShape),
-        Type::ColorScheme => quote!(::xrack_runtime::ColorScheme),
         Type::ApplicationState => quote!(::xrack_runtime::ApplicationState),
         Type::SceneToneMap => quote!(::xrack_runtime::SceneToneMap),
         Type::FileDialogMode => quote!(::xrack_runtime::FileDialogMode),
@@ -113,8 +117,6 @@ pub(super) fn ty(t: &Type) -> TokenStream {
         Type::PopupPlacement => quote!(::xrack_runtime::PopupPlacement),
         Type::SelectionTarget => quote!(::xrack_runtime::SelectionTarget),
         Type::SelectionGesture => quote!(::xrack_runtime::SelectionGesture),
-        Type::Date => quote!(::xrack_runtime::Date),
-        Type::Time => quote!(::xrack_runtime::Time),
         Type::Font => quote!(::xrack_runtime::Font),
         Type::LayoutAlignment => quote!(::xrack_runtime::LayoutAlignment),
         Type::CrossAxisAlignment => quote!(::xrack_runtime::CrossAxisAlignment),

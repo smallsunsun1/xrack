@@ -111,7 +111,7 @@ builtin_item!(
         "fragment-shader": String => Binding,
         "renderer": String => Binding,
         "revision": Int => Binding,
-        "shader-uniforms": Record("EffectUniforms") => Binding,
+        "shader-uniforms": Record("EffectUniforms") => Binding via Uniforms,
         "texture-input": String => Binding,
         "texture-inputs": StringList => Binding,
     }

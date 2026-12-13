@@ -85,106 +85,53 @@ pub fn accepts_projection(
     record_combo: bool,
     actual: &Type,
 ) -> bool {
-    use PropertyId as Prop;
-    matches!(
-        kind,
-        ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
-    ) && record_combo
-        && id == Prop::CURRENT_VALUE
-        || id == Prop::MODEL
-            && matches!(
-                kind,
-                ItemKind::ComboBox
-                    | ItemKind::Tumbler
-                    | ItemKind::PathView
-                    | ItemKind::StandardListView
-                    | ItemKind::StandardTableView
-                    | ItemKind::SceneView3D
-            )
-            && matches!(actual, Type::RecordList(_))
-        || kind == ItemKind::Rectangle
-            && matches!(
-                id,
-                Prop::CANVAS_COMMANDS
-                    | Prop::CANVAS_REQUEST_COMMANDS
-                    | Prop::CANVAS_REQUEST_SOURCES
-                    | Prop::CANVAS_IMAGE_REQUESTS
-            )
-            && matches!(actual, Type::RecordList(_))
-        || kind == ItemKind::FocusScope
-            && id == Prop::GAME_ACTIONS
-            && matches!(actual, Type::RecordList(_))
-        || kind == ItemKind::CustomRender
-            && id == Prop::SHADER_UNIFORMS
-            && matches!(actual, Type::Record(_))
-        || matches!(
+    use xrack_syntax::item_schema::BindingPlan as Plan;
+    if record_combo
+        && id == PropertyId::CURRENT_VALUE
+        && matches!(
             kind,
-            ItemKind::Model3D | ItemKind::Path3D | ItemKind::Decal3D
-        ) && id == Prop::MATERIAL
-            && *actual == Type::MeshMaterial3D
-        || kind == ItemKind::Path3D
-            && (id == Prop::PATH_POINTS && matches!(actual, Type::RecordList(_))
-                || id == Prop::MATERIAL && matches!(actual, Type::Record(_)))
-        || kind == ItemKind::Decal3D && id == Prop::MATERIAL && matches!(actual, Type::Record(_))
-        || matches!(
-            (kind, id),
-            (ItemKind::Camera3D, Prop::CAMERA_PROJECTION)
-                | (ItemKind::RigidBody3D, Prop::INERTIA_MATRIX)
-                | (
-                    ItemKind::RigidBody3D | ItemKind::CharacterController3D,
-                    Prop::PHYSICS_MATERIAL
+            ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
+        )
+    {
+        return true;
+    }
+    match Plan::resolve(Some(kind), id) {
+        Plan::Direct => {
+            id == PropertyId::MODEL
+                && matches!(
+                    kind,
+                    ItemKind::StandardListView | ItemKind::StandardTableView
                 )
-        ) && matches!(actual, Type::Record(_))
-        || kind == ItemKind::Model3D
-            && matches!(
-                id,
-                Prop::GEOMETRY
-                    | Prop::MORPH_WEIGHTS
-                    | Prop::MATERIAL
-                    | Prop::MATERIAL_SLOTS
-                    | Prop::INSTANCE_DATA
-                    | Prop::RANDOM_INSTANCES
-            )
-            && matches!(actual, Type::Record(_))
-        || kind == ItemKind::Model3D
-            && matches!(
-                id,
-                Prop::ANIMATION_LAYERS
-                    | Prop::ANIMATION_NODE_OVERRIDES
-                    | Prop::SKIN_JOINTS
-                    | Prop::IMPORTED_CAMERA_OVERRIDES
-                    | Prop::IMPORTED_LIGHT_OVERRIDES
-            )
-            && matches!(actual, Type::RecordList(_))
-        || kind == ItemKind::SceneView3D && id == Prop::MODEL && *actual == Type::SceneModel3D
-        || matches!(
-            kind,
-            ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D
-        ) && id == Prop::PRELOAD_TEXTURES
-            && matches!(actual, Type::RecordList(_))
-        || kind == ItemKind::SceneView3D
-            && matches!(
-                id,
-                Prop::ENVIRONMENT_SETTINGS
-                    | Prop::ENVIRONMENT_SKY
-                    | Prop::SKYBOX_SKY
-                    | Prop::SCISSOR_RECT
-                    | Prop::RENDER_MODELS
-                    | Prop::SCENE_EFFECT_UNIFORMS
-            )
-            && matches!(actual, Type::Record(_))
-        || kind == ItemKind::SceneView3D
-            && matches!(
-                id,
-                Prop::LIGHTS
-                    | Prop::REFLECTION_PROBES
-                    | Prop::FOG_VOLUMES
-                    | Prop::SCENE_EFFECTS
-                    | Prop::SCENE_CAPTURES
-                    | Prop::SECTION_PLANES
-                    | Prop::PARTICLE_EMITTERS
-                    | Prop::PARTICLE_INSTANCE_MODELS
-                    | Prop::PARTICLE_AFFECTORS
-            )
-            && matches!(actual, Type::RecordList(_))
+                && matches!(actual, Type::RecordList(_))
+        }
+        Plan::Material => {
+            matches!(actual, Type::Record(_))
+                || (id == PropertyId::MATERIAL && *actual == Type::MeshMaterial3D)
+        }
+        Plan::SceneModel => matches!(actual, Type::RecordList(_) | Type::SceneModel3D),
+        Plan::Geometry
+        | Plan::RandomInstances
+        | Plan::Settings
+        | Plan::Sky
+        | Plan::Scissor
+        | Plan::RenderModels
+        | Plan::Uniforms => matches!(actual, Type::Record(_)),
+        Plan::PreloadModel | Plan::PreloadMeshes | Plan::Environment | Plan::SkyboxTexture => false,
+        Plan::Combo
+        | Plan::Wheel
+        | Plan::GameActions
+        | Plan::ModelList
+        | Plan::PreloadTextures
+        | Plan::Lights
+        | Plan::Emitters
+        | Plan::ParticleModels
+        | Plan::Affectors
+        | Plan::PathPoints
+        | Plan::SectionPlanes
+        | Plan::FogVolumes
+        | Plan::Captures
+        | Plan::Effects
+        | Plan::Reflections
+        | Plan::Canvas => matches!(actual, Type::RecordList(_)),
+    }
 }

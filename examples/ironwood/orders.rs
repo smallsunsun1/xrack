@@ -1,19 +1,39 @@
 use crate::battle::{Battle, Body, Kind::*, Order, Pos};
+use crate::frontier::{HALF_X, HALF_Z, HOME, landing};
 use xrack_runtime::scene3d::ObjectId3D;
 
+// Logical pixels per world unit. The stage uses an orthographic camera
+// at (0, 30, 16), with a 16-unit vertical extent before zoom.
+pub(crate) const SCALE: f64 = 720. / 16.;
+pub(crate) const DEPTH: f64 = SCALE * 15. / 17.;
+pub(crate) const HEIGHT: f64 = SCALE * 8. / 17.;
+const CENTER: Pos = Pos(640., 296.);
+
 impl Battle {
-    pub fn screen(&self, p: Pos) -> Pos {
-        Pos(
-            640. + (p.0 - self.pan.0) * 45. * self.zoom,
-            360. + (p.1 - self.pan.1) * 36. * self.zoom,
-        )
+    fn center(&mut self, at: Pos) {
+        self.pan = Pos(at.0, at.1 + (360. - CENTER.1) / (DEPTH * self.zoom));
+    }
+    fn zoom_at(&mut self, p: Pos, value: f64) {
+        let at = self.unproject(p);
+        self.zoom = value.clamp(0.62, 1.14);
+        let new = self.unproject(p);
+        self.pan.0 += at.0 - new.0;
+        self.pan.1 += at.1 - new.1;
     }
     fn ground(&self, p: Pos) -> Pos {
+        self.unproject(p).clamp()
+    }
+    pub fn screen(&self, p: Pos) -> Pos {
         Pos(
-            (p.0 - 640.) / (45. * self.zoom) + self.pan.0,
-            (p.1 - 360.) / (36. * self.zoom) + self.pan.1,
+            640. + (p.0 - self.pan.0) * SCALE * self.zoom,
+            360. + (p.1 - self.pan.1) * DEPTH * self.zoom,
         )
-        .clamp()
+    }
+    fn unproject(&self, p: Pos) -> Pos {
+        Pos(
+            (p.0 - 640.) / (SCALE * self.zoom) + self.pan.0,
+            (p.1 - 360.) / (DEPTH * self.zoom) + self.pan.1,
+        )
     }
     fn pick(&self, at: Pos, bodies: &[Body]) -> Option<Body> {
         bodies
@@ -26,9 +46,10 @@ impl Battle {
             .filter_map(|b| {
                 let foot = self.screen(b.pos);
                 let dx = (at.0 - foot.0).abs();
-                let dy = (foot.1 - at.1).clamp(0., b.kind.height() * 27. * self.zoom);
+                let dy = (foot.1 - at.1).clamp(0., b.kind.height() * HEIGHT * self.zoom);
                 let d = dx.hypot(at.1 - foot.1 + dy);
-                (d < ((b.radius * 45. + 4.) * self.zoom).max(18.)).then_some((*b, (d * 10.) as u32))
+                (d < ((b.radius * SCALE + 4.) * self.zoom).max(12.))
+                    .then_some((*b, (d * 10.) as u32))
             })
             .min_by_key(|(_, d)| *d)
             .map(|(b, _)| b)
@@ -54,7 +75,7 @@ impl Battle {
                 let Pos(x, y) = self.screen(b.pos);
                 if (a.0.min(p.0)..=a.0.max(p.0)).contains(&x)
                     && y >= a.1.min(p.1)
-                    && y - 24. * self.zoom <= a.1.max(p.1)
+                    && y - b.kind.height() * HEIGHT * 0.5 * self.zoom <= a.1.max(p.1)
                     && !self.picked.contains(&b.id)
                 {
                     self.picked.push(b.id);
@@ -84,7 +105,7 @@ impl Battle {
                     .is_some_and(|n| matches!(n.component().kind, Keep | Hall))
             }) {
                 if let Some(u) = self.edit(id) {
-                    u.rally = Some(p);
+                    u.rally = Some(landing(p, 0.43));
                 }
                 self.hint = "已设置新兵集结点".into();
                 self.marker = Some((p, self.tick + 30));
@@ -101,11 +122,13 @@ impl Battle {
             let Some(u) = self.edit(*id) else {
                 continue;
             };
-            let goal = Pos(
-                p.0 + ((i % cols) as f64 - (cols - 1) as f64 / 2.) * 0.88,
-                p.1 + ((i / cols) as f64 - (rows - 1) as f64 / 2.) * 0.88,
-            )
-            .clamp();
+            let goal = landing(
+                Pos(
+                    p.0 + ((i % cols) as f64 - (cols - 1) as f64 / 2.) * 0.88,
+                    p.1 + ((i / cols) as f64 - (rows - 1) as f64 / 2.) * 0.88,
+                ),
+                u.radius,
+            );
             let order = match target {
                 Some(b) if b.kind.enemy() => {
                     text = "集中攻击";
@@ -213,8 +236,7 @@ impl Battle {
                 self.reset_mode();
                 if let Some(hero) = self.hero() {
                     self.picked = vec![hero.id];
-                    self.pan = Pos(hero.pos.0, hero.pos.1 + 1.6);
-                    self.zoom = 1.48;
+                    self.center(hero.pos);
                     self.hint = "守望者  ·  E 星落  ·  D 春潮".into();
                 }
             }
@@ -294,21 +316,39 @@ impl Battle {
             "w" => self.train(Worker),
             "q" => self.train(Guard),
             "m" => self.train(Mystic),
-            "map" => {
-                self.zoom = self.zoom.max(1.28);
-                self.pan = Pos(p.0, p.1 + 1.4);
-            }
-            "z" => {
-                self.zoom = if self.zoom > 1.55 {
-                    0.98
-                } else if self.zoom < 1.2 {
-                    1.28
-                } else {
-                    1.72
-                };
-                if let Some(b) = self.bodies().iter().find(|b| self.picked.contains(&b.id)) {
-                    self.pan = Pos(b.pos.0, b.pos.1 + 1.45);
+            "map" => self.center(p),
+            "home" => self.center(HOME),
+            "n" => {
+                for _ in 0..self.sites.len() {
+                    let site = self.sites[self.next_site];
+                    self.next_site = (self.next_site + 1) % self.sites.len();
+                    if !site.claimed() {
+                        self.center(site.pos);
+                        self.marker = Some((site.pos, self.tick + 45));
+                        self.hint = if site.known {
+                            format!("{}  ·  {}", site.name, site.benefit())
+                        } else {
+                            "未知据点  ·  右键派遣部队，清敌后驻留 2 秒".into()
+                        };
+                        break;
+                    }
+                    self.hint = "全部据点已控制  ·  集结部队攻破东堡".into();
                 }
+            }
+            "pan" => {
+                self.pan.0 += (a.0 - p.0) / (SCALE * self.zoom);
+                self.pan.1 += (a.1 - p.1) / (DEPTH * self.zoom);
+            }
+            "wheel" => self.zoom_at(p, self.zoom * (1. - a.0 * 0.0025).clamp(0.84, 1.16)),
+            "z" => {
+                let zoom = if self.zoom > 1. {
+                    0.65
+                } else if self.zoom < 0.8 {
+                    0.86
+                } else {
+                    1.10
+                };
+                self.zoom_at(CENTER, zoom);
             }
             "arrowleft" | "arrowright" | "arrowup" | "arrowdown" => match code.as_str() {
                 "arrowleft" => self.pan.0 -= 0.85,
@@ -329,9 +369,40 @@ impl Battle {
             }
             _ => {}
         }
-        let dx = 19. - 14.2 / self.zoom;
-        let top = -10. + 8.6 / self.zoom;
-        let bottom = 9.5 - 5.4 / self.zoom;
+        let dx = HALF_X - 640. / (SCALE * self.zoom);
+        let top = -HALF_Z + (360. - 49.) / (DEPTH * self.zoom);
+        let bottom = HALF_Z - (544. - 360.) / (DEPTH * self.zoom);
         self.pan = Pos(self.pan.0.clamp(-dx, dx), self.pan.1.clamp(top, bottom));
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_stays_over_its_target_and_navigation_preserves_zoom() {
+        let mut game = Battle::new();
+        game.input("map", Pos::default(), Pos(0., 0.));
+        let pointer = Pos(890., 200.);
+        let before = game.ground(pointer);
+        game.input("wheel", Pos(-36., 0.), pointer);
+        assert!(game.zoom > 0.86);
+        assert!(game.screen(before).dist(pointer) < 1e-8);
+        let zoom = game.zoom;
+        game.input("pan", pointer, Pos(750., 300.));
+        assert!(game.screen(before).dist(Pos(750., 300.)) < 1e-8);
+        for key in ["n", "f1", "home", "map"] {
+            game.input(key, Pos::default(), Pos(0., 0.));
+            assert_eq!(game.zoom, zoom);
+        }
+        for _ in 0..15 {
+            game.input("wheel", Pos(125., 0.), CENTER);
+        }
+        assert_eq!(game.zoom, 0.62);
+        game.input("map", Pos::default(), Pos(30., 18.));
+        assert!(game.unproject(Pos(1280., 544.)).dist(Pos(HALF_X, HALF_Z)) < 1e-8);
+        game.input("map", Pos::default(), Pos(-30., -18.));
+        assert!(game.unproject(Pos(0., 49.)).dist(Pos(-HALF_X, -HALF_Z)) < 1e-8);
     }
 }

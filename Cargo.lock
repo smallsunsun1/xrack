@@ -6218,9 +6218,6 @@ dependencies = [
 [[package]]
 name = "xrack-core"
 version = "0.13.0"
-dependencies = [
- "xrack-syntax",
-]
 
 [[package]]
 name = "xrack-interpreter"
@@ -6618,6 +6615,7 @@ name = "xrack-syntax"
 version = "0.13.0"
 dependencies = [
  "serde",
+ "xrack-core",
 ]
 
 [[package]]

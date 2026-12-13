@@ -21,7 +21,10 @@ _RUNTIME_DEPS = [
 rust_static_library(
     name = "native",
     srcs = _RUNTIME_SRCS + select({
-        "@platforms//os:ios": ["src/ios_voice.rs"],
+        "@platforms//os:ios": [
+            "src/ios_services.rs",
+            "src/ios_voice.rs",
+        ],
         "//conditions:default": [],
     }),
     edition = "2024",

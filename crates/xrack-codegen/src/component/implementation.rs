@@ -5,7 +5,78 @@ pub(super) fn runtime_impl(
     name: &Ident,
     init_handle: &Option<TokenStream>,
     hooks: TokenStream,
+    table_routes: bool,
 ) -> TokenStream {
+    let table_api=table_routes.then(||quote! {
+        fn copy_table_at(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
+            columns: &[::core::primitive::usize],
+        ) -> ::core::option::Option<::std::string::String> {
+            ::xrack_runtime::TableQuery::Copy(columns).run(self, scene, path)?.text()
+        }
+
+        fn route_table_query(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
+            input: ::xrack_runtime::InputRoute<'_>,
+        ) -> ::core::option::Option<::xrack_runtime::TableQueryResult> {
+            use ::xrack_runtime::{RoutedEvent, TableQuery, TableQueryResult};
+            let RoutedEvent::QueryTable(query) = *input.event() else { return ::core::option::Option::None; };
+            let overridden = self.__input_path_available(scene, path, input)?;
+            let child_input = input.with_root_visibility_override(overridden);
+            if let ::core::option::Option::Some(result) = self.__with_delegate(scene, path, false, Some(child_input), |ui, child, rest, input| {
+                input.and_then(|input| ui.route_table_query(child, rest, input))
+            }) {
+                return result;
+            }
+            match query {
+                TableQuery::Copy(columns) => self.__copy_table_path(path, scene.at_path(path)?, columns, input)
+                    .map(TableQueryResult::Text),
+                TableQuery::NextEdit(navigation) => self.__next_table_edit_cell(scene, path, navigation, input)
+                    .map(TableQueryResult::Position),
+            }
+        }
+
+        fn next_table_edit_cell(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
+            origin: ::xrack_runtime::TableEditPosition, columns: &[::core::primitive::usize],
+            backward: ::core::primitive::bool,
+        ) -> ::core::option::Option<::xrack_runtime::TableEditPosition> {
+            ::xrack_runtime::TableQuery::NextEdit(::xrack_runtime::TableEditNavigation { origin, columns, backward })
+                .run(self, scene, path)?.position()
+        }
+
+        fn prepare_table_paste(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
+            row: ::core::primitive::usize, columns: ::std::vec::Vec<::core::primitive::usize>,
+        ) -> ::core::option::Option<::xrack_runtime::TablePaste> {
+            ::xrack_runtime::prepare_table_paste(self, || self.as_weak(), scene, path, row, columns)
+        }
+
+        fn table_paste_stamp(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
+        ) -> ::core::option::Option<(::core::primitive::u64, ::core::primitive::u64)> {
+            let node = scene.interactive_at_path(path)?;
+            if !node.boolean("pasteable", false) {
+                return ::core::option::Option::None;
+            }
+            self.__with_delegate(scene, path, false, None, |ui, child, rest, _| ui.table_paste_stamp(child, rest))
+                .unwrap_or_else(|| self.__table_paste_stamp(path, node))
+        }
+
+        fn replay_table_paste_at(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize], redo: ::core::primitive::bool,
+        ) -> ::core::primitive::bool {
+            self.replay_table_edit_at(scene, path, redo)
+        }
+
+        fn replay_table_edit_at(
+            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize], redo: ::core::primitive::bool,
+        ) -> ::core::primitive::bool {
+            let mut ui = Self { __state: self.__state.clone(), #init_handle };
+            ::xrack_runtime::RoutedEvent::ReplayTable { redo }.deliver_input(&mut ui, scene, path)
+        }
+
+    });
     quote! {
             impl ::xrack_runtime::Component for #name {
                 #hooks
@@ -30,73 +101,7 @@ pub(super) fn runtime_impl(
                     self.__render_shared().list_rows_at(path, rows)
                 }
 
-                fn copy_table_at(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
-                    columns: &[::core::primitive::usize],
-                ) -> ::core::option::Option<::std::string::String> {
-                    ::xrack_runtime::TableQuery::Copy(columns).run(self, scene, path)?.text()
-                }
-
-                fn route_table_query(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
-                    input: ::xrack_runtime::InputRoute<'_>,
-                ) -> ::core::option::Option<::xrack_runtime::TableQueryResult> {
-                    use ::xrack_runtime::{RoutedEvent, TableQuery, TableQueryResult};
-                    let RoutedEvent::QueryTable(query) = *input.event() else { return ::core::option::Option::None; };
-                    let overridden = self.__input_path_available(scene, path, input)?;
-                    let child_input = input.with_root_visibility_override(overridden);
-                    if let ::core::option::Option::Some(result) = self.__with_delegate(scene, path, false, Some(child_input), |ui, child, rest, input| {
-                        input.and_then(|input| ui.route_table_query(child, rest, input))
-                    }) {
-                        return result;
-                    }
-                    match query {
-                        TableQuery::Copy(columns) => self.__copy_table_path(path, scene.at_path(path)?, columns, input)
-                            .map(TableQueryResult::Text),
-                        TableQuery::NextEdit(navigation) => self.__next_table_edit_cell(scene, path, navigation, input)
-                            .map(TableQueryResult::Position),
-                    }
-                }
-
-                fn next_table_edit_cell(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
-                    origin: ::xrack_runtime::TableEditPosition, columns: &[::core::primitive::usize],
-                    backward: ::core::primitive::bool,
-                ) -> ::core::option::Option<::xrack_runtime::TableEditPosition> {
-                    ::xrack_runtime::TableQuery::NextEdit(::xrack_runtime::TableEditNavigation { origin, columns, backward })
-                        .run(self, scene, path)?.position()
-                }
-
-                fn prepare_table_paste(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
-                    row: ::core::primitive::usize, columns: ::std::vec::Vec<::core::primitive::usize>,
-                ) -> ::core::option::Option<::xrack_runtime::TablePaste> {
-                    ::xrack_runtime::prepare_table_paste(self, || self.as_weak(), scene, path, row, columns)
-                }
-
-                fn table_paste_stamp(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
-                ) -> ::core::option::Option<(::core::primitive::u64, ::core::primitive::u64)> {
-                    let node = scene.interactive_at_path(path)?;
-                    if !node.boolean("pasteable", false) {
-                        return ::core::option::Option::None;
-                    }
-                    self.__with_delegate(scene, path, false, None, |ui, child, rest, _| ui.table_paste_stamp(child, rest))
-                        .unwrap_or_else(|| self.__table_paste_stamp(path, node))
-                }
-
-                fn replay_table_paste_at(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize], redo: ::core::primitive::bool,
-                ) -> ::core::primitive::bool {
-                    self.replay_table_edit_at(scene, path, redo)
-                }
-
-                fn replay_table_edit_at(
-                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize], redo: ::core::primitive::bool,
-                ) -> ::core::primitive::bool {
-                    let mut ui = Self { __state: self.__state.clone(), #init_handle };
-                    ::xrack_runtime::RoutedEvent::ReplayTable { redo }.deliver_input(&mut ui, scene, path)
-                }
+                #table_api
 
                 fn dispatch(
                     &mut self,

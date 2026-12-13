@@ -147,6 +147,8 @@ final class RecordModelsScene: UIResponder, UIWindowSceneDelegate {
         try ui?.setAsyncStatus("Stream · \(firstTitle) · \(savedCount) saved")
     }
 
+    private final class DecodeProbe { var calls = 0 }
+
     private static func verifyStreamLifetime(_ module: URL, _ metadata: URL) async throws {
         var page: XRackUI.RecordModelsConsumer? = try .init(module: module, interface: metadata)
         let released = { [weak owner = page?.component] in owner == nil }
@@ -156,6 +158,14 @@ final class RecordModelsScene: UIResponder, UIWindowSceneDelegate {
         try page?.globalOrderBook().setModelStatus("Initial")
         var live = labels.makeAsyncIterator()
         guard try await live.next() == "Initial" else { throw CocoaError(.coderInvalidValue) }
+        let probe = DecodeProbe()
+        let oneRead = page?.component.watch("OrderBook.model-status") { value in
+            probe.calls += 1
+            return value
+        }
+        if let oneRead {
+            for try await _ in oneRead { break }
+        }
         let ready = AsyncStream<Void>.makeStream()
         let cancelled = Task {
             defer { ready.continuation.finish() }
@@ -194,6 +204,9 @@ final class RecordModelsScene: UIResponder, UIWindowSceneDelegate {
         guard try await live.next() == "Latest", try await slow.next() == "Latest" else {
             throw CocoaError(.coderInvalidValue)
         }
+        // Retaining a cold sequence after breaking out of its loop must not
+        // keep the iterator's native subscription active.
+        withExtendedLifetime(oneRead) { precondition(probe.calls == 1) }
         page = nil
         guard released(), try await live.next() == nil else { throw CocoaError(.coderInvalidValue) }
     }

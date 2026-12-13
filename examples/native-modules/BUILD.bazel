@@ -64,7 +64,7 @@ android_binary(
     target_compatible_with = ["@platforms//os:android"],
     deps = [
         ":webview_android",
-        "//crates/xrack-platform-winit/android:activity",
+        "//platforms/android:native_host",
     ],
 )
 
@@ -79,7 +79,7 @@ rust_static_library(
 
 cc_library(
     name = "webview_ios_start",
-    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
+    srcs = ["//platforms/ios:host/start.c"],
     linkopts = XRACK_IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":webview_ios"],
@@ -92,7 +92,7 @@ ios_application(
     families = ["iphone", "ipad"],
     infoplists = [
         "Info.plist",
-        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+        "//platforms/ios:host/SceneInfo.plist",
     ],
     minimum_os_version = "18.2",
     tags = ["manual"],

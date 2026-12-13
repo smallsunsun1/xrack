@@ -105,7 +105,7 @@ bazel test --repo_env=CARGO_BAZEL_ISOLATED=false //examples/android:folder_dialo
   --test_arg=--serial=emulator-5570 --test_arg=--apk="$apk"
 ```
 
-Android 的 `FileDialog` 支持 `open-file` 与 `open-files`。Rust 使用 Android 的扩展名映射设置 MIME 筛选和多选选项，Activity 在系统主线程启动选择器并转发结果。Rust 匹配当前请求，从 `Intent` 的单个 URI 或 `ClipData` 读取选择结果，再由后台任务将文档复制到应用私有缓存。回调得到可用普通文件 API 读取的路径。导入失败或请求已失效时清理暂存文件。`MessageDialog` 使用 Android 系统确认框。Rust 按 `buttons` 配置本地化按钮，并将系统的按钮点击或取消事件映射到 `StandardButtonKind`。应用可依赖 `//crates/xrack-platform-winit/android:activity`，并在 Manifest 中使用 `dev.xrack.platform.XRackActivity`。
+Android 的 `FileDialog` 支持 `open-file` 与 `open-files`。Rust 使用 Android 的扩展名映射设置 MIME 筛选和多选选项，Activity 在系统主线程启动选择器并转发结果。Rust 匹配当前请求，从 `Intent` 的单个 URI 或 `ClipData` 读取选择结果，再由后台任务将文档复制到应用私有缓存。回调得到可用普通文件 API 读取的路径。导入失败或请求已失效时清理暂存文件。`MessageDialog` 使用 Android 系统确认框。Rust 按 `buttons` 配置本地化按钮，并将系统的按钮点击或取消事件映射到 `StandardButtonKind`。应用可依赖 `//platforms/android:activity`，并在 Manifest 中使用 `dev.xrack.platform.XRackActivity`。
 
 `DesktopWindow.select_directory()` 打开 Android 系统目录选择器，返回 `AndroidDirectory`。用 `entries()` 列举授权目录，`AndroidDocument.name()` 和 `is_directory()` 读取条目信息，`directory()` 进入子目录，`read_to_string(max_bytes)` 在字节上限内读取 UTF-8 内容。目录内容由文档提供器持有，应用应在工作线程执行 I/O。
 

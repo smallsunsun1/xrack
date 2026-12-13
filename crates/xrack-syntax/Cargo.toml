@@ -8,4 +8,5 @@ repository.workspace = true
 description = "XRack syntax support"
 
 [dependencies]
+xrack-core.workspace = true
 serde.workspace = true

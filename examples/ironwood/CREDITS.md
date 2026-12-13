@@ -16,10 +16,11 @@
 
 - 五个角色沿用原始蒙皮和内嵌贴图。重新调整头部、手部、髋部和腿部的骨骼变换及对应动画轨道，保留待机、奔跑、交互和攻击四段动画，关闭了多余配件。
 - 十一个场景模型由原始 glTF 描述文件和配套二进制缓冲区打包为 GLB。它们使用同一张未经改动的 `hexagons_medieval.png`。
-- 建筑在顶点色中增加了风化与底部阴影。原版两种树木保留为导入测试素材。
+- 建筑增加了风化顶点色和底部阴影，并增建程序化城墙、塔楼、屋顶、旗帜、窗灯和火盆。原版两种树木保留为导入测试素材。
 
 ### Ironwood 新美术
 
+- `crossings.glb` 包含河面、浪纹、河岸、芦苇和三座木桥。`beacon.glb`、`spring.glb`、`outpost.glb` 和 `caravan.glb` 分别是烽台、泉水、前哨和商队。均为本示例原创的程序化几何体，来源与文件哈希见 [SOURCES.json](assets/SOURCES.json)。
 - `ridge.glb` 和 `underbrush.glb` 为程序生成的地形、石块与草丛。`fir.glb` 和 `pine.glb` 为程序生成的三维针叶树。`chassis.svg` 为原创的铜饰框架。
 - `portraits.png`、`commands.png`、`ground.png`、`iron.png` 由内置 OpenAI ImageGen 根据文本生成，未上传其他游戏的美术作参考。详见[原始提示词](ART.md)。这些文件独立登记，不套用 KayKit 的 CC0 声明。
 

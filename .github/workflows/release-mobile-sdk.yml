@@ -86,7 +86,7 @@ jobs:
               --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)")
           else
             inputs=(--android-aar "$ANDROID_AAR" \
-              --android-sources "$PWD/crates/xrack-platform-winit/android")
+              --android-sources "$PWD/platforms/android")
           fi
           external="$(bazel info output_base)/external"
           python3 - "$external" "$SDK_RUST_TARGET" <<'PY'

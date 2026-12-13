@@ -1,5 +1,7 @@
 # XRack mobile SDK
 
+For SDK contributors, [native platform sources](../platforms/README.md) describes the Android and iOS build targets, shared Rust services and package layout.
+
 The mobile SDK ships a prebuilt XRack interpreter and native host. Gradle and Xcode can download the `xrackc` version that matches your SDK and compile `.xr` as part of the app build. Replace `X.Y.Z` below with a version published to your dependency source.
 
 ## Native view plugins
@@ -127,6 +129,53 @@ XRackContent(component, onMount: { view in
 The same example includes a form with a bottom-anchored Save button. Resize the host while the keyboard is open to try how the form retains the focused editor and keeps the button above the keyboard.
 
 For an embedded form or card that should take up the size of its content, enable `view.sizeToContent` on `XRackSurfaceView` and use Android's `wrap_content` for the axes the component should size. In UIKit, set `XRackView.sizeToContent = true` to expose its ideal intrinsic size, or pass a size limit to `sizeThatFits(_:)` to measure under that limit. In SwiftUI, use `XRackContent(component, sizeToContent: true)` to measure against the layout's proposal. XRack honors window size preferences and measures wrapped text at the resulting width. A change to the measured size requests a new host layout. [Android measure specifications](https://developer.android.com/reference/android/view/View.MeasureSpec) · [SwiftUI size proposals](https://developer.apple.com/documentation/swiftui/uiviewrepresentable/sizethatfits(_:uiview:context:))
+
+### Bind a Compose or SwiftUI control
+
+The [shared card](../bindings/mobile/verification/android-compose/src/main/xr/main.xr) exposes a writable `count`, a read-only `doubled` value and a global `Favorites.starred` flag. The compiler generates `bindCount()`, `bindDoubled()` and `globalFavorites().bindStarred()`. Only writable properties have a write API. Use an observation or an async sequence for side effects.
+
+**Compose** requires `xrackCompose=true`, a nonempty `xrackKotlinPackage`, the Compose plugin and Compose UI. Mount the generated component once in `XRackContent` and pass it to the composable that displays the native controls. Import `androidx.compose.runtime.getValue`, `androidx.compose.runtime.setValue` and `dev.xrack.platform.compose.rememberXRackState`.
+
+```kotlin
+@Composable
+fun Counter(ui: XRackUI.BindingCard) {
+    var count by rememberXRackState(ui.bindCount())
+    val doubled by rememberXRackState(ui.bindDoubled())
+    var starred by rememberXRackState(ui.globalFavorites().bindStarred())
+    Column {
+        Button(onClick = { count++ }) { Text("Count $count") }
+        Text("Double $doubled")
+        Switch(checked = starred, onCheckedChange = { starred = it })
+    }
+}
+```
+
+The generated Kotlin handles are stable within a component. Compose subscribes while the state is in the composition and disconnects on disposal. When replacing the component, pass the new generated object to the controls. An old handle cannot edit the replacement. See the [standalone Compose app](../bindings/mobile/verification/android-compose/src/main/kotlin/dev/xrack/compose/consumer/MainActivity.kt) for mounting and cleanup using only Foundation controls.
+
+**SwiftUI** uses `XRackProperty<T>` for read-only values and `XRackMutableProperty<T>` for writable values. Both are observable objects. Create them once with the owning model and pass them to the view.
+
+```swift
+@MainActor
+struct Counter: View {
+    @ObservedObject var count: XRackMutableProperty<Int64>
+    @ObservedObject var doubled: XRackProperty<Int64>
+    @ObservedObject var starred: XRackMutableProperty<Bool>
+
+    var body: some View {
+        VStack {
+            Stepper("Count \(count.value)", value: count.binding)
+            Text("Double \(doubled.value)")
+            Toggle("Favorite", isOn: starred.binding)
+        }
+    }
+}
+
+// Run once when constructing the screen, outside body.
+let counter = try Counter(count: ui.bindCount(), doubled: ui.bindDoubled(),
+                          starred: ui.globalFavorites().bindStarred())
+```
+
+An edit writes through to XRack immediately. A later update in the same turn reconciles the displayed value even if the XRack property returned to its previous value. SwiftUI writes report failures in `lastError`. Use `try property.write(value)` to handle a failure directly. Release the binding objects when their screen is no longer needed. See the [SwiftUI app](../bindings/mobile/verification/ios/SwiftUIBindingsApp.swift) for component replacement.
 
 ## Properties and host callbacks
 
@@ -1278,7 +1327,7 @@ framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=fa
   //bindings/mobile:XRackMobileCore | grep '\.zip$')"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk -- release \
   --version 0.13.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
-  --android-sources "$PWD/crates/xrack-platform-winit/android" \
+  --android-sources "$PWD/platforms/android" \
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
 ```

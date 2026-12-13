@@ -24,7 +24,15 @@ impl<'a> Generator<'a> {
         use GeometryFunction::*;
         // Keep this match exhaustive. Operand shape checks belong to the domain emitters.
         match kind {
-            WorldApply | WorldQuery | WorldEncode | WorldDecode | BundleEncode | BundleDecode => {
+            Native(op) if op.signature().direct() => {
+                let signature = op.signature();
+                let module = crate::ident(signature.module);
+                let method = crate::ident(signature.function);
+                Ok(quote!(::xrack_runtime::native::#module::#method(#(#args),*)))
+            }
+            Native(_) | SpawnApply | SpawnInspect | SpawnBodies | SpawnSensors | WorldApply
+            | WorldQuery | WorldEncode | WorldDecode | BundleEncode | BundleDecode => {
+                let receiver = context.receiver;
                 let values = args
                     .iter()
                     .enumerate()
@@ -37,11 +45,21 @@ impl<'a> Generator<'a> {
                             Type::PhysicsWorld3D => {
                                 quote!(::xrack_runtime::Value::PhysicsWorld3D(#arg))
                             }
-                            _ => return Err("invalid world input".to_owned()),
+                            Type::IntList => quote!(::xrack_runtime::Value::IntModel(#arg)),
+                            _ => quote!(::xrack_runtime::Value::from(#arg)),
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                let method = quote::format_ident!("{kind:?}");
+                let operation = match kind {
+                    Native(call) => {
+                        let name = quote::format_ident!("{call:?}");
+                        quote!(::xrack_runtime::world::bridge::GeometryFunction::Native(::xrack_runtime::world::bridge::NativeOp::#name))
+                    }
+                    _ => {
+                        let method = quote::format_ident!("{kind:?}");
+                        quote!(::xrack_runtime::world::bridge::GeometryFunction::#method)
+                    }
+                };
                 let result = match value_type(op)? {
                     Type::Record(name) => {
                         let ident = crate::ident(&name);
@@ -50,13 +68,25 @@ impl<'a> Generator<'a> {
                     Type::StringList => {
                         quote!(::core::option::Option::Some(::xrack_runtime::Value::StringModel(tokens))=>tokens,)
                     }
-                    _ => return Err("invalid world output".into()),
+                    Type::IntList => {
+                        quote!(::core::option::Option::Some(::xrack_runtime::Value::IntModel(rows))=>rows,)
+                    }
+                    output => {
+                        let variant = quote::format_ident!("{}", output.variant_name());
+                        quote!(::core::option::Option::Some(::xrack_runtime::Value::#variant(value))=>value,)
+                    }
                 };
-                Ok(quote!({
+                Ok(quote!(
                     match ::xrack_runtime::world::bridge::evaluate(
-                        ::xrack_runtime::world::bridge::GeometryFunction::#method,&[#(#values),*],&__xr_world_type
-                    ){#result _=>::core::default::Default::default()}
-                }))
+                        #operation,
+                        &[#(#values),*],
+                        &__xr_world_type,
+                        &#receiver.__state.__binding_lifetime,
+                    ) {
+                        #result
+                        _ => ::core::default::Default::default(),
+                    }
+                ))
             }
             GridIndices3D
             | QuaternionIdentity

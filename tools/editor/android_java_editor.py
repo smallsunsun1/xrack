@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "crates/xrack-platform-winit/android"
+PACKAGE = "platforms/android"
 TARGET = "editor_classpath"
 JARS = ("android.jar", "activity-resources.jar")
 
@@ -48,7 +48,7 @@ PROJECT = r"""<?xml version="1.0" encoding="UTF-8"?>
 
 CLASSPATH = """<?xml version="1.0" encoding="UTF-8"?>
 <classpath>
-    <classpathentry kind="src" path="crates/xrack-platform-winit/android"/>
+    <classpathentry kind="src" path="platforms/android"/>
     <classpathentry kind="src" path="examples/android/testing"/>
     <classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
     <classpathentry kind="lib" path=".tools/android-java/android.jar"/>

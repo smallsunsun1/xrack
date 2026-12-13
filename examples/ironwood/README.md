@@ -20,7 +20,20 @@ bazel run //examples/ironwood:play -- --4k
 2. 按 **B**，在部队南面的空地上左键放置兵营。工匠需要先走到工地，抵达后单人施工 5 秒。选中其他工匠并右键工地可以加快建造。完工后重新分派工匠。
 3. 按 **F** 建造民居。初始人口上限为 9，每座民居完工后增加 5，最高 24。用 **Q** 和 **M** 训练铁卫与星术师，选中兵营并右键地面指定集结点。
 4. 按 **1** 选择全军，按 **A** 后右键小地图东侧。部队会在途中迎敌。地图上红色空框标记敌堡方向，敌军单位只在己方视野内显示。部队离开时已探索的地形仍然可见。
-5. 按 **F1** 定位守望者，按 **E** 再左键指定区域，或按 **D** 就地治疗友军。每 35 秒一波的敌军会轮换中路和北坡，留意主堡附近的防御。
+5. 按 **F1** 定位守望者，按 **E** 再左键指定区域，或按 **D** 就地治疗友军。敌军每 35 秒出发一波，轮流走中桥、北桥、南桥。
+
+## 探索暮岭
+
+开场已选中守望者。按 **N** 或点右上角探索进度，定位一个未控制的据点。右键小地图西北的 **?** 就能派他出发。小地图可以先看地形，移动镜头不会驱散迷雾。发现据点后，靠近中心 2.2 格以内，连续驻留 2 秒即可控制。周围 3.6 格内有敌军时进度会重置。东岸的两个据点有守军，建议先用 **1** 集结部队。
+
+| 据点 | 收益 |
+| --- | --- |
+| 西北的北岭烽台 | 永久照亮北桥一带，部队可以离开 |
+| 西南的月辉泉 | 3.5 格内友军每秒回复 12 生命，守望者额外回复 8 法力 |
+| 东北的矿场前哨 | 指派工匠采集附近金矿，交货时会在前哨和主堡中选择较近的一处 |
+| 东南的失落商队 | 一次获得 120 赤金和 80 木材 |
+
+河道只能从三座桥通过。直接右键对岸会自动找桥，也可以按住 Shift 依次指定桥头和终点。已探索的地形、资源和据点会保留在地图上，敌军离开视野后隐藏。
 
 ## 指令和资源
 
@@ -44,8 +57,10 @@ bazel run //examples/ironwood:play -- --4k
 | A 后点击 / S | 进攻移动 / 停止自动攻击并清空指令，命中前可以取消前摇 |
 | 1 / 2 | 选择全军 / 所有工匠 |
 | Ctrl 或 Command + 3 至 9 | 保存当前编队，单按对应数字召回 |
-| 小地图左键 / 右键 | 移动镜头 / 向目标位置下令 |
-| Z / 方向键 | 切换三档缩放 / 平移镜头 |
+| 小地图左键点按或拖动 / 右键 | 移动镜头 / 向目标位置下令 |
+| 滚轮或触控板纵向滚动 / Z | 围绕指针缩放 / 循环切换近景、远景、默认视野 |
+| 中键拖动 / 方向键 | 平移镜头 |
+| N / Home / F1 或 H | 轮看未控制据点 / 回主堡 / 选中并定位守望者，保留缩放 |
 | I 或 F3 | 显示碰撞范围，用 [ 和 ] 调整所选半径，0 恢复 |
 | Esc / P / R | 取消指令模式 / 暂停或继续 / 立即重开 |
 
@@ -60,12 +75,13 @@ bazel run //examples/ironwood:play -- --host 43170
 bazel run //examples/ironwood:play -- --watch 43170
 ```
 
-本机 TCP 使用 IW02 版本传输玩家指令和固定步事件。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
+本机 TCP 使用 IW03 版本传输玩家指令和固定步事件。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
 
 ## Implementation and tests
 
-- [ironwood.xr](ironwood.xr) contains the camera, live portrait, tactical map, HUD and input surface. [lib.rs](lib.rs) projects the simulation into those views and streams scenery cells.
+- [ironwood.xr](ironwood.xr) contains the camera, illustrated selection portraits, tactical map, HUD and input surface. [lib.rs](lib.rs) projects the simulation into those views and streams scenery cells.
 - [battle.rs](battle.rs) resolves the economy, projectiles, spells, raids and victory conditions at 20 Hz. [orders.rs](orders.rs) handles targeting, formation spacing and control groups.
+- [frontier.rs](frontier.rs) defines the 60 × 36 terrain, playable limits, three river crossings and four capturable sites. The camera uses a 15:8 elevation ratio and a default zoom of 0.86. The tactical map covers the full terrain and its frame excludes the top and bottom HUD.
 - [vision.rs](vision.rs) keeps current sight and explored cells separate. [routing.rs](routing.rs) combines grid A* around fixed footprints with short-range steering around mobile units. Crowded passages can still require intermediate orders.
 - [link.rs](link.rs) transports local spectator events. The skirmish includes one map, one player faction and one scripted opponent.
 
@@ -93,8 +109,15 @@ subset of the linked revisions.
 | [KayKit Skeletons](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0/tree/15b62b9bad122f72926c10fb14d622c73819fa54) | Skeleton_Warrior and Skeleton_Mage from Characters/gltf. |
 | [KayKit Medieval Hexagon](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/tree/84fa4e91af6a88989be7c99e0891cede11f2ca38) | Two castles, two towers, barracks, home, blacksmith, two trees, mountain and rock from Assets/gltf. Mesh buffers were packed into GLB files with the shared hexagons_medieval.png atlas. |
 
-Character files retain the original skeletons, embedded textures and four clips
+Character files retain the skinning, embedded textures and four clips
 named Idle, Running_A, Interact and 1H_Melee_Attack_Chop. Unused animation
-buffers were stripped. The terrain, road and grass in ridge.glb are original
-procedural geometry for this example.
-The command icons in orders.svg and the area effect in starfall.svg are original vector artwork.
+buffers were stripped. The head, hands, hips and legs were retargeted for
+the darker art direction. The castle walls, towers, flags and braziers extend
+the buildings with procedural geometry. The two original tree models and
+orders.svg remain available for import and caching tests.
+
+The battlefield uses procedural fir and pine meshes, ground cover and relief.
+The illustrated command sheet, portrait sheet, engraved iron and road texture
+were made for this example with ImageGen. See [art sources and
+prompts](ART.md). The new vector trim and the spell effect are original
+artwork. Refer to [CREDITS.md](CREDITS.md) for scope and attribution.

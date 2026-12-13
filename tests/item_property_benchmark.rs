@@ -72,6 +72,15 @@ fn item_property_lookup() {
     ] {
         let decl = kind.declaration();
         let mut names: Vec<_> = decl.properties().map(|p| p.name).collect();
+        let ids: Vec<_> = names
+            .iter()
+            .map(|name| PropertyId::parse(name).unwrap())
+            .collect();
+        if !ids.is_empty() {
+            measure(&format!("{}_id", kind.name()), |i| {
+                decl.property_by_id(ids[i % ids.len()])
+            });
+        }
         names.push("not-in-this-view");
         measure(kind.name(), |i| decl.property(names[i % names.len()]));
     }

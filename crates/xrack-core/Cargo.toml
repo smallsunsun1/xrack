@@ -6,6 +6,3 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Shared value types and shader interfaces for XRack tools and runtime"
-
-[dependencies]
-xrack-syntax.workspace = true

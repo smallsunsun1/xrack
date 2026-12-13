@@ -155,6 +155,18 @@ mod tests {
                     );
                 }
             }
+            let present = declaration
+                .properties()
+                .map(|field| field.name)
+                .collect::<BTreeSet<_>>();
+            for id in PropertyId::public() {
+                assert_eq!(
+                    declaration.property_by_id(id).is_some(),
+                    present.contains(id.name()),
+                    "{kind}.{}",
+                    id.name()
+                );
+            }
             assert!(declaration.property("my-user-property").is_none());
         }
     }

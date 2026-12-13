@@ -1,0 +1,95 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+
+filegroup(
+    name = "swift_sources",
+    srcs = glob(
+        [
+            "host/*.swift",
+            "input/*.swift",
+            "embedded/*.swift",
+            "services/*.swift",
+            "share/*.swift",
+        ],
+        allow_empty = False,
+    ),
+    visibility = ["//bindings/mobile:__pkg__"],
+)
+
+exports_files(
+    [
+        "host/SceneInfo.plist",
+        "host/start.c",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "ios_authorization_frameworks",
+    linkopts = [
+        "-Wl,-needed_framework,AVFoundation",
+        "-Wl,-needed_framework,Contacts",
+        "-Wl,-needed_framework,ContactsUI",
+        "-Wl,-needed_framework,CoreLocation",
+        "-Wl,-needed_framework,CoreMotion",
+        "-Wl,-needed_framework,LocalAuthentication",
+        "-Wl,-needed_framework,Security",
+        "-Wl,-needed_framework,UserNotifications",
+        "-Wl,-needed_framework,Vision",
+    ],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+)
+
+objc_library(
+    name = "ios_barcode_scanner",
+    srcs = ["services/barcode_scan.m"],
+    linkopts = ["-Wl,-needed_framework,UIKit"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+)
+
+objc_library(
+    name = "ios_date_time_picker",
+    srcs = ["services/date_time_picker.m"],
+    linkopts = ["-Wl,-needed_framework,UIKit"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+)
+
+objc_library(
+    name = "ios_calendar_editor",
+    srcs = ["services/calendar_editor.m"],
+    linkopts = [
+        "-Wl,-needed_framework,EventKit",
+        "-Wl,-needed_framework,EventKitUI",
+    ],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+    deps = ["//bindings/cpp:headers"],
+)
+
+objc_library(
+    name = "ios_downloads",
+    srcs = ["services/downloads.m"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+    deps = ["//bindings/cpp:headers"],
+)
+
+objc_library(
+    name = "ios_pdf_printing",
+    srcs = ["services/pdf_printing.m"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+    deps = ["//bindings/cpp:headers"],
+)
+
+objc_library(
+    name = "ios_document_preview",
+    srcs = ["services/document_preview.m"],
+    linkopts = ["-Wl,-needed_framework,QuickLook"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//crates/xrack-platform-winit:__pkg__"],
+    deps = ["//bindings/cpp:headers"],
+)

@@ -65,7 +65,21 @@ void GeometryFunctionOp::getEffects(
       getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff" ||
       getValue() == "canvas-pin-source" || getValue() == "canvas-source-item-size")
     effects.emplace_back(MemoryEffects::Read::get());
-  if (getValue() == "world-apply" || getValue() == "canvas-save" || getValue() == "canvas-frame-handle" ||
+  // Record payloads can contain mutable models. Scalar native helpers
+  // remain pure, while a returned record owns fresh detached lists.
+  if (getValue().starts_with("native-")) {
+    if (llvm::any_of(getInputs(), [](Value v) {
+          return isa<RecordType, IntListType, StringListType>(v.getType());
+        }))
+      effects.emplace_back(MemoryEffects::Read::get());
+    if (isa<RecordType, IntListType>(getResult().getType()))
+      effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
+  }
+  if (getValue() == "spawn-inspect")
+    effects.emplace_back(MemoryEffects::Read::get());
+  if (getValue().starts_with("native-write-") || getValue() == "spawn-apply" || getValue() == "spawn-bodies" ||
+      getValue() == "spawn-sensors" || getValue() == "world-apply" ||
+      getValue() == "canvas-save" || getValue() == "canvas-frame-handle" ||
       getValue() == "canvas-pin-source")
     effects.emplace_back(MemoryEffects::Write::get());
   if (getValue() == "canvas-image-data" || getValue() == "texture-transparent" ||

@@ -94,7 +94,7 @@ rust_static_library(
 
 cc_library(
     name = "start",
-    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
+    srcs = ["//platforms/ios:host/start.c"],
     linkopts = _IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":touch_core"],
@@ -110,7 +110,7 @@ ios_application(
     ],
     infoplists = [
         "Info.plist",
-        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+        "//platforms/ios:host/SceneInfo.plist",
     ],
     minimum_os_version = "18.2",
     provisioning_profile = _PROVISIONING_PROFILE,
@@ -133,7 +133,7 @@ rust_static_library(
 
 cc_library(
     name = "split_start",
-    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
+    srcs = ["//platforms/ios:host/start.c"],
     linkopts = _IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":split_core"],
@@ -146,7 +146,7 @@ ios_application(
     families = ["iphone", "ipad"],
     infoplists = [
         "SplitInfo.plist",
-        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+        "//platforms/ios:host/SceneInfo.plist",
     ],
     minimum_os_version = "18.2",
     provisioning_profile = _PROVISIONING_PROFILE,
@@ -187,7 +187,7 @@ rust_static_library(
 
 cc_library(
     name = "controls_start",
-    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
+    srcs = ["//platforms/ios:host/start.c"],
     linkopts = _IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":controls_core"],
@@ -200,7 +200,7 @@ ios_application(
     families = ["iphone", "ipad"],
     infoplists = [
         "ControlsInfo.plist",
-        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+        "//platforms/ios:host/SceneInfo.plist",
     ],
     minimum_os_version = "18.2",
     provisioning_profile = _PROVISIONING_PROFILE,

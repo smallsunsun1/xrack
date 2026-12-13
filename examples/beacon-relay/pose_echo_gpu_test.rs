@@ -81,18 +81,12 @@ impl Echo {
             ("strength", Value::Int(self.app.get_strength())),
             ("mapped", Value::Int(self.app.get_mapped())),
             ("native-clips", Value::Int(self.app.get_native_clips())),
-            (
-                "source-elbow",
-                Value::MeshNode3D(self.app.get_source_elbow()),
-            ),
-            (
-                "target-elbow",
-                Value::MeshNode3D(self.app.get_target_elbow()),
-            ),
-            ("source-foot", Value::MeshNode3D(self.app.get_source_foot())),
-            ("target-foot", Value::MeshNode3D(self.app.get_target_foot())),
-            ("target-hip", Value::MeshNode3D(self.app.get_target_hip())),
-            ("target-knee", Value::MeshNode3D(self.app.get_target_knee())),
+            ("source-elbow", Value::from(self.app.get_source_elbow())),
+            ("target-elbow", Value::from(self.app.get_target_elbow())),
+            ("source-foot", Value::from(self.app.get_source_foot())),
+            ("target-foot", Value::from(self.app.get_target_foot())),
+            ("target-hip", Value::from(self.app.get_target_hip())),
+            ("target-knee", Value::from(self.app.get_target_knee())),
         ] {
             assert_eq!(self.live.get(name)?, value, "{name}");
         }

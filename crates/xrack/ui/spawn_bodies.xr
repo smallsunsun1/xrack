@@ -1,5 +1,5 @@
 import { GameSpawnHandle, GameSpawnSlot } from "spawn_pool.xr";
-import { PhysicsMotion, RigidBodyMotion3D } from "physics_motion.xr";
+import { RigidBodyMotion3D } from "physics_motion.xr";
 
 export enum SpawnBodyShape { Sphere, Box, Capsule }
 export struct GameSpawnBodyProfile {
@@ -11,13 +11,13 @@ export struct GameSpawnContactEvent {
     entity: GameSpawnHandle, body: int, other-body: int, entering: bool, batch: int,
 }
 
-struct SpawnBodyOrigin { entity: GameSpawnSlot, profile: GameSpawnBodyProfile }
-struct SpawnBodyDrive { body: int, kinematic: bool, position: point3d, orientation: quaternion3d }
-struct SpawnBodyCollider { shape: string, size: vector3d }
-struct SpawnBodyDeclaration {
-    id: string, body-kind: string, position: point3d, orientation: quaternion3d,
-    mass: float, friction: float, restitution: float, collision-layer: int, collision-mask: int,
-    linear-axis-lock: int, angular-axis-lock: int, shapes: [SpawnBodyCollider],
+enum BodyOp { Sync, Rig, Drive, Sample, Clear, Capture, Restore, Deliver }
+struct BodyRequest {
+    op: BodyOp, group: string, slots: [GameSpawnSlot], planar: bool, scale: length, watch: bool,
+    profiles: [GameSpawnBodyProfile], targets: [int], motions: [GameSpawnBodyMotion],
+}
+struct BodyUpdate {
+    ok: bool, owns: bool, poses: [GameSpawnSlot], motions: [GameSpawnBodyMotion], events: [GameSpawnContactEvent],
 }
 
 export component GameSpawnBodies inherits Rectangle {
@@ -32,255 +32,104 @@ export component GameSpawnBodies inherits Rectangle {
         mass: 1, friction: 0.5, restitution: 0, collision-layer: 1, collision-mask: 4294967295,
     };
     out property <[GameSpawnSlot]> poses;
-
-    private property <[SpawnBodyDeclaration]> staged;
-    private property <[SpawnBodyOrigin]> origins;
-    private property <SpawnBodyOrigin> missing-origin;
-    private property <bool> synced-planar;
-    private property <length> synced-scale: 100px;
     private property <physicsworld3d> synced-world;
     private property <physicsworld3d> no-world;
     private property <string> synced-group;
+    private property <bool> synced-planar;
+    private property <length> synced-scale: 100px;
     private property <GameSpawnSlot> missing;
-    private property <[GameSpawnBodyMotion]> captured;
-    private property <[RigidBodyMotion3D]> staged-motion;
-    private property <bool> watching;
-    private property <[GameSpawnContactEvent]> pending-contacts;
-    private property <physicsworld3d> delivered-world;
-    private property <string> delivered-group;
-    private property <int> delivered-batch;
-    private property <int> delivered-count;
+    private property <BodyUpdate> empty;
+    private property <BodyRequest> blank;
     private property <bool> delivering;
-
     visible: false;
-    motion := PhysicsMotion { world <- root.synced-world; }
 
     pure callback profile-for(slot: GameSpawnSlot) -> GameSpawnBodyProfile => { root.profile }
-
-    // The ordinary sync() API remains solver-driven. A rig can mix free
-    // bodies with hierarchy-controlled targets in the same group.
     pure callback kinematic-for(slot: GameSpawnSlot) -> bool => { true }
-
     pure callback center-for(position: point3d) -> point2d => {
         Point2D.new(position.x * root.synced-scale, (root.synced-planar ? position.y : position.z) * root.synced-scale)
     }
-
-    public pure function body-id(slot: GameSpawnSlot) -> string { Strings.format("{}:{}", slot.slot, slot.ticket) }
-
     public pure function body(handle: GameSpawnHandle) -> int {
         let row = Model.at(root.slots, handle.slot, root.missing);
         row.active && row.ticket == handle.ticket
-            ? Physics3D.body-by-id(root.synced-world, root.body-id(row), root.synced-group) : 0
+            ? Physics3D.body-by-id(root.synced-world, Strings.format("{}:{}", handle.slot, handle.ticket), root.synced-group) : 0
     }
 
-    public pure function shape-name(shape: SpawnBodyShape) -> string {
-        match shape {
-            Sphere => "sphere",
-            Box => "box",
-            Capsule => "capsule",
-        }
-    }
-
-    private pure function position-for(slot: GameSpawnSlot) -> point3d {
-        root.planar ? Point3D.new(slot.center.x / root.pixels-per-unit, slot.center.y / root.pixels-per-unit, 0) : slot.position
-    }
-
-    private pure function orientation-for(slot: GameSpawnSlot) -> quaternion3d {
-        root.planar ? Quaternion3D.new(0, 0, slot.orientation.z, slot.orientation.w) : slot.orientation
-    }
-
-    private pure function valid-target(position: point3d) -> bool {
-        Math.abs(position.x) <= 3.4028234663852886e38 && Math.abs(position.y) <= 3.4028234663852886e38
-            && Math.abs(position.z) <= 3.4028234663852886e38
-    }
-
-    public function sync() -> bool { root.reconcile(false) }
-
-    public function sync-rig() -> bool {
-        root.reconcile(true) && root.drive()
-    }
-
-    private pure function same-profile(a: GameSpawnBodyProfile, b: GameSpawnBodyProfile) -> bool {
-        a.shape == b.shape && a.size == b.size && a.mass == b.mass && a.friction == b.friction
-            && a.restitution == b.restitution && a.collision-layer == b.collision-layer && a.collision-mask == b.collision-mask
-    }
-
-    private function reconcile(rig: bool) -> bool {
-        if root.pixels-per-unit <= 0px || !Math.is-finite(root.pixels-per-unit / 1px) { return false; }
-        let retain = rig && root.synced-world == root.world && root.synced-group == root.group
-            && root.synced-planar == root.planar && (!root.planar || root.synced-scale == root.pixels-per-unit);
-        let mut origins: [SpawnBodyOrigin] = [];
-        for slot[index] in root.slots {
-            if rig && !slot.active { Model.append(origins, root.missing-origin); }
-            if slot.active {
-                if rig && (slot.slot != index || slot.ticket <= 0 || !root.valid-target(root.position-for(slot))) {
-                    root.staged = [];
-                    return false;
-                }
-                let profile = root.profile-for(slot);
-                let previous = Model.at(root.origins, index, root.missing-origin);
-                // Reuse the declaration pose only for an unchanged body. A
-                // rebuilt collider must start at the current pose of the rig.
-                let initial = retain && previous.entity.active && previous.entity.ticket == slot.ticket
-                    && previous.entity.slot == index && previous.entity.kind == slot.kind
-                    && root.same-profile(previous.profile,profile) ? previous.entity : slot;
-                if rig { Model.append(origins, SpawnBodyOrigin { entity: initial, profile: profile }); }
-                Model.append(root.staged, SpawnBodyDeclaration {
-                    id: root.body-id(slot), body-kind: "dynamic", position: root.position-for(initial),
-                    orientation: rig ? root.orientation-for(initial) : initial.orientation,
-                    mass: profile.mass, friction: profile.friction, restitution: profile.restitution,
-                    collision-layer: profile.collision-layer, collision-mask: profile.collision-mask,
-                    linear-axis-lock: root.planar ? 4 : 0, angular-axis-lock: root.planar ? 3 : 0,
-                    shapes: [SpawnBodyCollider { shape: root.shape-name(profile.shape), size: profile.size }],
-                });
-            }
-        }
-        let world = root.world;
-        let group = root.group;
-        let owns = !Model.is-empty(root.staged);
-        let accepted = Physics3D.sync-owned-bodies(world, root.staged, group);
-        root.staged = [];
-        if accepted {
-            root.synced-planar = root.planar;
-            root.synced-scale = root.pixels-per-unit;
-            root.origins = origins;
-            root.synced-world = owns ? world : root.no-world;
-            root.synced-group = owns ? group : "";
-            let watch = root.watch-contacts;
-            if owns && (watch || root.watching) {
-                for slot in root.slots {
-                    let body = slot.active ? Physics3D.body-by-id(world, root.body-id(slot), group) : 0;
-                    if body > 0 { Physics3D.set-contact-events(world, body, watch); }
-                }
-            }
-            root.watching = owns && watch;
-            root.sample();
-        }
-        accepted
-    }
-
-    // Call once before the owning world's fixed step. A stale or missing
-    // body rejects the complete batch, including pending releases.
-    public function drive() -> bool {
-        if Model.count(root.origins) != Model.count(root.slots) || root.synced-planar != root.planar
-            || root.synced-scale != root.pixels-per-unit {
-            return false;
-        }
-        let mut targets: [SpawnBodyDrive] = [];
-        for slot[index] in root.slots {
-            let original = Model.at(root.origins, index, root.missing-origin);
-            let old = original.entity;
-            if slot.active != old.active { return false; }
-            if slot.active {
-                if slot.slot != index || slot.ticket != old.ticket || slot.kind != old.kind { return false; }
-                let body = Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group);
-                if body <= 0 { return false; }
-                Model.append(targets, SpawnBodyDrive {
-                    body: body, kinematic: root.kinematic-for(slot),
-                    position: root.position-for(slot), orientation: root.orientation-for(slot),
-                });
-            }
-        }
-        Model.is-empty(targets) || (root.world == root.synced-world && root.group == root.synced-group
-            && Physics3D.drive-bodies(root.synced-world, targets))
-    }
-
-    public function sample() {
-        let count = Model.count(root.slots);
+    private function publish(rows: [GameSpawnSlot]) {
         let previous = Model.count(root.poses);
-        for index in count {
-            let slot = Model.at(root.slots, index, root.missing);
-            let body = slot.active ? Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group) : 0;
-            let position = body > 0 ? Physics3D.position(root.synced-world, body) : slot.position;
-            let result = body > 0 ? GameSpawnSlot {
-                center: root.center-for(position), position: position,
-                orientation: Physics3D.orientation(root.synced-world, body), ..slot
-            } : GameSpawnSlot { active: false, ..slot };
-            if index < previous { Model.set(root.poses, index, result); }
-            else { Model.append(root.poses, result); }
+        for row[i] in rows {
+            let projected = row.active ? GameSpawnSlot { center: root.center-for(row.position), ..row } : row;
+            if i < previous { Model.set(root.poses, i, projected); }
+            else { Model.append(root.poses, projected); }
         }
-        for offset in Math.max(0, previous - count) { Model.remove(root.poses, previous - offset - 1); }
+        for i in Math.max(0, previous - Model.count(rows)) { Model.remove(root.poses, previous - i - 1); }
     }
-
-    public function clear() -> bool {
-        let empty: [SpawnBodyDeclaration] = [];
-        let accepted = Physics3D.sync-owned-bodies(root.synced-world, empty, root.synced-group);
-        if accepted {
-            root.synced-world = root.no-world;
-            root.synced-group = "";
-            root.origins = [];
-            root.watching = false;
-            root.sample();
-        }
-        accepted
-    }
-
-    public function capture() -> [GameSpawnBodyMotion] {
+    private function synchronize(op: BodyOp) -> bool {
+        let mut profiles: [GameSpawnBodyProfile] = [];
+        let mut targets: [int] = [];
         for slot in root.slots {
             if slot.active {
-                let id = Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group);
-                let state = motion.capture(id);
-                if state.body > 0 {
-                    Model.append(root.captured, GameSpawnBodyMotion { slot: slot.slot, kind: slot.kind, motion: state });
-                }
+                if op != BodyOp::Drive { Model.append(profiles, root.profile-for(slot)); }
+                if op != BodyOp::Sync { Model.append(targets, root.kinematic-for(slot) ? 1 : 0); }
             }
         }
-        let result = root.captured;
-        root.captured = [];
-        result
-    }
-
-    public function restore(states: [GameSpawnBodyMotion]) -> bool {
-        for saved in states {
-            let slot = Model.at(root.slots, saved.slot, root.missing);
-            let id = slot.active && saved.kind == slot.kind
-                ? Physics3D.body-by-id(root.synced-world, root.body-id(slot), root.synced-group) : 0;
-            Model.append(root.staged-motion, RigidBodyMotion3D { body: id, ..saved.motion });
+        let result = WorldRuntime.bodies(BodyRequest {
+            op: op, group: root.group, slots: root.slots, profiles: profiles, targets: targets,
+            planar: root.planar, scale: root.pixels-per-unit, watch: root.watch-contacts, ..root.blank
+        }, root.empty, root.world);
+        if result.ok && op != BodyOp::Drive {
+            root.synced-world = result.owns ? root.world : root.no-world;
+            root.synced-group = result.owns ? root.group : "";
+            root.synced-planar = root.planar;
+            root.synced-scale = root.pixels-per-unit;
+            root.publish(result.poses);
         }
-        let accepted = Model.is-empty(states) || motion.restore(root.staged-motion);
-        root.staged-motion = [];
-        if accepted { root.sample(); }
-        accepted
+        result.ok
     }
-
+    public function sync() -> bool { root.synchronize(BodyOp::Sync) }
+    public function sync-rig() -> bool { root.synchronize(BodyOp::Rig) }
+    public function drive() -> bool { root.synchronize(BodyOp::Drive) }
+    public function sample() {
+        let result = WorldRuntime.bodies(BodyRequest { op: BodyOp::Sample, slots: root.slots, ..root.blank }, root.empty, root.synced-world);
+        root.publish(result.poses);
+    }
+    public function clear() -> bool {
+        let result = WorldRuntime.bodies(BodyRequest { op: BodyOp::Clear, slots: root.slots, ..root.blank }, root.empty, root.synced-world);
+        if result.ok {
+            root.synced-world = root.no-world;
+            root.synced-group = "";
+            root.publish(result.poses);
+        }
+        result.ok
+    }
+    public function capture() -> [GameSpawnBodyMotion] {
+        let result = WorldRuntime.bodies(BodyRequest { op: BodyOp::Capture, slots: root.slots, ..root.blank }, root.empty, root.synced-world);
+        result.motions
+    }
+    public function restore(states: [GameSpawnBodyMotion]) -> bool {
+        let result = WorldRuntime.bodies(BodyRequest {
+            op: BodyOp::Restore, slots: root.slots, motions: states, ..root.blank
+        }, root.empty, root.synced-world);
+        if result.ok { root.publish(result.poses); }
+        result.ok
+    }
     signal contact-changed(event: GameSpawnContactEvent);
-
     public function deliver-contacts() -> int {
+        if root.delivering || !root.watch-contacts { return 0; }
         let world = root.synced-world;
         let group = root.synced-group;
-        let batch = Physics3D.step-batch-id(world);
-        let ready = root.watch-contacts && root.watching && !root.delivering
-            && batch > 0 && Physics3D.step-count(world) > 0
-            && (world != root.delivered-world || group != root.delivered-group || batch != root.delivered-batch);
-        if ready {
-            root.delivering = true;
-            root.delivered-world = world;
-            root.delivered-group = group;
-            root.delivered-batch = batch;
-            root.delivered-count = 0;
-            for slot in root.slots {
-                if slot.active {
-                    let entity = GameSpawnHandle { slot: slot.slot, ticket: slot.ticket };
-                    let body = root.body(entity);
-                    if body > 0 {
-                        for signed in Physics3D.contact-events(world, body) {
-                            Model.append(root.pending-contacts, GameSpawnContactEvent {
-                                entity: entity, body: body, other-body: Math.abs(signed), entering: signed > 0, batch: batch,
-                            });
-                        }
-                    }
-                }
+        let result = WorldRuntime.bodies(BodyRequest {
+            op: BodyOp::Deliver, slots: root.slots, watch: root.watch-contacts, ..root.blank
+        }, root.empty, world);
+        root.delivering = true;
+        let mut count = 0;
+        for event in result.events {
+            if root.watch-contacts && world == root.synced-world && group == root.synced-group
+                && root.body(event.entity) == event.body {
+                count += 1;
+                root.contact-changed.emit(event);
             }
-            for event in root.pending-contacts {
-                if root.watch-contacts && root.watching && world == root.synced-world && group == root.synced-group
-                    && root.body(event.entity) == event.body {
-                    root.delivered-count += 1;
-                    root.contact-changed.emit(event);
-                }
-            }
-            root.pending-contacts = [];
-            root.delivering = false;
         }
-        ready ? root.delivered-count : 0
+        root.delivering = false;
+        count
     }
 }

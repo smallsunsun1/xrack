@@ -50,7 +50,7 @@ pub(crate) fn pack_uniforms_over(
             let actual = uniform_value_type(value);
             if !actual
                 .as_ref()
-                .is_some_and(|ty| field.kind.accepts_type(ty))
+                .is_some_and(|ty| xrack_syntax::uniforms::accepts_type(field.kind, ty))
             {
                 let actual = actual
                     .as_ref()

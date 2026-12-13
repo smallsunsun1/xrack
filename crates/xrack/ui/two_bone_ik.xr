@@ -35,71 +35,8 @@ export component TwoBoneIK3D inherits Rectangle {
 
     visible: false;
 
-    public pure function magnitude(axis: vector3d) -> float {
-        Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
-    }
-
-    public pure function reject(axis: vector3d, normal: vector3d) -> vector3d {
-        let along = Vector3D.dot(axis, normal);
-        Vector3D.new(axis.x - normal.x * along, axis.y - normal.y * along, axis.z - normal.z * along)
-    }
-
-    public pure function bend(aim: vector3d) -> vector3d {
-        let pole-size = root.magnitude(root.bend-direction);
-        let seed = Math.abs(aim.y) < 0.9 ? Vector3D.new(0, 1, 0) : Vector3D.new(1, 0, 0);
-        let pole = pole-size > 0 ? Vector3D.normalized(root.bend-direction) : seed;
-        let projected = root.reject(pole, aim);
-        let preferred = root.magnitude(projected) > 0.000000001 ? projected : root.reject(seed, aim);
-        Vector3D.normalized(preferred)
-    }
-
-    public pure function finite(point: point3d) -> bool {
-        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
-    }
-
-    public pure function offset(direction: vector3d, distance: float) -> point3d {
-        Point3D.new(root.anchor.x + direction.x * distance, root.anchor.y + direction.y * distance,
-            root.anchor.z + direction.z * distance)
-    }
-
-    public pure function solve-chain(aim: vector3d, distance: float, scale: float) -> TwoBonePose3D {
-        let upper = root.upper-length / scale;
-        let lower = root.lower-length / scale;
-        let requested = distance / scale;
-        let min-reach = Math.abs(upper - lower);
-        let max-reach = upper + lower;
-        let reach = Math.clamp(requested, min-reach, max-reach);
-        // Solve in units of the longer bone so squaring a scene length stays well conditioned.
-        let along = reach == 0 ? 0 : reach == max-reach ? upper
-            : reach == min-reach ? (upper >= lower ? upper : -upper)
-            : Math.clamp((reach + (upper - lower) * (upper + lower) / reach) / 2, -upper, upper);
-        let across = Math.sqrt(Math.max(0, (upper - along) * (upper + along)));
-        let bend = root.bend(aim);
-        let joint-vector = Vector3D.new(aim.x * along + bend.x * across,
-            aim.y * along + bend.y * across, aim.z * along + bend.z * across);
-        let lower-vector = Vector3D.new(aim.x * reach - joint-vector.x,
-            aim.y * reach - joint-vector.y, aim.z * reach - joint-vector.z);
-        let reached = requested >= min-reach && requested <= max-reach;
-        let joint = root.offset(joint-vector, scale);
-        let end = reached ? root.target : root.offset(aim, reach * scale);
-        let normal = Vector3D.cross(aim, bend);
-        root.finite(joint) && root.finite(end) && root.magnitude(joint-vector) > 0
-            && root.magnitude(lower-vector) > 0 ? TwoBonePose3D {
-                valid: true, reached: reached, joint: joint, end: end,
-                upper-orientation: Quaternion3D.look-rotation(joint-vector, normal),
-                lower-orientation: Quaternion3D.look-rotation(lower-vector, normal),
-            } : root.invalid
-    }
-
     public pure function solve() -> TwoBonePose3D {
-        let delta = Vector3D.new(root.target.x - root.anchor.x, root.target.y - root.anchor.y,
-            root.target.z - root.anchor.z);
-        let distance = root.magnitude(delta);
-        let aim = distance > 0 && Math.is-finite(distance) ? Vector3D.normalized(delta) : Vector3D.new(1, 0, 0);
-        let valid = root.upper-length > 0 && Math.is-finite(root.upper-length)
-            && root.lower-length > 0 && Math.is-finite(root.lower-length) && Math.is-finite(distance)
-            && Math.is-finite(root.magnitude(root.bend-direction));
-        valid ? root.solve-chain(aim, distance, Math.max(root.upper-length, root.lower-length)) : root.invalid
+        Native.two-bone(root.anchor, root.target, root.upper-length, root.lower-length, root.bend-direction, root.invalid)
     }
 }
 

@@ -15,12 +15,27 @@ fn main() -> io::Result<()> {
         "xracklistener.rs",
         "xrackparser.rs",
     ] {
-        fs::copy(source.join(name), destination.join(name)).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("{}: {error}", source.join(name).display()),
-            )
+        // Bazel outputs can be read-only. Copy the contents only and replace
+        // an older Cargo output without inheriting those permissions.
+        let input = source.join(name);
+        let contents = fs::read(&input).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", input.display()))
         })?;
+        let target = destination.join(name);
+        if fs::read(&target).is_ok_and(|before| before == contents) {
+            continue;
+        }
+        let temporary = target.with_extension("rs.tmp");
+        fs::write(&temporary, contents)?;
+        #[cfg(windows)]
+        if let Ok(info) = target.metadata()
+            && info.permissions().readonly()
+        {
+            let mut permissions = info.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(&target, permissions)?;
+        }
+        fs::rename(temporary, target)?;
     }
     Ok(())
 }

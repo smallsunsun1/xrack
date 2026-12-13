@@ -368,17 +368,11 @@ export component FollowCamera3D inherits Rectangle {
     }
 
     public pure function blend(seconds: float, half-life: float) -> float {
-        half-life > 0 && Math.is-finite(half-life) ? 1 - Math.pow(0.5, seconds / half-life) : 1
+        Native.follow-weight(seconds, half-life)
     }
 
     public pure function lagged(position: point3d, target: point3d, weight: float) -> point3d {
-        let dx = position.x - target.x;
-        let dy = position.y - target.y;
-        let dz = position.z - target.z;
-        let error = Math.hypot(Math.hypot(dx, dz), dy);
-        let limit = Math.is-finite(root.max-follow-lag) ? Math.max(0, root.max-follow-lag) : 0;
-        let fraction = error > 0 ? Math.min(1 - weight, limit / error) : 0;
-        Math.is-finite(error) ? Point3D.new(target.x + dx * fraction, target.y + dy * fraction, target.z + dz * fraction) : target
+        Native.follow-lag(position, target, weight, root.max-follow-lag)
     }
 
     public function snap() {

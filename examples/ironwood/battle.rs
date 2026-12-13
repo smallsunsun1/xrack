@@ -1,3 +1,4 @@
+use crate::frontier::{BANK, HOME, LIMIT_X, LIMIT_Z, Place, Site, channel, on_land};
 use crate::{routing::Route, vision::Vision};
 use Kind::*;
 use std::{
@@ -13,9 +14,12 @@ impl Pos {
         (self.0 - p.0).hypot(self.1 - p.1)
     }
     pub fn clamp(self) -> Self {
-        Self(self.0.clamp(-17.6, 17.6), self.1.clamp(-8.4, 7.6))
+        Self(
+            self.0.clamp(-LIMIT_X, LIMIT_X),
+            self.1.clamp(-LIMIT_Z, LIMIT_Z),
+        )
     }
-    fn transform(self) -> Transform3D {
+    pub fn transform(self) -> Transform3D {
         let mut m = Transform3D::IDENTITY.coefficients();
         m[9] = self.0;
         m[11] = self.1;
@@ -90,8 +94,9 @@ impl Kind {
     }
     pub fn height(self) -> f64 {
         match self {
-            Keep | Citadel => 4.0,
-            Hall | Tower | Spire => 2.2,
+            Keep | Citadel => 4.62,
+            Tower | Spire => 3.05,
+            Hall => 2.85,
             Wood => 1.7,
             Mine => 1.75,
             Cabin => 1.53,
@@ -333,6 +338,7 @@ pub(crate) struct Body {
     pub kind: Kind,
     pub radius: f64,
     pub complete: bool,
+    pub stationary: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -361,6 +367,8 @@ pub(crate) struct Battle {
     pub numbers: Vec<CombatText>,
     pub gold: i32,
     pub vision: Vision,
+    pub sites: [Site; 4],
+    pub next_site: usize,
     pub mana: u32,
     pub experience: u32,
     pub cooldowns: [u32; 2],
@@ -391,6 +399,8 @@ impl Battle {
         let mut b = Self {
             gold: 185,
             vision: Vision::default(),
+            sites: Site::map(),
+            next_site: 0,
             mana: 100,
             experience: 0,
             cooldowns: [0; 2],
@@ -408,77 +418,135 @@ impl Battle {
             tick: 0,
             stock: 145,
             result: "",
-            hint: "按 2 选工匠，右键采木或开采金矿。按 B 建造兵营。".into(),
+            hint: "右键小地图问号派英雄探路  ·  按 2 选工匠，右键采矿或伐木".into(),
             paused: false,
             debug: false,
-            pan: Pos(-7.6, 1.35),
-            zoom: 1.28,
+            pan: Pos(-12.65, 1.88),
+            zoom: 0.86,
             marker: None,
             pending: None,
             assault: false,
         };
         for (k, x, z) in [
-            (Keep, -9., 0.4),
-            (Tower, -6.8, -2.7),
-            (Citadel, 13.4, -2.6),
-            (Spire, 10.2, 0.5),
-            (Guard, -5.4, 0.4),
-            (Guard, -5.25, 2.2),
-            (Mystic, -6.7, 1.75),
-            (Worker, -8.8, 2.8),
-            (Worker, -10.9, 2.1),
-            (Champion, -3.7, 1.1),
-            (Mine, -13.35, 0.0),
-            (Mine, 3.4, -5.8),
-            (Spire, 10.1, -4.3),
-            (Raider, 4.4, -1.8),
-            (Raider, 8.4, 1.9),
-            (Wraith, 9.1, -3.6),
-            (Raider, 5.6, -0.7),
-            (Wraith, 7., -2.4),
-            (Wood, -11.6, 4.2),
-            (Wood, -10.3, 4.8),
-            (Wood, -8.9, 4.5),
-            (Wood, -11.7, -2.5),
-            (Wood, -4.3, -4.8),
-            (Wood, -3.1, -4.3),
-            (Wood, 2.9, 3.9),
-            (Wood, 4.2, 3.6),
-            (Wood, 10.5, 2.2),
-            (Wood, 11.8, 1.5),
-            (Wood, -13., 3.9),
-            (Wood, -12.3, 5.3),
-            (Wood, -14.9, -3.9),
-            (Wood, -12.4, -3.1),
-            (Wood, -10.9, -3.8),
-            (Wood, -9.7, -4.3),
-            (Wood, -2.7, -5.5),
-            (Wood, -1.9, -4.4),
-            (Wood, -2., -3.3),
-            (Wood, -0.9, -3.0),
-            (Wood, 0.6, 2.9),
-            (Wood, 1.8, 3.2),
-            (Wood, 2.4, 5.1),
-            (Wood, 0.85, 4.4),
-            (Wood, -15.5, 3.9),
-            (Wood, -15.8, 2.7),
-            (Wood, -15.7, 1.6),
-            (Wood, -15.4, 0.3),
-            (Wood, -15.6, -1.1),
-            (Wood, -14.7, -2.),
-            (Wood, -2.1, 6.),
-            (Wood, -0.8, 6.3),
-            (Wood, 5.5, 4.5),
-            (Wood, 6.5, 5.5),
-            (Wood, 6.5, -6.),
-            (Wood, 7.6, -5.5),
+            (Keep, -16.0, 0.4),
+            (Tower, -13.8, -2.7),
+            (Citadel, 19.4, -2.6),
+            (Spire, 16.2, 0.5),
+            (Guard, -12.4, 0.4),
+            (Guard, -12.25, 2.2),
+            (Mystic, -13.7, 1.75),
+            (Worker, -15.8, 2.8),
+            (Worker, -17.9, 2.1),
+            (Champion, -10.7, 1.1),
+            (Mine, -20.35, 0.0),
+            (Mine, 10., -11.75),
+            (Spire, 16.1, -4.3),
+            (Raider, 8.4, -1.8),
+            (Raider, 12.4, 1.9),
+            (Wraith, 13.1, -3.6),
+            (Raider, 9.6, -0.7),
+            (Wraith, 11.0, -2.4),
+            (Wood, -18.6, 4.2),
+            (Wood, -17.3, 4.8),
+            (Wood, -15.9, 4.5),
+            (Wood, -18.7, -2.5),
+            (Wood, -11.3, -4.8),
+            (Wood, -10.1, -4.3),
+            (Wood, 8.9, 3.9),
+            (Wood, 10.2, 3.6),
+            (Wood, 16.5, 2.2),
+            (Wood, 17.8, 1.5),
+            (Wood, -20.0, 3.9),
+            (Wood, -19.3, 5.3),
+            (Wood, -21.9, -3.9),
+            (Wood, -19.4, -3.1),
+            (Wood, -17.9, -3.8),
+            (Wood, -16.7, -4.3),
+            (Wood, -9.7, -5.5),
+            (Wood, -8.9, -4.4),
+            (Wood, -9.0, -3.3),
+            (Wood, -7.9, -3.0),
+            (Wood, 6.6, 2.9),
+            (Wood, 7.8, 3.2),
+            (Wood, 8.4, 5.1),
+            (Wood, 6.85, 4.4),
+            (Wood, -22.5, 3.9),
+            (Wood, -22.8, 2.7),
+            (Wood, -22.7, 1.6),
+            (Wood, -22.4, 0.3),
+            (Wood, -22.6, -1.1),
+            (Wood, -21.7, -2.),
+            (Wood, -9.1, 6.),
+            (Wood, -7.8, 6.3),
+            (Wood, 11.5, 4.5),
+            (Wood, 12.5, 5.5),
+            (Wood, 12.5, -6.),
+            (Wood, 13.6, -5.5),
+            (Raider, 6.25, -10.2),
+            (Wraith, 8.1, -9.35),
+            (Raider, 7.6, 10.2),
+            (Raider, 10., 11.45),
+            (Wood, -9.4, -12.4),
+            (Wood, -10.5, -12.75),
+            (Wood, -9.9, -11.5),
+            (Wood, -4.8, -9.),
+            (Wood, -5.6, -8.6),
+            (Wood, -4.6, -7.9),
+            (Wood, -6.3, 12.4),
+            (Wood, -5., 12.),
+            (Wood, -6.8, 13.4),
+            (Wood, -11.3, 10.3),
+            (Wood, -11.8, 9.3),
+            (Wood, -12.3, 10.6),
+            (Wood, 6.5, -13.75),
+            (Wood, 7.4, -13.3),
+            (Wood, 8.5, -13.5),
+            (Wood, 11.8, -10.),
+            (Wood, 12.05, -11.3),
+            (Wood, 12.85, -10.6),
+            (Wood, 6.4, 8.3),
+            (Wood, 7.5, 8.),
+            (Wood, 7.1, 7.),
+            (Wood, 10.8, 12.6),
+            (Wood, 11.7, 12.),
+            (Wood, 11.8, 13.15),
         ] {
             let id = b.spawn(k, Pos(x, z));
             if k == Champion {
                 b.picked.push(id);
             }
         }
-        b.vision.update(&b.bodies());
+        // Leave the three bridge approaches open, with denser stands
+        // around the outer clearings. These trees are harvestable.
+        for (x, z) in [
+            (-15., -12.4),
+            (-19.6, -8.7),
+            (-21.6, -13.2),
+            (-4.2, -14.3),
+            (-16.9, 11.4),
+            (-21., 8.9),
+            (-12.6, 14.1),
+            (-3.6, 14.2),
+            (4.1, -5.4),
+            (16.1, -13.),
+            (20.9, -9.4),
+            (22., 6.7),
+            (17., 10.),
+            (12.8, 14.),
+            (5.3, 14.),
+            (-4.2, 5.3),
+        ] {
+            for (dx, dz) in [
+                (0., 0.),
+                (-1.03, 0.35),
+                (0.94, 0.4),
+                (-0.6, -0.9),
+                (0.56, -1.16),
+            ] {
+                b.spawn(Wood, Pos(x + dx, z + dz));
+            }
+        }
+        b.explore(&b.bodies());
         b
     }
     fn spawn(&mut self, kind: Kind, pos: Pos) -> Id {
@@ -504,6 +572,7 @@ impl Battle {
                     kind: u.kind,
                     radius: u.radius,
                     complete: u.remaining == 0,
+                    stationary: !u.kind.mobile() || matches!(u.order, Order::Idle | Order::Halt),
                 }
             })
             .collect()
@@ -611,8 +680,13 @@ impl Battle {
     }
     pub fn clear_site(&self, kind: Kind, pos: Pos) -> bool {
         self.vision.sees(pos)
-            && pos.0.abs() <= 16.4
-            && (-7.3..=6.6).contains(&pos.1)
+            && pos.0.abs() <= LIMIT_X - kind.radius()
+            && pos.1.abs() <= LIMIT_Z - kind.radius()
+            && (pos.0 - channel(pos.1)).abs() >= BANK + kind.radius() + 0.8
+            && self
+                .sites
+                .iter()
+                .all(|site| site.pos.dist(pos) > 2.2 + kind.radius())
             && self
                 .bodies()
                 .iter()
@@ -685,9 +759,19 @@ impl Battle {
                     .iter()
                     .find(|b| if deposit { b.kind == Keep } else { b.id == id });
                 if let Some(v) = dst {
-                    u.yaw = facing(body.pos, v.pos);
-                    if body.pos.dist(v.pos) > v.radius + u.radius + 0.22 {
-                        return (Motion::Rest, Some(v.pos));
+                    let (pos, radius) = self
+                        .sites
+                        .iter()
+                        .find(|s| {
+                            deposit
+                                && s.place == Place::Outpost
+                                && s.claimed()
+                                && s.pos.dist(body.pos) < v.pos.dist(body.pos)
+                        })
+                        .map_or((v.pos, v.radius), |s| (s.pos, 0.9));
+                    u.yaw = facing(body.pos, pos);
+                    if body.pos.dist(pos) > radius + u.radius + 0.22 {
+                        return (Motion::Rest, Some(pos));
                     }
                     if deposit {
                         if u.gold_cargo {
@@ -863,7 +947,7 @@ impl Battle {
         if self.revival > 0 {
             self.revival -= 1;
             if self.revival == 0 {
-                self.spawn(Champion, free_point(Pos(-9., 0.4), 1.9, &self.bodies()));
+                self.spawn(Champion, free_point(HOME, 1.9, &self.bodies()));
                 self.mana = 100;
                 self.hint = "守望者已复苏，按 F1 切换至英雄".into();
             }
@@ -878,23 +962,22 @@ impl Battle {
             for i in 0..(3 + wave).min(9).min(32usize.saturating_sub(alive) as u32) {
                 let id = self.spawn(
                     if i % 3 == 1 { Wraith } else { Raider },
-                    Pos(11.6 + (i % 5) as f64 * 0.88, -1. + (i / 5) as f64 * 0.86),
+                    Pos(17.6 + (i % 5) as f64 * 0.88, -1. + (i / 5) as f64 * 0.86),
                 );
                 if let Some(u) = self.edit(id) {
-                    if wave.is_multiple_of(2) {
-                        u.command(Order::AttackMove(Pos(0., -5.9)));
-                    }
-                    u.enqueue(Order::AttackMove(Pos(-9., 0.4)));
+                    // Spread the front rank across the deck, with a second
+                    // waypoint on the far bank before turning toward the keep.
+                    let lane = [10., 0., -10.][(wave % 3) as usize];
+                    let z = lane + (f64::from(i % 3) - 1.) * 0.86;
+                    u.command(Order::AttackMove(Pos(2.4, z)));
+                    u.enqueue(Order::AttackMove(Pos(-2.4, z)));
+                    u.enqueue(Order::AttackMove(HOME));
                 }
             }
             self.hint = format!(
                 "第 {} 波灰烬军团正沿{}逼近",
                 wave,
-                if wave.is_multiple_of(2) {
-                    "北坡"
-                } else {
-                    "中路"
-                }
+                ["南桥", "中桥", "北桥"][(wave % 3) as usize]
             );
         }
         let mut bodies = self.bodies();
@@ -1012,7 +1095,7 @@ impl Battle {
             }
         }
         self.retire();
-        self.vision.update(&self.bodies());
+        self.explore(&self.bodies());
     }
 }
 
@@ -1026,7 +1109,7 @@ fn free_point(p: Pos, r: f64, bodies: &[Body]) -> Pos {
             let a = f64::from(i) * 0.78;
             Pos(p.0 + a.cos() * r, p.1 + a.sin() * r).clamp()
         })
-        .find(|q| bodies.iter().all(|b| q.dist(b.pos) > b.radius + 0.35))
+        .find(|q| on_land(*q, 0.43) && bodies.iter().all(|b| q.dist(b.pos) > b.radius + 0.35))
         .unwrap_or(p)
 }
 
@@ -1064,7 +1147,7 @@ mod tests {
         click(&mut b, "order", p);
         tick(&mut b, 4);
         assert!(b.edit(guard.id).unwrap().windup.is_some());
-        click(&mut b, "order", Pos(-7., -1.));
+        click(&mut b, "order", Pos(-14., -1.));
         tick(&mut b, 6);
         assert!(first(&b, Guard).pos.0 < guard.pos.0);
         click(&mut b, "s", p);
@@ -1081,7 +1164,7 @@ mod tests {
         click(&mut b, "order", grove);
         tick(&mut b, 145);
         assert!(b.stock > 145, "{}", b.stock);
-        let site = Pos(-4.3, 3.9);
+        let site = Pos(-11.3, 3.9);
         click(&mut b, "b", site);
         click(&mut b, "select", site);
         tick(&mut b, 210);
@@ -1110,7 +1193,7 @@ mod tests {
             click(&mut b, "select", w.pos);
             click(&mut b, "order", point);
         }
-        for (key, site) in [("b", Pos(-4.3, 4.2)), ("f", Pos(-7.1, 4.3))] {
+        for (key, site) in [("b", Pos(-11.3, 4.2)), ("f", Pos(-14.1, 4.3))] {
             click(&mut b, key, site);
             click(&mut b, "select", site);
             tick(&mut b, 175);
@@ -1126,7 +1209,7 @@ mod tests {
         }
         click(&mut b, "1", mine);
         assert!(b.picked.len() >= 7);
-        let east = Pos(11., -2.);
+        let east = Pos(17., -2.);
         click(&mut b, "a", east);
         click(&mut b, "select", east);
         for _ in 0..120 {
@@ -1166,7 +1249,7 @@ mod tests {
         assert!(b.gold > initial);
         let keep = first(&b, Keep);
         b.picked = vec![keep.id];
-        let goal = Pos(-6.5, -0.7);
+        let goal = Pos(-13.5, -0.7);
         click(&mut b, "order", goal);
         let gold = b.gold;
         for _ in 0..5 {
@@ -1199,7 +1282,7 @@ mod tests {
         b.world
             .get_mut(hero.id)
             .unwrap()
-            .set_local(Some(Pos(3., -1.).transform()));
+            .set_local(Some(Pos(7., -1.).transform()));
         b.step();
         assert!(b.vision.sees(target.pos));
         click(&mut b, "order", target.pos);
@@ -1245,19 +1328,19 @@ mod tests {
     fn groups_queue_and_route_past_an_obstacle() {
         let mut b = Battle::new();
         let hero = first(&b, Champion);
-        b.spawn(Cabin, Pos(-1.8, 1.1));
+        b.spawn(Cabin, Pos(-8.8, 1.1));
         click(&mut b, "save3", hero.pos);
         click(&mut b, "2", hero.pos);
         click(&mut b, "3", hero.pos);
         assert_eq!(b.picked, vec![hero.id]);
-        let waypoint = Pos(0.3, 1.1);
+        let waypoint = Pos(-6.7, 1.1);
         click(&mut b, "order", waypoint);
         click(&mut b, "append", hero.pos);
         let mut crossed = false;
         for _ in 0..130 {
             b.step();
             let point = b.hero().unwrap().pos;
-            assert!(point.dist(Pos(-1.8, 1.1)) >= Cabin.radius() + Champion.radius() - 0.001);
+            assert!(point.dist(Pos(-8.8, 1.1)) >= Cabin.radius() + Champion.radius() - 0.001);
             crossed |= point.dist(waypoint) < 0.2;
         }
         assert!(crossed);

@@ -230,10 +230,9 @@ impl<'a, 'w> Scan<'a, 'w> {
             return;
         };
         for field in &record.fields {
-            if let Some(message) = fields
-                .iter()
-                .find_map(|expected| expected.type_mismatch(&field.name, &field.ty.name()))
-            {
+            if let Some(message) = fields.iter().find_map(|expected| {
+                xrack_syntax::uniforms::type_mismatch(expected, &field.name, &field.ty.name())
+            }) {
                 let span = self
                     .field(values, &field.name, fixed)
                     .filter(|field| field.span.line > 0)

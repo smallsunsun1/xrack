@@ -543,10 +543,9 @@ impl<'m> ShaderBindingCheck<'_, 'm> {
             return Ok(());
         };
         for field in shader_record_fields(self.records, &name)? {
-            if let Some(message) = fields
-                .iter()
-                .find_map(|expected| expected.type_mismatch(&field.name, &field.ty))
-            {
+            if let Some(message) = fields.iter().find_map(|expected| {
+                xrack_syntax::uniforms::type_mismatch(expected, &field.name, &field.ty)
+            }) {
                 let source = uniforms.source_file().unwrap_or(self.filename);
                 let span = uniforms.span();
                 return Err(format!(

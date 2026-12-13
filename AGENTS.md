@@ -28,6 +28,8 @@
 
 ## 构建与代码约定
 
+- 原生移动端代码按职责放在 [platforms/](platforms/README.md)。共享算法和状态机优先使用 Rust。Kotlin、Swift 与 Objective-C 负责平台 API、生命周期和宿主数据转换。新增 Android 源文件时核对独立宿主 `//platforms/android:native_host` 与嵌入式 SDK `//platforms/android:activity` 的依赖边界，并验证 JNI 名称、Maven 源码路径和 SwiftPM 模块映射。
+
 - 使用 Bazel 构建和测试。Rust 使用 edition 2024，C++ 使用 C++20。工具链版本以 `.bazelversion`、`rust-toolchain.toml`、`Cargo.toml` 和 `MODULE.bazel` 为准，升级时同步检查两个锁文件和相关 `BUILD.bazel`。
 - Android SDK、NDK 和 ADB 由 `hermetic_android_toolchains` 模块下载并校验，版本在 `MODULE.bazel` 中固定。Android 构建与设备测试禁止通过 `ANDROID_HOME`、`ANDROID_SDK_ROOT`、`ANDROID_NDK_HOME` 或硬编码的本机安装目录查找工具。APK 使用 `--config=android`，ADB 使用宿主平台的 `bazel run //bazel:adb -- ...`，设备测试通过 Bazel runfiles 声明 ADB。
 - Android 宿主采用 Kotlin 和 Bazel `kt_android_library`。更新 AndroidX、协程依赖时同步更新 `bazel/android_maven_install.json`。修改 JNI 入口时核对 JVM 名称、静态或实例属性、参数签名和可空性，并在 Android 模拟器验证受影响的交互。

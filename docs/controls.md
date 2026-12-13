@@ -6523,6 +6523,40 @@ Call `apply(id: string) -> EffectApply` activated status. `Ignore` Keep the orig
 
 #### GameWorld rooms and prefabs
 
+The Rust API in [`xrack::world`](../crates/xrack-runtime/src/world/mod.rs) runs the same transactions as the `.xr` component. Both backends call it through the typed `WorldRuntime` operations. The component maps the committed events to signals and preserves the model keys of surviving entities. Treat those operations as the library implementation. Application code can use `GameWorld` directly from either language.
+
+```rust
+use xrack::world::{GamePrefab, GameWorld, PrefabPart, WorldConfig, WorldLifetime, WorldPlacement};
+
+let mut config = WorldConfig::new("orchard", ["yard", "loft"]);
+config.prefabs.push(GamePrefab {
+    id: "basket".into(),
+    parts: vec![PrefabPart {
+        id: "base".into(), kind: "basket".into(), ..Default::default()
+    }],
+});
+config.placements.push(WorldPlacement {
+    id: "fruit".into(), prefab: "basket".into(),
+    room: "yard".into(), lifetime: WorldLifetime::Room,
+    ..Default::default()
+});
+let mut game = GameWorld::new(config);
+assert!(game.start("yard"));
+if let Some(handle) = game.find("fruit", "base") {
+    assert!(game.carry(handle));
+    assert!(game.enter("loft"));
+    assert_eq!(game.find("fruit", "base"), Some(handle));
+    let tokens = game.save();
+    assert!(game.park(handle));
+    assert!(game.load(&tokens));
+    assert!(game.get(handle).is_none());
+}
+```
+
+`game.frame()` exposes active entities, their spatial slots, contacts, overlaps, motion and joint state. Read `frame().events` immediately after each command. It contains only the changes from that command. When a transition fails, read `frame().status` for the reason. To run a physics step with a custom map projection, pass a displacement function to `step_physics`. See the [native world tests](../crates/xrack-runtime/src/world/tests.rs) for a working example.
+
+`save()` returns an ordered list of strings. Preserve token boundaries, including empty strings, when writing to disk. `WorldSnapshot::decode` validates the archive structure. `GameWorld::restore` checks the snapshot against the destination world's definitions before mounting it. Both entry points share the same archive format. Inventory and objective sections use `InventorySavePayload` and `ObjectiveSavePayload`.
+
 A `GameWorld` owns the logical parts of a game. Bind a 2D map and a 3D scene to the same `entities: [WorldEntity]` and read `spatial(entity.handle)` for the composed 2D center, 3D position and orientation. In [Pocket Port](../examples/beacon-relay/pocket-port.xr), carry the battery from the harbor to the ridge. Both views move the cell with its case. Run `bazel run //examples/beacon-relay:play_pocket_port` or use the [World Inspector](editor.md#world-inspector).
 
 ```xr
@@ -6775,6 +6809,38 @@ world.apply-edits([
 For a standalone `GameSpawnPool`, `move-roots(handles: [GameSpawnHandle], poses: [GameSpawnPose]) -> bool` takes equal-length lists of distinct mounted roots and absolute poses. It validates and composes every descendant before publishing the batch. Attachments keep their local offsets.
 
 #### Shared 2D and 3D object pool
+
+The [Rust pool](../crates/xrack-runtime/src/world/spawn/pool.rs) owns the free slots, lifetime clock, deferred releases and attachment graph. Each mounted `GameSpawnPool` component gets an independent pool. Its bindings update only the changed slot rows and notify subscribers after the whole batch has committed.
+
+```rust
+use xrack::world::{GameSpawnPool, GameSpawnRequest, GameSpawnSave};
+
+let mut pool = GameSpawnPool::new();
+assert!(pool.reserve(8));
+let requests = ["pivot", "marker"].map(|kind| GameSpawnRequest {
+    kind: kind.into(), ..Default::default()
+});
+let handles = pool.spawn_batch(&requests);
+if let [pivot, marker] = handles.as_slice() {
+    assert!(pool.attach(*marker, *pivot, Default::default()));
+    assert_eq!(pool.queue_subtree(*pivot), 2);
+    let save = GameSpawnSave {
+        valid: true, selected_slot: marker.slot,
+        pool: pool.snapshot(), worlds: Vec::new(),
+    };
+    let tokens = save.encode("yard");
+    assert_eq!(pool.flush_releases(), 2);
+    if let Some(saved) = GameSpawnSave::decode("yard", &tokens) {
+        assert!(pool.restore(&saved.pool));
+        assert!(pool.get(*marker).is_none());
+        assert_eq!(pool.queued_count(), 2);
+    }
+}
+```
+
+Use `pool.slots()` for stable visual positions and `pool.instances()` for the live generation of each object. A restored slot receives a fresh ticket. Reacquire a handle with `pool.handle_at(index)` before sending new input. For UI adapters, `pool.apply(PoolRequest)` returns the changed rows, instance insertions, descending removal indices and retirement reason.
+
+`GameSpawnBodies` and `GameSpawnSensors` use the same named physics groups from Rust and XR. Pass one profile or sensor volume per active slot in slot order. Set a positive scale in logical pixels per physics unit. For a rig, provide a target flag per active body. Dropping a binding releases its physics group. The [native tests](../crates/xrack-runtime/src/world/spawn/tests.rs) cover ownership, invalid batches and checkpoint exchange.
 
 Import `GameSpawnPool`, `GameSpawnRequest`, `GameSpawnPose`, `GameSpawnSlot`, `GameSpawnHandle` and `SpawnExitReason` from `xrack/ui/spawn_pool.xr`. [Prism Link](../examples/beacon-relay/prism-link.xr) uses the same pool for a 2D map and a 3D board. The game pairs 18 pieces using six slots across three stages. Its [playthrough](../examples/beacon-relay/prism-link.xrtest) saves a pair during the animation, replays the release and checks the next wave.
 

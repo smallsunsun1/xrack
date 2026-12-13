@@ -101,9 +101,9 @@ impl<'a> Generator<'a> {
         self.declare_callbacks(&mut parts, component)?;
         let hooks = self.window_hooks(&mut parts, component, root)?;
         let (render, exclusive_dispatch) = self.declare_render(&mut parts, component, root)?;
-        let input = self.declare_input(root, instance_routes, exclusive_dispatch)?;
         self.declare_virtual_rows(&mut parts)?;
-        let delegate_routes = self.declare_delegate_routes(&mut parts, root)?;
+        let (delegate_routes, table_routes) = self.declare_delegate_routes(&mut parts, root)?;
+        let input = self.declare_input(root, instance_routes, exclusive_dispatch, table_routes)?;
         let ComponentParts {
             fields,
             defaults,
@@ -167,7 +167,7 @@ impl<'a> Generator<'a> {
                 }
             }
         });
-        let runtime_impl = implementation::runtime_impl(&name, &init_handle, hooks);
+        let runtime_impl = implementation::runtime_impl(&name, &init_handle, hooks, table_routes);
         Ok(quote! {
             #visual_declarations
 

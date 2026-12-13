@@ -1,20 +1,25 @@
 //! Route around static footprints, then steer past moving neighbours.
 use crate::battle::{Body, Pos};
+use crate::frontier::{LIMIT_X, LIMIT_Z, dry_segment, landing, on_land};
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, VecDeque},
 };
 
-const W: usize = 89;
-const H: usize = 41;
+const W: usize = (2. * LIMIT_X / STEP + 0.5) as usize + 1;
+const H: usize = (2. * LIMIT_Z / STEP + 0.5) as usize + 1;
 const STEP: f64 = 0.4;
 
 fn point(i: usize) -> Pos {
-    Pos((i % W) as f64 * STEP - 17.6, (i / W) as f64 * STEP - 8.4).clamp()
+    Pos(
+        (i % W) as f64 * STEP - LIMIT_X,
+        (i / W) as f64 * STEP - LIMIT_Z,
+    )
+    .clamp()
 }
 fn cell(p: Pos) -> usize {
-    (((p.0 + 17.6) / STEP).round() as usize).min(W - 1)
-        + W * (((p.1 + 8.4) / STEP).round() as usize).min(H - 1)
+    (((p.0 + LIMIT_X) / STEP).round() as usize).min(W - 1)
+        + W * (((p.1 + LIMIT_Z) / STEP).round() as usize).min(H - 1)
 }
 
 fn segment(a: Pos, b: Pos, c: Pos) -> f64 {
@@ -34,11 +39,20 @@ fn route(body: Body, goal: Pos, solid: &[&Body]) -> VecDeque<Pos> {
     let mut parent = vec![usize::MAX; W * H];
     let mut cost = vec![usize::MAX; W * H];
     let mut open = BinaryHeap::from([Reverse((estimate(source), 0, source))]);
-    let free = |p: Pos| {
-        solid
-            .iter()
-            .all(|b| p.dist(b.pos) >= body.radius + b.radius + 0.04)
-    };
+    // Rasterise only the small area covered by each static footprint.
+    let mut blocked = vec![false; W * H];
+    for b in solid {
+        let r = body.radius + b.radius + 0.04;
+        let lo = cell(Pos(b.pos.0 - r, b.pos.1 - r));
+        let hi = cell(Pos(b.pos.0 + r, b.pos.1 + r));
+        for z in lo / W..=hi / W {
+            for x in lo % W..=hi % W {
+                let i = x + z * W;
+                blocked[i] |= point(i).dist(b.pos) < r;
+            }
+        }
+    }
+    let free = |i: usize| !blocked[i] && on_land(point(i), body.radius);
     let mut best = source;
     cost[source] = 0;
     while let Some(Reverse((_, spent, i))) = open.pop() {
@@ -56,10 +70,10 @@ fn route(body: Body, goal: Pos, solid: &[&Body]) -> VecDeque<Pos> {
                 let j = x + z * W;
                 let diagonal = x != i % W && z != i / W;
                 let new = spent + if diagonal { 14 } else { 10 };
-                if new >= cost[j] || !free(point(j)) {
+                if new >= cost[j] || !free(j) || !dry_segment(point(i), point(j), body.radius) {
                     continue;
                 }
-                if diagonal && (!free(point(x + i / W * W)) || !free(point(i % W + z * W))) {
+                if diagonal && (!free(x + i / W * W) || !free(i % W + z * W)) {
                     continue;
                 }
                 cost[j] = new;
@@ -84,14 +98,16 @@ pub(crate) struct Route {
 }
 impl Route {
     pub fn advance(&mut self, body: Body, dest: Pos, speed: f64, bodies: &[Body]) -> Pos {
+        let dest = landing(dest, body.radius);
         let solid: Vec<_> = bodies
             .iter()
-            .filter(|b| !b.kind.mobile() && b.id != body.id && b.pos.dist(dest) > b.radius)
+            .filter(|b| b.stationary && b.id != body.id && b.pos.dist(dest) > b.radius)
             .collect();
         let clear = |p: Pos| {
-            solid
-                .iter()
-                .all(|b| segment(body.pos, p, b.pos) >= body.radius + b.radius - 0.001)
+            dry_segment(body.pos, p, body.radius)
+                && solid
+                    .iter()
+                    .all(|b| segment(body.pos, p, b.pos) >= body.radius + b.radius - 0.001)
         };
         let direct = clear(dest);
         if direct {
@@ -114,6 +130,7 @@ impl Route {
             let a = angle + offset;
             let p = Pos(body.pos.0 + a.cos() * step, body.pos.1 + a.sin() * step).clamp();
             if p != body.pos
+                && dry_segment(body.pos, p, body.radius)
                 && bodies.iter().all(|b| {
                     b.id == body.id
                         || p.dist(b.pos) >= body.radius + b.radius

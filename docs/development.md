@@ -146,6 +146,29 @@ A browser host can call `WindowEffects::collect` for visible timer registrations
 
 In an `xr_ui_library` with images, declare each resource with `assets = ["assets/icon.svg"]`. Bazel reruns code generation when an asset changes. The compiled application can run outside the source directory.
 
+### Independent AOT groups
+
+Ordinary UI rules use `//crates/xrack-compiler:xrack_codegen_driver`. It shares the Rust emitter with `xrackc`. UI test execution, preview and lightmap baking stay in the full CLI. The `compiler` override remains available for an external toolchain.
+
+When several windows in one source file change independently, give them separate Bazel compilation targets. The repository uses this arrangement for the table workload and test probes.
+
+```python
+load("//bazel:xrack.bzl", "xr_ui_groups")
+
+xr_ui_groups(
+    name = "table_workload",
+    src = "table_workload.xr",
+    groups = {
+        "ui": ["TableWorkload"],
+        "probes": ["TraceTable", "PropertyEffectProbe"],
+    },
+)
+```
+
+Depend on `:table_workload_ui` or `:table_workload_probes`. To inspect one group's source, repeat `--rust-component` on `xrackc --emit rust`. Each group includes the selected roots, inherited components, nested children, slot fills and globals. Definitions for shared records are emitted in each Rust crate and have distinct Rust identities. Keep roots that exchange such values together.
+
+A source edit can run both generation actions. If a group's output stays byte-identical, Bazel can reuse that group's compiled library. Edits affecting shared declarations, assets, globals or source locations can change several outputs. A Cargo build script continues to emit one `xrack_ui.rs` and preserves its modification time when the bytes match.
+
 ### Iterating on a large UI
 
 ```sh
@@ -213,6 +236,8 @@ Implement behavior through `Item`, the runtime and any required lowering for com
 A new kind automatically participates in VSIX grammar generation. Run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update` for a development copy of the grammar.
 
 ## Tests
+
+See [CI coverage and build measurements](../tools/ci/README.md) for the suite registry, dependency checks and profiling commands. When adding a new Bazel test, list its label in one suite in `tests/ci_suites.bzl`.
 
 `bazel test //crates/xrack-ir:builtin_properties_test //crates/xrack-lsp:xrack_lsp_test` checks public and internal names, writable and readable properties, event signatures, receiver methods and insertion of binding snippets into real documents. Run `bazel build //site:pages` and check the generated control reference. For a new behavior, also run the interpreter and AOT parity tests below.
 

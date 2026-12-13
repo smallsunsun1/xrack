@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 121;
+pub const CODEGEN_ABI_VERSION: u32 = 122;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -55,6 +55,7 @@ pub use scene::canvas_path::{
     canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc,
     canvas_transform_path,
 };
+pub mod native;
 #[doc(hidden)]
 pub mod scene3d;
 #[doc(hidden)]
@@ -1872,7 +1873,9 @@ pub enum Value {
     MeshAsset3D(MeshAsset3D),
     TextureData2D(TextureData2D),
     TextureData3D(TextureData3D),
-    MeshNode3D(MeshNode3D),
+    // Mesh metadata is rare in ordinary scenes. Keep it out of the inline
+    // storage of every scalar property and share it across frame snapshots.
+    MeshNode3D(Arc<MeshNode3D>),
     MeshMaterial3D(MeshMaterial3D),
     Bounds3D(Bounds3D),
     WalkResult3D(WalkResult3D),
@@ -2026,7 +2029,11 @@ value_from!(InstanceTable3D, InstanceTable3D);
 value_from!(MeshAsset3D, MeshAsset3D);
 value_from!(TextureData2D, TextureData2D);
 value_from!(TextureData3D, TextureData3D);
-value_from!(MeshNode3D, MeshNode3D);
+impl From<MeshNode3D> for Value {
+    fn from(value: MeshNode3D) -> Self {
+        Self::MeshNode3D(Arc::new(value))
+    }
+}
 value_from!(MeshMaterial3D, MeshMaterial3D);
 value_from!(Bounds3D, Bounds3D);
 value_from!(WalkResult3D, WalkResult3D);
@@ -4444,6 +4451,29 @@ impl Node {
 
 #[cfg(test)]
 mod node_storage_tests {
+    #[test]
+    fn scalar_property_storage_budget_and_shared_mesh_payload() {
+        use super::{MeshNode3D, Value};
+        let (value_size, properties_size) =
+            (size_of::<Value>(), size_of::<super::NodeProperties>());
+        assert!(value_size <= 96, "Value is {value_size} bytes");
+        assert!(
+            properties_size <= 48,
+            "NodeProperties is {properties_size} bytes"
+        );
+        let node = MeshNode3D {
+            name: "pivot".into(),
+            ..Default::default()
+        };
+        let original = Value::from(node.clone());
+        let cloned = original.clone();
+        let (Value::MeshNode3D(a), Value::MeshNode3D(b)) = (&original, &cloned) else {
+            panic!("wrong mesh payload")
+        };
+        assert!(std::sync::Arc::ptr_eq(a, b));
+        assert_eq!(a.as_ref(), &node);
+    }
+
     use super::*;
 
     #[test]

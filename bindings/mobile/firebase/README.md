@@ -2,7 +2,7 @@
 
 This adapter is optional. The core AAR and Order Desk do not initialize Firebase or contact an external project. The host owns the Firebase configuration, account lifecycle, notification permissions, service registration and authenticated backend.
 
-In a Bazel app that already imports Firebase, build the [adapter](XRackFirebaseMessagingService.kt) with the same Android dependency graph.
+In a Bazel app that already imports Firebase, build the [adapter](../../../platforms/android/firebase/XRackFirebaseMessagingService.kt) with the same Android dependency graph.
 
 ```python
 load("@xrack//bindings/mobile/firebase:firebase.bzl", "xrack_firebase_adapter")

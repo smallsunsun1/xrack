@@ -4,6 +4,7 @@ Run the commands below from the repository root. Use Python 3.11 or newer for th
 
 | Directory | Purpose | Entry point |
 | --- | --- | --- |
+| [ci](ci/) | Audit test coverage and host types, check dependency boundaries and collect build measurements | [CI guide](ci/README.md) |
 | [editor](editor/) | Generate clangd and Android Java editor configuration | [Editor setup](../docs/editor.md) |
 | [mobile](mobile/) | Generate a standalone application from the [templates](mobile/templates/) | [Mobile setup](../docs/mobile.md) |
 | [profiling](profiling/) | Turn frame CSV captures into HTML and Perfetto reports | [Frame profiling](../docs/testing.md) |

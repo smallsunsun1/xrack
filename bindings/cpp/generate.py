@@ -8,16 +8,19 @@ import re
 from pathlib import Path
 from typing import Any
 
+# Begin generated host types from bindings/host/types.json
 SCALARS = {
+    "point2d": "xrack::Point2D",
+    "point3d": "xrack::Point3D",
     "bool": "bool",
     "int": "int64_t",
     "float": "double",
     "string": "std::string",
-    "point2d": "xrack::Point2D",
-    "point3d": "xrack::Point3D",
     "length": "xrack::Length",
     "color": "xrack::Color",
 }
+MODEL_ELEMENTS = {"int", "string"}
+# End generated host types
 KEYWORDS = set(
     "alignas alignof asm auto bool break case catch char char8_t char16_t char32_t "
     "class concept const consteval constexpr constinit const_cast continue co_await "
@@ -62,7 +65,7 @@ class Generator:
             return SCALARS[raw]
         if raw.startswith("[") and raw.endswith("]"):
             element = raw[1:-1]
-            if element in ("int", "string") or element in self.records:
+            if element in MODEL_ELEMENTS or element in self.records:
                 return f"std::vector<{self.type(element, qualified)}>"
         if raw in self.records:
             return f"{self.namespace}::{name(raw)}" if qualified else name(raw)

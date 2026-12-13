@@ -68,36 +68,42 @@ fn read_life(s: &str) -> Option<WorldLifetime> {
         _ => return None,
     })
 }
-fn scalar(s: &str) -> Option<f64> {
+pub(super) fn scalar(s: &str) -> Option<f64> {
     let n = s.parse::<f64>().ok()?;
     n.is_finite().then_some(n)
 }
-fn write_vector(t: &mut Vec<String>, v: Vector3D) {
+pub(super) fn write_vector(t: &mut Vec<String>, v: Vector3D) {
     t.extend([v.x, v.y, v.z].map(|x| x.to_string()));
 }
-fn read_vector(t: &[String]) -> Option<Vector3D> {
+pub(super) fn read_vector(t: &[String]) -> Option<Vector3D> {
     let [x, y, z, ..] = t else {
         return None;
     };
     Some(Vector3D::new(scalar(x)?, scalar(y)?, scalar(z)?))
 }
-fn write_pose(t: &mut Vec<String>, p: GameSpawnPose) {
+pub(super) fn write_pose(t: &mut Vec<String>, p: GameSpawnPose) {
     t.extend([p.center.x.0.to_string(), p.center.y.0.to_string()]);
     write_vector(t, vector(p.position));
     t.extend(p.orientation.components().map(|x| x.to_string()));
 }
-fn read_pose(t: &[String]) -> Option<GameSpawnPose> {
-    let [u, v, _, _, _, x, y, z, w, ..] = t else {
+pub(super) fn read_orientation(t: &[String]) -> Option<Quaternion3D> {
+    let [x, y, z, w, ..] = t else {
         return None;
     };
     let (x, y, z, w) = (scalar(x)?, scalar(y)?, scalar(z)?, scalar(w)?);
     if (x.hypot(y).hypot(z.hypot(w)) - 1.).abs() > 1e-6 {
         return None;
     }
+    Some(Quaternion3D::new(x, y, z, w))
+}
+pub(super) fn read_pose(t: &[String]) -> Option<GameSpawnPose> {
+    let [u, v, ..] = t else {
+        return None;
+    };
     Some(GameSpawnPose {
         center: Point2D::new(Length(scalar(u)?), Length(scalar(v)?)),
         position: point(read_vector(&t[2..])?),
-        orientation: Quaternion3D::new(x, y, z, w),
+        orientation: read_orientation(t.get(5..)?)?,
     })
 }
 impl WorldSnapshot {

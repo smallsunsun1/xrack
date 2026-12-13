@@ -10,7 +10,20 @@ impl<'a> Generator<'a> {
         root: OperationRef<'a>,
         instance_routes: TokenStream,
         exclusive_button_dispatch: TokenStream,
+        table_routes: bool,
     ) -> Result<TokenStream, String> {
+        let table_actions = if table_routes {
+            quote! {
+                RoutedEvent::PasteTable(paste) => scene.at_path(path).is_some_and(|node| {
+                    self.__apply_table_paste(path, node, *paste, input)
+                }),
+                RoutedEvent::ReplayTable { redo } => scene.table_edit_history_model(path).is_some_and(|model| {
+                    self.__replay_table_edit(path, model, *redo, input)
+                }),
+            }
+        } else {
+            quote!(RoutedEvent::PasteTable(_) | RoutedEvent::ReplayTable { .. } => false,)
+        };
         let mut dispatch = TokenStream::new();
         let mut path_dispatch = TokenStream::new();
         let mut dispatch_handlers = TokenStream::new();
@@ -101,12 +114,7 @@ impl<'a> Generator<'a> {
                                 RoutedEvent::Dispatch(name) => self.__dispatch_delegate_event(scene, path, event, input)
                                     .unwrap_or_else(|| self.__dispatch_path(path, name, input)),
                                 RoutedEvent::Edit(text) => scene.at_path(path).is_some_and(|node| self.__edit_path(path, node, (*text).into(), input)),
-                                RoutedEvent::PasteTable(paste) => scene.at_path(path).is_some_and(|node| {
-                                    self.__apply_table_paste(path, node, *paste, input)
-                                }),
-                                RoutedEvent::ReplayTable { redo } => scene.table_edit_history_model(path).is_some_and(|model| {
-                                    self.__replay_table_edit(path, model, *redo, input)
-                                }),
+                                #table_actions
                                 RoutedEvent::Control(action) => self.__dispatch_delegate_event(scene, path, event, input)
                                     .unwrap_or_else(|| scene.at_path(path).is_some_and(|node| self.__control_path(path, node, *action, input))),
                                 RoutedEvent::Range(action) => self.__dispatch_delegate_event(scene, path, event, input)
@@ -232,7 +240,7 @@ impl<'a> Generator<'a> {
         &self,
         parts: &mut ComponentParts,
         root: OperationRef<'a>,
-    ) -> Result<TokenStream, String> {
+    ) -> Result<(TokenStream, bool), String> {
         let ComponentParts {
             fields,
             defaults,
@@ -259,46 +267,59 @@ impl<'a> Generator<'a> {
         let mut delegates = TokenStream::new();
         self.delegate_event_arms(root, &mut Vec::new(), &mut delegate_events, &mut delegates)?;
 
-        Ok(quote! {                fn __copy_table_path(
-                            &self,
-                            path: &[::core::primitive::usize],
-                            node: &::xrack_runtime::Node,
-                            columns: &[::core::primitive::usize],
-                            input: ::xrack_runtime::InputRoute<'_>,
-                        ) -> ::core::option::Option<::std::string::String> {
-                            match path { #copies _ => ::core::option::Option::None }
-                        }
+        // A delegate can route to a table defined outside this component.
+        // Prune only if there are no local or forwarded table actions.
+        let table_routes = !delegates.is_empty()
+            || !copies.is_empty()
+            || !pastes.is_empty()
+            || !paste_stamps.is_empty()
+            || !replays.is_empty()
+            || !edit_navigation.is_empty();
+        if table_routes {
+            methods.extend(quote! {
+                fn __copy_table_path(
+                    &self,
+                    path: &[::core::primitive::usize],
+                    node: &::xrack_runtime::Node,
+                    columns: &[::core::primitive::usize],
+                    input: ::xrack_runtime::InputRoute<'_>,
+                ) -> ::core::option::Option<::std::string::String> {
+                    match path { #copies _ => ::core::option::Option::None }
+                }
 
-                        fn __next_table_edit_cell(
-                            &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
-                            navigation: ::xrack_runtime::TableEditNavigation<'_>, input: ::xrack_runtime::InputRoute<'_>,
-                        ) -> ::core::option::Option<::xrack_runtime::TableEditPosition> {
-                            let columns = navigation.columns;
-                            match path { #edit_navigation _ => ::core::option::Option::None }
-                        }
+                fn __next_table_edit_cell(
+                    &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
+                    navigation: ::xrack_runtime::TableEditNavigation<'_>, input: ::xrack_runtime::InputRoute<'_>,
+                ) -> ::core::option::Option<::xrack_runtime::TableEditPosition> {
+                    let columns = navigation.columns;
+                    match path { #edit_navigation _ => ::core::option::Option::None }
+                }
 
-                        fn __table_paste_stamp(
-                            &self, path: &[::core::primitive::usize],
-                            node: &::xrack_runtime::Node,
-                        ) -> ::core::option::Option<(::core::primitive::u64, ::core::primitive::u64)> {
-                            match path { #paste_stamps _ => ::core::option::Option::None }
-                        }
+                fn __table_paste_stamp(
+                    &self, path: &[::core::primitive::usize],
+                    node: &::xrack_runtime::Node,
+                ) -> ::core::option::Option<(::core::primitive::u64, ::core::primitive::u64)> {
+                    match path { #paste_stamps _ => ::core::option::Option::None }
+                }
 
-                        fn __apply_table_paste(
-                            &self, path: &[::core::primitive::usize], node: &::xrack_runtime::Node,
-                            paste: ::xrack_runtime::TablePasteInput<'_>, route: ::xrack_runtime::InputRoute<'_>,
-                        ) -> ::core::primitive::bool {
-                            match path { #pastes _ => false }
-                        }
+                fn __apply_table_paste(
+                    &self, path: &[::core::primitive::usize], node: &::xrack_runtime::Node,
+                    paste: ::xrack_runtime::TablePasteInput<'_>, route: ::xrack_runtime::InputRoute<'_>,
+                ) -> ::core::primitive::bool {
+                    match path { #pastes _ => false }
+                }
 
-                        fn __replay_table_edit(
-                            &self, path: &[::core::primitive::usize],
-                            model: ::core::primitive::u64, redo: ::core::primitive::bool,
-                            route: ::xrack_runtime::InputRoute<'_>,
-                        ) -> ::core::primitive::bool {
-                            match path { #replays _ => false }
-                        }
+                fn __replay_table_edit(
+                    &self, path: &[::core::primitive::usize],
+                    model: ::core::primitive::u64, redo: ::core::primitive::bool,
+                    route: ::xrack_runtime::InputRoute<'_>,
+                ) -> ::core::primitive::bool {
+                    match path { #replays _ => false }
+                }
 
+            });
+        }
+        let routes = quote! {
                         fn __with_delegate<R: ::core::default::Default>(
                             &self,
                             scene: &::xrack_runtime::Node,
@@ -323,6 +344,7 @@ impl<'a> Generator<'a> {
                             }
                         }
 
-        })
+        };
+        Ok((routes, table_routes))
     }
 }

@@ -17,7 +17,7 @@ fn finite(v: Vector3D) -> bool {
 fn bounded(v: Vector3D) -> bool {
     [v.x, v.y, v.z].iter().all(|x| x.abs() <= 1e6)
 }
-fn valid_pose(p: GameSpawnPose) -> bool {
+pub(super) fn valid_pose(p: GameSpawnPose) -> bool {
     p.center.x.0.is_finite() && p.center.y.0.is_finite() && finite(vector(p.position))
 }
 fn valid_velocity(b: &WorldRigidBody, v: Vector3D, w: Vector3D) -> bool {
@@ -59,7 +59,7 @@ fn valid_joint(j: &WorldJoint) -> bool {
 
 /// Iterative parent-first traversal. Forward edges are valid. Cycles and
 /// references outside the local placement fail before anything is mounted.
-fn order(parents: &[i64]) -> Option<Vec<usize>> {
+pub(super) fn order(parents: &[i64]) -> Option<Vec<usize>> {
     let mut mark = vec![0; parents.len()];
     let mut result = Vec::with_capacity(parents.len());
     let mut path = Vec::new();
@@ -95,7 +95,7 @@ impl GameSpawnPose {
             orientation: offset.orientation.then(self.orientation),
         }
     }
-    fn relative(self, world: Self) -> Self {
+    pub fn relative(self, world: Self) -> Self {
         let inv = self.orientation.inverse();
         Self {
             center: Point2D::new(

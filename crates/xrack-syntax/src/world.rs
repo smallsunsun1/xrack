@@ -28,6 +28,147 @@ macro_rules! world_schema {
             position : Point3D => "position",
             orientation : Quaternion3D => "orientation",
         });
+        $record!(GameSpawnSnapshotRow {
+            kind : String => "kind",
+            deadline : i64 => "deadline",
+            pose : GameSpawnPose => "pose",
+        });
+        $record!(GameSpawnSnapshot {
+            tick : i64 => "tick",
+            rows : [GameSpawnSnapshotRow] => "rows",
+            free : [i64] => "free",
+            queued : [i64] => "queued",
+            parents : [i64] => "parents",
+        });
+        $variants!(SpawnExitReason { Released, Queued, Expired, Cleared });
+        $variants!(SpawnSensorSpace { Planar, Spatial });
+        $variants!(SpawnSensorShape { Sphere, Box, Capsule });
+        $record!(GameSpawnSensorVolume {
+            shape : SpawnSensorShape => "shape",
+            size : Vector3D => "size",
+            orientation : Quaternion3D => "orientation",
+            collision_layer : i64 => "collision-layer",
+            collision_mask : i64 => "collision-mask",
+        });
+        $record!(GameSpawnSensorEvent {
+            entity : GameSpawnHandle => "entity",
+            sensor : i64 => "sensor",
+            body : i64 => "body",
+            entering : bool => "entering",
+            batch : i64 => "batch",
+        });
+        $variants!(PoolOp { Reserve, Add, Release, Advance, Clear, Queue, Cancel, QueueTree, Flush, Attach, Reparent, Detach,
+    MoveWorld, MoveLocal, MoveRoots, Restore, Snapshot, Validate, Parent, Relative, Local, Accepts, Queued, Compose, ValidPose });
+        $record!(PoolRequest {
+            op : PoolOp => "op",
+            handle : GameSpawnHandle => "handle",
+            owner : GameSpawnHandle => "owner",
+            amount : i64 => "amount",
+            pose : GameSpawnPose => "pose",
+            base : GameSpawnPose => "base",
+            handles : [GameSpawnHandle] => "handles",
+            poses : [GameSpawnPose] => "poses",
+            requests : [GameSpawnRequest] => "requests",
+            snapshot : GameSpawnSnapshot => "snapshot",
+        });
+        $record!(PoolUpdate {
+            ok : bool => "ok",
+            count : i64 => "count",
+            tick : i64 => "tick",
+            capacity : i64 => "capacity",
+            available : i64 => "available",
+            queued : i64 => "queued",
+            links : i64 => "links",
+            rows : [GameSpawnSlot] => "rows",
+            added : [GameSpawnHandle] => "added",
+            removed : [i64] => "removed",
+            retired : [GameSpawnSlot] => "retired",
+            reason : SpawnExitReason => "reason",
+            expired : [GameSpawnHandle] => "expired",
+            reset : bool => "reset",
+        });
+        $record!(PoolRead {
+            ok : bool => "ok",
+            handle : GameSpawnHandle => "handle",
+            pose : GameSpawnPose => "pose",
+            snapshot : GameSpawnSnapshot => "snapshot",
+        });
+        $variants!(SensorOp { Sync, Clear, Deliver });
+        $record!(SensorRequest {
+            op : SensorOp => "op",
+            group : String => "group",
+            slots : [GameSpawnSlot] => "slots",
+            volumes : [GameSpawnSensorVolume] => "volumes",
+            space : SpawnSensorSpace => "space",
+            scale : Length => "scale",
+        });
+        $record!(SensorUpdate {
+            ok : bool => "ok",
+            owns : bool => "owns",
+            events : [GameSpawnSensorEvent] => "events",
+        });
+        $record!(RigidBodyMotion3D {
+            body : i64 => "body",
+            position : Point3D => "position",
+            orientation : Quaternion3D => "orientation",
+            velocity : Vector3D => "velocity",
+            angular_velocity : Vector3D => "angular-velocity",
+        });
+        $variants!(SpawnBodyShape { Sphere, Box, Capsule });
+        $record!(GameSpawnBodyProfile {
+            shape : SpawnBodyShape => "shape",
+            size : Vector3D => "size",
+            mass : f64 => "mass",
+            friction : f64 => "friction",
+            restitution : f64 => "restitution",
+            collision_layer : i64 => "collision-layer",
+            collision_mask : i64 => "collision-mask",
+        });
+        $record!(GameSpawnBodyMotion {
+            slot : i64 => "slot",
+            kind : String => "kind",
+            motion : RigidBodyMotion3D => "motion",
+        });
+        $record!(GameSpawnContactEvent {
+            entity : GameSpawnHandle => "entity",
+            body : i64 => "body",
+            other_body : i64 => "other-body",
+            entering : bool => "entering",
+            batch : i64 => "batch",
+        });
+        $variants!(BodyOp { Sync, Rig, Drive, Sample, Clear, Capture, Restore, Deliver });
+        $record!(BodyRequest {
+            op : BodyOp => "op",
+            group : String => "group",
+            slots : [GameSpawnSlot] => "slots",
+            planar : bool => "planar",
+            scale : Length => "scale",
+            watch : bool => "watch",
+            profiles : [GameSpawnBodyProfile] => "profiles",
+            targets : [i64] => "targets",
+            motions : [GameSpawnBodyMotion] => "motions",
+        });
+        $record!(BodyUpdate {
+            ok : bool => "ok",
+            owns : bool => "owns",
+            poses : [GameSpawnSlot] => "poses",
+            motions : [GameSpawnBodyMotion] => "motions",
+            events : [GameSpawnContactEvent] => "events",
+        });
+        $record!(GameSpawnMotionSection {
+            id : String => "id",
+            bodies : [GameSpawnBodyMotion] => "bodies",
+        });
+        $record!(GameSpawnSave {
+            valid : bool => "valid",
+            selected_slot : i64 => "selected-slot",
+            pool : GameSpawnSnapshot => "pool",
+            worlds : [GameSpawnMotionSection] => "worlds",
+        });
+        $record!(SpawnArchive {
+            key : String => "key",
+            save : GameSpawnSave => "save",
+        });
         $variants!(WorldLifetime { World, Room, Visit });
         $record!(PrefabPart {
             id : String => "id",
@@ -318,7 +459,7 @@ pub fn check_layout(ty: &Type, expected: &str, schemas: &BTreeMap<&str, &RecordD
             ty,
             expected.strip_prefix('[').and_then(|v| v.strip_suffix(']')),
         ) {
-            (Type::StringList, Some("String")) => return true,
+            (Type::StringList, Some("String")) | (Type::IntList, Some("i64")) => return true,
             (Type::RecordList(actual), Some(item)) => {
                 return check(&Type::Record(actual.clone()), item, schemas, visited);
             }
@@ -349,12 +490,25 @@ pub fn check_layout(ty: &Type, expected: &str, schemas: &BTreeMap<&str, &RecordD
         macro_rules! variants {
             ($name:ident { $($variant:ident),* })=>{
                 if expected==stringify!($name){
-                    return schema.variants.iter().all(|v|v.fields.is_empty()) &&
+                    return schema.variants.iter().all(|v|v.shape==crate::ast::EnumShape::Unit && v.fields.is_empty()) &&
                         schema.variants.iter().map(|v|v.name.as_str()).eq([$(stringify!($variant)),*]);
                 }
             };
         }
+        macro_rules! payload {
+            ($name:ident {$first:ident, $($variant:ident($ty:ident)),+})=>{
+                if expected==stringify!($name){
+                    let mut variants=schema.variants.iter();
+                    return variants.next().is_some_and(|v|v.name==stringify!($first) && v.shape==crate::ast::EnumShape::Unit && v.fields.is_empty())
+                        $(&&variants.next().is_some_and(|v|{
+                            v.name==stringify!($variant) && v.shape==crate::ast::EnumShape::Tuple
+                            && v.fields.len()==1 && check(&v.fields[0].ty,stringify!($ty),schemas,visited)
+                        }))+ &&variants.next().is_none();
+                }
+            };
+        }
         world_schema!(record, variants);
+        crate::native_schema!(record, variants, payload);
         false
     }
     if expected == "SavePayload" {
@@ -362,6 +516,7 @@ pub fn check_layout(ty: &Type, expected: &str, schemas: &BTreeMap<&str, &RecordD
             "GameSaveBundle",
             "InventorySavePayload",
             "ObjectiveSavePayload",
+            "SpawnArchive",
         ]
         .into_iter()
         .any(|name| check(ty, name, schemas, &mut BTreeSet::new()));

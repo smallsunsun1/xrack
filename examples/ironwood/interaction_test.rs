@@ -61,6 +61,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     for (button, code) in [
         (ContactButton::Primary, "select"),
         (ContactButton::Secondary, "order"),
+        (ContactButton::Middle, "pan"),
     ] {
         gesture(&mut a, button, [320., 290.], [580., 440.])?;
         gesture(&mut b, button, [320., 290.], [580., 440.])?;
@@ -72,8 +73,34 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         assert!(!a.component().get_selecting());
         assert_eq!(live.get("selecting")?, Value::Bool(false));
     }
+    let event = xrack_runtime::WheelEvent {
+        delta_y: xrack_runtime::Length(-48.),
+        ..Default::default()
+    };
+    let mut generated = a.component().as_weak().upgrade().ok_or("window dropped")?;
+    let mut interpreted = live.clone();
+    let route = a
+        .input()
+        .wheel_route(a.scene(), a.layout(), event.clone())
+        .ok_or("missing AOT wheel route")?;
+    assert_eq!(
+        route.dispatch(&mut generated, a.scene()),
+        xrack_runtime::EventResult::Accept
+    );
+    let route = b
+        .input()
+        .wheel_route(b.scene(), b.layout(), event)
+        .ok_or("missing interpreter wheel route")?;
+    assert_eq!(
+        route.dispatch(&mut interpreted, b.scene()),
+        xrack_runtime::EventResult::Accept
+    );
+    assert_eq!(a.component().get_last_order(), "wheel");
+    assert_eq!(live.get("last-order")?, Value::String("wheel".into()));
+    assert_eq!(a.component().get_target_x(), 580.);
+    assert_eq!(live.get("target-y")?, Value::Float(440.));
     for code in [
-        "1", "2", "w", "b", "q", "a", "s", "p", "z", "f", "e", "d", "u", "x", "m", "t",
+        "n", "1", "2", "w", "b", "q", "a", "s", "p", "z", "f", "e", "d", "u", "x", "m", "t",
     ] {
         a.click(&format!("key-{code}"));
         b.click(&format!("key-{code}"));

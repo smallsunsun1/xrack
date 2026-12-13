@@ -11,6 +11,9 @@ pub mod bridge;
 mod layout;
 mod lifecycle;
 mod simulation;
+mod spawn;
+pub(crate) use spawn::SpawnContext;
+pub use spawn::{GameSpawnBodies, GameSpawnPool, GameSpawnSensors};
 #[cfg(test)]
 mod tests;
 use layout::*;
@@ -20,6 +23,10 @@ macro_rules! rust_type {
     ($t:ident)=>{$t};
 }
 macro_rules! record {
+    // This DSL record is already owned by the physics runtime.
+    (RigidBodyMotion3D { $($field:tt)* }) => {
+        pub use crate::PhysicsBodyMotion3D as RigidBodyMotion3D;
+    };
     ($name:ident { $($field:ident : $kind:tt => $key:literal,)* })=>{
         #[derive(Clone,Debug,Default,PartialEq)]
         pub struct $name { $(pub $field:rust_type!($kind),)* }
@@ -31,7 +38,14 @@ macro_rules! variants {
         pub enum $name { #[default] $first, $($variant),* }
     };
 }
+macro_rules! payload {
+    ($name:ident {$first:ident, $($variant:ident($ty:ident)),+})=>{
+        #[derive(Clone,Debug,Default,PartialEq)]
+        pub enum $name { #[default] $first, $($variant($ty)),+ }
+    };
+}
 xrack_syntax::world_schema!(record, variants);
+xrack_syntax::native_schema!(record, variants, payload);
 impl Copy for GameSpawnHandle {}
 impl Copy for GameSpawnPose {}
 impl GameSpawnHandle {

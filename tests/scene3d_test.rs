@@ -8649,13 +8649,10 @@ fn animation_crossfade_shares_one_pose_between_pixels_skin_morph_and_rays() -> T
         assert_eq!(dynamic.get("dolly")?, Value::ProjectedPoint3D(dolly));
         let dolly_node = app.get_dolly_node();
         let moving_node = app.get_moving_node();
-        assert_eq!(
-            dynamic.get("dolly-node")?,
-            Value::MeshNode3D(dolly_node.clone())
-        );
+        assert_eq!(dynamic.get("dolly-node")?, Value::from(dolly_node.clone()));
         assert_eq!(
             dynamic.get("moving-node")?,
-            Value::MeshNode3D(moving_node.clone())
+            Value::from(moving_node.clone())
         );
         let badge_center = app.get_badge_center();
         let badge_right = app.get_badge_right();
@@ -10730,7 +10727,7 @@ fn imported_node_overrides_reach_skinning_picking_and_mounted_children() -> Test
         let marker = app.get_marker_position();
         let hit = app.get_marker_hit();
         assert!(joint.valid());
-        assert_eq!(dynamic.get("joint")?, Value::MeshNode3D(joint.clone()));
+        assert_eq!(dynamic.get("joint")?, Value::from(joint.clone()));
         assert_eq!(dynamic.get("marker-position")?, Value::Point3D(marker));
         assert_eq!(hit.object_id, "marker");
         assert_eq!(dynamic.get("marker-hit")?, Value::Hit3D(hit));
@@ -10899,7 +10896,7 @@ fn animation_layers_share_masked_transforms_skin_morph_and_picking() -> TestResu
         let app = weak.upgrade().ok_or("missing layer demo")?;
         let node = app.get_moving_node();
         assert_eq!(node, model.scene_node_at("movement", 1));
-        assert_eq!(dynamic.get("moving-node")?, Value::MeshNode3D(node));
+        assert_eq!(dynamic.get("moving-node")?, Value::from(node));
         assert_eq!(app.get_badge_hit().object_id, "badge");
         assert_eq!(dynamic.get("badge-hit")?, Value::Hit3D(app.get_badge_hit()));
         Ok((model.clone(), renderer.scene_mesh_uploads()))

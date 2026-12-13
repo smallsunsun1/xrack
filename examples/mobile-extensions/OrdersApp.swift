@@ -168,6 +168,15 @@ final class OrdersScene: UIResponder, UIWindowSceneDelegate {
         precondition(buffer.concealedFrames == 1 && buffer.droppedFrames == 2)
         try offer(1024)
         precondition(buffer.nextFrame() == nil)
+        buffer.reset()
+        precondition(buffer.droppedFrames == 0 && buffer.concealedFrames == 0)
+        for index in 1...3 { try offer(UInt64(index)) }
+        var copy = buffer
+        precondition(copy.nextFrame()?.sequence == 1)
+        precondition(buffer.nextFrame()?.sequence == 1)
+        precondition(XRackDelivery(id: "bad\nkey", route: "orders/1") == nil)
+        let profiler = XRackFrameProfiler(capacity: 2)
+        precondition(profiler.summary().samples == 0 && profiler.csv().split(separator: "\n").count == 1)
         print("Order Desk voice buffer verified")
     }
 

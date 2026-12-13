@@ -1,4 +1,5 @@
-exports_files(
-    ["XRackFirebaseMessagingService.kt"],
+alias(
+    name = "XRackFirebaseMessagingService.kt",
+    actual = "//platforms/android:firebase/XRackFirebaseMessagingService.kt",
     visibility = ["//visibility:public"],
 )

@@ -80,7 +80,7 @@ bazel test --config=ios-sim --local_test_jobs=1 --test_timeout=360 \
 
 从仓库根目录在 Apple Silicon Mac 上执行。请使用与当前 macOS 兼容的 Xcode。运行模拟器时，需安装 iOS 18.2 或更高版本的 Simulator 运行时。Bazel 通过默认的 `host_xcodes` 发现 Xcode。有多个版本时，可以用 `xcode-select` 选择默认版本。
 
-使用 iOS 27 SDK 构建时，将 `//crates/xrack-platform-winit:ios/SceneInfo.plist` 加入 `ios_application.infoplists`。该片段声明一个应用场景。XRack 在场景连接时关联 UIKit 窗口，并使用场景自己的坐标范围和激活通知。自建 Xcode 工程可以将这个片段中的 `UIApplicationSceneManifest` 合并到应用的 Info.plist。
+使用 iOS 27 SDK 构建时，将 `//platforms/ios:host/SceneInfo.plist` 加入 `ios_application.infoplists`。该片段声明一个应用场景。XRack 在场景连接时关联 UIKit 窗口，并使用场景自己的坐标范围和激活通知。自建 Xcode 工程可以将这个片段中的 `UIApplicationSceneManifest` 合并到应用的 Info.plist。
 
 该片段中的 XRack 场景代理会转发前后台状态以及系统传入的链接。Pocket Tasks 在 Info.plist 声明了 `xrack-pocket` 协议。安装应用后，用 `xcrun simctl openurl <UDID> 'xrack-pocket://notes'` 验证冷启动或运行中的备注入口，再用 `xrack-pocket://tasks` 返回任务页。首次从外部打开自定义协议时，系统可能要求确认。`//examples/ios:simulator_application_ui_test` 覆盖普通启动和链接入口。
 

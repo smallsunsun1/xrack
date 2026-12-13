@@ -12562,6 +12562,42 @@ fn fractional_label_bands_keep_their_scissor_coverage() {
 
 #[test]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn subpixel_glyph_edges_survive_mask_atlas_warmup() {
+    use xrack_runtime::{Color, Length, Node};
+
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut scene = Node::new("Window", None);
+    for (column, text) in ["Perspective", "Orthographic", "Off-axis frustum"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut label = Node::new("Text", None);
+        for (name, value) in [
+            ("x", column as f64 * 128.0),
+            ("width", 120.0),
+            ("height", 22.0),
+        ] {
+            label.properties.insert(name, Length(value).into());
+        }
+        label.properties.insert("text", text.to_owned().into());
+        label.properties.insert("color", Color(0xecf5ffff).into());
+        scene.children.push(label);
+    }
+    let input = Interaction::default();
+    let cold = renderer.snapshot(&scene, 380, 24, 1.0, &input).unwrap();
+    let warm = renderer.snapshot(&scene, 380, 24, 1.0, &input).unwrap();
+    renderer.set_display_batching_enabled(false);
+    let direct = renderer.snapshot(&scene, 380, 24, 1.0, &input).unwrap();
+    assert_same_pixels(&cold, &direct);
+    assert_same_pixels(&warm, &direct);
+}
+
+#[test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn label_bands_with_hard_pixel_coverage_share_a_draw() {
     use xrack_runtime::{Color, Length, Node, TextHorizontalAlignment};
 

@@ -12,7 +12,7 @@ fn parity(native: &VectorStride, live: &Instance) -> TestResult {
         ("contacts", native.get_contacts().into()),
         ("clip", native.get_clip().into()),
         ("sprite-frame", native.get_sprite_frame().into()),
-        ("port-boot", HostValue::MeshNode3D(native.get_port_boot())),
+        ("port-boot", HostValue::from(native.get_port_boot())),
     ] {
         assert_eq!(live.get(name)?, value, "{name}");
     }

@@ -7,6 +7,7 @@ rust_library(
     name = "host",
     srcs = [
         "host/lib.rs",
+        "host/mobile.rs",
         "host/state.rs",
     ],
     crate_name = "xrack_host",
@@ -30,7 +31,10 @@ xr_ui_library(
 rust_test(
     name = "parity_test",
     srcs = ["parity_test.rs"],
-    compile_data = ["host_probe.xr"],
+    compile_data = [
+        "host_probe.xr",
+        "host/types.json",
+    ],
     edition = "2024",
     deps = [
         ":host",

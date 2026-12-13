@@ -22,6 +22,7 @@ impl MobileBindings {
     }
 }
 
+// Begin generated host types from bindings/host/types.json
 const SCALARS: [(&str, &str, &str, &str); 11] = [
     (
         "point2d",
@@ -70,6 +71,7 @@ const SCALARS: [(&str, &str, &str, &str); 11] = [
         "dev.xrack.platform.XRackColor",
     ),
 ];
+// End generated host types
 
 fn swift_value_case(ty: &str) -> &str {
     match ty {
@@ -180,6 +182,8 @@ impl Generator<'_> {
             "XRackValue",
             "XRackComponent",
             "XRackPropertyChanges",
+            "XRackProperty",
+            "XRackMutableProperty",
             "XRackColor",
             "XRackColorScheme",
             "XRackLength",
@@ -331,6 +335,12 @@ impl Generator<'_> {
             let decoded = self.decode(ty, &read)?;
             let observed = self.decode(ty, "sample")?;
             let encoded = self.encode(ty, "value")?;
+            let binding = if writable {
+                "XRackMutableProperty"
+            } else {
+                "XRackProperty"
+            };
+            let bind = if writable { "bindMutable" } else { "bind" };
             if swift {
                 self.line(
                     2,
@@ -348,6 +358,17 @@ impl Generator<'_> {
                 self.line(2, "}");
                 self.line(2, format!("public func watch{name}(emitInitial: Swift.Bool = true) -> XRackPropertyChanges<{native}> {{"));
                 self.line(3, format!("component.watch({key:?}, emitInitial: emitInitial) {{ sample in try {observed} }}"));
+                self.line(2, "}");
+                let encode = if writable {
+                    format!(", encode: {{ value in {encoded} }}")
+                } else {
+                    String::new()
+                };
+                self.line(
+                    2,
+                    format!("public func bind{name}() throws -> {binding}<{native}> {{"),
+                );
+                self.line(3, format!("try component.{bind}({key:?}, decode: {{ sample in try {observed} }}{encode})"));
                 self.line(2, "}");
                 if writable {
                     self.line(2, format!("public func set{name}(_ value: {native}) throws {{ try component.set({key:?}, to: {encoded}) }}"));
@@ -367,6 +388,20 @@ impl Generator<'_> {
                     format!(
                         "currentView().watch({key:?}, emitInitial).map {{ sample -> {observed} }}"
                     ),
+                );
+                // Compose keys its effect by this stable per-instance handle.
+                let encode = if writable {
+                    format!(", encode = {{ value -> {encoded} }}")
+                } else {
+                    String::new()
+                };
+                let property = format!("dev.xrack.platform.{binding}<{native}>");
+                self.line(2, format!("private val __property{name}: {property} by kotlin.lazy(kotlin.LazyThreadSafetyMode.NONE) {{"));
+                self.line(3, format!("currentView().{bind}<{native}>({key:?}, decode = {{ sample -> {observed} }}{encode})"));
+                self.line(2, "}");
+                self.line(
+                    2,
+                    format!("public fun bind{name}(): {property} = __property{name}"),
                 );
                 if writable {
                     self.line(2, format!("public fun set{name}(value: {native}) {{ currentView().setValue({key:?}, {encoded}) }}"));

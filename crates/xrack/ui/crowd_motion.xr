@@ -29,29 +29,12 @@ export component PlanarCrowdPlanner inherits Rectangle {
     }
 
     public pure function turn(velocity: vector3d, angle: float) -> vector3d {
-        let theta = Math.to-radians(angle);
-        let cosine = Math.cos(theta);
-        let sine = Math.sin(theta);
-        Vector3D.new(velocity.x * cosine - velocity.z * sine, 0,
-            velocity.x * sine + velocity.z * cosine)
+        Native.turn(velocity, angle)
     }
 
     public pure function separated(actor: PlanarCrowdActor, velocity: vector3d, peer: PlanarCrowdActor,
         peer-velocity: vector3d, seconds: float) -> bool {
-        let first = actor.position;
-        let second = peer.position;
-        let x = first.x - second.x;
-        let z = first.z - second.z;
-        let vx = velocity.x - peer-velocity.x;
-        let vz = velocity.z - peer-velocity.z;
-        let relative-speed = Math.hypot(vx, vz);
-        let closest-time = relative-speed > 0
-            ? Math.clamp(-(x * (vx / relative-speed) + z * (vz / relative-speed)) / relative-speed, 0, seconds) : 0;
-        let radii = actor.radius + peer.radius;
-        let vertical = radii + (actor.segment-height + peer.segment-height) / 2;
-        let limit = Math.min(Math.hypot(x, z), radii + root.margin);
-        Math.abs(first.y - second.y) >= vertical
-            || Math.is-finite(relative-speed) && Math.hypot(x + vx * closest-time, z + vz * closest-time) >= limit * 0.999999999999
+        Native.separated(actor, velocity, peer, peer-velocity, seconds, root.margin)
     }
 
     public function test-course(actors: [PlanarCrowdActor], actor: PlanarCrowdActor, index: int,

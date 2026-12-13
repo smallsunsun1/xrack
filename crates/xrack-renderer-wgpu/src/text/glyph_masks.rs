@@ -108,6 +108,18 @@ pub(crate) fn subpixel_phase(fract: f32) -> i8 {
     ((fract.abs() / 0.1 + 0.5).trunc() * 0.1 * 10.0).copysign(fract) as i8
 }
 
+// The outline is measured before applying the signed subpixel offset.
+// Reserve the outer column on the shifted side, including for clip tests.
+fn mask_extent(bounds: super::GlyphExtents, phase: i8) -> [f32; 4] {
+    let mut edges = bounds.padded_edges();
+    if phase < 0 {
+        edges[0] -= 1.0;
+    } else if phase > 0 {
+        edges[2] += 1.0;
+    }
+    edges
+}
+
 fn mask_phase(index: usize) -> i8 {
     let phase = (index % SUBPIXEL_PHASES) as i8;
     if index < POSITIVE_SLOTS {
@@ -628,7 +640,7 @@ impl Page {
         };
         let Some(extent) = outline
             .atlas_extents(crate::text::atlas_size_range(self.size, self.scale))
-            .map(crate::text::GlyphExtents::padded_edges)
+            .map(|bounds| mask_extent(bounds, phase))
         else {
             return false;
         };
@@ -886,9 +898,10 @@ impl MaskBatch<'_> {
                 self.empty_glyph = Some((font, glyph));
                 return true;
             }
+            let phase = mask_phase(index);
             let Some(extent) = outline
                 .atlas_extents(crate::text::atlas_size_range(self.size, self.scale))
-                .map(crate::text::GlyphExtents::padded_edges)
+                .map(|bounds| mask_extent(bounds, phase))
             else {
                 return false;
             };
@@ -910,7 +923,7 @@ impl MaskBatch<'_> {
                 self.page = Some(page.index);
                 page
             };
-            if !page.schedule_extent(self.texture, index, glyph, mask_phase(index), extent) {
+            if !page.schedule_extent(self.texture, index, glyph, phase, extent) {
                 return false;
             }
             *self.pending += 1;

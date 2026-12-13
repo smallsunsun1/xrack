@@ -98,7 +98,7 @@ jobs:
         run: |
           bazel test --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false \
             --remote_download_outputs=toplevel \
-            //bindings/python:binding_test //bindings/python:wheel_test //bindings/python:wheel.dist
+            //tests:ci_python //bindings/python:wheel.dist
           bazel_bin="$(bazel info --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false bazel-bin | tr -d '\r')"
           printf 'path=%s/bindings/python/wheel_dist/*.whl\n' "$bazel_bin" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

@@ -8,6 +8,7 @@
 
 | 场景 | 入口 | 验收条件 |
 | --- | --- | --- |
+| Compose 和 SwiftUI 双向绑定 | `//bindings/mobile/consumer:composition_host_parity_test`、Android `embedded_android_ui_test --test_arg=--compose-bindings`、iOS `make_ios_consumer.py --swiftui-bindings` | 原生和 XRack 分别递增一次，双方都显示 2，派生属性显示 4。两侧都可切换全局收藏。原生写入后同一轮撤回，两边仍显示 2。替换组件后计数和收藏恢复新实例默认值。 |
 | 异步订阅 | Android `embedded_android_ui_test --test_arg=--record-models`、iOS `RecordModelsUITests` | 两个订阅者独立读取，取消其中一个后另一个仍能收到更新。暂停消费时只保留最新值。窗口列表和全局计数共同驱动 Stream 标签，整表替换后显示 Fresh row 和 2 saved。页面重开或释放后旧订阅结束。 |
 | 属性订阅 | `//crates/xrack-runtime:property_test`、`//bindings:parity_test`、Android 和 iOS 的订单模型示例 | 首次显示第一行。内容相同的列表替换不通知。连续插入、移动、修改、删除只通知一次，列表整表替换后继续通知。关闭连接或重新打开组件后，已排队的通知失效。 |
 | 原生宿主访问全局对象 | `//bindings:parity_test`、`//bindings/mobile/consumer:embedded_parity_test`、Android `embedded_android_ui_test --test_arg=--record-models`、iOS `make_ios_consumer.py --record-models` | 窗口和全局对象的同名属性相互独立。恢复深色模式、闰日、时间和订单后，点击 Pin order，确认原生回调和信号更新列表、行键和主题。旧 Android 句柄不能写入新组件。 |

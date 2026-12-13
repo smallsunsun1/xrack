@@ -49,7 +49,7 @@ def package(
         "-module-cache-path",
         str(staging / "cache"),
     ]
-    sources = ROOT.parents[1] / "bindings/mobile/swift/Sources/XRackMobile"
+    sources = ROOT.parents[1] / "platforms/ios"
     library = staging / "libXRackMobile.a"
     subprocess.run(
         [
@@ -61,7 +61,11 @@ def package(
             staging / "XRackMobile.swiftmodule",
             "-emit-library",
             "-static",
-            *sorted(sources.glob("*.swift")),
+            *sorted(
+                file
+                for file in sources.glob("*/*.swift")
+                if file.parent.name != "share"
+            ),
             "-o",
             library,
         ],

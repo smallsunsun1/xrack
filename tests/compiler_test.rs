@@ -119,6 +119,10 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
     let swift = fs::read_to_string(output.join("XRackUI.swift"))?;
     assert!(swift.contains("public func globalPreferences() -> Preferences"));
     assert!(swift.contains("func observeTotal(emitInitial: Swift.Bool = true"));
+    assert!(swift.contains("func bindTotal() throws -> XRackProperty<Swift.Int64>"));
+    assert!(swift.contains("func bindRecent() throws -> XRackMutableProperty<[XRackUI.Entry]>"));
+    assert!(swift.contains("func bindCount() throws -> XRackProperty<Swift.Int64>"));
+    assert!(!swift.contains("func bindSecret("));
     assert!(swift.contains(
         "func watchTotal(emitInitial: Swift.Bool = true) -> XRackPropertyChanges<Swift.Int64>"
     ));
@@ -160,6 +164,10 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
     let source = fs::read_to_string(output.join("XRackUI.kt"))?;
     assert!(source.contains("public fun globalPreferences(): Preferences"));
     assert!(source.contains("fun observeTotal(emitInitial: kotlin.Boolean = true"));
+    assert!(source.contains("fun bindTotal(): dev.xrack.platform.XRackProperty<kotlin.Long>"));
+    assert!(source.contains("fun bindRecent(): dev.xrack.platform.XRackMutableProperty<kotlin.collections.List<XRackUI.Entry>>"));
+    assert!(source.contains("fun bindCount(): dev.xrack.platform.XRackProperty<kotlin.Long>"));
+    assert!(!source.contains("fun bindSecret("));
     assert!(source.contains("fun watchTotal(emitInitial: kotlin.Boolean = true): kotlinx.coroutines.flow.Flow<kotlin.Long>"));
     assert!(source.contains("fun watchVisibleRows(") && source.contains("fun watchRecent("));
     assert!(
@@ -16144,4 +16152,83 @@ fn physics_drive_batches_require_typed_targets_and_effectful_calls() -> Result<(
         .ok_or("accepted pure call")?;
     assert!(err.contains("impure"), "{err}");
     Ok(())
+}
+
+#[test]
+fn selected_aot_groups_keep_dependencies_and_isolate_unrelated_changes() {
+    fn emit(caption: &str, roots: &[&str]) -> String {
+        let source = format!(
+            r#"
+            component Body inherits Rectangle {{ Text {{ text <- "shared"; }} }}
+            export component First inherits Window {{ Body {{}} }}
+            export component Second inherits Window {{ Body {{}} }}
+            export component Unrelated inherits Window {{ Text {{ text <- "{caption}"; }} }}
+        "#
+        );
+        let mut doc = parse(&source).unwrap();
+        xrack_compiler::select_components(&mut doc, roots).unwrap();
+        xrack_compiler::generate_document(&doc, "groups.xr", None)
+            .unwrap()
+            .to_string()
+    }
+    let group = emit("before", &["First", "Second"]);
+    assert!(
+        group.contains("struct Body ")
+            && group.contains("struct First ")
+            && group.contains("struct Second ")
+    );
+    assert!(!group.contains("struct Unrelated "));
+    assert_eq!(group, emit("after", &["Second", "First"]));
+    assert_ne!(
+        emit("before", &["Unrelated"]),
+        emit("after", &["Unrelated"])
+    );
+    let mut doc = parse("component Hidden inherits Rectangle {}").unwrap();
+    assert!(xrack_compiler::select_components(&mut doc, &["Hidden"]).is_err());
+    assert!(xrack_compiler::select_components(&mut doc, &["Unknown"]).is_err());
+}
+
+#[test]
+fn leaf_components_do_not_emit_unused_table_routes() {
+    let simple = compile(
+        "export component Tiny inherits Window { Text { text: \"ok\"; } }",
+        "tiny.xr",
+    )
+    .unwrap();
+    let code = simple.rust.to_string();
+    for method in [
+        "__copy_table_path",
+        "__table_paste_stamp",
+        "__replay_table_edit",
+        "route_table_query",
+    ] {
+        assert!(!code.contains(method), "unused {method}");
+    }
+}
+
+#[test]
+fn projections_are_selected_by_the_receiver_declaration() {
+    use xrack_compiler::ast::Type;
+    let accepts = |kind, name: &str, ty: &Type| {
+        let id = xrack_compiler::ir::builtin_schema::named(kind)
+            .unwrap()
+            .property(name)
+            .unwrap()
+            .id;
+        xrack_compiler::ir::builtin_schema::accepts_projection(
+            mlir::ItemKind::from_name(kind).unwrap(),
+            id,
+            false,
+            ty,
+        )
+    };
+    let record = Type::Record("Settings".into());
+    let list = Type::RecordList("Lights".into());
+    assert!(accepts("SceneView3D", "lights", &list));
+    assert!(!accepts("SceneView3D", "lights", &record));
+    assert!(accepts("SceneView3D", "model", &Type::SceneModel3D));
+    assert!(!accepts("ComboBox", "model", &Type::SceneModel3D));
+    assert!(!accepts("SceneView3D", "width", &record));
+    assert!(accepts("Model3D", "material", &Type::MeshMaterial3D));
+    assert!(!accepts("Model3D", "material-slots", &Type::MeshMaterial3D));
 }

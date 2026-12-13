@@ -19,7 +19,7 @@ const ANGULAR_AXES: [LockedAxes; 3] = [
 ];
 
 /// Motion of a dynamic body in a particular world.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PhysicsBodyMotion3D {
     pub body: i64,
     pub position: Point3D,

@@ -84,29 +84,6 @@ export struct CanvasCommand {
     viewport-write-owner: string,
 }
 
-global CanvasPathEncoding {
-    pure function coordinate(value: length) -> string {
-        let number = value / 1px;
-        // Large binary64 integers can have a shorter round-trip spelling
-        // that is a different decimal coordinate.
-        if Math.abs(number) >= 4503599627370496 {
-            Strings.format("{:.0}", number)
-        } else {
-            Strings.format("{}", number)
-        }
-    }
-
-    pure function quadratic-corner(cx: length, cy: length, x: length, y: length) -> string {
-        Strings.format(" q {} {} {} {}", root.coordinate(cx), root.coordinate(cy),
-            root.coordinate(x), root.coordinate(y))
-    }
-
-    pure function rounded-corner(rx: length, ry: length, x: length, y: length) -> string {
-        Strings.format(" a {} {} 0 0 1 {} {}", rx / 1px, ry / 1px,
-            root.coordinate(x), root.coordinate(y))
-    }
-}
-
 export global Canvas2D {
     private property <CanvasCommand> defaults;
     private property <CanvasPaint> default-paint;
@@ -326,42 +303,12 @@ export global Canvas2D {
     }
 
     pure function rectangle-path(command: CanvasCommand) -> string {
-        let w = Math.abs(command.width);
-        let h = Math.abs(command.height);
-        let left = Math.min(command.width, 0px);
-        let top = Math.min(command.height, 0px);
-        let r = Math.clamp(command.radius, 0px, Math.min(w, h) / 2);
-        let move = root.move-to(command.x, command.y);
-        let origin = left == 0px && top == 0px ? move : move + Strings.format(" m {} {}",
-            CanvasPathEncoding.coordinate(left), CanvasPathEncoding.coordinate(top));
-        let horizontal-span = w - 2 * r;
-        let vertical-span = h - 2 * r;
-        if r <= 0px {
-            origin + Strings.format(" h {} v {} h {} Z",
-                CanvasPathEncoding.coordinate(w), CanvasPathEncoding.coordinate(h),
-                CanvasPathEncoding.coordinate(-w))
-        } else {
-            origin + Strings.format(" m {} 0 h {}", CanvasPathEncoding.coordinate(r),
-                CanvasPathEncoding.coordinate(horizontal-span))
-                + CanvasPathEncoding.quadratic-corner(r, 0px, r, r)
-                + Strings.format(" v {}", CanvasPathEncoding.coordinate(vertical-span))
-                + CanvasPathEncoding.quadratic-corner(0px, r, -r, r)
-                + Strings.format(" h {}", CanvasPathEncoding.coordinate(-horizontal-span))
-                + CanvasPathEncoding.quadratic-corner(-r, 0px, -r, -r)
-                + Strings.format(" v {}", CanvasPathEncoding.coordinate(-vertical-span))
-                + CanvasPathEncoding.quadratic-corner(0px, -r, r, -r) + root.close-path()
-        }
+        Native.rounded-path(command.x, command.y, command.width, command.height, command.radius, command.radius, false)
     }
 
     pure function outline(command: CanvasCommand) -> string {
         if command.shape == CanvasShape::Ellipse {
-            command.width > 0px && command.height > 0px
-                ? root.move-to(command.x, command.y)
-                    + Strings.format(" m 0 {} a {} {} 0 1 0 {} 0 a {} {} 0 1 0 {} 0 Z",
-                        CanvasPathEncoding.coordinate(command.height / 2),
-                        command.width / 2px, command.height / 2px, CanvasPathEncoding.coordinate(command.width),
-                        command.width / 2px, command.height / 2px, CanvasPathEncoding.coordinate(-command.width))
-                : ""
+            Native.ellipse-path(command.x, command.y, command.width, command.height)
         } else if command.shape == CanvasShape::Line {
             root.move-to(command.x, command.y) + root.line-to(command.end-x, command.end-y)
         } else if command.shape == CanvasShape::Rectangle { root.rectangle-path(command) }
@@ -377,47 +324,24 @@ export global Canvas2D {
     }
 
     pure function intersect-clip(first: CanvasClip, second: CanvasClip) -> CanvasClip {
-        let x = Math.max(first.x, second.x);
-        let y = Math.max(first.y, second.y);
-        let right = Math.min(first.x + first.width, second.x + second.width);
-        let bottom = Math.min(first.y + first.height, second.y + second.height);
-        if !first.enabled { second }
-        else if !second.enabled { first }
-        else { CanvasClip { enabled: true, x: x, y: y, width: Math.max(0px, right - x), height: Math.max(0px, bottom - y) } }
+        Native.clip(first, second, false, first)
     }
 
     pure function union-clip(first: CanvasClip, second: CanvasClip) -> CanvasClip {
-        let x = Math.min(first.x, second.x);
-        let y = Math.min(first.y, second.y);
-        let right = Math.max(first.x + first.width, second.x + second.width);
-        let bottom = Math.max(first.y + first.height, second.y + second.height);
-        if !first.enabled { second }
-        else if !second.enabled { first }
-        else { CanvasClip { enabled: true, x: x, y: y, width: right - x, height: bottom - y } }
+        Native.clip(first, second, true, first)
     }
 
-    pure function move-to(x: length, y: length) -> string {
-        Strings.format(" M {} {}", CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
-    }
-
-    pure function line-to(x: length, y: length) -> string {
-        Strings.format(" L {} {}", CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
-    }
+    pure function move-to(x: length, y: length) -> string { Native.move-to(x, y) }
+    pure function line-to(x: length, y: length) -> string { Native.line-to(x, y) }
 
     pure function quadratic-to(cx: length, cy: length, x: length, y: length) -> string {
-        Strings.format(" Q {} {} {} {}", CanvasPathEncoding.coordinate(cx), CanvasPathEncoding.coordinate(cy),
-            CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
+        Native.quadratic(cx, cy, x, y)
     }
-
     pure function bezier-to(ax: length, ay: length, bx: length, by: length, x: length, y: length) -> string {
-        Strings.format(" C {} {} {} {} {} {}", CanvasPathEncoding.coordinate(ax), CanvasPathEncoding.coordinate(ay),
-            CanvasPathEncoding.coordinate(bx), CanvasPathEncoding.coordinate(by),
-            CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
+        Native.cubic(ax, ay, bx, by, x, y)
     }
-
     pure function arc-to(rx: length, ry: length, angle: float, large: bool, clockwise: bool, x: length, y: length) -> string {
-        Strings.format(" A {} {} {} {} {} {} {}", Math.abs(rx) / 1px, Math.abs(ry) / 1px, angle,
-            large ? 1 : 0, clockwise ? 1 : 0, CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
+        Native.arc-to(rx, ry, angle, large, clockwise, x, y)
     }
 
     pure function arc(x: length, y: length, radius: length, start: float, end: float, clockwise: bool) -> string {
@@ -433,33 +357,11 @@ export global Canvas2D {
     }
 
     pure function rect-path(x: length, y: length, width: length, height: length) -> string {
-        root.move-to(x, y) + Strings.format(" h {} v {} h {} Z",
-            CanvasPathEncoding.coordinate(width), CanvasPathEncoding.coordinate(height),
-            CanvasPathEncoding.coordinate(-width))
+        Native.rect-path(x, y, width, height)
     }
 
     pure function rounded-rect-path(x: length, y: length, width: length, height: length, radius-x: length, radius-y: length) -> string {
-        let wide = Math.abs(width);
-        let tall = Math.abs(height);
-        let rx = Math.clamp(radius-x, 0px, wide / 2);
-        let ry = Math.clamp(radius-y, 0px, tall / 2);
-        let horizontal-span = wide - 2 * rx;
-        let vertical-span = tall - 2 * ry;
-        if rx == 0px || ry == 0px { root.rect-path(x, y, width, height) }
-        else {
-            root.move-to(x, y)
-                + Strings.format(" m {} {} m {} 0 h {}",
-                    CanvasPathEncoding.coordinate(Math.min(0px, width)),
-                    CanvasPathEncoding.coordinate(Math.min(0px, height)),
-                    CanvasPathEncoding.coordinate(rx), CanvasPathEncoding.coordinate(horizontal-span))
-                + CanvasPathEncoding.rounded-corner(rx, ry, rx, ry)
-                + Strings.format(" v {}", CanvasPathEncoding.coordinate(vertical-span))
-                + CanvasPathEncoding.rounded-corner(rx, ry, -rx, ry)
-                + Strings.format(" h {}", CanvasPathEncoding.coordinate(-horizontal-span))
-                + CanvasPathEncoding.rounded-corner(rx, ry, -rx, -ry)
-                + Strings.format(" v {}", CanvasPathEncoding.coordinate(-vertical-span))
-                + CanvasPathEncoding.rounded-corner(rx, ry, rx, -ry) + root.close-path()
-        }
+        Native.rounded-path(x, y, width, height, radius-x, radius-y, true)
     }
 
     pure function stroke-rect(x: length, y: length, width: length, height: length, stroke: brush, stroke-width: length) -> CanvasCommand {

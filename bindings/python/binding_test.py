@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import xrack
@@ -1430,6 +1431,7 @@ class BindingTest(unittest.TestCase):
                 ];
                 out property <scenemodel3d> scene <- Scene3D.prepare(root.actors, root.world);
                 out property <meshnode3d> mount <- Scene3D.scene-node(root.scene, "rig", "/Anchor");
+                in-out property <meshnode3d> saved;
                 callback install();
                 install() => {
                     Physics3D.sync-bodies(root.world, [
@@ -1466,6 +1468,15 @@ class BindingTest(unittest.TestCase):
             self.assertTrue(node.valid and node.has_camera and not node.has_mesh)
             self.assertEqual(node.origin, xrack.Point3D(5, -1, 4))
             self.assertEqual(ui.get("mount"), node)
+            ui.set("saved", ui.get("mount"))
+            snapshot: xrack.MeshNode3D = ui.get("saved")
+            ui.set("saved", xrack.MeshNode3D())
+            # Only the frozen node crosses threads. The UI stays on its owner.
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                identity = executor.submit(lambda: (snapshot.name, snapshot.path)).result()
+            self.assertEqual(identity, (node.name, node.path))
+            self.assertEqual(snapshot, node)
+            self.assertFalse(ui.get("saved").valid)
             self.assertEqual(
                 after.map_position("attachment", "", xrack.Point3D(0, 0, 0)),
                 xrack.Point3D(7, -1, 4),

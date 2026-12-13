@@ -158,6 +158,8 @@ def check_aar(path: Path) -> None:
                 "XRackStateWriteOutcome",
                 "XRackSurfaceView",
                 "XRackSurfaceView$Global",
+                "XRackProperty",
+                "XRackMutableProperty",
                 "XRackRowKey",
                 "XRackReadOnlyRecordModel",
                 "XRackMutableRecordModel",
@@ -165,6 +167,10 @@ def check_aar(path: Path) -> None:
                 "XRackVoicePlayback",
                 "XRackVoiceRecorder",
                 "XRackVoiceNative",
+                "XRackServices",
+                "XRackFrameProfiler",
+                "XRackDeliveryInbox",
+                "XRackVoiceJitterBuffer",
                 "XRackAudioFocus",
                 "XRackColor",
                 "XRackLength",
@@ -352,10 +358,7 @@ def package_android(
         if android_sources is not None:
             sources = io.BytesIO()
             with ZipFile(sources, "w", ZIP_DEFLATED) as jar:
-                for path in sorted(android_sources.rglob("*.kt")):
-                    include_file(
-                        jar, path, path.relative_to(android_sources).as_posix()
-                    )
+                include_android_sources(jar, android_sources)
             archive.writestr(zip_entry(module + "-sources.jar"), sources.getvalue())
             javadoc = io.BytesIO()
             with ZipFile(javadoc, "w", ZIP_DEFLATED) as jar:
@@ -365,6 +368,22 @@ def package_android(
                 )
             archive.writestr(zip_entry(module + "-javadoc.jar"), javadoc.getvalue())
         add_notices(archive, license_paths, notices)
+
+
+def include_android_sources(archive: ZipFile, root: Path) -> None:
+    """Keep Maven source paths aligned with JVM packages and Gradle's Compose opt-in."""
+    for source in sorted(root.rglob("*.kt")):
+        if "firebase" in source.relative_to(root).parts:
+            continue
+        package = re.search(
+            r"(?m)^package ([\w.]+)\s*$", source.read_text(encoding="utf-8")
+        )
+        if not package or not package[1].startswith("dev.xrack.platform"):
+            raise ValueError(f"Missing Android SDK package in {source}")
+        member = f"{package[1].replace('.', '/')}/{source.name}"
+        if member in archive.namelist():
+            raise ValueError(f"Duplicate Kotlin SDK source {member}")
+        include_file(archive, source, member)
 
 
 def swift_manifest(framework: str | None = None, compiler: str | None = None) -> str:
@@ -490,13 +509,18 @@ def package_ios(
 
 def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None:
     archive.writestr(zip_entry("Package.swift"), manifest)
-    root = INPUTS / "swift"
-    for directory in ("Sources", "Plugins") if plugin else ("Sources",):
-        sources = sorted((root / directory).rglob("*.swift"))
-        if not sources:
-            raise ValueError(f"No Swift files found in {root / directory}")
-        for source in sources:
-            include_file(archive, source, source.relative_to(root).as_posix())
+    root = INPUTS.parents[1] / "platforms/ios"
+    for source in sorted(root.glob("*/*.swift")):
+        module = "XRackShareInbox" if source.parent.name == "share" else "XRackMobile"
+        member = f"Sources/{module}/{source.name}"
+        if member in archive.namelist():
+            raise ValueError(f"Duplicate Swift SDK source {member}")
+        include_file(archive, source, member)
+    if "Sources/XRackMobile/XRackMobile.swift" not in archive.namelist():
+        raise ValueError(f"Missing Swift SDK in {root}")
+    if plugin:
+        relative = "Plugins/XRackCompile/XRackCompile.swift"
+        include_file(archive, INPUTS / "swift" / relative, relative)
 
 
 def sha256(path: Path) -> str:

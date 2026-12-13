@@ -4,13 +4,19 @@ use pyo3::{exceptions::PyValueError, types::PyBytes};
 use std::path::PathBuf;
 use xrack_runtime as rt;
 
-owned_value!(MeshNode3D, rt::MeshNode3D);
+owned_value!(MeshNode3D, std::sync::Arc<rt::MeshNode3D>);
+
+impl From<rt::MeshNode3D> for MeshNode3D {
+    fn from(value: rt::MeshNode3D) -> Self {
+        Self(value.into())
+    }
+}
 
 #[pymethods]
 impl MeshNode3D {
     #[new]
     fn new() -> Self {
-        Self(rt::MeshNode3D::default())
+        Self(Default::default())
     }
 
     #[getter]
@@ -383,7 +389,7 @@ impl MeshAsset3D {
         self.0
             .mesh_nodes(kind)
             .into_iter()
-            .map(MeshNode3D)
+            .map(MeshNode3D::from)
             .collect()
     }
 

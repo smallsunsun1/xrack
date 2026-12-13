@@ -61,8 +61,12 @@ const COMMANDS: &[&str] = &[
     "save7",
     "save8",
     "save9",
+    "n",
+    "home",
+    "wheel",
+    "pan",
 ];
-const HELLO: &[u8; 4] = b"IW02";
+const HELLO: &[u8; 4] = b"IW03";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {

@@ -650,6 +650,11 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "binding_card_aot",
+    src = "//bindings/mobile:verification/android-compose/src/main/xr/main.xr",
+)
+
+xr_ui_library(
     name = "consumer_live",
     src = "consumer.xr",
     mobile_live = True,
@@ -697,9 +702,11 @@ rust_test(
     compile_data = [
         "composition_host.xr",
         "consumer.xr",
+        "//bindings/mobile:verification/android-compose/src/main/xr/main.xr",
     ],
     edition = "2024",
     deps = [
+        ":binding_card_aot",
         ":composition_host_aot",
         ":consumer_aot",
         "//crates/xrack-compiler:xrack_compiler",

@@ -1,75 +1,17 @@
 load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
-exports_files(
-    [
-        "ios/SceneInfo.plist",
-        "ios/start.c",
-    ],
+alias(
+    name = "ios/SceneInfo.plist",
+    actual = "//platforms/ios:host/SceneInfo.plist",
     visibility = ["//visibility:public"],
 )
 
-cc_library(
-    name = "ios_authorization_frameworks",
-    linkopts = [
-        "-Wl,-needed_framework,AVFoundation",
-        "-Wl,-needed_framework,Contacts",
-        "-Wl,-needed_framework,ContactsUI",
-        "-Wl,-needed_framework,CoreLocation",
-        "-Wl,-needed_framework,CoreMotion",
-        "-Wl,-needed_framework,LocalAuthentication",
-        "-Wl,-needed_framework,Security",
-        "-Wl,-needed_framework,UserNotifications",
-        "-Wl,-needed_framework,Vision",
-    ],
-    target_compatible_with = ["@platforms//os:ios"],
-)
-
-objc_library(
-    name = "ios_barcode_scanner",
-    srcs = ["ios/barcode_scan.m"],
-    linkopts = ["-Wl,-needed_framework,UIKit"],
-    target_compatible_with = ["@platforms//os:ios"],
-)
-
-objc_library(
-    name = "ios_date_time_picker",
-    srcs = ["ios/date_time_picker.m"],
-    linkopts = ["-Wl,-needed_framework,UIKit"],
-    target_compatible_with = ["@platforms//os:ios"],
-)
-
-objc_library(
-    name = "ios_calendar_editor",
-    srcs = ["ios/calendar_editor.m"],
-    linkopts = ["-Wl,-needed_framework,EventKit", "-Wl,-needed_framework,EventKitUI"],
-    target_compatible_with = ["@platforms//os:ios"],
-    deps = ["//bindings/cpp:headers"],
-)
-
-objc_library(
-    name = "ios_downloads",
-    srcs = ["ios/downloads.m"],
-    target_compatible_with = ["@platforms//os:ios"],
-    deps = ["//bindings/cpp:headers"],
-)
-
-objc_library(
-    name = "ios_pdf_printing",
-    srcs = ["ios/pdf_printing.m"],
-    target_compatible_with = ["@platforms//os:ios"],
-    deps = ["//bindings/cpp:headers"],
-)
-
-objc_library(
-    name = "ios_document_preview",
-    srcs = ["ios/document_preview.m"],
-    linkopts = ["-Wl,-needed_framework,QuickLook"],
-    target_compatible_with = ["@platforms//os:ios"],
-    deps = ["//bindings/cpp:headers"],
+alias(
+    name = "ios/start.c",
+    actual = "//platforms/ios:host/start.c",
+    visibility = ["//visibility:public"],
 )
 
 rust_library(
@@ -91,13 +33,13 @@ rust_library(
     edition = "2024",
     link_deps = select({
         "@platforms//os:ios": [
-            ":ios_authorization_frameworks",
-            ":ios_barcode_scanner",
-            ":ios_calendar_editor",
-            ":ios_date_time_picker",
-            ":ios_document_preview",
-            ":ios_downloads",
-            ":ios_pdf_printing",
+            "//platforms/ios:ios_authorization_frameworks",
+            "//platforms/ios:ios_barcode_scanner",
+            "//platforms/ios:ios_calendar_editor",
+            "//platforms/ios:ios_date_time_picker",
+            "//platforms/ios:ios_document_preview",
+            "//platforms/ios:ios_downloads",
+            "//platforms/ios:ios_pdf_printing",
         ],
         "//conditions:default": [],
     }),

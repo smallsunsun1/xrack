@@ -12,7 +12,6 @@ rust_library(
     edition = "2024",
     version = "0.13.0",
     visibility = ["//visibility:public"],
-    deps = ["//crates/xrack-syntax:xrack_syntax"],
 )
 
 rust_test(

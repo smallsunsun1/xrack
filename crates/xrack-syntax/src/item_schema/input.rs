@@ -51,7 +51,7 @@ builtin_item!(
         "input-type": InputType => Binding,
         "maximum-value": Float => Binding,
         "minimum-value": Float => Binding,
-        "model": StringList => Binding with ChoiceModel,
+        "model": StringList => Binding with ChoiceModel via Combo,
         "password-character": String => Binding,
         "password-mask-delay": Int => Binding,
         "popup-open": Bool => ReadOnly,

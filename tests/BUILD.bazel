@@ -1,5 +1,6 @@
+load(":ci_suites.bzl", "xrack_test_suites")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
+load("//bazel:xrack.bzl", "xr_ui_groups", "xr_ui_library", "xr_ui_test")
 
 rust_library(
     name = "gpu_readback",
@@ -721,9 +722,13 @@ rust_test(
     ],
 )
 
-xr_ui_library(
-    name = "table_workload_ui",
+xr_ui_groups(
+    name = "table_workload",
     src = "table_workload.xr",
+    groups = {
+        "ui": ["TableWorkload"],
+        "probes": ["TraceTable", "PropertyEffectProbe"],
+    },
 )
 
 rust_test(
@@ -737,6 +742,7 @@ rust_test(
     crate_root = "ui_scenario_test.rs",
     edition = "2024",
     deps = [
+        ":table_workload_probes",
         ":table_workload_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
@@ -1827,3 +1833,5 @@ rust_test(
     tags = ["local", "manual"],
     deps = ["//crates/xrack-runtime:xrack_runtime"],
 )
+
+xrack_test_suites()

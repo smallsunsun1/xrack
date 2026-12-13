@@ -24,21 +24,7 @@ export global Chart3D {
 
 global ChartScale3D {
     pure function resolve(axis: ChartAxis3D, low: float, high: float) -> ChartAxis3D {
-        let categories = Model.count(axis.labels);
-        let explicit = Math.is-finite(axis.minimum) && Math.is-finite(axis.maximum)
-            && axis.maximum > axis.minimum && Math.is-finite(axis.maximum - axis.minimum);
-        let minimum = categories > 0 ? -0.5
-            : !Math.is-finite(low) || !Math.is-finite(high - low) ? -1
-            : high > low ? low : low - Math.max(0.5, Math.abs(low) * 0.05);
-        let maximum = categories > 0 ? categories - 0.5
-            : !Math.is-finite(high) || !Math.is-finite(high - low) ? 1
-            : high > low ? high : high + Math.max(0.5, Math.abs(high) * 0.05);
-        ChartAxis3D {
-            minimum: explicit ? axis.minimum : minimum,
-            maximum: explicit ? axis.maximum : maximum,
-            segments: axis.segments > 0 ? Math.min(12, axis.segments) : 4,
-            ..axis
-        }
+        Native.chart-axis(axis, low, high, axis)
     }
 
     pure function contains(axis: ChartAxis3D, value: float) -> bool {

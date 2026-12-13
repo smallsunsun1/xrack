@@ -495,7 +495,7 @@ fn sampled_node_inherits_parent_clip_transform_and_respects_step_keys() -> TestR
                     Value::String(selector.into())
                 ]
             )?,
-            Some(Value::MeshNode3D(node.clone())),
+            Some(Value::from(node.clone())),
         );
         assert_eq!(node.valid(), expected_x.is_some());
         if let Some(x) = expected_x {

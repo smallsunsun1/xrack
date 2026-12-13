@@ -47,6 +47,7 @@ xr_ui_library(
 _GAME_SOURCES = [
     "lib.rs",
     "battle.rs",
+    "frontier.rs",
     "link.rs",
     "orders.rs",
     "routing.rs",

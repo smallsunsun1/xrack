@@ -780,7 +780,7 @@ fn generate_with_resources(
     let with_appearance = module.operations().any(uses_system_appearance);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 121,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 122,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

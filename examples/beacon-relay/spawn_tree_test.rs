@@ -121,6 +121,36 @@ macro_rules! call {
 }
 
 #[test]
+fn native_pool_and_both_frontends_exchange_the_same_checkpoint() -> TestResult {
+    use xrack_runtime::world::{GameSpawnPool, GameSpawnSave};
+    let mut tree = Tree::open(4)?;
+    let archive = tree.save()?;
+    let mut saved = GameSpawnSave::decode("tree", &archive).ok_or("native decode")?;
+    let mut pool = GameSpawnPool::new();
+    assert!(pool.restore(&saved.pool));
+    let branch = pool.handle_at(1).ok_or("branch")?;
+    let prior = pool.local_pose(branch).ok_or("missing local pose")?;
+    assert!(pool.detach(branch));
+    assert!(pool.queue_release(branch));
+    saved.pool = pool.snapshot();
+    let edited = saved.encode("tree");
+    tree.restore(edited.clone(), true)?;
+    assert_eq!(tree.aot.get_links(), 2);
+    assert_eq!(tree.aot.get_queued(), 1);
+    assert_eq!(tree.save()?, edited);
+    assert_ne!(pool.local_pose(branch), Some(prior));
+    assert_eq!(pool.flush_releases(), 1);
+    call!(tree, "flush", invoke_flush(), 1);
+    assert_eq!(
+        GameSpawnSave::decode("tree", &tree.save()?)
+            .ok_or("decode after flush")?
+            .pool,
+        pool.snapshot()
+    );
+    Ok(())
+}
+
+#[test]
 fn world_and_local_edits_propagate_without_recreating_visual_rows() -> TestResult {
     let mut t = Tree::open(4)?;
     let keys = t.keys()?;

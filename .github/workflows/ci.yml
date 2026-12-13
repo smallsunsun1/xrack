@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "20 18 * * *"
   workflow_dispatch:
     inputs:
       package-vsix:
@@ -29,11 +31,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ inputs.source-sha || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || inputs.source-sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
   runtime:
+    if: github.event_name != 'schedule'
     name: Cargo runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -85,6 +88,7 @@ jobs:
           if-no-files-found: error
 
   compiler:
+    if: github.event_name != 'schedule'
     name: Bazel compiler (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # Cold LLVM builds need time for the release checks and cache upload on every runner.
@@ -172,39 +176,28 @@ jobs:
       - name: Test media playback, sound effects, and voice audio
         run: >-
           bazel test --config=media --lockfile_mode=update --nocache_test_results --keep_going
-          //crates/xrack-media:media_test //tests:media_player_test //tests:sound_effect_test
+          //tests:ci_media
           //examples/voice:voice
-      - name: Test language, runtime, and desktop behavior
-        # Bazel extension digests can differ between the local installation and hosted runners.
-        run: >-
-          bazel test --announce_rc --lockfile_mode=update
-          //tests:compiler_test //tests:mlir_pass_test //tests:expressions_test
-          //tests:mlir_filecheck_test //tests:mlir_lsp_test //tests:ui_log_test //tests:interpreter_parity_test
-          //tests:ui_scenario_test //tests:ui_interaction_test //tests:ui_replay_test
-          //tests:ui_motion_timeline_test
-          //tests:declarative_ui_cli_test //tests:declarative_ui_aot_test
-          //examples/charts:charts_test
-          //crates/xrack-interpreter:interpreter_test
-          //crates/xrack-preview:preview_test //crates/xrack-lsp:xrack_lsp_test
-          //mlir:operation_schema_test //crates/xrack-core:core_test
-          //crates/xrack-parser:parser_test //crates/xrack-runtime:property_test
-          //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test
-      - name: Test typed signals, game simulations and mobile scaffolding
-        if: matrix.os == 'ubuntu-24.04' && hashFiles('tests/signals.xr') != ''
+      - name: Check mobile voice on its supported hosts
+        if: runner.os != 'Windows'
+        run: bazel test --config=media --lockfile_mode=update //tests:ci_voice
+      - name: Check test inventory and compiler dependencies
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          python3 tools/ci/test_inventory.py
+          python3 tools/ci/check_boundaries.py
+          python3 tools/ci/host_types.py
+          python3 -m unittest discover -s tools/ci
+      - name: Test language, runtime and desktop behavior
+        run: bazel test --announce_rc --lockfile_mode=update //tests:ci_core //tests:ci_regression
+      - name: Test host contracts, game smoke tests and mobile scaffolding
+        if: matrix.os == 'ubuntu-24.04'
         run: >-
           bazel test --lockfile_mode=update --test_output=errors
-          //tests:signals_test //tests:slots_test //tests:dsl_features_test
-          //bindings/cpp:binding_test //crates/xrack-interpreter:live_inspect_test
-          //bindings:parity_test //bindings/mobile:saved_state_test //bindings/mobile:package_sdk_test
-          //examples/ironwood:asset_licenses_test
-          //examples/ironwood:simulation_test //examples/ironwood:interaction_test
-          //examples/ironwood:live_test
-          //examples/beacon-relay:game_world_test //examples/beacon-relay:game_spawning_test
-          //examples/beacon-relay:game_animation_test //examples/relay-outpost:game_animation_test
-          //examples/relay-outpost:game_defense_test //examples/relay-outpost:game_combat_test
-          //tools:mobile_starter_test //tools:profile_template_test //tools:mobile_live_test
-          //tools:profile_flow_test //bindings/mobile/consumer:live_types_test
-          //tools:new_mobile_app_test //bazel:mobile_runner_test //bazel:mobile_capabilities_test
+          //tests:ci_hosts //tests:ci_games_smoke //tests:ci_editor
+      - name: Run all remaining game groups on main
+        if: matrix.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
+        run: bazel test --lockfile_mode=update //tests:ci_games
       - name: Install software Vulkan for pixel regression tests
         if: matrix.os == 'ubuntu-24.04'
         run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
@@ -213,20 +206,39 @@ jobs:
         run: >-
           bazel test --lockfile_mode=update --nocache_test_results
           --test_env=WGPU_BACKEND=vulkan --test_env=XRACK_PEER_VERIFY_ONLY=1
-          //tests:canvas_clear_test //tests:transcript_layout_benchmark
-      - name: Measure headless table preparation on macOS
-        if: runner.os == 'macOS'
+          //tests:ci_pixels
+      - name: Test GPU drawing and window damage on software Vulkan
+        if: matrix.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
         run: >-
-          bazel test --lockfile_mode=update --nocache_test_results --test_output=all
-          --test_arg=headless_table_preparation_work_stays_bounded --test_arg=--exact --test_arg=--nocapture
-          //tests:ui_frame_benchmark
+          bazel test --lockfile_mode=update --test_output=errors
+          --test_env=WGPU_BACKEND=vulkan --local_test_jobs=1 //tests:ci_gpu
+      - name: Verify generated source sizes and headless update budgets
+        if: runner.os == 'macOS'
+        run: |
+          bazel build --lockfile_mode=update --profile="$RUNNER_TEMP/ui-profile.gz" --generate_json_trace_profile \
+            //crates/xrack-compiler:xrack_codegen_driver //crates/xrack-compiler:xrackc \
+            //tests:table_workload_ui //tests:table_workload_probes
+          bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
+            --test_arg=headless_table_preparation_work_stays_bounded --test_arg=table_batches_with_known_rows \
+            --test_arg=--exact --test_arg=--nocapture //tests:ui_frame_benchmark
+          bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
+            --test_arg=--nocapture //tests:item_property_benchmark
+          python3 tools/ci/performance.py --output "$RUNNER_TEMP/ui-performance.json" --profile "$RUNNER_TEMP/ui-profile.gz"
+      - name: Archive UI performance and build trace
+        if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ui-performance-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/ui-performance.json
+            ${{ runner.temp }}/ui-profile.gz
       - name: Check spatial scenes on a hardware GPU
         if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu
         run: >-
           bazel test --lockfile_mode=update --nocache_test_results --test_output=all
           --test_arg=--nocapture
           --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 --test_env=XRACK_SPATIAL_BENCHMARK=1
-          //tests:spatial_3d_test
+          //tests:ci_hardware
       - name: Run Clippy through Bazel
         run: bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //tests:ui_frame_benchmark
       - name: Run Clippy on the media backend
@@ -326,3 +338,36 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
+
+
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_BAZEL_ISOLATED: "false"
+      WGPU_BACKEND: vulkan
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - //tests:ci_examples //tests:ci_playthrough
+          - //tests:ci_scene3d
+          - //tests:ci_gpu_examples
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86
+        with:
+          bazelisk-cache: true
+          disk-cache: true
+          cache-save: false
+      - name: Install desktop libraries and software Vulkan
+        run: bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+      - name: Run scheduled suites
+        env:
+          SUITES: ${{ matrix.suite }}
+        run: |
+          bazel test --lockfile_mode=update --jobs=4 --keep_going --test_output=errors \
+            --test_env=WGPU_BACKEND --nocache_test_results --local_test_jobs=1 $SUITES

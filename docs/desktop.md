@@ -398,7 +398,7 @@ iOS, `IosPhotoSelection` is the same type of current name. `selection.thumbnail(
 
 `DesktopWindow::share_file(path).await` and `DesktopWindow::share_files(paths).await` hand over one or more existing absolute path files to the System Sharing Panel. The caller needs to keep the source file until the end. iOS returns `Ok(true)` after system activity has been completed, Android returns `Ok(true)` after the user selects the recipient application. Returns `Ok(false)` when closing the shared panel.
 
-Android uses the application cache copy and temporary read-only `content://` authorization. When the application still has cache space and the system authorization is valid, the receiving application can read copies after the selection has been closed. XRack has a shared copy that can be read for up to one day and is cleared of expired copies when new sharing is prepared. Bazel applies `//crates/xrack-platform-winit/android:activity` to merge the corresponding provider declaration.
+Android uses the application cache copy and temporary read-only `content://` authorization. When the application still has cache space and the system authorization is valid, the receiving application can read copies after the selection has been closed. XRack has a shared copy that can be read for up to one day and is cleared of expired copies when new sharing is prepared. Bazel applies `//platforms/android:activity` to merge the corresponding provider declaration.
 
 Both platforms can send notes and summaries to the same sharing panel using the Pocket Tasks **Notes → Share files**.
 

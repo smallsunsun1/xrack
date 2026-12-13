@@ -931,3 +931,100 @@ export component Playground inherits Window {
     assert!(ambiguous["views"]["scene"].is_null());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn world_runtime_completes_and_checks_renamed_save_records() {
+    let items = complete_at(
+        "component Demo inherits Window { public function save() -> [string] { WorldRuntime.pa|",
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "pack"),
+        "{items:?}"
+    );
+    let source =
+        "component Demo inherits Window { public function save() -> [string] { WorldRuntime.pack(";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    assert!(
+        help["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|s| s.contains("GameSaveBundle")),
+        "{help:?}"
+    );
+    let valid = r#"
+        struct Section { id: string, tokens: [string] }
+        struct Archive { valid: bool, sections: [Section] }
+        component Demo inherits Window {
+            private property <Archive> empty;
+            public function save() -> [string] { WorldRuntime.pack(root.empty) }
+            public function read(t: [string]) -> Archive { WorldRuntime.unpack(t, root.empty) }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let invalid = valid.replace("tokens: [string]", "tokens: [int]");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn pooled_bindings_offer_runtime_calls_and_reject_wrong_record_layouts() {
+    for name in ["spawn", "inspect-pool", "bodies", "sensors"] {
+        let items = complete_at(&format!(
+            "component Demo inherits Window {{ public function setup() {{ WorldRuntime.{}|",
+            &name[..3]
+        ));
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "{name}: {items:?}"
+        );
+    }
+    let source = "component Demo inherits Window { public function setup() { WorldRuntime.spawn(";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    assert!(
+        help["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|s| s.contains("PoolRequest") && s.contains("PoolUpdate")),
+        "{help:?}"
+    );
+    let invalid = "struct Wrong {slot:int} component Demo inherits Window { property <Wrong> payload; public function issue() -> Wrong { WorldRuntime.spawn(root.payload,root.payload) } }";
+    let errors = analysis::analyze(URI, invalid, None).diagnostics;
+    assert!(!errors.is_empty());
+}
+
+#[test]
+fn shared_native_calls_complete_and_validate_aliased_payload_enums() {
+    let items = complete_at(
+        "component Demo inherits Window { public pure function seed() -> int { Native.se|",
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "seed"),
+        "{items:?}"
+    );
+    let prefix = "component Demo inherits Window { public function record() { Native.commands(";
+    let help = completion::signature_help(prefix, (0, prefix.len()), None);
+    assert!(
+        help["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|s| s.contains("CommandInput") && s.contains("CommandOutput")),
+        "{help:?}"
+    );
+    let source = r#"
+        enum Value { None, Index(int), Text(string), At2D(point2d), At3D(point3d) }
+        struct Cmd { name: string, value: Value }
+        component Demo inherits Window {
+            public pure function accept(cmd: Cmd) -> bool { Native.valid-command(cmd) }
+        }
+    "#;
+    let errors = analysis::analyze(URI, source, None).diagnostics;
+    assert!(errors.is_empty(), "{errors:?}");
+    for wrong in ["Index(string)", "Index", "Index { index: int }"] {
+        let text = source.replace("Index(int)", wrong);
+        assert!(
+            !analysis::analyze(URI, &text, None).diagnostics.is_empty(),
+            "{text}"
+        );
+    }
+}

@@ -18,712 +18,218 @@ export struct GameSpawnSensorEvent {
     entity: GameSpawnHandle, sensor: int, body: int, entering: bool, batch: int,
 }
 
-struct SpawnSensorCollider { shape: string, position: point3d, size: vector3d }
-struct SpawnSensorBody {
-    id: string, body-kind: string, position: point3d, orientation: quaternion3d,
-    collision-layer: int, collision-mask: int, shapes: [SpawnSensorCollider],
+enum PoolOp {
+    Reserve, Add, Release, Advance, Clear, Queue, Cancel, QueueTree, Flush, Attach, Reparent, Detach,
+    MoveWorld, MoveLocal, MoveRoots, Restore, Snapshot, Validate, Parent, Relative, Local, Accepts, Queued, Compose, ValidPose
 }
-
-struct SpawnLink { owner: int, first: int, next: int, prev: int, offset: GameSpawnPose }
-struct SpawnPlacement { slot: int, pose: GameSpawnPose }
+struct PoolRequest {
+    op: PoolOp, handle: GameSpawnHandle, owner: GameSpawnHandle, amount: int,
+    pose: GameSpawnPose, base: GameSpawnPose, handles: [GameSpawnHandle], poses: [GameSpawnPose],
+    requests: [GameSpawnRequest], snapshot: GameSpawnSnapshot,
+}
+struct PoolUpdate {
+    ok: bool, count: int, tick: int, capacity: int, available: int, queued: int, links: int,
+    rows: [GameSpawnSlot], added: [GameSpawnHandle], removed: [int], retired: [GameSpawnSlot],
+    reason: SpawnExitReason, expired: [GameSpawnHandle], reset: bool,
+}
+struct PoolRead {
+    ok: bool, handle: GameSpawnHandle, pose: GameSpawnPose, snapshot: GameSpawnSnapshot,
+}
+enum SensorOp { Sync, Clear, Deliver }
+struct SensorRequest {
+    op: SensorOp, group: string, slots: [GameSpawnSlot], volumes: [GameSpawnSensorVolume],
+    space: SpawnSensorSpace, scale: length,
+}
+struct SensorUpdate { ok: bool, owns: bool, events: [GameSpawnSensorEvent] }
 
 export component GameSpawnPool inherits Rectangle {
+    visible: false;
     out property <[GameSpawnSlot]> slots;
-    // Slots retain their row keys across reuse. A delegate needs a different
-    // lifetime, from one successful spawn to that ticket's retirement.
     out property <[GameSpawnHandle]> instances;
     out property <int> capacity <- Model.count(root.slots);
-    out property <int> available <- Model.count(root.free);
-    out property <int> active-count <- root.capacity - root.available;
-    out property <int> tick: 0;
-
+    out property <int> available;
+    out property <int> active-count <- Model.count(root.instances);
+    out property <int> tick;
     out property <int> queued-count;
-
-    // Listeners see the committed batch. They can queue or cancel a future
-    // release, but cannot mutate the current batch by re-entering a mutator.
+    out property <int> link-count;
     signal spawned(entity: GameSpawnSlot);
     signal despawned(entity: GameSpawnSlot, reason: SpawnExitReason);
     signal restored();
 
     private property <bool> notifying;
-    private property <bool> batching;
-    private property <bool> valid-batch;
-    private property <[GameSpawnHandle]> created;
-    private property <[GameSpawnSlot]> retired;
-    private property <[int]> pending-tickets;
-    private property <[int]> staged-queued;
-    private property <[int]> free;
-    private property <[GameSpawnHandle]> expired;
-    private property <[GameSpawnSnapshotRow]> snapshot-rows;
-    private property <[int]> staged-free;
-    private property <[int]> vacant-slots;
-    private property <int> vacant-count;
-    private property <bool> restore-valid;
-    private property <int> last-ticket: 0;
-    private property <int> next-deadline: 0;
-    private property <int> largest-tick: 9223372036854775807;
-    private property <int> max-capacity: 2048;
+    private property <PoolRequest> blank;
+    private property <PoolUpdate> empty;
+    private property <PoolRead> read;
     private property <GameSpawnHandle> invalid: GameSpawnHandle { slot: -1, ticket: 0 };
-    private property <GameSpawnSnapshotRow> empty-row;
     private property <GameSpawnSlot> vacant: GameSpawnSlot {
         slot: -1, ticket: 0, kind: "", active: false, deadline: 0,
         center: Point2D.new(0px, 0px), position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(),
     };
 
-    visible: false;
-
-    public pure function valid-pose(pose: GameSpawnPose) -> bool {
-        Math.is-finite(pose.center.x / 1px) && Math.is-finite(pose.center.y / 1px)
-            && Math.is-finite(pose.position.x) && Math.is-finite(pose.position.y) && Math.is-finite(pose.position.z)
+    // Keep physical row keys across reuse. Each instance lives for one ticket.
+    private function apply(request: PoolRequest) -> PoolUpdate {
+        if root.notifying && request.op != PoolOp::Queue && request.op != PoolOp::Cancel
+            && request.op != PoolOp::QueueTree { return root.empty; }
+        let result = WorldRuntime.spawn(request, root.empty);
+        if !result.ok { return result; }
+        let previous = root.capacity;
+        for row in result.rows {
+            if row.slot < previous { Model.set(root.slots, row.slot, row); }
+            else { Model.append(root.slots, row); }
+        }
+        for i in Math.max(0, previous - result.capacity) { Model.remove(root.slots, previous - i - 1); }
+        if result.reset { Model.clear(root.instances); }
+        for i in result.removed { Model.remove(root.instances, i); }
+        for h in result.added { Model.append(root.instances, h); }
+        root.available = result.available;
+        root.queued-count = result.queued;
+        root.link-count = result.links;
+        root.tick = result.tick;
+        result
     }
 
     public pure function get(handle: GameSpawnHandle) -> GameSpawnSlot {
         let row = Model.at(root.slots, handle.slot, root.vacant);
         row.active && row.ticket == handle.ticket ? row : root.vacant
     }
-
-    // Empty source detaches either Loader when a held ticket has expired.
     public pure function kind-of(handle: GameSpawnHandle) -> string {
         let entity = root.get(handle);
         entity.kind
     }
-
     public pure function handle-at(slot: int) -> GameSpawnHandle {
         let row = Model.at(root.slots, slot, root.vacant);
         row.active ? GameSpawnHandle { slot: slot, ticket: row.ticket } : root.invalid
     }
-
     public pure function instance-at(index: int) -> GameSpawnHandle {
         Model.at(root.instances, index, root.invalid)
     }
-
     public pure function instance-index(handle: GameSpawnHandle) -> int {
-        // Slots are bounded by capacity. Tickets may exceed float precision.
         let index = Model.nearest-index(root.instances, "slot", handle.slot);
         let found = root.instance-at(index);
         handle.ticket > 0 && found.slot == handle.slot && found.ticket == handle.ticket ? index : -1
     }
-
     public pure function is-queued(handle: GameSpawnHandle) -> bool {
-        handle.ticket > 0 && Model.at(root.pending-tickets, handle.slot, 0) == handle.ticket
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Queued, handle: handle, ..root.blank }, root.read);
+        result.ok
     }
-
-    public function queue-release(handle: GameSpawnHandle) -> bool {
-        let entity = root.get(handle);
-        let accepted = entity.active && !root.is-queued(handle);
-        if accepted {
-            Model.set(root.pending-tickets, handle.slot, handle.ticket);
-            root.queued-count += 1;
-        }
-        accepted
+    public pure function valid-pose(pose: GameSpawnPose) -> bool {
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::ValidPose, pose: pose, ..root.blank }, root.read);
+        result.ok
     }
-
-    public function cancel-release(handle: GameSpawnHandle) -> bool {
-        let accepted = root.is-queued(handle);
-        if accepted {
-            Model.set(root.pending-tickets, handle.slot, 0);
-            root.queued-count -= 1;
-        }
-        accepted
-    }
-
-    public function reserve(capacity: int) -> bool {
-        let current = root.capacity;
-        let accepted = !root.notifying && capacity >= current && capacity <= root.max-capacity;
-        if accepted {
-            for offset in capacity - current {
-                Model.append(root.slots, GameSpawnSlot { slot: current + offset, ..root.vacant });
-                Model.append(root.free, capacity - offset - 1);
-                Model.append(root.pending-tickets, 0);
-            }
-        }
-        accepted
-    }
-
-    private pure function valid-request(request: GameSpawnRequest) -> bool {
-        request.kind != "" && request.lifetime >= 0 && request.lifetime <= root.largest-tick - root.tick
-            && root.valid-pose(request.pose)
-    }
-
-    public function spawn(request: GameSpawnRequest) -> GameSpawnHandle {
-        let free-index = root.available - 1;
-        let slot = Model.at(root.free, free-index, -1);
-        let accepted = !root.notifying && slot >= 0 && root.last-ticket < root.largest-tick && root.valid-request(request);
-        if accepted {
-            Model.remove(root.free, free-index);
-            root.last-ticket += 1;
-            let deadline = request.lifetime == 0 ? 0 : root.tick + request.lifetime;
-            let entity = GameSpawnSlot {
-                slot: slot, ticket: root.last-ticket, kind: request.kind, active: true, deadline: deadline,
-                center: request.pose.center, position: request.pose.position, orientation: request.pose.orientation,
-            };
-            Model.set(root.slots, slot, entity);
-            Model.append(root.instances, GameSpawnHandle { slot: slot, ticket: entity.ticket });
-            if deadline > 0 && (root.next-deadline == 0 || deadline < root.next-deadline) { root.next-deadline = deadline; }
-            if !root.batching {
-                root.notifying = true;
-                root.spawned.emit(entity);
-                root.notifying = false;
-            }
-        }
-        accepted ? GameSpawnHandle { slot: slot, ticket: root.last-ticket } : root.invalid
-    }
-
-    // Validate the entire formation before consuming any slots or tickets.
-    public function spawn-batch(requests: [GameSpawnRequest]) -> [GameSpawnHandle] {
-        let count = Model.count(requests);
-        let possible = !root.notifying && count > 0 && count <= root.available
-            && count <= root.largest-tick - root.last-ticket;
-        if possible {
-            root.valid-batch = true;
-            for request in requests {
-                if !root.valid-request(request) { root.valid-batch = false; }
-            }
-            if root.valid-batch {
-                root.batching = true;
-                for request in requests {
-                    let handle = root.spawn(request);
-                    Model.append(root.created, handle);
-                }
-                root.batching = false;
-            }
-        }
-        let batch = root.created;
-        root.created = [];
-        if !Model.is-empty(batch) {
-            root.notifying = true;
-            for handle in batch { root.spawned.emit(root.get(handle)); }
-            root.notifying = false;
-        }
-        batch
-    }
-
-    // Slot indices are internal to this pool. The public API always checks
-    // both parts of a handle. No link storage is needed for a flat pool.
-    private property <[SpawnLink]> links;
-    private property <GameSpawnPose> origin: GameSpawnPose {
-        center: Point2D.new(0px, 0px), position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(),
-    };
-    private property <SpawnLink> empty-link: SpawnLink { owner: -1, first: -1, next: -1, prev: -1, offset: root.origin };
-    out property <int> link-count;
-
-    private pure function link(slot: int) -> SpawnLink {
-        Model.at(root.links, slot, root.empty-link)
-    }
-
-    private pure function pose-of(row: GameSpawnSlot) -> GameSpawnPose {
-        GameSpawnPose { center: row.center, position: row.position, orientation: row.orientation }
-    }
-
-    // Logical map coordinates are independent of the camera. Spatial offsets
-    // are expressed in the parent's rotating 3D frame.
     public pure function compose(base: GameSpawnPose, offset: GameSpawnPose) -> GameSpawnPose {
-        let v = Quaternion3D.rotate(base.orientation, Vector3D.new(offset.position.x, offset.position.y, offset.position.z));
-        GameSpawnPose {
-            center: Point2D.new(base.center.x + offset.center.x, base.center.y + offset.center.y),
-            position: Point3D.new(base.position.x + v.x, base.position.y + v.y, base.position.z + v.z),
-            orientation: Quaternion3D.compose(offset.orientation, base.orientation),
-        }
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Compose, base: base, pose: offset, ..root.blank }, root.read);
+        result.pose
     }
-
-    private pure function relative(base: GameSpawnPose, world: GameSpawnPose) -> GameSpawnPose {
-        let rotation = Quaternion3D.inverse(base.orientation);
-        let v = Quaternion3D.rotate(rotation, Vector3D.new(world.position.x - base.position.x,
-            world.position.y - base.position.y, world.position.z - base.position.z));
-        GameSpawnPose {
-            center: Point2D.new(world.center.x - base.center.x, world.center.y - base.center.y),
-            position: Point3D.new(v.x, v.y, v.z),
-            orientation: Quaternion3D.compose(world.orientation, rotation),
-        }
-    }
-
     public pure function parent-of(handle: GameSpawnHandle) -> GameSpawnHandle {
-        let row = root.get(handle);
-        let edge = root.link(row.slot);
-        root.handle-at(edge.owner)
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Parent, handle: handle, ..root.blank }, root.read);
+        result.handle
     }
-
     public pure function local-pose(handle: GameSpawnHandle) -> GameSpawnPose {
-        let row = root.get(handle);
-        let edge = root.link(row.slot);
-        edge.owner < 0 ? root.pose-of(row) : edge.offset
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Local, handle: handle, ..root.blank }, root.read);
+        result.pose
     }
-
-    private function unlink(slot: int) {
-        let edge = root.link(slot);
-        if edge.owner < 0 { return; }
-        if edge.prev < 0 {
-            Model.set(root.links, edge.owner, SpawnLink { first: edge.next, ..root.link(edge.owner) });
-        } else {
-            Model.set(root.links, edge.prev, SpawnLink { next: edge.next, ..root.link(edge.prev) });
-        }
-        if edge.next >= 0 {
-            Model.set(root.links, edge.next, SpawnLink { prev: edge.prev, ..root.link(edge.next) });
-        }
-        Model.set(root.links, slot, SpawnLink { first: edge.first, ..root.empty-link });
-        root.link-count -= 1;
-    }
-
-    private function connect(slot: int, owner: int, offset: GameSpawnPose) {
-        for _ in root.capacity - Model.count(root.links) { Model.append(root.links, root.empty-link); }
-        let parent-link = root.link(owner);
-        let old = root.link(slot);
-        if parent-link.first >= 0 {
-            Model.set(root.links, parent-link.first, SpawnLink { prev: slot, ..root.link(parent-link.first) });
-        }
-        Model.set(root.links, slot, SpawnLink {
-            owner: owner, first: old.first, next: parent-link.first, prev: -1, offset: offset,
-        });
-        Model.set(root.links, owner, SpawnLink { first: slot, ..parent-link });
-        root.link-count += 1;
-    }
-
     public pure function accepts-parent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
-        let row = root.get(child);
-        let base = root.get(owner);
-        if root.notifying || !row.active || !base.active { return false; }
-        let mut cursor = base.slot;
-        for _ in root.capacity {
-            if cursor == child.slot { return false; }
-            let edge = root.link(cursor);
-            if edge.owner < 0 { return true; }
-            cursor = edge.owner;
-        }
-        false
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Accepts, handle: child, owner: owner, ..root.blank }, root.read);
+        !root.notifying && result.ok
     }
-
-    private function write-pose(slot: int, pose: GameSpawnPose) {
-        let prior = Model.at(root.slots, slot, root.vacant);
-        Model.set(root.slots, slot, GameSpawnSlot {
-            center: pose.center, position: pose.position, orientation: pose.orientation, ..prior
-        });
-    }
-
-    // Breadth first, using already computed parent poses. Stage the whole
-    // subtree so even an overflowing grandchild cannot leave a partial move.
-    private function place(slot: int, pose: GameSpawnPose) -> bool {
-        if !root.valid-pose(pose) { return false; }
-        let edge = root.link(slot);
-        if edge.first < 0 {
-            root.write-pose(slot, pose);
-            return true;
-        }
-        root.place-all([SpawnPlacement { slot: slot, pose: pose }])
-    }
-
-    // Every root has a disjoint subtree. Check all generations and poses
-    // before traversing any children, then publish only the complete plan.
-    public function move-roots(handles: [GameSpawnHandle], poses: [GameSpawnPose]) -> bool {
-        if root.notifying || Model.is-empty(handles) || Model.count(handles) > root.active-count
-            || Model.count(handles) != Model.count(poses) { return false; }
-        let mut seeds: [SpawnPlacement] = [];
-        let mut seen: [int] = [];
-        for i in root.capacity { Model.append(seen, 0); }
-        for handle[i] in handles {
-            let slot = root.get(handle);
-            let edge = root.link(handle.slot);
-            let pose = Model.at(poses, i, root.origin);
-            if !slot.active || edge.owner >= 0 || Model.at(seen, handle.slot, 1) != 0
-                || !root.valid-pose(pose) { return false; }
-            Model.set(seen, handle.slot, 1);
-            Model.append(seeds, SpawnPlacement { slot: handle.slot, pose: pose });
-        }
-        root.place-all(seeds)
-    }
-
-    private function place-all(seeds: [SpawnPlacement]) -> bool {
-        let mut pending: [SpawnPlacement] = seeds;
-        let missing = SpawnPlacement { slot: -1, pose: root.origin };
-        for index in root.capacity {
-            if index >= Model.count(pending) { break; }
-            let current = Model.at(pending, index, missing);
-            let head = root.link(current.slot);
-            let mut child = head.first;
-            for _ in root.capacity {
-                if child < 0 { break; }
-                let item = root.link(child);
-                let next = root.compose(current.pose, item.offset);
-                if !root.valid-pose(next) { return false; }
-                Model.append(pending, SpawnPlacement { slot: child, pose: next });
-                child = item.next;
-            }
-        }
-        for entry in pending { root.write-pose(entry.slot, entry.pose); }
-        true
-    }
-
-    public function attach(child: GameSpawnHandle, owner: GameSpawnHandle, offset: GameSpawnPose) -> bool {
-        if !root.accepts-parent(child, owner) || !root.valid-pose(offset) { return false; }
-        let target = root.compose(root.pose-of(root.get(owner)), offset);
-        if !root.place(child.slot, target) { return false; }
-        root.unlink(child.slot);
-        root.connect(child.slot, owner.slot, offset);
-        true
-    }
-
-    private pure function depth(slot: int) -> int {
-        let mut cursor = slot;
-        for level in root.capacity {
-            let link = root.link(cursor);
-            if link.owner < 0 { return level; }
-            cursor = link.owner;
-        }
-        root.capacity
-    }
-
     public pure function relative-pose(child: GameSpawnHandle, owner: GameSpawnHandle) -> GameSpawnPose {
-        let current = root.get(child);
-        let base = root.get(owner);
-        if !current.active || !base.active { return root.origin; }
-        // Cancel shared ancestors before composing. Subtracting two absolute
-        // poses loses small offsets when the prefab is far from the origin.
-        let mut a = current.slot;
-        let mut b = base.slot;
-        let mut left = root.origin;
-        let mut right = root.origin;
-        let mut da = root.depth(a);
-        let mut db = root.depth(b);
-        for _ in root.capacity {
-            if a == b { return root.relative(right, left); }
-            if da == 0 && db == 0 { break; }
-            let up-a = da >= db;
-            let up-b = db >= da;
-            if up-a {
-                let edge = root.link(a);
-                left = root.compose(edge.offset, left);
-                a = edge.owner;
-                da -= 1;
-            }
-            if up-b {
-                let edge = root.link(b);
-                right = root.compose(edge.offset, right);
-                b = edge.owner;
-                db -= 1;
-            }
-        }
-        root.relative(root.pose-of(base), root.pose-of(current))
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Relative, handle: child, owner: owner, ..root.blank }, root.read);
+        result.pose
     }
-
-    public function reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
-        if !root.accepts-parent(child, owner) { return false; }
-        let offset = root.relative-pose(child, owner);
-        if !root.valid-pose(offset) { return false; }
-        root.unlink(child.slot);
-        root.connect(child.slot, owner.slot, offset);
-        true
+    public function reserve(capacity: int) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::Reserve, amount: capacity, ..root.blank });
+        result.ok
     }
-
-    public function detach(child: GameSpawnHandle) -> bool {
-        let owner = root.parent-of(child);
-        if root.notifying || owner.ticket == 0 { return false; }
-        root.unlink(child.slot);
-        true
+    public function spawn(request: GameSpawnRequest) -> GameSpawnHandle {
+        Model.at(root.spawn-batch([request]), 0, root.invalid)
     }
-
-    public function move-local(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool {
-        let prior = root.get(handle);
-        if root.notifying || !prior.active || !root.valid-pose(pose) { return false; }
-        let edge = root.link(handle.slot);
-        if edge.owner < 0 { return root.place(handle.slot, pose); }
-        let base = Model.at(root.slots, edge.owner, root.vacant);
-        if !root.place(handle.slot, root.compose(root.pose-of(base), pose)) { return false; }
-        Model.set(root.links, handle.slot, SpawnLink { offset: pose, ..edge });
-        true
-    }
-
-    public function move(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool {
-        let prior = root.get(handle);
-        if root.notifying || !prior.active || !root.valid-pose(pose) { return false; }
-        if root.link-count == 0 {
-            root.write-pose(handle.slot, pose);
-            return true;
-        }
-        let edge = root.link(handle.slot);
-        if edge.owner < 0 { return root.place(handle.slot, pose); }
-        let base = Model.at(root.slots, edge.owner, root.vacant);
-        let offset = root.relative(root.pose-of(base), pose);
-        if !root.valid-pose(offset) || !root.place(handle.slot, pose) { return false; }
-        Model.set(root.links, handle.slot, SpawnLink { offset: offset, ..edge });
-        true
-    }
-
-    public function queue-subtree(handle: GameSpawnHandle) -> int {
-        let item = root.get(handle);
-        if !item.active { return 0; }
-        let mut pending: [int] = [handle.slot];
-        let mut added = 0;
-        for index in root.capacity {
-            if index >= Model.count(pending) { break; }
-            let current = Model.at(pending, index, -1);
-            if root.queue-release(root.handle-at(current)) { added += 1; }
-            let head = root.link(current);
-            let mut child = head.first;
-            for _ in root.capacity {
-                if child < 0 { break; }
-                Model.append(pending, child);
-                let edge = root.link(child);
-                child = edge.next;
-            }
-        }
-        added
-    }
-
-    private function release-links(slot: int) {
-        root.unlink(slot);
-        for _ in root.capacity {
-            let edge = root.link(slot);
-            if edge.first < 0 { break; }
-            root.unlink(edge.first);
-        }
-    }
-
-    public function release(handle: GameSpawnHandle) -> bool {
-        let prior = root.get(handle);
-        let accepted = !root.notifying && prior.active;
-        if accepted {
-            if root.link-count > 0 { root.release-links(handle.slot); }
-            root.cancel-release(handle);
-            Model.set(root.slots, handle.slot, GameSpawnSlot { slot: handle.slot, ..root.vacant });
-            Model.append(root.free, handle.slot);
-            if root.batching { Model.append(root.retired, prior); }
-            else {
-                Model.remove(root.instances, root.instance-index(handle));
-                root.notifying = true;
-                root.despawned.emit(prior, SpawnExitReason::Released);
-                root.notifying = false;
-            }
-        }
-        accepted
-    }
-
-    private function finish-retirements(reason: SpawnExitReason) {
-        if root.batching {
-            root.batching = false;
-            // Remove back to front so all remaining rows retain their keys
-            // and relative order, even when an entire wave retires at once.
-            let count = Model.count(root.instances);
-            if root.active-count == 0 { Model.clear(root.instances); }
-            else if !Model.is-empty(root.retired) {
-                for offset in count {
-                    let index = count - offset - 1;
-                    let entity = root.get(root.instance-at(index));
-                    if !entity.active { Model.remove(root.instances, index); }
-                }
-            }
+    public function spawn-batch(requests: [GameSpawnRequest]) -> [GameSpawnHandle] {
+        let result = root.apply(PoolRequest { op: PoolOp::Add, requests: requests, ..root.blank });
+        if result.ok {
             root.notifying = true;
-            for row in root.retired { root.despawned.emit(row, reason); }
-            root.retired = [];
+            for row in result.rows { root.spawned.emit(row); }
             root.notifying = false;
         }
+        result.added
+    }
+    public function queue-release(handle: GameSpawnHandle) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::Queue, handle: handle, ..root.blank });
+        result.ok
+    }
+    public function cancel-release(handle: GameSpawnHandle) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::Cancel, handle: handle, ..root.blank });
+        result.ok
+    }
+    public function queue-subtree(handle: GameSpawnHandle) -> int {
+        let result = root.apply(PoolRequest { op: PoolOp::QueueTree, handle: handle, ..root.blank });
+        result.count
+    }
+    public function move(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::MoveWorld, handle: handle, pose: pose, ..root.blank });
+        result.ok
+    }
+    public function move-local(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::MoveLocal, handle: handle, pose: pose, ..root.blank });
+        result.ok
+    }
+    public function move-roots(handles: [GameSpawnHandle], poses: [GameSpawnPose]) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::MoveRoots, handles: handles, poses: poses, ..root.blank });
+        result.ok
+    }
+    public function attach(child: GameSpawnHandle, owner: GameSpawnHandle, offset: GameSpawnPose) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::Attach, handle: child, owner: owner, pose: offset, ..root.blank });
+        result.ok
+    }
+    public function reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::Reparent, handle: child, owner: owner, ..root.blank });
+        result.ok
+    }
+    public function detach(child: GameSpawnHandle) -> bool {
+        let result = root.apply(PoolRequest { op: PoolOp::Detach, handle: child, ..root.blank });
+        result.ok
     }
 
-    public function flush-releases() -> int {
-        let count = root.notifying ? 0 : root.queued-count;
-        if count > 0 {
-            root.batching = true;
-            for index in root.capacity {
-                let ticket = Model.at(root.pending-tickets, index, 0);
-                if ticket > 0 { root.release(GameSpawnHandle { slot: index, ticket: ticket }); }
-            }
-            root.finish-retirements(SpawnExitReason::Queued);
+    private function retire(request: PoolRequest) -> PoolUpdate {
+        let result = root.apply(request);
+        if !Model.is-empty(result.retired) {
+            root.notifying = true;
+            for row in result.retired { root.despawned.emit(row, result.reason); }
+            root.notifying = false;
         }
-        count
-    }
-
-    public function advance(ticks: int) -> [GameSpawnHandle] {
-        if !root.notifying && ticks > 0 {
-            root.tick += Math.min(ticks, root.largest-tick - root.tick);
-        }
-        let due = !root.notifying && ticks > 0 && root.next-deadline > 0 && root.next-deadline <= root.tick;
-        if due {
-            root.batching = true;
-            root.next-deadline = 0;
-            for index in root.capacity {
-                let row = Model.at(root.slots, index, root.vacant);
-                if row.active && row.deadline > 0 {
-                    if row.deadline <= root.tick {
-                        let handle = GameSpawnHandle { slot: row.slot, ticket: row.ticket };
-                        root.release(handle);
-                        Model.append(root.expired, handle);
-                    } else if root.next-deadline == 0 || row.deadline < root.next-deadline {
-                        root.next-deadline = row.deadline;
-                    }
-                }
-            }
-        }
-        let batch = root.expired;
-        if due {
-            root.expired = [];
-            root.finish-retirements(SpawnExitReason::Expired);
-        }
-        batch
-    }
-
-    public function clear() -> int {
-        let count = root.notifying ? 0 : root.active-count;
-        if count > 0 {
-            root.batching = true;
-            for index in root.capacity {
-                let row = Model.at(root.slots, index, root.vacant);
-                if row.active { root.release(GameSpawnHandle { slot: row.slot, ticket: row.ticket }); }
-            }
-            root.next-deadline = 0;
-            root.finish-retirements(SpawnExitReason::Cleared);
-        }
-        count
-    }
-
-    public function snapshot() -> GameSpawnSnapshot {
-        let mut parents: [int] = [];
-        for row in root.slots {
-            let edge = root.link(row.slot);
-            if root.link-count > 0 { Model.append(parents, edge.owner); }
-            if Model.at(root.pending-tickets, row.slot, 0) > 0 { Model.append(root.staged-queued, row.slot); }
-            Model.append(root.snapshot-rows, GameSpawnSnapshotRow {
-                kind: row.kind, deadline: row.deadline,
-                pose: edge.owner < 0 ? root.pose-of(row) : edge.offset,
-            });
-        }
-        for slot in root.free { Model.append(root.staged-free, slot); }
-        let result = GameSpawnSnapshot {
-            tick: root.tick, rows: root.snapshot-rows, free: root.staged-free, queued: root.staged-queued, parents: parents,
-        };
-        root.staged-queued = [];
-        root.snapshot-rows = [];
-        root.staged-free = [];
         result
     }
-
-    private function valid-rows(state: GameSpawnSnapshot) -> bool {
-        let capacity = Model.count(state.rows);
-        let free-count = Model.count(state.free);
-        root.restore-valid = state.tick >= 0 && capacity <= root.max-capacity && free-count <= capacity
-            && capacity - free-count <= root.largest-tick - root.last-ticket
-            && Model.count(state.queued) <= capacity - free-count
-            && (Model.is-empty(state.parents) || Model.count(state.parents) == capacity);
-        if root.restore-valid {
-            root.vacant-count = 0;
-            for row in state.rows {
-                let vacant = row.kind == "";
-                if vacant { root.vacant-count += 1; }
-                Model.append(root.vacant-slots, vacant ? 1 : 0);
-                root.restore-valid = root.restore-valid && (vacant ? row.deadline == 0
-                    : (row.deadline == 0 || row.deadline > state.tick) && root.valid-pose(row.pose));
-            }
-            root.restore-valid = root.restore-valid && root.vacant-count == free-count;
-            // Active = 0, vacant = 1, queued = 2. Check before consuming the free list.
-            for slot in state.queued {
-                if root.restore-valid {
-                    root.restore-valid = Model.at(root.vacant-slots, slot, -1) == 0;
-                    if root.restore-valid { Model.set(root.vacant-slots, slot, 2); }
-                }
-            }
-            for slot in state.free {
-                if root.restore-valid {
-                    root.restore-valid = Model.at(root.vacant-slots, slot, 0) == 1;
-                    if root.restore-valid { Model.set(root.vacant-slots, slot, 0); }
-                }
-            }
-            root.vacant-slots = [];
-        }
-        root.restore-valid
+    public function release(handle: GameSpawnHandle) -> bool {
+        let result = root.retire(PoolRequest { op: PoolOp::Release, handle: handle, ..root.blank });
+        result.ok
     }
-
-    // Slot order need not match ancestry. Build a compact breadth-first
-    // schedule from the proposed edges before touching any live row.
-    private pure function resolve-rows(state: GameSpawnSnapshot) -> [GameSpawnSnapshotRow] {
-        if Model.is-empty(state.parents) { return state.rows; }
-        let size = Model.count(state.rows);
-        let mut heads: [int] = [];
-        let mut siblings: [int] = [];
-        let mut order: [int] = [];
-        let mut world = state.rows;
-        for _ in size { Model.append(heads, -1); }
-        for owner[index] in state.parents {
-            if owner == -1 {
-                Model.append(order, index);
-                Model.append(siblings, -1);
-            } else {
-                let child = Model.at(state.rows, index, root.empty-row);
-                let base = Model.at(state.rows, owner, root.empty-row);
-                if owner < 0 || owner >= size || child.kind == "" || base.kind == "" { return []; }
-                Model.append(siblings, Model.at(heads, owner, -1));
-                Model.set(heads, owner, index);
-            }
-        }
-        if Model.count(order) == size { return []; }
-        for i in size {
-            // Every cycle, including a self-loop, leaves vertices unreachable.
-            if i >= Model.count(order) { return []; }
-            let current = Model.at(order, i, -1);
-            let base = Model.at(world, current, root.empty-row);
-            let mut child = Model.at(heads, current, -1);
-            for _ in size {
-                if child == -1 { break; }
-                let row = Model.at(state.rows, child, root.empty-row);
-                let pose = root.compose(base.pose, row.pose);
-                if !root.valid-pose(pose) { return []; }
-                Model.set(world, child, GameSpawnSnapshotRow { pose: pose, ..row });
-                Model.append(order, child);
-                child = Model.at(siblings, child, -1);
-            }
-        }
-        world
+    public function advance(ticks: int) -> [GameSpawnHandle] {
+        let result = root.retire(PoolRequest { op: PoolOp::Advance, amount: ticks, ..root.blank });
+        result.expired
     }
-
+    public function flush-releases() -> int {
+        let result = root.retire(PoolRequest { op: PoolOp::Flush, ..root.blank });
+        result.count
+    }
+    public function clear() -> int {
+        let result = root.retire(PoolRequest { op: PoolOp::Clear, ..root.blank });
+        result.count
+    }
+    public function snapshot() -> GameSpawnSnapshot {
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Snapshot, ..root.blank }, root.read);
+        result.snapshot
+    }
     public function validate-snapshot(state: GameSpawnSnapshot) -> bool {
-        root.valid-rows(state) && Model.count(root.resolve-rows(state)) == Model.count(state.rows)
+        let result = WorldRuntime.inspect-pool(PoolRequest { op: PoolOp::Validate, snapshot: state, ..root.blank }, root.read);
+        result.ok
     }
-
     public function restore(state: GameSpawnSnapshot) -> bool {
-        if root.notifying || !root.valid-rows(state) { return false; }
-        let world = root.resolve-rows(state);
-        let accepted = Model.count(world) == Model.count(state.rows);
-        if accepted {
-            let old-capacity = root.capacity;
-            let capacity = Model.count(state.rows);
-            root.next-deadline = 0;
-            root.tick = state.tick;
-            root.links = [];
-            root.link-count = 0;
-            Model.clear(root.instances);
-            root.pending-tickets = [];
-            root.queued-count = 0;
-            for index in capacity {
-                Model.append(root.pending-tickets, 0);
-                let saved = Model.at(world, index, root.empty-row);
-                let active = saved.kind != "";
-                if active {
-                    root.last-ticket += 1;
-                    Model.append(root.instances, GameSpawnHandle { slot: index, ticket: root.last-ticket });
-                    if saved.deadline > 0 && (root.next-deadline == 0 || saved.deadline < root.next-deadline) {
-                        root.next-deadline = saved.deadline;
-                    }
-                }
-                let row = active ? GameSpawnSlot {
-                    slot: index, ticket: root.last-ticket, kind: saved.kind, active: true, deadline: saved.deadline,
-                    center: saved.pose.center, position: saved.pose.position, orientation: saved.pose.orientation,
-                } : GameSpawnSlot { slot: index, ..root.vacant };
-                if index < old-capacity { Model.set(root.slots, index, row); }
-                else { Model.append(root.slots, row); }
-            }
-            for offset in Math.max(0, old-capacity - capacity) { Model.remove(root.slots, old-capacity - offset - 1); }
-            for slot in state.free { Model.append(root.staged-free, slot); }
-            root.free = root.staged-free;
-            root.staged-free = [];
-            root.expired = [];
-            for owner[slot] in state.parents {
-                if owner >= 0 {
-                    let saved = Model.at(state.rows, slot, root.empty-row);
-                    root.connect(slot, owner, saved.pose);
-                }
-            }
-            for slot in state.queued { root.queue-release(root.handle-at(slot)); }
+        let result = root.apply(PoolRequest { op: PoolOp::Restore, snapshot: state, ..root.blank });
+        if result.ok {
             root.notifying = true;
             root.restored.emit();
             root.notifying = false;
         }
-        accepted
+        result.ok
     }
 }
 
@@ -736,22 +242,16 @@ export component GameSpawnSensors inherits Rectangle {
     in property <float> radius: 0.5;
     in property <int> collision-layer: 1;
     in property <int> collision-mask: 4294967295;
-    private property <[SpawnSensorBody]> staged;
     private property <physicsworld3d> synced-world;
     private property <physicsworld3d> no-world;
     private property <string> synced-group;
-    private property <[GameSpawnSensorEvent]> pending;
-    private property <GameSpawnSlot> missing-slot;
-    private property <physicsworld3d> delivered-world;
-    private property <string> delivered-group;
-    private property <int> delivered-batch;
-    private property <int> delivered-count;
+    private property <GameSpawnSlot> missing;
+    private property <SensorRequest> blank;
+    private property <SensorUpdate> empty;
     private property <bool> delivering;
-
     visible: false;
 
     pure callback radius-for(slot: GameSpawnSlot) -> float => { root.radius }
-
     pure callback volume-for(slot: GameSpawnSlot) -> GameSpawnSensorVolume => {
         let diameter = root.radius-for(slot) * 2;
         GameSpawnSensorVolume {
@@ -759,97 +259,50 @@ export component GameSpawnSensors inherits Rectangle {
             orientation: Quaternion3D.identity(), collision-layer: root.collision-layer, collision-mask: root.collision-mask,
         }
     }
-
-    public pure function shape-name(shape: SpawnSensorShape) -> string {
-        match shape {
-            Sphere => "sphere",
-            Box => "box",
-            Capsule => "capsule",
-        }
-    }
-
-    public pure function sensor-id(slot: int, ticket: int) -> string { Strings.format("{}:{}", slot, ticket) }
-
     public pure function sensor(handle: GameSpawnHandle) -> int {
-        let slot = Model.at(root.slots, handle.slot, root.missing-slot);
+        let slot = Model.at(root.slots, handle.slot, root.missing);
         handle.ticket > 0 && slot.active && slot.ticket == handle.ticket
-            ? Physics3D.body-by-id(root.synced-world, root.sensor-id(handle.slot, handle.ticket), root.synced-group) : 0
+            ? Physics3D.body-by-id(root.synced-world, Strings.format("{}:{}", handle.slot, handle.ticket), root.synced-group) : 0
     }
-
+    private function bind-group(request: SensorRequest) -> bool {
+        let result = WorldRuntime.sensors(request, root.empty, root.world);
+        if result.ok {
+            root.synced-world = result.owns ? root.world : root.no-world;
+            root.synced-group = result.owns ? root.group : "";
+        }
+        result.ok
+    }
     public function sync() -> bool {
-        if root.space == SpawnSensorSpace::Planar && (root.pixels-per-unit <= 0px
-            || !Math.is-finite(root.pixels-per-unit / 1px)) { return false; }
+        let mut volumes: [GameSpawnSensorVolume] = [];
         for slot in root.slots {
-            if slot.active {
-                let volume = root.volume-for(slot);
-                let center = root.space == SpawnSensorSpace::Planar
-                    ? Point3D.new(slot.center.x / root.pixels-per-unit, slot.center.y / root.pixels-per-unit, 0) : slot.position;
-                Model.append(root.staged, SpawnSensorBody {
-                    id: root.sensor-id(slot.slot, slot.ticket), body-kind: "trigger", position: center,
-                    orientation: volume.orientation, collision-layer: volume.collision-layer, collision-mask: volume.collision-mask,
-                    shapes: [SpawnSensorCollider {
-                        shape: root.shape-name(volume.shape), position: Point3D.new(0, 0, 0), size: volume.size,
-                    }],
-                });
-            }
+            if slot.active { Model.append(volumes, root.volume-for(slot)); }
         }
-        let world = root.world;
-        let group = root.group;
-        let owns = !Model.is-empty(root.staged);
-        let accepted = Physics3D.sync-owned-bodies(world, root.staged, group);
-        root.staged = [];
-        if accepted {
-            root.synced-world = owns ? world : root.no-world;
-            root.synced-group = owns ? group : "";
-        }
-        accepted
+        root.bind-group(SensorRequest {
+            op: SensorOp::Sync, group: root.group, slots: root.slots, volumes: volumes,
+            space: root.space, scale: root.pixels-per-unit,
+        })
     }
-
     public function clear() -> bool {
-        let empty: [SpawnSensorBody] = [];
-        let accepted = Physics3D.sync-owned-bodies(root.synced-world, empty, root.synced-group);
-        if accepted { root.synced-world = root.no-world; root.synced-group = ""; }
-        accepted
+        root.bind-group(SensorRequest { op: SensorOp::Clear, ..root.blank })
     }
-
     signal changed(event: GameSpawnSensorEvent);
-
     public function deliver() -> int {
+        if root.delivering { return 0; }
         let world = root.synced-world;
         let group = root.synced-group;
-        let batch = Physics3D.step-batch-id(world);
-        let ready = !root.delivering && batch > 0 && Physics3D.step-count(world) > 0
-            && (world != root.delivered-world || group != root.delivered-group || batch != root.delivered-batch);
-        if ready {
-            root.delivering = true;
-            root.delivered-world = world;
-            root.delivered-group = group;
-            root.delivered-batch = batch;
-            root.delivered-count = 0;
-            for slot in root.slots {
-                if slot.active {
-                    let entity = GameSpawnHandle { slot: slot.slot, ticket: slot.ticket };
-                    let sensor = root.sensor(entity);
-                    if sensor > 0 {
-                        for entry in Physics3D.trigger-events(world, sensor) {
-                            Model.append(root.pending, GameSpawnSensorEvent {
-                                entity: entity, sensor: sensor, body: Math.abs(entry), entering: entry > 0, batch: batch,
-                            });
-                        }
-                    }
-                }
+        let result = WorldRuntime.sensors(SensorRequest {
+            op: SensorOp::Deliver, slots: root.slots, ..root.blank
+        }, root.empty, world);
+        let mut count = 0;
+        root.delivering = true;
+        // A listener can replace a slot or the whole group between events.
+        for event in result.events {
+            if world == root.synced-world && group == root.synced-group && root.sensor(event.entity) == event.sensor {
+                count += 1;
+                root.changed.emit(event);
             }
-            for event in root.pending {
-                let slot = Model.at(root.slots, event.entity.slot, root.missing-slot);
-                if world == root.synced-world && group == root.synced-group && slot.active && slot.ticket == event.entity.ticket
-                    && root.sensor(event.entity) == event.sensor {
-                    root.delivered-count += 1;
-                    root.changed.emit(event);
-                }
-            }
-            root.pending = [];
-            root.delivering = false;
         }
-        ready ? root.delivered-count : 0
+        root.delivering = false;
+        count
     }
 }

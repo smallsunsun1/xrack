@@ -1,11 +1,12 @@
 mod battle;
+mod frontier;
 mod link;
 mod orders;
 mod routing;
 mod vision;
 
 use battle::{Battle, Kind, Order, Pos};
-use ironwood_ui::{Effect, Figure, Ironwood, Mark};
+use ironwood_ui::{Effect, Figure, Ironwood, Landmark, Mark};
 #[cfg(feature = "live-ui")]
 use ironwood_ui_live as ironwood_ui;
 use link::Event;
@@ -77,38 +78,38 @@ fn scenery(cell: TerrainCell) -> Vec<Figure> {
             flash: false,
         })
     };
-    for i in 0..29 {
+    for i in 0..44 {
         let f = i as f64;
-        let x = f * 1.42 - 20.;
+        let x = f * 1.42 - 30.5;
         add(
             12,
             x,
-            -10.2 + f.sin() * 0.45,
+            -19.2 + f.sin() * 0.45,
             1.35 + 0.22 * f.cos(),
             f * 41.,
         );
         add(
             10 + i % 2,
             x,
-            -8.8 + f.cos() * 0.38,
+            -17.9 + f.cos() * 0.38,
             1.25 + 0.44 * f.sin(),
             f * 76.,
         );
         add(
             10 + i % 2,
             x,
-            9. + f.sin() * 0.40,
+            18. + f.sin() * 0.40,
             1.42 + 0.46 * f.cos(),
             f * 65.,
         );
     }
-    for j in 0..17 {
+    for j in 0..32 {
         let f = j as f64;
         for sign in [-1., 1.] {
             add(
                 10 + j % 2,
-                sign * (18.1 + 0.22 * f.cos()),
-                f * 1.15 - 9.2,
+                sign * (29.8 + 0.22 * f.cos()),
+                f * 1.15 - 17.8,
                 1.53 + 0.52 * f.sin(),
                 f * 77.,
             );
@@ -116,31 +117,35 @@ fn scenery(cell: TerrainCell) -> Vec<Figure> {
     }
     // Distant trees stand outside the navigation grid. Vary length and
     // spacing of each copse to break up the straight map edges.
-    for i in 0..52 {
+    for i in 0..84 {
         let t = i as f64;
         let a = 1.86 * t;
-        let x = (t - 25.5) * 0.74;
+        let x = (t - 41.5) * 0.74;
         for side in [-1., 1.] {
             add(
                 10 + i % 2,
                 x + 0.45 * a.cos(),
-                side * (9.2 + 0.56 * a.sin()),
+                side * (18.35 + 0.56 * a.sin()),
                 1.72 + 0.62 * (7.74 * t + side).cos(),
                 t * 73.,
             );
         }
     }
     for (x, z) in [
-        (-11.7, 4.2),
-        (-4.3, -4.8),
-        (3., 3.9),
-        (11.6, 2.),
-        (-11.7, -2.5),
-        (9.6, -5.2),
-        (-13.35, 0.0),
-        (-15.6, -2.2),
-        (-10.7, -3.4),
-        (3.4, -5.8),
+        (-18.7, 4.2),
+        (-11.3, -4.8),
+        (9., 3.9),
+        (17.6, 2.),
+        (-18.7, -2.5),
+        (15.6, -5.2),
+        (-20.35, 0.),
+        (-22.6, -2.2),
+        (-17.7, -3.4),
+        (10., -11.75),
+        (-10., -12.),
+        (-5., -8.),
+        (-11.5, 10.),
+        (11., 12.),
     ] {
         for i in 0..7 {
             let t = f64::from(i) * 2.4;
@@ -164,6 +169,29 @@ impl Battle {
         ui.set_pan_x(self.pan.0);
         ui.set_pan_z(self.pan.1);
         ui.set_zoom(self.zoom);
+        ui.set_ground_px(orders::DEPTH);
+        ui.set_height_px(orders::HEIGHT);
+        ui.set_map_scale(230. / (2. * frontier::HALF_X));
+        ui.set_expedition(format!(
+            "探索 {}%   ·   据点 {}/{}   N",
+            self.vision.percent,
+            self.sites.iter().filter(|s| s.claimed()).count(),
+            self.sites.len()
+        ));
+        ui.set_sites(
+            self.sites
+                .iter()
+                .map(|s| Landmark {
+                    x: s.pos.0,
+                    z: s.pos.1,
+                    kind: s.place as i64,
+                    known: s.known,
+                    claimed: s.claimed(),
+                    progress: f64::from(s.held) / f64::from(frontier::Site::CAPTURE),
+                    label: s.name.into(),
+                })
+                .collect(),
+        );
         ui.set_timer(format!(
             "{:02}:{:02}",
             self.tick / 1200,
@@ -187,7 +215,7 @@ impl Battle {
         ui.set_mini(self.vision.map.clone());
         ui.set_hint(self.hint.clone());
         ui.set_raid(format!(
-            "第 {} 波   ·   {} 秒后抵达",
+            "第 {} 波   ·   {} 秒后出发",
             self.tick / 700 + 1,
             35 - self.tick / 20 % 35
         ));

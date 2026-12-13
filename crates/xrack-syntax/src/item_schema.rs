@@ -55,7 +55,53 @@ pub enum PropertyEffect {
     WindowLayer,
 }
 
+/// How a visual binding becomes runtime data. Resolved once at codegen or
+/// interpreter load time, independently of change tracking and evaluation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BindingPlan {
+    #[default]
+    Direct,
+    GameActions,
+    Geometry,
+    ModelList,
+    RandomInstances,
+    Settings,
+    Material,
+    SceneModel,
+    PreloadModel,
+    PreloadMeshes,
+    PreloadTextures,
+    Environment,
+    SkyboxTexture,
+    Sky,
+    Scissor,
+    Lights,
+    Emitters,
+    ParticleModels,
+    Affectors,
+    PathPoints,
+    SectionPlanes,
+    FogVolumes,
+    Captures,
+    Uniforms,
+    RenderModels,
+    Effects,
+    Reflections,
+    Canvas,
+    Combo,
+    Wheel,
+}
+
+impl BindingPlan {
+    pub fn resolve(kind: Option<ItemKind>, id: crate::property::PropertyId) -> Self {
+        kind.and_then(|k| k.declaration().property_by_id(id))
+            .map(|p| p.plan)
+            .unwrap_or_default()
+    }
+}
+
 pub struct PropertyDecl {
+    pub plan: BindingPlan,
     effect: fn(ItemKind) -> PropertyEffect,
     pub name: &'static str,
     pub(crate) ty: fn() -> Type,
@@ -149,7 +195,58 @@ impl EventDecl {
     }
 }
 
-type PropertyIndex = Box<[(crate::property::PropertyId, &'static PropertyDecl)]>;
+// A page holds membership bits for 64 consecutive process-local IDs. The
+// number of preceding set bits selects the declaration in the packed array.
+#[derive(Clone, Copy, Default)]
+struct PropertyPage {
+    members: u64,
+    start: usize,
+}
+#[derive(Default)]
+struct PropertyIndex {
+    pages: Box<[PropertyPage]>,
+    fields: Box<[&'static PropertyDecl]>,
+}
+impl PropertyIndex {
+    fn build(decl: &Declaration) -> Self {
+        let mut entries: Vec<_> = decl
+            .properties()
+            .filter_map(|p| Some((crate::property::PropertyId::parse(p.name)?.index(), p)))
+            .collect();
+        entries.sort_unstable_by_key(|(id, _)| *id);
+        let Some(&(last, _)) = entries.last() else {
+            return Self::default();
+        };
+        let mut pages = vec![PropertyPage::default(); last / 64 + 1];
+        let mut fields = Vec::with_capacity(entries.len());
+        for (id, field) in entries {
+            let page = &mut pages[id / 64];
+            if page.members == 0 {
+                page.start = fields.len();
+            }
+            let bit = 1u64 << (id % 64);
+            assert_eq!(page.members & bit, 0, "duplicate property {}", field.name);
+            page.members |= bit;
+            fields.push(field);
+        }
+        Self {
+            pages: pages.into_boxed_slice(),
+            fields: fields.into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: usize) -> Option<&'static PropertyDecl> {
+        let page = self.pages.get(id / 64)?;
+        let bit = 1u64 << (id % 64);
+        if page.members & bit == 0 {
+            return None;
+        }
+        let rank = (page.members & (bit - 1)).count_ones() as usize;
+        self.fields.get(page.start + rank).copied()
+    }
+}
+
 pub struct Declaration {
     index: std::sync::OnceLock<PropertyIndex>,
     pub groups: &'static [&'static [PropertyDecl]],
@@ -178,21 +275,11 @@ impl Declaration {
         }
         self.property_by_id(crate::property::PropertyId::parse(name)?)
     }
+    #[inline]
     pub fn property_by_id(&self, id: crate::property::PropertyId) -> Option<&'static PropertyDecl> {
-        // Vocabulary construction enumerates properties directly, without
-        // querying this index. Store only the entries owned by this kind.
-        let index = self.index.get_or_init(|| {
-            let mut entries: Vec<_> = self
-                .properties()
-                .filter_map(|p| Some((crate::property::PropertyId::parse(p.name)?, p)))
-                .collect();
-            entries.sort_unstable_by_key(|(id, _)| id.index());
-            entries.into_boxed_slice()
-        });
-        index
-            .binary_search_by_key(&id.index(), |(key, _)| key.index())
-            .ok()
-            .map(|i| index[i].1)
+        self.index
+            .get_or_init(|| PropertyIndex::build(self))
+            .get(id.index())
     }
     pub fn read_only_type(&self, name: &str) -> Option<Type> {
         self.property(name)
@@ -251,10 +338,11 @@ pub enum Capability {
     WheelChoice,
 }
 
-// Optional suffixes describe reads, type resolution and update effects.
+// Optional suffixes describe reads, type resolution, update effects and binding plans.
 macro_rules! properties {
-    ($($name:literal : $ty:ident $(($record:literal))? => $access:ident $(as $read:ident)? $(with $rule:ident $(($target:ident))?)? $(affects $effect:ident $(($($owner:ident)|+))?)?),* $(,)?) => {
+    ($($name:literal : $ty:ident $(($record:literal))? => $access:ident $(as $read:ident)? $(with $rule:ident $(($target:ident))?)? $(affects $effect:ident $(($($owner:ident)|+))?)? $(via $plan:ident)?),* $(,)?) => {
         &[$(PropertyDecl {
+            plan:properties!(@plan $($plan)?),
             effect:properties!(@effect $($effect $(($($owner)|+))?)?),
             name:$name,
             ty:|| Type::$ty $(( $record.into() ))?,
@@ -263,6 +351,8 @@ macro_rules! properties {
             rule:properties!(@rule $($rule $(($target))?)?),
         }),*]
     };
+    (@plan) => {BindingPlan::Direct};
+    (@plan $plan:ident) => {BindingPlan::$plan};
     (@effect) => { |_| PropertyEffect::Layout };
     (@effect $effect:ident) => { |_| PropertyEffect::$effect };
     (@effect $effect:ident ($($owner:ident)|+)) => { |kind| match kind {

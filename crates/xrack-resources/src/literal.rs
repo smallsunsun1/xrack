@@ -234,7 +234,7 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
             if !spelling.is_empty() {
                 return Err("invalid mesh node literal".into());
             }
-            Default(Value::MeshNode3D(runtime::MeshNode3D::default()))
+            Default(Value::from(runtime::MeshNode3D::default()))
         }
         Type::MeshMaterial3D => {
             if !spelling.is_empty() {

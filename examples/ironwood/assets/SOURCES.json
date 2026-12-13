@@ -112,8 +112,8 @@
           "git_blob": "1346c5db6f8faf3995212bade3c095464ce1503d"
         }
       ],
-      "sha256": "f8cfe772fa43e22e08d6c903cc5b2d79b51cbda95442732cab4c38b36f49d5d8",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "34142e31f0df192deb41b55cd95d18012ed6da25ceefeb4caa3d2667d2657c31",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "building_castle_blue.glb": {
       "pack": "Medieval",
@@ -127,8 +127,8 @@
           "git_blob": "b1c22c0fffc91d18d0d198d4d09eb9c0c890bdb9"
         }
       ],
-      "sha256": "ce39e3bccc126db901550c694bc2813ecc14e4139e3f3e362b5fa0a7a4af83ef",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "e52754dda28830205d53d8e30e294b29e2280126aa04b805f8acddef30724847",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "building_tower_A_blue.glb": {
       "pack": "Medieval",
@@ -142,8 +142,8 @@
           "git_blob": "f97ed43cd0aa1527ffda15efa6e0cd03a484ca61"
         }
       ],
-      "sha256": "c8c4137ddf8260a28eea8f820223f3209435fd3c39d98c88a1b8cfed08f24833",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "2e57a6a887e6c5911168c0904af7f138850810ee7365aeaaee3a5f9bb3405883",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "hexagons_medieval.png": {
       "pack": "Medieval",
@@ -167,8 +167,8 @@
           "git_blob": "35907b3093e54b6d75a93f47dbb50a853c731b3b"
         }
       ],
-      "sha256": "9e612542e5f2740e4187435816991b3c2b98be8be41d4fa0835d001c37358972",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "7315bb5bd55cfe3c755ccbd219fc730274dc0e19326f29edeca7260858719c3d",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "building_tower_A_red.glb": {
       "pack": "Medieval",
@@ -182,8 +182,8 @@
           "git_blob": "664d25e07fb02dff45abb426ad540fd94d13d8e7"
         }
       ],
-      "sha256": "c1618cfe4cc7f0c2e7514277a295071298eedeb82971f85c05c3c3a3282b70df",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "15c37f447c3ffb23d945a04aad111b65c7a7080179574a421d3da7d1bc62dd30",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "mountain_A_grass_trees.glb": {
       "pack": "Medieval",
@@ -242,8 +242,8 @@
       "sha256": "6b824dc3e4a9f7da33291abd606519f00e729d3c05e9b6e38fe5ff19f3eb4b6b"
     },
     "ridge.glb": {
-      "origin": "Procedural terrain with relief, contact shading and UVs for ground.png. Seed 47.",
-      "sha256": "032a703e3739a3b697cb52c709d7443dd050f7fe0b4ac6dd8349ba8c484d3581"
+      "origin": "Original procedural Ironwood geometry. Twin banks, relief, baked contact shading and UVs for ground.png. Seed 47.",
+      "sha256": "0a5bc57c686984f14232ee026ef34111f5647ae403a3feb0546dcb2f8ecff529"
     },
     "building_home_A_blue.glb": {
       "pack": "Medieval",
@@ -257,8 +257,8 @@
           "git_blob": "e39e8b69221983fa326441b148cfe06318aa6720"
         }
       ],
-      "sha256": "d9d8585ec1f9bc90c21fe01b80221bbaa6f49aafbe07be137c6160dc95d4cdda",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "cd3dc0c81c1539bb032b0402a69aabe9b53d7d0f3cd5db908fa33c507ca624bd",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "building_blacksmith_blue.glb": {
       "pack": "Medieval",
@@ -272,8 +272,8 @@
           "git_blob": "d2b30606ea933e0afeb5bc7cb707dcd7e1cc2c8e"
         }
       ],
-      "sha256": "a74476389ad80f00ef70af52bf7f2b8ff2489033772bd27aad51d4e7b418c761",
-      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
+      "sha256": "4d0f28c7dc0158cacd7e437a7e6a71f19a8a899ed927dcd4488d634f8bd9d23e",
+      "changes": "Repacked geometry with weathering and contact shading, procedural masonry, battlements, rooftops, lighting details and pennants. Original atlas retained."
     },
     "orders.svg": {
       "origin": "Original vector command and resource icons drawn for Ironwood. No external source assets.",
@@ -316,12 +316,32 @@
       "sha256": "5ecf0281eb2f770876a4f07d6f1951cb0b52911bfb94aad43256dfd50f44eb47"
     },
     "underbrush.glb": {
-      "origin": "Procedural meadow plants and stones. Seed 47.",
-      "sha256": "64d4af98ec804dd1e7d5def36e140b6711cb80a8b12ab1c749406a56eab64bf2"
+      "origin": "Original procedural Ironwood geometry. Meadow grass, flowers and stones above the riverbanks. Seed 47.",
+      "sha256": "bd72bfcbaad516f0017061d5e2cfb1706068720835bc49f96bae49dc93b55eda"
     },
     "chassis.svg": {
       "origin": "Original vector brass trim, rivets and settings for the Ironwood HUD.",
       "sha256": "a0b98a44152c9a7a8b0058ab5d6750a0bf5bf7757e029ade1de9e43428fa3516"
+    },
+    "crossings.glb": {
+      "origin": "Original procedural Ironwood geometry. River mesh with ripples, reeds, rocks, three plank bridges, lanterns and paths. Seed 47.",
+      "sha256": "922dff641941a99abaa628a1727021cd011c5a84de4e1635941db7a4306e7a4f"
+    },
+    "beacon.glb": {
+      "origin": "Original procedural Ironwood geometry. Beacon brazier and pennants. Seed 47.",
+      "sha256": "ea8fe49ca094807f48c3eca3a3114ef4eb2e121327da61705355b0fe448ed86d"
+    },
+    "spring.glb": {
+      "origin": "Original procedural Ironwood geometry. Stone healing pool and crystal rim. Seed 47.",
+      "sha256": "e8017811934bfece58d52f2f7840e81f8292d4fc89ec0b1a77597a6cf6e5f620"
+    },
+    "outpost.glb": {
+      "origin": "Original procedural Ironwood geometry. Copper mine collection canopy. Seed 47.",
+      "sha256": "2e72028546c679c42612aed856964a9a9f49f47b86d14998b24c4a4f4a0ccacc"
+    },
+    "caravan.glb": {
+      "origin": "Original procedural Ironwood geometry. Abandoned supply wagon. Seed 47.",
+      "sha256": "8fbeab287f610a38dca85287fc4cc900e52160aaa1602b2fe273e0cdc1647ce1"
     }
   }
 }

@@ -1,0 +1,130 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load(":editor_classpath.bzl", "android_editor_classpath")
+
+exports_files(
+    ["BundleConfig.pb.json"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "host_sources",
+    srcs = glob(
+        ["host/*.kt"],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "input_sources",
+    srcs = glob(
+        ["input/*.kt"],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "accessibility_sources",
+    srcs = glob(
+        ["accessibility/*.kt"],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "window_sources",
+    srcs = glob(
+        ["window/*.kt"],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "services_sources",
+    srcs = glob(
+        ["services/*.kt"],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "embedded_sources",
+    srcs = glob(
+        [
+            "embedded/*.kt",
+            "services/sdk/*.kt",
+        ],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "compose_sources",
+    srcs = glob(
+        ["compose/*.kt"],
+        allow_empty = False,
+    ),
+)
+
+exports_files(
+    ["firebase/XRackFirebaseMessagingService.kt"],
+    visibility = ["//visibility:public"],
+)
+
+_HOST = [
+    ":host_sources",
+    ":input_sources",
+    ":accessibility_sources",
+    ":window_sources",
+    ":services_sources",
+]
+
+filegroup(
+    name = "sdk_sources",
+    srcs = _HOST + [
+        ":embedded_sources",
+        ":compose_sources",
+    ],
+    visibility = ["//bindings/mobile:__pkg__"],
+)
+
+_DEPS = [
+    "@xrack_android_maven//:androidx_core_core",
+    "@xrack_android_maven//:androidx_lifecycle_lifecycle_runtime_android",
+    "@xrack_android_maven//:com_google_zxing_core",
+    "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+]
+
+kt_android_library(
+    name = "native_host",
+    srcs = _HOST,
+    custom_package = "dev.xrack.platform",
+    exports_manifest = 1,
+    manifest = "AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
+    resource_files = glob(["res/values*/strings.xml"]),
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    visibility = ["//visibility:public"],
+    deps = _DEPS,
+)
+
+kt_android_library(
+    name = "activity",
+    srcs = _HOST + [":embedded_sources"],
+    custom_package = "dev.xrack.platform",
+    exports_manifest = 1,
+    manifest = "AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
+    resource_files = glob(["res/values*/strings.xml"]),
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    visibility = ["//visibility:public"],
+    deps = _DEPS,
+)
+
+android_editor_classpath(
+    name = "editor_classpath",
+    activity = ":activity",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+)

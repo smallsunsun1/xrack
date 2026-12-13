@@ -27,7 +27,8 @@ struct MeshNeighbors3D { ab: int, bc: int, ca: int }
 struct MeshExit3D { fraction: float, next: int }
 struct MeshGate3D { left: point3d, right: point3d }
 struct MeshConnection3D { key: string, gate: MeshGate3D }
-struct MeshCorner3D { position: point3d, index: int }
+struct MeshCorridor { gates: [MeshGate3D], start: point3d, end: point3d }
+struct MeshPath { points: [NavigationPoint3D] }
 struct MeshObstacleBox3D { center: point3d, half: vector3d }
 struct MeshTransfer3D { id: string, from: point3d, to: point3d, from-face: int, to-face: int }
 struct MeshSnapshot3D {
@@ -85,55 +86,19 @@ global MeshMath3D {
     }
 
     public pure function area(a: point3d, b: point3d, c: point3d) -> float {
-        (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)
+        Native.area(a, b, c)
     }
 
     public pure function at(a: point3d, b: point3d, factor: float) -> point3d {
         Point3D.new(a.x + (b.x - a.x) * factor, a.y + (b.y - a.y) * factor, a.z + (b.z - a.z) * factor)
     }
 
-    public pure function same-plane-point(a: point3d, b: point3d) -> bool {
-        Math.abs(a.x - b.x) <= 0.000000001 && Math.abs(a.z - b.z) <= 0.000000001
-    }
-
     public pure function same-position(a: point3d, b: point3d) -> bool {
         a.x == b.x && a.y == b.y && a.z == b.z
     }
 
-    public pure function on-gate(point: point3d, gate: MeshGate3D) -> bool {
-        let epsilon = 0.000000001;
-        let span = Math.hypot(gate.right.x - gate.left.x, gate.right.z - gate.left.z);
-        Math.abs(root.area(gate.left, gate.right, point)) <= span * epsilon
-            && point.x >= Math.min(gate.left.x, gate.right.x) - epsilon
-            && point.x <= Math.max(gate.left.x, gate.right.x) + epsilon
-            && point.z >= Math.min(gate.left.z, gate.right.z) - epsilon
-            && point.z <= Math.max(gate.left.z, gate.right.z) + epsilon
-    }
-
-    public pure function near-edge(point: point3d, a: point3d, b: point3d) -> point3d {
-        let edge = root.difference(b, a);
-        let scale = Math.clamp(Vector3D.dot(root.difference(point, a), edge) / Vector3D.dot(edge, edge), 0, 1);
-        root.at(a, b, scale)
-    }
-
-    public pure function near-boundary(face: MeshFace3D, point: point3d) -> point3d {
-        let ab = root.near-edge(point, face.a, face.b);
-        let bc = root.near-edge(point, face.b, face.c);
-        let ca = root.near-edge(point, face.c, face.a);
-        let ab-distance = root.squared(point, ab);
-        let bc-distance = root.squared(point, bc);
-        let ca-distance = root.squared(point, ca);
-        ab-distance <= bc-distance && ab-distance <= ca-distance ? ab : bc-distance <= ca-distance ? bc : ca
-    }
-
     public pure function on-face(face: MeshFace3D, point: point3d) -> point3d {
-        let offset = Vector3D.dot(root.difference(point, face.a), face.normal) / face.normal-squared;
-        let projected = Point3D.new(point.x - face.normal.x * offset,
-            point.y - face.normal.y * offset, point.z - face.normal.z * offset);
-        if root.area(face.a, face.b, projected) >= 0
-            && root.area(face.b, face.c, projected) >= 0
-            && root.area(face.c, face.a, projected) >= 0 { projected }
-        else { root.near-boundary(face, point) }
+        Native.on-face(face, point)
     }
 
     public pure function within-face-bounds(point: point3d, face: MeshFace3D, radius: float) -> bool {
@@ -142,172 +107,15 @@ global MeshMath3D {
             && point.z >= face.lower.z - radius && point.z <= face.upper.z + radius
     }
 
-    public pure function crossing(a: point3d, b: point3d, gate: MeshGate3D, cursor: float) -> point3d {
-        let dx = b.x - a.x;
-        let dz = b.z - a.z;
-        let gx = gate.right.x - gate.left.x;
-        let gz = gate.right.z - gate.left.z;
-        let determinant = dx * gz - dz * gx;
-        let point = root.at(a, b, cursor);
-        let factor = Math.abs(determinant) > 0.000000001
-            ? ((gate.left.x - a.x) * dz - (gate.left.z - a.z) * dx) / determinant
-            : ((point.x - gate.left.x) * gx + (point.z - gate.left.z) * gz) / (gx * gx + gz * gz);
-        root.at(gate.left, gate.right, Math.clamp(factor, 0, 1))
-    }
-
-    public pure function fraction(a: point3d, b: point3d, point: point3d) -> float {
-        let dx = b.x - a.x;
-        let dz = b.z - a.z;
-        let squared = dx * dx + dz * dz;
-        squared > 0 ? Math.clamp(((point.x - a.x) * dx + (point.z - a.z) * dz) / squared, 0, 1) : 0
-    }
-}
-
-global MeshObstacleMath3D {
-    public pure function axis-overlap(axis: vector3d, a: vector3d, b: vector3d, c: vector3d, half: vector3d) -> bool {
-        let p = Vector3D.dot(axis, a);
-        let q = Vector3D.dot(axis, b);
-        let r = Vector3D.dot(axis, c);
-        let extent = Math.abs(axis.x) * half.x + Math.abs(axis.y) * half.y + Math.abs(axis.z) * half.z;
-        Math.min(p, Math.min(q, r)) <= extent && Math.max(p, Math.max(q, r)) >= -extent
-    }
-
-    public pure function edge-overlap(edge: vector3d, a: vector3d, b: vector3d, c: vector3d, half: vector3d) -> bool {
-        root.axis-overlap(Vector3D.new(0, edge.z, -edge.y), a, b, c, half)
-            && root.axis-overlap(Vector3D.new(-edge.z, 0, edge.x), a, b, c, half)
-            && root.axis-overlap(Vector3D.new(edge.y, -edge.x, 0), a, b, c, half)
-    }
-
-    public pure function intersects(face: MeshFace3D, box: MeshObstacleBox3D) -> bool {
-        let at = box.center;
-        let half = box.half;
-        let broad = face.lower.x < at.x + half.x && face.upper.x > at.x - half.x
-            && face.lower.y < at.y + half.y && face.upper.y > at.y - half.y
-            && face.lower.z < at.z + half.z && face.upper.z > at.z - half.z;
-        if broad {
-            // Box axes are covered by the bounds test. Check the triangle normal
-            // and each cross product of its edges with the box axes.
-            root.overlaps-triangle(face, box)
-        } else { false }
-    }
-
-    public pure function overlaps-triangle(face: MeshFace3D, box: MeshObstacleBox3D) -> bool {
-        let a = MeshMath3D.difference(face.a, box.center);
-        let b = MeshMath3D.difference(face.b, box.center);
-        let c = MeshMath3D.difference(face.c, box.center);
-        root.axis-overlap(face.normal, a, b, c, box.half)
-            && root.edge-overlap(MeshMath3D.difference(face.b, face.a), a, b, c, box.half)
-            && root.edge-overlap(MeshMath3D.difference(face.c, face.b), a, b, c, box.half)
-            && root.edge-overlap(MeshMath3D.difference(face.a, face.c), a, b, c, box.half)
-    }
 }
 
 component MeshFunnel3D inherits Rectangle {
-    private property <[MeshGate3D]> corridor;
-    private property <[MeshCorner3D]> corners;
-    private property <[NavigationPoint3D]> points;
-    private property <MeshGate3D> missing;
-    private property <MeshCorner3D> missing-corner;
-    private property <point3d> last-point;
-    private property <point3d> apex;
-    private property <point3d> left;
-    private property <point3d> right;
-    private property <int> apex-index;
-    private property <int> left-index;
-    private property <int> right-index;
-    private property <int> cursor;
-    private property <float> crossing-cursor;
-    private property <bool> restarted;
-
+    private property <MeshPath> empty;
     visible: false;
 
-    private function choose-corner(point: point3d, index: int) {
-        Model.append(root.corners, MeshCorner3D { position: point, index: index });
-        root.apex = point;
-        root.left = point;
-        root.right = point;
-        root.apex-index = index;
-        root.left-index = index;
-        root.right-index = index;
-        root.cursor = index + 1;
-        root.restarted = true;
-    }
-
-    private function narrow(gate: MeshGate3D) {
-        // Each portal is oriented looking from the current face towards the next.
-        if MeshMath3D.area(root.apex, root.right, gate.right) >= 0 {
-            if MeshMath3D.same-plane-point(root.apex, root.right)
-                || MeshMath3D.area(root.apex, root.left, gate.right) < 0 {
-                root.right = gate.right;
-                root.right-index = root.cursor;
-            } else { root.choose-corner(root.left, root.left-index); }
-        }
-        if !root.restarted && MeshMath3D.area(root.apex, root.left, gate.left) <= 0 {
-            if MeshMath3D.same-plane-point(root.apex, root.left)
-                || MeshMath3D.area(root.apex, root.right, gate.left) > 0 {
-                root.left = gate.left;
-                root.left-index = root.cursor;
-            } else { root.choose-corner(root.right, root.right-index); }
-        }
-        if !root.restarted { root.cursor += 1; }
-    }
-
-    private function add(point: point3d) {
-        if Model.is-empty(root.points) || MeshMath3D.squared(root.last-point, point) > 0.000000000000000001 {
-            Model.append(root.points, NavigationPoint3D { position: point });
-            root.last-point = point;
-        }
-    }
-
-    private function surface-span(from: MeshCorner3D, to: MeshCorner3D) {
-        root.crossing-cursor = 0;
-        // Split the straight segment at mesh edges to keep its height on both faces.
-        for offset in to.index - from.index - 1 {
-            let gate = Model.at(root.corridor, from.index + offset + 1, root.missing);
-            let point = MeshMath3D.crossing(from.position, to.position, gate, root.crossing-cursor);
-            root.add(point);
-            root.crossing-cursor = Math.max(root.crossing-cursor, MeshMath3D.fraction(from.position, to.position, point));
-        }
-        root.add(to.position);
-    }
-
     public function pull(gates: [MeshGate3D], from: point3d, to: point3d) -> [NavigationPoint3D] {
-        root.corridor = [MeshGate3D { left: from, right: from }];
-        for gate in gates { Model.append(root.corridor, gate); }
-        Model.append(root.corridor, MeshGate3D { left: to, right: to });
-        let count = Model.count(root.corridor);
-        root.corners = [];
-        root.choose-corner(from, 0);
-        for _ in count {
-            if root.cursor < count {
-                root.restarted = false;
-                for _ in count {
-                    if !root.restarted && root.cursor < count {
-                        let gate = Model.at(root.corridor, root.cursor, root.missing);
-                        // An apex on the portal has no angular constraint at this edge.
-                        if MeshMath3D.same-plane-point(root.apex, root.left)
-                            && MeshMath3D.same-plane-point(root.apex, root.right)
-                            && MeshMath3D.on-gate(root.apex, gate) { root.cursor += 1; }
-                        else { root.narrow(gate); }
-                    }
-                }
-            }
-        }
-        if root.apex-index != count - 1 {
-            Model.append(root.corners, MeshCorner3D { position: to, index: count - 1 });
-        }
-        root.points = [];
-        root.add(from);
-        for index in Model.count(root.corners) - 1 {
-            let start = Model.at(root.corners, index, root.missing-corner);
-            let end = Model.at(root.corners, index + 1, root.missing-corner);
-            root.surface-span(start, end);
-        }
-        let path = root.points;
-        root.points = [];
-        root.corners = [];
-        root.corridor = [];
-        path
+        let path = Native.pull(MeshCorridor { start: from, end: to, gates: gates }, root.empty);
+        path.points
     }
 }
 
@@ -490,7 +298,7 @@ component MeshPlanner3D inherits Rectangle {
                 root.face-blocked = false;
                 if face.walkable {
                     for box in root.obstacle-boxes {
-                        if !root.face-blocked && MeshObstacleMath3D.intersects(face, box) { root.face-blocked = true; }
+                        if !root.face-blocked && Native.intersects(face, box) { root.face-blocked = true; }
                     }
                 }
                 Model.append(root.staged-occlusion, root.face-blocked ? 1 : 0);

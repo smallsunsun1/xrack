@@ -36,6 +36,7 @@ def make_project(
     application_lifecycle: bool = False,
     web_view: bool = False,
     composition_host: bool = False,
+    swiftui_bindings: bool = False,
     visual_values: bool = False,
     record_models: bool = False,
     live_status: bool = False,
@@ -84,6 +85,8 @@ def make_project(
         bundle_identifier += ".web-view"
     elif composition_host:
         bundle_identifier += ".composition-host"
+    elif swiftui_bindings:
+        bundle_identifier += ".swiftui-bindings"
     elif visual_values:
         bundle_identifier += ".visual-values"
     elif record_models:
@@ -703,6 +706,11 @@ def main() -> None:
         help="Generate the SwiftUI lifecycle fixture and its tests.",
     )
     source.add_argument(
+        "--swiftui-bindings",
+        action="store_true",
+        help="Generate the typed SwiftUI binding fixture shared with Compose.",
+    )
+    source.add_argument(
         "--visual-values",
         action="store_true",
         help="Generate the typed color and length fixture.",
@@ -759,7 +767,9 @@ def main() -> None:
     target = root / "Sources/ConsumerUI"
     (target / "UI").mkdir(parents=True)
     app_source = "ConsumerApp.swift"
-    if args.visual_values:
+    if args.swiftui_bindings:
+        app_source = "SwiftUIBindingsApp.swift"
+    elif args.visual_values:
         app_source = "VisualValuesApp.swift"
     elif args.record_models:
         app_source = "RecordModelsApp.swift"
@@ -838,6 +848,8 @@ def main() -> None:
         tests = "WebViewUITests.swift"
     elif args.composition_host:
         tests = "CompositionHostUITests.swift"
+    elif args.swiftui_bindings:
+        tests = "SwiftUIBindingsUITests.swift"
     elif args.visual_values:
         tests = "VisualValuesUITests.swift"
     elif args.record_models:
@@ -946,6 +958,9 @@ def main() -> None:
         shutil.copy2(
             HERE.parent / "consumer/composition_host.xr", target / "UI/main.xr"
         )
+    elif args.swiftui_bindings:
+        shutil.copy2(HERE / "android-compose/src/main/xr/main.xr", target / "UI/main.xr")
+        (target / "UI/.xrack-swift-bindings").touch()
     elif args.visual_values:
         shutil.copy2(HERE.parent / "consumer/visual_values.xr", target / "UI/main.xr")
         (target / "UI/.xrack-swift-bindings").touch()
@@ -1038,6 +1053,7 @@ public enum UIResources {
         application_lifecycle=args.application_lifecycle,
         web_view=args.web_view,
         composition_host=args.composition_host,
+        swiftui_bindings=args.swiftui_bindings,
         visual_values=args.visual_values,
         record_models=args.record_models,
         live_status=args.live_status,

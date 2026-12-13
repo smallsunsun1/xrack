@@ -700,6 +700,8 @@ pub struct ComponentLifetime {
     item_mounts: ItemMounts,
     loader_mount: OnceCell<crate::LoaderMount>,
     physics: crate::scene3d::physics::PhysicsBodyScope,
+    pub(crate) spawn: OnceCell<Box<crate::world::SpawnContext>>,
+    pub(crate) services: OnceCell<Box<crate::world::bridge::NativeServices>>,
     signal: OnceCell<ChangeSignal>,
     pub(crate) weak: crate::event_loop::WeakRegistration,
 }

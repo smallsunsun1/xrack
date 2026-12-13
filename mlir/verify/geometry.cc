@@ -9,6 +9,37 @@
 namespace xrack::dialect {
 using namespace ::mlir;
 
+namespace {
+struct NativeSignature {
+  llvm::StringLiteral name, inputs;
+  char output;
+};
+
+constexpr NativeSignature nativeSignatures[] = {
+#include "mlir/XrackNativeCalls.inc"
+};
+
+bool matchesNativeType(char code, Type type) {
+  switch (code) {
+  case 'i': return isa<IntType>(type);
+  case 'f': return isa<FloatType>(type);
+  case 'b': return isa<BoolType>(type);
+  case 's': return isa<StringType>(type);
+  case 'l': return isa<LengthType>(type);
+  case 'p': return isa<Point2DType>(type);
+  case 'P': return isa<Point3DType>(type);
+  case 'v': return isa<Vector2DType>(type);
+  case 'V': return isa<Vector3DType>(type);
+  case 'q': return isa<Quaternion3DType>(type);
+  case 'c': return isa<ColorType>(type);
+  case 'I': return isa<IntListType>(type);
+  case 'S': return isa<StringListType>(type);
+  case 'r': return isa<RecordType>(type);
+  default: return false;
+  }
+}
+} // namespace
+
 LogicalResult GeometryFunctionOp::verify() {
   Type point = Point2DType::get(getContext());
   Type worldPoint = Point3DType::get(getContext());
@@ -23,6 +54,34 @@ LogicalResult GeometryFunctionOp::verify() {
   llvm::SmallVector<Type, 2> inputs;
   Type output = transform;
   auto operation = getValue();
+  if (operation.starts_with("native-")) {
+    auto args = getInputs();
+    auto result = getResult().getType();
+    for (const auto &sig : nativeSignatures) {
+      if (sig.name != operation)
+        continue;
+      if (args.size() != sig.inputs.size() || !matchesNativeType(sig.output, result))
+        return emitOpError("incorrect native arity or result type");
+      for (auto [arg, code] : llvm::zip(args, sig.inputs))
+        if (!matchesNativeType(code, arg.getType()))
+          return emitOpError("incorrect native argument type");
+      if (sig.output == 'r' && (args.empty() || result != args.back().getType()))
+        return emitOpError("native result has the wrong record layout");
+      return success();
+    }
+    return emitOpError("unknown native function");
+  }
+  if (operation == "spawn-apply" || operation == "spawn-inspect" ||
+      operation == "spawn-bodies" || operation == "spawn-sensors") {
+    auto args = getInputs();
+    bool physics = operation == "spawn-bodies" || operation == "spawn-sensors";
+    if (args.size() != (physics ? 3u : 2u) || !isa<RecordType>(args[0].getType()) ||
+        !isa<RecordType>(args[1].getType()) ||
+        (physics && !isa<PhysicsWorld3DType>(args[2].getType())) ||
+        args[1].getType() != getResult().getType())
+      return emitOpError("expected spawn request, result layout and optional physics world");
+    return success();
+  }
   if (operation == "world-apply" || operation == "world-query" ||
       operation == "world-encode" || operation == "world-decode" ||
       operation == "bundle-encode" || operation == "bundle-decode") {

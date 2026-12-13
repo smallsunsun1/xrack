@@ -35,7 +35,7 @@ fn transfer_recovers_from_bad_maps_and_accepts_mixed_poses()
             ("heel", aot.get_heel()),
         ] {
             assert!(node.valid());
-            assert_eq!(live.get(key)?, Value::MeshNode3D(node), "{name} {key}");
+            assert_eq!(live.get(key)?, Value::from(node), "{name} {key}");
         }
         assert_eq!(live.take_error(), None);
     }

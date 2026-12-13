@@ -196,7 +196,7 @@ fn value_variant(ty: &Type) -> Result<Ident, String> {
 }
 
 fn pack_value(ty: &Type, variant: &Ident, source: TokenStream) -> TokenStream {
-    let source = if *ty == Type::Transform3D {
+    let source = if matches!(ty, Type::Transform3D | Type::MeshNode3D) {
         quote!(::std::sync::Arc::new(#source))
     } else if *ty == Type::TouchPoints {
         quote!(::xrack_runtime::TouchPoints::from(#source))
@@ -217,7 +217,7 @@ fn pack_value(ty: &Type, variant: &Ident, source: TokenStream) -> TokenStream {
 }
 
 fn unpack_value(ty: &Type, source: TokenStream) -> TokenStream {
-    if *ty == Type::Transform3D {
+    if matches!(ty, Type::Transform3D | Type::MeshNode3D) {
         return quote!((*#source).clone());
     }
     if *ty == Type::TouchPoints {

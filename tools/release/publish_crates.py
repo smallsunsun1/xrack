@@ -19,8 +19,8 @@ import media_bundles
 
 ROOT = bundles.ROOT
 CRATES = (
-    "xrack-syntax",
     "xrack-core",
+    "xrack-syntax",
     "xrack-runtime",
     "xrack-assets",
     "xrack-layout",
@@ -39,7 +39,7 @@ CRATES = (
     "xrack-build",
 )
 BOOTSTRAP_CRATES = (
-    "xrack-syntax", "xrack-core", "xrack-runtime", "xrack-assets", "xrack-layout",
+    "xrack-core", "xrack-syntax", "xrack-runtime", "xrack-assets", "xrack-layout",
     "xrack-testing", "xrack-pdf", "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
 )
 

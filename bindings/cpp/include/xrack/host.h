@@ -123,6 +123,20 @@ xrack_view *xrack_view_new(const xrack_component *component, uint32_t width,
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
+/* NULL previous means no file. For a peek pass NULL data for both strings.
+   For an acknowledgement only the route has NULL data. Returns -1 on error,
+   0 for an empty result, or 1 and owned v1 JSON for the caller to drop. */
+int xrack_ios_valid_delivery(xrack_bytes id, xrack_bytes route);
+int xrack_ios_delivery(const xrack_bytes *previous, xrack_bytes id, xrack_bytes route,
+                       xrack_state_data **out);
+/* Each ring entry holds submitted, total ns and eight exclusive stage durations.
+   Drop the CSV with xrack_state_data_drop. Summary writes six doubles. */
+xrack_state_data *xrack_ios_profile_csv(const uint64_t *history, size_t words, uint64_t written);
+int xrack_ios_profile_summary(const uint64_t *history, size_t words, uint64_t written,
+                             double budget_ms, double *out, size_t length);
+/* Zero-initialize 4 + capacity words. UINT64_MAX requests playout. The return
+   value is a PCM slot, -1 for wait/drop, or -2 for a missing packet. */
+int xrack_ios_voice_schedule(uint64_t *state, size_t words, size_t prefill, uint64_t incoming);
 int xrack_ios_barcode_camera_available(void);
 #if defined(__OBJC__)
 #include "host_ios.h"

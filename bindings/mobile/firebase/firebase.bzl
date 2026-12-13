@@ -14,7 +14,7 @@ def xrack_firebase_adapter(name, sdk, messaging, coroutines, visibility = None):
     """
     kt_android_library(
         name = name,
-        srcs = [Label("//bindings/mobile/firebase:XRackFirebaseMessagingService.kt")],
+        srcs = [Label("//platforms/android:firebase/XRackFirebaseMessagingService.kt")],
         custom_package = "dev.xrack.platform.firebase",
         target_compatible_with = ["@platforms//os:android"],
         visibility = visibility,

@@ -831,12 +831,18 @@ pub(super) fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Resul
                             validate_scene_model(model, scope)?;
                         }
                         let result = if let Some((layouts, result)) = kind.world_layouts() {
-                            if kind == builtins::GeometryFunction::WorldApply
+                            use builtins::GeometryFunction::{
+                                SpawnApply, SpawnBodies, SpawnSensors, WorldApply,
+                            };
+                            if (matches!(
+                                kind,
+                                WorldApply | SpawnApply | SpawnBodies | SpawnSensors
+                            ) || matches!(kind, builtins::GeometryFunction::Native(op) if op.signature().mutates))
                                 && !scope.effects_allowed
                             {
                                 return fail(
                                     span,
-                                    "WorldRuntime.apply requires an effectful callback",
+                                    format!("{} requires an effectful callback", call.callee),
                                 );
                             }
                             for (arg, schema) in args.iter().zip(layouts) {

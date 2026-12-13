@@ -138,6 +138,12 @@ component ChartFrame inherits Rectangle {
     }
 }
 
+enum SegmentKind { Line, Area, Spline }
+struct ChartSegment {
+    kind: SegmentKind, left: float, top: float, dx: float, dy: float, width: length, height: length,
+    base: length, smoothness: float, previous: ChartPoint, a: ChartPoint, b: ChartPoint, following: ChartPoint,
+}
+
 component CartesianChart inherits ChartFrame {
     in property <[ChartSeries]> series: [];
     in property <ChartStyle> chart-style: ChartStyle::Line;
@@ -157,33 +163,23 @@ component CartesianChart inherits ChartFrame {
         index > 0 && root.valid-point(point) && root.valid-point(Model.at(points, index - 1, point))
     }
 
-    pure function line-path(before: ChartPoint, after: ChartPoint) -> string {
-        Strings.format("M {} {} L {} {}", root.plot-x(before.x) / 1px, root.plot-y(before.y) / 1px,
-            root.plot-x(after.x) / 1px, root.plot-y(after.y) / 1px)
+    pure function segment(kind: SegmentKind, a: ChartPoint, b: ChartPoint, previous: ChartPoint, following: ChartPoint) -> string {
+        if !root.valid-domain { return ""; }
+        Native.chart-path(ChartSegment {
+            kind: kind, left: root.x-min, top: root.y-max, dx: root.x-range, dy: root.y-range,
+            width: root.plot-width, height: root.plot-height, base: root.baseline,
+            smoothness: root.smoothness, previous: previous, a: a, b: b, following: following,
+        })
     }
-
+    pure function line-path(before: ChartPoint, after: ChartPoint) -> string {
+        root.segment(SegmentKind::Line, before, after, before, after)
+    }
     pure function spline-path(points: [ChartPoint], index: int, point: ChartPoint) -> string {
         let before = Model.at(points, index - 1, point);
-        let candidate = Model.at(points, index - 2, before);
-        let next = Model.at(points, index + 1, point);
-        let previous = root.valid-point(candidate) ? candidate : before;
-        let following = root.valid-point(next) ? next : point;
-        let factor = Math.clamp(root.smoothness, 0, 1) / 6;
-        Strings.format("M {} {} C {} {} {} {} {} {}",
-            root.plot-x(before.x) / 1px, root.plot-y(before.y) / 1px,
-            root.plot-x(before.x + (point.x - previous.x) * factor) / 1px,
-            root.plot-y(before.y + (point.y - previous.y) * factor) / 1px,
-            root.plot-x(point.x - (following.x - before.x) * factor) / 1px,
-            root.plot-y(point.y - (following.y - before.y) * factor) / 1px,
-            root.plot-x(point.x) / 1px, root.plot-y(point.y) / 1px)
+        root.segment(SegmentKind::Spline, before, point, Model.at(points, index - 2, before), Model.at(points, index + 1, point))
     }
-
     pure function area-path(before: ChartPoint, after: ChartPoint) -> string {
-        let left = root.plot-x(before.x) / 1px;
-        let right = root.plot-x(after.x) / 1px;
-        let base = root.baseline / 1px;
-        Strings.format("M {} {} L {} {} L {} {} L {} {} Z", left, base, left,
-            root.plot-y(before.y) / 1px, right, root.plot-y(after.y) / 1px, right, base)
+        root.segment(SegmentKind::Area, before, after, before, after)
     }
 
     pure function point-label(point: ChartPoint, series-name: string) -> string {
@@ -743,47 +739,16 @@ export component HeatmapChart inherits Rectangle {
 }
 
 global ChartScale {
-    pure function step(span: float, count: int) -> float {
-        let raw = span / Math.max(1, count - 1);
-        let power = Math.pow(10, Math.floor(Math.ln(raw) / Math.ln(10)));
-        let factor = raw / power;
-        let step = power * (factor <= 1 ? 1 : factor <= 2 ? 2 : factor <= 5 ? 5 : 10);
-        Math.is-finite(step) && step > 0 ? step : 0
-    }
-
+    pure function step(span: float, count: int) -> float { Native.tick-step(span, count) }
     pure function time-step(span: float, count: int, unit: ChartTimeUnit) -> float {
-        let raw = span / Math.max(1, count - 1);
-        if unit == ChartTimeUnit::Numeric { root.step(span, count) }
-        else if unit == ChartTimeUnit::Days { Math.max(1, root.step(span, count)) }
-        else if raw >= 43200 { 86400 * Math.max(1, root.step(span / 86400, count)) }
-        else if raw >= 21600 { 43200.0 }
-        else if raw >= 10800 { 21600.0 }
-        else if raw >= 3600 { 10800.0 }
-        else if raw >= 1800 { 3600.0 }
-        else if raw >= 900 { 1800.0 }
-        else if raw >= 300 { 900.0 }
-        else if raw >= 60 { 300.0 }
-        else if raw >= 30 { 60.0 }
-        else if raw >= 15 { 30.0 }
-        else if raw >= 5 { 15.0 }
-        else if raw >= 1 { 5.0 }
-        else { 1.0 }
+        Native.time-step(span, count, unit)
     }
-
-    pure function first-tick(minimum: float, step: float) -> float {
-        let offset = Math.mod(-minimum, step);
-        minimum + (offset < step * 0.0000001 || step - offset < step * 0.0000001 ? 0.0 : offset)
-    }
-
+    pure function first-tick(minimum: float, step: float) -> float { Native.first-tick(minimum, step) }
     pure function tick-count(minimum: float, maximum: float, step: float, count: int) -> int {
-        let adjusted = step > 0 ? 1 + Math.floor((maximum - root.first-tick(minimum, step)) / step + 0.0000001) : 0;
-        adjusted >= 2 && adjusted <= 16 ? adjusted : Math.clamp(count, 2, 16)
+        Native.tick-count(minimum, maximum, step, count)
     }
-
     pure function tick(minimum: float, maximum: float, step: float, count: int, index: int) -> float {
-        let first = step > 0 ? root.first-tick(minimum, step) : minimum;
-        let actual = step > 0 ? 1 + Math.floor((maximum - first) / step + 0.0000001) : 0;
-        actual >= 2 && actual <= 16 ? first + index * step : minimum + (maximum - minimum) * index / (count - 1)
+        Native.tick-value(minimum, maximum, step, count, index)
     }
 
     pure function lower(minimum: float, step: float) -> float {

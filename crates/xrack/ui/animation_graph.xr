@@ -356,33 +356,9 @@ export component AnimationBlendSpace2D inherits Rectangle {
         next.valid
     }
 
-    // Project onto each closed edge, rotating its two weights back into A/B/C order.
-    public pure function edge(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D, slot: int,
-                       x: float, y: float) -> BlendProjection {
-        let dx = q.x - p.x;
-        let dy = q.y - p.y;
-        let t = Math.clamp(((x - p.x) * dx + (y - p.y) * dy) / (dx * dx + dy * dy), 0, 1);
-        let distance = Math.hypot(x - (p.x + t * dx), y - (p.y + t * dy));
-        BlendProjection {
-            a: slot == 0 ? 1 - t : slot == 2 ? t : 0,
-            b: slot == 1 ? 1 - t : slot == 0 ? t : 0,
-            c: slot == 2 ? 1 - t : slot == 1 ? t : 0,
-            distance: distance,
-        }
-    }
-
+    private property <BlendProjection> empty-projection;
     public pure function project(face: BlendFace, x: float, y: float) -> BlendProjection {
-        let dx = x - face.a.x;
-        let dy = y - face.a.y;
-        let b = (dx * (face.c.y - face.a.y) - dy * (face.c.x - face.a.x)) / face.determinant;
-        let c = ((face.b.x - face.a.x) * dy - (face.b.y - face.a.y) * dx) / face.determinant;
-        let a = 1 - b - c;
-        let inside = a >= 0 && b >= 0 && c >= 0;
-        let ab = inside ? BlendProjection { a: a, b: b, c: c, distance: 0 } : root.edge(face.a, face.b, 0, x, y);
-        let bc = inside ? ab : root.edge(face.b, face.c, 1, x, y);
-        let ca = inside ? ab : root.edge(face.c, face.a, 2, x, y);
-        let nearest = bc.distance < ab.distance ? bc : ab;
-        ca.distance < nearest.distance ? ca : nearest
+        Native.project-blend(face, x, y, root.empty-projection)
     }
 
     public pure function mix(face: BlendFace, w: BlendProjection, index: int) -> AnimationBlendSample2D {

@@ -8,13 +8,13 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.WindowCompat
+import dev.xrack.consumer.generated.XRackUI
 import dev.xrack.platform.XRackSdk
 import dev.xrack.platform.XRackStateStore
 import dev.xrack.platform.XRackStateWriteOutcome
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackSystemBarContent
 import dev.xrack.platform.XRackSystemBars
-import dev.xrack.platform.XRackValue
 import dev.xrack.platform.XRackVoiceCapture
 import dev.xrack.platform.XRackVoiceFrame
 import dev.xrack.platform.XRackVoicePlayback
@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -88,19 +89,18 @@ class MainActivity : Activity() {
                 }
                 val view = XRackSurfaceView(this@MainActivity)
                 rack = view
-                view.open(module, "Consumer")
-                view.setInt("count", state?.getLong(COUNT, 10L) ?: 10L)
+                val ui = XRackUI.Consumer(view, module)
+                ui.setCount(state?.getLong(COUNT, 10L) ?: 10L)
                 if (intent.getBooleanExtra("xrack-test-writer", false)) checkStateWriter(view)
                 content.addView(view, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                 ))
                 status.text = "Native Kotlin host"
-                // Keep the observation path active in the minified release APK.
-                // The view closes this subscription with the Activity.
-                view.observe("count", emitInitial = false) { value ->
-                    status.text = "Kotlin received ${(value as XRackValue.Int).value}"
-                }
                 read.isEnabled = true
+                // Cancelling this Activity's scope releases the native observation.
+                ui.watchCount(emitInitial = false).collect { value ->
+                    status.text = "Kotlin received $value"
+                }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

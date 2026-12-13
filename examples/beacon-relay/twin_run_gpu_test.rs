@@ -83,8 +83,8 @@ impl Race {
         assert!((root.origin.x - self.app.get_depth_x()).abs() < 1e-5);
         assert!((root.origin.x - boot.origin.x).abs() < 0.65);
         for (name, value) in [
-            ("visual-root", Value::MeshNode3D(root)),
-            ("boot", Value::MeshNode3D(boot)),
+            ("visual-root", Value::from(root)),
+            ("boot", Value::from(boot)),
             ("pose", Value::String(self.app.get_pose())),
             ("waving", Value::Bool(self.app.get_waving())),
             ("wave-phase", Value::Float(self.app.get_wave_phase())),
@@ -93,7 +93,7 @@ impl Race {
             ("cues", Value::Int(self.app.get_cues())),
             ("flat-hand", Value::Point2D(self.app.get_flat_hand())),
             ("flat-foot", Value::Point2D(self.app.get_flat_foot())),
-            ("elbow", Value::MeshNode3D(self.app.get_elbow())),
+            ("elbow", Value::from(self.app.get_elbow())),
             ("pose-blend", Value::Float(self.app.get_pose_blend())),
             ("stride-phase", Value::Float(self.app.get_stride_phase())),
             ("stride-mix", Value::Float(self.app.get_stride_mix())),

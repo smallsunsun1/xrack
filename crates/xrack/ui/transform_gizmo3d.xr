@@ -382,19 +382,7 @@ export component GroupTransformGizmo3D inherits Rectangle {
 
     public pure function transformed(member: GizmoGroupMember3D, translation: point3d, rotation: quaternion3d, factor: float)
         -> GizmoGroupMember3D {
-        let offset = Vector3D.new(
-            (member.pose.position.x - root.original-pose.position.x) * factor,
-            (member.pose.position.y - root.original-pose.position.y) * factor,
-            (member.pose.position.z - root.original-pose.position.z) * factor);
-        let rotated = Quaternion3D.rotate(rotation, offset);
-        GizmoGroupMember3D {
-            reference: member.reference,
-            pose: GizmoPose3D {
-                position: Point3D.new(translation.x + rotated.x, translation.y + rotated.y, translation.z + rotated.z),
-                orientation: Quaternion3D.compose(member.pose.orientation, rotation),
-                scale: Vector3D.new(member.pose.scale.x * factor, member.pose.scale.y * factor, member.pose.scale.z * factor),
-            },
-        }
+        Native.transform-member(member, root.original-pose.position, translation, rotation, factor, member)
     }
 
     public function cancel-drag() { gizmo.cancel-drag(); }

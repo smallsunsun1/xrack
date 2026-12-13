@@ -84,8 +84,8 @@ impl Deck {
             ("solved", Value::Bool(self.app.get_solved())),
             ("error-2d", Value::Float(self.app.get_error_2d())),
             ("error-3d", Value::Float(self.app.get_error_3d())),
-            ("boot-a", Value::MeshNode3D(self.app.get_boot_a())),
-            ("boot-b", Value::MeshNode3D(self.app.get_boot_b())),
+            ("boot-a", Value::from(self.app.get_boot_a())),
+            ("boot-b", Value::from(self.app.get_boot_b())),
             ("ankle-a", Value::Transform2D(self.app.get_ankle_a())),
             ("ankle-b", Value::Transform2D(self.app.get_ankle_b())),
         ] {

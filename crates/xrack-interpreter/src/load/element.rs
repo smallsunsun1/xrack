@@ -891,6 +891,7 @@ impl<'m> Loader<'m> {
                         read_only_bindings.insert(id.name());
                     }
                     bindings.push(Binding {
+                        plan: xrack_syntax::item_schema::BindingPlan::resolve(op.item_kind(), id),
                         id,
                         expression,
                         prepared_literal: false,

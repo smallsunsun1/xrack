@@ -2,6 +2,8 @@
 mod application_state_store;
 mod browser_authorization;
 #[cfg(target_os = "ios")]
+mod ios_services;
+#[cfg(target_os = "ios")]
 mod ios_voice;
 mod models;
 mod values;

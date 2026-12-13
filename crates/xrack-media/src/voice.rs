@@ -22,7 +22,9 @@ use std::{
 };
 use tokio::sync::Notify;
 
+mod jitter;
 mod recording;
+pub use jitter::{JITTER_HEADER, JitterWindow, MAX_JITTER_CAPACITY, Playout};
 pub use recording::{VoiceRecorder, VoiceRecording};
 
 #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]

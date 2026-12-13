@@ -1104,6 +1104,7 @@ struct LiteralProperties {
 }
 
 struct Binding {
+    plan: xrack_syntax::item_schema::BindingPlan,
     id: xrack_syntax::property::PropertyId,
     expression: Expr,
     paint_only: bool,

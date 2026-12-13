@@ -6,6 +6,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 # Selected by bazel build --config=ui-sources. Only tag generation actions.
 _CODEGEN_TAGS = ["xrack-ui-codegen"]
 _COMPILER = Label("//crates/xrack-compiler:xrackc")
+_GENERATOR = Label("//crates/xrack-compiler:xrack_codegen_driver")
 _RUNTIME = Label("//crates/xrack-runtime:xrack_runtime")
 _TESTING = Label("//crates/xrack-testing:xrack_testing")
 _LIVE_RELOAD = Label("//crates/xrack-preview:xrack_preview_live")
@@ -47,13 +48,15 @@ def xr_ui_test(name, src, sources, assets = [], compiler = _COMPILER, size = "sm
         deps = [_RUNTIME, _TESTING],
     )
 
-def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _COMPILER, ui_sdk_imports = False, mobile_live = False, crate_name = None, mesh_assets = [], component = None):
+def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _GENERATOR, ui_sdk_imports = False, mobile_live = False, crate_name = None, mesh_assets = [], component = None, components = []):
     """Generate a Rust UI library using the XRack compiler for the execution platform."""
     generated = name + ".rs"
     if live_reload and mobile_live:
         fail("Select either desktop or mobile live reload")
     live_host = [_MOBILE_LIVE] if mobile_live else ([_LIVE_RELOAD] if live_reload else [])
-    if live_host and (mesh_assets or component != None):
+    if component != None and components:
+        fail("Set either component or components")
+    if live_host and (mesh_assets or component != None or components):
         fail("mesh_assets and component require an AOT UI library")
     compiler = native.package_relative_label(compiler)
     all_assets = assets + mesh_assets
@@ -68,8 +71,8 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
     pack_arg = " --rust-asset-pack" if packed else ""
     if mesh_assets:
         pack_arg += " --split-meshes"
-    if component != None:
-        pack_arg += " --rust-component " + shell.quote(component)
+    for entry in ([component] if component != None else components):
+        pack_arg += " --rust-component " + shell.quote(entry)
     native.genrule(
         name = name + "_codegen",
         tags = _CODEGEN_TAGS,
@@ -133,3 +136,26 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
         deps = [_RUNTIME] + live_host + mesh_deps,
         visibility = visibility,
     )
+
+def xr_ui_groups(name, src, groups, **kwargs):
+    """Build independent AOT crates named <name>_<group> from one document.
+
+    Groups with different public record identities must not share Rust API
+    types. Keep roots that exchange records or globals in the same group.
+    """
+    if not groups:
+        fail("Supply at least one AOT group")
+    seen = {}
+    for group, roots in groups.items():
+        if not group or type(roots) != "list" or not roots:
+            fail("An AOT group needs a name and a non-empty list of roots")
+        for root in roots:
+            if root in seen:
+                fail("Root %s occurs in both %s and %s" % (root, seen[root], group))
+            seen[root] = group
+        xr_ui_library(
+            name = name + "_" + group,
+            src = src,
+            components = roots,
+            **kwargs
+        )

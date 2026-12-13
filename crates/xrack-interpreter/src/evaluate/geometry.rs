@@ -4,6 +4,7 @@ pub(super) fn geometry_function(
     kind: xrack_syntax::builtins::GeometryFunction,
     inputs: &[Value],
     program: &Program,
+    lifetime: &xrack_runtime::ComponentLifetime,
 ) -> Result<Value> {
     use xrack_runtime::{Point2D, Quaternion3D, Transform2D, Transform3D, Vector2D, scene3d};
     use xrack_syntax::builtins::GeometryFunction::*;
@@ -53,18 +54,25 @@ pub(super) fn geometry_function(
         )),
     };
     if kind.world_layouts().is_some() {
-        return xrack_runtime::world::bridge::evaluate(kind, inputs, &|parent, name| {
-            let field = program
-                .records
-                .get(parent)?
-                .fields
-                .iter()
-                .find(|f| f.name == name)?;
-            match &field.ty {
-                ValueType::Record(child) | ValueType::RecordList(child) => Some(child.to_string()),
-                _ => None,
-            }
-        })
+        return xrack_runtime::world::bridge::evaluate(
+            kind,
+            inputs,
+            &|parent, name| {
+                let field = program
+                    .records
+                    .get(parent)?
+                    .fields
+                    .iter()
+                    .find(|f| f.name == name)?;
+                match &field.ty {
+                    ValueType::Record(child) | ValueType::RecordList(child) => {
+                        Some(child.to_string())
+                    }
+                    _ => None,
+                }
+            },
+            lifetime,
+        )
         .ok_or_else(|| evaluation("invalid world operation or frame"));
     }
     Ok(match (kind, inputs) {

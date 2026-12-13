@@ -140,6 +140,16 @@ class OrdersActivity : Activity() {
         check(!buffer.offer(frame(13)))
         check(buffer.concealedFrames == 1L && buffer.droppedFrames == 2L)
         check(buffer.offer(frame(1024)) && buffer.nextFrame() == null)
+        buffer.reset()
+        check(buffer.droppedFrames == 0L && buffer.concealedFrames == 0L)
+        val packet = frame(1)
+        check(buffer.offer(packet))
+        packet.samples[0] = 0.75f
+        check(buffer.offer(frame(2)) && buffer.offer(frame(3)))
+        check(buffer.nextFrame()?.samples?.first() == 0.125f)
+        check(XRackDelivery.fromPush(mapOf("xrack_id" to "bad\nkey", "xrack_route" to "orders/1")) == null)
+        val profiler = XRackFrameProfiler(2)
+        check(profiler.summary().samples == 0 && profiler.csv().trim().lines().size == 1)
         Log.i("Orders", "voice buffer verified")
     }
 

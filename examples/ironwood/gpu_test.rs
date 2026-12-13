@@ -25,8 +25,8 @@ fn dynamic_last_light_and_uhd_scene() -> Result<(), Box<dyn std::error::Error>> 
     // Orthographic projection of the point light's bounding sphere. Camera
     // height and pitch match the stage, so the test also covers zoom and pan.
     let scale = 45. * app.get_zoom();
-    let cx = 640. + (-8.3 - app.get_pan_x()) * scale;
-    let cy = 360. + ((2.2 - app.get_pan_z()) * 0.8 - 1.2 * 0.6) * scale;
+    let cx = 640. + (-15.3 - app.get_pan_x()) * scale;
+    let cy = 360. + ((2.2 - app.get_pan_z()) * 15. / 17. - 1.2 * 8. / 17.) * scale;
     let mut changed = 0;
     for (index, (a, b)) in initial
         .rgba
@@ -79,18 +79,22 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     }
     assert_eq!(driver.component().get_last_order(), "map-order");
     let tick = std::time::Duration::from_millis(50);
-    for _ in 0..70 {
+    for _ in 0..133 {
         driver.advance_frame(tick);
     }
     let figures = driver.component().get_figures();
     let hero = figures.iter().find(|u| u.kind == 11).ok_or("no hero")?;
     assert!(hero.x > 0.);
     assert!(figures.iter().any(|f| f.enemy));
+    driver.click("hero-select");
     driver.click("key-z");
     driver.click("key-e");
     let x = 640.
         + (hero.x - driver.component().get_pan_x() + 0.65) * 45. * driver.component().get_zoom();
-    let y = 360. + (hero.z - driver.component().get_pan_z()) * 36. * driver.component().get_zoom();
+    let y = 360.
+        + (hero.z - driver.component().get_pan_z())
+            * driver.component().get_ground_px()
+            * driver.component().get_zoom();
     for phase in [ContactPhase::Down, ContactPhase::Up] {
         driver.dispatch_pointer_event(PointerStep {
             contact: 1,
@@ -121,6 +125,43 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     assert_eq!(xrack_assets::decode_png(frame)?.size, [1280, 720]);
     if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
         std::fs::write(format!("{path}/skirmish.png"), frame)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn scout_from_the_tactical_map_lights_the_north_bridge() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
+    let (game, _session) = ironwood_game::launch(false);
+    let weak = game.as_weak();
+    let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
+    driver.click("key-n");
+    assert!(!driver.component().get_sites()[0].known);
+    for phase in [ContactPhase::Down, ContactPhase::Up] {
+        driver.dispatch_pointer_event(PointerStep {
+            contact: 1,
+            device: PointerDevice::Mouse,
+            button: ContactButton::Secondary,
+            phase,
+            at: [105., 592.],
+        })?;
+    }
+    for _ in 0..180 {
+        driver.advance_frame(std::time::Duration::from_millis(50));
+    }
+    assert!(driver.component().get_sites()[0].claimed);
+    assert!(driver.component().get_expedition().contains("1/4"));
+    let mut view = weak.upgrade().ok_or("missing mounted scout")?;
+    view.set_playing(false);
+    let mut scene = PreviewScene::new(Box::new(view));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let frame = scene.render(&mut gpu)?;
+    assert_eq!(xrack_assets::decode_png(frame)?.size, [1280, 720]);
+    if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{path}/explore.png"), frame)?;
     }
     Ok(())
 }

@@ -158,7 +158,7 @@ builtin_item!(
         "focus-on-click": Bool => Binding,
         "focus-on-tab-navigation": Bool => Binding,
         "focus-within": Bool => ReadOnly,
-        "game-actions": RecordList("GameKey") => Binding,
+        "game-actions": RecordList("GameKey") => Binding via GameActions,
         "game-enabled": Bool => Binding,
         "game-key-capture": Bool => Binding,
         "initial-focus": String => Binding,

@@ -1,5 +1,8 @@
 export struct GameTimeLease { ticket: string, reason: string, max-scale: float, expires-at: int }
 
+struct TimeLeases { leases: [GameTimeLease] }
+struct TimeExpiry { removed: [int], expired: [GameTimeLease] }
+
 export component GameTimeControl inherits Rectangle {
     in property <float> base-scale: 1;
 
@@ -9,10 +12,9 @@ export component GameTimeControl inherits Rectangle {
     out property <[GameTimeLease]> leases <- root.active;
 
     private property <[GameTimeLease]> active;
-    private property <[GameTimeLease]> finished;
+    private property <TimeExpiry> no-expiry;
     private property <GameTimeLease> missing;
     private property <int> sequence: 0;
-    private property <int> cursor: 0;
     private property <bool> delivering;
 
     visible: false;
@@ -20,23 +22,16 @@ export component GameTimeControl inherits Rectangle {
     signal expired(lease: GameTimeLease);
 
     public pure function clock-scale(scale: float) -> float {
-        Math.is-finite(scale) ? Math.round(Math.clamp(scale, 0, 64) * 65536) / 65536.0 : 0
+        Native.clock-scale(scale)
     }
 
     public function acquire(reason: string, max-scale: float, ticks: int) -> string {
-        let valid = reason != "" && Math.is-finite(max-scale) && max-scale >= 0 && max-scale <= 64
-            && ticks >= 0 && ticks <= 9223372036854775807 - root.unscaled-tick
-            && root.sequence < 9223372036854775807;
-        let next = valid ? root.sequence + 1 : root.sequence;
-        let ticket = valid ? Strings.format("{}", next) : "";
-        if valid {
-            root.sequence = next;
-            Model.append(root.active, GameTimeLease {
-                ticket: ticket, reason: reason, max-scale: root.clock-scale(max-scale),
-                expires-at: ticks == 0 ? 0 : root.unscaled-tick + ticks,
-            });
+        let lease = Native.lease(root.sequence, root.unscaled-tick, reason, max-scale, ticks, root.missing);
+        if lease.ticket != "" {
+            root.sequence += 1;
+            Model.append(root.active, lease);
         }
-        ticket
+        lease.ticket
     }
 
     public function release(ticket: string) -> bool {
@@ -50,18 +45,9 @@ export component GameTimeControl inherits Rectangle {
         if accepted {
             root.delivering = true;
             root.unscaled-tick = tick;
-            root.cursor = 0;
-            for index in Model.count(root.active) {
-                let lease = Model.at(root.active, root.cursor, root.missing);
-                if lease.expires-at > 0 && lease.expires-at <= tick {
-                    Model.append(root.finished, lease);
-                    Model.remove(root.active, root.cursor);
-                } else { root.cursor += 1; }
-            }
-            if !Model.is-empty(root.finished) {
-                for lease in root.finished { root.expired.emit(lease); }
-                root.finished = [];
-            }
+            let result = Native.expire(TimeLeases { leases: root.active }, tick, root.no-expiry);
+            for index in result.removed { Model.remove(root.active, index); }
+            for lease in result.expired { root.expired.emit(lease); }
             root.delivering = false;
         }
         accepted

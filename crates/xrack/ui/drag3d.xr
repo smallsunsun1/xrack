@@ -13,13 +13,11 @@ component DragGesture3D inherits TouchArea {
     private property <int> contact: 0;
 
     public pure function snapped(value: float, step: float) -> float {
-        let units = step > 0 ? value / step : 0;
-        step > 0 && Math.is-finite(units) && Math.abs(units) < 9007199254740992
-            ? Math.round(units) * step : value
+        Native.snap(value, step)
     }
 
     public pure function axis_plane_normal(ray: viewray3d, axis: vector3d) -> vector3d {
-        Vector3D.normalized(Vector3D.cross(Vector3D.cross(axis, ray.direction), axis))
+        Native.axis-normal(ray.direction, axis)
     }
 
     public pure function stable_plane_angle(ray: viewray3d, normal: vector3d) -> bool {
@@ -105,19 +103,11 @@ component WorldDrag3D inherits DragGesture3D {
     }
 
     private pure function axis_delta(delta: vector3d) -> vector3d {
-        let raw = Vector3D.dot(delta, root.active-axis);
-        let snapped = root.snapped(raw, root.active-step);
-        let offset = Math.clamp(snapped, root.active-min, root.active-max);
-        Vector3D.new(offset * root.active-axis.x, offset * root.active-axis.y, offset * root.active-axis.z)
+        Native.axis-delta(delta, root.active-axis, root.active-step, root.active-min, root.active-max)
     }
 
     private pure function snapped_delta(delta: vector3d) -> vector3d {
-        let u = root.snapped(Vector3D.dot(delta, root.grid-u), root.active-step);
-        let v = root.snapped(Vector3D.dot(delta, root.grid-v), root.active-step);
-        Vector3D.new(
-            u * root.grid-u.x + v * root.grid-v.x,
-            u * root.grid-u.y + v * root.grid-v.y,
-            u * root.grid-u.z + v * root.grid-v.z)
+        Native.plane-delta(delta, root.grid-u, root.grid-v, root.active-step)
     }
 
     update-gesture(point) => {

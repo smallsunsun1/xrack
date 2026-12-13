@@ -48,6 +48,15 @@ pub(crate) fn parse_document_with_overrides(
 /// contribute dependencies of the selected root.
 #[doc(hidden)]
 pub fn select_component(document: &mut ast::Document, name: &str) -> Result<(), CompilerError> {
+    select_components(document, &[name])
+}
+
+/// Keep the union of the selected roots and their dependencies in declaration
+/// order. Global state and shared records retain the document's normal scope.
+pub fn select_components(
+    document: &mut ast::Document,
+    names: &[impl AsRef<str>],
+) -> Result<(), CompilerError> {
     fn children<'a>(members: &'a [ast::Member], pending: &mut Vec<&'a str>) {
         for member in members {
             match member {
@@ -73,11 +82,19 @@ pub fn select_component(document: &mut ast::Document, name: &str) -> Result<(), 
             pending.push(item.name.as_str());
         }
     }
-    let entry = by_name
-        .get(name)
-        .filter(|c| c.exported && !c.global)
-        .ok_or_else(|| CompilerError::Resources(format!("no exported component named {name:?}")))?;
-    pending.push(&entry.name);
+    if names.is_empty() {
+        return Err(CompilerError::Resources("empty component selection".into()));
+    }
+    for name in names {
+        let name = name.as_ref();
+        let entry = by_name
+            .get(name)
+            .filter(|c| c.exported && !c.global)
+            .ok_or_else(|| {
+                CompilerError::Resources(format!("no exported component named {name:?}"))
+            })?;
+        pending.push(&entry.name);
+    }
     let mut selected = std::collections::BTreeSet::new();
     while let Some(key) = pending.pop() {
         if let Some(item) = by_name.get(key)

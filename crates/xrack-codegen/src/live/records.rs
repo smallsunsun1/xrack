@@ -12,9 +12,9 @@ pub(super) fn unpack(ty: &Type, value: TokenStream) -> TokenStream {
         Type::RecordList(name) => {
             let record = ident(name);
             quote!({
-                let (kind, rows) = (#value).into_snapshot();
+                let (kind, rows) = (#value).into_model();
                 if &*kind == #name {
-                    rows.iter().map(#record::__xr_from_record).collect::<::core::option::Option<::std::vec::Vec<_>>>()
+                    rows.snapshot_field().iter().map(#record::__xr_from_record).collect::<::core::option::Option<::std::vec::Vec<_>>>()
                 } else { ::core::option::Option::None }
             })
         }

@@ -86,16 +86,24 @@ impl TimerConfig {
         )
     }
 
+    fn scale_units(scale: f64) -> u32 {
+        if scale.is_finite() {
+            (scale.clamp(0.0, 64.0) * f64::from(GAME_SCALE_ONE)).round() as u32
+        } else {
+            0
+        }
+    }
+
+    pub fn quantized_scale(scale: f64) -> f64 {
+        f64::from(Self::scale_units(scale)) / f64::from(GAME_SCALE_ONE)
+    }
+
     pub fn scaled_fixed_step(
         steps_per_second: i64,
         max_steps_per_frame: i64,
         time_scale: f64,
     ) -> Self {
-        let scale = if time_scale.is_finite() {
-            (time_scale.clamp(0.0, 64.0) * f64::from(GAME_SCALE_ONE)).round() as u32
-        } else {
-            0
-        };
+        let scale = Self::scale_units(time_scale);
         Self(TimerSchedule::Fixed {
             rate: steps_per_second.clamp(1, 1000) as u32,
             max_steps: max_steps_per_frame.clamp(1, 64) as u32,

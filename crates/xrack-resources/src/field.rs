@@ -37,6 +37,12 @@ impl BuiltinField {
 }
 
 macro_rules! read_member {
+    (MeshNode3D, $input:ident, name) => {
+        $input.name.clone()
+    };
+    (MeshNode3D, $input:ident, path) => {
+        $input.path.clone()
+    };
     (Transform3D, $input:ident, $member:ident) => {
         $input.$member()
     };

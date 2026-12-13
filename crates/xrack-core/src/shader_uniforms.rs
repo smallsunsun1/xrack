@@ -22,19 +22,6 @@ impl ShaderUniformType {
             _ => 1,
         }
     }
-
-    pub fn accepts_type(self, ty: &xrack_syntax::ast::Type) -> bool {
-        use xrack_syntax::ast::Type;
-        match self {
-            Self::Bool => ty == &Type::Bool,
-            Self::Int | Self::Uint => ty == &Type::Int,
-            Self::Float => matches!(ty, Type::Int | Type::Float | Type::Length | Type::Percent),
-            Self::Vec2 => matches!(ty, Type::Point2D | Type::Vector2D),
-            Self::Vec3 => matches!(ty, Type::Point3D | Type::Vector3D),
-            Self::Vec4 => matches!(ty, Type::Color | Type::Quaternion3D),
-            Self::Mat3 => ty == &Type::Transform2D,
-        }
-    }
 }
 
 #[doc(hidden)]
@@ -82,15 +69,6 @@ pub fn read_uniform_schema(schema: &str, limit: usize) -> Vec<ShaderUniformField
         })
         .collect::<Option<_>>()
         .unwrap_or_default()
-}
-
-impl ShaderUniformField {
-    /// Report incompatible record fields using the same name and type rules as GPU packing.
-    pub fn type_mismatch(&self, name: &str, ty: &str) -> Option<String> {
-        (name.replace('-', "_") == self.name
-            && !xrack_syntax::ast::Type::parse(ty).is_some_and(|ty| self.kind.accepts_type(&ty)))
-        .then(|| format!("shader uniform {name:?} expects {:?}, got {ty}", self.kind))
-    }
 }
 
 pub fn uniform_interface(

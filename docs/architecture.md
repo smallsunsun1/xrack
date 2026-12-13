@@ -27,6 +27,16 @@ The native MLIR implementation lives in `mlir/`. `xrack-mlir` owns the module an
 
 ## Internal module boundaries
 
+`xrack-core` contains GPU layouts and primitive values. The adapter in `xrack-syntax/src/uniforms.rs` maps source types to shader fields. Code generation depends on parts of the runtime for shared projections, while normal Bazel UI generation excludes the interpreter, test driver, window host and renderer. `tools/ci/check_boundaries.py` checks these edges.
+
+The scalar table in `bindings/host/types.json` supplies generated Rust, Python, C++, Swift and Kotlin names. Model support and C++ availability are explicit. Structural records, tagged enums and method signatures still come from the module's host interface. Run `python3 tools/ci/host_types.py --write` when changing shared names. The checked-in sections make the C++ SDK and Python wheel self-contained.
+
+`BindingPlan` on an intrinsic declaration chooses how a property is projected into a runtime value. AOT resolves the plan during code generation and the interpreter stores it during loading. The semantic checker uses the same plan for alternative wire types. For example, `SceneView3D.model` can use a record list or a prepared scene. `PropertyEffect` separately describes whether geometry may be reused. The two backends keep their own typed accessors and share the runtime's domain algorithms.
+
+`Value::MeshNode3D` keeps names, paths and transforms behind an `Arc` to reduce the size of every `Value`. The frozen Python wrapper shares this allocation with the interpreter. Cloning the handle adds an atomic reference count operation. Cloning a `Box` would copy the node and its strings. A UI-only `Rc` would require a separate owned copy at the Python boundary. The overall `Value` still includes UI-thread models and stays on the UI thread.
+
+Construct a dynamic value with `Value::from(node)`. AOT getters continue to return owned `MeshNode3D` values. Rebuild generated Rust against codegen ABI 122.
+
 A change to an element binding usually crosses three stages. The following entry points keep the order of those stages visible.
 
 | Stage | Where to make a change |

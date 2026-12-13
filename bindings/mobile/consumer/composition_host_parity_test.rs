@@ -6,6 +6,44 @@ use xrack_runtime::Component;
 use xrack_testing::{FixedText, Size, UiDriver};
 
 #[test]
+fn native_binding_card_shares_the_same_count_and_favorite_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use binding_card_aot::BindingCard;
+    let source = include_str!("../verification/android-compose/src/main/xr/main.xr");
+    let compiled = xrack_compiler::compile(source, "main.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let size = Size::new(340.0, 200.0);
+    let mut aot = UiDriver::headless(BindingCard::new(), size);
+    let mut dynamic = UiDriver::headless(program.create("BindingCard")?, size);
+    aot.update(|page| page.set_count(1));
+    dynamic.component().set("count", 1.into())?;
+    for (id, expected) in [
+        ("increment", "XRack 2 · Regular"),
+        ("star", "XRack 2 · Starred"),
+    ] {
+        aot.click(id);
+        dynamic.click(id);
+        assert_eq!(aot.node("status").text("text"), Some(expected));
+        assert_eq!(dynamic.node("status").text("text"), Some(expected));
+    }
+    assert_eq!(aot.component().get_doubled(), 4);
+    assert_eq!(dynamic.component().get("doubled")?, HostValue::Int(4));
+    assert!(dynamic.component().set("doubled", 15.into()).is_err());
+    assert!(aot.component().global_Favorites().get_starred());
+    assert_eq!(
+        dynamic.component().global("Favorites")?.get("starred")?,
+        HostValue::Bool(true)
+    );
+    assert!(!BindingCard::new().global_Favorites().get_starred());
+    let fresh = program.create("BindingCard")?;
+    assert_eq!(
+        fresh.global("Favorites")?.get("starred")?,
+        HostValue::Bool(false)
+    );
+    Ok(())
+}
+
+#[test]
 fn preferences_save_and_clear_are_delivered_in_source_order()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::RefCell, rc::Rc};

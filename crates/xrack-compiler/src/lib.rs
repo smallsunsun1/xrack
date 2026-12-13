@@ -12,7 +12,7 @@ mod package;
 mod runtime_bundle;
 pub use error::CompilerError;
 pub use mobile_bindings::{MobileBindings, generate_mobile_bindings};
-pub use modules::{parse_document, select_component};
+pub use modules::{parse_document, select_component, select_components};
 pub use package::pack_module;
 pub use runtime_bundle::{pack_runtime_bundle, pack_runtime_bundle_with_bindings};
 

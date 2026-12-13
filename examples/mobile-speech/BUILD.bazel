@@ -33,7 +33,7 @@ kt_android_library(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
     deps = [
-        "//crates/xrack-platform-winit/android:activity",
+        "//platforms/android:native_host",
         "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
     ],
 )
