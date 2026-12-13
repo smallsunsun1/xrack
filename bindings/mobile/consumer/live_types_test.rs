@@ -130,13 +130,176 @@ fn typed_properties_records_and_callbacks_round_trip_on_both_hosts() -> Result<(
 }
 
 fn options_program() -> Result<Program> {
+    prepare_options(include_str!("live_types.xr"))
+}
+
+fn prepare_options(source: &str) -> Result<Program> {
     let filename = "bindings/mobile/consumer/live_types.xr";
-    let prepared = xrack_compiler::prepare_preview(
-        include_str!("live_types.xr"),
-        filename,
-        Default::default(),
-    )?;
+    let prepared = xrack_compiler::prepare_preview(source, filename, Default::default())?;
     Ok(Program::from_module_with_file_resources(&prepared.module, filename, None)?.0)
+}
+
+#[test]
+fn wallet_windows_share_globals_only_inside_their_own_tree() -> Result<()> {
+    use std::{cell::RefCell, rc::Rc};
+    macro_rules! exercise {
+        ($new:expr) => {{
+            let mut wallet = $new;
+            let other = $new;
+            let mut account = wallet.global_Account();
+            let summary = account.global_Summary();
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let events = seen.clone();
+            wallet.on_notify(move |n| events.borrow_mut().push(("window", n)));
+            let events = seen.clone();
+            account.on_notify(move |n| events.borrow_mut().push(("account", n)));
+            let events = seen.clone();
+            let _connection = account
+                .changed()
+                .connect(move |n| events.borrow_mut().push(("signal", *n)));
+            account.set_points(6);
+            assert_eq!(wallet.get_shown(), 12);
+            assert!(wallet.dispatch("earn", "clicked"));
+            assert_eq!(summary.get_total(), 14);
+            assert_eq!(other.get_shown(), 4);
+            assert_eq!(
+                &*seen.borrow(),
+                &[("account", 7), ("signal", 7), ("window", 14)]
+            );
+
+            let weak = wallet.global_Account().as_weak();
+            let weak_summary = summary.as_weak();
+            let weak_window = wallet.as_weak();
+            drop(account);
+            drop(summary);
+            let mut held = weak_summary.upgrade().unwrap();
+            drop(wallet);
+            assert!(weak_window.upgrade().is_none());
+            held.invoke_earn();
+            assert_eq!(weak.upgrade().unwrap().get_points(), 8);
+            drop(held);
+            assert!(weak.upgrade().is_none());
+            assert!(weak_summary.upgrade().is_none());
+        }};
+    }
+    exercise!(options_aot::Wallet::new());
+    let program = options_program()?;
+    exercise!(open::<options_live::Wallet>(&program, "Wallet")?.0);
+    Ok(())
+}
+
+#[test]
+fn stored_global_handles_callbacks_and_signals_follow_only_accepted_generations() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+
+    let source = include_str!("live_types.xr");
+    let (mut page, host) = open::<options_live::Wallet>(&options_program()?, "Wallet")?;
+    let mut account = page.global_Account();
+    let weak = account.as_weak();
+    let window = page.as_weak();
+    let summary = page.global_Summary();
+    let old = host.current().global("Account")?;
+    let count = Rc::new(Cell::new(0));
+    let target = count.clone();
+    let connection = account
+        .changed()
+        .connect(move |n| target.set(target.get() + *n));
+    let last = Rc::new(Cell::new(0));
+    let target = last.clone();
+    account.on_notify(move |n| target.set(n));
+    let target = last.clone();
+    page.on_notify(move |n| target.set(target.get() + n));
+    account.set_points(40);
+
+    let changed = prepare_options(
+        &source
+            .replace("root.points * 2", "root.points * 3")
+            .replace(
+                "export global Account {",
+                "export global Account { in property <string> nickname;",
+            ),
+    )?;
+    assert!(!host.reload_if_current(&changed, || false)?);
+    assert_eq!(summary.get_total(), 80);
+    assert!(page.dispatch("earn", "clicked"));
+    assert_eq!(count.get(), 41);
+    assert_eq!(last.get(), 123);
+    host.reload(&changed)?;
+    assert_eq!(account.get_points(), 41);
+    assert_eq!(summary.get_total(), 123);
+    assert_eq!(window.upgrade().unwrap().get_shown(), 123);
+    old.invoke("earn", &[])?;
+    assert_eq!(
+        count.get(),
+        41,
+        "a retired tree must not emit to the new host"
+    );
+    assert!(page.dispatch("earn", "clicked"));
+    assert_eq!(last.get(), 42 + 126);
+    assert_eq!(count.get(), 41 + 42);
+    assert_eq!(weak.upgrade().unwrap().get_points(), 42);
+    assert!(connection.is_connected());
+
+    let invalid = prepare_options(
+        &source.replace("in-out property <int> points", "out property <int> points"),
+    )?;
+    let error = host.reload(&invalid).unwrap_err().to_string();
+    assert!(
+        error.contains("Account") && error.contains("points"),
+        "{error}"
+    );
+    assert!(open::<options_live::Wallet>(&invalid, "Wallet").is_err());
+    // Wallet never refers to EditorStyle itself, but its global accessor
+    // exposes the type to Rust even before the first call to get_style().
+    let retyped =
+        prepare_options(&source.replace("purpose: InputPurpose,", "purpose: ReturnKey,"))?;
+    let error = host.reload(&retyped).unwrap_err().to_string();
+    assert!(
+        error.contains("Account") && error.contains("EditorStyle"),
+        "{error}"
+    );
+    assert!(open::<options_live::Wallet>(&retyped, "Wallet").is_err());
+    let once = prepare_options(&source.replace("int> discount;", "int> discount: 1;"))?;
+    let error = host.reload(&once).unwrap_err().to_string();
+    assert!(
+        error.contains("discount") && error.contains("reset"),
+        "{error}"
+    );
+    assert!(open::<options_live::Wallet>(&once, "Wallet").is_err());
+    account.set_discount(10);
+    account.reset_discount();
+    assert_eq!(account.get_discount(), 0);
+    assert_eq!(account.get_balance(), 126);
+    host.reload(&options_program()?)?;
+    assert_eq!(summary.get_total(), 84);
+    account.invoke_earn();
+    assert_eq!(last.get(), 43);
+    assert_eq!(count.get(), 41 + 42 + 43);
+    Ok(())
+}
+
+#[test]
+fn preview_and_live_keep_ui_edits_but_recompute_untouched_global_defaults() -> Result<()> {
+    let source = include_str!("live_types.xr");
+    let initial = options_program()?;
+    let update = prepare_options(
+        &source
+            .replace("points: 2;", "points: 100;")
+            .replace("root.points * 2", "root.points * 3"),
+    )?;
+    // Touch the globals only from .xr. No Rust accessor registers a handle.
+    let (mut wallet, host) = open::<options_live::Wallet>(&initial, "Wallet")?;
+    let (untouched, second) = open::<options_live::Wallet>(&initial, "Wallet")?;
+    assert_eq!(untouched.get_shown(), 4);
+    assert!(wallet.dispatch("earn", "clicked"));
+    let preview = update.create("Wallet")?;
+    preview.restore_preview_state(&host.current())?;
+    assert_eq!(preview.get("shown")?, xrack_runtime::Value::Int(9));
+    host.reload(&update)?;
+    second.reload(&update)?;
+    assert_eq!(wallet.get_shown(), 9);
+    assert_eq!(untouched.get_shown(), 300);
+    Ok(())
 }
 
 #[test]

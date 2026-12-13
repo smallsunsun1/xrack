@@ -14,7 +14,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Condvar, Mutex, Weak, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use xrack_runtime::WeakComponent;
 
@@ -135,10 +135,11 @@ impl<T: LiveUi> LiveComponent<T> {
             .map_err(|error| format!("{}: {error}", source.display()))?;
         let initial = BTreeMap::from([(source.clone(), read(&source))]);
         let prepared = compile(&source, &initial)?;
-        let instance = load(&source, &prepared)?
-            .create(name)
-            .map_err(|error| error.to_string())?;
+        let mut imports = xrack_resources::ImportCache::default();
+        let (program, files) = load(&source, &prepared, &mut imports)?;
+        let instance = program.create(name).map_err(|error| error.to_string())?;
         let component = ReloadableInstance::for_live::<T>(instance)?;
+        *component.imports() = imports;
         let weak = component.as_weak();
         let watch_lifetime = Arc::new(());
         let alive = Arc::downgrade(&watch_lifetime);
@@ -175,7 +176,7 @@ impl<T: LiveUi> LiveComponent<T> {
         eprintln!("XRack live reload watching {}", source.display());
         thread::Builder::new()
             .name("xrack-live-reload".into())
-            .spawn(move || watch(source, saved, weak, alive, editor, compile))
+            .spawn(move || watch(source, saved, files, weak, alive, editor, compile))
             .map_err(|error| error.to_string())?;
         #[cfg(not(unix))]
         let attach_session = ();
@@ -235,16 +236,22 @@ fn compile_with_command(
     serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
 
-fn load(source: &Path, prepared: &PreparedUi) -> Result<Program, String> {
+fn load(
+    source: &Path,
+    prepared: &PreparedUi,
+    cache: &mut xrack_resources::ImportCache,
+) -> Result<(Program, BTreeSet<PathBuf>), String> {
     // Textual MLIR is not trusted to supply layout/cache hints. Recompute them
     // before loading so the interpreter and the runtime report use the same plan.
     let module = xrack_mlir::Module::parse(&prepared.mlir)?.optimize()?;
     let translations =
         xrack_resources::resolve_translations(&module, source, None, &BTreeMap::new())?;
-    let (program, _) =
-        Program::from_module_with_file_resources(&module, source, translations.catalog)
-            .map_err(|error| error.to_string())?;
-    Ok(program)
+    let resources = Program::resolve_inputs(&module, translations.catalog.as_ref(), || {
+        xrack_resources::resolve_cached(&module, source, cache)
+    })
+    .map_err(|e| e.to_string())?;
+    Program::load_resolved_resources(&module, source, translations.catalog, resources, None, None)
+        .map_err(|e| e.to_string())
 }
 
 fn read(path: &Path) -> Result<String, io::ErrorKind> {
@@ -262,9 +269,25 @@ fn watched(source: &Path, inputs: BTreeSet<PathBuf>, mut saved: SavedSources) ->
         .collect()
 }
 
+// Poll metadata on the watcher thread. Hash input bytes only when resolving
+// the next generation, including dependencies such as glTF buffers and atlases.
+type FileState = BTreeMap<PathBuf, Option<(SystemTime, u64)>>;
+fn file_state(paths: impl IntoIterator<Item = PathBuf>) -> FileState {
+    paths
+        .into_iter()
+        .map(|path| {
+            let stamp = fs::metadata(&path)
+                .ok()
+                .and_then(|info| Some((info.modified().ok()?, info.len())));
+            (path, stamp)
+        })
+        .collect()
+}
+
 fn watch(
     source: PathBuf,
     mut saved: SavedSources,
+    files: BTreeSet<PathBuf>,
     ui: WeakComponent<ReloadableInstance>,
     alive: Weak<()>,
     editor: EditorSources,
@@ -272,6 +295,7 @@ fn watch(
 ) {
     let interval = Duration::from_millis(60);
     let mut attempted = saved.clone();
+    let mut watched_files = file_state(files);
     let mut seen = editor.snapshot();
     while alive.strong_count() != 0 {
         let buffers = editor.wait(&seen, interval);
@@ -281,7 +305,8 @@ fn watch(
             .map(|path| (path.clone(), read(path)))
             .collect();
         let effective = overlay(&disk, &buffers);
-        if effective == attempted {
+        let updated_files = file_state(watched_files.keys().cloned());
+        if effective == attempted && watched_files == updated_files {
             continue;
         }
         let prepared = match compile(&source, &effective) {
@@ -291,6 +316,7 @@ fn watch(
                     eprintln!("XRack live reload skipped: {error}");
                     editor.diagnostic(Some(error));
                     attempted = effective;
+                    watched_files = updated_files;
                 }
                 continue;
             }
@@ -310,32 +336,35 @@ fn watch(
         if ui
             .upgrade_in_event_loop(move |ui| {
                 if !Arc::ptr_eq(&buffers, &editor_for_ui.snapshot()) {
-                    let _ = done.send(false);
+                    let _ = done.send((false, None));
                     return;
                 }
-                let result = load(&filename, &prepared).and_then(|program| {
+                let program = load(&filename, &prepared, &mut ui.imports());
+                let result = program.and_then(|(program, files)| {
                     ui.reload_if_current(&program, || {
                         Arc::ptr_eq(&buffers, &editor_for_ui.snapshot())
                     })
+                    .map(|applied| (applied, files))
                     .map_err(|error| error.to_string())
                 });
                 match result {
-                    Ok(false) => {
-                        let _ = done.send(false);
+                    Ok((false, _)) => {
+                        let _ = done.send((false, None));
                         return;
                     }
-                    Ok(true) => {
+                    Ok((true, files)) => {
                         #[cfg(unix)]
                         editor_for_ui.set_source_versions(versions);
                         eprintln!("XRack live reload applied: {}", filename.display());
                         editor_for_ui.diagnostic(None);
+                        let _ = done.send((true, Some(files)));
                     }
                     Err(error) => {
                         eprintln!("XRack live reload skipped: {error}");
                         editor_for_ui.diagnostic(Some(error));
+                        let _ = done.send((true, None));
                     }
                 }
-                let _ = done.send(true);
             })
             .is_err()
         {
@@ -344,12 +373,28 @@ fn watch(
         }
         loop {
             match received.recv_timeout(interval) {
-                Ok(applied) => {
+                Ok((applied, files)) => {
                     if applied {
                         // Keep the exact inputs just rendered. Adding a newly
                         // imported file to the watch set can require one more pass.
                         attempted = effective;
                         saved = next_saved;
+                        watched_files = match files {
+                            Some(paths) => paths
+                                .into_iter()
+                                .map(|path| {
+                                    // Retain the pre-load stamp to catch edits racing the import.
+                                    let stamp =
+                                        updated_files.get(&path).copied().unwrap_or_else(|| {
+                                            fs::metadata(&path).ok().and_then(|info| {
+                                                Some((info.modified().ok()?, info.len()))
+                                            })
+                                        });
+                                    (path, stamp)
+                                })
+                                .collect(),
+                            None => updated_files,
+                        };
                     }
                     break;
                 }

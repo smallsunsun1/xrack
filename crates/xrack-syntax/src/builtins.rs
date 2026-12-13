@@ -1715,6 +1715,7 @@ pub const NAMESPACES: &[&str] = &[
     "CanvasGradient",
     "TextureData2D",
     "Tiles2D",
+    "WorldRuntime",
     "Navigation3D",
     "TextureData3D",
     "Scene3D",
@@ -1940,6 +1941,9 @@ operations!(GeometryFunction {
     TileFlowField => "tile-flow-field",
     TilePlanTraffic => "tile-plan-traffic",
     TileReachCosts => "tile-reach-costs",
+    WorldApply => "world-apply", WorldQuery => "world-query",
+    WorldEncode => "world-encode", WorldDecode => "world-decode",
+    BundleEncode => "bundle-encode", BundleDecode => "bundle-decode",
     FindNavigationPath3D => "find-navigation-path-3d",
     PlanNavigationTraffic3D => "plan-navigation-traffic-3d",
     NearestReachableWaypoint3D => "nearest-reachable-waypoint-3d",
@@ -2035,8 +2039,23 @@ operations!(GeometryFunction {
 });
 
 impl GeometryFunction {
-    pub const fn result(self) -> Type {
+    pub fn world_layouts(self) -> Option<(&'static [&'static str], Option<usize>)> {
+        Some(match self {
+            Self::WorldApply => (&["WorldConfig", "WorldFrame", "WorldRequest", ""], Some(1)),
+            Self::WorldQuery => (&["WorldFrame", "WorldRequest"], Some(0)),
+            Self::WorldEncode => (&["WorldSnapshot"], None),
+            Self::WorldDecode => (&["", "WorldSnapshot"], Some(1)),
+            Self::BundleEncode => (&["GameSaveBundle"], None),
+            Self::BundleDecode => (&["", "GameSaveBundle"], Some(1)),
+            _ => return None,
+        })
+    }
+    pub fn result(self) -> Type {
         match self {
+            Self::WorldApply | Self::WorldQuery => Type::Record("WorldFrame".into()),
+            Self::WorldDecode => Type::Record("WorldSnapshot".into()),
+            Self::BundleDecode => Type::Record("GameSaveBundle".into()),
+            Self::WorldEncode | Self::BundleEncode => Type::StringList,
             Self::Point
             | Self::MapPoint
             | Self::PathLastPoint
@@ -5057,6 +5076,12 @@ const fn geometry(
     documentation: &'static str,
 ) -> Function {
     let (namespace, member, result) = match kind {
+        GeometryFunction::WorldApply => ("WorldRuntime", "apply", "WorldFrame"),
+        GeometryFunction::WorldQuery => ("WorldRuntime", "query", "WorldFrame"),
+        GeometryFunction::WorldEncode => ("WorldRuntime", "encode", "[string]"),
+        GeometryFunction::WorldDecode => ("WorldRuntime", "decode", "WorldSnapshot"),
+        GeometryFunction::BundleEncode => ("WorldRuntime", "pack", "[string]"),
+        GeometryFunction::BundleDecode => ("WorldRuntime", "unpack", "GameSaveBundle"),
         GeometryFunction::Prepare3D => ("Scene3D", "prepare", "scenemodel3d"),
         GeometryFunction::Combine3D => ("Scene3D", "combine", "scenemodel3d"),
         GeometryFunction::NodeReference3D => ("Scene3D", "node-reference", "string"),
@@ -7226,6 +7251,50 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("source: string", &Type::String),
         ],
         "Resolves a Canvas image source to the URL used for loading and image status lookups.",
+    ),
+    geometry(
+        GeometryFunction::WorldApply,
+        &[
+            Parameter::new("config: WorldConfig"),
+            Parameter::new("state: WorldFrame"),
+            Parameter::new("request: WorldRequest"),
+            PHYSICS_WORLD,
+        ],
+        "Commit one validated world transition in the owning component.",
+    ),
+    geometry(
+        GeometryFunction::WorldQuery,
+        &[
+            Parameter::new("state: WorldFrame"),
+            Parameter::new("request: WorldRequest"),
+        ],
+        "Query the relative placement of two mounted parts.",
+    ),
+    geometry(
+        GeometryFunction::WorldEncode,
+        &[Parameter::new("snapshot: WorldSnapshot")],
+        "Encode a detached world snapshot.",
+    ),
+    geometry(
+        GeometryFunction::WorldDecode,
+        &[
+            Parameter::with_type("tokens: [string]", &Type::StringList),
+            Parameter::new("empty: WorldSnapshot"),
+        ],
+        "Validate and decode a world snapshot.",
+    ),
+    geometry(
+        GeometryFunction::BundleEncode,
+        &[Parameter::new("bundle: GameSaveBundle")],
+        "Encode uniquely named save sections.",
+    ),
+    geometry(
+        GeometryFunction::BundleDecode,
+        &[
+            Parameter::with_type("tokens: [string]", &Type::StringList),
+            Parameter::new("empty: GameSaveBundle"),
+        ],
+        "Decode a complete section archive.",
     ),
     geometry(
         GeometryFunction::CanvasImageData,

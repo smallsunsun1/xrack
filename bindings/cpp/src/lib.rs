@@ -279,6 +279,7 @@ macro_rules! drop_handle {
 }
 drop_handle!(xrack_close, Instance);
 drop_handle!(xrack_value_drop, Value);
+drop_handle!(xrack_observation_drop, Rc<xrack_host::PropertyObservation>);
 
 mod embedded;
 
@@ -314,11 +315,47 @@ pub unsafe extern "C" fn xrack_get(
     name: Bytes,
 ) -> *mut Handle<Value> {
     ffi(ptr::null_mut(), || {
-        let component = unsafe { handle(component)? }.clone();
+        let (component, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         component
-            .get_snapshot(unsafe { text(name)? })
+            .get_snapshot(name)
             .map(Handle::new)
             .map_err(|e| e.to_string())
+    })
+}
+
+/// # Safety
+/// The component and name must remain valid for this call. The caller
+/// transfers context to release and provides a non-reentrant wake function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_observe(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    wake: JobFn,
+    user: *mut c_void,
+    release: DropFn,
+) -> *mut Handle<Rc<xrack_host::PropertyObservation>> {
+    let context = Rc::new(Context { user, release });
+    ffi(ptr::null_mut(), || {
+        let component = unsafe { handle(component)? }.clone();
+        let watch =
+            xrack_host::PropertyObservation::new(&component, unsafe { text(name)? }, move || {
+                wake(context.user);
+            })?;
+        Ok(Handle::new(Rc::new(watch)))
+    })
+}
+
+/// # Safety
+/// Pass a live observation from the calling UI thread. Drop the returned
+/// value with xrack_value_drop.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_observation_read(
+    observation: *const Handle<Rc<xrack_host::PropertyObservation>>,
+) -> *mut Handle<Value> {
+    ffi(ptr::null_mut(), || {
+        let watch = unsafe { handle(observation)? }.clone();
+        watch.read().map(Handle::new)
     })
 }
 
@@ -329,9 +366,10 @@ pub unsafe extern "C" fn xrack_set(
     value: *const Handle<Value>,
 ) -> i32 {
     ffi(-1, || {
-        let component = unsafe { handle(component)? }.clone();
+        let (component, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         component
-            .set(unsafe { text(name)? }, unsafe { handle(value)? }.clone())
+            .set(name, unsafe { handle(value)? }.clone())
             .map_err(|e| e.to_string())?;
         Ok(0)
     })
@@ -347,11 +385,10 @@ pub unsafe extern "C" fn xrack_invoke(
 ) -> i32 {
     ffi(-1, || {
         unsafe { write(out, ptr::null_mut())? };
-        let component = unsafe { handle(component)? }.clone();
+        let (component, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         let args = unsafe { arguments(values, count)? };
-        let result = component
-            .invoke(unsafe { text(name)? }, &args)
-            .map_err(|e| e.to_string())?;
+        let result = component.invoke(name, &args).map_err(|e| e.to_string())?;
         unsafe { write(out, result.map_or(ptr::null_mut(), Handle::new)) }
     })
 }
@@ -402,9 +439,10 @@ pub unsafe extern "C" fn xrack_on(
 ) -> i32 {
     let context = Rc::new(Context { user, release });
     ffi(-1, || {
-        let component = unsafe { handle(component)? }.clone();
+        let (component, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         component
-            .on(unsafe { text(name)? }, host_handler(handler, context))
+            .on(name, host_handler(handler, context))
             .map_err(|e| e.to_string())?;
         Ok(0)
     })
@@ -420,9 +458,10 @@ pub unsafe extern "C" fn xrack_connect(
 ) -> *mut Handle<xrack_runtime::Connection> {
     let context = Rc::new(Context { user, release });
     ffi(ptr::null_mut(), || {
-        let component = unsafe { handle(component)? }.clone();
+        let (component, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         component
-            .connect_host(unsafe { text(name)? }, host_handler(handler, context))
+            .connect_host(name, host_handler(handler, context))
             .map(Handle::new)
             .map_err(|e| e.to_string())
     })

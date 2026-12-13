@@ -8,6 +8,43 @@ use std::{
     rc::{Rc, Weak},
 };
 
+impl Value {
+    /// A top-level host snapshot has already copied the list. Its records
+    /// can still hold shared model handles. Observe edits recursively without
+    /// treating the release of a temporary snapshot as a new edit.
+    #[doc(hidden)]
+    pub fn track_nested_models(&self) {
+        fn fields(row: &RecordValue) {
+            for (_, value) in row.fields() {
+                match value {
+                    Value::IntModel(model) => {
+                        model.snapshot_stamp();
+                    }
+                    Value::DateModel(model) => {
+                        model.snapshot_stamp();
+                    }
+                    Value::StringModel(model) => {
+                        model.snapshot_stamp();
+                    }
+                    Value::RecordList(rows) => {
+                        rows.model().snapshot_stamp();
+                        value.track_nested_models();
+                    }
+                    Value::Record(_) => value.track_nested_models(),
+                    _ => {}
+                }
+            }
+        }
+        match self {
+            Value::Record(row) => fields(row),
+            Value::RecordList(rows) => rows
+                .model()
+                .visit_rows_untracked(usize::MAX, |_, _, row| fields(row)),
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RecordValue {
     name: Rc<str>,

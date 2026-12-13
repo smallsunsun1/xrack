@@ -70,3 +70,30 @@ export component DeviceOptions inherits Object {
         root.choose-key(root.layout-direction, root.input-purpose)
     }
 }
+
+export global Account {
+    in-out property <int> points: 2;
+    in property <int> discount;
+    in-out property <EditorStyle> style;
+    out property <int> balance <- root.points * 2;
+    callback notify(amount: int);
+    signal changed(amount: int);
+    callback earn();
+    earn => {
+        root.points += 1;
+        root.notify(root.points);
+        root.changed.emit(root.points);
+    }
+}
+
+export global Summary {
+    out property <int> total <- Account.balance;
+    callback earn();
+    earn => { Account.earn(); }
+}
+
+export component Wallet inherits Window {
+    out property <int> shown <- Summary.total;
+    callback notify(amount: int);
+    earn := Button { clicked => { Summary.earn(); root.notify(root.shown); } }
+}

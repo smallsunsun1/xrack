@@ -266,9 +266,13 @@ def verify_native_schedule(device: Device, *, standalone: bool) -> None:
         device.find_label("26 February 2028", require_enabled=False)
         root = ElementTree.fromstring(device.call("exec-out", "cat", device.dump))
         day = next(
-            node for node in root.iter("node") if node.get("content-desc") == "26 February 2028"
+            node
+            for node in root.iter("node")
+            if node.get("content-desc") == "26 February 2028"
         )
-        assert day.get("enabled") == "false", "the day before the lower bound is selectable"
+        assert day.get("enabled") == "false", (
+            "the day before the lower bound is selectable"
+        )
         device.tap("29 February 2028")
         device.tap("OK")
         device.find("Date 2028-02-29")
@@ -279,7 +283,9 @@ def verify_native_schedule(device: Device, *, standalone: bool) -> None:
         device.find_label("OK", require_enabled=False)
         root = ElementTree.fromstring(device.call("exec-out", "cat", device.dump))
         accept = next(
-            node for node in root.iter("node") if node.get("resource-id") == "android:id/button1"
+            node
+            for node in root.iter("node")
+            if node.get("resource-id") == "android:id/button1"
         )
         assert accept.get("enabled") == "false", "an out-of-range time is selectable"
         device.tap("35", "35 minutes")
@@ -684,7 +690,9 @@ def verify_notification_document_tasks(device: Device) -> None:
         return resumed_task()
 
     if int(device.call("shell", "getprop", "ro.build.version.sdk")) >= 33:
-        device.call("shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
+        device.call(
+            "shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"
+        )
     task_a: int = open_document("A")
     device.find("Reminders enabled")
     device.tap("Schedule reminder")
@@ -698,7 +706,9 @@ def verify_notification_document_tasks(device: Device) -> None:
     device.find("Reminder document A")
     device.find("Opened field-trip: itinerary/42")
     device.find("Reminder scheduled")
-    assert resumed_task() == task_a, "The reminder did not reopen its existing document task."
+    assert resumed_task() == task_a, (
+        "The reminder did not reopen its existing document task."
+    )
 
     assert open_document("B") == task_b
     device.find("No reminder opened")
@@ -716,7 +726,10 @@ def verify_notification_document_tasks(device: Device) -> None:
     restored_pid: str = device.call("shell", "pidof", PACKAGE)
     assert restored_pid and restored_pid != original_pid
     assert resumed_task() == task_b
-    print("PASS Android routed the next delivery to its document after process death", flush=True)
+    print(
+        "PASS Android routed the next delivery to its document after process death",
+        flush=True,
+    )
 
 
 def verify_notification_settings(
@@ -955,6 +968,7 @@ def verify_gradle_consumer(device: Device, apk: Path, *, voice_pcm: bool) -> Non
         device.find("Count: 10")
         device.tap("Increment")
         device.find("Count: 11")
+        device.find("Kotlin received 11")
         device.tap("Read XRack count")
         device.find("XRack count: 11")
         if voice_pcm:
@@ -1358,23 +1372,42 @@ def verify_record_models(device: Device) -> None:
     device.call("shell", "am", "force-stop", PACKAGE)
     device.call("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.RecordModelsActivity")
     device.find("Typed model ready")
+    device.find("Update 1 · First")
+    device.find("No new pins")
+    device.find("Stream · First · 1 saved")
+    device.tap("Pin order (1)")
+    device.find("Pinned First (2)")
+    device.find("Saved First")
+    device.find("Stream · First · 2 saved")
+    device.find("Typed model ready")
     device.tap("Second: 0")
     device.find("Second: 1")
     device.tap("Apply typed edits")
     device.find("Typed edits applied")
+    device.find("Update 2 · Second updated")
+    device.find("Stream · Second updated · 2 saved")
     device.find("Second updated: 1")
     device.find("Third: 0")
     device.tap("Replace entire model")
     device.find("Old row key rejected")
+    device.find("Update 3 · Fresh row")
+    device.find("Stream · Fresh row · 2 saved")
     device.find("Fresh row: 0")
+    device.find("Pinned First (2)")
 
 
 def verify_accessibility(device: Device, probe: Path, *, ime: bool) -> None:
     if ime:
         launch = (ACTIVITY, "--ez", "xrack-accessibility-ime", "true")
         scenarios = (
-            ("embedded-accessibility-ime", "embedded SDK commits marked text before accessibility click"),
-            ("embedded-hardware-composition", "embedded SDK commits marked text and delivers hardware keys"),
+            (
+                "embedded-accessibility-ime",
+                "embedded SDK commits marked text before accessibility click",
+            ),
+            (
+                "embedded-hardware-composition",
+                "embedded SDK commits marked text and delivers hardware keys",
+            ),
         )
     else:
         launch = (f"{PACKAGE}/.LiveStatusActivity",)
@@ -1671,31 +1704,51 @@ def verify_keyboard_geometry(device: Device, standalone: bool = False) -> None:
     activity = f"{package}/dev.xrack.platform.XRackActivity" if standalone else ACTIVITY
     positions: list[tuple[int, int]] = []
     try:
-        for host_pads_keyboard in ((False,) if standalone else (False, True)):
+        for host_pads_keyboard in (False,) if standalone else (False, True):
             device.call("shell", "am", "force-stop", package)
-            extras = () if standalone else (
-                "--ez", "xrack-geometry", "true",
-                "--ez", "xrack-geometry-padded", str(host_pads_keyboard).lower(),
-                "--ez", "xrack-geometry-keyboard-host", str(host_pads_keyboard).lower(),
+            extras = (
+                ()
+                if standalone
+                else (
+                    "--ez",
+                    "xrack-geometry",
+                    "true",
+                    "--ez",
+                    "xrack-geometry-padded",
+                    str(host_pads_keyboard).lower(),
+                    "--ez",
+                    "xrack-geometry-keyboard-host",
+                    str(host_pads_keyboard).lower(),
+                )
             )
             device.call("shell", "am", "start", "-W", "-n", activity, *extras)
             device.find("Keyboard clear of view")
             _, bottom_before = device.find("Safe bottom")
             device.tap("Geometry input")
             device.wait_keyboard_visible(True)
-            device.find("Keyboard clear of view" if host_pads_keyboard else "Keyboard overlaps view")
+            device.find(
+                "Keyboard clear of view"
+                if host_pads_keyboard
+                else "Keyboard overlaps view"
+            )
             _, bottom_open = device.find("Safe bottom")
             assert bottom_open < bottom_before - 80, (bottom_before, bottom_open)
             device.call("shell", "input", "keyevent", "KEYCODE_BACK")
             device.wait_keyboard_visible(False)
             device.find("Keyboard clear of view")
             _, bottom_closed = device.find("Safe bottom")
-            assert abs(bottom_closed - bottom_before) <= 4, (bottom_before, bottom_closed)
+            assert abs(bottom_closed - bottom_before) <= 4, (
+                bottom_before,
+                bottom_closed,
+            )
             positions.append((bottom_before, bottom_open))
         if not standalone:
             edge_to_edge, padded = positions
             assert all(abs(a - b) <= 4 for a, b in zip(edge_to_edge, padded)), positions
-        print(f"PASS {package}: keyboard occlusion and bottom anchor {positions}", flush=True)
+        print(
+            f"PASS {package}: keyboard occlusion and bottom anchor {positions}",
+            flush=True,
+        )
     finally:
         device.call("shell", "am", "force-stop", package)
         device.call("shell", "rm", "-f", device.dump)
@@ -1715,7 +1768,9 @@ def verify_motion_sensors(device: Device, standalone: bool = False) -> None:
         count = 2 if expected else 0
         while time.monotonic() < deadline:
             dump = device.call("shell", "dumpsys", "sensorservice")
-            marker = re.search(r"(?m)^\s*\d+ (?:open event|active) connections\s*$", dump)
+            marker = re.search(
+                r"(?m)^\s*\d+ (?:open event|active) connections\s*$", dump
+            )
             assert marker, "SensorService did not report its active connections"
             active = dump[marker.end() :].split("Previous Registrations:", 1)[0]
             registrations = sum(
@@ -1725,7 +1780,9 @@ def verify_motion_sensors(device: Device, standalone: bool = False) -> None:
             if registrations == count:
                 return
             time.sleep(0.2)
-        raise AssertionError(f"Expected {count} XRack sensor registrations, found {registrations}")
+        raise AssertionError(
+            f"Expected {count} XRack sensor registrations, found {registrations}"
+        )
 
     try:
         device.call("shell", "am", "force-stop", package)
@@ -1743,7 +1800,14 @@ def verify_motion_sensors(device: Device, standalone: bool = False) -> None:
         sensor("acceleration", "2.1:1.6:8.3")
         sensor("gyroscope", "0.5:-0.8:1.4")
         device.call(
-            "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", activity, *extras,
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "--activity-reorder-to-front",
+            "-n",
+            activity,
+            *extras,
         )
         device.find("Acceleration: 2.1, 1.6, 8.3")
         device.find("Rotation: 0.5, -0.8, 1.4")
@@ -1759,7 +1823,10 @@ def verify_motion_sensors(device: Device, standalone: bool = False) -> None:
         device.tap("Start motion")
         device.find("Acceleration: 3.0, 1.1, 7.9")
         device.find("Rotation: 0.6, -0.9, 1.5")
-        print(f"PASS {package}: motion readings, foreground resume and cancellation", flush=True)
+        print(
+            f"PASS {package}: motion readings, foreground resume and cancellation",
+            flush=True,
+        )
     finally:
         device.call("shell", "am", "force-stop", package)
         device.call("shell", "rm", "-f", device.dump)
@@ -1879,7 +1946,9 @@ def verify_compose_list(device: Device) -> None:
     def drag(label: str, distance: int, duration: int) -> None:
         x, y = device.find(label)
         device.call(
-            "shell", "input", "swipe",
+            "shell",
+            "input",
+            "swipe",
             *map(str, (x, y, x, y - round(distance * scale), duration)),
         )
 
@@ -1915,7 +1984,10 @@ def verify_compose_list(device: Device) -> None:
         drag("Expand Compose card", 32, 650)
         device.find("Compose parent moved")
         device.find("Expand Compose card")
-        print("PASS packaged XRack Compose sizing, nested drag, fling and passive drag", flush=True)
+        print(
+            "PASS packaged XRack Compose sizing, nested drag, fling and passive drag",
+            flush=True,
+        )
     finally:
         device.call("shell", "am", "force-stop", package)
         device.call("shell", "rm", "-f", device.dump)
@@ -1926,8 +1998,15 @@ def verify_content_size(device: Device) -> None:
     scale = density / 160
     try:
         device.call(
-            "shell", "am", "start", "-W", "-n", ACTIVITY,
-            "--ez", "xrack-content-size", "true",
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-n",
+            ACTIVITY,
+            "--ez",
+            "xrack-content-size",
+            "true",
         )
         x, _ = device.find("Expand XRack content")
         assert x < 160 * scale, "The wrap_content view filled the native parent"
@@ -1944,7 +2023,10 @@ def verify_content_size(device: Device) -> None:
         device.find("Expand XRack content")
         _, collapsed_again = device.find("Native sizing footer")
         assert abs(collapsed - collapsed_again) <= 4, (collapsed, collapsed_again)
-        print("PASS wrap_content follows XRack preferred width and wrapped height", flush=True)
+        print(
+            "PASS wrap_content follows XRack preferred width and wrapped height",
+            flush=True,
+        )
     finally:
         device.call("shell", "am", "force-stop", PACKAGE)
         device.call("shell", "rm", "-f", device.dump)
@@ -2030,8 +2112,14 @@ def verify_parent_scroll(device: Device) -> None:
 
 def verify_keyboard_scroll(device: Device, standalone_apk: Path | None) -> None:
     package: str = PACKAGE if standalone_apk is None else "dev.xrack.keyboard_scroll"
-    activity: str = ACTIVITY if standalone_apk is None else f"{package}/dev.xrack.platform.XRackActivity"
-    extras: tuple[str, ...] = ("--ez", "xrack-keyboard-scroll", "true") if standalone_apk is None else ()
+    activity: str = (
+        ACTIVITY
+        if standalone_apk is None
+        else f"{package}/dev.xrack.platform.XRackActivity"
+    )
+    extras: tuple[str, ...] = (
+        ("--ez", "xrack-keyboard-scroll", "true") if standalone_apk is None else ()
+    )
     if standalone_apk is not None:
         device.call("install", "-r", str(standalone_apk.resolve()))
 
@@ -2228,7 +2316,11 @@ def main() -> None:
     parser.add_argument("--image-clipboard", action="store_true")
     parser.add_argument("--application-lifecycle", action="store_true")
     parser.add_argument("--voice-capture", action="store_true")
-    parser.add_argument("--voice-pcm", action="store_true", help="Exercise PCM without the FFmpeg voice-note player")
+    parser.add_argument(
+        "--voice-pcm",
+        action="store_true",
+        help="Exercise PCM without the FFmpeg voice-note player",
+    )
     parser.add_argument("--voice-note-standalone-apk", type=Path)
     parser.add_argument("--web-view", action="store_true")
     parser.add_argument("--visual-values", action="store_true")
@@ -2458,7 +2550,9 @@ def main() -> None:
         try:
             verify_voice_capture(device)
             if args.voice_capture:
-                verify_voice_note(device, PACKAGE, ".VoiceCaptureActivity", virtual=True)
+                verify_voice_note(
+                    device, PACKAGE, ".VoiceCaptureActivity", virtual=True
+                )
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)

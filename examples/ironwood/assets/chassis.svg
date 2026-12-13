@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="528" viewBox="0 0 1280 176">
+ <defs>
+  <linearGradient id="rim" x1="0" y1="0" x2="0.2" y2="1">
+   <stop stop-color="#57402a"/><stop offset=".13" stop-color="#e6c586"/><stop offset=".22" stop-color="#816741"/><stop offset=".48" stop-color="#382b23"/><stop offset=".75" stop-color="#bb995d"/><stop offset=".84" stop-color="#e6ce9d"/><stop offset="1" stop-color="#392515"/>
+  </linearGradient>
+  <linearGradient id="rail" x1="0" y1="0" x2="0" y2="1">
+   <stop stop-color="#171311"/><stop offset=".19" stop-color="#997748"/><stop offset=".34" stop-color="#dfc99a"/><stop offset=".41" stop-color="#6b5232"/><stop offset=".74" stop-color="#28201c"/><stop offset=".91" stop-color="#a5875a"/><stop offset="1" stop-color="#140e0d"/>
+  </linearGradient>
+  <linearGradient id="spine"><stop stop-color="#0b0a0b"/><stop offset=".15" stop-color="#7d6642"/><stop offset=".26" stop-color="#e1ca98"/><stop offset=".33" stop-color="#463320"/><stop offset=".5" stop-color="#181516"/><stop offset=".67" stop-color="#463320"/><stop offset=".74" stop-color="#e1ca98"/><stop offset=".85" stop-color="#7d6642"/><stop offset="1" stop-color="#0b0a0b"/></linearGradient>
+  <radialGradient id="stone" cx=".38" cy=".28"><stop stop-color="#c1f9ff"/><stop offset=".32" stop-color="#64bdce"/><stop offset=".74" stop-color="#245067"/><stop offset="1" stop-color="#0c2028"/></radialGradient>
+  <g id="cap" stroke="#130e0a" stroke-width=".65" fill="url(#rim)">
+   <path d="M0 0H47L31 4 38 7 24 7 15 12 8 24 6 39 4 31 0 47Z"/>
+   <path d="M4 4L23 5 14 9 9 15 5 24Z" fill="#2e2219"/>
+   <path d="M8 7L13 9 9 14 6 10Z" fill="url(#stone)"/>
+   <path d="M12 9Q25 6 29 11Q19 9 15 15Q9 20 11 28Q5 20 12 9Z"/>
+  </g>
+  <g id="post">
+   <rect x="-6" width="12" y="7" height="164" fill="url(#spine)"/>
+   <path d="M0 0L13 7 6 16 0 33 -6 16 -13 7ZM0 176L-12 168 -5 158 0 141 5 158 12 168Z" fill="url(#rim)" stroke="#160f0c"/>
+   <path d="M0 62L8 88 0 114 -8 88Z" fill="url(#rim)" stroke="#130c09" stroke-width="2"/>
+   <path d="M0 74L5 88 0 102 -5 88Z" fill="url(#stone)" stroke="#140d08"/>
+  </g>
+  <g id="crest" stroke="#21160d" stroke-width="1">
+   <path fill="url(#rim)" d="M-70 0H70L35 6 49 8 22 11 15 16 0 22 -15 16 -22 11 -49 8 -35 6Z"/>
+   <path fill="#201612" d="M-42 3L-17 5 -10 11 -27 6ZM42 3L17 5 10 11 27 6Z"/>
+   <path fill="url(#stone)" d="M0 2L9 8 0 17 -9 8Z"/>
+  </g>
+ </defs>
+ <path d="M0 0H1280V10H0Z M0 168H1280V176H0Z" fill="url(#rail)"/>
+ <path d="M12 14H254V164H12Z M272 14H418V164H272Z M422 14H595V164H422Z M613 12H1271V164H613Z" fill="none" stroke="#060405" stroke-width="5"/>
+ <path d="M12 14H254V164H12Z M272 14H418V164H272Z M422 14H595V164H422Z M613 12H1271V164H613Z" fill="none" stroke="url(#rim)" stroke-width="3"/>
+ <path d="M16 18H250V160H16Z M276 18H414V160H276Z" stroke="#b5996b" stroke-width="1.4" fill="none"/>
+ <use href="#post" x="2"/><use href="#post" x="263"/><use href="#post" x="604"/><use href="#post" x="1278"/>
+ <use href="#cap" x="11" y="13"/><use href="#cap" transform="translate(255 13) scale(-1 1)"/><use href="#cap" transform="translate(255 165) scale(-1 -1)"/><use href="#cap" transform="translate(11 165) scale(1 -1)"/>
+ <use href="#cap" x="271" y="13"/><use href="#cap" transform="translate(419 13) scale(-1 1)"/><use href="#cap" transform="translate(419 165) scale(-1 -1)"/><use href="#cap" transform="translate(271 165) scale(1 -1)"/>
+ <use href="#crest" x="345"/><use href="#crest" x="133"/><use href="#crest" x="943"/>
+ <path d="M614 88H1270" stroke="#0b0907" stroke-width="5"/><path d="M614 88H1270" stroke="#8e7954" stroke-width="1"/>
+ <path d="M431 53H584 M431 118H584" stroke="#736047" stroke-width="1"/>
+</svg>

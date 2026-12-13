@@ -57,6 +57,10 @@ public struct XRackPoint3D: Equatable, Sendable {
     public init(x: Double, y: Double, z: Double) { self.x = x; self.y = y; self.z = z }
 }
 
+public enum XRackColorScheme: Int32, Sendable {
+    case system = 0, light = 1, dark = 2
+}
+
 /// A value shared by the component and its native host. Collections carry their XRack type.
 public indirect enum XRackValue: Equatable, Sendable {
     case bool(Bool)
@@ -67,6 +71,7 @@ public indirect enum XRackValue: Equatable, Sendable {
     case point3d(XRackPoint3D)
     case length(XRackLength)
     case color(XRackColor)
+    case colorScheme(XRackColorScheme)
     case date(DateComponents)
     case time(DateComponents)
     case record(type: String, fields: [String: XRackValue])
@@ -138,6 +143,13 @@ public indirect enum XRackValue: Equatable, Sendable {
             var p = xrack_point3d_fields()
             guard xrack_read_point3d(pointer, &p) == 0 else { throw XRackError.runtime() }
             self = .point3d(XRackPoint3D(x: p.x, y: p.y, z: p.z))
+        case 13:
+            var code: Int32 = 0
+            guard xrack_read_color_scheme(pointer, &code) == 0,
+                  let scheme = XRackColorScheme(rawValue: code) else {
+                throw XRackError(message: "Invalid XRack color scheme")
+            }
+            self = .colorScheme(scheme)
         case 0:
             throw XRackError(message: "Unsupported XRack value for the mobile SDK")
         default:
@@ -162,6 +174,7 @@ public indirect enum XRackValue: Equatable, Sendable {
         case .point2d(let p): value = xrack_point2d(xrack_point2d_fields(x: p.x, y: p.y))
         case .point3d(let p): value = xrack_point3d(xrack_point3d_fields(x: p.x, y: p.y, z: p.z))
         case .color(let input): value = xrack_color(input.rgba)
+        case .colorScheme(let input): value = xrack_color_scheme(input.rawValue)
         case .date(let input):
             guard let year = input.year, let month = input.month, let day = input.day else {
                 throw XRackError(message: "A date requires year, month and day.")
@@ -282,6 +295,9 @@ public struct XRackStateStore: Sendable {
 public final class XRackComponent {
     private let native: NativeHandle
     private let views = NSHashTable<XRackView>.weakObjects()
+    private var streams: [UUID: PropertyStream] = [:]
+    /// Deferred failures disconnect the affected observation before reporting.
+    public var onObservationError: ((String, Error) -> Void)?
     var pointer: OpaquePointer { native.pointer }
 
     @MainActor
@@ -330,7 +346,55 @@ public final class XRackComponent {
         for view in views.allObjects { view.requestFrame() }
     }
 
-    /// Save the named public writable properties for a new component or scene.
+    /// Access an exported global in this component tree. The first operation validates the name.
+    public func global(_ name: String) -> Global { Global(owner: self, name: name) }
+
+    /// Uses the owning component for frame scheduling and subscription lifetimes.
+    @MainActor
+    public struct Global {
+        fileprivate let owner: XRackComponent
+        fileprivate let name: String
+
+        public func value(_ property: String) throws -> XRackValue {
+            try owner.value("\(name).\(property)")
+        }
+
+        public func set(_ property: String, to input: XRackValue) throws {
+            try owner.set("\(name).\(property)", to: input)
+        }
+
+        public func invoke(_ callback: String, _ arguments: [XRackValue] = []) throws -> XRackValue? {
+            try owner.invoke("\(name).\(callback)", arguments)
+        }
+
+        public func on(_ callback: String, _ handler: @escaping (XRackComponent, [XRackValue]) throws -> XRackValue?) throws {
+            try owner.on("\(name).\(callback)", handler)
+        }
+
+        public func connect(_ signal: String, _ handler: @escaping (XRackComponent, [XRackValue]) throws -> Void) throws -> XRackConnection {
+            try owner.connect("\(name).\(signal)", handler)
+        }
+
+        public func observe(_ property: String, emitInitial: Bool = true, _ handler: @escaping (XRackValue) throws -> Void) throws -> XRackConnection {
+            try owner.observe("\(name).\(property)", emitInitial: emitInitial, handler)
+        }
+
+        public func watch(_ property: String, emitInitial: Bool = true) -> XRackPropertyChanges<XRackValue> {
+            owner.watch("\(name).\(property)", emitInitial: emitInitial)
+        }
+
+        public func watch<T: Equatable & Sendable>(_ property: String, emitInitial: Bool = true,
+            decode: @escaping @MainActor @Sendable (XRackValue) throws -> T
+        ) -> XRackPropertyChanges<T> {
+            owner.watch("\(name).\(property)", emitInitial: emitInitial, decode: decode)
+        }
+
+        public func recordModel(_ property: String) throws -> XRackRecordModel {
+            try owner.recordModel("\(name).\(property)")
+        }
+    }
+
+    /// Save selected public writable properties. Use "Global.member" for shared state.
     public func saveState(_ properties: [String]) throws -> Data {
         guard let value = withFieldNames(properties, {
             xrack_component_save_state(pointer, $0.baseAddress, $0.count)
@@ -432,6 +496,45 @@ public final class XRackComponent {
         return XRackConnection(result)
     }
 
+    /// Read immediately, then deliver distinct values on the next main queue
+    /// turn. Keep the connection alive to receive changes, even without a view.
+    public func observe(_ property: String, emitInitial: Bool = true, _ handler: @escaping (XRackValue) throws -> Void) throws -> XRackConnection {
+        let observation = PropertyObservation(self, property, handler)
+        try observation.start(self, emitInitial: emitInitial)
+        return XRackConnection(observation)
+    }
+
+    /// Each iterator starts a separate observation on its first read.
+    public func watch(_ property: String, emitInitial: Bool = true) -> XRackPropertyChanges<XRackValue> {
+        watch(property, emitInitial: emitInitial, decode: { $0 })
+    }
+
+    public func watch<T: Equatable & Sendable>(_ property: String, emitInitial: Bool = true,
+        decode: @escaping @MainActor @Sendable (XRackValue) throws -> T
+    ) -> XRackPropertyChanges<T> {
+        XRackPropertyChanges { [weak self] output in
+            guard let self, !Task.isCancelled else {
+                output.finish()
+                return
+            }
+            let id = UUID()
+            let observation = PropertyObservation(self, property, { sample in
+                output.yield(try decode(sample))
+            }, failure: { output.finish(throwing: $0) })
+            do {
+                try observation.start(self, emitInitial: emitInitial)
+                streams[id] = PropertyStream(observation) { output.finish() }
+                output.onTermination = { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.streams.removeValue(forKey: id)?.observation.disconnect()
+                    }
+                }
+            } catch {
+                output.finish(throwing: error)
+            }
+        }
+    }
+
     public func recordModel(_ property: String) throws -> XRackRecordModel {
         let model = XRackRecordModel(self, property: property)
         _ = try model.count()
@@ -510,15 +613,149 @@ public final class XRackRecordModel {
     }
 }
 
+/// A cold property sequence. Each iterator buffers only the latest pending
+/// value. The sequence itself does not retain the component.
+public struct XRackPropertyChanges<Element: Equatable & Sendable>: AsyncSequence, Sendable {
+    fileprivate typealias Stream = AsyncThrowingStream<Element, Error>
+    fileprivate typealias Start = @MainActor @Sendable (Stream.Continuation) -> Void
+    private let start: Start
+
+    fileprivate init(_ start: @escaping Start) { self.start = start }
+
+    public func makeAsyncIterator() -> Iterator { Iterator(start) }
+
+    public struct Iterator: AsyncIteratorProtocol {
+        private var start: Start?
+        private var buffer: Stream.Iterator?
+        private var previous: Element?
+
+        fileprivate init(_ start: @escaping Start) { self.start = start }
+
+        public mutating func next() async throws -> Element? {
+            if Task.isCancelled {
+                start = nil
+                buffer = nil
+                return nil
+            }
+            if let start {
+                self.start = nil
+                let pair = Stream.makeStream(bufferingPolicy: .bufferingNewest(1))
+                buffer = pair.stream.makeAsyncIterator()
+                await start(pair.continuation)
+            }
+            // Conflation can turn A, B, A into two consecutive copies of A.
+            while let value = try await buffer?.next() {
+                if Task.isCancelled { break }
+                if previous != value {
+                    previous = value
+                    return value
+                }
+            }
+            buffer = nil
+            return nil
+        }
+    }
+}
+
+/// Releasing the component finishes pending reads, even for constant
+/// properties with no dependencies that could wake the observer.
+@MainActor private final class PropertyStream {
+    let observation: PropertyObservation
+    private let finish: @Sendable () -> Void
+    init(_ observation: PropertyObservation, finish: @escaping @Sendable () -> Void) {
+        self.observation = observation
+        self.finish = finish
+    }
+    deinit { finish() }
+}
+
+@MainActor fileprivate final class PropertyObservation {
+    // Rust owns the wake context. A weak reference lets cancellation release
+    // the observer and makes already queued notifications harmless.
+    @MainActor private final class Wake {
+        weak var observation: PropertyObservation?
+        init(_ observation: PropertyObservation) { self.observation = observation }
+    }
+
+    private weak var owner: XRackComponent?
+    private let property: String
+    private let handler: (XRackValue) throws -> Void
+    private let failure: ((Error) -> Void)?
+    private var last: XRackValue?
+    private var token: NativeHandle?
+    var isConnected: Bool { owner != nil && token != nil }
+
+    init(_ owner: XRackComponent, _ property: String, _ handler: @escaping (XRackValue) throws -> Void,
+         failure: ((Error) -> Void)? = nil) {
+        self.owner = owner
+        self.property = property
+        self.handler = handler
+        self.failure = failure
+    }
+
+    func start(_ owner: XRackComponent, emitInitial: Bool) throws {
+        let context = Unmanaged.passRetained(Wake(self)).toOpaque()
+        let pointer = withBytes(property) { key in
+            xrack_observe(owner.pointer, key, { raw in
+                guard let raw else { return }
+                let wake = Unmanaged<Wake>.fromOpaque(raw).takeUnretainedValue()
+                DispatchQueue.main.async { wake.observation?.deliver() }
+            }, context, { raw in
+                if let raw { Unmanaged<Wake>.fromOpaque(raw).release() }
+            })
+        }
+        guard let pointer else { throw XRackError.runtime() }
+        let token = NativeHandle(pointer) { xrack_observation_drop($0) }
+        self.token = token
+        let initial = try read(token)
+        last = initial
+        if emitInitial { try handler(initial) }
+    }
+
+    func disconnect() { token = nil }
+
+    private func read(_ token: NativeHandle) throws -> XRackValue {
+        guard let value = xrack_observation_read(token.pointer) else { throw XRackError.runtime() }
+        defer { xrack_value_drop(value) }
+        return try XRackValue(value)
+    }
+
+    private func deliver() {
+        guard let owner, let token else { return }
+        do {
+            let value = try read(token)
+            guard isConnected, last != value else { return }
+            last = value
+            try handler(value)
+        } catch {
+            disconnect()
+            if let failure {
+                failure(error)
+            } else if let report = owner.onObservationError {
+                report(property, error)
+            } else {
+                NSLog("XRack observation failed for %@: %@", property, error.localizedDescription)
+            }
+        }
+    }
+}
+
 /// A main-thread subscription that disconnects when released.
 @MainActor public final class XRackConnection {
     private var token: NativeHandle?
+    private var observation: PropertyObservation?
+    fileprivate init(_ observation: PropertyObservation) { self.observation = observation }
     fileprivate init(_ pointer: OpaquePointer) {
         token = NativeHandle(pointer) { xrack_disconnect($0) }
     }
     public var isConnected: Bool {
+        if let observation { return observation.isConnected }
         guard let token else { return false }
         return xrack_connection_active(token.pointer) != 0
     }
-    public func disconnect() { token = nil }
+    public func disconnect() {
+        observation?.disconnect()
+        observation = nil
+        token = nil
+    }
 }

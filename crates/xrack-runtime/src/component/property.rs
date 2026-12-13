@@ -316,13 +316,26 @@ impl DependencySources {
     }
 }
 
+// A tracker is a leaf, so its wake-up function can share the space normally
+// used by the reverse links. Ordinary properties do not allocate a callback.
+enum Dependents {
+    Bindings(Vec<Weak<DependencyNode>>),
+    Wake(Box<dyn Fn()>),
+}
+
+impl Default for Dependents {
+    fn default() -> Self {
+        Self::Bindings(Vec::new())
+    }
+}
+
 #[derive(Default)]
 struct DependencyNode {
     changes_only: bool,
     dirty: Cell<bool>,
     evaluating: Cell<bool>,
     sources: RefCell<DependencySources>,
-    dependents: RefCell<Vec<Weak<Self>>>,
+    dependents: RefCell<Dependents>,
 }
 
 impl DependencyNode {
@@ -362,8 +375,8 @@ impl DependencyNode {
                     )
                 }
             };
-            if install {
-                self.dependents.borrow_mut().push(Rc::downgrade(binding));
+            if install && let Dependents::Bindings(links) = &mut *self.dependents.borrow_mut() {
+                links.push(Rc::downgrade(binding));
             }
             mode
         })
@@ -376,11 +389,10 @@ impl DependencyNode {
     fn unlink_sources(&self, sources: Vec<Weak<Self>>) {
         let address = self as *const Self;
         for source in sources {
-            if let Some(source) = source.upgrade() {
-                source
-                    .dependents
-                    .borrow_mut()
-                    .retain(|binding| binding.as_ptr() != address);
+            if let Some(source) = source.upgrade()
+                && let Dependents::Bindings(links) = &mut *source.dependents.borrow_mut()
+            {
+                links.retain(|binding| binding.as_ptr() != address);
             }
         }
     }
@@ -391,9 +403,19 @@ impl DependencyNode {
         !self.evaluating.get() || self.sources.borrow().observes(source)
     }
 
-    fn push_dependents(&self, pending: &mut Vec<Rc<Self>>) {
+    fn push_dependents(&self, pending: &mut Vec<Rc<Self>>, invalidate: bool) {
+        let mut downstream = self.dependents.borrow_mut();
+        let links = match &mut *downstream {
+            Dependents::Bindings(links) => links,
+            Dependents::Wake(wake) => {
+                if invalidate {
+                    wake();
+                }
+                return;
+            }
+        };
         let source = std::ptr::from_ref(self);
-        self.dependents.borrow_mut().retain(|weak| {
+        links.retain(|weak| {
             if let Some(binding) = weak.upgrade() {
                 if binding.observes_source(source) {
                     pending.push(binding);
@@ -424,10 +446,10 @@ impl DependencyNode {
 
     fn invalidate_dependents(&self) {
         let mut pending = Vec::new();
-        self.push_dependents(&mut pending);
+        self.push_dependents(&mut pending, false);
         while let Some(binding) = pending.pop() {
             if !binding.dirty.replace(true) {
-                binding.push_dependents(&mut pending);
+                binding.push_dependents(&mut pending, true);
             }
         }
     }
@@ -478,6 +500,33 @@ impl Drop for Evaluation<'_> {
     }
 }
 
+/// Tracks the properties and model rows read by a host expression.
+///
+/// The first invalidation after each evaluation calls `wake` once. The
+/// callback runs during dependency invalidation and must only schedule work.
+/// Re-evaluate on the next UI turn, outside the write or scene transaction.
+/// Dropping the tracker detaches its dependencies.
+pub struct PropertyTracker(Rc<DependencyNode>);
+
+impl PropertyTracker {
+    pub fn new(wake: impl Fn() + 'static) -> Self {
+        let node = DependencyNode::default();
+        node.dependents.replace(Dependents::Wake(Box::new(wake)));
+        node.dirty.set(true);
+        Self(Rc::new(node))
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.0.dirty.get()
+    }
+
+    /// Replace the tracked dependencies with only the reads in this call.
+    pub fn evaluate<T>(&self, read: impl FnOnce() -> T) -> T {
+        assert!(!self.0.evaluating.get(), "recursive property tracking");
+        self.0.evaluate(read)
+    }
+}
+
 /// A dependency on mutable state that is stored outside a property.
 #[derive(Default)]
 pub struct ChangeSignal(Rc<DependencyNode>);
@@ -502,7 +551,11 @@ impl ChangeSignal {
 
     pub(crate) fn has_observers(&self) -> bool {
         let address = Rc::as_ptr(&self.0);
-        self.0.dependents.borrow().iter().any(|weak| {
+        let downstream = self.0.dependents.borrow();
+        let Dependents::Bindings(links) = &*downstream else {
+            return false;
+        };
+        links.iter().any(|weak| {
             weak.upgrade()
                 .is_some_and(|binding| binding.observes_source(address))
         }) || EVALUATING.with(|context| {
@@ -857,13 +910,13 @@ impl<T> Property<T> {
         }
         let mut affected = HashMap::new();
         let mut pending = Vec::new();
-        self.dependency.push_dependents(&mut pending);
+        self.dependency.push_dependents(&mut pending, false);
         while let Some(node) = pending.pop() {
             if affected
                 .insert(Rc::as_ptr(&node), Rc::downgrade(&node))
                 .is_none()
             {
-                node.push_dependents(&mut pending);
+                node.push_dependents(&mut pending, false);
             }
         }
         EVALUATING.with(|context| context.borrow_mut().projections.push(affected));
@@ -1305,6 +1358,49 @@ impl<T: PartialEq> InputProperty<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_tracker_coalesces_and_replaces_dependencies_without_enlarging_links() {
+        assert_eq!(
+            size_of::<RefCell<Dependents>>(),
+            size_of::<RefCell<Vec<Weak<DependencyNode>>>>()
+        );
+        let left = Property::default();
+        let right = Property::default();
+        let choose_left = Property::default();
+        let computed = Property::default();
+        let read = || {
+            computed.get(|| {
+                if choose_left.get(|| true) {
+                    left.get(|| 1)
+                } else {
+                    right.get(|| 2)
+                }
+            })
+        };
+        let wakes = Rc::new(Cell::new(0));
+        let posted = wakes.clone();
+        let tracker = PropertyTracker::new(move || posted.set(posted.get() + 1));
+        assert!(tracker.is_dirty());
+        assert_eq!(tracker.evaluate(read), 1);
+        assert!(!tracker.is_dirty());
+        left.with_projected_value(8, || assert_eq!(read(), 8));
+        right.set(3);
+        assert_eq!(wakes.get(), 0);
+        left.set(4);
+        left.set(5);
+        choose_left.set(false);
+        assert_eq!(wakes.get(), 1);
+        assert_eq!(tracker.evaluate(read), 3);
+        left.set(6);
+        assert!(!tracker.is_dirty());
+        right.set(7);
+        assert_eq!(wakes.get(), 2);
+        assert_eq!(tracker.evaluate(read), 7);
+        drop(tracker);
+        right.set(8);
+        assert_eq!(wakes.get(), 2);
+    }
 
     #[test]
     fn large_bindings_deduplicate_reads_and_detach_unused_inputs() {

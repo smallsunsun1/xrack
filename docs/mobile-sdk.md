@@ -183,9 +183,43 @@ connection.disconnect()
 
 Keep the Swift connection alive while listening. Android retains listeners until the connection is closed or the view closes. Both APIs run on the UI thread. Values of type `XRackPoint2D` use logical pixels and `XRackPoint3D` uses world units. See the [shared fixture](../bindings/mobile/consumer/visual_values.xr).
 
+### Observe a property
+
+Use a property observation to keep a native label, toolbar or list in sync with XRack state. Use a signal when each occurrence matters, including repeated events with the same payload. Both return an `XRackConnection`.
+
+The [order example](../bindings/mobile/consumer/record_models.xr) exports a derived property called `order-view` and the global `OrderBook.saved`. The generated observers use the same types as their getters.
+
+```kotlin
+// Keep both connections in the Activity and close them in onDestroy.
+val orders = ui.observeOrderView { rows ->
+    title = "Orders (${rows.size})"
+}
+val saved = ui.globalOrderBook().observeSaved(emitInitial = false) { rows ->
+    ui.setPinStatus(rows.firstOrNull()?.title ?: "Empty")
+}
+```
+
+```swift
+// Keep both connections as properties of the scene or controller.
+orders = try ui.observeOrderView { [weak self] rows in
+    self?.title = "Orders (\(rows.count))"
+}
+saved = try ui.globalOrderBook().observeSaved(emitInitial: false) { [weak ui] rows in
+    try ui?.setPinStatus(rows.first?.title ?? "Empty")
+}
+```
+
+- Registration reads the current value on the UI thread. By default it also calls the handler immediately. With `emitInitial` set to `false`, the initial value is only the comparison baseline.
+- Later changes schedule a read on the next turn of the main event loop. Multiple writes before that read produce one final value. Equal values, including equal list contents, produce no callback. An observer follows the dependencies of the current binding branch and requires no frame polling.
+- Record-list observations return a snapshot. Use a live model for individual edits and stable row keys. A callback may write another property. A write to an observed dependency schedules a later turn. Avoid feedback loops.
+- Call `disconnect()` to cancel pending delivery. Kotlin also supports `close()` and disconnects all subscriptions when the view closes or opens another component. Swift disconnects when the connection is released. Capture the UI weakly in long-lived callbacks.
+- Registration errors are synchronous. Later read or handler errors disconnect the affected observer and call `onObservationError` on the owning view or component. With no error hook, the SDK logs the error.
+
+For dynamic access use `view.observe("OrderBook.saved")` or `try component.observe("OrderBook.saved")` with an `XRackValue` handler. The [Android activity](../bindings/mobile/consumer/RecordModelsActivity.kt) and [iOS scene](../bindings/mobile/verification/ios/RecordModelsApp.swift) exercise both the window and its shared model.
+
 ### Generate typed Kotlin and Swift interfaces
 
-When typed bindings are enabled, the compiler generates `XRackUI` from the same `.xr` source. Each exported component gets a type. Properties have getters, writable properties also have setters, and callbacks have `on` and `invoke` methods. Public records, enums, and lists retain their concrete types. The generator supports booleans, integers, floats, strings, colors, lengths, records, enums, and lists supported by the SDK. Generation reports unsupported public types.
+When typed bindings are enabled, the compiler generates `XRackUI` from the same `.xr` source. Each exported component gets a type. Properties have getters, writable properties also have setters, and callbacks have `on` and `invoke` methods. Public records, enums, and lists retain their concrete types. The generator supports booleans, integers, floats, strings, colors, lengths, 2D and 3D points, dates, times, `ColorScheme`, records, user-defined enums, and lists supported by the SDK. Generation reports unsupported public types. Use the SDK and compiler from the same release.
 
 Set `xrackKotlinPackage=dev.example.ui` in the Android Gradle properties. The script registers `XRackUI.kt` for that build variant and bundles the UI module and assets in the APK. Pass the `XRackSurfaceView` and prepared MLIR module to the generated component. [Generated sources in Android variants](https://developer.android.com/reference/tools/gradle-api/8.13/com/android/build/api/variant/SourceDirectories)
 
@@ -207,7 +241,65 @@ try ui.onSearch { query in updateSearch(query) }
 
 Other build systems can run `xrackc --emit kotlin --kotlin-package dev.example.ui main.xr -o XRackUI.kt` or `xrackc --emit swift main.xr -o XRackUI.swift` directly. Use `--emit runtime-bundle --mobile-bindings kotlin` or `swift` to generate typed bindings, MLIR, and bundled assets in one step. [Public interface used in these examples](../bindings/host_probe.xr)
 
-### Colours & & Length
+### Access an exported global
+
+Each top-level component owns a tree of objects. Its pages and native host share the same globals. Opening a second component creates independent state. A generated global has no standalone window constructor.
+
+```xr
+export global Preferences {
+    in-out property <ColorScheme> scheme: ColorScheme.system;
+    in-out property <string> display-name: "Guest";
+    signal renamed(name: string);
+    callback rename(name: string);
+    rename(name) => {
+        root.display-name = name;
+        root.renamed.emit(name);
+    }
+}
+
+export component Profile inherits Window {
+    color-scheme <- Preferences.scheme;
+    Label { text <- Preferences.display-name; }
+}
+```
+
+In Kotlin, keep the connection for the desired subscription lifetime. Opening a replacement component in the same view invalidates earlier global and model handles.
+
+```kotlin
+val module = XRackSdk.prepareBundledUi(this)
+val ui = XRackUI.Profile(view, module)
+val preferences = ui.globalPreferences()
+val connection = preferences.connectRenamed { name -> println(name) }
+preferences.setScheme(XRackColorScheme.DARK)
+preferences.invokeRename("Mei")
+val snapshot = view.saveState("Preferences.scheme", "Preferences.display-name")
+connection.disconnect()
+val restored = XRackUI.Profile(view, module, restoring = snapshot)
+```
+
+In Swift, access the global on the main actor. Capture the UI weakly when its callbacks refer back to it.
+
+```swift
+let ui = try XRackUI.Profile(module: moduleURL, interface: interfaceURL)
+let preferences = ui.globalPreferences()
+let connection = try preferences.connectRenamed { name in print(name) }
+try preferences.setScheme(.dark)
+try preferences.invokeRename("Mei")
+let snapshot = try ui.component.saveState(["Preferences.scheme", "Preferences.display-name"])
+connection.disconnect()
+let restored = try XRackUI.Profile(module: moduleURL, interface: interfaceURL, restoring: snapshot)
+```
+
+Use `view.global("Preferences")` or `ui.component.global("Preferences")` for dynamic access. The first member operation validates the global. Qualified paths such as `Preferences.display-name` select writable properties in a snapshot. Private declarations and names of other windows are inaccessible. The [order example](../bindings/mobile/consumer/record_models.xr) also uses `modelSaved()` to move rows without losing their keys. See the [Kotlin activity](../bindings/mobile/consumer/RecordModelsActivity.kt) and [Swift scene](../bindings/mobile/verification/ios/RecordModelsApp.swift).
+
+| XRack | Kotlin | Swift |
+| --- | --- | --- |
+| `ColorScheme` | `XRackColorScheme.SYSTEM`, `.LIGHT`, `.DARK` | `XRackColorScheme.system`, `.light`, `.dark` |
+| `Date` | `java.time.LocalDate` | `DateComponents` with year, month and day |
+| `[Date]` | `List<LocalDate>` | `[DateComponents]` |
+| `Time` | `java.time.LocalTime` at whole-second precision | `DateComponents` with hour, minute and second |
+
+### Colors and lengths
 
 When exporting `color` and `length` properties, the host interface generated is used `XRackColor` and `XRackLength` respectively. Length uses logical pixels to keep decimals. Colour is the `0xRRGGBBAA` sRGB value, the last byte is opacity. Kotlin can use Swift `XRackColor(red:green:blue:alpha:)` directly through the colour format `XRackColor.fromArgb(argb)` and `toArgb()` to connect Android.
 

@@ -1233,7 +1233,11 @@ impl RectangleBatches {
     ) {
         let fractional = rectangles.iter().any(|rect| rect.fractional);
         debug_assert!(!fractional || has_pixel_aligned_scale(canvas_transform(canvas), scale));
-        if (!fractional && rectangles.len() < MIN_BATCH_SIZE)
+        // A single fractional fill (e.g. a scrubber) cannot save a draw
+        // by itself. Keep Android on the same path as an isolated primitive
+        // instead of uploading a coverage palette for up to nine quads.
+        if (cfg!(target_os = "android") && rectangles.len() == 1)
+            || (!fractional && rectangles.len() < MIN_BATCH_SIZE)
             || self.colors.len() + rectangles.len() > ATLAS_WIDTH * ATLAS_HEIGHT
         {
             for &rectangle in rectangles {

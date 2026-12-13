@@ -3,6 +3,10 @@ startup:windows --windows_enable_symlinks
 build --compilation_mode=opt
 # Speed up UI iteration without changing the runtime, renderer or host profile.
 build:fast-ui --//bazel:fast_ui=true
+# Generate Rust and asset companions without compiling or linking the examples.
+build:ui-sources --build_tag_filters=xrack-ui-codegen
+# Optional for local binaries. Keep symbols in ordinary builds and tests.
+build:compact-examples --@rules_rust//rust/settings:per_crate_rustc_flag=//examples/@-Cstrip=symbols
 build --jobs=auto
 # Share action outputs across output bases/worktrees and Bazel restarts.
 # `~` is expanded by Bazel, so this remains portable across developer machines.

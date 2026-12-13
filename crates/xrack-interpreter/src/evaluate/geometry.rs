@@ -52,6 +52,21 @@ pub(super) fn geometry_function(
             "expected scene object records or a prepared scene model",
         )),
     };
+    if kind.world_layouts().is_some() {
+        return xrack_runtime::world::bridge::evaluate(kind, inputs, &|parent, name| {
+            let field = program
+                .records
+                .get(parent)?
+                .fields
+                .iter()
+                .find(|f| f.name == name)?;
+            match &field.ty {
+                ValueType::Record(child) | ValueType::RecordList(child) => Some(child.to_string()),
+                _ => None,
+            }
+        })
+        .ok_or_else(|| evaluation("invalid world operation or frame"));
+    }
     Ok(match (kind, inputs) {
         (QuaternionIdentity, []) => Quaternion3D::IDENTITY.into(),
         (

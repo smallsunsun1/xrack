@@ -12,7 +12,7 @@ mod package;
 mod runtime_bundle;
 pub use error::CompilerError;
 pub use mobile_bindings::{MobileBindings, generate_mobile_bindings};
-pub use modules::parse_document;
+pub use modules::{parse_document, select_component};
 pub use package::pack_module;
 pub use runtime_bundle::{pack_runtime_bundle, pack_runtime_bundle_with_bindings};
 
@@ -246,6 +246,44 @@ pub fn generate_document_with_asset_pack(
         pack_name,
     )
     .map_err(CompilerError::Codegen)
+}
+
+/// Split mesh imports out of the UI action. The serialized request list is
+/// independent of view code and can be used as a Bazel action input.
+#[doc(hidden)]
+pub fn generate_split_document(
+    document: &ast::Document,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    pack_name: &str,
+) -> Result<(TokenStream, Vec<u8>, Vec<u8>), CompilerError> {
+    let (module, translations) = prepare(document, filename, declared_assets, &BTreeMap::new())?;
+    let assets =
+        xrack_resources::resolve_with_mesh_plan(&module, Path::new(filename), declared_assets)
+            .map_err(CompilerError::Resources)?;
+    let (rust, bytes) = codegen::generate_with_asset_pack(
+        &module,
+        &assets,
+        translations.catalog.as_ref(),
+        filename,
+        pack_name,
+    )
+    .map_err(CompilerError::Codegen)?;
+    let manifest = serde_json::to_vec(&assets.mesh_plan)?;
+    Ok((rust, bytes, manifest))
+}
+
+#[doc(hidden)]
+pub fn generate_mesh_library(
+    json: &str,
+    declared_assets: &[PathBuf],
+    pack_name: &str,
+) -> Result<(TokenStream, Vec<u8>), CompilerError> {
+    let plan: xrack_resources::MeshPlan = serde_json::from_str(json)?;
+    let meshes = plan
+        .import(declared_assets)
+        .map_err(CompilerError::Resources)?;
+    codegen::generate_mesh_library(&meshes, pack_name).map_err(CompilerError::Codegen)
 }
 
 /// Compile a UI for a Cargo build script and report all source and asset files read.

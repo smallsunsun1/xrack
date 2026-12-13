@@ -14,6 +14,7 @@ extern "C" {
    xrack_post can run from another thread. Returned handles are owned by the caller. */
 typedef struct xrack_component xrack_component;
 typedef struct xrack_connection xrack_connection;
+typedef struct xrack_observation xrack_observation;
 typedef struct xrack_state_data xrack_state_data;
 typedef struct xrack_state_writer xrack_state_writer;
 typedef struct xrack_value xrack_value;
@@ -98,7 +99,17 @@ xrack_value *xrack_component_save_state(const xrack_component *component,
 void xrack_close(xrack_component *component);
 int xrack_run(xrack_component *component);
 int xrack_quit_window(void);
+/* Properties, callbacks, signals and record models accept either a root
+   member name or "Global.member" for an exported global of this tree. */
 xrack_value *xrack_get(const xrack_component *component, xrack_bytes name);
+/* Read once to start tracking. Each invalidation wakes the host at most once
+   until its next read. The wake function must only queue work on the UI
+   thread. Do not read, write, or disconnect inside the wake function.
+   Registration consumes context even on failure. Reads return owned values. */
+xrack_observation *xrack_observe(const xrack_component *component, xrack_bytes name,
+                                 xrack_job_fn wake, void *context, xrack_drop_fn release);
+xrack_value *xrack_observation_read(const xrack_observation *observation);
+void xrack_observation_drop(xrack_observation *observation);
 int xrack_set(const xrack_component *component, xrack_bytes name, const xrack_value *value);
 int xrack_invoke(const xrack_component *component, xrack_bytes name,
                  const xrack_value *const *args, size_t count, xrack_value **result);
@@ -375,7 +386,8 @@ int xrack_post(xrack_job_fn job, void *context, xrack_drop_fn release);
 void xrack_value_drop(xrack_value *value);
 /* Scalar kinds are bool=1, int=2, float=3, and string=4. Other values return 0. */
 int xrack_scalar_kind(const xrack_value *value);
-/* Also record=5, list=6, length=7, color=8, date=9, time=10, point2d=11, point3d=12. */
+/* Also record=5, list=6, length=7, color=8, date=9, time=10, point2d=11, point3d=12,
+   color scheme=13. */
 int xrack_value_kind(const xrack_value *value);
 /* 2D coordinates are logical pixels, 3D coordinates are world units. */
 typedef struct { double x, y; } xrack_point2d_fields;
@@ -390,6 +402,9 @@ xrack_value *xrack_float(double value);
 /* Logical pixels and packed sRGB in 0xRRGGBBAA order. */
 xrack_value *xrack_length(double pixels);
 xrack_value *xrack_color(uint32_t rgba);
+/* Color schemes use system=0, light=1, dark=2. */
+xrack_value *xrack_color_scheme(int32_t scheme);
+int xrack_read_color_scheme(const xrack_value *value, int32_t *out);
 xrack_value *xrack_string(xrack_bytes value);
 int xrack_read_bool(const xrack_value *value, uint8_t *out);
 int xrack_read_int(const xrack_value *value, int64_t *out);

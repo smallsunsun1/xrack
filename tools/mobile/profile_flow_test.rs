@@ -1,8 +1,43 @@
 use app_ui::App;
 use std::{cell::RefCell, rc::Rc};
 use xrack_interpreter::{HostValue, load_mlir};
-use xrack_runtime::Component;
+use xrack_runtime::{Color, ColorScheme, Component, SystemAppearance, SystemAppearanceContext};
 use xrack_testing::{Size, UiDriver};
+
+#[test]
+fn profile_theme_follows_device_changes_and_resets_a_local_override()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = std::fs::read_to_string("tools/profile/main.xr")?;
+    let compiled = xrack_compiler::compile(&source, "main.xr")?;
+    let interpreted = load_mlir(&compiled.mlir)?.create("App")?;
+    let generated = App::new();
+    let appearance = SystemAppearanceContext::default();
+    generated.set_system_appearance_context(appearance.clone());
+    interpreted.set_system_appearance_context(appearance.clone());
+    let set_device = |color_scheme| {
+        appearance.update(SystemAppearance {
+            color_scheme,
+            ..Default::default()
+        });
+    };
+    let check = |canvas: Color| {
+        assert_eq!(generated.render().color("background"), Some(canvas));
+        assert_eq!(interpreted.render().color("background"), Some(canvas));
+    };
+    let mut theme = generated.global_ProfileTheme();
+    let dynamic = interpreted.global("ProfileTheme")?;
+    set_device(ColorScheme::Light);
+    check(Color(0xeef3faff));
+    set_device(ColorScheme::Dark);
+    check(Color(0x0c182aff));
+    theme.set_scheme(ColorScheme::Light);
+    dynamic.set("scheme", HostValue::ColorScheme(ColorScheme::Light))?;
+    check(Color(0xeef3faff));
+    theme.set_scheme(ColorScheme::System);
+    dynamic.set("scheme", HostValue::ColorScheme(ColorScheme::System))?;
+    check(Color(0x0c182aff));
+    Ok(())
+}
 
 fn check_conflict<C: Component>(
     page: C,

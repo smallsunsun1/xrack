@@ -220,6 +220,7 @@ pub(crate) struct PreparedLabel {
     source: Option<Rc<LabelSource>>,
     pub(super) font: LabelFont,
     paint: Paint,
+    plain_line: Cell<Option<(u32, bool)>>,
     glyphs: RefCell<Option<(f32, crate::cell_glyphs::Run)>>,
 }
 
@@ -274,6 +275,23 @@ impl PreparedLabel {
             return None;
         };
         Some((line.origin, self.line_text(line)))
+    }
+
+    // Plain Text uses the painter's line breaks, whereas Label uses the
+    // layout engine's word plan. Share the label path only when both
+    // painters would draw the exact same text at the same origin.
+    pub(super) fn matches_plain_line(&self, system: &TextSystem, text: &str, width: f32) -> bool {
+        if let Some((key, matches)) = self.plain_line.get()
+            && key == width.to_bits()
+        {
+            return matches;
+        }
+        let matches = self.only_line().is_some_and(|(origin, line)| {
+            origin.x == 0.0 && origin.y == 0.0 && line == text
+                && matches!(system.lines(text, &self.paint, width).as_slice(), [range] if *range == (0..text.len()))
+        });
+        self.plain_line.set(Some((width.to_bits(), matches)));
+        matches
     }
 
     pub(crate) fn paint(&self, tint: Color) -> Paint {
@@ -1097,6 +1115,7 @@ impl LabelCache {
                 face: settings.face,
             },
             paint,
+            plain_line: Cell::new(None),
             glyphs: RefCell::new(None),
         });
         let Some(source) = &label.source else {

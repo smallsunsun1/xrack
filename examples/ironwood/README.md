@@ -3,11 +3,14 @@
 这是一场原创的即时战略遭遇战。西侧的蓝色主堡属于你。东侧的灰烬堡垒由两座尖塔守护，每摧毁一座都会削弱敌堡的减伤。摧毁敌堡获胜，自己的主堡被攻破则失败。
 
 ```sh
+bazel run --config=fast-ui //examples/ironwood:play_live
 bazel run --config=fast-ui //examples/ironwood:play
 bazel run //examples/ironwood:play -- --4k
 ```
 
-日常改界面可以使用第一条命令。`--config=fast-ui` 只降低生成 UI 库的编译优化级别。测试帧率或发布时使用默认配置。
+- **调界面**。第一条命令启动后保持游戏运行，直接保存 [ironwood.xr](ironwood.xr)。布局、颜色、文案或已引用的 SVG 变动会触发热重载。兼容的修改会保留 Rust 对局、已有资源和动作连接。输入错误或接口不兼容时，上一版界面会继续运行。
+- **验证 AOT**。第二条命令使用编译后的界面。模型和共享贴图单独编译到 `ironwood_ui_meshes`。只改标题或布局时，Bazel 可以复用整个模型库。修改 Rust 逻辑或组件对外接口后，重新运行相应命令。
+- **测帧率和发布**。第三条命令使用默认优化级别。`--config=fast-ui` 只降低生成的 UI 和模型库的编译优化级别。
 
 普通窗口使用 1280 × 720 逻辑像素，`--4k` 会请求全屏并使用 3840 × 2160 的战场渲染纹理。实际显示取决于屏幕分辨率和缩放。完整对局由 Rust 宿主运行，单独预览 .xr 只会显示界面。
 
@@ -67,8 +70,8 @@ bazel run //examples/ironwood:play -- --watch 43170
 - [link.rs](link.rs) transports local spectator events. The skirmish includes one map, one player faction and one scripted opponent.
 
 ```sh
-bazel test //examples/ironwood:simulation_test //examples/ironwood:interaction_test
-bazel test //examples/ironwood:gpu_test
+bazel test --config=fast-ui //examples/ironwood:simulation_test //examples/ironwood:interaction_test
+bazel test --config=fast-ui //examples/ironwood:live_test //examples/ironwood:gpu_test
 ```
 
 The interaction test compares generated Rust and the interpreter using the same .xr file. GPU checks cover local lighting, a 4K frame and an actual attack order from the tactical map followed by an area spell.

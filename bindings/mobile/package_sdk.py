@@ -157,6 +157,7 @@ def check_aar(path: Path) -> None:
                 "XRackStateWriter$Completion",
                 "XRackStateWriteOutcome",
                 "XRackSurfaceView",
+                "XRackSurfaceView$Global",
                 "XRackRowKey",
                 "XRackReadOnlyRecordModel",
                 "XRackMutableRecordModel",
@@ -168,6 +169,8 @@ def check_aar(path: Path) -> None:
                 "XRackColor",
                 "XRackLength",
                 "XRackNativeColor",
+                "XRackColorScheme",
+                "XRackNativeColorScheme",
                 "XRackNativeLength",
                 "XRackNativeDate",
                 "XRackNativeTime",
@@ -602,6 +605,7 @@ def check_gradle_consumer_dex(xml: bytes) -> None:
 
     context = "android.content.Context"
     require("XRackAudioFocus", "audioInterrupted", "void", native=True)
+    require("XRackNativeColorScheme", "getCode", "int", static=False)
     require("XRackAudioFocus", "acquireVoice", "long", context)
     require("XRackAudioFocus", "release", "void", "long")
     require("XRackVoiceNative", "openPlayback", "long", context, native=True)
@@ -634,6 +638,26 @@ def check_gradle_consumer_dex(xml: bytes) -> None:
         "int",
         "java.lang.String",
         static=False,
+    )
+    require(
+        "XRackSurfaceView",
+        "nativeObserve",
+        "void",
+        "long",
+        "java.lang.String",
+        "long",
+        "java.lang.Runnable",
+        static=False,
+        native=True,
+    )
+    require(
+        "XRackSurfaceView",
+        "nativeReadObservation",
+        "java.lang.Object",
+        "long",
+        "long",
+        static=False,
+        native=True,
     )
     require(
         "XRackSurfaceView",

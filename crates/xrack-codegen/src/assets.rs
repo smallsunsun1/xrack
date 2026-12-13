@@ -9,6 +9,7 @@ use super::*;
 pub(super) struct AssetWriter {
     data: Option<Vec<u8>>,
     mesh_images: BTreeMap<usize, Ident>,
+    pub(super) external_meshes: BTreeSet<String>,
 }
 
 impl AssetWriter {
@@ -183,6 +184,40 @@ pub(super) fn embed_scene_meshes(
     assets: &BTreeMap<String, xrack_runtime::scene3d::MeshAsset>,
     buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
+    let lookup = if buffers.external_meshes.is_empty() {
+        mesh_lookup(assets, buffers, false)?
+    } else {
+        quote!(
+            use ::xrack_mesh_library::__xr_scene_mesh;
+        )
+    };
+    Ok(quote! {
+        ::std::thread_local! {
+            #[allow(dead_code)]
+            static __XR_SCENE_PROJECTIONS: ::xrack_runtime::scene3d::SceneProjectionCache =
+                const { ::xrack_runtime::scene3d::SceneProjectionCache::new() };
+        }
+        #lookup
+    })
+}
+
+/// Emit a standalone, lazily decoded mesh library with no component dependency.
+#[doc(hidden)]
+pub fn generate_mesh_library(
+    assets: &BTreeMap<String, xrack_runtime::scene3d::MeshAsset>,
+    pack_name: &str,
+) -> Result<(TokenStream, Vec<u8>), String> {
+    let mut buffers = AssetWriter::packed();
+    let rust = mesh_lookup(assets, &mut buffers, true)?;
+    Ok(buffers.finish(pack_name, rust))
+}
+
+fn mesh_lookup(
+    assets: &BTreeMap<String, xrack_runtime::scene3d::MeshAsset>,
+    buffers: &mut AssetWriter,
+    export: bool,
+) -> Result<TokenStream, String> {
+    let visibility = export.then(|| quote!(pub));
     let mut meshes = MeshEmitter::default();
     let mut entries = TokenStream::new();
     for (key, asset) in assets {
@@ -223,13 +258,8 @@ pub(super) fn embed_scene_meshes(
     });
     let declarations = meshes.declarations;
     Ok(quote! {
-        ::std::thread_local! {
-            #[allow(dead_code)]
-            static __XR_SCENE_PROJECTIONS: ::xrack_runtime::scene3d::SceneProjectionCache =
-                const { ::xrack_runtime::scene3d::SceneProjectionCache::new() };
-        }
         #[allow(dead_code)]
-        fn __xr_scene_mesh(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::MeshAsset> {
+        #visibility fn __xr_scene_mesh(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::MeshAsset> {
             #decoders
             #declarations
             match key {

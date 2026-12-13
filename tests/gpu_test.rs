@@ -11626,6 +11626,68 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn moving_card_groups_batch_plain_lines_and_preserve_wrapped_fallbacks()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{Color, Length, Node};
+    let mut renderer = pollster::block_on(Renderer::with_text(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
+    ))?;
+    let input = Interaction::default();
+    let mut root = Node::new("Window", None);
+    root.fonts = BundledFontsDemo::new().render().fonts;
+    root.properties
+        .insert("default-font-family", "XRack Demo".to_owned().into());
+    for i in 0..10 {
+        let mut card = Node::new("Rectangle", None);
+        for (key, value) in [
+            ("x", 8.0),
+            ("y", 6.0 + i as f64 * 40.0),
+            ("width", 160.0),
+            ("height", 36.0),
+            ("border-radius", 8.0),
+        ] {
+            card.properties.insert(key, Length(value).into());
+        }
+        card.properties
+            .insert("background", Color(0x184076ff).into());
+        let mut text = Node::new("Text", None);
+        for (key, value) in [
+            ("x", 10.0),
+            ("y", 4.0),
+            ("width", 96.0),
+            ("height", 30.0),
+            ("font-size", 12.0),
+        ] {
+            text.properties.insert(key, Length(value).into());
+        }
+        text.properties.insert("color", Color(0xffffffff).into());
+        text.properties.insert("text", "WWW".to_owned().into());
+        card.children.push(text);
+        root.children.push(card);
+    }
+    for (scale, content) in [(1.0, "WWW"), (2.625, "W\nW"), (3.0, "W WWW WWW WWW WWW")] {
+        root.children[9].children[0]
+            .properties
+            .insert("text", content.to_owned().into());
+        renderer.set_display_batching_enabled(false);
+        let reference = renderer.snapshot(&root, 184, 416, scale, &input)?;
+        renderer.set_display_batching_enabled(true);
+        let before = renderer.display_batch_stats().text_runs;
+        let actual = renderer.snapshot(&root, 184, 416, scale, &input)?;
+        if scale == 1.0 {
+            assert!(renderer.display_batch_stats().text_runs >= before + 9);
+        }
+        assert!(
+            actual.rgba == reference.rgba,
+            "plain Text changed at {scale}x"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn moving_card_groups_keep_clip_stack_and_overlapping_text_pixels()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::{Color, Length, Node};

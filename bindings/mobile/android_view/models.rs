@@ -22,9 +22,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelCount
     env.with_env(|env| {
         let name = name.try_to_string(env)?;
         let count = state(token).and_then(|state| {
-            let list = state
-                .component
-                .record_model(&name)
+            let (target, name) = xrack_host::member(&state.component, &name)?;
+            let list = target
+                .record_model(name)
                 .map_err(|error| error.to_string())?;
             i32::try_from(list.model().len()).map_err(|error| error.to_string())
         });
@@ -45,9 +45,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelRow<'
         let name = name.try_to_string(env)?;
         let row = state(token).and_then(|state| {
             let index = usize::try_from(index).map_err(|_| "negative XRack model index")?;
-            let list = state
-                .component
-                .record_model(&name)
+            let (target, name) = xrack_host::member(&state.component, &name)?;
+            let list = target
+                .record_model(name)
                 .map_err(|error| error.to_string())?;
             list.model()
                 .row(index)
@@ -71,9 +71,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelKey<'
         let name = name.try_to_string(env)?;
         let result = state(token).and_then(|state| {
             let index = usize::try_from(index).map_err(|_| "negative XRack model index")?;
-            state
-                .component
-                .record_model_row_key(&name, index)
+            let (target, name) = xrack_host::member(&state.component, &name)?;
+            target
+                .record_model_row_key(name, index)
                 .map_err(|error| error.to_string())
         });
         let key = jni_result(env, result)?.into_parts();
@@ -98,9 +98,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelIndex
         let name = name.try_to_string(env)?;
         let key = xrack_runtime::RowKey::from_parts([model as u64, row as u64, scope as u64]);
         let result = state(token).and_then(|state| {
-            let index = state
-                .component
-                .record_model_row_index(&name, key)
+            let (target, name) = xrack_host::member(&state.component, &name)?;
+            let index = target
+                .record_model_row_index(name, key)
                 .map_err(|error| error.to_string())?;
             index
                 .map(i32::try_from)
@@ -155,9 +155,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelEdit<
         jni_result(
             env,
             state(token).and_then(|state| {
-                state
-                    .component
-                    .edit_record_rows(&name, edit)
+                let (target, name) = xrack_host::member(&state.component, &name)?;
+                target
+                    .edit_record_rows(name, edit)
                     .map_err(|error| error.to_string())
             }),
         )

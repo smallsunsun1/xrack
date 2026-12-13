@@ -2,11 +2,87 @@
 
 pub mod state;
 
-use xrack_runtime::{RecordList, Value};
+use xrack_interpreter::Instance;
+use xrack_runtime::{ColorScheme, PropertyTracker, RecordList, Value, WeakComponent};
+
+/// Stable tags shared by C, JNI and the saved-state format.
+pub fn color_scheme_tag(scheme: ColorScheme) -> i32 {
+    match scheme {
+        ColorScheme::System => 0,
+        ColorScheme::Light => 1,
+        ColorScheme::Dark => 2,
+    }
+}
+
+pub fn color_scheme(tag: i32) -> Result<ColorScheme, String> {
+    match tag {
+        0 => Ok(ColorScheme::System),
+        1 => Ok(ColorScheme::Light),
+        2 => Ok(ColorScheme::Dark),
+        _ => Err(format!("invalid XRack color scheme {tag}")),
+    }
+}
+
+/// Route native reads, writes and subscriptions through the same instance
+/// tree as the rendered window. Keep the target alive during foreign calls.
+pub fn member<'a>(root: &Instance, key: &'a str) -> Result<(Instance, &'a str), String> {
+    let (global, name) = root.host_interface().member_path(key)?;
+    let target = match global {
+        Some(owner) => root.global(owner).map_err(|error| error.to_string())?,
+        None => root.clone(),
+    };
+    Ok((target, name))
+}
+
+/// A native subscription tracks the getter, including its current branch and
+/// any model contents. The wake function only posts to the platform UI queue.
+/// The platform reads on the next turn and compares its decoded value.
+pub struct PropertyObservation {
+    owner: WeakComponent<Instance>,
+    property: String,
+    tracker: PropertyTracker,
+}
+
+impl PropertyObservation {
+    pub fn new(root: &Instance, key: &str, wake: impl Fn() + 'static) -> Result<Self, String> {
+        let (target, name) = member(root, key)?;
+        if !target.properties().any(|(property, _, _)| property == name) {
+            return Err(format!("unknown public XRack property {key}"));
+        }
+        Ok(Self {
+            owner: target.as_weak(),
+            property: name.into(),
+            tracker: PropertyTracker::new(wake),
+        })
+    }
+
+    pub fn read(&self) -> Result<Value, String> {
+        let owner = self
+            .owner
+            .upgrade()
+            .ok_or("XRack property owner was released")?;
+        self.tracker.evaluate(|| {
+            let value = owner
+                .get_snapshot(&self.property)
+                .map_err(|error| error.to_string())?;
+            value.track_nested_models();
+            Ok(value)
+        })
+    }
+}
 
 /// Empty lists retain their declared element type, including the record name.
 pub fn typed_list(ty: &str, items: Vec<Value>) -> Result<Value, String> {
     Ok(match ty {
+        "Date" => Value::DateList(
+            items
+                .into_iter()
+                .map(|value| match value {
+                    Value::Date(date) if date.valid() => Ok(date),
+                    _ => Err("expected Date list item".into()),
+                })
+                .collect::<Result<_, String>>()?,
+        ),
         "int" => Value::IntList(
             items
                 .into_iter()
@@ -45,6 +121,10 @@ mod tests {
 
     #[test]
     fn list_type_survives_empty_rows_and_rejects_mismatches() {
+        assert!(
+            matches!(typed_list("Date", vec![]), Ok(Value::DateList(items)) if items.is_empty())
+        );
+        assert!(typed_list("Date", vec![Value::Int(1)]).is_err());
         assert!(matches!(typed_list("int", vec![]), Ok(Value::IntList(_))));
         assert!(matches!(
             typed_list("string", vec![]),

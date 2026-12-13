@@ -61,6 +61,11 @@ pub(super) fn to_java<'local>(
             jni_sig!("(I)V"),
             &[JValue::Int(*rgba as i32)],
         ),
+        Value::ColorScheme(scheme) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackNativeColorScheme"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(xrack_host::color_scheme_tag(*scheme))],
+        ),
         Value::Date(date) => env.new_object(
             jni_str!("dev/xrack/platform/XRackNativeDate"),
             jni_sig!("(III)V"),
@@ -113,6 +118,16 @@ pub(super) fn to_java<'local>(
             env,
             "int",
             values.snapshot().into_iter().map(Value::Int).collect(),
+        ),
+        Value::DateList(values) => java_list(
+            env,
+            "Date",
+            values.iter().copied().map(Value::Date).collect(),
+        ),
+        Value::DateModel(values) => java_list(
+            env,
+            "Date",
+            values.snapshot().into_iter().map(Value::Date).collect(),
         ),
         Value::StringList(values) => java_list(
             env,
@@ -243,6 +258,17 @@ pub(super) fn from_java(env: &mut Env<'_>, value: JObject<'_>) -> jni::errors::R
             .call_method(&value, jni_str!("getRgba"), jni_sig!("()I"), &[])?
             .i()?;
         return Ok(Value::Color(Color(rgba as u32)));
+    }
+    if env.is_instance_of(
+        &value,
+        jni_str!("dev/xrack/platform/XRackNativeColorScheme"),
+    )? {
+        let tag = env
+            .call_method(&value, jni_str!("getCode"), jni_sig!("()I"), &[])?
+            .i()?;
+        return xrack_host::color_scheme(tag)
+            .map(Value::ColorScheme)
+            .map_err(|_| jni::errors::Error::WrongObjectType);
     }
     if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeDate"))? {
         let year = env

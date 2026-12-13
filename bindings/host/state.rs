@@ -25,8 +25,10 @@ enum SavedValue {
     FloatBits(u64),
     LengthBits(u64),
     Color(u32),
+    ColorScheme(i32),
     String(String),
     Date([i64; 3]),
+    DateList(Vec<[i64; 3]>),
     Time([i64; 3]),
     IntList(Vec<i64>),
     StringList(Vec<String>),
@@ -66,6 +68,19 @@ impl SavedRecord {
 }
 
 impl SavedValue {
+    fn dates(values: impl IntoIterator<Item = Date>) -> Result<Self> {
+        values
+            .into_iter()
+            .map(|date| {
+                if !date.valid() {
+                    return Err("invalid XRack saved date".into());
+                }
+                Ok([date.year, date.month, date.day])
+            })
+            .collect::<Result<_>>()
+            .map(Self::DateList)
+    }
+
     fn capture(value: &Value) -> Result<Self> {
         Ok(match value {
             Value::Bool(value) => Self::Bool(*value),
@@ -73,8 +88,11 @@ impl SavedValue {
             Value::Float(value) => Self::FloatBits(value.to_bits()),
             Value::Length(Length(pixels)) => Self::LengthBits(pixels.to_bits()),
             Value::Color(Color(rgba)) => Self::Color(*rgba),
+            Value::ColorScheme(scheme) => Self::ColorScheme(crate::color_scheme_tag(*scheme)),
             Value::String(value) => Self::String(value.clone()),
             Value::Date(value) if value.valid() => Self::Date([value.year, value.month, value.day]),
+            Value::DateList(values) => Self::dates(values.iter().copied())?,
+            Value::DateModel(values) => Self::dates(values.snapshot())?,
             Value::Time(value) if value.normalized() == *value => {
                 Self::Time([value.hour, value.minute, value.second])
             }
@@ -103,10 +121,19 @@ impl SavedValue {
             Self::FloatBits(value) => Value::Float(f64::from_bits(value)),
             Self::LengthBits(value) => Value::Length(Length(f64::from_bits(value))),
             Self::Color(rgba) => Value::Color(Color(rgba)),
+            Self::ColorScheme(tag) => Value::ColorScheme(crate::color_scheme(tag)?),
             Self::String(value) => Value::String(value),
             Self::Date([year, month, day]) => {
                 Value::Date(Date::new(year, month, day).ok_or("invalid XRack saved date")?)
             }
+            Self::DateList(dates) => Value::DateList(
+                dates
+                    .into_iter()
+                    .map(|[year, month, day]| {
+                        Date::new(year, month, day).ok_or("invalid XRack saved date")
+                    })
+                    .collect::<std::result::Result<_, _>>()?,
+            ),
             Self::Time([hour, minute, second]) => {
                 Value::Time(Time::new(hour, minute, second).ok_or("invalid XRack saved time")?)
             }
@@ -133,8 +160,9 @@ pub fn save(component: &Instance, properties: &[&str]) -> Result<String> {
         if values.contains_key(name) {
             return Err(format!("XRack property {name} was selected twice"));
         }
-        let value = component
-            .get_snapshot(name)
+        let (target, member) = crate::member(component, name)?;
+        let value = target
+            .get_snapshot(member)
             .map_err(|error| error.to_string())?;
         values.insert(
             name.to_string(),
@@ -286,8 +314,9 @@ pub fn open_with_locale(
         .map_err(|error| error.to_string())?;
     if let Some(values) = values {
         for (name, value) in values {
-            instance
-                .set(&name, value)
+            let (target, member) = crate::member(&instance, &name)?;
+            target
+                .set(member, value)
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -297,6 +326,23 @@ pub fn open_with_locale(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_scheme_tags_are_stable_and_unknown_tags_are_rejected() {
+        use xrack_runtime::ColorScheme;
+        for (tag, scheme) in [
+            (0, ColorScheme::System),
+            (1, ColorScheme::Light),
+            (2, ColorScheme::Dark),
+        ] {
+            let value = Value::ColorScheme(scheme);
+            assert!(
+                matches!(SavedValue::capture(&value), Ok(SavedValue::ColorScheme(code)) if code == tag)
+            );
+            assert_eq!(SavedValue::ColorScheme(tag).into_value().unwrap(), value);
+        }
+        assert!(SavedValue::ColorScheme(3).into_value().is_err());
+    }
 
     #[test]
     fn saved_state_preserves_civil_date_and_time() {
@@ -327,6 +373,11 @@ mod tests {
 
     #[test]
     fn invalid_calendar_fields_are_rejected_when_decoding() {
+        assert!(
+            SavedValue::DateList(vec![[2028, 2, 29], [2027, 2, 29]])
+                .into_value()
+                .is_err()
+        );
         let date=br#"{"version":2,"component":"Schedule","schema":{"properties":{"day":"date"},"records":{}},"properties":{"day":{"date":[2027,2,29]}}}"#;
         let time=br#"{"version":2,"component":"Schedule","schema":{"properties":{"time":"time"},"records":{}},"properties":{"time":{"time":[24,0,0]}}}"#;
         assert_eq!(

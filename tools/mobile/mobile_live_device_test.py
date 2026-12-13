@@ -74,28 +74,40 @@ def exercise(args: argparse.Namespace, package: Path, entry: Path) -> None:
     process = pid()
     assert process.isdecimal()
     runner.capture(artifacts / "before.png")
-    try:
-        live.reload(
-            compile_ui(
-                original.replace(
-                    "callback persist(", "callback new-api(); callback persist("
-                )
-            )
-        )
-    except RunError as error:
-        assert "callback new-api" in str(error), str(error)
-    else:
-        raise AssertionError("Accepted incompatible host callbacks")
-    verify_editor("Save")
-    assert pid() == process
+    for before, after, expected in (
+        (
+            "callback persist(",
+            "callback new-api(); callback persist(",
+            "callback new-api",
+        ),
+        (
+            "in property <ColorScheme> scheme:",
+            "out property <ColorScheme> scheme:",
+            "property scheme",
+        ),
+    ):
+        assert before in original
+        try:
+            live.reload(compile_ui(original.replace(before, after)))
+        except RunError as error:
+            assert expected in str(error), str(error)
+        else:
+            raise AssertionError(f"Accepted an incompatible change to {expected}")
+        verify_editor("Save")
+        assert pid() == process
     for caption in ("Apply", "Store"):
-        # Neither this export nor the new property was in the installed
-        # Rust facade. Change both while the original editor owns the IME.
+        # The two new properties and second window were absent from the
+        # installed Rust facade. Exercise a global binding with the IME open.
         extended = (
             original.replace(
+                "export global ProfileTheme {",
+                f'export global ProfileTheme {{ in property <string> action: "{caption}";',
+            )
+            .replace(
                 "callback persist(",
-                f'in property <string> save-title: "{caption}"; callback persist(',
-            ).replace('text: "Save";', "text <- root.save-title;")
+                "out property <string> save-title <- ProfileTheme.action; callback persist(",
+            )
+            .replace('text: "Save";', "text <- root.save-title;")
             + f"\nexport component Other inherits Window {{ callback on-{caption.lower()}(); }}\n"
         )
         live.reload(compile_ui(extended))

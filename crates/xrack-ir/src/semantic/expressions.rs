@@ -830,9 +830,36 @@ pub(super) fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Resul
                             }
                             validate_scene_model(model, scope)?;
                         }
+                        let result = if let Some((layouts, result)) = kind.world_layouts() {
+                            if kind == builtins::GeometryFunction::WorldApply
+                                && !scope.effects_allowed
+                            {
+                                return fail(
+                                    span,
+                                    "WorldRuntime.apply requires an effectful callback",
+                                );
+                            }
+                            for (arg, schema) in args.iter().zip(layouts) {
+                                if !schema.is_empty()
+                                    && !xrack_syntax::world::check_layout(
+                                        &arg.ty,
+                                        schema,
+                                        &scope.records,
+                                    )
+                                {
+                                    return fail(
+                                        arg.span,
+                                        format!("{} requires a {schema} record", call.callee),
+                                    );
+                                }
+                            }
+                            result.map_or_else(|| kind.result(), |i| args[i].ty.clone())
+                        } else {
+                            kind.result()
+                        };
                         Ok(ir::Expr {
                             value: kind.name().into(),
-                            ..ir::Expr::operation("geometry_function", kind.result(), args, span)
+                            ..ir::Expr::operation("geometry_function", result, args, span)
                         })
                     }
                     FunctionKind::Physics(kind) => physics_call(call, scope, owner, function, kind),

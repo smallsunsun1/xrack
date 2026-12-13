@@ -2694,12 +2694,31 @@ impl Renderer {
         theme: Palette,
         scale: f32,
     ) -> Option<Primitive<'a>> {
-        if !xrack_layout::uses_label_layout(node) || !Self::plain_label_layout(layout) {
+        if !Self::plain_label_layout(layout) {
+            return None;
+        }
+        let simple = !xrack_layout::uses_label_layout(node);
+        if simple
+            && (!matches!(item_paint(node), ItemPaint::Text)
+                || node.text(Prop::TEXT).is_none_or(|text| {
+                    text.is_empty() || text.len() > 128 || text.contains(['\r', '\n', '\t'])
+                }))
+        {
             return None;
         }
         let tint = self
             .text
             .plain_label_tint(node, || Self::plain_label_node(node))?;
+        if simple {
+            let label = self.text.prepared_label(
+                node,
+                Size::new(bounds.width, bounds.height),
+                layout.layout_direction_override(),
+            );
+            if !label.matches_plain_line(&self.text, node.text(Prop::TEXT)?, bounds.width) {
+                return None;
+            }
+        }
         let tint = if layout.enabled {
             tint.unwrap_or(theme.text)
         } else {

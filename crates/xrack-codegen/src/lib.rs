@@ -3,6 +3,7 @@
 use xrack_mlir::OperationKind;
 use xrack_syntax::property::PropertyId as Prop;
 mod assets;
+pub use assets::generate_mesh_library;
 mod button_groups;
 mod captures;
 mod choices;
@@ -648,6 +649,9 @@ pub fn generate_with_asset_pack(
     pack_name: &str,
 ) -> Result<(TokenStream, Vec<u8>), String> {
     let mut buffers = AssetWriter::packed();
+    if let Some(plan) = &assets.mesh_plan {
+        buffers.external_meshes.extend(plan.keys().cloned());
+    }
     let rust = generate_with_resources(
         module,
         &assets.images,
@@ -660,6 +664,29 @@ pub fn generate_with_asset_pack(
         &mut buffers,
     )?;
     Ok(buffers.finish(pack_name, rust))
+}
+
+// Reuse the live ABI only for records crossing a world intrinsic. Other
+// application records may contain resources with no host representation.
+fn world_operands(op: OperationRef<'_>, needed: &mut BTreeSet<String>) -> Result<(), String> {
+    if op.kind() == OperationKind::GeometryFunction
+        && op
+            .attribute("value")
+            .and_then(GeometryFunction::parse)
+            .is_some_and(|k| k.world_layouts().is_some())
+    {
+        for i in 0..op.operand_count() {
+            if let Some(v) = op.operand(i)
+                && let Type::Record(name) = v.xr_type()?
+            {
+                needed.insert(name.into());
+            }
+        }
+    }
+    for child in op.children() {
+        world_operands(child, needed)?;
+    }
+    Ok(())
 }
 
 fn uses_locale(op: OperationRef<'_>) -> bool {
@@ -732,7 +759,9 @@ fn generate_with_resources(
     buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
     module.verify()?;
-    xrack_resources::require_scene_assets(module, scene_assets)?;
+    xrack_resources::require_scene_assets_with_meshes(module, scene_assets, |key| {
+        buffers.external_meshes.contains(key)
+    })?;
     xrack_resources::validate_module_resources(
         module,
         xrack_resources::ResourceImages::Embedded(images),
@@ -950,6 +979,10 @@ fn generate_with_resources(
         out.extend(scene_plan::path_declaration(&name, commands, path));
         path_names.insert(commands.as_str(), name);
     }
+    let mut world_records = BTreeSet::new();
+    for op in module.operations() {
+        world_operands(op, &mut world_records)?;
+    }
     let mut records = BTreeMap::new();
     let mut enum_types = BTreeMap::new();
     for op in module
@@ -966,6 +999,35 @@ fn generate_with_resources(
             enum_types.insert(name, variants);
         }
         records.insert(name, fields);
+    }
+    if !world_records.is_empty() {
+        let mut pending: Vec<_> = world_records.iter().cloned().collect();
+        let mut mappings = TokenStream::new();
+        while let Some(parent) = pending.pop() {
+            for field in records.get(parent.as_str()).ok_or("missing world schema")? {
+                if let Type::Record(name) | Type::RecordList(name) = &field.ty {
+                    let key = &field.name;
+                    mappings.extend(quote!((#parent,#key)=>::core::option::Option::Some(::std::string::String::from(#name)),));
+                    if world_records.insert(name.to_string()) {
+                        pending.push(name.to_string());
+                    }
+                }
+            }
+        }
+        for op in module
+            .operations()
+            .filter(|op| op.kind() == OperationKind::RecordDecl)
+        {
+            let record = RecordDeclRef::from_operation(op)?;
+            if world_records.contains(record.name) {
+                out.extend(live::record_codec(&record)?);
+            }
+        }
+        out.extend(quote!{
+            fn __xr_world_type(parent:&str,field:&str)->::core::option::Option<::std::string::String>{
+                match (parent,field){#mappings _=>::core::option::Option::None}
+            }
+        });
     }
     let AliasGraphs {
         properties: alias_graphs,

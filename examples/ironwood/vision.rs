@@ -78,7 +78,11 @@ impl Vision {
             } else {
                 241 - u16::from(level) * 138 / 96
             };
-            fog.extend_from_slice(&[9, 17, 29, alpha as u8]);
+            // Shade the explored frontier without changing the simulation's
+            // visibility threshold. Retain a cool, mottled woodland haze.
+            let grain = (x * 3.2 + z).sin() * (z * 2.4 - x).cos();
+            let shadow = (grain * 6.0 + 10.0) as u8;
+            fog.extend_from_slice(&[shadow, shadow + 4, shadow + 9, alpha as u8]);
             let road = (z + 1. + x * 0.17 - (x * 0.34).sin() * 0.9).abs() < 1.0;
             let color = if x.abs() > 17.5 || z.abs() > 8.3 {
                 [29, 42, 40]
@@ -94,7 +98,8 @@ impl Vision {
             } else {
                 0.26
             };
-            map.extend(color.map(|c| (f64::from(c) * shade) as u8));
+            let relief = 0.94 + grain * 0.14 + 0.10 * (x * 14.7 + z * 7.35).cos();
+            map.extend(color.map(|c| (f64::from(c) * shade * relief) as u8));
             map.push(255);
         }
         self.veil = image(fog);

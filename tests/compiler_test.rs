@@ -81,6 +81,17 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
         r#"
         export struct Entry { caption: string, tags: [string] }
         export enum Status { Empty, Ready(Entry) }
+        export global Preferences {
+            in property <ColorScheme> scheme: ColorScheme.system;
+            in property <Date> delivery;
+            in property <[Date]> blocked-days: [];
+            in property <Time> pickup;
+            in-out property <[Entry]> recent: [];
+            out property <int> total <- Model.count(root.recent);
+            private property <string> secret;
+            callback remember(value: Entry);
+            signal updated(value: Entry);
+        }
         export component App inherits Window {
             in-out property <[Entry]> rows: [];
             out property <[Entry]> visible-rows <- root.rows;
@@ -106,6 +117,26 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
         Some(&MobileBindings::Swift),
     )?;
     let swift = fs::read_to_string(output.join("XRackUI.swift"))?;
+    assert!(swift.contains("public func globalPreferences() -> Preferences"));
+    assert!(swift.contains("func observeTotal(emitInitial: Swift.Bool = true"));
+    assert!(swift.contains(
+        "func watchTotal(emitInitial: Swift.Bool = true) -> XRackPropertyChanges<Swift.Int64>"
+    ));
+    assert!(swift.contains("func watchVisibleRows(") && swift.contains("func watchRecent("));
+    assert!(swift.contains("XRackPropertyChanges<[XRackUI.Entry]>"));
+    assert!(!swift.contains("func watchSecret("));
+    assert!(swift.contains("func observeVisibleRows(") && swift.contains("func observeRecent("));
+    assert!(!swift.contains("func observeSecret("));
+    assert!(swift.contains("func setScheme(_ value: XRackColorScheme)"));
+    assert!(swift.contains("XRackValue.colorScheme(value)"));
+    assert!(swift.contains("func getDelivery() throws -> Foundation.DateComponents"));
+    assert!(swift.contains("func getBlockedDays() throws -> [Foundation.DateComponents]"));
+    assert!(swift.contains("func getPickup() throws -> Foundation.DateComponents"));
+    assert!(swift.contains("private let component: XRackComponent.Global"));
+    assert!(swift.contains("func modelRecent()") && swift.contains("func connectUpdated("));
+    assert!(swift.contains("func onRemember(") && swift.contains("func invokeRemember("));
+    assert!(!swift.contains("func setTotal(") && !swift.contains("func getSecret("));
+    assert!(!swift.contains("exportedName: \"Preferences\""));
     assert!(swift.contains("expectedInterface: XRackUI.hostInterface"));
     assert!(swift.contains("private static let hostInterface = "));
     assert!(swift.contains("public func getCount() throws -> Swift.Int64"));
@@ -127,6 +158,25 @@ fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
     let kotlin = MobileBindings::Kotlin("dev.xrack.testing".into());
     pack_runtime_bundle_with_bindings(&entry, None, &output, None, None, Some(&kotlin))?;
     let source = fs::read_to_string(output.join("XRackUI.kt"))?;
+    assert!(source.contains("public fun globalPreferences(): Preferences"));
+    assert!(source.contains("fun observeTotal(emitInitial: kotlin.Boolean = true"));
+    assert!(source.contains("fun watchTotal(emitInitial: kotlin.Boolean = true): kotlinx.coroutines.flow.Flow<kotlin.Long>"));
+    assert!(source.contains("fun watchVisibleRows(") && source.contains("fun watchRecent("));
+    assert!(
+        source.contains("kotlinx.coroutines.flow.Flow<kotlin.collections.List<XRackUI.Entry>>")
+    );
+    assert!(!source.contains("fun watchSecret("));
+    assert!(source.contains("fun observeVisibleRows(") && source.contains("fun observeRecent("));
+    assert!(!source.contains("fun observeSecret("));
+    assert!(source.contains("fun setScheme(value: dev.xrack.platform.XRackColorScheme)"));
+    assert!(source.contains("fun getDelivery(): java.time.LocalDate"));
+    assert!(source.contains("fun getBlockedDays(): kotlin.collections.List<java.time.LocalDate>"));
+    assert!(source.contains("fun getPickup(): java.time.LocalTime"));
+    assert!(source.contains("private val view: XRackSurfaceView.Global"));
+    assert!(source.contains("fun modelRecent()") && source.contains("fun connectUpdated("));
+    assert!(source.contains("fun onRemember(") && source.contains("fun invokeRemember("));
+    assert!(!source.contains("fun setTotal(") && !source.contains("fun getSecret("));
+    assert!(!source.contains("view.open(module, \"Preferences\""));
     assert!(source.contains("package dev.xrack.testing"));
     assert!(source.contains("restoring, XRackUI.hostInterface)"));
     assert!(source.contains("private val hostInterface = buildString"));
@@ -15310,20 +15360,21 @@ fn rejects_writes_and_links_to_formula_properties() {
 
 #[test]
 fn rust_api_only_exposes_writable_property_setters() {
-    let compilation = compile(
-        r#"export component App inherits Window {
+    let source = r#"export component App inherits Window {
             in property <string> base;
             out property <string> formula <- root.base;
             in-out property <string> stored: root.formula;
-        }"#,
-        "setters.xr",
-    )
-    .unwrap();
-    let rust = compilation.rust.to_string();
-    assert!(rust.contains("pub fn get_formula"));
-    assert!(!rust.contains("pub fn set_formula"));
-    assert!(rust.contains("pub fn set_stored"));
-    assert!(!rust.contains("pub fn reset_stored"));
+        }"#;
+    let compiled = compile(source, "setters.xr").unwrap();
+    let live = xrack_compiler::generate_live_document(&parse(source).unwrap(), "setters.xr", None)
+        .unwrap();
+    for rust in [compiled.rust.to_string(), live.to_string()] {
+        assert!(rust.contains("pub fn get_formula"));
+        assert!(!rust.contains("pub fn set_formula"));
+        assert!(rust.contains("pub fn set_stored"));
+        assert!(!rust.contains("pub fn reset_stored"));
+        assert!(rust.contains("pub fn reset_base"));
+    }
 }
 
 #[test]

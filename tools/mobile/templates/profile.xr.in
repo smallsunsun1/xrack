@@ -1,13 +1,19 @@
+export global ProfileTheme {
+    in property <ColorScheme> scheme: ColorScheme.system;
+    private property <bool> dark <- root.scheme == ColorScheme.dark
+        || (root.scheme == ColorScheme.system && System.color-scheme() == ColorScheme.dark);
+    out property <color> canvas <- root.dark ? #0c182a : #eef3fa;
+    out property <color> surface <- root.dark ? #192942 : #ffffff;
+    out property <color> ink <- root.dark ? #ecf4ff : #162944;
+    out property <color> muted <- root.dark ? #a8bfdc : #506688;
+}
+
 export component App inherits Window {
     title <- @APP_NAME@;
-    color-scheme: system;
-    private property <bool> dark <- System.color-scheme() == ColorScheme.dark;
+    color-scheme <- ProfileTheme.scheme;
     private property <bool> compact <- root.content-height < 300px;
     private property <length> panel-width <- Math.min(424px, Math.max(0px, root.content-width - 32px));
-    private property <color> surface <- root.dark ? #192942 : #ffffff;
-    private property <color> ink <- root.dark ? #ecf4ff : #162944;
-    private property <color> muted <- root.dark ? #a8bfdc : #506688;
-    background <- root.dark ? #0c182a : #eef3fa;
+    background <- ProfileTheme.canvas;
 
     in-out property <string> display-name: "";
     in-out property <string> draft: "";
@@ -45,7 +51,7 @@ export component App inherits Window {
                 width <- root.panel-width;
                 height <- root.conflict ? (root.compact ? 168px : 296px) : (root.compact ? 148px : 252px);
                 border-radius: 24px;
-                background <- root.surface;
+                background <- ProfileTheme.surface;
                 VerticalLayout {
                     anchor-fill: parent;
                     padding <- root.compact ? 12px : 24px;
@@ -53,24 +59,24 @@ export component App inherits Window {
                     Label {
                         visible <- !root.compact;
                         text <- @APP_NAME@;
-                        color <- root.muted;
+                        color <- ProfileTheme.muted;
                         font-size: 15px;
                         font-weight: 600;
                         overflow: elide;
                     }
                     summary := Label {
                         text <- root.conflict ? "Your draft: " + root.draft : (root.display-name == "" ? "Your profile" : root.display-name);
-                        color <- root.ink;
+                        color <- ProfileTheme.ink;
                         font-size <- root.conflict ? 19px : (root.compact ? 22px : 32px);
                         font-weight: 700;
                         overflow: elide;
                         vertical-stretch: 1;
                     }
-                    storage := Label { text <- root.status; color <- root.muted; }
+                    storage := Label { text <- root.status; color <- ProfileTheme.muted; }
                     saved := Label {
                         visible <- root.conflict;
                         text <- root.saved-exists ? "On device: " + root.saved-name : "Profile deleted on device";
-                        color <- root.ink;
+                        color <- ProfileTheme.ink;
                         overflow: elide;
                     }
                     HorizontalLayout {
@@ -125,7 +131,7 @@ export component App inherits Window {
                 width <- root.panel-width;
                 height <- root.compact ? 124px : 248px;
                 border-radius: 24px;
-                background <- root.surface;
+                background <- ProfileTheme.surface;
                 VerticalLayout {
                     anchor-fill: parent;
                     padding <- root.compact ? 10px : 24px;
@@ -133,7 +139,7 @@ export component App inherits Window {
                     Label {
                         visible <- !root.compact;
                         text: "Profile details";
-                        color <- root.ink;
+                        color <- ProfileTheme.ink;
                         font-weight: 700;
                         font-size: 23px;
                         vertical-stretch: 1;

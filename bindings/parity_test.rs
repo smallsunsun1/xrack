@@ -49,6 +49,238 @@ fn host_record_interfaces_preserve_the_same_rows_and_callbacks()
 }
 
 #[test]
+fn property_watches_switch_branches_cancel_and_leave_unused_bindings_lazy()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc};
+    use xrack_host::PropertyObservation;
+    let source = r#"
+        export global Preferences {
+            in-out property <bool> local: true;
+            in-out property <int> fallback: 7;
+            private property <int> hidden: 99;
+        }
+        export component DraftEditor inherits Window {
+            in-out property <int> draft: 2;
+            out property <int> selected <- Preferences.local ? root.draft : Preferences.fallback;
+            pure callback expensive() -> int;
+            out property <int> unused <- root.expensive();
+        }
+    "#;
+    let program = load_mlir(&xrack_compiler::compile(source, "watch.xr")?.mlir)?;
+    let page = program.create("DraftEditor")?;
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+    page.on(
+        "expensive",
+        Rc::new(move |_| {
+            seen.set(seen.get() + 1);
+            Ok(Some(Value::Int(123)))
+        }),
+    )?;
+    let preferences = page.global("Preferences")?;
+    for key in [
+        "missing",
+        "Preferences.hidden",
+        "DraftEditor.draft",
+        "expensive",
+    ] {
+        assert!(
+            PropertyObservation::new(&page, key, || {}).is_err(),
+            "{key}"
+        );
+    }
+    let wakes = Rc::new(Cell::new(0));
+    let queued = wakes.clone();
+    let watch = PropertyObservation::new(&page, "selected", move || queued.set(queued.get() + 1))?;
+    let globals = Rc::new(Cell::new(0));
+    let queued = globals.clone();
+    let global = PropertyObservation::new(&page, "Preferences.fallback", move || {
+        queued.set(queued.get() + 1)
+    })?;
+    assert_eq!(watch.read()?, Value::Int(2));
+    assert_eq!(global.read()?, Value::Int(7));
+    preferences.set("fallback", 9.into())?;
+    assert_eq!((wakes.get(), globals.get()), (0, 1));
+    page.set("draft", 4.into())?;
+    page.set("draft", 8.into())?;
+    preferences.set("local", Value::Bool(false))?;
+    assert_eq!(wakes.get(), 1);
+    assert_eq!(watch.read()?, Value::Int(9));
+    assert_eq!(global.read()?, Value::Int(9));
+    page.set("draft", 10.into())?;
+    assert_eq!(wakes.get(), 1);
+    drop(global);
+    preferences.set("fallback", 12.into())?;
+    assert_eq!((wakes.get(), globals.get()), (2, 1));
+    assert_eq!(watch.read()?, Value::Int(12));
+    assert_eq!(calls.get(), 0);
+    drop(preferences);
+    drop(page);
+    assert!(watch.read().is_err());
+    Ok(())
+}
+
+#[test]
+fn typed_and_interpreted_property_observers_agree_on_list_mutations()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc};
+    let compiled = xrack_compiler::compile(include_str!("host_probe.xr"), "host_probe.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("HostProbe")?;
+    let native = HostProbe::new();
+    let native_wakes = Rc::new(Cell::new(0));
+    let n = native_wakes.clone();
+    let tracker = xrack_runtime::PropertyTracker::new(move || n.set(n.get() + 1));
+    let dynamic_wakes = Rc::new(Cell::new(0));
+    let n = dynamic_wakes.clone();
+    let observer =
+        xrack_host::PropertyObservation::new(&dynamic, "count", move || n.set(n.get() + 1))?;
+    let sample = || -> Result<i64, String> {
+        let count = tracker.evaluate(|| native.get_count());
+        assert_eq!(observer.read()?, Value::Int(count));
+        Ok(count)
+    };
+    assert_eq!(sample()?, 0);
+    let typed = native.model_rows();
+    let rows = dynamic.record_model("rows")?;
+    let tags = xrack_runtime::VecModel::from(vec![String::from("UI")]);
+    let row = SearchRow {
+        label: "Available".into(),
+        place: Place {
+            name: "Shenzhen".into(),
+            tags: vec!["UI".into()].into(),
+        },
+        score: 1.0,
+    };
+    let place = RecordValue::new(
+        "Place",
+        [
+            ("name".into(), Value::String("Shenzhen".into())),
+            ("tags".into(), Value::StringModel(tags.clone())),
+        ]
+        .into(),
+    );
+    let erased = RecordValue::new(
+        "SearchRow",
+        [
+            ("label".into(), Value::String("Available".into())),
+            ("place".into(), Value::Record(place)),
+            ("score".into(), Value::Float(1.0)),
+        ]
+        .into(),
+    );
+    for _ in 0..2 {
+        typed.push(row.clone());
+        rows.model().push(erased.clone());
+    }
+    assert_eq!((native_wakes.get(), dynamic_wakes.get()), (1, 1));
+    assert_eq!(sample()?, 2);
+    let list_wakes = Rc::new(Cell::new(0));
+    let n = list_wakes.clone();
+    let list = xrack_host::PropertyObservation::new(&dynamic, "rows", move || n.set(n.get() + 1))?;
+    drop(list.read()?);
+    assert_eq!(
+        list_wakes.get(),
+        0,
+        "dropping a temporary snapshot is not an edit"
+    );
+    tags.push("Mobile".into());
+    assert_eq!(list_wakes.get(), 1);
+    assert_eq!(
+        dynamic_wakes.get(),
+        1,
+        "nested fields do not affect the row count"
+    );
+    drop(list.read()?);
+    typed.remove(0);
+    rows.model().remove(0);
+    assert_eq!((native_wakes.get(), dynamic_wakes.get()), (2, 2));
+    assert_eq!(sample()?, 1);
+    rows.model().remove(0);
+    drop(list.read()?);
+    let before = list_wakes.get();
+    tags.push("retired".into());
+    assert_eq!(list_wakes.get(), before);
+    Ok(())
+}
+
+#[test]
+fn qualified_mobile_state_is_scoped_and_validates_global_payloads()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_host::{member, state};
+    let source = r#"
+        export enum Mode { Normal, Private }
+        export struct Entry { mode: Mode }
+        global Internal { in-out property <int> count: 90; }
+        export global Session {
+            in-out property <int> count: 1;
+            in-out property <[Entry]> recent: [Entry { mode: Mode::Private }];
+            private property <int> secret: 0;
+            out property <int> total <- root.count * 2;
+        }
+        export component Other inherits Window { in-out property <int> count: 9; }
+        export component App inherits Window {
+            in-out property <int> count: 2;
+            out property <int> observed <- Session.total;
+        }
+    "#;
+    let build = |src: &str| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(load_mlir(
+            &xrack_compiler::compile(src, "globals.xr")?.mlir,
+        )?)
+    };
+    let program = build(source)?;
+    let ui = program.create("App")?;
+    let (session, key) = member(&ui, "Session.count")?;
+    session.set(key, 17.into())?;
+    assert_eq!(ui.get("observed")?, Value::Int(34));
+    assert_eq!(ui.get("count")?, Value::Int(2));
+    assert_eq!(program.create("App")?.get("observed")?, Value::Int(2));
+    for invalid in [
+        "",
+        ".count",
+        "Session.",
+        "Session.more.count",
+        "Other.count",
+        "Internal.count",
+    ] {
+        assert!(member(&ui, invalid).is_err(), "{invalid}");
+        assert!(state::save(&ui, &[invalid]).is_err(), "{invalid}");
+    }
+    for invalid in ["Session.secret", "Session.total", "Session.unknown"] {
+        assert!(state::save(&ui, &[invalid]).is_err(), "{invalid}");
+    }
+    assert!(state::save(&ui, &["Session.count", "Session.count"]).is_err());
+    let saved = state::save(&ui, &["count", "Session.count", "Session.recent"])?;
+    let reordered = build(
+        &source
+            .replace("Normal, Private", "Private, Normal")
+            .replace("mode: Mode::Private", "mode: Mode::Normal"),
+    )?;
+    let restored = state::open(&reordered, "App", Some(saved.as_bytes()))?;
+    assert_eq!(restored.get("count")?, Value::Int(2));
+    assert_eq!(restored.get("observed")?, Value::Int(34));
+    let expected = build(&source.replace("Normal, Private", "Private, Normal"))?.create("App")?;
+    let restored_rows = restored.global("Session")?.record_model("recent")?;
+    let expected_rows = expected.global("Session")?.record_model("recent")?;
+    assert_eq!(restored_rows.model().len(), 1);
+    assert_eq!(
+        restored_rows.model().snapshot(),
+        expected_rows.model().snapshot()
+    );
+    for incompatible in [
+        source.replace("export global Session", "global Session"),
+        source.replace("Normal, Private", "Normal, Private, OtherMode"),
+        source.replace(
+            "in-out property <int> count: 1;",
+            "out property <int> count: 1;",
+        ),
+    ] {
+        assert!(state::open(&build(&incompatible)?, "App", Some(saved.as_bytes())).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn saved_enum_names_survive_reordering_in_properties_payloads_and_lists()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_host::state;

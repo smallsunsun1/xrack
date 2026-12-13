@@ -65,7 +65,7 @@ void GeometryFunctionOp::getEffects(
       getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff" ||
       getValue() == "canvas-pin-source" || getValue() == "canvas-source-item-size")
     effects.emplace_back(MemoryEffects::Read::get());
-  if (getValue() == "canvas-save" || getValue() == "canvas-frame-handle" ||
+  if (getValue() == "world-apply" || getValue() == "canvas-save" || getValue() == "canvas-frame-handle" ||
       getValue() == "canvas-pin-source")
     effects.emplace_back(MemoryEffects::Write::get());
   if (getValue() == "canvas-image-data" || getValue() == "texture-transparent" ||

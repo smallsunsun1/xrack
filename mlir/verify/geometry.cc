@@ -23,6 +23,29 @@ LogicalResult GeometryFunctionOp::verify() {
   llvm::SmallVector<Type, 2> inputs;
   Type output = transform;
   auto operation = getValue();
+  if (operation == "world-apply" || operation == "world-query" ||
+      operation == "world-encode" || operation == "world-decode" ||
+      operation == "bundle-encode" || operation == "bundle-decode") {
+    bool apply = operation == "world-apply", query = operation == "world-query";
+    bool decode = operation.ends_with("-decode");
+    auto args = getInputs();
+    if (args.size() != (apply ? 4u : query || decode ? 2u : 1u))
+      return emitOpError("wrong number of world operands");
+    for (unsigned i = 0; i < args.size(); ++i) {
+      Type t = args[i].getType();
+      bool valid = apply && i == 3 ? isa<PhysicsWorld3DType>(t)
+                   : decode && i == 0 ? isa<StringListType>(t)
+                                     : isa<RecordType>(t);
+      if (!valid)
+        return emitOpError("invalid world operand type");
+    }
+    if (apply || query || decode) {
+      if (getResult().getType() != args[query ? 0 : 1].getType())
+        return emitOpError("world result must match its record operand");
+    } else if (!isa<StringListType>(getResult().getType()))
+      return emitOpError("archive must be a string list");
+    return success();
+  }
   if (operation == "point" || operation == "vector") {
     inputs = {length, length};
     output = operation == "point" ? point : vector;

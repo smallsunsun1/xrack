@@ -22,7 +22,7 @@ impl MobileBindings {
     }
 }
 
-const SCALARS: [(&str, &str, &str, &str); 8] = [
+const SCALARS: [(&str, &str, &str, &str); 11] = [
     (
         "point2d",
         "Point2D",
@@ -40,6 +40,24 @@ const SCALARS: [(&str, &str, &str, &str); 8] = [
     ("float", "Float", "Swift.Double", "kotlin.Double"),
     ("string", "String", "Swift.String", "kotlin.String"),
     (
+        "Date",
+        "Date",
+        "Foundation.DateComponents",
+        "java.time.LocalDate",
+    ),
+    (
+        "Time",
+        "Time",
+        "Foundation.DateComponents",
+        "java.time.LocalTime",
+    ),
+    (
+        "ColorScheme",
+        "ColorScheme",
+        "XRackColorScheme",
+        "dev.xrack.platform.XRackColorScheme",
+    ),
+    (
         "length",
         "Length",
         "XRackLength",
@@ -52,6 +70,15 @@ const SCALARS: [(&str, &str, &str, &str); 8] = [
         "dev.xrack.platform.XRackColor",
     ),
 ];
+
+fn swift_value_case(ty: &str) -> &str {
+    match ty {
+        "Date" => "date",
+        "Time" => "time",
+        "ColorScheme" => "colorScheme",
+        other => other,
+    }
+}
 
 type Object = Map<String, Value>;
 type Result<T> = std::result::Result<T, String>;
@@ -87,10 +114,13 @@ pub fn generate_mobile_bindings(schema: &Value, language: &MobileBindings) -> Re
         }
         generator.line(1, "}");
     }
+    let globals = components
+        .iter()
+        .filter(|(_, component)| component["global"] == true)
+        .map(|(raw, _)| Ok((raw.as_str(), upper_name(raw)?)))
+        .collect::<Result<Vec<_>>>()?;
     for (raw, component) in components {
-        if component["global"].as_bool() != Some(true) {
-            generator.component(raw, component)?;
-        }
+        generator.component(raw, component, &globals)?;
     }
     let mut emitted = BTreeSet::new();
     while let Some(name) = generator.used.difference(&emitted).next().cloned() {
@@ -128,6 +158,7 @@ impl Generator<'_> {
                 "java.io.File",
                 "dev.xrack.platform.XRackSurfaceView",
                 "dev.xrack.platform.XRackValue",
+                "kotlinx.coroutines.flow.map",
             ] {
                 self.line(0, format!("import {import}"));
             }
@@ -148,7 +179,9 @@ impl Generator<'_> {
             "XRackUI",
             "XRackValue",
             "XRackComponent",
+            "XRackPropertyChanges",
             "XRackColor",
+            "XRackColorScheme",
             "XRackLength",
             "XRackReadOnlyRecordModel",
             "XRackMutableRecordModel",
@@ -211,7 +244,7 @@ impl Generator<'_> {
         Ok(if self.records.contains_key(ty) {
             format!("XRackUI.encodeNamed{short}({value})")
         } else if self.language.swift() {
-            format!("XRackValue.{ty}({value})")
+            format!("XRackValue.{}({value})", swift_value_case(ty))
         } else {
             format!("XRackValue.{short}({value})")
         })
@@ -235,26 +268,53 @@ impl Generator<'_> {
         Ok(format!("XRackUI.{prefix}{}({value})", codec_name(ty)?))
     }
 
-    fn component(&mut self, raw: &str, spec: &Value) -> Result<()> {
+    fn component(&mut self, raw: &str, spec: &Value, globals: &[(&str, String)]) -> Result<()> {
         let name = self.declaration(raw)?;
         let swift = self.language.swift();
-        if swift {
-            self.line(1, format!("@MainActor public final class {name} {{"));
-            self.line(2, "public let component: XRackComponent");
-            self.line(
-                2,
-                "public init(module: URL, interface: URL, restoring: Data? = nil) throws {",
-            );
-            self.line(3, format!("component = try XRackComponent(module: module, interface: interface, exportedName: {raw:?}, restoring: restoring, expectedInterface: XRackUI.hostInterface)"));
+        if spec["global"] == true {
+            if swift {
+                self.line(1, format!("@MainActor public final class {name} {{"));
+                self.line(2, "private let component: XRackComponent.Global");
+                self.line(2, "fileprivate init(_ component: XRackComponent.Global) { self.component = component }");
+            } else {
+                self.line(1, format!("public class {name} internal constructor(private val view: XRackSurfaceView.Global) {{"));
+                self.line(2, "private fun currentView() = view");
+            }
         } else {
-            self.line(1, format!("public class {name}(public val view: XRackSurfaceView, module: File, restoring: ByteArray? = null) {{"));
-            self.line(
-                2,
-                format!("init {{ view.open(module, {raw:?}, restoring, XRackUI.hostInterface) }}"),
-            );
-        }
-        if swift {
-            self.line(2, "}");
+            if swift {
+                self.line(1, format!("@MainActor public final class {name} {{"));
+                self.line(2, "public let component: XRackComponent");
+                self.line(
+                    2,
+                    "public init(module: URL, interface: URL, restoring: Data? = nil) throws {",
+                );
+                self.line(3, format!("component = try XRackComponent(module: module, interface: interface, exportedName: {raw:?}, restoring: restoring, expectedInterface: XRackUI.hostInterface)"));
+                self.line(2, "}");
+            } else {
+                self.line(1, format!("public class {name}(public val view: XRackSurfaceView, module: File, restoring: ByteArray? = null) {{"));
+                self.line(
+                    2,
+                    format!(
+                        "init {{ view.open(module, {raw:?}, restoring, XRackUI.hostInterface) }}"
+                    ),
+                );
+                self.line(2, "private val currentView = view.bindComponent()");
+            }
+            for (key, global) in globals {
+                if swift {
+                    self.line(2, format!("public func global{global}() -> {global} {{ {global}(component.global({key:?})) }}"));
+                } else {
+                    // Bind the token immediately, before the view can be reopened.
+                    self.line(
+                        2,
+                        format!("private val bound{global} = {global}(view.global({key:?}))"),
+                    );
+                    self.line(
+                        2,
+                        format!("public fun global{global}(): {global} = bound{global}"),
+                    );
+                }
+            }
         }
         let mut members = BTreeSet::new();
         for (key, property) in object(&spec["properties"])? {
@@ -266,22 +326,50 @@ impl Generator<'_> {
             let read = if swift {
                 format!("component.value({key:?})")
             } else {
-                format!("view.getValue({key:?})")
+                format!("currentView().getValue({key:?})")
             };
             let decoded = self.decode(ty, &read)?;
+            let observed = self.decode(ty, "sample")?;
             let encoded = self.encode(ty, "value")?;
             if swift {
                 self.line(
                     2,
                     format!("public func get{name}() throws -> {native} {{ try {decoded} }}"),
                 );
+                self.line(2, format!("public func observe{name}(emitInitial: Swift.Bool = true, _ handler: @escaping ({native}) throws -> Void) throws -> XRackConnection {{"));
+                self.line(
+                    3,
+                    format!(
+                        "try component.observe({key:?}, emitInitial: emitInitial) {{ sample in"
+                    ),
+                );
+                self.line(4, format!("try handler({observed})"));
+                self.line(3, "}");
+                self.line(2, "}");
+                self.line(2, format!("public func watch{name}(emitInitial: Swift.Bool = true) -> XRackPropertyChanges<{native}> {{"));
+                self.line(3, format!("component.watch({key:?}, emitInitial: emitInitial) {{ sample in try {observed} }}"));
+                self.line(2, "}");
                 if writable {
                     self.line(2, format!("public func set{name}(_ value: {native}) throws {{ try component.set({key:?}, to: {encoded}) }}"));
                 }
             } else {
                 self.line(2, format!("public fun get{name}(): {native} = {decoded}"));
+                self.line(2, format!("public fun observe{name}(emitInitial: kotlin.Boolean = true, handler: ({native}) -> kotlin.Unit): dev.xrack.platform.XRackConnection ="));
+                self.line(
+                    3,
+                    format!(
+                        "currentView().observe({key:?}, emitInitial) {{ sample -> handler({observed}) }}"
+                    ),
+                );
+                self.line(2, format!("public fun watch{name}(emitInitial: kotlin.Boolean = true): kotlinx.coroutines.flow.Flow<{native}> ="));
+                self.line(
+                    3,
+                    format!(
+                        "currentView().watch({key:?}, emitInitial).map {{ sample -> {observed} }}"
+                    ),
+                );
                 if writable {
-                    self.line(2, format!("public fun set{name}(value: {native}) {{ view.setValue({key:?}, {encoded}) }}"));
+                    self.line(2, format!("public fun set{name}(value: {native}) {{ currentView().setValue({key:?}, {encoded}) }}"));
                 }
             }
             if let Some(element) =
@@ -340,7 +428,7 @@ impl Generator<'_> {
             self.line(
                 3,
                 format!(
-                    "{qualified}(view.recordModel({property:?}), decode = {{ {decode} }}{encode})"
+                    "{qualified}(currentView().recordModel({property:?}), decode = {{ {decode} }}{encode})"
                 ),
             );
         }
@@ -383,9 +471,9 @@ impl Generator<'_> {
         let call = if swift {
             format!("component.invoke({raw:?}, [{args}])")
         } else if args.is_empty() {
-            format!("view.invoke({raw:?})")
+            format!("currentView().invoke({raw:?})")
         } else {
-            format!("view.invoke({raw:?}, {args})")
+            format!("currentView().invoke({raw:?}, {args})")
         };
         let handler = format!("handler({decoded})");
         if signal {
@@ -396,7 +484,10 @@ impl Generator<'_> {
                 self.line(4, format!("try {handler}"));
             } else {
                 self.line(2, format!("public fun connect{name}(handler: ({types}) -> kotlin.Unit): dev.xrack.platform.XRackConnection {{"));
-                self.line(3, format!("return view.connect({raw:?}) {{ values ->"));
+                self.line(
+                    3,
+                    format!("return currentView().connect({raw:?}) {{ values ->"),
+                );
                 self.line(4, format!("check(values.size == {})", parameters.len()));
                 self.line(4, handler);
             }
@@ -436,7 +527,7 @@ impl Generator<'_> {
                 2,
                 format!("public fun on{name}(handler: ({types}) -> {return_type}) {{"),
             );
-            self.line(3, format!("view.on({raw:?}) {{ values ->"));
+            self.line(3, format!("currentView().on({raw:?}) {{ values ->"));
             self.line(
                 4,
                 format!(
@@ -768,7 +859,8 @@ impl Generator<'_> {
 
 fn codec_helpers(language: &MobileBindings) -> Vec<String> {
     let mut lines = Vec::new();
-    for (lower, name, swift, kotlin) in SCALARS {
+    for (ty, name, swift, kotlin) in SCALARS {
+        let lower = swift_value_case(ty);
         if language.swift() {
             lines.push(format!(
                 "    private static func decode{name}(_ value: XRackValue?) throws -> {swift} {{"

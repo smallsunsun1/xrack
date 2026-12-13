@@ -55,7 +55,7 @@ cd xrack
 bazel run //examples/counter:counter
 ```
 
-`bazel run //examples/counter:counter_headless` exercises the counter without a window. Run `bazel test //...` for the standard repository tests. [Build and test guide](docs/development.md)
+`bazel run //examples/counter:counter_headless` exercises the counter without a window. Run `bazel test --build_tests_only //...` for the standard repository tests and their dependencies. Use `bazel build --config=ui-sources //examples/...` for [UI generation without linking the examples](docs/development.md#controlling-example-build-outputs). [Build and test guide](docs/development.md)
 
 ## Host language bindings
 

@@ -14,6 +14,61 @@ void require(bool condition) {
     if (!condition) throw std::runtime_error("C++ binding test assertion failed");
 }
 
+void check_observation_lifetime(std::string_view file) {
+    using xrack::detail::bytes;
+    struct Events { int wakes = 0; int releases = 0; } events;
+    const auto wake = [](void* data) { ++static_cast<Events*>(data)->wakes; };
+    const auto release = [](void* data) { ++static_cast<Events*>(data)->releases; };
+    auto* component = xrack_open(bytes(file), bytes("HostProbe"), bytes(probe::interface_json));
+    require(component != nullptr);
+    require(xrack_observe(component, bytes("missing"), wake, &events, release) == nullptr);
+    require(events.releases == 1);
+    const auto key = bytes("auto-search");
+    auto* watch = xrack_observe(component, key, wake, &events, release);
+    require(watch != nullptr);
+    const auto sample = [&] {
+        xrack::Value value(xrack_observation_read(watch));
+        uint8_t current = 0;
+        require(xrack_read_bool(value.get(), &current) == 0);
+        return current;
+    };
+    const auto set = [&](bool enabled) {
+        xrack::Value value(xrack_bool(enabled));
+        require(xrack_set(component, key, value.get()) == 0);
+    };
+    require(!sample());
+    set(true);
+    set(false);
+    set(true);
+    require(events.wakes == 1 && sample());
+    set(false);
+    require(events.wakes == 2);
+    xrack_observation_drop(watch);
+    set(true);
+    require(events.releases == 2 && events.wakes == 2);
+    watch = xrack_observe(component, key, wake, &events, release);
+    require(watch != nullptr && sample());
+    xrack_close(component);
+    require(xrack_observation_read(watch) == nullptr);
+    xrack_observation_drop(watch);
+    require(events.releases == 3);
+}
+
+void check_color_schemes() {
+    for (int32_t tag : {0, 1, 2}) {
+        xrack::Value scheme(xrack_color_scheme(tag));
+        int32_t value = -1;
+        require(xrack_value_kind(scheme.get()) == 13);
+        require(xrack_read_color_scheme(scheme.get(), &value) == 0 && value == tag);
+        require(xrack_read_color_scheme(scheme.get(), nullptr) == -1);
+    }
+    require(xrack_color_scheme(-1) == nullptr);
+    require(xrack_color_scheme(3) == nullptr);
+    xrack::Value plain(xrack_int(1));
+    int32_t result = 0;
+    require(xrack_read_color_scheme(plain.get(), &result) == -1);
+}
+
 void check_calendar_values() {
     xrack::Value date(xrack_date({2028, 2, 29}));
     xrack_date_fields day{};
@@ -95,6 +150,8 @@ int main(int argc, char **argv) {
     try {
         require(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--embedded"));
         check_calendar_values();
+        check_color_schemes();
+        check_observation_lifetime(argv[1]);
         check_state_write_failures(argv[1]);
         probe::HostProbe ui(argv[1]);
         probe::SearchRow row{"XRack", {"Shenzhen", {"desktop", "UI"}}, 0.75};

@@ -3,6 +3,24 @@ export struct Order {
     accent: color,
 }
 
+export global OrderBook {
+    in-out property <ColorScheme> scheme: ColorScheme.light;
+    in-out property <Date> delivery;
+    in-out property <[Date]> blocked-days: [];
+    in-out property <Time> pickup;
+    in-out property <string> model-status: "Empty";
+    in-out property <[Order]> saved: [];
+    out property <int> saved-count <- Model.count(root.saved);
+    private property <int> hidden: 7;
+    callback format-label(title: string) -> string => { title }
+    signal pinned(title: string);
+    callback pin(title: string);
+    pin(title) => {
+        root.model-status = root.format-label(title);
+        root.pinned.emit(title);
+    }
+}
+
 component RecordModelRow inherits Rectangle {
     in property <Order> order-item;
     private property <int> clicks: 0;
@@ -19,7 +37,7 @@ component RecordModelRow inherits Rectangle {
 export component RecordModelsConsumer inherits Window {
     width <- 390px;
     height <- 440px;
-    color-scheme <- light;
+    color-scheme <- OrderBook.scheme;
 
     in-out property <[Order]> orders: [
         Order { title: "First", accent: #334455 },
@@ -27,6 +45,9 @@ export component RecordModelsConsumer inherits Window {
     ];
     out property <[Order]> order-view <- root.orders;
     in property <string> model-status: "Typed model ready";
+    in property <string> pin-status: "No new pins";
+    in property <string> rows-status: "Waiting for orders";
+    in property <string> async-status: "Starting subscriptions";
 
     callback apply-edits;
     callback replace-model;
@@ -35,6 +56,13 @@ export component RecordModelsConsumer inherits Window {
         padding <- 18px;
         spacing <- 10px;
         Label { text <- root.model-status; }
+        Label { text <- root.rows-status; }
+        Label { text <- root.pin-status; }
+        Label { text <- root.async-status; }
+        pin := Button {
+            text <- OrderBook.model-status + " (" + OrderBook.saved-count + ")";
+            clicked => { OrderBook.pin("First"); }
+        }
         apply := Button { text <- "Apply typed edits"; clicked => { root.apply-edits(); } }
         replace := Button { text <- "Replace entire model"; clicked => { root.replace-model(); } }
         for order in root.orders: RecordModelRow { order-item <- order; }

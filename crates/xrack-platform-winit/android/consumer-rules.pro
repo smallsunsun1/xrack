@@ -52,6 +52,10 @@
     <init>(int);
     int getRgba();
 }
+-keep class dev.xrack.platform.XRackNativeColorScheme {
+    <init>(int);
+    int getCode();
+}
 -keep class dev.xrack.platform.XRackNativeDate {
     <init>(int, int, int);
     int getYear();

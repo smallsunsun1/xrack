@@ -31,12 +31,20 @@ fn gesture<C: Component>(
 #[test]
 fn animated_scene_uses_one_decoder_and_a_compile_time_pack() -> std::io::Result<()> {
     let rust = std::fs::read_to_string("examples/ironwood/ironwood_ui.rs")?;
-    let pack = std::fs::metadata("examples/ironwood/ironwood_ui.rs.bin")?;
+    let mesh = std::fs::read_to_string("examples/ironwood/ironwood_ui_meshes.rs")?;
+    let pack = std::fs::metadata("examples/ironwood/ironwood_ui_meshes.rs.bin")?;
+    let plan = std::fs::read_to_string("examples/ironwood/ironwood_ui.rs.meshes.json")?;
+    assert!(plan.contains("Knight.glb"));
+    assert!(!plan.contains("orders.svg"));
+    assert!(rust.contains("xrack_mesh_library"));
+    assert!(!rust.contains("MeshAnimationTrack"));
+    assert!(mesh.len() as u64 * 4 < pack.len());
+    assert_eq!(mesh.matches("include_bytes !").count(), 1);
     assert!(pack.len() > 10_000_000);
     assert!(rust.len() as u64 * 4 < pack.len());
     assert_eq!(rust.matches("include_bytes !").count(), 1);
-    assert_eq!(rust.matches("MeshAnimationTrack :: from_packed").count(), 1);
-    assert!(rust.matches("__xr_decode_clip (").count() > 5);
+    assert_eq!(mesh.matches("MeshAnimationTrack :: from_packed").count(), 1);
+    assert!(mesh.matches("__xr_decode_clip (").count() > 5);
     Ok(())
 }
 
@@ -147,5 +155,97 @@ fn mounted_host_follows_a_right_click_and_stops() -> Result<(), String> {
             .x,
         moved
     );
+    Ok(())
+}
+
+#[test]
+fn component_edits_leave_mesh_requests_and_unrelated_entries_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let src = r#"
+        component Badge inherits Rectangle { width: 10px; height: 10px; }
+        export component Lobby inherits Window { Badge {} }
+        export component Arena inherits Window {
+            title: "Night"; SceneView3D { Model3D { mesh: @mesh-url("assets/Knight.glb"); } }
+        }
+    "#;
+    let entry = "examples/ironwood/ironwood.xr";
+    let compile = |text: &str, name: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let mut doc = xrack_compiler::parse(text).map_err(|e| format!("{e:?}"))?;
+        xrack_compiler::select_component(&mut doc, name)?;
+        let (rust, _, manifest) =
+            xrack_compiler::generate_split_document(&doc, entry, None, "ui.rs.bin")?;
+        Ok((rust.to_string(), manifest))
+    };
+    let changed = src.replace("Night", "Day");
+    let lobby = compile(src, "Lobby")?;
+    assert_eq!(lobby, compile(&changed, "Lobby")?);
+    assert!(lobby.0.contains("struct Badge"));
+    assert!(!lobby.0.contains("struct Arena"));
+    let (arena, plan) = compile(src, "Arena")?;
+    let (other, next) = compile(&changed, "Arena")?;
+    assert_ne!(arena, other);
+    assert_eq!(plan, next);
+    assert!(!arena.contains("struct Badge"));
+    assert_ne!(
+        plan,
+        compile(&src.replace("Knight.glb", "Mage.glb"), "Arena")?.1
+    );
+    assert!(compile(src, "Missing").is_err());
+    assert!(compile(src, "Badge").is_err());
+    assert!(
+        xrack_compiler::generate_mesh_library(std::str::from_utf8(&plan)?, &[], "mesh.rs.bin")
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn live_resource_cache_rechecks_external_inputs_and_evicts_unused_assets()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, path::PathBuf};
+    let dir = PathBuf::from(
+        std::env::var_os("TEST_TMPDIR").unwrap_or_else(|| std::env::temp_dir().into()),
+    )
+    .join(format!("ironwood-inputs-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    for asset in ["tree_single_A.glb", "hexagons_medieval.png", "orders.svg"] {
+        fs::copy(format!("examples/ironwood/assets/{asset}"), dir.join(asset))?;
+    }
+    let entry = dir.join("test.xr");
+    let source = r#"export component Map inherits Window {
+        Image {source: @image-url("orders.svg");}
+        SceneView3D { Model3D {mesh: @mesh-url("tree_single_A.glb");} }
+    }"#;
+    let view =
+        xrack_compiler::prepare_preview(source, entry.to_str().unwrap(), Default::default())?;
+    let mut cache = xrack_resources::ImportCache::default();
+    let resolve = |cache: &mut xrack_resources::ImportCache| {
+        xrack_resources::resolve_cached(&view.module, &entry, cache)
+    };
+    let original = resolve(&mut cache)?;
+    assert_eq!(cache.reused_meshes(), 0);
+    let next = resolve(&mut cache)?;
+    assert_eq!(original.inputs, next.inputs);
+    assert_eq!((cache.reused_meshes(), cache.reused_images()), (1, 1));
+    let svg = dir.join("orders.svg");
+    let text = fs::read_to_string(&svg)?;
+    fs::write(&svg, text.replace("#fff1b0", "#ffffff"))?;
+    resolve(&mut cache)?;
+    assert_eq!((cache.reused_meshes(), cache.reused_images()), (1, 0));
+    let atlas = dir.join("hexagons_medieval.png");
+    let original = fs::read(&atlas)?;
+    fs::write(&atlas, vec![0; original.len()])?;
+    assert!(resolve(&mut cache).is_err());
+    fs::write(&atlas, original)?;
+    resolve(&mut cache)?;
+    assert_eq!(cache.reused_meshes(), 1);
+    let blank = xrack_compiler::prepare_preview(
+        "export component Map inherits Window {}",
+        entry.to_str().unwrap(),
+        Default::default(),
+    )?;
+    xrack_resources::resolve_cached(&blank.module, &entry, &mut cache)?;
+    resolve(&mut cache)?;
+    assert_eq!((cache.reused_meshes(), cache.reused_images()), (0, 0));
     Ok(())
 }

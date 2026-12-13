@@ -8,6 +8,9 @@
 
 | 场景 | 入口 | 验收条件 |
 | --- | --- | --- |
+| 属性订阅 | `//crates/xrack-runtime:property_test`、`//bindings:parity_test`、Android 和 iOS 的订单模型示例 | 首次显示第一行。内容相同的列表替换不通知。连续插入、移动、修改、删除只通知一次，列表整表替换后继续通知。关闭连接或重新打开组件后，已排队的通知失效。 |
+| 原生宿主访问全局对象 | `//bindings:parity_test`、`//bindings/mobile/consumer:embedded_parity_test`、Android `embedded_android_ui_test --test_arg=--record-models`、iOS `make_ios_consumer.py --record-models` | 窗口和全局对象的同名属性相互独立。恢复深色模式、闰日、时间和订单后，点击 Pin order，确认原生回调和信号更新列表、行键和主题。旧 Android 句柄不能写入新组件。 |
+| 共享状态和主题 | `//bindings/mobile/consumer:live_types_test`、`//tools:mobile_live_test` | 同一窗口的不同页面共享主题，第二个窗口独立。热更新保留显式设置、回调和信号订阅，未改动的默认值按新声明求值。拒绝不兼容的全局属性和嵌套类型后，上一版继续工作。 |
 | Live 界面重载 | `//tools:mobile_live_test`、`//tools:mobile_live_device_test`、`//bindings/mobile/consumer:live_types_test` | 新增属性或其他导出组件后仍能输入。修改已有属性的写权限时保留上一版界面。结束进程后直接启动上次接受的版本，移除新增属性后仍能继续热重载。 |
 | 页面参数和多实例 | `//examples/mobile-quick-actions:link_test`、`//examples/mobile-extensions:parity_test` | 同一页面的不同参数各自保留草稿。重复打开同一订单时，按访问 ID 区分实例。返回时恢复前一个草稿。数据不变时组件能稳定复用场景。 |
 | 系统返回与恢复 | [StackView](controls.md#stackview-navigation)、[会话示例](../examples/mobile-session/README.md) | 取消返回不调用离开检查。拒绝返回不改变栈。接受返回只移除一个实例。重建时先恢复路径和参数，再处理启动链接。 |

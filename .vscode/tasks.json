@@ -96,7 +96,7 @@
       "label": "Bazel: Test workspace",
       "type": "process",
       "command": "bazel",
-      "args": ["test", "//..."],
+      "args": ["test", "--build_tests_only", "//..."],
       "group": { "kind": "test", "isDefault": true },
       "problemMatcher": "$rustc"
     },

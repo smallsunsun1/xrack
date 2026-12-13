@@ -88,6 +88,7 @@ def host_aar(
             "XRackStateWriter$Completion",
             "XRackStateWriteOutcome",
             "XRackSurfaceView",
+            "XRackSurfaceView$Global",
             "XRackRowKey",
             "XRackReadOnlyRecordModel",
             "XRackMutableRecordModel",
@@ -99,6 +100,8 @@ def host_aar(
             "XRackColor",
             "XRackLength",
             "XRackNativeColor",
+            "XRackColorScheme",
+            "XRackNativeColorScheme",
             "XRackNativeLength",
             "XRackNativeDate",
             "XRackNativeTime",
@@ -132,11 +135,22 @@ class SwiftPackageTests(TestCase):
             manifest = archive.read("Package.swift")
             entry = "Sources/XRackShareInbox/XRackShareInbox.swift"
             self.assertIn(entry, archive.namelist())
-            self.assertIn("Sources/XRackMobile/XRackDownloads.swift", archive.namelist())
-            self.assertIn("Sources/XRackMobile/XRackAppShortcuts.swift", archive.namelist())
-            self.assertIn("Sources/XRackMobile/XRackBrowserAuthorization.swift", archive.namelist())
-            self.assertIn("Sources/XRackMobile/XRackPdfPrinting.swift", archive.namelist())
-            self.assertIn("Sources/XRackMobile/XRackDocumentPreview.swift", archive.namelist())
+            self.assertIn(
+                "Sources/XRackMobile/XRackDownloads.swift", archive.namelist()
+            )
+            self.assertIn(
+                "Sources/XRackMobile/XRackAppShortcuts.swift", archive.namelist()
+            )
+            self.assertIn(
+                "Sources/XRackMobile/XRackBrowserAuthorization.swift",
+                archive.namelist(),
+            )
+            self.assertIn(
+                "Sources/XRackMobile/XRackPdfPrinting.swift", archive.namelist()
+            )
+            self.assertIn(
+                "Sources/XRackMobile/XRackDocumentPreview.swift", archive.namelist()
+            )
             self.assertIn(b'.linkedFramework("QuickLook")', manifest)
             self.assertIn("Sources/XRackMobile/XRackCalendar.swift", archive.namelist())
             self.assertIn(b'.linkedFramework("EventKitUI")', manifest)
@@ -149,7 +163,9 @@ class SwiftPackageTests(TestCase):
             with self.subTest(plugin=plugin), ZipFile(BytesIO(), "w") as archive:
                 include_swift_package(archive, "// package fixture", plugin=plugin)
                 paths = archive.namelist()
-                self.assertEqual(paths.count("Plugins/XRackCompile/XRackCompile.swift"), int(plugin))
+                self.assertEqual(
+                    paths.count("Plugins/XRackCompile/XRackCompile.swift"), int(plugin)
+                )
                 self.assertNotIn("Sources/XRackMobile/XRackCompile.swift", paths)
                 self.assertNotIn("Sources/XRackMobile/XRackShareInbox.swift", paths)
                 self.assertIn("Sources/XRackMobile/XRackMobile.swift", paths)
@@ -184,6 +200,24 @@ class SwiftPackageTests(TestCase):
 
 
 class AndroidPackageTests(TestCase):
+    def test_color_scheme_getter_is_an_instance_method_returning_an_int(self) -> None:
+        xml = (
+            '<api><package name="dev.xrack.platform"><class name="XRackAudioFocus">'
+            '<method name="audioInterrupted" static="true" native="true" return="void"/>'
+            '</class><class name="XRackNativeColorScheme">'
+            '<method name="getCode" static="false" native="false" return="int"/>'
+            "</class></package></api>"
+        )
+        # The fixture ends immediately after the getter.
+        with self.assertRaisesRegex(ValueError, r"XRackAudioFocus\.acquireVoice"):
+            check_gradle_consumer_dex(xml.encode())
+        for invalid in (
+            xml.replace('return="int"', 'return="long"'),
+            xml.replace('static="false"', 'static="true"'),
+        ):
+            with self.assertRaisesRegex(ValueError, r"XRackNativeColorScheme\.getCode"):
+                check_gradle_consumer_dex(invalid.encode())
+
     def test_shrinker_must_preserve_the_static_native_focus_callback(self) -> None:
         for name, static, native, result in (
             ("lostAudioFocus", "true", "true", "void"),
@@ -247,6 +281,19 @@ class AndroidPackageTests(TestCase):
                 self.assertEqual(
                     aar.read(f"jni/x86_64/{NATIVE_LIBRARY}"), intel.read_bytes()
                 )
+
+    def test_aar_requires_the_global_and_color_scheme_bridges(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            arm = root / "arm.so"
+            arm.write_bytes(elf_header(183))
+            for missing in ("XRackSurfaceView$Global", "XRackNativeColorScheme"):
+                with self.subTest(missing=missing):
+                    host = root / "host.aar"
+                    host_aar(host, missing_class=missing)
+                    with self.assertRaises(KeyError) as error:
+                        assemble_aar(host, [arm], root / "xrack.aar")
+                    self.assertIn(f"{missing}.class", str(error.exception))
 
     def test_writer_needs_the_jni_completion_class(self) -> None:
         with TemporaryDirectory() as directory:

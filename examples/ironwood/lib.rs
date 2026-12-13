@@ -6,6 +6,8 @@ mod vision;
 
 use battle::{Battle, Kind, Order, Pos};
 use ironwood_ui::{Effect, Figure, Ironwood, Mark};
+#[cfg(feature = "live-ui")]
+use ironwood_ui_live as ironwood_ui;
 use link::Event;
 use std::{cell::RefCell, rc::Rc};
 use xrack_assets::{TerrainCell, TerrainStream};
@@ -112,6 +114,22 @@ fn scenery(cell: TerrainCell) -> Vec<Figure> {
             );
         }
     }
+    // Distant trees stand outside the navigation grid. Vary length and
+    // spacing of each copse to break up the straight map edges.
+    for i in 0..52 {
+        let t = f64::from(i);
+        let a = 1.86 * t;
+        let x = (t - 25.5) * 0.74;
+        for side in [-1., 1.] {
+            add(
+                10 + i % 2,
+                x + 0.45 * a.cos(),
+                side * (9.2 + 0.56 * a.sin()),
+                1.72 + 0.62 * (7.74 * t + side).cos(),
+                t * 73.,
+            );
+        }
+    }
     for (x, z) in [
         (-11.7, 4.2),
         (-4.3, -4.8),
@@ -128,7 +146,7 @@ fn scenery(cell: TerrainCell) -> Vec<Figure> {
             let t = f64::from(i) * 2.4;
             add(
                 13,
-                x + t.cos() * 1.03,
+                x + t.cos() * (0.72 + 0.05 * f64::from(i)),
                 z + t.sin() * 0.7,
                 0.75 + 0.5 * t.sin(),
                 t * 62.,
@@ -397,9 +415,17 @@ impl Battle {
                         kind: k as i64,
                         x: pos.x,
                         z: pos.z,
-                        size: k.size() * scale,
+                        size: k.size()
+                            * scale
+                            * if k == Kind::Wood {
+                                1.12 + 0.24 * (pos.x * 15.7 - pos.z * 2.71).sin()
+                            } else {
+                                1.
+                            },
                         yaw: if k.mobile() {
                             u.yaw
+                        } else if k == Kind::Wood {
+                            pos.x * 225. + pos.z * 147.
                         } else if k == Kind::Citadel {
                             -32.
                         } else {

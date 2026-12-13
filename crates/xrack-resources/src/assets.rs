@@ -14,15 +14,16 @@ use xrack_assets::{
 use xrack_mlir::OperationKind;
 use xrack_syntax::{builtins::ItemKind, texture_source::TextureMipmaps};
 
+use crate::imports::{ImportCache, ImportSession, MeshPlan, MeshRequest};
 pub(crate) use xrack_assets::files::{asset_path, local_path, read_asset};
-use xrack_scene_import::{MeshSource, generate_mesh_lod, prepare_scene_texture};
+use xrack_scene_import::{MeshSource, prepare_scene_texture};
 
 use crate::scene_effect::EffectKind;
 use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{
     Image, ImageAsset,
     scene3d::{
-        InstanceTable3D, MeshAsset, MeshImportOptions, ParticlePointCloud, TextureAsset3D,
+        InstanceTable3D, MeshImportOptions, ParticlePointCloud, TextureAsset3D,
         environment_resource_key, mesh_resource_key, texture_resource_key,
     },
 };
@@ -33,6 +34,8 @@ pub struct ResolvedAssets {
     pub fonts: Vec<Vec<u8>>,
     pub paths: BTreeMap<String, EmbeddedPath>,
     pub scene: SceneAssets,
+    /// Present only while emitting an AOT UI with an external mesh library.
+    pub mesh_plan: Option<MeshPlan>,
     pub inputs: BTreeSet<PathBuf>,
 }
 
@@ -54,16 +57,50 @@ pub fn resolve_assets(
     filename: &Path,
     declared_assets: Option<&[PathBuf]>,
 ) -> Result<ResolvedAssets, String> {
+    resolve(module, filename, declared_assets, None, None)
+}
+
+/// Live hosts keep a cache per loaded document. Always resolve paths and
+/// validate the module again, even on a warm reload.
+pub fn resolve_cached(
+    module: &Module,
+    filename: &Path,
+    cache: &mut ImportCache,
+) -> Result<ResolvedAssets, String> {
+    resolve(module, filename, None, None, Some(cache))
+}
+
+#[doc(hidden)]
+pub fn resolve_with_mesh_plan(
+    module: &Module,
+    filename: &Path,
+    declared_assets: Option<&[PathBuf]>,
+) -> Result<ResolvedAssets, String> {
+    let plan = MeshPlan {
+        entry: filename.to_owned(),
+        requests: BTreeMap::new(),
+    };
+    resolve(module, filename, declared_assets, Some(plan), None)
+}
+
+fn resolve(
+    module: &Module,
+    filename: &Path,
+    declared_assets: Option<&[PathBuf]>,
+    plan: Option<MeshPlan>,
+    cache: Option<&mut ImportCache>,
+) -> Result<ResolvedAssets, String> {
     let declared = declared_paths(declared_assets)?;
     let base = filename.parent().unwrap_or_else(|| Path::new("."));
     let filename = filename.to_string_lossy();
-    let mut assets = ResolvedAssets::default();
+    let mut assets = ResolvedAssets {
+        mesh_plan: plan,
+        ..ResolvedAssets::default()
+    };
     let (fonts, font_inputs) = resolve_fonts_at(module, &filename, base, declared.as_ref())?;
     assets.fonts = fonts;
     assets.inputs.extend(font_inputs);
-    let mut mesh_sources = BTreeMap::<(PathBuf, MeshSource), MeshAsset>::new();
-    let mut chart_sources = BTreeMap::<(PathBuf, MeshSource), MeshAsset>::new();
-    let mut lod_sources = BTreeMap::<((PathBuf, MeshSource), bool), MeshAsset>::new();
+    let mut imports = ImportSession::new(cache);
     let mut lut_images = Vec::new();
     let mut effect_kinds = BTreeMap::new();
     let mut table_files = BTreeMap::<PathBuf, InstanceTable3D>::new();
@@ -76,14 +113,15 @@ pub fn resolve_assets(
             if url.is_empty() || assets.images.contains_key(url) {
                 return Ok(());
             }
-            let (path, image) = load_image(base, url, declared.as_ref()).map_err(|error| {
-                let span = op.span();
-                let source = op.source_file().unwrap_or(&filename);
-                format!(
-                    "{source}:{}:{}: image {url:?}: {error}",
-                    span.line, span.column
-                )
-            })?;
+            let (path, image) =
+                load_image(base, url, declared.as_ref(), &mut imports).map_err(|error| {
+                    let span = op.span();
+                    let source = op.source_file().unwrap_or(&filename);
+                    format!(
+                        "{source}:{}:{}: image {url:?}: {error}",
+                        span.line, span.column
+                    )
+                })?;
             assets.inputs.insert(path);
             assets.images.insert(url.to_owned(), image);
         } else if let Some(options) = MeshImportOptions::from_operation_kind(op.kind()) {
@@ -102,42 +140,21 @@ pub fn resolve_assets(
                 };
                 let resolved =
                     MeshSource::resolve(base, url, declared.as_ref()).map_err(error_at_mesh)?;
-                let kind = resolved.1;
-                let mesh = match mesh_sources.entry(resolved.clone()) {
-                    std::collections::btree_map::Entry::Occupied(mesh) => mesh.get().clone(),
-                    std::collections::btree_map::Entry::Vacant(source) => {
-                        let (mesh, inputs) = kind
-                            .load(&source.key().0, declared.as_ref())
-                            .map_err(error_at_mesh)?;
-                        assets.inputs.extend(inputs);
-                        source.insert(mesh).clone()
-                    }
-                };
-                let mesh = if options.lightmap_uv {
-                    match chart_sources.entry(resolved.clone()) {
-                        std::collections::btree_map::Entry::Occupied(chart) => chart.get().clone(),
-                        std::collections::btree_map::Entry::Vacant(chart) => {
-                            let generated = mesh
-                                .map_material_variants(|asset| kind.generate_lightmap_uv(asset))
-                                .map_err(error_at_mesh)?;
-                            chart.insert(generated).clone()
-                        }
-                    }
+                if let Some(plan) = &mut assets.mesh_plan {
+                    plan.requests.insert(
+                        entry.key().clone(),
+                        MeshRequest {
+                            url: url.to_owned(),
+                            automatic_lod: options.automatic_lod,
+                            lightmap_uv: options.lightmap_uv,
+                        },
+                    );
                 } else {
-                    mesh
-                };
-                let mesh = if options.automatic_lod {
-                    lod_sources
-                        .entry((resolved, options.lightmap_uv))
-                        .or_insert_with(|| {
-                            mesh.map_material_variants(|asset| Ok(generate_mesh_lod(asset)))
-                                .unwrap_or_else(|never: std::convert::Infallible| match never {})
-                        })
-                        .clone()
-                } else {
-                    mesh
-                };
-                entry.insert(mesh);
+                    let mesh = imports
+                        .import(resolved, options, declared.as_ref(), &mut assets.inputs)
+                        .map_err(error_at_mesh)?;
+                    entry.insert(mesh);
+                }
             }
         } else if op.kind() == OperationKind::InstanceTableUrl {
             let url = op.attr("value")?;
@@ -416,6 +433,7 @@ pub fn resolve_assets(
             }
         }
     }
+    imports.finish();
     Ok(assets)
 }
 
@@ -797,11 +815,21 @@ fn load_sky_shader(path: &Path) -> Result<Arc<xrack_runtime::scene3d::SkyShader>
 
 /// Check that the caller resolved all 3D assets referenced by the module.
 pub fn require_scene_assets(module: &Module, scene: &SceneAssets) -> Result<(), String> {
+    require_scene_assets_with_meshes(module, scene, |_| false)
+}
+
+#[doc(hidden)]
+pub fn require_scene_assets_with_meshes(
+    module: &Module,
+    scene: &SceneAssets,
+    external: impl Fn(&str) -> bool,
+) -> Result<(), String> {
     for op in module.operations() {
         walk(op, &mut |op| {
             if let Some(options) = MeshImportOptions::from_operation_kind(op.kind()) {
                 let url = op.attr("value")?;
-                if !scene.meshes.contains_key(&mesh_resource_key(url, options)) {
+                let key = mesh_resource_key(url, options);
+                if !scene.meshes.contains_key(&key) && !external(&key) {
                     return Err(format!("unresolved mesh {url:?}"));
                 }
             } else if op.kind() == OperationKind::ParticleShapeUrl {
@@ -986,6 +1014,7 @@ fn load_image(
     base: &Path,
     url: &str,
     declared: Option<&BTreeSet<PathBuf>>,
+    imports: &mut ImportSession<'_>,
 ) -> Result<(PathBuf, EmbeddedImage), String> {
     let relative = local_path(url)?;
     let extension = relative
@@ -1013,7 +1042,7 @@ fn load_image(
         } else {
             ImageFormat::Svg
         };
-        let size = image_size(format, &bytes)?;
+        let size = imports.image_size(&path, &bytes, || image_size(format, &bytes))?;
         EmbeddedImage::Static {
             format,
             size,

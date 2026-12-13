@@ -24,6 +24,40 @@ impl<'a> Generator<'a> {
         use GeometryFunction::*;
         // Keep this match exhaustive. Operand shape checks belong to the domain emitters.
         match kind {
+            WorldApply | WorldQuery | WorldEncode | WorldDecode | BundleEncode | BundleDecode => {
+                let values = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        Ok(match value_type(self.operand(op, i)?)? {
+                            Type::Record(_) => {
+                                quote!(::xrack_runtime::Value::Record((#arg).__xr_into_record()))
+                            }
+                            Type::StringList => quote!(::xrack_runtime::Value::StringModel(#arg)),
+                            Type::PhysicsWorld3D => {
+                                quote!(::xrack_runtime::Value::PhysicsWorld3D(#arg))
+                            }
+                            _ => return Err("invalid world input".to_owned()),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let method = quote::format_ident!("{kind:?}");
+                let result = match value_type(op)? {
+                    Type::Record(name) => {
+                        let ident = crate::ident(&name);
+                        quote!(::core::option::Option::Some(::xrack_runtime::Value::Record(data))=>#ident::__xr_from_record(&data).unwrap_or_default(),)
+                    }
+                    Type::StringList => {
+                        quote!(::core::option::Option::Some(::xrack_runtime::Value::StringModel(tokens))=>tokens,)
+                    }
+                    _ => return Err("invalid world output".into()),
+                };
+                Ok(quote!({
+                    match ::xrack_runtime::world::bridge::evaluate(
+                        ::xrack_runtime::world::bridge::GeometryFunction::#method,&[#(#values),*],&__xr_world_type
+                    ){#result _=>::core::default::Default::default()}
+                }))
+            }
             GridIndices3D
             | QuaternionIdentity
             | QuaternionNew

@@ -175,6 +175,60 @@ fn mobile_live_text_keeps_node_identity_through_status_changes()
 }
 
 #[test]
+fn global_callbacks_and_signals_update_the_owning_order_window()
+-> Result<(), Box<dyn std::error::Error>> {
+    use record_models_aot::RecordModelsConsumer;
+    use std::cell::RefCell;
+    use xrack_runtime::Component;
+    let program = load_mlir_file("bindings/mobile/consumer/assets/record-models.mlir")?;
+    let mut dynamic = program.create("RecordModelsConsumer")?;
+    let mut aot = RecordModelsConsumer::new();
+    let mut book = aot.global_OrderBook();
+    book.on_format_label(|title| format!("Pinned {title}"));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let _aot = book
+        .pinned()
+        .connect(move |title| seen.borrow_mut().push(title.clone()));
+    let (target, name) = xrack_host::member(&dynamic, "OrderBook.format-label")?;
+    target.on(
+        name,
+        Rc::new(|args| {
+            let [Value::String(title)] = args else {
+                return Err("missing title".into());
+            };
+            Ok(Some(Value::String(format!("Pinned {title}"))))
+        }),
+    )?;
+    let (target, name) = xrack_host::member(&dynamic, "OrderBook.pinned")?;
+    let seen = events.clone();
+    let _live = target.connect(name, move |args| {
+        let [Value::String(title)] = args else {
+            panic!("missing title")
+        };
+        seen.borrow_mut().push(title.clone());
+    })?;
+    for window in [&mut aot as &mut dyn Component, &mut dynamic] {
+        assert_eq!(
+            window.render().find("pin").unwrap().text("text"),
+            Some("Empty (0)")
+        );
+        assert!(window.dispatch("pin", "clicked"));
+        assert_eq!(
+            window.render().find("pin").unwrap().text("text"),
+            Some("Pinned First (0)")
+        );
+    }
+    assert_eq!(*events.borrow(), ["First", "First"]);
+    assert_eq!(
+        dynamic.get("model-status")?,
+        Value::String("Typed model ready".into())
+    );
+    assert_eq!(aot.get_model_status(), "Typed model ready");
+    Ok(())
+}
+
+#[test]
 fn keyed_model_updates_keep_delegate_state_in_both_execution_modes()
 -> Result<(), Box<dyn std::error::Error>> {
     use record_models_aot::{Order, RecordModelsConsumer};

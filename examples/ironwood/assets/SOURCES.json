@@ -53,7 +53,8 @@
           "git_blob": "66d312ab6dc02b35fb648e7585bfdddb4e02eeef"
         }
       ],
-      "sha256": "272b54e926c7cc513f38ae70293a6061da44e7d7e1726cae691b068bfea20829"
+      "sha256": "1eb752fb65a980b9e45bf2a99292e14ec96f8d6d22e28100d848eeb27af5e048",
+      "changes": "Adjusted animated head, hand, hip and leg transforms for adult proportions. Retained original skin and four animation clips."
     },
     "Knight.glb": {
       "pack": "Adventures",
@@ -63,7 +64,8 @@
           "git_blob": "717b56ca2b5ff5392679774725201ba03a3eefab"
         }
       ],
-      "sha256": "729f15baf755003813c934033f754cb63051b9ad503a34c1000e616f0a3d294e"
+      "sha256": "91177fc7267920ae6e857ed6f971e3a981492b10afd627def37ae94a314582ef",
+      "changes": "Adjusted animated head, hand, hip and leg transforms for adult proportions. Retained original skin and four animation clips."
     },
     "Mage.glb": {
       "pack": "Adventures",
@@ -73,7 +75,8 @@
           "git_blob": "c89f19f6e707f6e07e4632a08876bd6d0172b082"
         }
       ],
-      "sha256": "7ad8f3a7e70aece3bcee970fc8a26202dcd82070929bbb0d2ab7d2942517d8d5"
+      "sha256": "3cd33f65525e07a7b61d3b399430a5a96abc9b4282a0e90c2dc80cbb93360156",
+      "changes": "Adjusted animated head, hand, hip and leg transforms for adult proportions. Retained original skin and four animation clips."
     },
     "Skeleton_Mage.glb": {
       "pack": "Skeletons",
@@ -83,7 +86,8 @@
           "git_blob": "5f85aea26b4f33b88080d6eb57d25d1ae5d84d14"
         }
       ],
-      "sha256": "d716ceed7ec78dab224ebbb79a86b000d54869723fccbe7abcaedbd0eb33f29c"
+      "sha256": "4e62b02c92a2f0c81a2cdb11ebdd76cbf458e3e0f8fa415065cdd06edcc5ef8d",
+      "changes": "Adjusted animated head, hand, hip and leg transforms for adult proportions. Retained original skin and four animation clips."
     },
     "Skeleton_Warrior.glb": {
       "pack": "Skeletons",
@@ -93,7 +97,8 @@
           "git_blob": "769e85c9e4cee8d1bd0952ddb3e9d26293144581"
         }
       ],
-      "sha256": "e29119dc1ec4c14e91e1d374f9b6adffd19f34e225c08fe62b725291032978c0"
+      "sha256": "d54ab3da5d9865c032de14762ca7484799068da5ab4459f5dfefecdbbf690957",
+      "changes": "Adjusted animated head, hand, hip and leg transforms for adult proportions. Retained original skin and four animation clips."
     },
     "building_barracks_blue.glb": {
       "pack": "Medieval",
@@ -107,7 +112,8 @@
           "git_blob": "1346c5db6f8faf3995212bade3c095464ce1503d"
         }
       ],
-      "sha256": "1d6a698c1d8e04bc5fb5a511fbc21fb9207ad99101a439eaa83e953e5964cf00"
+      "sha256": "f8cfe772fa43e22e08d6c903cc5b2d79b51cbda95442732cab4c38b36f49d5d8",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "building_castle_blue.glb": {
       "pack": "Medieval",
@@ -121,7 +127,8 @@
           "git_blob": "b1c22c0fffc91d18d0d198d4d09eb9c0c890bdb9"
         }
       ],
-      "sha256": "0f9f30728fefdad38df1fb47ee271caae207f29215180a5c44f4b15109583635"
+      "sha256": "ce39e3bccc126db901550c694bc2813ecc14e4139e3f3e362b5fa0a7a4af83ef",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "building_tower_A_blue.glb": {
       "pack": "Medieval",
@@ -135,7 +142,8 @@
           "git_blob": "f97ed43cd0aa1527ffda15efa6e0cd03a484ca61"
         }
       ],
-      "sha256": "eab9e0c2bae1fc6105e4bbf8302961784cb8c936f126fe55712686014e960261"
+      "sha256": "c8c4137ddf8260a28eea8f820223f3209435fd3c39d98c88a1b8cfed08f24833",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "hexagons_medieval.png": {
       "pack": "Medieval",
@@ -159,7 +167,8 @@
           "git_blob": "35907b3093e54b6d75a93f47dbb50a853c731b3b"
         }
       ],
-      "sha256": "10bf619401d0013ce065b1f5d0de6f08b7d6b63b356603d7107a1566cdeb22bb"
+      "sha256": "9e612542e5f2740e4187435816991b3c2b98be8be41d4fa0835d001c37358972",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "building_tower_A_red.glb": {
       "pack": "Medieval",
@@ -173,7 +182,8 @@
           "git_blob": "664d25e07fb02dff45abb426ad540fd94d13d8e7"
         }
       ],
-      "sha256": "555a44c22e1725fb0257e3a42a5e3edfa27780601035482c8ffcf7bf19a5b7bc"
+      "sha256": "c1618cfe4cc7f0c2e7514277a295071298eedeb82971f85c05c3c3a3282b70df",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "mountain_A_grass_trees.glb": {
       "pack": "Medieval",
@@ -232,8 +242,8 @@
       "sha256": "6b824dc3e4a9f7da33291abd606519f00e729d3c05e9b6e38fe5ff19f3eb4b6b"
     },
     "ridge.glb": {
-      "origin": "Generated for Ironwood from a procedural mesh with seed 47. No external source assets.",
-      "sha256": "9fa07eec31122c8c64bd291830bdc6fc8a3d39e33ace15f5750f467e7fb4615f"
+      "origin": "Procedural terrain with relief, contact shading and UVs for ground.png. Seed 47.",
+      "sha256": "032a703e3739a3b697cb52c709d7443dd050f7fe0b4ac6dd8349ba8c484d3581"
     },
     "building_home_A_blue.glb": {
       "pack": "Medieval",
@@ -247,7 +257,8 @@
           "git_blob": "e39e8b69221983fa326441b148cfe06318aa6720"
         }
       ],
-      "sha256": "0640b971461a3eb566fd0b5eba5aaca753cd9333ad7d0c682e95c1d15b281cf4"
+      "sha256": "d9d8585ec1f9bc90c21fe01b80221bbaa6f49aafbe07be137c6160dc95d4cdda",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "building_blacksmith_blue.glb": {
       "pack": "Medieval",
@@ -261,7 +272,8 @@
           "git_blob": "d2b30606ea933e0afeb5bc7cb707dcd7e1cc2c8e"
         }
       ],
-      "sha256": "94cf491cd8a4158c27c9cbb0c6018e63bdd503087a3e35a88156bef6bff69caa"
+      "sha256": "a74476389ad80f00ef70af52bf7f2b8ff2489033772bd27aad51d4e7b418c761",
+      "changes": "Repacked geometry with weathering and contact shading in vertex colors. Original atlas retained."
     },
     "orders.svg": {
       "origin": "Original vector command and resource icons drawn for Ironwood. No external source assets.",
@@ -270,6 +282,46 @@
     "starfall.svg": {
       "origin": "Original geometric area effect for the Ironwood hero. No external source assets.",
       "sha256": "ecf03e0be096e3ea02c0546c4d2511a882acafa57e1a57f2cfc3df89e628adef"
+    },
+    "portraits.png": {
+      "origin": "Original four by two portrait atlas of the four unit roles and four structures.",
+      "generator": "OpenAI ImageGen",
+      "prompt": "ART.md#portraitspng",
+      "sha256": "adfa694e3850ae8f80be4cf20776b9f0615ae86b142f05810b5358ccb15e0de5"
+    },
+    "commands.png": {
+      "origin": "Original four by four atlas of fourteen action icons and two resource icons.",
+      "generator": "OpenAI ImageGen",
+      "prompt": "ART.md#commandspng",
+      "sha256": "80b1344e35ec4ee88b307e7064b0651a8ba3575e0ae662b0220e440b3fdadf9a"
+    },
+    "iron.png": {
+      "origin": "Original engraved surface used for the top and bottom interface panels.",
+      "generator": "OpenAI ImageGen",
+      "prompt": "ART.md#ironpng",
+      "sha256": "97ccdc7b0c507f21160a950ecd42de1d484b99c5034c58927a6b04cb0ea64cf1"
+    },
+    "ground.png": {
+      "origin": "Original top-down meadow and cobblestone surface, mapped onto ridge.glb.",
+      "generator": "OpenAI ImageGen",
+      "prompt": "ART.md#groundpng",
+      "sha256": "b7b3fb961f62d27fb29048d967dee6bce3371859506c7e9d37420abf97193e8a"
+    },
+    "pine.glb": {
+      "origin": "Procedural pine with radial branch whorls and a tapered trunk. Seed 913.",
+      "sha256": "68008c6552b2351fe51a7575e633f7cccdd419f1bfeb13b6ff43dac2c14daf27"
+    },
+    "fir.glb": {
+      "origin": "Procedural fir with tiered needle clusters. Seed 267.",
+      "sha256": "5ecf0281eb2f770876a4f07d6f1951cb0b52911bfb94aad43256dfd50f44eb47"
+    },
+    "underbrush.glb": {
+      "origin": "Procedural meadow plants and stones. Seed 47.",
+      "sha256": "64d4af98ec804dd1e7d5def36e140b6711cb80a8b12ab1c749406a56eab64bf2"
+    },
+    "chassis.svg": {
+      "origin": "Original vector brass trim, rivets and settings for the Ironwood HUD.",
+      "sha256": "a0b98a44152c9a7a8b0058ab5d6750a0bf5bf7757e029ade1de9e43428fa3516"
     }
   }
 }

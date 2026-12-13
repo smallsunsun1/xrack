@@ -7,6 +7,7 @@ use xrack_mlir::OperationKind;
 use xrack_mlir::{Module, OperationRef};
 
 mod records;
+pub(crate) use records::codec as record_codec;
 
 pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<TokenStream, String> {
     module.verify()?;
@@ -22,16 +23,29 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             output.extend(records::codec(&record)?);
         }
     }
+    let mut accessors = TokenStream::new();
+    for global in module.operations().filter(|op| {
+        op.kind() == OperationKind::Component
+            && op.attribute("exported") == Some("true")
+            && op.attribute("global") == Some("true")
+    }) {
+        let name = global.attr("sym_name")?;
+        let method = crate::global_accessor(name);
+        let ty = ident(name);
+        accessors.extend(quote! {
+            #[allow(non_snake_case)]
+            pub fn #method(&self) -> #ty {
+                self.0.global::<#ty>().unwrap_or_else(|error| {
+                    ::core::panic!("XRack live global {}: {}", #name, error)
+                })
+            }
+        });
+    }
     for component in module.operations().filter(|op| {
         op.kind() == OperationKind::Component && op.attribute("exported") == Some("true")
     }) {
         let name = component.attr("sym_name")?;
-        let interface = public.live_component_json(name)?;
-        if component.attribute("global") == Some("true") {
-            return Err(format!(
-                "live development components do not expose global {name} yet"
-            ));
-        }
+        let is_global = component.attribute("global") == Some("true");
         let rust_name = ident(name);
         let open = if cargo {
             quote!(::xrack_preview::LiveComponent::open_bundled(
@@ -40,7 +54,40 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
         } else {
             quote!(::xrack_preview::open_live(#filename, #name))
         };
-        let mut methods = TokenStream::new();
+        let mut methods = accessors.clone();
+        let (contract, receiver) = if is_global {
+            (
+                quote! {
+                    const GLOBAL_NAME: ::core::option::Option<&'static ::core::primitive::str> =
+                        ::core::option::Option::Some(#name);
+                },
+                quote!(self.0.current()),
+            )
+        } else {
+            let interface = public.live_component_json(name)?;
+            methods.extend(quote! {
+                pub fn try_new() -> ::core::result::Result<Self, ::std::string::String> {
+                    let live: ::xrack_preview::LiveComponent<Self> = (#open)?;
+                    ::core::result::Result::Ok(Self(live))
+                }
+
+                pub fn new() -> Self {
+                    Self::try_new().unwrap_or_else(|error| ::core::panic!("XRack live reload: {}", error))
+                }
+            });
+            output.extend(quote! {
+                impl ::core::default::Default for #rust_name {
+                    fn default() -> Self { Self::new() }
+                }
+            });
+            (
+                quote! {
+                    const HOST_INTERFACE: ::core::option::Option<&'static ::core::primitive::str> =
+                        ::core::option::Option::Some(#interface);
+                },
+                quote!(self.0.component()),
+            )
+        };
         for property in component.children_of(OperationKind::Property) {
             let visibility = property.attr("visibility")?;
             if visibility != "private" {
@@ -57,31 +104,15 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             pub struct #rust_name(::xrack_preview::LiveComponent<Self>);
 
             impl ::xrack_preview::LiveUi for #rust_name {
-                const HOST_INTERFACE: ::core::option::Option<&'static ::core::primitive::str> =
-                    ::core::option::Option::Some(#interface);
+                #contract
 
                 fn from_live(component: ::xrack_preview::LiveComponent<Self>) -> Self {
                     Self(component)
                 }
             }
 
-            impl ::core::default::Default for #rust_name {
-                fn default() -> Self {
-                    Self::new()
-                }
-            }
-
             #[allow(dead_code, clippy::clone_on_copy)]
             impl #rust_name {
-                pub fn try_new() -> ::core::result::Result<Self, ::std::string::String> {
-                    let live: ::xrack_preview::LiveComponent<Self> = (#open)?;
-                    ::core::result::Result::Ok(Self(live))
-                }
-
-                pub fn new() -> Self {
-                    Self::try_new().unwrap_or_else(|error| ::core::panic!("XRack live reload: {}", error))
-                }
-
                 pub fn as_weak(&self) -> ::xrack_runtime::WeakComponent<Self> {
                     self.0.as_weak()
                 }
@@ -93,15 +124,15 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
                 // Resolve the view against the latest instance on every call.
                 // A reload can remove a named stack or change its page list.
                 pub fn stack_snapshot(&self, id: &str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::StackSnapshot>> {
-                    self.__xr_component().current().stack_snapshot(id).ok()
+                    self.0.current().stack_snapshot(id).ok()
                 }
 
                 pub fn navigate_stack(&mut self, id: &str, action: ::xrack_runtime::StackNavigation<'_>) -> bool {
-                    self.__xr_component().current().navigate_stack(id, action).unwrap_or(false)
+                    self.0.current().navigate_stack(id, action).unwrap_or(false)
                 }
 
-                fn __xr_component(&self) -> ::xrack_preview::ReloadableInstance {
-                    self.0.component()
+                fn __xr_component(&self) -> impl ::xrack_runtime::Component {
+                    #receiver
                 }
 
                 #methods
@@ -222,7 +253,7 @@ fn property_methods(property: OperationRef<'_>, writable: bool) -> Result<TokenS
     });
     let mut methods = quote! {
         pub fn #try_get(&self) -> ::core::result::Result<#rust_type, ::std::string::String> {
-            let value = self.__xr_component().current().get_snapshot(#name)
+            let value = self.0.current().get_snapshot(#name)
                 .map_err(|error| error.to_string())?;
             match value {
                 ::xrack_runtime::Value::#variant(value) => ::core::result::Result::Ok(#snapshot),
@@ -241,13 +272,17 @@ fn property_methods(property: OperationRef<'_>, writable: bool) -> Result<TokenS
         let packed = pack_value(&ty, &variant, quote!(value));
         methods.extend(quote! {
             pub fn #set(&mut self, value: #rust_type) {
-                self.__xr_component().current().set(#name, #packed).unwrap();
+                self.0.current().set(#name, #packed).unwrap();
             }
 
-            pub fn #reset(&mut self) {
-                self.__xr_component().current().reset(#name).unwrap();
-            }
         });
+        if property.attribute("mode") != Some("once") {
+            methods.extend(quote! {
+                pub fn #reset(&mut self) {
+                    self.0.current().reset(#name).unwrap();
+                }
+            });
+        }
     }
     if matches!(
         ty,
@@ -298,14 +333,14 @@ fn property_methods(property: OperationRef<'_>, writable: bool) -> Result<TokenS
         };
         methods.extend(quote! {
             pub fn #model(&self) -> ::xrack_runtime::VecModel<#item> {
-                self.__xr_component().current().#access(#name).unwrap()
+                self.0.current().#access(#name).unwrap()
             }
         });
         if writable {
             let bind = format_ident!("bind_model_{name_rust}");
             methods.extend(quote! {
                 pub fn #bind(&mut self, model: ::xrack_runtime::VecModel<#item>) {
-                    self.__xr_component().current().set(#name, #value).unwrap();
+                    self.0.current().set(#name, #value).unwrap();
                 }
             });
         }
@@ -360,7 +395,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
         let event = crate::types::signal_payload(&values);
         return Ok(quote! {
             pub fn #accessor(&self) -> ::xrack_runtime::SignalReceiver<#payload> {
-                self.__xr_component().signal(#name)
+                self.0.current().signal(#name)
                     .unwrap_or_else(|error| ::core::panic!("XRack live signal {}: {}", #name, error))
                     .project(|args| {
                         let [#(#patterns),*] = args.as_slice() else {
@@ -445,7 +480,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
         quote! {
             pub fn #on(&mut self, callback: impl #bound(#(#types),*) -> #returns + 'static) {
                 #bind
-                self.__xr_component().on(#name, ::std::rc::Rc::new(move |arguments| {
+                self.0.on(#name, ::std::rc::Rc::new(move |arguments| {
                     let [#(#patterns),*] = arguments else {
                         return ::core::result::Result::Err(::std::format!("XRack live callback {} received incompatible arguments", #name));
                     };
@@ -460,7 +495,7 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
         pub fn #try_invoke(&mut self #(, #args: #types)*)
             -> ::core::result::Result<#returns, ::std::string::String>
         {
-            let result = self.__xr_component().current()
+            let result = self.0.current()
                 .invoke(#name, &[#(#packed_args),*])
                 .map_err(|error| error.to_string())?;
             #unpack

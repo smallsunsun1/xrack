@@ -1,5 +1,5 @@
 use crate::OperationKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use xrack_syntax::ast::Type;
@@ -9,6 +9,10 @@ use crate::{Module, RecordDeclRef};
 /// Public host-facing declarations shared by the native binding generators.
 /// Include only record and enum declarations reachable from exported members.
 pub fn host_interface(module: &Module) -> Result<Value, String> {
+    Ok(HostInterface::from_module(module)?.schema)
+}
+
+fn describe_module(module: &Module) -> Result<HostInterface, String> {
     let declarations = module
         .operations()
         .filter(|op| op.kind() == OperationKind::RecordDecl)
@@ -16,9 +20,11 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut records = BTreeMap::new();
     let mut components = BTreeMap::new();
+    let mut resets = BTreeMap::<String, BTreeSet<String>>::new();
     for component in module.operations().filter(|op| {
         op.kind() == OperationKind::Component && op.attribute("exported") == Some("true")
     }) {
+        let name = component.attr("sym_name")?;
         let mut properties = BTreeMap::new();
         let mut callbacks = BTreeMap::new();
         let mut signals = BTreeMap::new();
@@ -30,6 +36,12 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                         .ok_or("property value is missing")?
                         .xr_type()?;
                     add_type(&ty, &declarations, &mut records)?;
+                    if child.host_writable() && child.attribute("mode") != Some("once") {
+                        resets
+                            .entry(name.to_owned())
+                            .or_default()
+                            .insert(child.attr("name")?.to_owned());
+                    }
                     properties.insert(
                         child.attr("name")?,
                         json!({
@@ -80,9 +92,12 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
         if !signals.is_empty() {
             entry["signals"] = json!(signals);
         }
-        components.insert(component.attr("sym_name")?, entry);
+        components.insert(name, entry);
     }
-    Ok(json!({"version": 1, "components": components, "records": records}))
+    Ok(HostInterface {
+        schema: json!({"version": 1, "components": components, "records": records}),
+        resets,
+    })
 }
 
 fn add_type<'a>(
@@ -115,47 +130,123 @@ fn add_type<'a>(
 
 /// Owned contract retained after the native MLIR context has been released.
 #[derive(Debug, PartialEq)]
-pub struct HostInterface(Value);
+pub struct HostInterface {
+    schema: Value,
+    // Reset methods are specific to Rust. Keep them out of the portable
+    // ui.json schema consumed by Swift, Kotlin and the other native bindings.
+    resets: BTreeMap<String, BTreeSet<String>>,
+}
 
 impl HostInterface {
     pub fn from_module(module: &Module) -> Result<Self, String> {
-        host_interface(module).map(Self)
+        describe_module(module)
     }
 
     pub fn includes_record(&self, name: &str) -> bool {
-        self.0["records"].get(name).is_some()
+        self.schema["records"].get(name).is_some()
     }
 
-    /// Embed only the selected component and the types it exposes. Otherwise
-    /// each generated facade repeats the schema of every sibling export.
+    pub fn includes_global(&self, name: &str) -> bool {
+        self.schema["components"][name]["global"] == true
+    }
+
+    /// Native hosts address root members by name and exported globals as
+    /// `Global.member`. A qualifier never grants access to a second window,
+    /// an element ID, or a global that is private to an imported module.
+    pub fn member_path<'a>(&self, key: &'a str) -> Result<(Option<&'a str>, &'a str), String> {
+        match key.split_once('.') {
+            Some((owner, member)) if !member.is_empty() && !member.contains('.') => {
+                if !self.includes_global(owner) {
+                    return Err(format!("unknown exported global {owner}"));
+                }
+                Ok((Some(owner), member))
+            }
+            None if !key.is_empty() => Ok((None, key)),
+            _ => Err(format!("invalid XRack member path {key:?}")),
+        }
+    }
+
+    /// The facade exposes every exported global, even if the UI never reads
+    /// it. Other windows and their private payload types stay independent.
     pub fn live_component_json(&self, name: &str) -> Result<String, String> {
-        let component = self.0["components"]
+        let component = self.schema["components"]
             .get(name)
             .ok_or_else(|| format!("missing host component {name}"))?;
-        let records = self.component_records(component);
+        let mut components = BTreeMap::from([(name, component)]);
+        let mut records = self.component_records(component);
+        for (global, declaration) in self.globals() {
+            components.insert(global, declaration);
+            records.extend(self.component_records(declaration));
+        }
+        let resets: BTreeMap<_, _> = components
+            .keys()
+            .filter_map(|name| self.resets.get(*name).map(|properties| (*name, properties)))
+            .collect();
         Ok(json!({
-            "version": self.0["version"],
-            "components": { (name): component },
+            "version": self.schema["version"],
+            "components": components,
             "records": records,
+            "resets": resets,
         })
         .to_string())
     }
 
+    fn globals(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.schema["components"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, declaration)| declaration["global"] == true)
+            .map(|(name, declaration)| (name.as_str(), declaration))
+    }
+
+    /// Check the generated root and its compiled global accessors before
+    /// opening the first generation or publishing a replacement.
+    pub fn check_live_tree(&self, other: &Self, name: &str) -> Result<(), String> {
+        self.check_live_component(other, name)?;
+        for (global, _) in self.globals() {
+            self.check_live_component(other, global)?;
+        }
+        for (owner, properties) in &self.resets {
+            if let Some(property) = properties.iter().find(|property| {
+                !other
+                    .resets
+                    .get(owner)
+                    .is_some_and(|next| next.contains(*property))
+            }) {
+                return Err(format!(
+                    "public interface of {owner} changed (property {property} no longer supports reset). Rebuild the application."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Read the contract embedded in a generated Rust host once per instance.
     pub fn from_json(source: &str) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(source).map_err(|error| error.to_string())?;
+        let mut value: Value = serde_json::from_str(source).map_err(|error| error.to_string())?;
         if value["version"] != 1
             || !value["components"].is_object()
             || !value["records"].is_object()
         {
             return Err("unsupported XRack host interface".into());
         }
-        Ok(Self(value))
+        let resets = value
+            .as_object_mut()
+            .and_then(|fields| fields.remove("resets"))
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+        Ok(Self {
+            schema: value,
+            resets,
+        })
     }
 
     pub fn check(&self, expected: &str) -> Result<(), String> {
         let expected: Value = serde_json::from_str(expected).map_err(|error| error.to_string())?;
-        if self.0 != expected {
+        if self.schema != expected {
             return Err("public interface differs from the generated host interface".into());
         }
         Ok(())
@@ -170,7 +261,9 @@ impl HostInterface {
     ) -> Result<Value, String> {
         let mut properties = BTreeMap::new();
         for name in names {
-            let property = &self.0["components"][component]["properties"][name];
+            let (owner, member) = self.member_path(name)?;
+            let property =
+                &self.schema["components"][owner.unwrap_or(component)]["properties"][member];
             if property["writable"] != true {
                 return Err(format!("XRack property {name} is missing or read-only"));
             }
@@ -183,16 +276,17 @@ impl HostInterface {
     /// Only compare schemas reachable from this component. Independent UI
     /// exports in the same module can evolve during a live editing session.
     pub fn compatible_component(&self, other: &Self, name: &str) -> bool {
-        let component = &self.0["components"][name];
-        component == &other.0["components"][name] && self.check_live_component(other, name).is_ok()
+        let component = &self.schema["components"][name];
+        component == &other.schema["components"][name]
+            && self.check_live_component(other, name).is_ok()
     }
 
     /// A compiled Rust host can keep using its original accessors while the
     /// UI experiments with additional properties. Callbacks and signals are
     /// exact because the application may need to provide a handler or slot.
     pub fn check_live_component(&self, other: &Self, name: &str) -> Result<(), String> {
-        let component = &self.0["components"][name];
-        let candidate = &other.0["components"][name];
+        let component = &self.schema["components"][name];
+        let candidate = &other.schema["components"][name];
         let changed = |detail: String| {
             format!("public interface of {name} changed ({detail}). Rebuild the application.")
         };
@@ -228,7 +322,7 @@ impl HostInterface {
             }
         }
         for (record, schema) in self.component_records(component) {
-            if schema != &other.0["records"][record] {
+            if schema != &other.schema["records"][record] {
                 return Err(changed(format!("record or enum {record} changed")));
             }
         }
@@ -261,13 +355,13 @@ impl HostInterface {
     /// Check values carried between two runtime generations. A temporary
     /// property can outlive a change only if its whole payload still matches.
     pub fn compatible_property(&self, other: &Self, component: &str, name: &str) -> bool {
-        let property = &self.0["components"][component]["properties"][name];
+        let property = &self.schema["components"][component]["properties"][name];
         property["writable"] == true
-            && property == &other.0["components"][component]["properties"][name]
+            && property == &other.schema["components"][component]["properties"][name]
             && self
                 .reachable_records(vec![&property["type"]])
                 .into_iter()
-                .all(|(name, schema)| schema == &other.0["records"][name])
+                .all(|(name, schema)| schema == &other.schema["records"][name])
     }
 
     fn reachable_records<'a>(
@@ -278,7 +372,7 @@ impl HostInterface {
         while let Some(ty) = pending.pop() {
             let Some(ty) = ty.as_str() else { continue };
             let record = ty.trim_start_matches('[').trim_end_matches(']');
-            let schema = &self.0["records"][record];
+            let schema = &self.schema["records"][record];
             if schema.is_null() || records.insert(record, schema).is_some() {
                 continue;
             }

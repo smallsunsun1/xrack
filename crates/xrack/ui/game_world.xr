@@ -1,20 +1,14 @@
-import { GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnHandle, GameSpawnSlot } from "spawn_pool.xr";
+import { GameSpawnPose, GameSpawnHandle, GameSpawnSlot } from "spawn_pool.xr";
 
-// The first part is the root. Other parts can name any acyclic parent in the same prefab.
-// IDs belong to the whole world, while part names belong to one prefab.
+// Typed declarations and event delivery for xrack_runtime::world.
 export enum WorldLifetime { World, Room, Visit }
 export struct PrefabPart { id: string, parent: string, kind: string, offset: GameSpawnPose, value: int }
 export struct GamePrefab { id: string, parts: [PrefabPart] }
 export struct WorldPlacement { id: string, prefab: string, room: string, lifetime: WorldLifetime, pose: GameSpawnPose }
-// One optional transform per placement. Euler angles are in degrees.
 export struct WorldTransform { id: string, rotation: vector3d, scale: vector3d }
-// Absolute edits are guarded by the current root ticket. A child resolves
-// to its placement root when edit-of is called.
 export struct WorldEdit {
     index: int, ticket: int, center: point2d, position: point3d, rotation: vector3d, scale: vector3d,
 }
-// A part owns one body. Its primitives share a filter and a lifetime.
-// Sizes are full extents, including both hemispheres of a capsule.
 export enum WorldShapeKind { Box, Sphere, Capsule }
 export struct WorldShape {
     kind: WorldShapeKind, map-offset: vector2d, map-size: vector2d, offset: vector3d, size: vector3d,
@@ -28,14 +22,6 @@ export struct WorldVolume {
     position: point3d, orientation: quaternion3d, size: vector3d,
 }
 export struct WorldOverlap { sensor: GameSpawnHandle, body: GameSpawnHandle }
-
-struct WorldPrimitive { shape: string, position: point3d, size: vector3d }
-struct WorldBody {
-    id: string, body-kind: string, position: point3d, orientation: quaternion3d,
-    collision-layer: int, collision-mask: int, shapes: [WorldPrimitive],
-}
-// Dynamic roots are expressed in scene units. Planar mode locks translation
-// along Z and spins only about Z. The map follows the same simulation.
 export enum WorldBodyMode { Fixed, Planar, Spatial }
 export struct WorldRigidBody {
     id: string, mode: WorldBodyMode, mass: float, gravity-scale: float,
@@ -48,19 +34,11 @@ export struct WorldMotion {
     position: point3d, orientation: quaternion3d, velocity: vector3d,
     angular-velocity: vector3d, sleeping: bool, mass: float,
 }
-// Contacts refer to live owners. The solver's body IDs never leave WorldDynamics.
 export struct WorldContactPoint { position: point3d, normal: vector3d, impulse: vector3d, normal-impulse: float }
 export struct WorldContact {
     key: string, body: GameSpawnHandle, other: GameSpawnHandle, touching: bool,
     points: [WorldContactPoint], normal-impulse: float,
 }
-struct WorldEndpoint { position: point3d, orientation: quaternion3d, rotation: vector3d, scale: vector3d }
-struct WorldContactPose { first: WorldEndpoint, second: WorldEndpoint }
-struct WorldContactOwner {key:string, native:int, handle:GameSpawnHandle, fixed:bool}
-struct WorldPeer {key:string,touching:bool}
-
-// Local rigid-body frames, in scene units and XYZ degrees. A hinge
-// rotates about frame X. A slider travels along it.
 export enum WorldJointKind { Fixed, Spherical, Revolute, Prismatic, Distance }
 export struct WorldJoint {
     id: string, kind: WorldJointKind, first: string, second: string,
@@ -74,371 +52,6 @@ export struct WorldJointState {
     first-anchor: point3d, second-anchor: point3d, axis: vector3d, position: float,
     min: float, max: float, linear-impulse: float, angular-impulse: float, motor: bool, target: float,
 }
-
-struct WorldLink {
-    name: string, joint: WorldJoint, motor: WorldJointMotor, first: int, second: int,
-}
-struct WorldMountedJoint { id: string, link: WorldLink, first: GameSpawnHandle, second: GameSpawnHandle, target: float }
-struct WorldJointSpec {
-    id: string, joint-kind: string, first: string, second: string,
-    first-anchor: point3d, second-anchor: point3d,
-    first-rotation: vector3d, second-rotation: vector3d, min: float, max: float,
-}
-
-
-struct WorldRigidSpec {
-    id: string, body-kind: string, position: point3d, orientation: quaternion3d,
-    collision-layer: int, collision-mask: int, shapes: [WorldPrimitive],
-    mass: float, friction: float, restitution: float, linear-axis-lock: int, angular-axis-lock: int,
-}
-struct WorldDrive { handle: GameSpawnHandle, profile: WorldRigidBody, spec: WorldRigidSpec }
-struct WorldRollback {
-    body: int, position: point3d, orientation: quaternion3d, velocity: vector3d, angular-velocity: vector3d,
-}
-
-// Private to one mounted GameWorld. Never place a Rapier ID in a checkpoint.
-component WorldDynamics inherits Object {
-    private property <physicsworld3d> sim;
-    private property <bool> initialized;
-    in property <float> prediction;
-    in property <bool> reporting;
-    private property <bool> configured;
-    private property <[WorldContactOwner]> owners;
-    private property <WorldContactOwner> absent;
-    private property <[WorldDrive]> drives;
-    private property <WorldMotion> missing;
-    private property <WorldSavedMotion> blank;
-    out property <[WorldMotion]> motions;
-
-    private pure function key(h: GameSpawnHandle) -> string { Strings.format("{}:{}",h.slot,h.ticket) }
-    public pure function motion(h: GameSpawnHandle) -> WorldMotion {
-        for item in root.motions {
-            if item.handle.slot == h.slot && item.handle.ticket == h.ticket { return item; }
-        }
-        root.missing
-    }
-    private pure function body(h: GameSpawnHandle) -> int {
-        root.initialized && h.ticket > 0 ? Physics3D.body-by-id(root.sim,root.key(h),"world") : 0
-    }
-    private pure function read() -> [WorldMotion] {
-        let mut next: [WorldMotion] = [];
-        for drive in root.drives {
-            let h = drive.handle;
-            let body = root.body(h);
-            let profile = drive.profile;
-            Model.append(next,WorldMotion {
-                id:profile.id, handle:h, mode:profile.mode,
-                position:Physics3D.position(root.sim,body), orientation:Physics3D.orientation(root.sim,body),
-                velocity:Physics3D.velocity(root.sim,body), angular-velocity:Physics3D.angular-velocity(root.sim,body),
-                sleeping:Physics3D.is-sleeping(root.sim,body),
-                mass:profile.mode == WorldBodyMode::Fixed ? 0 : Physics3D.mass(root.sim,body),
-            });
-        }
-        next
-    }
-    private function configure(owners: [WorldContactOwner]) -> bool {
-        for owner in owners {
-            let receive = root.reporting && !owner.fixed;
-            if !Physics3D.set-contact-reports(root.sim,owner.native,root.reporting,receive)
-                || (!owner.fixed && !Physics3D.set-contact-events(root.sim,owner.native,receive)) { return false; }
-        }
-        root.configured = root.reporting;
-        true
-    }
-
-    // Read the solver only after the corresponding root edit succeeded.
-    // Report each pair once. The dynamic body receives the normal. When both
-    // bodies are dynamic the older live ticket is the receiver.
-    public pure function sample() -> [WorldContact] {
-        let mut result: [WorldContact] = [];
-        if !root.reporting { return result; }
-        for owner in root.owners {
-            if owner.fixed { continue; }
-            let receiver = owner.native;
-            let points = Physics3D.contacts(root.sim,receiver);
-            let mut peers: [WorldPeer] = [];
-            for other in Physics3D.contact-bodies(root.sim,receiver) {
-                Model.append(peers,WorldPeer {key:Strings.format("{}",other),touching:true});
-            }
-            // CCD can resolve an impact before the end of the step. Preserve
-            // these impulses without inventing a persistent touching pair.
-            for point in points {
-                let key = Strings.format("{}",point.body);
-                if Model.index-of(peers,"key",key) < 0 {
-                    Model.append(peers,WorldPeer {key:key,touching:false});
-                }
-            }
-            for peer in peers {
-                let at = Model.index-of(root.owners,"key",peer.key);
-                if at < 0 { continue; }
-                let other = Model.at(root.owners,at,root.absent);
-                if !other.fixed && owner.handle.ticket >= other.handle.ticket { continue; }
-                let mut samples: [WorldContactPoint] = [];
-                let mut total = 0.0;
-                for point in points {
-                    if point.body != other.native { continue; }
-                    total += point.normal-impulse;
-                    Model.append(samples,WorldContactPoint {position:point.position,normal:point.normal,
-                        impulse:point.impulse,normal-impulse:point.normal-impulse});
-                }
-                Model.append(result,WorldContact {
-                    key:Strings.format("{}:{}",owner.handle.ticket,other.handle.ticket),
-                    body:owner.handle,other:other.handle,touching:peer.touching,points:samples,normal-impulse:total,
-                });
-            }
-        }
-        result
-    }
-
-
-    private property <[WorldMountedJoint]> mounted;
-    private property <WorldMountedJoint> missing-link;
-    private property <WorldJointState> no-joint;
-    out property <[WorldJointState]> states;
-
-    private pure function native-joint(name: string) -> int {
-        Physics3D.joint-by-id(root.sim,name,"world")
-    }
-    private pure function spec(item: WorldMountedJoint) -> WorldJointSpec {
-        let j = item.link.joint;
-        let kind = match j.kind {
-            Fixed => "fixed", Spherical => "spherical", Revolute => "revolute",
-            Prismatic => "prismatic", Distance => "distance",
-        };
-        // The physics record ABI uses yaw, pitch, roll.
-        let a = j.first-rotation;
-        let b = j.second-rotation;
-        WorldJointSpec {
-            id:item.link.name,joint-kind:kind,first:root.key(item.first),second:root.key(item.second),
-            first-anchor:j.first-anchor,second-anchor:j.second-anchor,min:j.min,max:j.max,
-            first-rotation:Vector3D.new(a.y,a.x,a.z),second-rotation:Vector3D.new(b.y,b.x,b.z),
-        }
-    }
-    private pure function sample-joints() -> [WorldJointState] {
-        let mut result: [WorldJointState] = [];
-        for item in root.mounted {
-            let j = item.link.joint;
-            let handle = root.native-joint(item.link.name);
-            if !Physics3D.joint-active(root.sim,handle) { continue; }
-            let rotation = Physics3D.orientation(root.sim,root.body(item.first));
-            let axis = Quaternion3D.rotate(Quaternion3D.from-euler(j.first-rotation),Vector3D.new(1,0,0));
-            Model.append(result,WorldJointState {
-                id:j.id,kind:j.kind,first:item.first,second:item.second,
-                first-anchor:Physics3D.joint-anchor(root.sim,handle,0),
-                second-anchor:Physics3D.joint-anchor(root.sim,handle,1),
-                axis:Quaternion3D.rotate(rotation,axis),position:Physics3D.joint-position(root.sim,handle),
-                linear-impulse:Physics3D.joint-linear-impulse(root.sim,handle),
-                angular-impulse:Physics3D.joint-angular-impulse(root.sim,handle),
-                min:j.min,max:j.max,motor:item.link.motor.id != "",target:item.target,
-            });
-        }
-        result
-    }
-    public pure function state(id: string) -> WorldJointState {
-        Model.at(root.states,Model.index-of(root.states,"id",id),root.no-joint)
-    }
-    private function set-drive(item: WorldMountedJoint, target: float) -> bool {
-        let m = item.link.motor;
-        let j = item.link.joint;
-        m.id != "" && target >= j.min && target <= j.max
-            && Physics3D.set-joint-position-motor(root.sim,root.native-joint(item.link.name),target,
-                m.stiffness,m.damping,m.max-force)
-    }
-    public function drive(id: string, target: float) -> bool {
-        let index = Model.index-of(root.mounted,"id",id);
-        let item = Model.at(root.mounted,index,root.missing-link);
-        if index < 0 || !root.set-drive(item,target) { return false; }
-        Model.set(root.mounted,index,WorldMountedJoint {target:target,..item});
-        root.motions = root.read();
-        root.states = root.sample-joints();
-        true
-    }
-
-
-    public function sync(next: [WorldDrive], links: [WorldMountedJoint], gravity: vector3d, saved: [WorldSavedMotion]) -> bool {
-        if !root.initialized {
-            if Model.is-empty(next) { return true; }
-            root.sim = Physics3D.new(gravity,1.0/60);
-            root.initialized = true;
-        }
-        let mut specs: [WorldRigidSpec] = [];
-        let mut previous: [int] = [];
-        for drive in next {
-            Model.append(specs,drive.spec);
-            Model.append(previous,root.body(drive.handle));
-        }
-        let mut joints: [WorldJointSpec] = [];
-        let mut previous-joints: [int] = [];
-        for item in links {
-            Model.append(joints,root.spec(item));
-            Model.append(previous-joints,root.native-joint(item.link.name));
-        }
-        if !Physics3D.sync-owned-scene(root.sim,specs,joints,"world") || !Physics3D.set-gravity(root.sim,gravity) {
-            return false;
-        }
-        let mut owners: [WorldContactOwner] = [];
-        let mut moved: [WorldRollback] = [];
-        for drive[i] in next {
-            let body = root.body(drive.handle);
-            if body == 0 { return false; }
-            let profile = drive.profile;
-            Model.append(owners,WorldContactOwner {key:Strings.format("{}",body),native:body,
-                handle:drive.handle,fixed:profile.mode == WorldBodyMode::Fixed});
-            if profile.mode == WorldBodyMode::Fixed { continue; }
-            if !Physics3D.set-soft-ccd(root.sim,body,root.prediction) { return false; }
-            let old = root.motion(drive.handle);
-            // Reusing the original declaration after a simulation step may
-            // still mean an explicit teleport back to that starting pose.
-            if body == Model.at(previous,i,0) {
-                if old.position != drive.spec.position || old.orientation != drive.spec.orientation {
-                    Model.append(moved,WorldRollback {body:body,position:drive.spec.position,
-                        orientation:drive.spec.orientation,velocity:old.velocity,angular-velocity:old.angular-velocity});
-                }
-                continue;
-            }
-            let checkpoint = Model.at(saved,Model.index-of(saved,"id",profile.id),root.blank);
-            let v = checkpoint.id != "" ? checkpoint.velocity : old.handle.ticket > 0 ? old.velocity : profile.velocity;
-            let w = checkpoint.id != "" ? checkpoint.angular-velocity : old.handle.ticket > 0 ? old.angular-velocity : profile.angular-velocity;
-            if !Physics3D.set-gravity-scale(root.sim,body,profile.gravity-scale)
-                || !Physics3D.set-linear-velocity(root.sim,body,v)
-                || !Physics3D.set-angular-velocity(root.sim,body,w) { return false; }
-        }
-        if !Model.is-empty(moved) && !Physics3D.restore-motion(root.sim,moved) { return false; }
-        for item[i] in links {
-            let native = root.native-joint(item.link.name);
-            if native <= 0 || (item.link.motor.id != "" && native != Model.at(previous-joints,i,0)
-                && !root.set-drive(item,item.target)) { return false; }
-        }
-        if !root.configure(owners) { return false; }
-        root.mounted = links;
-        root.owners = owners;
-        root.drives = next;
-        root.motions = root.read();
-        root.states = root.sample-joints();
-        true
-    }
-    public function impulse(h: GameSpawnHandle, amount: vector3d) -> bool {
-        let motion = root.motion(h);
-        if motion.handle.ticket == 0 || motion.mode == WorldBodyMode::Fixed
-            || (motion.mode == WorldBodyMode::Planar && amount.z != 0)
-            || !Physics3D.apply-impulse(root.sim,root.body(h),amount) { return false; }
-        root.motions = root.read();
-        root.states = root.sample-joints();
-        true
-    }
-    public function advance() -> bool {
-        if !root.initialized || Model.is-empty(root.drives)
-            || (root.configured != root.reporting && !root.configure(root.owners)) || !Physics3D.step(root.sim) { return false; }
-        root.motions = root.read();
-        root.states = root.sample-joints();
-        true
-    }
-    public function rollback(before: [WorldMotion]) {
-        let mut poses: [WorldRollback] = [];
-        for m in before {
-            if m.mode == WorldBodyMode::Fixed { continue; }
-            Model.append(poses,WorldRollback { body:root.body(m.handle),position:m.position,orientation:m.orientation,
-                velocity:m.velocity,angular-velocity:m.angular-velocity });
-        }
-        Physics3D.restore-motion(root.sim,poses);
-        root.motions = root.read();
-        root.states = root.sample-joints();
-    }
-}
-
-
-struct WorldTarget { key: string, index: int, handle: GameSpawnHandle }
-struct WorldHit { index: int, key: int, pair: WorldOverlap }
-
-// Keep queries independent of the game's dynamics, gravity and clock.
-// The two instances each own a Rapier world and one synchronization site.
-component WorldProbe inherits Object {
-    private property <physicsworld3d> sim;
-    private property <bool> initialized;
-    private property <WorldTarget> absent;
-    out property <[WorldOverlap]> pairs;
-    private property <[WorldHit]> previous;
-    private property <WorldHit> missing;
-    out property <[WorldOverlap]> arrivals;
-    out property <[WorldOverlap]> departures;
-
-    // Merge in declaration order. A fixed body's Rapier handle can change
-    // when it moves, so identify the pair by its two bindings and tickets.
-    private function transitions(hits: [WorldHit]) {
-        let mut added: [WorldOverlap] = [];
-        let mut lost: [WorldOverlap] = [];
-        let mut a = 0;
-        let mut b = 0;
-        let before = Model.count(root.previous);
-        let after = Model.count(hits);
-        for _ in before + after {
-            if a == before && b == after { break; }
-            let old = Model.at(root.previous,a,root.missing);
-            let now = Model.at(hits,b,root.missing);
-            if b == after || (a < before && (old.index < now.index
-                || (old.index == now.index && old.key < now.key))) {
-                Model.append(lost,old.pair);
-                a += 1;
-            } else if a == before || now.index < old.index || now.key < old.key {
-                Model.append(added,now.pair);
-                b += 1;
-            } else {
-                if old.pair.sensor.ticket != now.pair.sensor.ticket || old.pair.body.ticket != now.pair.body.ticket
-                    || old.pair.sensor.slot != now.pair.sensor.slot || old.pair.body.slot != now.pair.body.slot {
-                    Model.append(lost,old.pair);
-                    Model.append(added,now.pair);
-                }
-                a += 1;
-                b += 1;
-            }
-        }
-        root.previous = hits;
-        root.arrivals = added;
-        root.departures = lost;
-    }
-
-    private pure function key(h: GameSpawnHandle) -> string { Strings.format("{}:{}", h.slot, h.ticket) }
-    public function sync(volumes: [WorldVolume], bodies: [WorldBody]) -> bool {
-        if !root.initialized {
-            if Model.is-empty(volumes) { return true; }
-            root.sim = Physics3D.new(Vector3D.new(0,0,0), 1.0/60);
-            root.initialized = true;
-        }
-        if !Physics3D.sync-owned-bodies(root.sim, bodies, "volumes") || !Physics3D.step(root.sim) {
-            root.pairs = [];
-            return false;
-        }
-        let mut targets: [WorldTarget] = [];
-        for v in volumes {
-            if v.piece == 0 && !v.sensor {
-                let key = Physics3D.body-by-id(root.sim, root.key(v.handle), "volumes");
-                Model.append(targets, WorldTarget {key:Strings.format("{}",key), index:v.index, handle:v.handle});
-            }
-        }
-        let mut result: [WorldOverlap] = [];
-        let mut hits: [WorldHit] = [];
-        for v in volumes {
-            if v.piece != 0 || !v.sensor { continue; }
-            let key = Physics3D.body-by-id(root.sim, root.key(v.handle), "volumes");
-            let mut occupants: [WorldTarget] = [];
-            for hit in Physics3D.trigger-bodies(root.sim, key) {
-                let i = Model.index-of(targets, "key", Strings.format("{}",hit));
-                if i >= 0 {
-                    Model.append(occupants,Model.at(targets,i,root.absent));
-                }
-            }
-            for target in Model.sort-by(occupants,"index",false) {
-                let pair = WorldOverlap {sensor:v.handle, body:target.handle};
-                Model.append(result, pair);
-                Model.append(hits, WorldHit {index:v.index, key:target.index, pair:pair});
-            }
-        }
-        root.transitions(hits);
-        root.pairs = result;
-        true
-    }
-}
-
 export struct WorldEntity { id: string, part: string, kind: string, index: int, handle: GameSpawnHandle }
 export struct WorldItem {
     id: string, prefab: string, part: string, kind: string, parent: int,
@@ -451,8 +64,30 @@ export struct WorldSnapshot {
     targets: [WorldMotorTarget],
 }
 export enum WorldStatus { Ready, InvalidRoom, InvalidPrefab, InvalidPlacement, InvalidPose, Capacity, InvalidSnapshot, InvalidCollider, InvalidBody, InvalidJoint }
-struct WorldBinding { index: int, spec: WorldCollider, rigid: bool, profile: WorldRigidBody }
-struct WorldPlan { status: WorldStatus, items: [WorldItem], bindings: [WorldBinding], links: [WorldLink] }
+struct WorldConfig {
+    world-id: string, rooms: [string], prefabs: [GamePrefab], placements: [WorldPlacement],
+    transforms: [WorldTransform], capacity: int, colliders: [WorldCollider], rigid-bodies: [WorldRigidBody],
+    joints: [WorldJoint], motors: [WorldJointMotor], gravity: vector3d, contact-prediction: float, report-contacts: bool,
+}
+enum WorldOp { Start, Enter, Instantiate, Respawn, Remove, Carry, Park, SetData, SetValue, Move, Transform, Edit, Reparent, Restore, Drive, Impulse, Advance, Finish, Relative, CanReparent }
+struct WorldRequest {
+    op: WorldOp, name: string, placement: WorldPlacement, saved: WorldSnapshot, edits: [WorldEdit],
+    handle: GameSpawnHandle, owner: GameSpawnHandle, keep: bool, data: [string], value: int,
+    pose: GameSpawnPose, vector: vector3d, scale: vector3d, target: float,
+}
+struct WorldEvents {
+    exited: [WorldEntity], entered: [WorldEntity], changed: bool,
+    lost-map: [WorldOverlap], lost-scene: [WorldOverlap], new-map: [WorldOverlap], new-scene: [WorldOverlap],
+    ended: [WorldContact], started: [WorldContact], solved: [WorldContact],
+}
+struct WorldFrame {
+    snapshot: WorldSnapshot, defaults: [WorldItem], entities: [WorldEntity], slots: [GameSpawnSlot],
+    handles: [GameSpawnHandle], raw: [GameSpawnPose], volumes: [WorldVolume],
+    map-overlaps: [WorldOverlap], scene-overlaps: [WorldOverlap], contacts: [WorldContact],
+    motions: [WorldMotion], joint-states: [WorldJointState], events: WorldEvents,
+    visit: int, revision: int, ticket: int, status: WorldStatus, ok: bool, result: GameSpawnHandle,
+    relative: GameSpawnPose, pending: [WorldEdit],
+}
 
 // Each basis vector is the displacement on the 2D map for one world unit.
 // For a top-down XZ level set y-axis to zero and give z-axis a vertical step.
@@ -491,226 +126,97 @@ export component GameWorld inherits Rectangle {
     in property <[WorldRigidBody]> rigid-bodies;
     in property <[WorldJoint]> joints;
     in property <[WorldJointMotor]> motors;
-    out property <[WorldJointState]> joint-states <- dynamics.states;
     in property <vector3d> gravity: Vector3D.new(0,-9.81,0);
     pure callback map-motion(delta: vector3d) -> vector2d => { Vector2D.new(delta.x*100px,-delta.y*100px) }
-    out property <[WorldMotion]> motions <- dynamics.motions;
-    out property <bool> physics-ready: true;
-    private property <bool> simulating;
-    private property <[WorldSavedMotion]> restoring-motion;
-    private property <WorldRigidBody> no-body;
     in property <float> contact-prediction: 0.1;
     in property <bool> report-contacts: true;
-    out property <[WorldContact]> contacts;
-    private property <WorldContact> no-contact;
-    private property <[WorldContactPose]> contact-poses;
-    private property <WorldContactPose> no-poses;
     signal contact-changed(pair: WorldContact, entering: bool);
     signal contact-solved(pair: WorldContact);
-    dynamics := WorldDynamics { prediction <- root.contact-prediction; reporting <- root.report-contacts; }
-    out property <[WorldVolume]> volumes;
-    out property <bool> collisions-ready: true;
-    out property <[WorldOverlap]> map-overlaps <- planar-probe.pairs;
-    out property <[WorldOverlap]> scene-overlaps <- spatial-probe.pairs;
-    planar-probe := WorldProbe {}
-    spatial-probe := WorldProbe {}
-
-    out property <string> room;
-    out property <int> visit;
-    // Changes once per committed world mutation, independently of room visits.
-    out property <int> revision;
-    out property <WorldStatus> status;
-    out property <bool> busy;
-    out property <[WorldEntity]> entities;
-    out property <[GameSpawnSlot]> slots <- root.spatial-slots();
-    out property <int> count <- Model.count(root.entities);
-    // Dense part indices survive unloading. The live handle table is derived
-    // from the mounted rows and becomes dirty only when membership changes.
-    out property <int> part-count <- Model.count(root.items);
-    private property <[GameSpawnHandle]> live-handles <- root.handles-by-index();
-    private property <[int]> live-indices <- root.indices-by-slot();
     signal exited(entity: WorldEntity);
     signal entered(entity: WorldEntity);
     signal changed(previous: string, current: string);
     signal overlap-changed(pair: WorldOverlap, planar: bool, entering: bool);
     signal reparented(child: GameSpawnHandle, previous: GameSpawnHandle, current: GameSpawnHandle);
 
-    private property <[WorldItem]> items;
-    private property <[WorldItem]> defaults;
-    private property <[WorldBinding]> bindings;
-    private property <[WorldPlacement]> spawned;
+    private property <physicsworld3d> sim: Physics3D.new(Vector3D.new(0,0,0), 1.0 / 60);
+    private property <WorldFrame> frame;
+    private property <WorldRequest> blank;
+    private property <WorldConfig> definition <- WorldConfig {
+        world-id: root.world-id, rooms: root.rooms, prefabs: root.prefabs, placements: root.placements,
+        transforms: root.transforms, capacity: root.capacity, colliders: root.colliders, rigid-bodies: root.rigid-bodies,
+        joints: root.joints, motors: root.motors, gravity: root.gravity, contact-prediction: root.contact-prediction,
+        report-contacts: root.report-contacts,
+    };
+    out property <string> room <- root.frame.snapshot.room;
+    out property <int> visit <- root.frame.visit;
+    out property <int> revision <- root.frame.revision;
+    out property <WorldStatus> status;
+    out property <bool> busy;
+    out property <[WorldEntity]> entities;
+    out property <[GameSpawnSlot]> slots <- root.frame.slots;
+    out property <int> count <- Model.count(root.entities);
+    out property <int> part-count <- Model.count(root.frame.snapshot.items);
+    out property <[WorldJointState]> joint-states <- root.frame.joint-states;
+    out property <[WorldMotion]> motions <- root.frame.motions;
+    out property <[WorldVolume]> volumes <- root.frame.volumes;
+    out property <[WorldContact]> contacts <- root.frame.contacts;
+    out property <[WorldOverlap]> map-overlaps <- root.frame.map-overlaps;
+    out property <[WorldOverlap]> scene-overlaps <- root.frame.scene-overlaps;
+    out property <bool> physics-ready: true;
+    out property <bool> collisions-ready: true;
+
     private property <WorldItem> missing;
+    private property <WorldMotion> no-motion;
+    private property <WorldJointState> no-joint;
+    private property <WorldContact> no-contact;
+    private property <GameSpawnSlot> vacant;
+    private property <GameSpawnPose> no-pose;
+    private property <GameSpawnHandle> invalid: GameSpawnHandle { slot: -1, ticket: 0 };
     private property <WorldTransform> identity: WorldTransform {
         id: "", rotation: Vector3D.new(0,0,0), scale: Vector3D.new(1,1,1),
     };
-    private property <GamePrefab> no-prefab;
-    private property <WorldEntity> absent;
-    private property <GameSpawnPose> blank;
-    private property <GameSpawnHandle> invalid: GameSpawnHandle { slot: -1, ticket: 0 };
 
-    pool := GameSpawnPool {}
+    public pure function snapshot() -> WorldSnapshot { root.frame.snapshot }
+    public pure function removed(id: string) -> bool {
+        let item = root.part-at(Model.index-of(root.frame.snapshot.items, "id", id));
+        item.removed
+    }
+    public pure function part-at(index: int) -> WorldItem { Model.at(root.frame.snapshot.items, index, root.missing) }
+    public pure function handle-at(index: int) -> GameSpawnHandle { Model.at(root.frame.handles, index, root.invalid) }
+    public pure function index(handle: GameSpawnHandle) -> int {
+        for entity in root.entities { if root.same-handle(handle,entity.handle) { return entity.index; } }
+        -1
+    }
+    public pure function parent-of(handle: GameSpawnHandle) -> GameSpawnHandle {
+        if !root.alive(handle) { return root.invalid; }
+        let item = root.get(handle);
+        root.handle-at(item.parent)
+    }
+    public pure function spatial(handle: GameSpawnHandle) -> GameSpawnSlot {
+        root.alive(handle) ? Model.at(root.slots,handle.slot,root.vacant) : root.vacant
+    }
+    public pure function motion-of(h: GameSpawnHandle) -> WorldMotion {
+        for motion in root.motions { if root.same-handle(h,motion.handle) {return motion;} }
+        root.no-motion
+    }
+    public pure function joint-of(id: string) -> WorldJointState {
+        Model.at(root.joint-states,Model.index-of(root.joint-states,"id",id),root.no-joint)
+    }
+    public pure function can-reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
+        if root.busy { return false; }
+        let answer = WorldRuntime.query(root.frame, WorldRequest { op: WorldOp::CanReparent, handle: child, owner: owner, ..root.blank });
+        answer.ok
+    }
+    public pure function relative-pose(child: GameSpawnHandle, owner: GameSpawnHandle) -> GameSpawnPose {
+        let answer = WorldRuntime.query(root.frame, WorldRequest { op: WorldOp::Relative, handle: child, owner: owner, ..root.blank });
+        answer.relative
+    }
 
     public pure function has-room(name: string) -> bool {
         if name == "" { return false; }
         let mut count = 0;
         for room in root.rooms { if room == name { count += 1; } }
         count == 1
-    }
-
-    private pure function failed(status: WorldStatus) -> WorldPlan {
-        WorldPlan { status: status, items: [], bindings: [], links: [] }
-    }
-
-    // Follow parent links iteratively. Each index enters and leaves the stack
-    // once. Mount order is independent of declaration order and row identity.
-    private pure function parent-order(parents: [int]) -> [int] {
-        let mut order: [int] = [];
-        let mut marks: [int] = [];
-        let count = Model.count(parents);
-        let mut ordered = true;
-        for parent[i] in parents {
-            if parent >= i || parent < -1 { ordered = false; }
-            Model.append(order, i);
-        }
-        if ordered { return order; }
-        order = [];
-        for _ in count { Model.append(marks, 0); }
-        for i in count {
-            if Model.at(marks, i, 0) == 2 { continue; }
-            let mut path: [int] = [];
-            let mut at = i;
-            for _ in count + 1 {
-                if at == -1 { break; }
-                let mark = Model.at(marks, at, 1);
-                if mark == 1 { return []; }
-                if mark == 2 { break; }
-                Model.set(marks, at, 1);
-                Model.append(path, at);
-                at = Model.at(parents, at, -1);
-            }
-            let size = Model.count(path);
-            for n in size {
-                let index = Model.at(path, size - 1 - n, -1);
-                Model.set(marks, index, 2);
-                Model.append(order, index);
-            }
-        }
-        order
-    }
-
-    private pure function layout(spawned: [WorldPlacement]) -> WorldPlan {
-        if root.world-id == "" || Model.is-empty(root.rooms) { return root.failed(WorldStatus::InvalidRoom); }
-        for name in root.rooms {
-            if !root.has-room(name) { return root.failed(WorldStatus::InvalidRoom); }
-        }
-        for prefab[i] in root.prefabs {
-            if prefab.id == "" || Model.index-of(root.prefabs, "id", prefab.id) != i || Model.is-empty(prefab.parts) {
-                return root.failed(WorldStatus::InvalidPrefab);
-            }
-            let mut parents: [int] = [];
-            for part[j] in prefab.parts {
-                let parent = Model.index-of(prefab.parts, "id", part.parent);
-                if part.id == "" || part.kind == "" || Model.index-of(prefab.parts, "id", part.id) != j
-                    || (j == 0 && part.parent != "") || (j != 0 && (parent < 0 || parent == j)) {
-                    return root.failed(WorldStatus::InvalidPrefab);
-                }
-                if !pool.valid-pose(part.offset) { return root.failed(WorldStatus::InvalidPose); }
-                Model.append(parents, parent);
-            }
-            if Model.count(root.parent-order(parents)) != Model.count(parents) {
-                return root.failed(WorldStatus::InvalidPrefab);
-            }
-        }
-        let mut items: [WorldItem] = [];
-        let mut first = 0;
-        let mut all: [WorldPlacement] = [];
-        for entry in root.placements { Model.append(all, entry); }
-        for entry in spawned { Model.append(all, entry); }
-        for transform[i] in root.transforms {
-            if Model.index-of(root.transforms, "id", transform.id) != i
-                || Model.index-of(root.placements, "id", transform.id) < 0 { return root.failed(WorldStatus::InvalidPlacement); }
-            if !root.valid-transform(transform.rotation, transform.scale) { return root.failed(WorldStatus::InvalidPose); }
-        }
-        for placement[i] in all {
-            let prefab = Model.at(root.prefabs, Model.index-of(root.prefabs, "id", placement.prefab), root.no-prefab);
-            if placement.id == "" || Model.index-of(all, "id", placement.id) != i
-                || prefab.id == "" || (placement.lifetime == WorldLifetime::World ? placement.room != "" : !root.has-room(placement.room)) {
-                return root.failed(WorldStatus::InvalidPlacement);
-            }
-            let transform = Model.at(root.transforms, Model.index-of(root.transforms, "id", placement.id), root.identity);
-            for part[j] in prefab.parts {
-                let owner = j == 0 ? -1 : first + Model.index-of(prefab.parts, "id", part.parent);
-                let pose = j == 0 ? pool.compose(placement.pose, part.offset) : part.offset;
-                if !pool.valid-pose(pose) { return root.failed(WorldStatus::InvalidPose); }
-                Model.append(items, WorldItem {
-                    id: placement.id, prefab: prefab.id, part: part.id, kind: part.kind, parent: owner,
-                    lifetime: placement.lifetime, room: placement.room, removed: false,
-                    pose: pose, value: part.value, data: [], anchor: first,
-                    rotation: j == 0 ? transform.rotation : root.identity.rotation,
-                    scale: j == 0 ? transform.scale : root.identity.scale,
-                });
-            }
-            first += Model.count(prefab.parts);
-        }
-        let mut bindings: [WorldBinding] = [];
-        if !Model.is-empty(root.rigid-bodies) && (!root.finite-vector(root.gravity)
-            || !(root.contact-prediction >= 0 && root.contact-prediction <= 1000000)) {
-            return root.failed(WorldStatus::InvalidBody);
-        }
-        let mut rigid-count = 0;
-        for b[i] in root.rigid-bodies {
-            if !root.valid-body(b) || Model.index-of(root.rigid-bodies,"id",b.id) != i {
-                return root.failed(WorldStatus::InvalidBody);
-            }
-        }
-        let mut used: [int] = [];
-        if !Model.is-empty(root.colliders) {
-            for _ in Model.count(items) { Model.append(used, 0); }
-        }
-        for c in root.colliders {
-            let first-part = Model.index-of(root.placements, "id", c.id);
-            if first-part < 0 || c.layer < 0 || c.layer > 4294967295 || c.mask < 0 || c.mask > 4294967295
-                || Model.is-empty(c.shapes) { return root.failed(WorldStatus::InvalidCollider); }
-            let mut frozen: [WorldShape] = [];
-            for s in c.shapes {
-                if !root.valid-shape(s) { return root.failed(WorldStatus::InvalidCollider); }
-                Model.append(frozen,s);
-            }
-            let mut target = -1;
-            for row[i] in items {
-                if row.id == c.id && row.part == c.part { target = i; break; }
-            }
-            if target < 0 || Model.at(used,target,0) != 0 { return root.failed(WorldStatus::InvalidCollider); }
-            Model.set(used,target,1);
-            let part = Model.at(items,target,root.missing);
-            let body = part.parent < 0 && !c.sensor ? Model.index-of(root.rigid-bodies,"id",c.id) : -1;
-            if body >= 0 { rigid-count += 1; }
-            Model.append(bindings,WorldBinding {index:target, spec:WorldCollider {shapes:frozen, ..c},
-                rigid:body >= 0,profile:Model.at(root.rigid-bodies,body,root.no-body)});
-        }
-        if rigid-count != Model.count(root.rigid-bodies) { return root.failed(WorldStatus::InvalidBody); }
-        let mut links: [WorldLink] = [];
-        let mut motors = 0;
-        for j[i] in root.joints {
-            let a = Model.at(root.rigid-bodies,Model.index-of(root.rigid-bodies,"id",j.first),root.no-body);
-            let b = Model.at(root.rigid-bodies,Model.index-of(root.rigid-bodies,"id",j.second),root.no-body);
-            if Model.index-of(root.joints,"id",j.id) != i || !root.valid-joint(j) || a.id == "" || b.id == ""
-                || (a.mode == WorldBodyMode::Fixed && b.mode == WorldBodyMode::Fixed) {
-                return root.failed(WorldStatus::InvalidJoint);
-            }
-            let at = Model.index-of(root.motors,"id",j.id);
-            let motor = Model.at(root.motors,at,root.no-motor);
-            if at >= 0 {
-                if !root.valid-motor(j,motor) { return root.failed(WorldStatus::InvalidJoint); }
-                motors += 1;
-            }
-            Model.append(links,WorldLink {
-                name:Strings.format("joint/{}",i),joint:j,motor:motor,
-                first:Model.index-of(items,"id",j.first),second:Model.index-of(items,"id",j.second),
-            });
-        }
-        if motors != Model.count(root.motors) { return root.failed(WorldStatus::InvalidJoint); }
-        WorldPlan { status: WorldStatus::Ready, items:items, bindings:bindings, links:links }
     }
 
     public pure function find(id: string, part: string) -> GameSpawnHandle {
@@ -720,38 +226,9 @@ export component GameWorld inherits Rectangle {
         root.invalid
     }
 
-    private pure function handles-by-index() -> [GameSpawnHandle] {
-        let mut result: [GameSpawnHandle] = [];
-        for i in root.part-count { Model.append(result, root.invalid); }
-        for entity in root.entities { Model.set(result, entity.index, entity.handle); }
-        result
-    }
-    private pure function indices-by-slot() -> [int] {
-        let mut result: [int] = [];
-        for i in pool.capacity { Model.append(result, -1); }
-        for entity in root.entities { Model.set(result, entity.handle.slot, entity.index); }
-        result
-    }
-    public pure function part-at(index: int) -> WorldItem {
-        Model.at(root.items, index, root.missing)
-    }
-    public pure function handle-at(index: int) -> GameSpawnHandle {
-        Model.at(root.live-handles, index, root.invalid)
-    }
-    public pure function index(handle: GameSpawnHandle) -> int {
-        let slot = pool.get(handle);
-        slot.active ? Model.at(root.live-indices, slot.slot, -1) : -1
-    }
     public pure function alive(handle: GameSpawnHandle) -> bool { root.index(handle) >= 0 }
-    public pure function get(handle: GameSpawnHandle) -> WorldItem { Model.at(root.items, root.index(handle), root.missing) }
-    private pure function valid-transform(angles: vector3d, factors: vector3d) -> bool {
-        Math.is-finite(angles.x) && Math.is-finite(angles.y) && Math.is-finite(angles.z)
-            && factors.x >= 0.01 && factors.y >= 0.01 && factors.z >= 0.01
-            && factors.x <= 100 && factors.y <= 100 && factors.z <= 100
-    }
-    private pure function unchanged(angles: vector3d, factors: vector3d) -> bool {
-        angles.x == 0 && angles.y == 0 && angles.z == 0 && factors.x == 1 && factors.y == 1 && factors.z == 1
-    }
+    public pure function get(handle: GameSpawnHandle) -> WorldItem { root.part-at(root.index(handle)) }
+
     private pure function anchor-of(index: int) -> WorldItem {
         if index < 0 { return root.missing; }
         let item = root.part-at(index);
@@ -769,39 +246,6 @@ export component GameWorld inherits Rectangle {
             rotation:item.rotation, scale:item.scale }
     }
 
-    public function apply-edits(edits: [WorldEdit]) -> bool {
-        if root.busy || Model.is-empty(edits) || Model.count(edits) > root.count { return false; }
-        let mut handles: [GameSpawnHandle] = [];
-        let mut poses: [GameSpawnPose] = [];
-        for edit in edits {
-            let handle = root.handle-at(edit.index);
-            let item = root.part-at(edit.index);
-            if handle.ticket <= 0 || handle.ticket != edit.ticket || item.parent >= 0
-                || !root.valid-transform(edit.rotation, edit.scale) { return false; }
-            Model.append(handles, handle);
-            Model.append(poses, GameSpawnPose {center:edit.center, position:edit.position, orientation:item.pose.orientation});
-        }
-        if !pool.move-roots(handles, poses) { return false; }
-        for edit[i] in edits {
-            let item = root.part-at(edit.index);
-            Model.set(root.items, edit.index, WorldItem { pose:Model.at(poses,i,root.blank),
-                rotation:edit.rotation, scale:edit.scale, ..item });
-        }
-        root.touch();
-        true
-    }
-
-    public function set-transform(handle: GameSpawnHandle, angles: vector3d, factors: vector3d) -> bool {
-        let index = root.index(handle);
-        if root.busy || index < 0 || !root.valid-transform(angles, factors) { return false; }
-        let anchor = root.anchor-of(index);
-        Model.set(root.items, anchor.anchor, WorldItem { rotation:angles, scale:factors, ..anchor });
-        root.touch();
-        true
-    }
-
-    // Keep the pool's rigid local poses intact. Apply the placement transform
-    // exactly once about the mounted root, also for nested attachments.
     private pure function planar(angles: vector3d, factors: vector3d) -> transform2d {
         Transform2D.compose(Transform2D.scale(factors.x, factors.y), Transform2D.rotation(-angles.z))
     }
@@ -809,113 +253,17 @@ export component GameWorld inherits Rectangle {
         let t = root.transform-of(handle);
         root.planar(t.rotation, t.scale)
     }
-    private pure function resolved(slot: GameSpawnSlot, index: int) -> GameSpawnSlot {
-        if index < 0 || !slot.active { return slot; }
-        let anchor = root.anchor-of(index);
-        if root.unchanged(anchor.rotation, anchor.scale) { return slot; }
-        let q = Quaternion3D.from-euler(anchor.rotation);
-        let p = anchor.pose;
-        let position = Transform3D.map-point(Transform3D.from-trs(p.position,q,anchor.scale),
-            Point3D.new(slot.position.x - p.position.x, slot.position.y - p.position.y, slot.position.z - p.position.z));
-        let map = Transform2D.around(root.planar(anchor.rotation, anchor.scale), p.center);
-        GameSpawnSlot {
-            center: Transform2D.map-point(map, slot.center), position: position,
-            orientation: Quaternion3D.compose(slot.orientation,q), ..slot
-        }
-    }
-    public pure function spatial(handle: GameSpawnHandle) -> GameSpawnSlot {
-        let slot = pool.get(handle);
-        root.resolved(slot, slot.active ? Model.at(root.live-indices, slot.slot, -1) : -1)
-    }
-    private pure function spatial-slots() -> [GameSpawnSlot] {
-        let mut result: [GameSpawnSlot] = [];
-        for slot in pool.slots {
-            Model.append(result, root.resolved(slot, Model.at(root.live-indices, slot.slot, -1)));
-        }
-        result
-    }
+
     // Preserve shear for callers mapping points or normals through a rotated
     // child of a non-uniformly scaled placement.
     public pure function matrix-of(handle: GameSpawnHandle) -> transform3d {
         let anchor = root.anchor-of(root.index(handle));
         if anchor.id == "" { return Transform3D.identity(); }
-        let slot = pool.get(handle);
+        let slot = Model.at(root.frame.raw, root.index(handle), root.no-pose);
         let origin = anchor.pose.position;
         let local = Point3D.new(slot.position.x - origin.x, slot.position.y - origin.y, slot.position.z - origin.z);
         Transform3D.then(Transform3D.from-trs(local,slot.orientation,root.identity.scale),
             Transform3D.from-trs(origin,Quaternion3D.from-euler(anchor.rotation),anchor.scale))
-    }
-    public pure function parent-of(handle: GameSpawnHandle) -> GameSpawnHandle { pool.parent-of(handle) }
-
-    public pure function can-reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool {
-        if root.busy { return false; }
-        let index = root.index(child);
-        let target = root.index(owner);
-        if index < 0 || target < 0 { return false; }
-        let part = root.part-at(index);
-        let parent = root.part-at(target);
-        part.parent >= 0 && part.parent != target && part.anchor == parent.anchor
-            && pool.accepts-parent(child, owner)
-    }
-
-    // Both parts share the placement transform. Use their rigid frames before
-    // that transform, including for nonuniformly scaled instances.
-    public pure function relative-pose(child: GameSpawnHandle, owner: GameSpawnHandle) -> GameSpawnPose {
-        pool.relative-pose(child, owner)
-    }
-
-    public function reparent(child: GameSpawnHandle, owner: GameSpawnHandle, keep-world: bool) -> bool {
-        if !root.can-reparent(child, owner) { return false; }
-        let index = root.index(child);
-        let target = root.index(owner);
-        let item = root.part-at(index);
-        let previous = pool.parent-of(child);
-        let ok = keep-world ? pool.reparent(child, owner) : pool.attach(child, owner, item.pose);
-        if !ok { return false; }
-        root.busy = true;
-        Model.set(root.items, index, WorldItem {parent:target, pose:pool.local-pose(child), ..item});
-        root.touch();
-        root.reparented.emit(child, previous, owner);
-        root.busy = false;
-        true
-    }
-
-    private pure function same-part(a: WorldItem, b: WorldItem) -> bool {
-        a.id == b.id && a.part == b.part && a.kind == b.kind && a.prefab == b.prefab && a.anchor == b.anchor
-            && (a.parent == -1) == (b.parent == -1) && a.parent >= -1
-    }
-
-    // Check all placements, even in rooms that are not being entered yet.
-    private pure function accepts(rows: [WorldItem], defaults: [WorldItem]) -> bool {
-        if Model.count(rows) != Model.count(defaults) { return false; }
-        let mut poses: [GameSpawnPose] = [];
-        let mut parents: [int] = [];
-        for item[i] in rows {
-            let base = Model.at(defaults, i, root.missing);
-            if !root.same-part(item, base) || !pool.valid-pose(item.pose)
-                || !root.valid-transform(item.rotation, item.scale)
-                || (item.parent >= 0 && !root.unchanged(item.rotation, item.scale)) { return false; }
-            if item.lifetime == WorldLifetime::World ? item.room != "" : !root.has-room(item.room) { return false; }
-            if (item.lifetime == WorldLifetime::Visit) != (base.lifetime == WorldLifetime::Visit)
-                || (item.lifetime == WorldLifetime::Visit && item.room != base.room) { return false; }
-            if item.parent >= 0 {
-                let parent = Model.at(rows, item.parent, root.missing);
-                if parent.id != item.id || parent.anchor != item.anchor || parent.removed != item.removed
-                    || parent.lifetime != item.lifetime || parent.room != item.room { return false; }
-            }
-            Model.append(parents, item.parent);
-            Model.append(poses, item.pose);
-        }
-        let order = root.parent-order(parents);
-        if Model.count(order) != Model.count(rows) { return false; }
-        for index in order {
-            let item = Model.at(rows, index, root.missing);
-            if item.parent < 0 { continue; }
-            let world = pool.compose(Model.at(poses, item.parent, root.blank), item.pose);
-            if !pool.valid-pose(world) { return false; }
-            Model.set(poses, index, world);
-        }
-        true
     }
 
     public pure function overlaps(sensor: GameSpawnHandle, body: GameSpawnHandle, planar: bool) -> bool {
@@ -926,17 +274,6 @@ export component GameWorld inherits Rectangle {
                 && pair.body.slot == body.slot && pair.body.ticket == body.ticket { return true; }
         }
         false
-    }
-
-    private pure function finite-vector(v: vector3d) -> bool {
-        Math.abs(v.x) <= 1000000 && Math.abs(v.y) <= 1000000 && Math.abs(v.z) <= 1000000
-    }
-    private pure function valid-body(b: WorldRigidBody) -> bool {
-        b.mass >= 0.0001 && b.mass <= 1000000 && Math.abs(b.gravity-scale) <= 1000000
-            && b.friction >= 0 && b.friction <= 1000000 && b.restitution >= 0 && b.restitution <= 1
-            && root.finite-vector(b.velocity) && root.finite-vector(b.angular-velocity)
-            && (b.mode != WorldBodyMode::Planar || (b.velocity.z == 0 && b.angular-velocity.x == 0 && b.angular-velocity.y == 0))
-            && (!b.lock-rotation || (b.angular-velocity.x == 0 && b.angular-velocity.y == 0 && b.angular-velocity.z == 0))
     }
 
     private pure function same-handle(a: GameSpawnHandle,b: GameSpawnHandle) -> bool {
@@ -965,616 +302,119 @@ export component GameWorld inherits Rectangle {
         }
         root.no-contact
     }
-    private pure function endpoint(h: GameSpawnHandle) -> WorldEndpoint {
-        let item = root.get(h);
-        WorldEndpoint {position:item.pose.position,orientation:item.pose.orientation,
-            rotation:item.rotation,scale:item.scale}
-    }
-    private pure function unchanged-endpoint(h: GameSpawnHandle, previous: WorldEndpoint) -> bool {
-        if !root.alive(h) { return false; }
-        let current = root.endpoint(h);
-        current.position == previous.position && current.orientation == previous.orientation
-            && current.scale == previous.scale && current.rotation == previous.rotation
-    }
-    private function publish-contacts() {
-        if !root.simulating && Model.is-empty(root.contacts) { return; }
-        let mut next: [WorldContact] = [];
-        if root.physics-ready && root.report-contacts {
-            if root.simulating {
-                next = dynamics.sample();
-            } else {
-                // Explicit teleports, unloads and replacements invalidate
-                // that pair immediately. Editing an unrelated root does not.
-                for pair[i] in root.contacts {
-                    let pose = Model.at(root.contact-poses,i,root.no-poses);
-                    if root.unchanged-endpoint(pair.body,pose.first)
-                        && root.unchanged-endpoint(pair.other,pose.second) {
-                        Model.append(next,pair);
-                    }
-                }
-            }
-        }
-        let mut poses: [WorldContactPose] = [];
-        let mut ends: [WorldContact] = [];
-        let mut starts: [WorldContact] = [];
-        for old in root.contacts {
-            let current = Model.at(next,Model.index-of(next,"key",old.key),root.no-contact);
-            if old.touching && !current.touching { Model.append(ends,old); }
-        }
-        for pair in next {
-            Model.append(poses,WorldContactPose {first:root.endpoint(pair.body),second:root.endpoint(pair.other)});
-            let previous = Model.at(root.contacts,Model.index-of(root.contacts,"key",pair.key),root.no-contact);
-            if pair.touching && !previous.touching { Model.append(starts,pair); }
-        }
-        root.contact-poses = poses;
-        root.contacts = next;
-        for pair in ends { root.contact-changed.emit(pair,false); }
-        for pair in starts { root.contact-changed.emit(pair,true); }
-        if root.simulating {
-            for pair in next {
-                if pair.normal-impulse > 0 { root.contact-solved.emit(pair); }
-            }
-        }
-    }
 
-
-    private property <[WorldLink]> links;
-    private property <[WorldMotorTarget]> restoring-targets;
-    private property <WorldJointMotor> no-motor;
-    private property <WorldMotorTarget> no-target;
-    private property <WorldLink> no-link;
-
-    private pure function valid-anchor(p: point3d) -> bool {
-        Math.abs(p.x) <= 1000000 && Math.abs(p.y) <= 1000000 && Math.abs(p.z) <= 1000000
-    }
-    private pure function valid-joint(j: WorldJoint) -> bool {
-        if Strings.trim(j.id) == "" || j.first == j.second || !root.valid-anchor(j.first-anchor)
-            || !root.valid-anchor(j.second-anchor) || !root.finite-vector(j.first-rotation)
-            || !root.finite-vector(j.second-rotation) || !(j.min >= -1000000 && j.min <= j.max && j.max <= 1000000) {
-            return false;
-        }
-        match j.kind {
-            Fixed => j.min == 0 && j.max == 0,
-            Spherical => j.min == 0 && j.max == 0,
-            Revolute => j.min >= -180 && j.max <= 180,
-            Prismatic => true,
-            Distance => j.min >= 0 && j.max > 0,
-        }
-    }
-    private pure function valid-motor(j: WorldJoint, m: WorldJointMotor) -> bool {
-        (j.kind == WorldJointKind::Prismatic || j.kind == WorldJointKind::Revolute)
-            && m.target >= j.min && m.target <= j.max && m.stiffness > 0 && m.stiffness <= 1000000
-            && m.damping >= 0 && m.damping <= 1000000 && m.max-force > 0 && m.max-force <= 1000000
-    }
-
-    // Bind names once during validation. Only the live handle pair can
-    // inherit a motor target, unless a checkpoint supplies it explicitly.
-    private pure function mounted-joints() -> [WorldMountedJoint] {
-        let mut active: [WorldMountedJoint] = [];
-        for link in root.links {
-            let first = root.handle-at(link.first);
-            let second = root.handle-at(link.second);
-            if first.ticket <= 0 || second.ticket <= 0 { continue; }
-            let id = link.joint.id;
-            let old = dynamics.state(id);
-            let same = root.same-handle(first,old.first) && root.same-handle(second,old.second);
-            let saved = Model.at(root.restoring-targets,Model.index-of(root.restoring-targets,"id",id),root.no-target);
-            let target = saved.id != "" ? saved.target : same ? old.target : link.motor.target;
-            Model.append(active,WorldMountedJoint {id:id,link:link,first:first,second:second,target:target});
-        }
-        active
-    }
-    public pure function joint-of(id: string) -> WorldJointState { dynamics.state(id) }
     public pure function joint-active(id: string) -> bool {
         let joint = root.joint-of(id);
         joint.id != "" && root.alive(joint.first) && root.alive(joint.second)
     }
-    public function drive-joint(id: string, target: float) -> bool {
-        if root.busy || !root.physics-ready || !root.joint-active(id) || !dynamics.drive(id,target) { return false; }
-        root.bump();
-        true
+
+    // Lists published to the UI keep their row keys when an entity survives.
+    // The runtime has already staged and validated the complete transition.
+    // Scalar changes and solver controls do not create lifecycle events.
+    private function update(request: WorldRequest) -> bool {
+        if root.busy { return false; }
+        let next = WorldRuntime.apply(root.definition, root.frame, request, root.sim);
+        root.status = next.status;
+        if next.ok { root.frame = next; }
+        next.ok
     }
 
-
-    public pure function motion-of(h: GameSpawnHandle) -> WorldMotion { dynamics.motion(h) }
-    public function apply-impulse(h: GameSpawnHandle, amount: vector3d) -> bool {
-        if root.busy || !root.physics-ready || !root.alive(h) || !root.finite-vector(amount)
-            || !dynamics.impulse(h,amount) { return false; }
-        root.bump();
-        true
-    }
-
-    // Extract the placement rotation Rz Ry Rx after removing the prefab's
-    // original pose. At the pitch singularity choose a zero X rotation.
-    private pure function motion-angles(initial: quaternion3d, current: quaternion3d) -> vector3d {
-        let q = Quaternion3D.compose(Quaternion3D.inverse(initial),current);
-        let x = Quaternion3D.rotate(q,Vector3D.new(1,0,0));
-        let y = Quaternion3D.rotate(q,Vector3D.new(0,1,0));
-        let z = Quaternion3D.rotate(q,Vector3D.new(0,0,1));
-        let horizontal = Math.sqrt(x.x*x.x + x.y*x.y);
-        Vector3D.new(horizontal < 1e-8 ? 0 : Math.to-degrees(Math.atan2(y.z,z.z)),
-            Math.to-degrees(Math.atan2(-x.z,horizontal)),
-            Math.to-degrees(horizontal < 1e-8 ? Math.atan2(-y.x,y.y) : Math.atan2(x.y,x.x)))
-    }
-
-    // Step the owned scene once. Publish the roots as one edit before any
-    // overlap callback. Sensor updates must not feed these poses back into
-    // the solver as fresh body declarations.
-    public function step-physics() -> bool {
-        if root.busy || root.simulating || !root.physics-ready || root.room == "" { return false; }
-        let before = dynamics.motions;
-        if !dynamics.advance() { return false; }
-        let mut edits: [WorldEdit] = [];
-        for m in dynamics.motions {
-            if m.mode == WorldBodyMode::Fixed { continue; }
-            let item = root.get(m.handle);
-            let p = item.pose.position;
-            let delta = root.map-motion(Vector3D.new(m.position.x - p.x,m.position.y - p.y,m.position.z - p.z));
-            let center = Point2D.new(item.pose.center.x + delta.x,item.pose.center.y + delta.y);
-            Model.append(edits,WorldEdit {
-                index:item.anchor,ticket:m.handle.ticket,position:m.position,center:center,
-                rotation:root.motion-angles(item.pose.orientation,m.orientation),scale:item.scale,
-            });
-        }
-        root.simulating = true;
-        let ok = !Model.is-empty(edits) && root.apply-edits(edits);
-        root.simulating = false;
-        if !ok { dynamics.rollback(before); }
-        ok
-    }
-
-
-    private pure function valid-shape(c: WorldShape) -> bool {
-        if c.kind == WorldShapeKind::Sphere && (c.map-size.x != c.map-size.y
-            || c.size.x != c.size.y || c.size.x != c.size.z) { return false; }
-        if c.kind == WorldShapeKind::Capsule && (c.map-size.x > c.map-size.y
-            || c.size.x > c.size.y || c.size.x != c.size.z) { return false; }
-        c.map-size.x > 0px && c.map-size.x <= 1000000px && c.map-size.y > 0px && c.map-size.y <= 1000000px
-            && c.size.x > 0 && c.size.y > 0 && c.size.z > 0
-            && c.size.x <= 1000000 && c.size.y <= 1000000 && c.size.z <= 1000000
-            && Math.abs(c.map-offset.x / 1px) <= 1000000 && Math.abs(c.map-offset.y / 1px) <= 1000000
-            && Math.abs(c.offset.x) <= 1000000 && Math.abs(c.offset.y) <= 1000000 && Math.abs(c.offset.z) <= 1000000
-    }
-
-    // Enclose a sheared child in its rigid orientation. The absolute row
-    // sums are the full spans of the three transformed edge vectors.
-    private pure function box-size(m: transform3d, q: quaternion3d, s: vector3d) -> vector3d {
-        let inv = Quaternion3D.inverse(q);
-        let a = Quaternion3D.rotate(inv, Transform3D.map-vector(m,Vector3D.new(s.x,0,0)));
-        let b = Quaternion3D.rotate(inv, Transform3D.map-vector(m,Vector3D.new(0,s.y,0)));
-        let c = Quaternion3D.rotate(inv, Transform3D.map-vector(m,Vector3D.new(0,0,s.z)));
-        Vector3D.new(Math.abs(a.x)+Math.abs(b.x)+Math.abs(c.x),
-            Math.abs(a.y)+Math.abs(b.y)+Math.abs(c.y), Math.abs(a.z)+Math.abs(b.z)+Math.abs(c.z))
-    }
-    private pure function shape-name(kind: WorldShapeKind) -> string {
-        match kind { Box => "box", Sphere => "sphere", Capsule => "capsule" }
-    }
-    private pure function map-dimensions(s: WorldShape, scale: vector3d) -> vector2d {
-        let size = s.map-size;
-        if s.kind == WorldShapeKind::Box { return Vector2D.new(size.x*scale.x,size.y*scale.y); }
-        let diameter = size.x * Math.max(scale.x,scale.y);
-        Vector2D.new(diameter, diameter + (size.y - size.x) * scale.y)
-    }
-    // A non-uniform transform expands a round cap by the largest scale.
-    // Enclose lateral shear of the spine in the rigid body's local frame.
-    private pure function dimensions(s: WorldShape, m: transform3d, q: quaternion3d, scale: vector3d) -> vector3d {
-        if s.kind == WorldShapeKind::Box { return root.box-size(m,q,s.size); }
-        let spine = Transform3D.map-vector(m,Vector3D.new(0,s.size.y - s.size.x,0));
-        let axis = Quaternion3D.rotate(Quaternion3D.inverse(q),spine);
-        let diameter = s.size.x * Math.max(scale.x,Math.max(scale.y,scale.z))
-            + Math.sqrt(axis.x*axis.x + axis.z*axis.z);
-        Vector3D.new(diameter,diameter + Math.abs(axis.y),diameter)
-    }
-
-    private function sync-volumes() {
-        let mut next: [WorldVolume] = [];
-        let mut planar: [WorldBody] = [];
-        let mut spatial: [WorldBody] = [];
-        let mut drives: [WorldDrive] = [];
-        for binding[i] in root.bindings {
-            let c = binding.spec;
-            let h = root.handle-at(binding.index);
-            if h.ticket == 0 { continue; }
-            let pose = root.spatial(h);
-            let t = root.transform-of(h);
-            let m = root.matrix-of(h);
-            let map = root.map-transform(h);
-            let inverse = Quaternion3D.inverse(pose.orientation);
-            let mut map-shapes: [WorldPrimitive] = [];
-            let mut scene-shapes: [WorldPrimitive] = [];
-            for s[j] in c.shapes {
-                let name = root.shape-name(s.kind);
-                let delta = Transform2D.map-vector(map,s.map-offset);
-                let shift = Transform3D.map-vector(m,s.offset);
-                let local = Quaternion3D.rotate(inverse,shift);
-                let size = root.dimensions(s,m,pose.orientation,t.scale);
-                let pixels = root.map-dimensions(s,t.scale);
-                // The planar simulation lies in XY. A sphere cross-section
-                // gives a disk, and a capsule's segment runs along local Y.
-                let depth = s.kind == WorldShapeKind::Box ? 1 : pixels.x/100px;
-                Model.append(map-shapes,WorldPrimitive {
-                    shape:name, position:Point3D.new(s.map-offset.x*t.scale.x/100px,s.map-offset.y*t.scale.y/100px,0),
-                    size:Vector3D.new(pixels.x/100px,pixels.y/100px,depth),
-                });
-                Model.append(scene-shapes,WorldPrimitive {
-                    shape:name, position:Point3D.new(local.x,local.y,local.z), size:size,
-                });
-                Model.append(next, WorldVolume {
-                    index:i, piece:j, kind:s.kind, handle:h, sensor:c.sensor, layer:c.layer, mask:c.mask,
-                    center:Point2D.new(pose.center.x+delta.x,pose.center.y+delta.y), angle:-t.rotation.z,
-                    map-size:pixels, orientation:pose.orientation, size:size,
-                    position:Point3D.new(pose.position.x+shift.x,pose.position.y+shift.y,pose.position.z+shift.z),
-                });
-            }
-            // One Rapier body per part, regardless of the number of shapes.
-            let body = WorldBody {
-                id:Strings.format("{}:{}",h.slot,h.ticket), body-kind:c.sensor ? "trigger" : "fixed",
-                position:pose.position, orientation:pose.orientation,
-                collision-layer:c.layer, collision-mask:c.mask, shapes:scene-shapes,
-            };
-            Model.append(spatial,body);
-            if binding.rigid && !root.simulating {
-                let b = binding.profile;
-                let flat = b.mode == WorldBodyMode::Planar;
-                Model.append(drives,WorldDrive {handle:h,profile:b,spec:WorldRigidSpec {
-                    id:body.id,body-kind:b.mode == WorldBodyMode::Fixed ? "fixed" : "dynamic",
-                    position:body.position,orientation:body.orientation,shapes:scene-shapes,
-                    collision-layer:c.layer,collision-mask:c.mask,
-                    friction:b.friction,restitution:b.restitution,mass:b.mass,
-                    linear-axis-lock:flat ? 4 : 0,angular-axis-lock:b.lock-rotation ? 7 : flat ? 3 : 0,
-                }});
-            }
-            Model.append(planar, WorldBody {
-                position:Point3D.new(pose.center.x/100px,pose.center.y/100px,0),
-                orientation:Quaternion3D.from-axis-angle(Vector3D.new(0,0,1),-t.rotation.z),
-                shapes:map-shapes, ..body
-            });
-        }
-        if !root.simulating {
-            root.physics-ready = dynamics.sync(drives,root.mounted-joints(),root.gravity,root.restoring-motion);
-        }
-        let map-ok = planar-probe.sync(next,planar);
-        let scene-ok = spatial-probe.sync(next,spatial);
-        root.volumes = next;
-        root.collisions-ready = map-ok && scene-ok;
-    }
-
-
-    private function touch() {
-        if Model.is-empty(root.bindings) && Model.is-empty(root.volumes) { root.bump(); return; }
-        let was-busy = root.busy;
+    private function dispatch(request: WorldRequest) -> bool {
+        if root.busy { return false; }
         root.busy = true;
-        root.sync-volumes();
-        root.bump();
-        root.publish-contacts();
-        if root.collisions-ready {
-            for pair in planar-probe.departures { root.overlap-changed.emit(pair,true,false); }
-            for pair in spatial-probe.departures { root.overlap-changed.emit(pair,false,false); }
-            for pair in planar-probe.arrivals { root.overlap-changed.emit(pair,true,true); }
-            for pair in spatial-probe.arrivals { root.overlap-changed.emit(pair,false,true); }
-        }
-        root.busy = was-busy;
-    }
-
-    private function bump() {
-        root.revision = root.revision == 9223372036854775807 ? 1 : root.revision + 1;
-    }
-    private function fail(reason: WorldStatus) -> bool {
-        root.status = reason;
-        root.busy = false;
-        false
-    }
-
-    // Mount the destination in spare slots before retiring the previous room.
-    // This keeps old handles usable if an arrival cannot be staged.
-    // A single placement can also mount in an existing world. Its parts need
-    // not be the last ones in the archive when a removed instance respawns.
-    private function commit(destination: string, incoming: [WorldItem], replace: bool, addition: string) -> bool {
-        let adding = addition != "";
-        let mut requests: [GameSpawnRequest] = [];
-        let mut indices: [int] = [];
-        let mut parents: [int] = [];
-        let mut retained = adding ? root.count : 0;
-        for item[i] in incoming {
-            if adding && item.id != addition { continue; }
-            if !item.removed {
-                if item.lifetime == WorldLifetime::World && !replace && !adding {
-                    retained += 1;
-                } else if item.lifetime == WorldLifetime::World || item.room == destination {
-                    Model.append(requests, GameSpawnRequest { kind: item.kind, pose: item.pose, lifetime: 0 });
-                    Model.append(parents, item.parent < 0 ? -1 : Model.count(indices) + item.parent - i);
-                    Model.append(indices, i);
-                }
-            }
-        }
-        let count = Model.count(indices);
-        let order = root.parent-order(parents);
-        if Model.count(order) != count { return root.fail(WorldStatus::InvalidPose); }
-        let needed = pool.active-count + count;
-        if count + retained > root.capacity || (!adding && root.visit == 9223372036854775807)
-            || (needed > pool.capacity && !pool.reserve(needed)) { return root.fail(WorldStatus::Capacity); }
-        let handles = pool.spawn-batch(requests);
-        if Model.count(handles) != count { return root.fail(WorldStatus::Capacity); }
-        for i in order {
-            let parent = Model.at(parents, i, -1);
-            if parent < 0 { continue; }
-            let item = Model.at(incoming, Model.at(indices, i, -1), root.missing);
-            if !pool.attach(Model.at(handles, i, root.invalid), Model.at(handles, parent, root.invalid), item.pose) {
-                for rollback in handles { pool.release(rollback); }
-                return root.fail(WorldStatus::InvalidPose);
-            }
-        }
-        let mut mounted: [WorldEntity] = [];
-        for handle[i] in handles {
-            let index = Model.at(indices, i, -1);
-            let item = Model.at(incoming, index, root.missing);
-            Model.append(mounted, WorldEntity { id: item.id, part: item.part, kind: item.kind, index: index, handle: handle });
-        }
         let previous = root.room;
-        let mut leaving: [WorldEntity] = [];
-        let total = adding ? 0 : root.count;
-        for n in total {
-            let i = total - n - 1;
-            let row = Model.at(root.entities, i, root.absent);
-            let item = Model.at(root.items, row.index, root.missing);
-            if replace || item.lifetime != WorldLifetime::World {
-                pool.release(row.handle);
-                Model.remove(root.entities, i);
-                Model.append(leaving, row);
+        let parent = root.parent-of(request.handle);
+        let mut next = WorldRuntime.apply(root.definition, root.frame, request, root.sim);
+        if request.op == WorldOp::Advance && next.ok {
+            let mut edits: [WorldEdit] = [];
+            for edit in next.pending {
+                let item = root.part-at(edit.index);
+                let p = item.pose.position;
+                let d = root.map-motion(Vector3D.new(edit.position.x - p.x, edit.position.y - p.y, edit.position.z - p.z));
+                Model.append(edits, WorldEdit { center: Point2D.new(edit.center.x+d.x,edit.center.y+d.y), ..edit });
+            }
+            next = WorldRuntime.apply(root.definition, next, WorldRequest { op: WorldOp::Finish, edits: edits, ..root.blank }, root.sim);
+        }
+        root.status = next.status;
+        if !next.ok { root.busy = false; return false; }
+        let events = next.events;
+        for gone in events.exited {
+            for i in root.count {
+                let row = Model.at(root.entities, i, gone);
+                if row.handle.ticket == gone.handle.ticket { Model.remove(root.entities, i); break; }
             }
         }
-        root.items = incoming;
-        for row in mounted { Model.append(root.entities, row); }
-        root.room = destination;
-        if !adding { root.visit += 1; }
-        root.status = WorldStatus::Ready;
-        root.touch();
-        for row in leaving { root.exited.emit(row); }
-        for row in mounted { root.entered.emit(row); }
-        if !adding { root.changed.emit(previous, destination); }
+        for row in events.entered { Model.append(root.entities, row); }
+        root.frame = next;
+        for pair in events.ended { root.contact-changed.emit(pair, false); }
+        for pair in events.started { root.contact-changed.emit(pair, true); }
+        for pair in events.solved { root.contact-solved.emit(pair); }
+        for pair in events.lost-map { root.overlap-changed.emit(pair, true, false); }
+        for pair in events.lost-scene { root.overlap-changed.emit(pair, false, false); }
+        for pair in events.new-map { root.overlap-changed.emit(pair, true, true); }
+        for pair in events.new-scene { root.overlap-changed.emit(pair, false, true); }
+        for row in events.exited { root.exited.emit(row); }
+        for row in events.entered { root.entered.emit(row); }
+        if events.changed { root.changed.emit(previous, root.room); }
+        if request.op == WorldOp::Reparent { root.reparented.emit(request.handle, parent, request.owner); }
         root.busy = false;
         true
     }
 
     public function start(destination: string) -> bool {
-        if root.busy { return false; }
-        root.busy = true;
-        let layout = root.layout([]);
-        if layout.status != WorldStatus::Ready { return root.fail(layout.status); }
-        if !root.has-room(destination) { return root.fail(WorldStatus::InvalidRoom); }
-        if !root.accepts(layout.items, layout.items) { return root.fail(WorldStatus::InvalidPose); }
-        let old = root.defaults;
-        let prior = root.spawned;
-        let previous-links = root.links;
-        root.links = layout.links;
-        let previous-boxes = root.bindings;
-        root.bindings = layout.bindings;
-        root.defaults = layout.items;
-        root.spawned = [];
-        let ok = root.commit(destination, layout.items, true, "");
-        if !ok { root.defaults = old; root.spawned = prior; root.bindings = previous-boxes; root.links = previous-links; }
-        ok
+        root.dispatch(WorldRequest { op: WorldOp::Start, name: destination, ..root.blank })
     }
-
     public function enter(destination: string) -> bool {
-        if root.busy || root.room == "" || root.room == destination { return false; }
-        root.busy = true;
-        if !root.has-room(destination) { return root.fail(WorldStatus::InvalidRoom); }
-        let mut next: [WorldItem] = [];
-        for item[i] in root.items {
-            let reset = item.lifetime == WorldLifetime::Visit;
-            Model.append(next, reset ? Model.at(root.defaults, i, root.missing) : item);
-        }
-        root.commit(destination, next, false, "")
+        root.dispatch(WorldRequest { op: WorldOp::Enter, name: destination, ..root.blank })
     }
-
-    // Register a new placement without remounting existing delegates.
-    // A Visit placement resets to this definition when its room is revisited.
     public function instantiate(placement: WorldPlacement) -> GameSpawnHandle {
-        if root.busy || root.room == "" { return root.invalid; }
-        root.busy = true;
-        if placement.lifetime != WorldLifetime::World && placement.room != root.room {
-            root.fail(WorldStatus::InvalidPlacement);
-            return root.invalid;
-        }
-        let mut records: [WorldPlacement] = [];
-        for entry in root.spawned { Model.append(records, entry); }
-        Model.append(records, placement);
-        let plan = root.layout(records);
-        if plan.status != WorldStatus::Ready {
-            root.fail(plan.status);
-            return root.invalid;
-        }
-        let first = Model.count(root.items);
-        let head = Model.at(plan.items, first, root.missing);
-        let mut next: [WorldItem] = [];
-        for item[i] in plan.items {
-            Model.append(next, i < first ? Model.at(root.items, i, root.missing) : item);
-        }
-        if head.id != placement.id || !root.accepts(next, plan.items) {
-            root.fail(WorldStatus::InvalidPlacement);
-            return root.invalid;
-        }
-        let old = root.defaults;
-        let prior = root.spawned;
-        root.defaults = plan.items;
-        root.spawned = records;
-        if !root.commit(root.room, next, false, placement.id) {
-            root.defaults = old;
-            root.spawned = prior;
-            return root.invalid;
-        }
-        root.handle-at(first)
+        root.dispatch(WorldRequest { op: WorldOp::Instantiate, placement: placement, ..root.blank })
+            ? root.frame.result : root.invalid
     }
-
-    public pure function removed(id: string) -> bool {
-        let item = root.part-at(Model.index-of(root.items, "id", id));
-        item.removed
-    }
-
-    // Recreate the entire prefab at its original spawn point. Keep logical
-    // indices and the unrelated live rows, but never reuse a retired ticket.
     public function respawn(id: string) -> GameSpawnHandle {
-        if root.busy || root.room == "" { return root.invalid; }
-        root.busy = true;
-        let first = Model.index-of(root.items, "id", id);
-        let item = root.part-at(first);
-        let origin = Model.at(root.defaults, first, root.missing);
-        if first < 0 || !item.removed || (origin.lifetime != WorldLifetime::World && origin.room != root.room) {
-            root.fail(WorldStatus::InvalidPlacement);
-            return root.invalid;
-        }
-        let mut next: [WorldItem] = [];
-        for row[i] in root.items {
-            Model.append(next, row.id == id ? Model.at(root.defaults, i, root.missing) : row);
-        }
-        if !root.commit(root.room, next, false, id) { return root.invalid; }
-        root.handle-at(first)
+        root.dispatch(WorldRequest { op: WorldOp::Respawn, name: id, ..root.blank }) ? root.frame.result : root.invalid
     }
-
+    public function remove(handle: GameSpawnHandle) -> bool {
+        root.dispatch(WorldRequest { op: WorldOp::Remove, handle: handle, ..root.blank })
+    }
+    public function carry(handle: GameSpawnHandle) -> bool {
+        root.update(WorldRequest { op: WorldOp::Carry, handle: handle, ..root.blank })
+    }
+    public function park(handle: GameSpawnHandle) -> bool {
+        root.update(WorldRequest { op: WorldOp::Park, handle: handle, ..root.blank })
+    }
     public function set-value(handle: GameSpawnHandle, value: int) -> bool {
-        let index = root.index(handle);
-        if root.busy || index < 0 { return false; }
-        Model.set(root.items, index, WorldItem { value: value, ..root.get(handle) });
-        root.bump();
-        true
+        root.update(WorldRequest { op: WorldOp::SetValue, handle: handle, value: value, ..root.blank })
     }
-
     public function set-data(handle: GameSpawnHandle, data: [string]) -> bool {
-        let index = root.index(handle);
-        if root.busy || index < 0 { return false; }
-        Model.set(root.items, index, WorldItem { data: data, ..root.get(handle) });
-        root.bump();
-        true
+        root.update(WorldRequest { op: WorldOp::SetData, handle: handle, data: data, ..root.blank })
     }
-
     public function move-local(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool {
-        let index = root.index(handle);
-        if root.busy || index < 0 || !pool.move-local(handle, pose) { return false; }
-        Model.set(root.items, index, WorldItem { pose: pose, ..root.get(handle) });
-        root.touch();
-        true
+        root.dispatch(WorldRequest { op: WorldOp::Move, handle: handle, pose: pose, ..root.blank })
     }
-
-    // A position edit preserves the local rotation and all child offsets.
     public function set-local-position(handle: GameSpawnHandle, center: point2d, position: point3d) -> bool {
         let item = root.get(handle);
-        item.id != "" && root.move-local(handle, GameSpawnPose {
-            center: center, position: position, orientation: item.pose.orientation,
-        })
+        root.move-local(handle, GameSpawnPose { center: center, position: position, ..item.pose })
     }
-
-    // Ownership changes include the entire prefab. An empty destination
-    // carries it through future transitions. Parking pins it to this room.
-    private function transfer(handle: GameSpawnHandle, carry: bool) -> bool {
-        let item = root.get(handle);
-        if root.busy || item.id == "" || item.lifetime == WorldLifetime::Visit
-            || (item.lifetime == WorldLifetime::World) == carry { return false; }
-        for row[i] in root.items {
-            if row.id == item.id {
-                Model.set(root.items, i, WorldItem { room: carry ? "" : root.room,
-                    lifetime: carry ? WorldLifetime::World : WorldLifetime::Room, ..row });
-            }
-        }
-        root.bump();
-        true
+    public function apply-edits(edits: [WorldEdit]) -> bool {
+        root.dispatch(WorldRequest { op: WorldOp::Edit, edits: edits, ..root.blank })
     }
-    public function carry(handle: GameSpawnHandle) -> bool { root.transfer(handle, true) }
-    public function park(handle: GameSpawnHandle) -> bool { root.transfer(handle, false) }
-
-    public function remove(handle: GameSpawnHandle) -> bool {
-        let item = root.get(handle);
-        if root.busy || item.id == "" { return false; }
-        root.busy = true;
-        let total = root.count;
-        let mut gone: [WorldEntity] = [];
-        for n in total {
-            let i = total - n - 1;
-            let row = Model.at(root.entities, i, root.absent);
-            if row.id == item.id {
-                let prior = root.get(row.handle);
-                Model.set(root.items, row.index, WorldItem { removed: true, ..prior });
-                pool.release(row.handle);
-                Model.remove(root.entities, i);
-                Model.append(gone, row);
-            }
-        }
-        root.touch();
-        for row in gone { root.exited.emit(row); }
-        root.busy = false;
-        true
+    public function set-transform(handle: GameSpawnHandle, angles: vector3d, factors: vector3d) -> bool {
+        root.dispatch(WorldRequest { op: WorldOp::Transform, handle: handle, vector: angles, scale: factors, ..root.blank })
     }
-
-    public pure function snapshot() -> WorldSnapshot {
-        // List fields in records can retain a live model. Copy both levels
-        // so a later transfer or payload update cannot edit a checkpoint.
-        let mut frozen: [WorldItem] = [];
-        for item in root.items {
-            let mut payload: [string] = [];
-            for token in item.data { Model.append(payload, token); }
-            Model.append(frozen, WorldItem { data: payload, ..item });
-        }
-        let mut placements: [WorldPlacement] = [];
-        for p in root.spawned { Model.append(placements, p); }
-        let mut moving: [WorldSavedMotion] = [];
-        for m in dynamics.motions {
-            if m.mode != WorldBodyMode::Fixed {
-                Model.append(moving,WorldSavedMotion {id:m.id,velocity:m.velocity,angular-velocity:m.angular-velocity});
-            }
-        }
-        let mut targets: [WorldMotorTarget] = [];
-        for j in dynamics.states {
-            if j.motor { Model.append(targets,WorldMotorTarget {id:j.id,target:j.target}); }
-        }
-        WorldSnapshot { world: root.world-id, room: root.room, items: frozen, spawned: placements, motions:moving, targets:targets }
-    }
-    private pure function valid-targets(saved: WorldSnapshot, links: [WorldLink]) -> bool {
-        for command[i] in saved.targets {
-            if Model.index-of(saved.targets,"id",command.id) != i { return false; }
-            let link = Model.at(links,Model.index-of(root.joints,"id",command.id),root.no-link);
-            if link.motor.id == "" || !(command.target >= link.joint.min && command.target <= link.joint.max) {
-                return false;
-            }
-            let first = Model.at(saved.items,link.first,root.missing);
-            let second = Model.at(saved.items,link.second,root.missing);
-            if first.removed || second.removed || (first.room != "" && first.room != saved.room)
-                || (second.room != "" && second.room != saved.room) { return false; }
-        }
-        true
+    public function reparent(child: GameSpawnHandle, owner: GameSpawnHandle, keep-world: bool) -> bool {
+        root.dispatch(WorldRequest { op: WorldOp::Reparent, handle: child, owner: owner, keep: keep-world, ..root.blank })
     }
     public function restore(saved: WorldSnapshot) -> bool {
-        if root.busy { return false; }
-        root.busy = true;
-        let layout = root.layout(saved.spawned);
-        for m[i] in saved.motions {
-            let b = Model.at(root.rigid-bodies,Model.index-of(root.rigid-bodies,"id",m.id),root.no-body);
-            let part = Model.at(saved.items,Model.index-of(saved.items,"id",m.id),root.missing);
-            if b.id == "" || b.mode == WorldBodyMode::Fixed || part.id == "" || part.removed
-                || (part.lifetime != WorldLifetime::World && part.room != saved.room)
-                || Model.index-of(saved.motions,"id",m.id) != i
-                || !root.valid-body(WorldRigidBody {velocity:m.velocity,angular-velocity:m.angular-velocity, ..b}) {
-                return root.fail(WorldStatus::InvalidSnapshot);
-            }
-        }
-        if layout.status != WorldStatus::Ready || saved.world != root.world-id
-            || !root.has-room(saved.room) || !root.accepts(saved.items, layout.items)
-            || !root.valid-targets(saved,layout.links) {
-            return root.fail(WorldStatus::InvalidSnapshot);
-        }
-        let old = root.defaults;
-        let prior = root.spawned;
-        let previous-links = root.links;
-        root.links = layout.links;
-        let previous-boxes = root.bindings;
-        root.bindings = layout.bindings;
-        root.defaults = layout.items;
-        root.spawned = saved.spawned;
-        root.restoring-motion = saved.motions;
-        root.restoring-targets = saved.targets;
-        let ok = root.commit(saved.room, saved.items, true, "");
-        root.restoring-motion = [];
-        root.restoring-targets = [];
-        if !ok { root.defaults = old; root.spawned = prior; root.bindings = previous-boxes; root.links = previous-links; }
-        ok
+        root.dispatch(WorldRequest { op: WorldOp::Restore, saved: saved, ..root.blank })
+    }
+    public function drive-joint(id: string, target: float) -> bool {
+        root.update(WorldRequest { op: WorldOp::Drive, name: id, target: target, ..root.blank })
+    }
+    public function apply-impulse(h: GameSpawnHandle, amount: vector3d) -> bool {
+        root.update(WorldRequest { op: WorldOp::Impulse, handle: h, vector: amount, ..root.blank })
+    }
+    public function step-physics() -> bool {
+        root.dispatch(WorldRequest { op: WorldOp::Advance, ..root.blank })
     }
 }

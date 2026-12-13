@@ -329,9 +329,18 @@ impl Program {
         translations: Option<&EmbeddedTranslations>,
         assets: Option<&[PathBuf]>,
     ) -> Result<xrack_resources::ResolvedAssets> {
+        Self::resolve_inputs(module, translations, || {
+            xrack_resources::resolve_assets(module, filename, assets)
+        })
+    }
+
+    fn resolve_inputs(
+        module: &xrack_mlir::Module,
+        translations: Option<&EmbeddedTranslations>,
+        resolve: impl FnOnce() -> std::result::Result<xrack_resources::ResolvedAssets, String>,
+    ) -> Result<xrack_resources::ResolvedAssets> {
         module.verify().map_err(Error::Invalid)?;
-        let assets =
-            xrack_resources::resolve_assets(module, filename, assets).map_err(Error::Invalid)?;
+        let assets = resolve().map_err(Error::Invalid)?;
         xrack_resources::validate_module_resources(
             module,
             xrack_resources::ResourceImages::Embedded(&assets.images),

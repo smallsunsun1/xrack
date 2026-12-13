@@ -12,6 +12,9 @@ import dev.xrack.platform.XRackSdk
 import dev.xrack.platform.XRackStateStore
 import dev.xrack.platform.XRackStateWriteOutcome
 import dev.xrack.platform.XRackSurfaceView
+import dev.xrack.platform.XRackSystemBarContent
+import dev.xrack.platform.XRackSystemBars
+import dev.xrack.platform.XRackValue
 import dev.xrack.platform.XRackVoiceCapture
 import dev.xrack.platform.XRackVoiceFrame
 import dev.xrack.platform.XRackVoicePlayback
@@ -31,7 +34,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val status = TextView(this).apply { text = "Preparing XRack" }
+        val status = TextView(this).apply {
+            text = "Preparing XRack"
+            textSize = 18f
+            setTextColor(0xff172744.toInt())
+            val inset = (16 * resources.displayMetrics.density).toInt()
+            setPadding(inset, inset, inset, inset / 2)
+        }
         val read = Button(this).apply {
             text = "Read XRack count"
             isEnabled = false
@@ -64,6 +73,7 @@ class MainActivity : Activity() {
         }
         if (Build.VERSION.SDK_INT >= 30) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
+            XRackSystemBars(content = XRackSystemBarContent.Dark).applyTo(window)
             content.setOnApplyWindowInsetsListener { view, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
@@ -85,6 +95,11 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                 ))
                 status.text = "Native Kotlin host"
+                // Keep the observation path active in the minified release APK.
+                // The view closes this subscription with the Activity.
+                view.observe("count", emitInitial = false) { value ->
+                    status.text = "Kotlin received ${(value as XRackValue.Int).value}"
+                }
                 read.isEnabled = true
             } catch (failure: CancellationException) {
                 throw failure

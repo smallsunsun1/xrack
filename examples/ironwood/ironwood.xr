@@ -8,10 +8,22 @@ export struct Effect { x: float, z: float, radius: float, kind: int, phase: floa
 
 component Sigil inherits Image {
     in property <int> glyph;
-    source: @image-url("assets/orders.svg");
+    source: @image-url("assets/commands.png");
     image-fit: fill;
-    source-clip-x <- root.glyph * 128;
-    source-clip-y: 0; source-clip-width: 128; source-clip-height: 128;
+    source-clip-x <- root.glyph % 4 * 313 + 6;
+    source-clip-y <- (root.glyph - root.glyph % 4) / 4 * 313 + 6;
+    source-clip-width: 301; source-clip-height: 301;
+}
+
+component Emblem inherits Image {
+    in property <int> kind;
+    private property <int> column <- root.kind == 0 || root.kind == 7 ? 1
+        : root.kind == 1 || root.kind == 8 ? 2 : root.kind == 2 || root.kind == 13 ? 3 : 0;
+    source: @image-url("assets/portraits.png");
+    image-fit: fill;
+    source-clip-x <- root.column * 443 + 5;
+    source-clip-y <- root.kind == 5 || root.kind == 7 || root.kind == 8 || root.kind == 13 ? 448 : 5;
+    source-clip-width: 432; source-clip-height: 432;
 }
 
 component OrderKey inherits Button {
@@ -23,23 +35,26 @@ component OrderKey inherits Button {
     in property <bool> active: false;
     signal invoke();
     width: 86px; height: 69px; padding: 0px;
-    border-width: 1px; border-radius: 3px;
-    border-color <- root.active ? #ffd58e : self.has-focus ? #b99c65 : #66573f;
+    border-width: 1px; border-radius: 1px;
+    border-color <- root.active ? #ffe397 : self.has-focus ? #d2af75 : #362516;
     text <- root.caption; clicked => { root.invoke.emit(); }
-    background <- self.pressed || root.active ? @linear-gradient(0deg,#815638,#503725)
-        : @linear-gradient(180deg,#34403f,#182120);
+    background <- self.pressed || root.active ? @linear-gradient(0deg,#8b5d30,#ebc981)
+        : @linear-gradient(180deg,#c5a26a,#6d5133 6%,#19191c 30%,#332b22 80%,#8b6a42);
     ButtonContent {
-        Rectangle { x: 2px; y: 2px; width: 82px; height: 65px;
-            border-color: #122024; border-width: 1px; border-radius: 2px; }
-        Sigil { x: 6px; y: 6px; width: 32px; height: 32px; glyph <- root.symbol; }
-        Text { x: 40px; y: 13px; color: #fcf1d8; text <- root.caption; font-size: 13px; font-weight: 700; }
-        Rectangle { x: 6px; y: 45px; width: 18px; height: 17px; background: #101614;
-            Text { width: 18px; height: 17px; horizontal-alignment: center; vertical-alignment: center;
-                font-size: 11px; font-weight: 780; color: #e8c378; text <- root.keycap; }
+        Rectangle { x: 2px; y: 2px; width: 82px; height: 65px; border-color: #1e150c; border-width: 1px;
+            background: @linear-gradient(110deg,#121218,#29282a,#141316); }
+        Sigil { x: 4px; y: 4px; width: 49px; height: 48px; glyph <- root.symbol; }
+        Rectangle { x: 3px; y: 3px; width: 51px; height: 50px; border-color: #806744; border-width: 1px; }
+        Rectangle { visible <- !root.ready; x: 4px; y: 4px; width: 49px; height: 48px; background: #0b0b10af; }
+        Text { x: 54px; y: 6px; width: 29px; horizontal-alignment: center;
+            font-size: 12px; font-weight: 680; color <- root.ready ? #f4e5bf : #9b978e; text <- root.caption; }
+        Rectangle { x: 59px; y: 27px; width: 19px; height: 20px; background: #100e0c; border-color: #795933; border-width: 1px;
+            Text { width: 19px; height: 20px; horizontal-alignment: center; vertical-alignment: center;
+                font-size: 12px; font-weight: 780; color: #ffda8b; text <- root.keycap; }
         }
-        Text { x: 25px; y: 44px; width: 54px; height: 18px; text <- root.note;
-            vertical-alignment: center; horizontal-alignment: center; color <- root.ready ? #e0c895 : #fa9479; font-size: 11px; font-weight: 560; }
-        Rectangle { visible <- !root.ready; x: 3px; y: 3px; width: 80px; height: 38px; background: #0b161887; }
+        Text { x: 3px; y: 52px; width: 80px; height: 15px; text <- root.note;
+            vertical-alignment: center; horizontal-alignment: center; color <- root.ready ? #e2c48d : #ef997c; font-size: 11px; font-weight: 560; }
+        Rectangle { visible <- root.active; width: 86px; height: 69px; border-width: 2px; border-color: #ffdb84; background: #f9a82128; }
     }
 }
 
@@ -47,8 +62,8 @@ component MenuKey inherits Button {
     in property <string> label;
     signal invoke();
     width: 69px; height: 29px; padding: 0px;
-    border-width: 1px; border-color: #7b6647; border-radius: 3px;
-    background <- self.pressed ? #6c4934 : #172324;
+    border-width: 1px; border-color: #ab8756; border-radius: 1px;
+    background <- self.pressed ? @linear-gradient(0deg,#64452c,#251a12) : @linear-gradient(180deg,#574a38,#19171a 18%,#262225 78%,#524330);
     text <- root.label;
     clicked => { root.invoke.emit(); }
     ButtonContent {
@@ -150,17 +165,17 @@ export component Ironwood inherits Window {
             stage := SceneView3D {
                 width: 1280px; height: 720px;
                 texture-width <- root.uhd ? 3840 : 0; texture-height <- root.uhd ? 2160 : 0;
-                camera: "eye"; scene-background: #254747; scene-tone-map: none;
-                ambient-color: #c7dcff; ambient-intensity: 0.98; shadows: true; shadow-map-size: 2048;
+                camera: "eye"; scene-background: #181e20; scene-tone-map: none;
+                ambient-color: #bccae9; ambient-intensity: 0.90; shadows: true; shadow-map-size: 2048;
                 eye := Camera3D {
                     position <- Point3D.new(root.pan-x, 24, root.pan-z + 18);
                     look-at-point <- Point3D.new(root.pan-x, 0, root.pan-z);
                     orthographic-height <- 16 / root.zoom;
                 }
                 Light3D {
-                    kind: "directional"; intensity: 1.85; casts-shadow: true;
-                    shadow-filter: "pcf16"; shadow-strength: 0.79;
-                    color: #ffe3b2; orientation: Quaternion3D.look-rotation(Vector3D.new(0.65, -0.85, -0.4));
+                    kind: "directional"; intensity: 2.52; casts-shadow: true;
+                    shadow-filter: "pcf16"; shadow-strength: 0.85;
+                    color: #ffdea5; orientation: Quaternion3D.look-rotation(Vector3D.new(0.78, -0.86, -0.49));
                 }
                 for lamp in 20 : Light3D {
                     kind: "point"; range: 2.3; color: #f8ad51;
@@ -168,10 +183,17 @@ export component Ironwood inherits Window {
                     intensity: 0.32;
                 }
                 Light3D {
-                    kind: "point"; range: 4.0; color: #7dcdff;
+                    kind: "point"; range: 4.0; color: #ffad55;
                     position: Point3D.new(-8.3, 1.2, 2.2); intensity <- root.glow;
                 }
                 Model3D { mesh: @mesh-url("assets/ridge.glb"); scale: Vector3D.new(1.36, 1, 1.32); casts-shadow: false; }
+                Model3D { mesh: @mesh-url("assets/underbrush.glb"); casts-shadow: false; }
+                Light3D { kind: "point"; range: 3.2; color: #ff9829;
+                    position: Point3D.new(-13.0, 1.05, 0.94); intensity <- 1.85 + Math.sin(root.world-time * 6) * 0.14; }
+                Light3D { kind: "point"; range: 3; color: #ffc06e;
+                    position: Point3D.new(-6.45, 1.05, -1.85); intensity <- 1.52 + Math.sin(root.world-time * 5) * 0.10; }
+                Light3D { kind: "directional"; intensity: 0.64; color: #90bafa;
+                    orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.2, 0.75)); }
                 for burst in root.effects : Light3D {
                     kind: "point"; range <- burst.kind < 2 ? 1.35 : 4;
                     color <- burst.kind == 3 ? #5af798 : burst.kind == 1 ? #ff7343 : #49baff;
@@ -179,8 +201,8 @@ export component Ironwood inherits Window {
                     position <- Point3D.new(burst.x, 1.45, burst.z);
                 }
                 for prop in root.scenery : Model3D {
-                    mesh <- prop.kind == 10 ? @mesh-url("assets/tree_single_A.glb")
-                        : prop.kind == 11 ? @mesh-url("assets/tree_single_B.glb")
+                    mesh <- prop.kind == 10 ? @mesh-url("assets/pine.glb")
+                        : prop.kind == 11 ? @mesh-url("assets/fir.glb")
                         : prop.kind == 12 ? @mesh-url("assets/mountain_A_grass_trees.glb")
                         : @mesh-url("assets/rock_single_B.glb");
                     position <- Point3D.new(prop.x, -0.03, prop.z);
@@ -200,12 +222,12 @@ export component Ironwood inherits Window {
                         : f.kind == 9 ? @mesh-url("assets/building_tower_A_red.glb")
                         : f.kind == 12 ? @mesh-url("assets/building_blacksmith_blue.glb")
                         : f.kind == 13 ? @mesh-url("assets/building_home_A_blue.glb")
-                        : @mesh-url("assets/tree_single_B.glb");
+                        : Math.sin(f.x * 13 + f.z) < 0 ? @mesh-url("assets/pine.glb") : @mesh-url("assets/fir.glb");
                     position <- Point3D.new(f.x, 0, f.z);
-                    scale <- Vector3D.new(f.size, f.size, f.size);
+                    scale <- f.kind <= 4 || f.kind == 11 ? Vector3D.new(f.size * 0.86, f.size * 1.12, f.size * 0.86) : Vector3D.new(f.size, f.size, f.size);
                     orientation <- Quaternion3D.from-euler(Vector3D.new(0, f.yaw, 0));
                     animation <- f.clip; animation-time <- f.phase; animation-loop: true;
-                    color <- f.flash ? #ff7661 : f.kind == 11 ? #ffe1a3 : #ffffff;
+                    color <- f.flash ? #ff8367 : f.kind == 11 ? #ffce81 : f.kind == 10 ? #cbc29c : #ffffff;
                 }
             }
             Image {
@@ -220,7 +242,7 @@ export component Ironwood inherits Window {
                 y <- 335px + ((f.z - root.pan-z) * 36px - 46px) * root.zoom;
                 width: 76px; height: 22px; border-color: #a18246; border-width: 1px;
                 background: #231f13e0; border-radius: 3px;
-                Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/orders.svg"); source-clip-x: 1792; source-clip-width: 128; source-clip-height: 128; image-fit: fill; }
+                Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/commands.png"); source-clip-x: 633; source-clip-y: 946; source-clip-width: 301; source-clip-height: 301; image-fit: fill; }
                 Text { x: 26px; height: 22px; color: #ffdb88; font-size: 12px; vertical-alignment: center;
                     text <- "赤金矿"; }
             }
@@ -280,15 +302,16 @@ export component Ironwood inherits Window {
                 y <- 360px + (f.z - root.pan-z - f.radius) * root.zoom * 36px;
                 width <- f.radius * root.zoom * 90px; height <- f.radius * root.zoom * 72px;
                 border-width: 2px; border-radius: 100px;
-                border-color <- root.debug || f.kind == 11 ? #ffe282 : #8affcc; background: #92ffce12;
+                border-color <- root.debug || f.kind == 11 ? #fbd278 : #99eab4; background: #ffe99d0d;
             }
             for f in root.figures : Rectangle {
                 visible <- f.kind != 10 && f.kind != 12;
                 x <- 621px + (f.x - root.pan-x) * root.zoom * 45px;
                 y <- 343px + ((f.z - root.pan-z) * 36px - f.height * 27px) * root.zoom;
-                width: 38px; height: 6px; background: #101a1b; border-radius: 2px;
+                width: 38px; height: 6px; background: #120e0b; border-radius: 1px;
                 Rectangle { x: 1px; y: 1px; width <- 36px * f.health; height: 4px;
-                    background <- f.enemy ? #f5694c : f.chosen ? #91ffbd : #53bac8; }
+                    background <- f.enemy ? @linear-gradient(180deg,#feac69,#ab3522)
+                                : f.chosen ? @linear-gradient(180deg,#fff09b,#b88629) : @linear-gradient(180deg,#9ccebb,#2e8378); }
             }
             Rectangle {
                 x <- root.beacon-x * 1px - 13px; y <- root.beacon-y * 1px - 10px;
@@ -318,11 +341,15 @@ export component Ironwood inherits Window {
                 }
             }
             Rectangle {
-                width: 1280px; height: 49px; background: @linear-gradient(180deg, #192b2d, #101b1cf5);
-                Rectangle { y: 47px; width: 1280px; height: 2px; background: #b79862; }
-                Text { x: 18px; y: 9px; text: "铁 木  ·  暮 岭"; color: #f3d899; font-size: 20px; font-weight: 780; }
-                Text { x: 170px; y: 16px; text <- root.spectator ? "观战中" : "IRONWOOD"; color: #bbad87; font-size: 12px; font-weight: 720; }
-                Text { x: 278px; y: 12px; text <- root.paused ? "已暂停" : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
+                width: 1280px; height: 49px; background: #171514;
+                Image { width: 1280px; height: 49px; image-fit: cover; source: @image-url("assets/iron.png"); }
+                Rectangle { width: 1280px; height: 49px; background: @linear-gradient(180deg,#100e0caf,#21161135,#181413de); }
+                Rectangle { width: 1280px; height: 2px; background: #70583e; }
+                Rectangle { y: 44px; width: 1280px; height: 5px; background: @linear-gradient(180deg,#523e2d,#d4b87b,#5b452d,#101015); }
+                for i in 5 : Rectangle { x <- 526px + i * 99px; y: 8px; width: 1px; height: 27px; background: #8e75547d; }
+                Text { x: 18px; y: 9px; text: "铁 木 · 暮 岭"; color: #f6dc9f; font-size: 21px; font-weight: 780; }
+                Text { x: 161px; y: 16px; text <- root.spectator ? "观战中" : "IRONWOOD"; color: #bbad87; font-size: 12px; font-weight: 720; }
+                Text { x: 275px; y: 12px; text <- root.paused ? "已暂停" : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
                 Sigil { x: 542px; y: 8px; glyph: 14; width: 30px; height: 30px; }
                 Text { x: 575px; y: 11px; text <- "" + root.gold; color: #ffd16e; font-weight: 770; font-size: 18px; }
                 Sigil { x: 644px; y: 8px; glyph: 15; width: 30px; height: 30px; }
@@ -335,9 +362,10 @@ export component Ironwood inherits Window {
                 key-r := MenuKey { x: 1191px; y: 9px; label: "重开 R"; invoke => { root.action("r"); } }
             }
             Rectangle {
-                x: 19px; y: 65px; width: 188px; height: 59px; background: #0c191ee8;
+                x: 19px; y: 65px; width: 188px; height: 59px; background: #141313eb;
                 border-width: 1px; border-color: #a28755; border-radius: 4px;
-                Sigil { x: 7px; y: 9px; width: 40px; height: 40px; glyph: 9; }
+                Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 11; }
+                Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
                 Text { x: 54px; y: 9px; font-size: 14px; font-weight: 680; color: #ffe1a2; text <- root.hero; }
                 Rectangle { x: 54px; y: 34px; width: 119px; height: 7px; background: #050e14;
                     Rectangle { width <- root.energy * 119px; height: 7px; background: #3888d1; } }
@@ -345,21 +373,20 @@ export component Ironwood inherits Window {
                     Rectangle { width <- root.experience * 119px; height: 4px; background: #d8a25b; } }
                 hero-select := TouchArea { width: 100%; height: 100%; clicked => { root.action("f1"); } }
             }
-            Rectangle { x: 1076px; y: 66px; width: 184px; height: 32px; background: #18191ee0; border-radius: 3px;
+            Rectangle { x: 1076px; y: 66px; width: 184px; height: 32px; border-color: #886841; border-width: 1px; background: #1c1210db; border-radius: 3px;
                 Text { width: 184px; height: 32px; font-size: 14px; color: #f2c796; font-weight: 660;
                     horizontal-alignment: center; vertical-alignment: center; text <- root.raid; }
             }
             Rectangle {
-                x: 16px; y: 499px; width: 539px; height: 33px; background: #0c191edd; border-radius: 3px;
+                x: 16px; y: 499px; width: 539px; height: 33px; background: @linear-gradient(90deg,#0b0c10e8,#211c1ba2,#15111300); border-radius: 3px;
                 Rectangle { width: 3px; height: 33px; background: #d3ae68; }
                 Text { x: 12px; height: 33px; vertical-alignment: center; text <- root.hint; color: #ffe3ac; font-size: 14px; font-weight: 570; }
             }
             Rectangle {
                 y: 544px; width: 1280px; height: 176px;
-                background: @linear-gradient(180deg,#34403e,#172627 15%,#101b1d 86%,#222e2f);
-                Rectangle { width: 1280px; height: 4px; background: @linear-gradient(0deg,#66492a,#f5da98,#ae8648); }
-                Rectangle { y: 7px; width: 1280px; height: 1px; background: #66573f; }
-                Rectangle { x: 14px; y: 16px; width: 238px; height: 146px; border-width: 2px; border-color: #9f864f; background: #080e13; }
+                background: #120f0f;
+                Image { width: 1280px; height: 176px; image-fit: cover; source: @image-url("assets/iron.png"); }
+                Rectangle { x: 13px; y: 15px; width: 241px; height: 149px; background: #07090c; }
                 Rectangle { x: 18px; y: 20px; width: 230px; height: 138px; background: #212c26; clip: true;
                     Image { width: 230px; height: 138px; source <- root.mini; image-fit: fill; }
                     Rectangle { x: 188px; y: 49px; width: 9px; height: 9px; border-width: 2px; border-color: #f28066; }
@@ -384,41 +411,21 @@ export component Ironwood inherits Window {
                         }
                     }
                 }
-                Rectangle { x: 264px; y: 12px; width: 1px; height: 155px; background: #90794b; }
-                Rectangle { x: 277px; y: 19px; width: 113px; height: 141px; border-width: 2px; border-color: #b39561; background: #071117; }
-                SceneView3D {
-                    x: 281px; y: 23px; width: 105px; height: 133px; camera: "face";
-                    texture-width: 315; texture-height: 399;
-                    scene-background: #294247; scene-tone-map: none; ambient-intensity: 1.22;
-                    face := Camera3D { position: Point3D.new(0.75, 1.55, 3.8); look-at-point: Point3D.new(0, 1.34, 0); orthographic-height: 1.86; }
-                    Light3D { kind: "directional"; intensity: 2.6;
-                        orientation: Quaternion3D.look-rotation(Vector3D.new(0.6, -0.6, -0.5)); }
-                    Model3D {
-                        mesh <- root.portrait == 1 ? @mesh-url("assets/Barbarian.glb")
-                            : root.portrait == 2 ? @mesh-url("assets/Mage.glb")
-                            : root.portrait == 5 ? @mesh-url("assets/building_castle_blue.glb")
-                            : root.portrait == 7 ? @mesh-url("assets/building_barracks_blue.glb")
-                            : root.portrait == 8 ? @mesh-url("assets/building_tower_A_blue.glb")
-                            : root.portrait == 13 ? @mesh-url("assets/building_home_A_blue.glb")
-                            : @mesh-url("assets/Knight.glb");
-                        animation <- root.portrait < 3 || root.portrait == 11 ? "Idle" : "";
-                        animation-time <- root.world-time; animation-loop: true;
-                        scale <- root.portrait == 5 ? Vector3D.new(0.54,0.54,0.54) : Vector3D.new(1,1,1);
-                        position <- root.portrait == 13 ? Point3D.new(0,0.75,0) : Point3D.new(0,0,0);
-                    }
+                Emblem { x: 277px; y: 19px; width: 136px; height: 140px; kind <- root.portrait; }
+                Rectangle { x: 423px; y: 15px; width: 171px; height: 148px; background: #130f0e84; }
+                Text { x: 435px; y: 23px; text <- root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
+                Rectangle { x: 434px; y: 62px; width: 149px; height: 10px; background: #090907; border-width: 1px; border-color: #735e38;
+                    Rectangle { x: 1px; y: 1px; width <- root.hp * 147px; height: 8px;
+                        background: @linear-gradient(180deg,#a6d589,#43855b,#24563e); }
                 }
-                Text { x: 405px; y: 21px; text <- root.selection; color: #f4d592; font-size: 20px; font-weight: 720; }
-                Rectangle { x: 405px; y: 57px; width: 185px; height: 13px; background: #091311;
-                    Rectangle { x: 1px; y: 1px; width <- root.hp * 183px; height: 11px;
-                        background: @linear-gradient(180deg,#8ad8a3,#237d62); }
+                Text { x: 434px; y: 76px; text <- root.detail; color: #eadfc9; font-size: 12px; font-weight: 600; }
+                Text { x: 434px; y: 96px; text <- root.status; color: #c0c4cd; font-size: 12px; }
+                Rectangle { x: 434px; y: 129px; width: 149px; height: 8px; background: #0c0b0b; border-width: 1px; border-color: #625036;
+                    Rectangle { x: 1px; y: 1px; width <- root.progress * 147px; height: 6px;
+                        background: @linear-gradient(180deg,#f4d394,#9b622a); }
                 }
-                Text { x: 405px; y: 75px; text <- root.detail; color: #cae1d1; font-size: 13px; font-weight: 600; }
-                Text { x: 405px; y: 104px; text <- root.status; color: #ccc4a8; font-size: 13px; }
-                Rectangle { x: 405px; y: 136px; width: 185px; height: 7px; background: #0a1314;
-                    Rectangle { width <- root.progress * 185px; height: 7px; background: #c8a362; }
-                }
-                Rectangle { x: 606px; y: 12px; width: 1px; height: 155px; background: #90794b; }
-
+                Text { x: 434px; y: 139px; text: "赤金 / 木材    ·    指令费用"; font-size: 11px; color: #c7ab79; }
+                Image { width: 1280px; height: 176px; image-fit: fill; source: @image-url("assets/chassis.svg"); }
                 key-a := OrderKey { x: 621px; y: 17px; symbol: 0; keycap: "A"; caption: "进攻"; note: "选区域";
                     active <- root.mode == "a"; invoke => { root.action("a"); } }
                 key-s := OrderKey { x: 714px; y: 17px; symbol: 1; keycap: "S"; caption: "停手"; note: "清队列";

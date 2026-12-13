@@ -2,9 +2,19 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
-_ASSETS = glob(["assets/*.glb", "assets/*.png", "assets/*.svg"])
+_MESH_ASSETS = glob(["assets/*.glb"]) + [
+    "assets/ground.png",
+    "assets/hexagons_medieval.png",
+]
+_IMAGES = glob(["assets/*.svg"]) + [
+    "assets/commands.png",
+    "assets/iron.png",
+    "assets/portraits.png",
+]
+_ASSETS = _MESH_ASSETS + _IMAGES
 
 _NOTICES = [
+    "ART.md",
     "CREDITS.md",
     "assets/SOURCES.json",
     "//:LICENSE-APACHE",
@@ -15,33 +25,60 @@ py_test(
     name = "asset_licenses_test",
     size = "small",
     srcs = ["asset_licenses_test.py"],
-    data = ["CREDITS.md"] + glob(["assets/**"]),
+    data = ["ART.md", "CREDITS.md"] + glob(["assets/**"]),
     python_version = "3.11",
 )
 
 xr_ui_library(
     name = "ironwood_ui",
     src = "ironwood.xr",
-    assets = _ASSETS,
+    assets = _IMAGES,
+    component = "Ironwood",
+    mesh_assets = _MESH_ASSETS,
 )
+
+xr_ui_library(
+    name = "ironwood_ui_live",
+    src = "ironwood.xr",
+    assets = _ASSETS,
+    live_reload = True,
+)
+
+_GAME_SOURCES = [
+    "lib.rs",
+    "battle.rs",
+    "link.rs",
+    "orders.rs",
+    "routing.rs",
+    "vision.rs",
+]
+
+_GAME_DEPS = [
+    "//crates/xrack-assets:xrack_assets",
+    "//crates/xrack-runtime:xrack_runtime",
+]
+
+_HOST_DEPS = [
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+    "@crates//:clap",
+]
 
 rust_library(
     name = "ironwood_game",
-    srcs = [
-        "lib.rs",
-        "battle.rs",
-        "link.rs",
-        "orders.rs",
-        "routing.rs",
-        "vision.rs",
-    ],
+    srcs = _GAME_SOURCES,
     crate_root = "lib.rs",
     edition = "2024",
-    deps = [
-        ":ironwood_ui",
-        "//crates/xrack-assets:xrack_assets",
-        "//crates/xrack-runtime:xrack_runtime",
-    ],
+    deps = _GAME_DEPS + [":ironwood_ui"],
+)
+
+rust_library(
+    name = "ironwood_game_live",
+    srcs = _GAME_SOURCES,
+    crate_features = ["live-ui"],
+    crate_name = "ironwood_game",
+    crate_root = "lib.rs",
+    edition = "2024",
+    deps = _GAME_DEPS + [":ironwood_ui_live"],
 )
 
 rust_binary(
@@ -49,11 +86,15 @@ rust_binary(
     srcs = ["main.rs"],
     data = _NOTICES,
     edition = "2024",
-    deps = [
-        ":ironwood_game",
-        "//crates/xrack-platform-winit:xrack_platform_winit",
-        "@crates//:clap",
-    ],
+    deps = _HOST_DEPS + [":ironwood_game"],
+)
+
+rust_binary(
+    name = "play_live",
+    srcs = ["main.rs"],
+    data = _NOTICES + _ASSETS + ["ironwood.xr"],
+    edition = "2024",
+    deps = _HOST_DEPS + [":ironwood_game_live"],
 )
 
 rust_test(
@@ -70,12 +111,16 @@ rust_test(
         "ironwood.xr",
         "ironwood_ui.rs",
         "ironwood_ui.rs.bin",
+        "ironwood_ui.rs.meshes.json",
+        "ironwood_ui_meshes.rs",
+        "ironwood_ui_meshes.rs.bin",
     ],
     deps = [
         ":ironwood_game",
         ":ironwood_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-resources:xrack_resources",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
     ],
@@ -93,5 +138,17 @@ rust_test(
         "//crates/xrack-testing:xrack_testing",
         "@crates//:pollster",
         "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "live_test",
+    srcs = ["live_test.rs"],
+    data = _ASSETS + ["ironwood.xr"],
+    edition = "2024",
+    deps = [
+        ":ironwood_game_live",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
     ],
 )

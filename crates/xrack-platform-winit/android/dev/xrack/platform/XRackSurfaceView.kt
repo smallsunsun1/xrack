@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.util.SparseArray
@@ -32,6 +33,14 @@ import java.io.File
 import java.lang.ref.WeakReference
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 
 /** Embeds an XRack component in a native Android layout on the main thread. */
 class XRackSurfaceView @JvmOverloads constructor(
@@ -59,6 +68,8 @@ class XRackSurfaceView @JvmOverloads constructor(
         }
 
     var onRenderError: ((IllegalStateException) -> Unit)? = null
+    /** A failed deferred observer is disconnected before this callback runs. */
+    var onObservationError: ((String, Exception) -> Unit)? = null
     var lastRenderError: IllegalStateException? = null
         private set
 
@@ -131,6 +142,8 @@ class XRackSurfaceView @JvmOverloads constructor(
     private val minimumFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     private var lastConnection = 0L
     private val signalSlots = mutableMapOf<Long, XRackSurfaceView.(List<XRackValue>) -> Unit>()
+    private class PropertySlot(val finish: ((Throwable?) -> Unit)?, val deliver: () -> Unit)
+    private val propertySlots = mutableMapOf<Long, PropertySlot>()
     private val callbacks = mutableMapOf<String, XRackSurfaceView.(List<XRackValue>) -> XRackValue?>()
     private val density get() = resources.displayMetrics.density
     private var geometryDirty = true
@@ -387,7 +400,44 @@ class XRackSurfaceView @JvmOverloads constructor(
         previousKeepScreenOn?.let { keepScreenOn = it || active }
     }
 
-    /** Save the named public writable properties for a future view or Activity. */
+    /** Generated bindings check this accessor before using a reusable view. */
+    fun bindComponent(): () -> XRackSurfaceView {
+        val token = openHandle()
+        return {
+            check(openHandle() == token) { "The XRack binding belongs to a previously opened component" }
+            this
+        }
+    }
+
+    /** Access an exported global in this component tree. The first operation validates the name. */
+    fun global(name: String): Global = Global(this, openHandle(), name)
+
+    /** A retained handle must never target a replacement component opened in the same view. */
+    class Global internal constructor(view: XRackSurfaceView, private val token: Long, private val name: String) {
+        private val owner = WeakReference(view)
+
+        private fun view(): XRackSurfaceView {
+            val current = checkNotNull(owner.get()) { "The XRack view has been released" }
+            check(current.openHandle() == token) { "The XRack global belongs to a previously opened component" }
+            return current
+        }
+
+        fun getValue(property: String): XRackValue = view().getValue("$name.$property")
+        fun setValue(property: String, value: XRackValue) = view().setValue("$name.$property", value)
+        fun invoke(callback: String, vararg arguments: XRackValue): XRackValue? =
+            view().invoke("$name.$callback", *arguments)
+        fun on(callback: String, handler: XRackSurfaceView.(List<XRackValue>) -> XRackValue?) =
+            view().on("$name.$callback", handler)
+        fun connect(signal: String, handler: XRackSurfaceView.(List<XRackValue>) -> Unit): XRackConnection =
+            view().connect("$name.$signal", handler)
+        fun observe(property: String, emitInitial: Boolean = true, handler: (XRackValue) -> Unit): XRackConnection =
+            view().observe("$name.$property", emitInitial, handler)
+        fun watch(property: String, emitInitial: Boolean = true): Flow<XRackValue> =
+            view().watch("$name.$property", emitInitial)
+        fun recordModel(property: String): XRackRecordModel = view().recordModel("$name.$property")
+    }
+
+    /** Save selected public writable properties. Use "Global.member" for shared state. */
     fun saveState(vararg properties: String): ByteArray = nativeSaveState(openHandle(), properties)
 
     fun getValue(property: String): XRackValue = nativeValue(nativeGetValue(openHandle(), property))
@@ -486,14 +536,87 @@ class XRackSurfaceView @JvmOverloads constructor(
         return XRackConnection(owner, id)
     }
 
-    internal fun hasSignal(id: Long): Boolean {
-        checkUiThread()
-        return signalSlots.containsKey(id)
+    /**
+     * Sample the property immediately, then deliver distinct values on the
+     * next main-loop turn. Multiple writes before the read are coalesced.
+     * The view need not be attached to a surface. Close the returned connection
+     * to stop receiving changes.
+     */
+    fun observe(property: String, emitInitial: Boolean = true, handler: (XRackValue) -> Unit): XRackConnection =
+        subscribe(property, emitInitial, null, handler)
+
+    /**
+     * Create on the UI thread and collect from any dispatcher. Each collector
+     * subscribes independently and retains at most the newest pending value.
+     * Closing or replacing this component completes its flows.
+     */
+    fun watch(property: String, emitInitial: Boolean = true): Flow<XRackValue> {
+        val token = openHandle()
+        val owner = WeakReference(this)
+        return callbackFlow<XRackValue> {
+            val connection = owner.get()?.takeIf { it.handle == token }?.subscribe(
+                property, emitInitial, { cause -> channel.close(cause) },
+            ) { value -> trySend(value) }
+            if (connection == null) {
+                channel.close()
+                return@callbackFlow
+            }
+            awaitClose { connection.disconnect() }
+        }.buffer(Channel.CONFLATED).flowOn(Dispatchers.Main.immediate).distinctUntilChanged()
     }
 
-    internal fun disconnectSignal(id: Long) {
+    private fun subscribe(
+        property: String,
+        emitInitial: Boolean,
+        finish: ((Throwable?) -> Unit)?,
+        handler: (XRackValue) -> Unit,
+    ): XRackConnection {
+        val token = openHandle()
+        check(lastConnection < Long.MAX_VALUE)
+        val id = ++lastConnection
+        val owner = WeakReference(this)
+        val queue = Handler(Looper.getMainLooper())
+        val deliver = Runnable { owner.get()?.propertySlots?.get(id)?.deliver?.invoke() }
+        nativeObserve(token, property, id, Runnable { queue.post(deliver) })
+        try {
+            var previous = nativeValue(nativeReadObservation(token, id))
+            check(handle == token) { "XRack component changed during observation" }
+            propertySlots[id] = PropertySlot(finish) {
+                try {
+                    val value = nativeValue(nativeReadObservation(token, id))
+                    if (handle == token && id in propertySlots && previous != value) {
+                        previous = value
+                        handler(value)
+                    }
+                } catch (error: Exception) {
+                    disconnectSubscription(id, error)
+                    if (finish == null) {
+                        onObservationError?.invoke(property, error)
+                            ?: android.util.Log.e("XRack", "Observation failed for $property", error)
+                    }
+                }
+            }
+            if (emitInitial) handler(previous)
+        } catch (error: Throwable) {
+            propertySlots.remove(id)
+            if (handle == token) nativeDisconnect(token, id)
+            throw error
+        }
+        return XRackConnection(owner, id)
+    }
+
+    internal fun hasSubscription(id: Long): Boolean {
         checkUiThread()
-        if (signalSlots.remove(id) != null) nativeDisconnect(openHandle(), id)
+        return id in signalSlots || id in propertySlots
+    }
+
+    internal fun disconnectSubscription(id: Long, cause: Throwable? = null) {
+        checkUiThread()
+        val observation = propertySlots.remove(id)
+        if (signalSlots.remove(id) != null || observation != null) {
+            nativeDisconnect(openHandle(), id)
+            observation?.finish?.invoke(cause)
+        }
     }
 
     /** Read and edit the list currently bound to this public record-list property. */
@@ -588,8 +711,11 @@ class XRackSurfaceView @JvmOverloads constructor(
         }
         callbacks.clear()
         signalSlots.clear()
+        val subscriptions = propertySlots.values.toList()
+        propertySlots.clear()
         droppedFiles.forEach(XRackOpenedDocuments::close)
         droppedFiles.clear()
+        subscriptions.forEach { it.finish?.invoke(null) }
     }
 
     override fun onDragEvent(event: DragEvent): Boolean =
@@ -1290,6 +1416,8 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeSetValue(handle: Long, property: String, value: Any)
     private external fun nativeInvoke(handle: Long, name: String, arguments: Array<Any>): Any?
     private external fun nativeOn(handle: Long, name: String, callback: XRackHostCallback, subscription: Long)
+    private external fun nativeObserve(handle: Long, name: String, subscription: Long, wake: Runnable)
+    private external fun nativeReadObservation(handle: Long, subscription: Long): Any
     private external fun nativeDisconnect(handle: Long, subscription: Long)
     private external fun nativeModelCount(handle: Long, property: String): Int
     private external fun nativeModelRow(handle: Long, property: String, index: Int): Any
@@ -1321,7 +1449,7 @@ class XRackConnection internal constructor(
     private val owner: WeakReference<XRackSurfaceView>,
     private val id: Long,
 ) : AutoCloseable {
-    val isConnected: Boolean get() = owner.get()?.hasSignal(id) == true
-    fun disconnect() { owner.get()?.disconnectSignal(id) }
+    val isConnected: Boolean get() = owner.get()?.hasSubscription(id) == true
+    fun disconnect() { owner.get()?.disconnectSubscription(id) }
     override fun close() = disconnect()
 }

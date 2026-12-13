@@ -42,3 +42,53 @@ pub(crate) fn parse_document_with_overrides(
     }?;
     Ok((document, inputs.into_keys().collect()))
 }
+
+/// Select a public Rust entry before lowering. Keep shared records, catalogs
+/// and globals. Component inheritance, nested delegates and slot fills all
+/// contribute dependencies of the selected root.
+#[doc(hidden)]
+pub fn select_component(document: &mut ast::Document, name: &str) -> Result<(), CompilerError> {
+    fn children<'a>(members: &'a [ast::Member], pending: &mut Vec<&'a str>) {
+        for member in members {
+            match member {
+                ast::Member::Element(e) => {
+                    pending.push(&e.ty);
+                    children(&e.members, pending);
+                }
+                ast::Member::SlotFill { members, .. } => children(members, pending),
+                _ => {}
+            }
+        }
+    }
+    let mut by_name = BTreeMap::new();
+    let mut pending = vec![];
+    for item in &document.components {
+        if by_name.insert(item.name.as_str(), item).is_some() {
+            return Err(CompilerError::Resources(format!(
+                "duplicate component {}",
+                item.name
+            )));
+        }
+        if item.global {
+            pending.push(item.name.as_str());
+        }
+    }
+    let entry = by_name
+        .get(name)
+        .filter(|c| c.exported && !c.global)
+        .ok_or_else(|| CompilerError::Resources(format!("no exported component named {name:?}")))?;
+    pending.push(&entry.name);
+    let mut selected = std::collections::BTreeSet::new();
+    while let Some(key) = pending.pop() {
+        if let Some(item) = by_name.get(key)
+            && selected.insert(item.name.clone())
+        {
+            pending.push(&item.base);
+            children(&item.members, &mut pending);
+        }
+    }
+    document
+        .components
+        .retain(|item| selected.contains(&item.name));
+    Ok(())
+}

@@ -25,6 +25,10 @@ data class XRackPoint3D(val x: Double, val y: Double, val z: Double)
     }
 }
 
+enum class XRackColorScheme(internal val code: Int) {
+    SYSTEM(0), LIGHT(1), DARK(2)
+}
+
 /** A value shared by an XRack component and its native host. */
 sealed interface XRackValue {
     data class Point2D(val value: XRackPoint2D) : XRackValue
@@ -35,6 +39,7 @@ sealed interface XRackValue {
     data class String(val value: kotlin.String) : XRackValue
     data class Length(val value: XRackLength) : XRackValue
     data class Color(val value: XRackColor) : XRackValue
+    data class ColorScheme(val value: XRackColorScheme) : XRackValue
     data class Date(val value: LocalDate) : XRackValue
     data class Time(val value: LocalTime) : XRackValue
     data class Record(val type: kotlin.String, val fields: Map<kotlin.String, XRackValue>) : XRackValue
@@ -43,6 +48,7 @@ sealed interface XRackValue {
 
 internal class XRackNativeLength(val pixels: Double)
 internal class XRackNativeColor(val rgba: Int)
+internal class XRackNativeColorScheme(val code: Int)
 // Primitive fields keep JNI independent of core library desugaring in the app.
 internal class XRackNativeDate(val year: Int, val month: Int, val day: Int)
 internal class XRackNativeTime(val hour: Int, val minute: Int, val second: Int)
@@ -58,6 +64,7 @@ internal fun XRackValue.toNative(): Any = when (this) {
     is XRackValue.Point3D -> value
     is XRackValue.Length -> XRackNativeLength(value.pixels)
     is XRackValue.Color -> XRackNativeColor(value.rgba.toInt())
+    is XRackValue.ColorScheme -> XRackNativeColorScheme(value.code)
     is XRackValue.Date -> XRackNativeDate(value.year, value.monthValue, value.dayOfMonth)
     is XRackValue.Time -> {
         require(value.nano == 0) { "Use whole seconds for an XRack time value." }
@@ -79,6 +86,7 @@ internal fun nativeValue(value: Any): XRackValue = when (value) {
     is XRackPoint3D -> XRackValue.Point3D(value)
     is XRackNativeLength -> XRackValue.Length(XRackLength(value.pixels))
     is XRackNativeColor -> XRackValue.Color(XRackColor(value.rgba.toUInt()))
+    is XRackNativeColorScheme -> XRackValue.ColorScheme(XRackColorScheme.entries.first { it.code == value.code })
     is XRackNativeDate -> XRackValue.Date(LocalDate.of(value.year, value.month, value.day))
     is XRackNativeTime -> XRackValue.Time(LocalTime.of(value.hour, value.minute, value.second))
     is XRackNativeRecord -> XRackValue.Record(value.type,

@@ -99,7 +99,52 @@ impl Instance {
         }
         self.restore_navigation(previous);
         self.restore_mesh_loaders(previous);
+        self.restore_live_globals(previous, None)?;
         Ok(())
+    }
+
+    fn restore_live_values(&self, previous: &Instance) -> Result<()> {
+        for (member, _, value) in previous.reload_root_values() {
+            if previous.host_interface().compatible_property(
+                self.host_interface(),
+                self.component_name(),
+                &member.name,
+            ) {
+                self.set(&member.name, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy state from globals that the previous tree actually touched. Keep
+    /// subscriptions on the old tree until the candidate has passed rendering
+    /// and the watcher has confirmed it is still the requested generation.
+    pub(crate) fn restore_live_globals(
+        &self,
+        previous: &Instance,
+        host: Option<&xrack_mlir::HostInterface>,
+    ) -> Result<Vec<(Instance, Instance)>> {
+        let mut subscriptions = Vec::new();
+        let registry = previous.0.globals.registry()?;
+        let globals = registry.borrow().clone();
+        for (name, old) in globals {
+            if !previous.host_interface().includes_global(&name)
+                || !self.host_interface().includes_global(&name)
+            {
+                continue;
+            }
+            let new = self.global(&name)?;
+            new.restore_live_values(&old)?;
+            if !old.0.signals.borrow().is_empty()
+                && (host.is_some_and(|interface| interface.includes_global(&name))
+                    || previous
+                        .host_interface()
+                        .compatible_component(self.host_interface(), &name))
+            {
+                subscriptions.push((old, new));
+            }
+        }
+        Ok(subscriptions)
     }
 
     pub(crate) fn reloaded_instance(
@@ -110,7 +155,7 @@ impl Instance {
         // The host contract includes method and signal kinds, callback purity,
         // property access and all reachable payload schemas.
         if let Some(host) = host {
-            host.check_live_component(&program.interface, self.component_name())
+            host.check_live_tree(&program.interface, self.component_name())
                 .map_err(Error::Invalid)?;
         } else if !self
             .program()
@@ -123,18 +168,7 @@ impl Instance {
             )));
         }
         let next = program.create(&self.0.name)?;
-        for (member, _, value) in self.reload_root_values() {
-            if host.is_some()
-                && !self.host_interface().compatible_property(
-                    &program.interface,
-                    self.component_name(),
-                    &member.name,
-                )
-            {
-                continue;
-            }
-            next.set(&member.name, value)?;
-        }
+        next.restore_live_values(self)?;
         // Remember explicit starts and stops, including completion of a named
         // one-shot timer. Untouched timers use the new declaration's bindings.
         for key in self.0.timers.keys() {

@@ -16,17 +16,32 @@ pub trait LiveUi: Sized + 'static {
     /// checking the full active component on each update.
     const HOST_INTERFACE: Option<&'static str> = None;
 
+    /// Globals use the owning session and never open a separate watcher.
+    const GLOBAL_NAME: Option<&'static str> = None;
+
     fn from_live(component: LiveComponent<Self>) -> Self;
 }
 
 struct LiveState {
     instance: ReloadableInstance,
+    lifetimes: RefCell<BTreeMap<std::any::TypeId, ComponentLifetime>>,
+}
+
+struct LiveWindow {
+    state: Rc<LiveState>,
     lifetime: ComponentLifetime,
     _session: Box<dyn std::any::Any>,
 }
 
+// A global keeps its siblings usable after the window closes, without
+// keeping the window's weak handles or its file watcher alive.
+enum LiveOwner {
+    Window(Rc<LiveWindow>),
+    Global(Rc<LiveState>),
+}
+
 #[doc(hidden)]
-pub struct LiveComponent<T>(Rc<LiveState>, std::marker::PhantomData<fn() -> T>);
+pub struct LiveComponent<T>(LiveOwner, std::marker::PhantomData<fn() -> T>);
 
 impl<T: LiveUi> LiveComponent<T> {
     pub fn with_session(
@@ -34,23 +49,70 @@ impl<T: LiveUi> LiveComponent<T> {
         session: impl 'static + std::any::Any,
     ) -> Self {
         Self(
-            Rc::new(LiveState {
-                instance,
+            LiveOwner::Window(Rc::new(LiveWindow {
+                state: Rc::new(LiveState {
+                    instance,
+                    lifetimes: RefCell::default(),
+                }),
                 lifetime: ComponentLifetime::default(),
                 _session: Box::new(session),
-            }),
+            })),
             std::marker::PhantomData,
         )
     }
 
+    fn state(&self) -> &Rc<LiveState> {
+        match &self.0 {
+            LiveOwner::Window(window) => &window.state,
+            LiveOwner::Global(state) => state,
+        }
+    }
+
     pub fn component(&self) -> ReloadableInstance {
-        self.0.instance.clone()
+        self.state().instance.clone()
+    }
+
+    pub fn global<G: LiveUi>(&self) -> Result<G> {
+        let name = G::GLOBAL_NAME
+            .ok_or_else(|| crate::Error::Invalid("expected an exported global".into()))?;
+        self.state().instance.current().global(name)?;
+        Ok(G::from_live(LiveComponent(
+            LiveOwner::Global(self.state().clone()),
+            std::marker::PhantomData,
+        )))
+    }
+
+    /// Resolve the global in the currently accepted tree on every access.
+    /// A stored Instance would keep using the first generation after reload.
+    pub fn current(&self) -> Instance {
+        let root = self.state().instance.current();
+        match T::GLOBAL_NAME {
+            None => root,
+            Some(name) => root
+                .global(name)
+                .unwrap_or_else(|error| panic!("XRack live global {name}: {error}")),
+        }
+    }
+
+    pub fn on(&self, name: &str, callback: Callback) -> Result<()> {
+        self.state()
+            .instance
+            .on_member(T::GLOBAL_NAME, name, callback)
     }
 
     pub fn as_weak(&self) -> WeakComponent<T> {
-        WeakComponent::new(&self.0, &self.0.lifetime, |state| {
-            T::from_live(Self(state, std::marker::PhantomData))
-        })
+        match &self.0 {
+            LiveOwner::Window(window) => WeakComponent::new(window, &window.lifetime, |window| {
+                T::from_live(Self(LiveOwner::Window(window), std::marker::PhantomData))
+            }),
+            LiveOwner::Global(state) => {
+                let mut lifetimes = state.lifetimes.borrow_mut();
+                let lifetime = lifetimes.entry(std::any::TypeId::of::<T>()).or_default();
+                WeakComponent::new(state, lifetime, |state| {
+                    T::from_live(Self(LiveOwner::Global(state), std::marker::PhantomData))
+                })
+            }
+        }
     }
 }
 
@@ -63,9 +125,11 @@ pub struct ReloadableInstance(Rc<State>);
 
 struct State {
     current: RefCell<Instance>,
+    #[cfg(feature = "live-reload")]
+    imports: RefCell<xrack_resources::ImportCache>,
     host_interface: Option<xrack_mlir::HostInterface>,
     lifetime: ComponentLifetime,
-    callbacks: RefCell<BTreeMap<String, Callback>>,
+    callbacks: RefCell<BTreeMap<(Option<&'static str>, String), Callback>>,
     locale: RefCell<Option<LocaleContext>>,
     appearance: RefCell<Option<SystemAppearanceContext>>,
     window_status: Cell<WindowStatus>,
@@ -86,11 +150,14 @@ impl ReloadableInstance {
     /// watcher. The compiled contract stays fixed across subsequent reloads.
     #[doc(hidden)]
     pub fn for_live<T: LiveUi>(instance: Instance) -> std::result::Result<Self, String> {
+        if T::GLOBAL_NAME.is_some() {
+            return Err("a global must be accessed through its owning component".into());
+        }
         let expected = T::HOST_INTERFACE
             .map(xrack_mlir::HostInterface::from_json)
             .transpose()?;
         if let Some(host) = &expected {
-            host.check_live_component(instance.host_interface(), instance.component_name())?;
+            host.check_live_tree(instance.host_interface(), instance.component_name())?;
         }
         Ok(Self::with_interface(instance, expected))
     }
@@ -101,6 +168,8 @@ impl ReloadableInstance {
     ) -> Self {
         Self(Rc::new(State {
             current: RefCell::new(instance),
+            #[cfg(feature = "live-reload")]
+            imports: RefCell::default(),
             host_interface,
             lifetime: ComponentLifetime::default(),
             callbacks: RefCell::default(),
@@ -121,6 +190,11 @@ impl ReloadableInstance {
         self.0.current.borrow().clone()
     }
 
+    #[cfg(feature = "live-reload")]
+    pub(crate) fn imports(&self) -> std::cell::RefMut<'_, xrack_resources::ImportCache> {
+        self.0.imports.borrow_mut()
+    }
+
     pub fn as_weak(&self) -> WeakComponent<Self> {
         WeakComponent::new(&self.0, &self.0.lifetime, Self)
     }
@@ -132,8 +206,20 @@ impl ReloadableInstance {
 
     /// Install a callback on the current and subsequent instances.
     pub fn on(&self, name: &str, callback: Callback) -> Result<()> {
-        self.current().on(name, callback.clone())?;
-        self.0.callbacks.borrow_mut().insert(name.into(), callback);
+        self.on_member(None, name, callback)
+    }
+
+    fn on_member(&self, owner: Option<&'static str>, name: &str, callback: Callback) -> Result<()> {
+        let root = self.current();
+        let target = match owner {
+            Some(global) => root.global(global)?,
+            None => root,
+        };
+        target.on(name, callback.clone())?;
+        self.0
+            .callbacks
+            .borrow_mut()
+            .insert((owner, name.into()), callback);
         Ok(())
     }
 
@@ -167,12 +253,8 @@ impl ReloadableInstance {
         program: &Program,
         is_current: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        let mut next = self
-            .current()
-            .reloaded_instance(program, self.0.host_interface.as_ref())?;
-        for (name, callback) in self.0.callbacks.borrow().iter() {
-            next.on(name, callback.clone())?;
-        }
+        let current = self.current();
+        let mut next = current.reloaded_instance(program, self.0.host_interface.as_ref())?;
         if let Some(context) = self.0.locale.borrow().clone() {
             next.set_locale_context(context);
         }
@@ -182,6 +264,14 @@ impl ReloadableInstance {
         next.publish_window_status(self.0.window_status.get());
         next.publish_application_state(self.0.application_state.get(), false);
         next.publish_window_geometry(self.0.window_geometry.get());
+        // Globals can read the device appearance and locale during initialization.
+        let globals = next.restore_live_globals(&current, self.0.host_interface.as_ref())?;
+        for ((owner, name), callback) in self.0.callbacks.borrow().iter() {
+            match owner {
+                Some(global) => next.global(global)?.on(name, callback.clone())?,
+                None => next.on(name, callback.clone())?,
+            }
+        }
         next.try_render()?;
         if !is_current() {
             return Ok(false);
@@ -195,8 +285,10 @@ impl ReloadableInstance {
         self.inspector().advance_generation();
         // Transfer the subscription registry exactly once, after validation.
         // A retained old instance must no longer notify the new host.
-        let signals = self.current().0.signals.take();
-        next.0.signals.replace(signals);
+        for (old, new) in globals {
+            new.0.signals.replace(old.0.signals.take());
+        }
+        next.0.signals.replace(current.0.signals.take());
         let previous = self.0.current.replace(next);
         self.0.replaced.set(true);
         let generation = self.0.generation.get() + 1;

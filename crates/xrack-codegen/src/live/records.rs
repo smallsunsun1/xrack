@@ -59,7 +59,7 @@ fn encode(field: &Parameter, source: TokenStream) -> Result<TokenStream, String>
     Ok(quote!(fields.insert(::std::string::String::from(#key), #value);))
 }
 
-pub(super) fn codec(record: &xrack_mlir::RecordDeclRef<'_>) -> Result<TokenStream, String> {
+pub(crate) fn codec(record: &xrack_mlir::RecordDeclRef<'_>) -> Result<TokenStream, String> {
     let name = record.name;
     let rust = ident(name);
     let mut encode_body = TokenStream::new();

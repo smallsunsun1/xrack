@@ -365,7 +365,17 @@ export component App inherits Window {
 }
 ```
 
-`global` Declarable properties, echoes and their processors. An example of a top-level component and its sub-components share a global state, and each single creation of a top-level component acquires a new state. Imports a exported global cross-file with normal `import`. Rust AOT can `ui.global_Session()` get the exported object. Interpreters are available `instance.global("Session")`, then call properties and callback API. Global does not appear in the window or preview component list.
+A `global` declares shared properties, callbacks, functions and signals. A window and its descendants share one instance per global. A second window created from the same component has its own state. Use a normal `import` to refer to an exported global from another file. Globals have no standalone constructor and do not appear in the preview's window list.
+
+Rust AOT and Live hosts both expose exported globals through the owning component.
+
+```rust
+let mut session = ui.global_Session();
+session.set_user_name("Ada".into());
+assert_eq!(ui.global_Session().get_user_name(), "Ada");
+```
+
+With the interpreter API, call `instance.global("Session")?` and use the returned instance's property and callback methods. In Live mode, keep the generated handle when an asynchronous task needs to update the latest accepted UI. See [shared state during mobile development](mobile.md#share-state-across-pages).
 
 ## View control flow
 

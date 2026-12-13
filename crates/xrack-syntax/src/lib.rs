@@ -10,3 +10,4 @@ pub mod specialize;
 pub mod stage_route;
 pub mod texture_source;
 pub mod wavefront;
+pub mod world;

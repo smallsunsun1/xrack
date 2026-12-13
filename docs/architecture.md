@@ -59,6 +59,14 @@ The layout crate `input/`, `overlay/`, `view/`, `text/` and `engine/` store thes
 
 ## Instance identity and frame updates
 
+### Native property observations
+
+`xrack_runtime::PropertyTracker` is a leaf in the same dependency graph used by lazy bindings. A Rust host can call `tracker.evaluate(|| ui.get_count())` on either a generated component or an interpreted getter. The next change to an input read during that call invokes the tracker's wake function once. The wake function runs inside invalidation and must only schedule work. Calling the getter, editing state or running application code belongs on the next UI turn.
+
+The [native host](../bindings/host/lib.rs) holds a weak reference to the observed instance. Its getter tracks the currently selected branch, row edits and nested model contents. The Kotlin and Swift adapters post to the main queue, compare the decoded snapshot with the previous one and notify subscribers only if its contents changed. Replacing a list with an equal list updates dependencies without notifying the subscriber. Unsubscribing detaches the graph edges and invalidates pending deliveries. See [mobile property observations](mobile-sdk.md#observe-a-property).
+
+### Scene updates
+
 AOT and the interpreter assign the element identity in the example of the component and in the repeated row with the status. The scene node saves non-owned identities and static shared subtrees can continue to be reused across examples. The path within the frame can be changed with the rearrange. The frame is prepared to first verify the path of the capture and then search for new locations by example. The index is only constructed when repositioning or identity search is required. Use the position cache to repeat the attachment by pressing line keys and chute resolution through the same interface.
 
 The ability to generate virtual lines, subsections and options is held by the example of components. The layout is based on the current projection search service, which produces subnodes according to the current viewer and column range. The weak references in the scene node and in the reserved layout are invalidated with the release of the component.

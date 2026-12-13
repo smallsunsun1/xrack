@@ -48,6 +48,8 @@ pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
             | Value::StringModel(_)
             | Value::IntList(_)
             | Value::IntModel(_)
+            | Value::DateList(_)
+            | Value::DateModel(_)
             | Value::RecordList(_) => 6,
             Value::Length(_) => 7,
             Value::Color(_) => 8,
@@ -55,10 +57,34 @@ pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
             Value::Time(_) => 10,
             Value::Point2D(_) => 11,
             Value::Point3D(_) => 12,
+            Value::ColorScheme(_) => 13,
             value => scalar_kind(value),
         })
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xrack_color_scheme(tag: i32) -> *mut Handle<Value> {
+    ffi(ptr::null_mut(), || {
+        Ok(Handle::new(Value::ColorScheme(xrack_host::color_scheme(
+            tag,
+        )?)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_read_color_scheme(
+    value: *const Handle<Value>,
+    out: *mut i32,
+) -> i32 {
+    ffi(-1, || {
+        let Value::ColorScheme(scheme) = (unsafe { handle(value)? }) else {
+            return Err("expected XRack ColorScheme".into());
+        };
+        unsafe { write(out, xrack_host::color_scheme_tag(*scheme)) }
+    })
+}
+
 scalar!(xrack_bool, xrack_read_bool, u8, Bool, |v| v != 0, u8::from);
 scalar!(xrack_int, xrack_read_int, i64, Int, |v| v, |v| v);
 scalar!(xrack_float, xrack_read_float, f64, Float, |v| v, |v| v);
@@ -269,6 +295,8 @@ pub unsafe extern "C" fn xrack_list_length(value: *const Handle<Value>, out: *mu
         let length = match unsafe { handle(value)? } {
             Value::IntList(items) => items.len(),
             Value::IntModel(items) => items.len(),
+            Value::DateList(items) => items.len(),
+            Value::DateModel(items) => items.len(),
             Value::StringList(items) => items.len(),
             Value::StringModel(items) => items.len(),
             Value::RecordList(items) => items.model().len(),
@@ -287,6 +315,8 @@ pub unsafe extern "C" fn xrack_list_at(
         let item = match unsafe { handle(value)? } {
             Value::IntList(items) => items.get(index).copied().map(Value::Int),
             Value::IntModel(items) => items.row(index).map(Value::Int),
+            Value::DateList(items) => items.get(index).copied().map(Value::Date),
+            Value::DateModel(items) => items.row(index).map(Value::Date),
             Value::StringList(items) => items.get(index).cloned().map(Value::String),
             Value::StringModel(items) => items.row(index).map(Value::String),
             Value::RecordList(items) => i64::try_from(index)
@@ -310,6 +340,7 @@ pub unsafe extern "C" fn xrack_collection_type(
             Value::Record(record) => record.name(),
             Value::RecordList(records) => records.name(),
             Value::IntList(_) | Value::IntModel(_) => "int",
+            Value::DateList(_) | Value::DateModel(_) => "Date",
             Value::StringList(_) | Value::StringModel(_) => "string",
             _ => return Err("expected an XRack record or list".into()),
         };

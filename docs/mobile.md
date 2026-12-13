@@ -212,9 +212,24 @@ The runner transfers a compiled module and declared resources through Android's 
 
 Live updates retain Rust callbacks, explicitly assigned writable public root properties, compatible named navigation paths and focus on an unambiguous named text editor. Bind drafts to a writable root property for preservation. A deleted route falls back to the new initial page. Repeated editors, uncommitted IME text, arbitrary private state and pointer captures have no continuity guarantee. A failed update leaves the current UI active.
 
+#### Share state across pages
+
+The [profile template](../tools/mobile/templates/profile.xr.in) defines an exported `ProfileTheme` global. The summary and editor use the same palette. The window follows the system theme by default. A Rust host can override the scheme through the same accessor in AOT and Live builds.
+
+```rust
+let mut theme = page.global_ProfileTheme();
+theme.set_scheme(xrack_runtime::ColorScheme::Dark);
+// Follow the device again.
+theme.set_scheme(xrack_runtime::ColorScheme::System);
+```
+
+Keep the generated global handle or use `theme.as_weak()` in an asynchronous callback. Live resolves that handle against the most recently accepted UI. Explicit values, callback registrations and signal connections survive compatible edits. Changing a color formula updates both pages. Untouched properties pick up new defaults. Each window gets a separate set of globals.
+
+Closing a window releases its watcher. A strong global handle can still access its sibling globals. Use [session restoration](#restore-open-pages-and-drafts) for data that must survive process termination.
+
 #### Which edits can reload in place?
 
-The generated Rust host checks the component it opened against the interface compiled into the executable. The same check runs when restarting from the last accepted bundle.
+The generated Rust host checks the component it opened and every exported global accessible through its Rust API. The same check runs when restarting from the last accepted bundle.
 
 AOT and Live expose the same Rust types for built-in values such as `LayoutDirection`, `ColorScheme`, `KeyboardCapitalization`, `InputPurpose`, `ReturnKey` and `Image`. For example, `out property <LayoutDirection> system-direction <- System.layout-direction();` produces `get_system_direction()` in both modes. The [type fixture](../bindings/mobile/consumer/live_types.xr) and [Rust tests](../bindings/mobile/consumer/live_types_test.rs) exercise property setters, records, callbacks, signals, local images and appearance changes after reload.
 
@@ -223,6 +238,9 @@ AOT and Live expose the same Rust types for built-in values such as `LayoutDirec
 | Add an input, output or in-out property | The UI can use it immediately. Rebuild before calling its new Rust accessors. |
 | Remove or retype a property added since the last host build | The new declaration determines its state. Compatible explicit values on other properties survive. |
 | Edit another exported component | The open component keeps running if its own contract still matches. |
+| Add a global | The UI can use it immediately. Rebuild for its Rust accessor. |
+| Remove a compiled global or break its public interface | Live keeps the previous generation and reports the incompatible global or member. |
+| Change a resettable property to a one-time initializer with `:` | Rebuild the host. Both AOT and Live omit `reset_*` for one-time initializers. |
 | Remove or retype a compiled property, change host write access, or change a reachable record or enum | The update is rejected. The diagnostic identifies the member or type. |
 | Add, remove or change a callback, function or signal in the open component | Rebuild the host, including any Rust handlers that need updating. |
 

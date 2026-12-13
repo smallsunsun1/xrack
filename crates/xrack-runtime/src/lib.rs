@@ -60,6 +60,7 @@ pub mod scene3d;
 #[doc(hidden)]
 pub mod shader_uniforms;
 mod views;
+pub mod world;
 
 use component::{
     animation, arithmetic, callback, delegate, dynamic_children, localization, localized_number,
@@ -294,7 +295,7 @@ pub use pointer::{
     TouchPoint, TouchPoints,
 };
 pub use property::ComponentLifetime;
-pub use property::{ChangeSignal, InputProperty, Property};
+pub use property::{ChangeSignal, InputProperty, Property, PropertyTracker};
 pub use property::{ItemMounts, MountedItem, MountedItemId};
 pub use range::{
     DialInputMode, IndicatorState, ProgressRange, RangeAction, ScrollBarRange, ScrollSnapMode,

@@ -4,6 +4,8 @@ mod animated_image;
 mod assets;
 mod environment;
 pub mod field;
+mod imports;
+pub use imports::{ImportCache, MeshPlan};
 mod instance_table;
 pub mod lightmap_bake;
 mod lightmap_samples;
@@ -20,7 +22,8 @@ pub mod visual;
 pub use assets::{
     ResolvedAssets, SceneAssets, check_font_sources, check_image_sources,
     check_loaded_image_sources, collect_missing_vector_paths, collect_vector_paths,
-    require_scene_assets, resolve_assets,
+    require_scene_assets, require_scene_assets_with_meshes, resolve_assets, resolve_cached,
+    resolve_with_mesh_plan,
 };
 pub use environment::{pack_cubemap, pack_environment};
 pub use localization::{

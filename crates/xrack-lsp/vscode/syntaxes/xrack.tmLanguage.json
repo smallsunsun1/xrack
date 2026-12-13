@@ -494,7 +494,7 @@
           "match": "@(?:image-url|mesh-url|texture-url|environment-url|shader-url|material-shader-url|sky-shader-url|instance-table-url|particle-shape-url|text-file|markdown|tr|linear-gradient|radial-gradient|children|slot)(?![A-Za-z_0-9-])"
         },
         {
-          "match": "(?<![A-Za-z_0-9.-])(Math|Strings|Model|Colors|Dates|Times|I18n|System|Log|Point2D|Point3D|Vector2D|Vector3D|Quaternion3D|Transform2D|Transform3D|Tiles2D|Navigation3D|TextureData2D|TextureData3D|Scene3D|Physics3D)(\\.)([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?=\\s*\\()",
+          "match": "(?<![A-Za-z_0-9.-])(Math|Strings|Model|Colors|Dates|Times|I18n|System|Log|Point2D|Point3D|Vector2D|Vector3D|Quaternion3D|Transform2D|Transform3D|Tiles2D|WorldRuntime|Navigation3D|TextureData2D|TextureData3D|Scene3D|Physics3D)(\\.)([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?=\\s*\\()",
           "captures": {
             "1": {
               "name": "support.class.xrack"

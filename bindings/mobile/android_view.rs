@@ -47,6 +47,7 @@ struct AndroidView {
     view: RefCell<Option<MobileEmbeddedView>>,
     submitted_frames: Cell<i64>,
     connections: RefCell<BTreeMap<i64, xrack_runtime::Connection>>,
+    observations: RefCell<BTreeMap<i64, Rc<xrack_host::PropertyObservation>>>,
 }
 
 thread_local! {
@@ -174,6 +175,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpenChecke
                         view: RefCell::new(None),
                         submitted_frames: Cell::new(0),
                         connections: RefCell::default(),
+                        observations: RefCell::default(),
                     }),
                 );
                 Ok(id)
@@ -1291,9 +1293,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeGetValue<'
     env.with_env(|env| -> jni::errors::Result<jobject> {
         let property = property.try_to_string(env)?;
         let value = state(token).and_then(|state| {
-            state
-                .component
-                .get_snapshot(&property)
+            let (target, property) = xrack_host::member(&state.component, &property)?;
+            target
+                .get_snapshot(property)
                 .map_err(|error| error.to_string())
         });
         let value = jni_result(env, value)?;
@@ -1316,9 +1318,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeSetValue<'
         jni_result(
             env,
             state(token).and_then(|state| {
-                state
-                    .component
-                    .set(&property, value)
+                let (target, property) = xrack_host::member(&state.component, &property)?;
+                target
+                    .set(property, value)
                     .map_err(|error| error.to_string())
             }),
         )
@@ -1340,9 +1342,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeInvoke<'lo
         let value = jni_result(
             env,
             state(token).and_then(|state| {
-                state
-                    .component
-                    .invoke(&name, &arguments)
+                let (target, name) = xrack_host::member(&state.component, &name)?;
+                target
+                    .invoke(name, &arguments)
                     .map_err(|error| error.to_string())
             }),
         )?;
@@ -1392,15 +1394,12 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOn<'local>
         jni_result(
             env,
             state(token).and_then(|state| {
+                let (target, name) = xrack_host::member(&state.component, &name)?;
                 if subscription == 0 {
-                    return state
-                        .component
-                        .on(&name, handler)
-                        .map_err(|e| e.to_string());
+                    return target.on(name, handler).map_err(|e| e.to_string());
                 }
-                let connection = state
-                    .component
-                    .connect_host(&name, handler)
+                let connection = target
+                    .connect_host(name, handler)
                     .map_err(|e| e.to_string())?;
                 state
                     .connections
@@ -1414,6 +1413,73 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOn<'local>
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeObserve<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    name: JString<'local>,
+    subscription: i64,
+    wake: JObject<'local>,
+) {
+    env.with_env(|env| {
+        let name = name.try_to_string(env)?;
+        let vm = env.get_java_vm()?;
+        let wake = env.new_global_ref(&wake)?;
+        jni_result(
+            env,
+            state(token).and_then(|state| {
+                let watch =
+                    xrack_host::PropertyObservation::new(&state.component, &name, move || {
+                        // Runnable posts to the main Looper. It never calls the user's
+                        // listener inside a Rust write or while the view is borrowed.
+                        let result =
+                            vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<_> {
+                                Ok(env
+                                    .call_method(&wake, jni_str!("run"), jni_sig!("()V"), &[])
+                                    .map(|_| ())
+                                    .map_err(|error| callback_error(env, error)))
+                            });
+                        match result {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => eprintln!("XRack property notification: {error}"),
+                            Err(error) => eprintln!("XRack property notification: {error}"),
+                        }
+                    })?;
+                state
+                    .observations
+                    .borrow_mut()
+                    .insert(subscription, Rc::new(watch));
+                Ok(())
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeReadObservation<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    subscription: i64,
+) -> jobject {
+    env.with_env(|env| -> jni::errors::Result<jobject> {
+        let value = state(token).and_then(|view| {
+            let watch = view
+                .observations
+                .borrow()
+                .get(&subscription)
+                .cloned()
+                .ok_or("XRack observation was disconnected")?;
+            watch.read()
+        });
+        let value = jni_result(env, value)?;
+        Ok(to_java(env, &value)?.into_raw())
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeDisconnect<'local>(
     mut env: EnvUnowned<'local>,
     _: JObject<'local>,
@@ -1424,6 +1490,8 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeDisconnect
         jni_result(
             env,
             state(token).map(|view| {
+                let observation = view.observations.borrow_mut().remove(&subscription);
+                drop(observation);
                 let connection = view.connections.borrow_mut().remove(&subscription);
                 drop(connection);
             }),

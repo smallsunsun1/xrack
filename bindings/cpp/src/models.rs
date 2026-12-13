@@ -12,9 +12,10 @@ pub unsafe extern "C" fn xrack_record_model_length(
     out: *mut usize,
 ) -> i32 {
     ffi(-1, || {
-        let instance = unsafe { handle(component)? }.clone();
+        let (instance, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         let list = instance
-            .record_model(unsafe { text(name)? })
+            .record_model(name)
             .map_err(|error| error.to_string())?;
         unsafe { write(out, list.model().len()) }
     })
@@ -27,9 +28,10 @@ pub unsafe extern "C" fn xrack_record_model_row(
     index: usize,
 ) -> *mut Handle<Value> {
     ffi(ptr::null_mut(), || {
-        let instance = unsafe { handle(component)? }.clone();
+        let (instance, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         let list = instance
-            .record_model(unsafe { text(name)? })
+            .record_model(name)
             .map_err(|error| error.to_string())?;
         let row = list
             .model()
@@ -54,9 +56,10 @@ pub unsafe extern "C" fn xrack_record_model_key(
     out: *mut ModelRowKey,
 ) -> i32 {
     ffi(-1, || {
-        let instance = unsafe { handle(component)? }.clone();
+        let (instance, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         let [model, row, scope] = instance
-            .record_model_row_key(unsafe { text(name)? }, index)
+            .record_model_row_key(name, index)
             .map_err(|error| error.to_string())?
             .into_parts();
         unsafe { write(out, ModelRowKey { model, row, scope }) }
@@ -71,10 +74,11 @@ pub unsafe extern "C" fn xrack_record_model_index_of_key(
     out: *mut usize,
 ) -> i32 {
     ffi(-1, || {
-        let instance = unsafe { handle(component)? }.clone();
+        let (instance, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         let key = xrack_runtime::RowKey::from_parts([key.model, key.row, key.scope]);
         match instance
-            .record_model_row_index(unsafe { text(name)? }, key)
+            .record_model_row_index(name, key)
             .map_err(|error| error.to_string())?
         {
             Some(index) => {
@@ -114,9 +118,10 @@ pub unsafe extern "C" fn xrack_record_model_edit(
             },
             _ => return Err("unknown XRack model edit".into()),
         };
-        let instance = unsafe { handle(component)? }.clone();
+        let (instance, name) =
+            xrack_host::member(unsafe { handle(component)? }, unsafe { text(name)? })?;
         instance
-            .edit_record_rows(unsafe { text(name)? }, edit)
+            .edit_record_rows(name, edit)
             .map_err(|error| error.to_string())?;
         Ok(0)
     })
