@@ -174,9 +174,26 @@ final class RecordModelsScene: UIResponder, UIWindowSceneDelegate {
                 throw CocoaError(.coderInvalidValue)
             } catch is XRackError {}
         }
+        var slow = labels.makeAsyncIterator()
+        guard try await slow.next() == "Initial" else { throw CocoaError(.coderInvalidValue) }
+        enum ProbeFailure: Error { case rejected }
+        let throwing = page!.component.watch("OrderBook.model-status") { value -> String in
+            guard case .string("Initial") = value else { throw ProbeFailure.rejected }
+            return "Ready"
+        }
+        var errors = throwing.makeAsyncIterator()
+        guard try await errors.next() == "Ready" else { throw CocoaError(.coderInvalidValue) }
         try page?.globalOrderBook().setModelStatus("Intermediate")
         try page?.globalOrderBook().setModelStatus("Final")
         guard try await live.next() == "Final" else { throw CocoaError(.coderInvalidValue) }
+        do {
+            _ = try await errors.next()
+            throw CocoaError(.coderInvalidValue)
+        } catch ProbeFailure.rejected {}
+        try page?.globalOrderBook().setModelStatus("Latest")
+        guard try await live.next() == "Latest", try await slow.next() == "Latest" else {
+            throw CocoaError(.coderInvalidValue)
+        }
         page = nil
         guard released(), try await live.next() == nil else { throw CocoaError(.coderInvalidValue) }
     }

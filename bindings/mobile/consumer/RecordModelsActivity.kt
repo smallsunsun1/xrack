@@ -19,11 +19,13 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,15 +168,11 @@ class RecordModelsActivity : Activity() {
             val labels = book.watchModelStatus()
             book.setModelStatus("Initial")
             check(withContext(Dispatchers.Default) { labels.first() } == "Initial")
-            val ready = CompletableDeferred<Unit>()
-            val finalDelivered = CompletableDeferred<Unit>()
+            val updates = Channel<String>(Channel.UNLIMITED)
             val live = async {
-                labels.onEach {
-                    ready.complete(Unit)
-                    if (it == "Final") finalDelivered.complete(Unit)
-                }.toList()
+                labels.onEach { updates.send(it) }.toList()
             }
-            ready.await()
+            check(updates.receive() == "Initial")
             val second = CompletableDeferred<Unit>()
             val cancelled = launch {
                 labels.collect {
@@ -186,18 +184,27 @@ class RecordModelsActivity : Activity() {
             cancelled.cancelAndJoin()
             val invalid = probe.watch("OrderBook.hidden")
             check(runCatching { invalid.first() }.exceptionOrNull() is IllegalStateException)
-            val changes = book.watchModelStatus(emitInitial = false)
-            // Subscribe from a second collector before changing the property.
-            val changed = async { changes.first() }
-            // A second subscription gives the first a full turn to attach.
-            check(labels.first() == "Initial")
+            val paused = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val slow = async {
+                labels.onEach {
+                    if (it == "Initial") {
+                        paused.complete(Unit)
+                        resume.await()
+                    }
+                }.take(2).toList()
+            }
+            paused.await()
             book.setModelStatus("Intermediate")
             book.setModelStatus("Final")
-            check(changed.await() == "Final")
-            finalDelivered.await()
+            check(updates.receive() == "Final")
+            book.setModelStatus("Latest")
+            check(updates.receive() == "Latest")
+            resume.complete(Unit)
+            check(slow.await() == listOf("Initial", "Latest"))
             book.setModelStatus("Queued for the retired page")
             XRackUI.RecordModelsConsumer(probe, module)
-            check(live.await() == listOf("Initial", "Final"))
+            check(live.await() == listOf("Initial", "Final", "Latest"))
         } finally {
             probe.close()
         }
