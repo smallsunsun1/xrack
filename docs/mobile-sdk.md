@@ -217,6 +217,42 @@ saved = try ui.globalOrderBook().observeSaved(emitInitial: false) { [weak ui] ro
 
 For dynamic access use `view.observe("OrderBook.saved")` or `try component.observe("OrderBook.saved")` with an `XRackValue` handler. The [Android activity](../bindings/mobile/consumer/RecordModelsActivity.kt) and [iOS scene](../bindings/mobile/verification/ios/RecordModelsApp.swift) exercise both the window and its shared model.
 
+### Collect changes with Kotlin Flow and Swift concurrency
+
+Use `watchOrderView()` when work belongs to a coroutine or a Swift task. The generated method exposes the same typed list as `getOrderView()`. `ui.globalOrderBook().watchSavedCount()` observes a shared property. Both read through the property tracker used by `observe…`.
+
+Create the Kotlin flow on the UI thread. A collector can run on any dispatcher. The SDK registers and removes native observations on the main Looper. In an AndroidX Activity, collect while the page is visible.
+
+```kotlin
+val orders = ui.watchOrderView()
+lifecycleScope.launch {
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        orders.collect { rows -> title = "Orders (${rows.size})" }
+    }
+}
+```
+
+An Activity using a plain `MainScope` should cancel the scope in `onDestroy()`. Closing or reopening the view completes subscriptions on the retired component. A flow obtained before replacement cannot observe the replacement. Reacquire the generated UI object and its flows after opening another component.
+
+Swift returns an `XRackPropertyChanges<Element>` asynchronous sequence. Create it on the main actor, keep the task handle and cancel it when the controller leaves the scene.
+
+```swift
+let orders = ui.watchOrderView()
+orderTask = Task { @MainActor [weak self] in
+    do {
+        for try await rows in orders {
+            self?.title = "Orders (\(rows.count))"
+        }
+    } catch {
+        self?.title = error.localizedDescription
+    }
+}
+```
+
+Each collection or iteration takes its own initial snapshot on first use. Pass `emitInitial = false` in Kotlin or `emitInitial: false` in Swift to wait for the first change. Registration and decoding failures are delivered to the affected consumer. A slow consumer retains at most the latest pending snapshot. Use a signal for events where every occurrence matters.
+
+Dynamic bindings use `view.watch("OrderBook.saved")` or `component.watch("OrderBook.saved")`. The [Android](../bindings/mobile/consumer/RecordModelsActivity.kt) and [Swift](../bindings/mobile/verification/ios/RecordModelsApp.swift) examples update one label from both the window's order list and the global saved count.
+
 ### Generate typed Kotlin and Swift interfaces
 
 When typed bindings are enabled, the compiler generates `XRackUI` from the same `.xr` source. Each exported component gets a type. Properties have getters, writable properties also have setters, and callbacks have `on` and `invoke` methods. Public records, enums, and lists retain their concrete types. The generator supports booleans, integers, floats, strings, colors, lengths, 2D and 3D points, dates, times, `ColorScheme`, records, user-defined enums, and lists supported by the SDK. Generation reports unsupported public types. Use the SDK and compiler from the same release.

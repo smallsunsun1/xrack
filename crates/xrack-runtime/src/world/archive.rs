@@ -280,3 +280,70 @@ impl WorldSnapshot {
         Some(result)
     }
 }
+
+impl InventorySavePayload {
+    pub fn encode(&self) -> Vec<String> {
+        let mut out = vec!["inventory-1".to_owned()];
+        for s in &self.stacks {
+            out.extend([s.id.clone(), s.count.to_string()]);
+        }
+        out
+    }
+    pub fn decode(tokens: &[String]) -> Option<Self> {
+        let (v, rows) = tokens.split_first()?;
+        let (rows, rest) = rows.as_chunks::<2>();
+        if v != "inventory-1" || !rest.is_empty() {
+            return None;
+        }
+        let mut ids = HashSet::new();
+        let mut stacks = Vec::new();
+        for [id, count] in rows {
+            let count = count.parse::<i64>().ok()?;
+            if id.is_empty() || !ids.insert(id) || count <= 0 {
+                return None;
+            }
+            stacks.push(InventoryStack {
+                id: id.clone(),
+                count,
+            });
+        }
+        Some(Self {
+            valid: true,
+            stacks,
+        })
+    }
+}
+
+impl ObjectiveSavePayload {
+    pub fn encode(&self) -> Vec<String> {
+        let mut out = vec!["objectives-1".to_owned()];
+        for e in &self.events {
+            out.extend([e.id.clone(), e.key.clone(), e.amount.to_string()]);
+        }
+        out
+    }
+    pub fn decode(tokens: &[String]) -> Option<Self> {
+        let (v, rows) = tokens.split_first()?;
+        let (rows, rest) = rows.as_chunks::<3>();
+        if v != "objectives-1" || !rest.is_empty() {
+            return None;
+        }
+        let mut keys = HashSet::new();
+        let mut events = Vec::new();
+        for [id, key, amount] in rows {
+            let amount = amount.parse::<i64>().ok()?;
+            if id.is_empty() || key.is_empty() || !keys.insert(key) || amount <= 0 {
+                return None;
+            }
+            events.push(ObjectiveEvent {
+                id: id.clone(),
+                key: key.clone(),
+                amount,
+            });
+        }
+        Some(Self {
+            valid: true,
+            events,
+        })
+    }
+}

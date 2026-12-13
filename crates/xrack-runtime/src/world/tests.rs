@@ -204,3 +204,37 @@ fn preserve_angular_and_linear_velocity_when_reloading_in_midair() {
     assert_eq!(next.save(), old);
     assert!(next.step_physics(map));
 }
+
+#[test]
+fn keep_world_does_not_round_trip_through_the_new_basis() {
+    let mut w = scene();
+    let trunk = w.find("tree", "trunk").unwrap();
+    let branch = w.find("tree", "branch").unwrap();
+    let fruit = w.find("tree", "fruit").unwrap();
+    assert!(w.reparent(fruit, trunk, false));
+    assert!(w.move_local(
+        branch,
+        GameSpawnPose {
+            position: Point3D::new(0.14, 0.6, 0.),
+            orientation: Quaternion3D::from_euler(Vector3D::new(13., 17., 37.)),
+            ..Default::default()
+        }
+    ));
+    assert!(w.move_local(
+        fruit,
+        GameSpawnPose {
+            position: Point3D::new(-2., 0.89, 0.),
+            ..Default::default()
+        }
+    ));
+    assert!(w.set_transform(
+        trunk,
+        Vector3D::new(0., 0., 43.),
+        Vector3D::new(1., 1.8, 1.)
+    ));
+    let slot = w.spatial(fruit).unwrap().clone();
+    let matrix = w.transform(fruit);
+    assert!(w.reparent(fruit, branch, true));
+    assert_eq!(w.spatial(fruit), Some(&slot));
+    assert_eq!(w.transform(fruit), matrix);
+}

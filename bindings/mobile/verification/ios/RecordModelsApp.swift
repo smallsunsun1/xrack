@@ -177,11 +177,11 @@ final class RecordModelsScene: UIResponder, UIWindowSceneDelegate {
         var slow = labels.makeAsyncIterator()
         guard try await slow.next() == "Initial" else { throw CocoaError(.coderInvalidValue) }
         enum ProbeFailure: Error { case rejected }
-        let throwing = page!.component.watch("OrderBook.model-status") { value -> String in
+        let throwing = page?.component.watch("OrderBook.model-status") { value -> String in
             guard case .string("Initial") = value else { throw ProbeFailure.rejected }
             return "Ready"
         }
-        var errors = throwing.makeAsyncIterator()
+        guard var errors = throwing?.makeAsyncIterator() else { throw CocoaError(.coderInvalidValue) }
         guard try await errors.next() == "Ready" else { throw CocoaError(.coderInvalidValue) }
         try page?.globalOrderBook().setModelStatus("Intermediate")
         try page?.globalOrderBook().setModelStatus("Final")

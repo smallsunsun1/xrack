@@ -117,7 +117,7 @@ fn scenery(cell: TerrainCell) -> Vec<Figure> {
     // Distant trees stand outside the navigation grid. Vary length and
     // spacing of each copse to break up the straight map edges.
     for i in 0..52 {
-        let t = f64::from(i);
+        let t = i as f64;
         let a = 1.86 * t;
         let x = (t - 25.5) * 0.74;
         for side in [-1., 1.] {

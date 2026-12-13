@@ -276,6 +276,23 @@ macro_rules! world_schema {
             relative : GameSpawnPose => "relative",
             pending : [WorldEdit] => "pending",
         });
+        $record!(InventoryStack {
+            id : String => "id",
+            count : i64 => "count",
+        });
+        $record!(ObjectiveEvent {
+            id : String => "id",
+            key : String => "key",
+            amount : i64 => "amount",
+        });
+        $record!(InventorySavePayload {
+            valid : bool => "valid",
+            stacks : [InventoryStack] => "stacks",
+        });
+        $record!(ObjectiveSavePayload {
+            valid : bool => "valid",
+            events : [ObjectiveEvent] => "events",
+        });
         $record!(GameSaveSection {
             id : String => "id",
             tokens : [String] => "tokens",
@@ -339,6 +356,15 @@ pub fn check_layout(ty: &Type, expected: &str, schemas: &BTreeMap<&str, &RecordD
         }
         world_schema!(record, variants);
         false
+    }
+    if expected == "SavePayload" {
+        return [
+            "GameSaveBundle",
+            "InventorySavePayload",
+            "ObjectiveSavePayload",
+        ]
+        .into_iter()
+        .any(|name| check(ty, name, schemas, &mut BTreeSet::new()));
     }
     check(ty, expected, schemas, &mut BTreeSet::new())
 }

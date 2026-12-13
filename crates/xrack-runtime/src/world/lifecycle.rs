@@ -247,6 +247,12 @@ impl WorldFrame {
         if mount {
             self.reconcile(c, old, cmd.op)?;
         }
+        // Keeping the world frame edits only the parent edge and local offset.
+        // Validate the reconstructed hierarchy above, but preserve the exact
+        // mounted poses (including descendants) across the change of basis.
+        if cmd.op == Reparent && cmd.keep {
+            self.raw.clone_from(&old.raw);
+        }
         self.refresh_slots()?;
         self.sync(c, old, sim, cmd.op)
     }

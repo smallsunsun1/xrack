@@ -2045,8 +2045,8 @@ impl GeometryFunction {
             Self::WorldQuery => (&["WorldFrame", "WorldRequest"], Some(0)),
             Self::WorldEncode => (&["WorldSnapshot"], None),
             Self::WorldDecode => (&["", "WorldSnapshot"], Some(1)),
-            Self::BundleEncode => (&["GameSaveBundle"], None),
-            Self::BundleDecode => (&["", "GameSaveBundle"], Some(1)),
+            Self::BundleEncode => (&["SavePayload"], None),
+            Self::BundleDecode => (&["", "SavePayload"], Some(1)),
             _ => return None,
         })
     }
@@ -5081,7 +5081,7 @@ const fn geometry(
         GeometryFunction::WorldEncode => ("WorldRuntime", "encode", "[string]"),
         GeometryFunction::WorldDecode => ("WorldRuntime", "decode", "WorldSnapshot"),
         GeometryFunction::BundleEncode => ("WorldRuntime", "pack", "[string]"),
-        GeometryFunction::BundleDecode => ("WorldRuntime", "unpack", "GameSaveBundle"),
+        GeometryFunction::BundleDecode => ("WorldRuntime", "unpack", "SavePayload"),
         GeometryFunction::Prepare3D => ("Scene3D", "prepare", "scenemodel3d"),
         GeometryFunction::Combine3D => ("Scene3D", "combine", "scenemodel3d"),
         GeometryFunction::NodeReference3D => ("Scene3D", "node-reference", "string"),
@@ -7285,16 +7285,18 @@ pub const FUNCTIONS: &[Function] = &[
     ),
     geometry(
         GeometryFunction::BundleEncode,
-        &[Parameter::new("bundle: GameSaveBundle")],
-        "Encode uniquely named save sections.",
+        &[Parameter::new(
+            "bundle: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload",
+        )],
+        "Encode named save sections, inventory stacks or objective events.",
     ),
     geometry(
         GeometryFunction::BundleDecode,
         &[
             Parameter::with_type("tokens: [string]", &Type::StringList),
-            Parameter::new("empty: GameSaveBundle"),
+            Parameter::new("empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload"),
         ],
-        "Decode a complete section archive.",
+        "Decode and validate a save payload using the supplied record layout.",
     ),
     geometry(
         GeometryFunction::CanvasImageData,

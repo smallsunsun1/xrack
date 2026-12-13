@@ -132,16 +132,36 @@ pub fn evaluate(kind: GeometryFunction, args: &[Value], lookup: &Lookup<'_>) -> 
     use GeometryFunction::*;
     match (kind, args) {
         (WorldEncode, [value]) => WorldSnapshot::read(value)?.encode().write("", lookup),
-        (BundleEncode, [value]) => GameSaveBundle::read(value)?.encode().write("", lookup),
+        (BundleEncode, [value @ Value::Record(data)]) => {
+            let tokens = if data.field("stacks").is_some() {
+                InventorySavePayload::read(value)?.encode()
+            } else if data.field("events").is_some() {
+                ObjectiveSavePayload::read(value)?.encode()
+            } else {
+                GameSaveBundle::read(value)?.encode()
+            };
+            tokens.write("", lookup)
+        }
         (WorldDecode, [tokens, Value::Record(empty)]) => {
             WorldSnapshot::decode(&Vec::<String>::read(tokens)?)
                 .unwrap_or_default()
                 .write(empty.name(), lookup)
         }
         (BundleDecode, [tokens, Value::Record(empty)]) => {
-            GameSaveBundle::decode(&Vec::<String>::read(tokens)?)
-                .unwrap_or_default()
-                .write(empty.name(), lookup)
+            let tokens = Vec::<String>::read(tokens)?;
+            if empty.field("stacks").is_some() {
+                InventorySavePayload::decode(&tokens)
+                    .unwrap_or_default()
+                    .write(empty.name(), lookup)
+            } else if empty.field("events").is_some() {
+                ObjectiveSavePayload::decode(&tokens)
+                    .unwrap_or_default()
+                    .write(empty.name(), lookup)
+            } else {
+                GameSaveBundle::decode(&tokens)
+                    .unwrap_or_default()
+                    .write(empty.name(), lookup)
+            }
         }
         (
             WorldApply,
