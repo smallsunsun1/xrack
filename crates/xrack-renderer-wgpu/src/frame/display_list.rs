@@ -1148,6 +1148,11 @@ impl<'a> DisplayList<'a> {
                     | "default-font-italic"
                     | "color-scheme"
                     | "accent-color"
+                    // Native insets affect the prepared child bounds only.
+                    | "__safe-area-left"
+                    | "__safe-area-top"
+                    | "__safe-area-right"
+                    | "__safe-area-bottom"
                     | "min-width"
                     | "min-height"
                     | "max-width"
@@ -1974,8 +1979,7 @@ impl Renderer {
         // transform when checking the resulting quads in device pixels.
         let atlas_scale = (scale * 16.0 + 0.5).trunc() / 16.0;
         let size = self.text.font_size(node);
-        if cfg!(any(target_os = "android", target_os = "ios"))
-            || scale != sy
+        if scale != sy
             || scale < 1.0 / 16.0
             || *dpi < 1.0
             || size * atlas_scale > 90.0
@@ -2551,6 +2555,12 @@ impl Renderer {
         let fits = (|| {
             let mut add_glyph = |font_id, glyph_id, glyph_x: f32, glyph_y: f32| {
                 if font.is_some_and(|id| id != font_id) {
+                    return false;
+                }
+                // The batch contains just one resolved font. Native glyphs
+                // need the extra drawing done by TextSystem::fill_text.
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                if font.is_none() && self.text.needs_native_glyph_paint(font_id) {
                     return false;
                 }
                 let index = usize::from(glyph_id) % batch.glyph_extents.len();

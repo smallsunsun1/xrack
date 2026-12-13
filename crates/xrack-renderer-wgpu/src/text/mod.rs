@@ -2518,6 +2518,26 @@ impl TextSystem {
         self.color_glyphs.get_mut().end_frame(canvas);
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn needs_native_glyph_paint(&self, id: FontId) -> bool {
+        self.font_context()
+            .emoji_font
+            .as_ref()
+            .is_some_and(|font| font.0 == id)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn needs_native_glyph_paint(&self, id: FontId) -> bool {
+        let context = self.font_context();
+        context
+            .native_emoji
+            .as_ref()
+            .is_some_and(|font| font.0 == id)
+            || context.native_fallback.as_ref().is_some_and(|fallback| {
+                fallback.regular.0 == id || fallback.bold.as_ref().is_some_and(|font| font.0 == id)
+            })
+    }
+
     pub(crate) fn fill_text(
         &self,
         canvas: &mut Canvas<WGPURenderer>,
