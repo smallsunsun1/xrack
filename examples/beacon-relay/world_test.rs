@@ -243,6 +243,26 @@ impl Game {
 }
 
 #[test]
+fn rust_edits_a_checkpoint_shared_by_both_backends() -> TestResult {
+    let mut game = Game::new()?;
+    let mut snapshot = xrack_runtime::world::WorldSnapshot::decode(&game.save()?)
+        .ok_or("Rust could not decode the game checkpoint")?;
+    assert_eq!(snapshot.room, "harbor");
+    let cell = snapshot
+        .items
+        .iter_mut()
+        .find(|item| item.id == "power-box" && item.part == "cell")
+        .ok_or("no battery cell")?;
+    cell.value = 1;
+    cell.data = vec!["ridge".into(), "part/0".into(), "".into(), "🌱".into()];
+    let archive = snapshot.encode();
+    game.load(&archive, true)?;
+    assert_eq!(game.app.get_charge(), 1);
+    assert_eq!(game.save()?, archive);
+    Ok(())
+}
+
+#[test]
 fn persistent_rows_survive_travel_while_room_and_visit_handles_expire() -> TestResult {
     let mut g = Game::new()?;
     let keys = g.keys()?;

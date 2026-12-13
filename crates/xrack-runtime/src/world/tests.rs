@@ -238,3 +238,50 @@ fn keep_world_does_not_round_trip_through_the_new_basis() {
     assert_eq!(w.spatial(fruit), Some(&slot));
     assert_eq!(w.transform(fruit), matrix);
 }
+
+#[test]
+fn inventory_and_objective_sections_round_trip_without_live_handles() {
+    let inventory = InventorySavePayload {
+        valid: true,
+        stacks: vec![InventoryStack {
+            id: "fig".into(),
+            count: 3,
+        }],
+    };
+    let goals = ObjectiveSavePayload {
+        valid: true,
+        events: vec![ObjectiveEvent {
+            id: "harvest".into(),
+            key: "one".into(),
+            amount: 1,
+        }],
+    };
+    let bundle = GameSaveBundle {
+        valid: true,
+        sections: vec![
+            GameSaveSection {
+                id: "bag".into(),
+                tokens: inventory.encode(),
+            },
+            GameSaveSection {
+                id: "goals".into(),
+                tokens: goals.encode(),
+            },
+        ],
+    };
+    let saved = GameSaveBundle::decode(&bundle.encode()).unwrap();
+    assert_eq!(
+        InventorySavePayload::decode(&saved.sections[0].tokens),
+        Some(inventory)
+    );
+    assert_eq!(
+        ObjectiveSavePayload::decode(&saved.sections[1].tokens),
+        Some(goals)
+    );
+    for section in &saved.sections {
+        let mut bad = section.tokens.clone();
+        bad.extend_from_slice(&section.tokens[1..]);
+        assert!(InventorySavePayload::decode(&bad).is_none());
+        assert!(ObjectiveSavePayload::decode(&bad).is_none());
+    }
+}
