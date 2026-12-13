@@ -72,6 +72,9 @@ jobs:
             fi
           fi
           git switch --detach "$commit"
+          scripts=tools
+          if [[ -f tools/release/publish_crates.py ]]; then scripts=tools/release; fi
+          echo "RELEASE_SCRIPTS=$scripts" >> "$GITHUB_ENV"
           if [[ "$VSCODE_ONLY" == true && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Marketplace publishing requires a stable release tag."
             exit 1
@@ -79,7 +82,7 @@ jobs:
           marketplace=false
           ci_run=
           if [[ "$PUBLISH" == true && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            python3 tools/package_vscode.py check-tag "$tag"
+            python3 "$scripts/package_vscode.py" check-tag "$tag"
             ci_run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
               -f branch=main -f event=push -f status=success -f head_sha="$commit" \
               --jq '.workflow_runs[0].id // empty')
@@ -104,10 +107,10 @@ jobs:
           printf 'commit=%s\ntag=%s\nmarketplace=%s\nci-run=%s\n' "$commit" "$tag" "$marketplace" "$ci_run" >> "$GITHUB_OUTPUT"
       - name: Install Linux desktop build dependencies
         if: '!inputs.publish-vscode-only'
-        run: bash tools/install_ci_linux_deps.sh
+        run: bash "$RELEASE_SCRIPTS/install_ci_linux_deps.sh"
       - name: Verify crate release
         if: '!inputs.publish-vscode-only'
-        run: python3 tools/publish_crates.py -- "${XRACK_RELEASE_VERSION#v}"
+        run: python3 "$RELEASE_SCRIPTS/publish_crates.py" -- "${XRACK_RELEASE_VERSION#v}"
 
   build:
     if: (github.event_name == 'push' || inputs.publish) && !inputs.publish-vscode-only && needs.verify.outputs.ci-run == ''
@@ -127,7 +130,7 @@ jobs:
     environment: crates-io
     env:
       XRACK_RELEASE_SOURCE_ROOT: ${{ github.workspace }}
-      RELEASE_TOOLING: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && '.tools/release-tooling/tools/publish_crates.py' || 'tools/publish_crates.py' }}
+      RELEASE_TOOL_ROOT: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && '.tools/release-tooling/tools' || 'tools' }}
     permissions:
       contents: write
       actions: read
@@ -144,6 +147,15 @@ jobs:
           ref: ${{ hashFiles('crates/xrack-painter/Cargo.toml') != '' && github.workflow_sha || 'bbcf24d0833a64c45006703aa3792db2f79ae2bc' }}
           path: .tools/release-tooling
           persist-credentials: false
+      - name: Resolve tooling and SDK scripts independently for older tags
+        shell: bash
+        run: |
+          tooling="$RELEASE_TOOL_ROOT"
+          if [[ -f "$tooling/release/publish_crates.py" ]]; then tooling="$tooling/release"; fi
+          echo "RELEASE_TOOLING=$tooling/publish_crates.py" >> "$GITHUB_ENV"
+          sdk=tools
+          if [[ -f tools/release/package_cpp_sdk.py ]]; then sdk=tools/release; fi
+          echo "SDK_TOOLING=$sdk/package_cpp_sdk.py" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           github-token: ${{ needs.verify.outputs.ci-run != '' && github.token || '' }}
@@ -155,7 +167,7 @@ jobs:
         run: python3 "$RELEASE_TOOLING" --archives .tools/release -- "${XRACK_RELEASE_VERSION#v}"
       - name: Download the verified C++ SDK
         if: >-
-          hashFiles('tools/package_cpp_sdk.py') != '' &&
+          hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
           (needs.verify.outputs.ci-run != '' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -166,13 +178,13 @@ jobs:
           path: .tools/cpp-release
       - name: Verify the C++ SDK release archive
         if: >-
-          hashFiles('tools/package_cpp_sdk.py') != '' &&
+          hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
           (needs.verify.outputs.ci-run != '' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
         env:
           SDK_RELEASE_TAG: ${{ needs.verify.outputs.tag }}
           SDK_RELEASE_SHA: ${{ needs.verify.outputs.commit }}
         run: >-
-          python3 tools/package_cpp_sdk.py verify --artifacts .tools/cpp-release
+          python3 "$SDK_TOOLING" verify --artifacts .tools/cpp-release
           --tag "$SDK_RELEASE_TAG" --commit "$SDK_RELEASE_SHA"
       - name: Publish GitHub Release
         env:

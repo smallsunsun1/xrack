@@ -137,7 +137,7 @@ Reverts Cardon in a primary window, and each window will generate a CSV when it 
 
 ```sh
 XRACK_FRAME_PROFILE_DIR="$PWD/.tools/frame-profile" bazel run //examples/async_demo:async_demo
-python3 tools/ui_frame_report.py .tools/frame-profile/window-*.csv -o .tools/frame-profile/report.html
+python3 tools/profiling/ui_frame_report.py .tools/frame-profile/window-*.csv -o .tools/frame-profile/report.html
 ```
 
 Select the slowest frame in the report and compare it with the slider. The UI preparation phase consists of a sampled scene update and layout, with surface textures obtaining a separate timing. Command is time-consuming to record and submit a record of CPU. window sampling as of submission. Benchmarks are submitted separately and are time-consuming pending completion of GPUs. The P95 of the report is calculated on the basis of exported records and may contain the earlier slow frame retained. The following Metal is used to present feedback when the actual time is required.
@@ -161,7 +161,7 @@ XRACK_FRAME_PROFILE_DIR="$PWD/.tools/search-aot" \
 XRACK_FRAME_PROFILE_DIR="$PWD/.tools/search-interpreter" \
   XRACK_LIVE_PROJECT="$PWD" bazel run //examples/async_demo:async_demo_live -- --profile-present
 
-python3 tools/ui_frame_report.py .tools/search-aot/window-*.csv \
+python3 tools/profiling/ui_frame_report.py .tools/search-aot/window-*.csv \
   .tools/search-interpreter/window-*.csv -o .tools/search.html \
   --perfetto .tools/search-trace.json
 ```

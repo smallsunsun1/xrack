@@ -51,7 +51,7 @@ This release focuses on rendering complex interfaces. XRack reuses more layout a
 
 ## Prepare release packages
 
-`python3 tools/package_xrackc.py` builds `xrackc` and the native MLIR static libraries for the current host with Bazel. It writes archives and SHA-256 files to `.tools/dist/`. On Linux and macOS it strips non-runtime symbols and checks that the archived executable starts. Archives also contain generated Rust bindings, ANTLR parser sources, and licenses. The Cargo staging templates live in `bundles/compiler` and `bundles/mlir`.
+`python3 tools/release/package_xrackc.py` builds `xrackc` and the native MLIR static libraries for the current host with Bazel. It writes archives and SHA-256 files to `.tools/dist/`. On Linux and macOS it strips non-runtime symbols and checks that the archived executable starts. Archives also contain generated Rust bindings, ANTLR parser sources, and licenses. The Cargo staging templates live in `bundles/compiler` and `bundles/mlir`.
 
 When staging a compiler package for macOS or Linux ARM64, use the ARM64 filter in XZ Utils 5.4 or later. Cargo extracts the original executable from the archive.
 
@@ -90,7 +90,7 @@ To resume a stable PyPI release, manually run **Python wheels** on `main` and pa
 
 ## C++ SDK
 
-Compiler jobs for macOS ARM64, Linux x64 and ARM64, and Windows MSVC x64 and ARM64 run `python tools/package_cpp_sdk.py build`. They write
+Compiler jobs for macOS ARM64, Linux x64 and ARM64, and Windows MSVC x64 and ARM64 run `python tools/release/package_cpp_sdk.py build`. They write
 C++ SDK archives and SHA-256 files to `.tools/cpp-dist/`. The SDK contains
 `xrackc`, `xrack-lsp`, the interpreter's shared library, headers, CMake configuration, generators, bundled `.xr` modules, and consumer examples.
 Windows archives also include DLL import libraries. Packaging unpacks the SDK outside the repository, builds the host bindings and a `Canvas2D` consumer with CMake, runs tests, and checks incremental rebuilds after editing an SDK module.

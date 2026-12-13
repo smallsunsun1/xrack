@@ -12,7 +12,7 @@ from functools import cache
 from typing import Any
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MLIR_TARGETS = "//mlir/..."
 MEDIA_TARGETS = ("//crates/xrack-media:audio_device", "//crates/xrack-media:native_payload")
 SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".C", ".m", ".mm"}

@@ -48,7 +48,7 @@ jobs:
       - name: Install Linux desktop dependencies and software Vulkan
         if: runner.os == 'Linux'
         # The offscreen renderer tests need a Vulkan adapter on runners without a GPU.
-        run: bash tools/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
+        run: bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         if: inputs.source-sha && inputs.source-sha != github.sha
         with:
@@ -111,6 +111,13 @@ jobs:
         with:
           ref: ${{ inputs.source-sha || github.sha }}
           persist-credentials: false
+      # Reusable release jobs can build a commit from before the tools reorganization.
+      - name: Locate release scripts in the selected checkout
+        shell: bash
+        run: |
+          scripts=tools
+          if [[ -f tools/release/package_xrackc.py ]]; then scripts=tools/release; fi
+          echo "RELEASE_SCRIPTS=$scripts" >> "$GITHUB_ENV"
       - name: Configure Windows shell and SDK license settings
         if: runner.os == 'Windows'
         shell: pwsh
@@ -184,7 +191,7 @@ jobs:
           //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test
       - name: Install software Vulkan for pixel regression tests
         if: matrix.os == 'ubuntu-24.04'
-        run: bash tools/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
+        run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
       - name: Compare offscreen Canvas and rich-text pixels
         if: matrix.os == 'ubuntu-24.04'
         run: >-
@@ -210,11 +217,14 @@ jobs:
         run: bazel build --config=lint --config=media --lockfile_mode=error //crates/xrack-media:xrack_media
       - name: Check the Cargo dependency lock
         run: git diff --exit-code -- Cargo.lock
+      - name: Test Cargo release planning and retries
+        if: matrix.os == 'ubuntu-24.04' && hashFiles('tools/release/test_publish_crates.py') != ''
+        run: bazel test --lockfile_mode=error //tools:publish_crates_test
       - name: Package xrackc
-        run: python tools/package_xrackc.py
+        run: python ${{ env.RELEASE_SCRIPTS }}/package_xrackc.py
       - name: Install Linux dependencies for the standalone Cargo consumers
         if: runner.os == 'Linux'
-        run: bash tools/install_ci_linux_deps.sh xz-utils
+        run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh xz-utils
       - name: Ensure XZ supports the ARM64 filter on macOS
         if: runner.os == 'macOS'
         shell: bash
@@ -226,23 +236,23 @@ jobs:
       - name: Check compiler and MLIR crate sizes and test the standalone interpreter
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
       - name: Run the standalone Cargo consumer with the bundled compiler
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }}
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }}
       - name: Build and test the standalone desktop notes app
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --desktop-notes
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --desktop-notes
       - name: Build and test the standalone inspection workbench
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --inspection-workbench
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --inspection-workbench
       - name: Run the standalone Cargo media consumer
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --media
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --media
       - name: Upload xrackc archive and checksum
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -256,17 +266,17 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Ensure CMake is installed for the macOS SDK consumer
-        if: runner.os == 'macOS' && hashFiles('tools/package_cpp_sdk.py') != ''
+        if: runner.os == 'macOS' && hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != ''
         shell: bash
         run: if ! command -v cmake >/dev/null; then brew install cmake; fi
       - name: Package and test the standalone C++ SDK
         if: >-
-          hashFiles('tools/package_cpp_sdk.py') != '' &&
+          hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
           (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
-        run: python tools/package_cpp_sdk.py build
+        run: python ${{ env.RELEASE_SCRIPTS }}/package_cpp_sdk.py build
       - name: Upload the verified C++ SDK and checksum
         if: >-
-          hashFiles('tools/package_cpp_sdk.py') != '' &&
+          hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
           (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

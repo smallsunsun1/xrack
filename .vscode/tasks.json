@@ -34,14 +34,14 @@
       "label": "Bazel: Generate compile_commands.json",
       "type": "process",
       "command": "python3",
-      "args": ["${workspaceFolder}/tools/compile_commands.py"],
+      "args": ["${workspaceFolder}/tools/editor/compile_commands.py"],
       "problemMatcher": []
     },
     {
       "label": "Bazel: Set up Android Java IntelliSense",
       "type": "process",
       "command": "python3",
-      "args": ["${workspaceFolder}/tools/android_java_editor.py"],
+      "args": ["${workspaceFolder}/tools/editor/android_java_editor.py"],
       "problemMatcher": []
     },
     {

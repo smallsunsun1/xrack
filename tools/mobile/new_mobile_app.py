@@ -9,8 +9,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parent.parent
-TEMPLATE = SOURCE / "tools" / "mobile_app_template"
+SOURCE = Path(__file__).resolve().parents[2]
+TEMPLATE = Path(__file__).resolve().with_name("templates")
 PATCHES = (
     "llvm_mobile_platforms.patch",
     "bindgen_apple_sdk.patch",

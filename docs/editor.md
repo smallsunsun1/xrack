@@ -32,13 +32,13 @@ CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test /
 
 Rust Analyzer reads the source files, generated Rust code and procedural macros from this graph. The environment variable keeps the generator and its nested Bazel commands on the same Cargo isolation setting. The generated file contains local paths and is ignored by Git. Regenerate it after changing build rules, dependencies or toolchains. Use **Rust Analyzer: Reload Workspace** if the editor still shows the previous graph.
 
-C++ uses clangd. Run **Bazel: Generate compile_commands.json** or `python3 tools/compile_commands.py`, export parameters for the MLIR bridge and dialect source from the Bazel compilation action. Mr. Script will make the TableGen file and keep the base file path, macro, C+20 and MacOS SDK parameters for Bazel. Database contains the current path, ignored by Git.
+C++ uses clangd. Run **Bazel: Generate compile_commands.json** or `python3 tools/editor/compile_commands.py`, export parameters for the MLIR bridge and dialect source from the Bazel compilation action. Mr. Script will make the TableGen file and keep the base file path, macro, C+20 and MacOS SDK parameters for Bazel. Database contains the current path, ignored by Git.
 
 This workspace selects clangd from `PATH`. MacOS please use the current Xcode/ SDK compatible clangd, which can be checked `clangd --version`. The old clangd may not be able to parse the libc++ header file of SDK, even if the Bazel construction is normal. Rediagnosing VS Code can be done after changing the clangd path.
 
 Android host code is based on Kotlin, built by Bazel `kt_android_library`. VS Code recommends the installation of Kotlin by Jetbrains. Android SDK, Concord, AndroidX dependent and generated `R` classes are based on the Bazel build results. [Jetbrains Kotlin Language Service](https://github.com/Kotlin/kotlin-lsp)
 
-Android Java test applications can continue to be extended with Red Hat Java. Run **Bazel: Set up Android Java IntelliSense** or execute `python3 tools/android_java_editor.py`, refresh the `android.jar` download from Bazel and generate resource class JAR.
+Android Java test applications can continue to be extended with Red Hat Java. Run **Bazel: Set up Android Java IntelliSense** or execute `python3 tools/editor/android_java_editor.py`, refresh the `android.jar` download from Bazel and generate resource class JAR.
 
 Default build tasks **Bazel: Build Counter**; **Bazel: Run Counter** Opens a window, **Bazel: Test workspace** runs a general test, **Bazel: Test native GPU** runs a test that requires a graphic card and font. F5 Build debug version and start CodeLLDB using **XRack: Debug Counter**. Can not open message
 

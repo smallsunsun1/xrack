@@ -19,7 +19,7 @@ To test unpublished changes, run the script from the repository root with a preb
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/.tools/cargo-build"
-python3 tools/test_cargo_consumer.py .tools/dist aarch64-apple-darwin --desktop-notes
+python3 tools/release/test_cargo_consumer.py .tools/dist aarch64-apple-darwin --desktop-notes
 ```
 
 Replace the triple with the host platform for your compiler archive. You can also verify DSL generation in the framework repository.
@@ -33,7 +33,7 @@ bazel build //examples/desktop-notes:notes_ui
 Run the following from the repository root. The script creates an ad hoc signed `.app` for local testing. Use a new output directory.
 
 ```sh
-sh tools/bundle-macos-app.sh \
+sh tools/release/bundle-macos-app.sh \
   .tools/cargo-build/release/xrack-desktop-notes \
   ".tools/desktop-notes/XRack Notes.app" dev.xrack.notes 0.13.0
 open ".tools/desktop-notes/XRack Notes.app"

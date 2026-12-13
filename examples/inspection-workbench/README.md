@@ -15,7 +15,7 @@ Run from the repository root with a prebuilt `xrackc` archive. The script stages
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/.tools/cargo-build"
-python3 tools/test_cargo_consumer.py .tools/dist aarch64-apple-darwin --inspection-workbench
+python3 tools/release/test_cargo_consumer.py .tools/dist aarch64-apple-darwin --inspection-workbench
 ```
 
 With matching versions of `xrack`, `xrack-build`, and `xrack-testing`, run `cargo test --release` and `cargo run --release` in this directory. Set `XRACK_WORKBENCH_SNAPSHOT` to an absolute PNG path to capture an offscreen GPU image with a record selected. The standard tests on Windows, Linux, and macOS run without a graphical desktop.
@@ -23,7 +23,7 @@ With matching versions of `xrack`, `xrack-build`, and `xrack-testing`, run `carg
 Use these commands to package on macOS. Choose an output directory that does not exist yet. The bundle is signed for local testing.
 
 ```sh
-sh tools/bundle-macos-app.sh \
+sh tools/release/bundle-macos-app.sh \
   .tools/cargo-build/release/xrack-inspection-workbench \
   ".tools/inspection-workbench/Inspection Workbench.app" dev.xrack.inspections 0.13.0
 open ".tools/inspection-workbench/Inspection Workbench.app"

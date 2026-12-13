@@ -92,7 +92,7 @@ jobs:
           python3 - "$external" "$SDK_RUST_TARGET" <<'PY'
           import sys
           from pathlib import Path
-          sys.path.insert(0, "tools")
+          sys.path.insert(0, "tools/release")
           from package_cpp_sdk import copy_licenses
           copy_licenses(Path(".tools/mobile-sdk-notices"), Path(sys.argv[1]), sys.argv[2])
           PY

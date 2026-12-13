@@ -1,0 +1,25 @@
+# XRack development tools
+
+Run the commands below from the repository root. Use Python 3.11 or newer for the release scripts.
+
+| Directory | Purpose | Entry point |
+| --- | --- | --- |
+| [editor](editor/) | Generate clangd and Android Java editor configuration | [Editor setup](../docs/editor.md) |
+| [mobile](mobile/) | Generate a standalone application from the [templates](mobile/templates/) | [Mobile setup](../docs/mobile.md) |
+| [profiling](profiling/) | Turn frame CSV captures into HTML and Perfetto reports | [Frame profiling](../docs/testing.md) |
+| [release](release/) | Build compiler archives, SDKs and VSIX packages, test Cargo consumers and publish releases | [Release guide](../docs/release.md) |
+| [licenses](licenses/) | Supply missing upstream notices for distributed packages | [License inventory](licenses/README.md) |
+| [vsce](vsce/) | Pin the VS Code packaging CLI and its Node dependencies | [Bazel target](vsce/BUILD.bazel) |
+
+## Checks
+
+```sh
+bazel test //tools:new_mobile_app_test //tools:publish_crates_test //tools:vscode_js_test
+bazel test --config=vsix //tools:vscode_vsix_test
+```
+
+The release planning test mocks registry and publication calls. The VSIX test builds and runs the extension's native tools on the current host. Neither test publishes artifacts.
+
+Keep the public labels in [BUILD.bazel](BUILD.bazel) stable. The VSIX build, smoke test and publisher share the archive validator. Only the build needs the Cargo notice collector. The compiler and C++ SDK share [native packaging helpers](release/native_packaging.py).
+
+Release workflows can check out an earlier source tag and newer publication tools in the same job. Resolve each checkout's script directory independently. Older tags keep their scripts directly under `tools/`.

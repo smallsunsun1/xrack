@@ -83,7 +83,7 @@ consumer example with XRack mounted in one part of its native window.
 Build and validate the archive locally with:
 
 ```sh
-python3 tools/package_cpp_sdk.py build --window
+python3 tools/release/package_cpp_sdk.py build --window
 ```
 
 `--window` also runs the native coroutine smoke test. On each host, CI uses a

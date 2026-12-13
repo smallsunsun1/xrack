@@ -19,7 +19,7 @@ CARGO_BAZEL_REPIN=workspace CARGO_BAZEL_REPIN_ONLY=crates \
   bazel query --repo_env=CARGO_BAZEL_ISOLATED=false @crates//:tokio
 ```
 
-When updating the mobile toolchain or rule patches, also check the standalone configuration in `tools/mobile_app_template/MODULE.bazel.in` and `tools/new_mobile_app.py`.
+When updating the mobile toolchain or rule patches, also check the standalone configuration in `tools/mobile/templates/MODULE.bazel.in` and `tools/mobile/new_mobile_app.py`.
 
 The mobile scaffolder copies `bazel/media.MODULE.bazel`, `bazel/media.bazelrc`, and their patches. Update the shared Bazel configuration when adding media decoder flags and verify `--config=mobile-media` in a newly generated standalone project.
 

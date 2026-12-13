@@ -1,37 +1,86 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@xrack_vscode_version//:version.bzl", "VERSION")
 load("//bazel:vscode.bzl", "vscode_package")
 
-py_test(
-    name = "new_mobile_app_test",
-    size = "small",
-    srcs = [
-        "new_mobile_app.py",
-        "new_mobile_app_test.py",
-    ],
-    data = glob(["mobile_app_template/*.in"]) + [
+py_library(
+    name = "mobile_scaffold",
+    srcs = ["mobile/new_mobile_app.py"],
+    data = glob(["mobile/templates/*.in"]) + [
         "//:.bazelversion",
         "//bazel:mobile_scaffold_files",
         "//crates/xrack-media:tests/sync.mp4",
         "//examples/video:mobile.xr",
     ],
-    imports = ["."],
-    python_version = "3.11",
+    imports = ["mobile"],
 )
 
-_PACKAGE_SOURCES = [
-    "cargo_notices.py",
-    "compiler_bundles.py",
-    "media_bundles.py",
-    "package_vscode.py",
-]
+py_test(
+    name = "new_mobile_app_test",
+    size = "small",
+    srcs = ["mobile/new_mobile_app_test.py"],
+    python_version = "3.11",
+    deps = [":mobile_scaffold"],
+)
+
+py_library(
+    name = "compiler_bundles",
+    srcs = ["release/compiler_bundles.py"],
+    imports = ["release"],
+)
+
+py_library(
+    name = "mlir_bundles",
+    srcs = ["release/mlir_bundles.py"],
+    deps = [":compiler_bundles"],
+)
+
+py_library(
+    name = "media_bundles",
+    srcs = ["release/media_bundles.py"],
+    deps = [":compiler_bundles"],
+)
+
+py_library(
+    name = "cargo_release",
+    srcs = ["release/publish_crates.py"],
+    deps = [
+        ":compiler_bundles",
+        ":media_bundles",
+        ":mlir_bundles",
+    ],
+)
+
+py_test(
+    name = "publish_crates_test",
+    size = "small",
+    srcs = ["release/test_publish_crates.py"],
+    main = "release/test_publish_crates.py",
+    python_version = "3.11",
+    deps = [":cargo_release"],
+)
+
+py_library(
+    name = "vscode_packaging",
+    srcs = ["release/package_vscode.py"],
+    deps = [
+        ":compiler_bundles",
+        ":media_bundles",
+    ],
+)
 
 py_binary(
     name = "build_vscode",
-    srcs = ["build_vscode.py"] + _PACKAGE_SOURCES,
-    imports = ["."],
+    srcs = [
+        "release/build_vscode.py",
+        "release/cargo_notices.py",
+    ],
+    main = "release/build_vscode.py",
     python_version = "3.11",
     tags = ["manual"],
+    deps = [
+        ":media_bundles",
+        ":vscode_packaging",
+    ],
 )
 
 [
@@ -106,9 +155,9 @@ test_suite(
     tests = [
         "//crates/xrack-lsp/vscode:debugger_test",
         "//crates/xrack-lsp/vscode:game_project_test",
+        "//crates/xrack-lsp/vscode:preview_gamepad_test",
         "//crates/xrack-lsp/vscode:preview_queue_test",
         "//crates/xrack-lsp/vscode:preview_test",
-        "//crates/xrack-lsp/vscode:preview_gamepad_test",
         "//crates/xrack-lsp/vscode:scene_translation_test",
         "//crates/xrack-lsp/vscode:stage_grid_test",
     ],
@@ -117,7 +166,7 @@ test_suite(
 py_test(
     name = "vscode_vsix_test",
     size = "small",
-    srcs = ["test_vscode.py"] + _PACKAGE_SOURCES,
+    srcs = ["release/test_vscode.py"],
     args = [
         "$(rlocationpath :vscode_vsix)",
         "$(rlocationpath //crates/xrack-media:tests/sync.mp4)",
@@ -126,24 +175,27 @@ py_test(
         ":vscode_vsix",
         "//crates/xrack-media:tests/sync.mp4",
     ],
-    imports = ["."],
-    main = "test_vscode.py",
+    main = "release/test_vscode.py",
     python_version = "3.11",
     tags = ["manual"],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [
+        ":vscode_packaging",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 py_binary(
     name = "publish_vscode",
-    srcs = _PACKAGE_SOURCES,
     args = [
         "--vsce-runfile=$(rlocationpath //tools/vsce)",
     ],
     data = ["//tools/vsce"],
     env = {"PYTHONDONTWRITEBYTECODE": "1"},
-    imports = ["."],
-    main = "package_vscode.py",
+    main_module = "package_vscode",
     python_version = "3.11",
     tags = ["manual"],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [
+        ":vscode_packaging",
+        "@rules_python//python/runfiles",
+    ],
 )

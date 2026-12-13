@@ -16,7 +16,7 @@ import tomllib
 from typing import Any
 
 from compiler_bundles import hosts
-from package_xrackc import (
+from native_packaging import (
     BAZEL_OPTIONS,
     ROOT,
     cargo_licenses,

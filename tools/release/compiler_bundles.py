@@ -13,7 +13,7 @@ import tarfile
 import tomllib
 
 ROOT = Path(
-    os.environ.get("XRACK_RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[1])
+    os.environ.get("XRACK_RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[2])
 ).resolve()
 COMPILER_HEAD_SIZE = 8_900_000
 CRATES_IO_SIZE_LIMIT = 10_000_000

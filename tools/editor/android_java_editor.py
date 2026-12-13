@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "crates/xrack-platform-winit/android"
 TARGET = "editor_classpath"
 JARS = ("android.jar", "activity-resources.jar")

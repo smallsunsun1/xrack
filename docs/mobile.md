@@ -7,7 +7,7 @@ Existing Kotlin and Swift apps can use the [XRack mobile SDK](mobile-sdk.md). Th
 Run the generator in the XRack checkout. The output is a separate Bazel project with a Rust entry point, a `.xr` file and a local copy of the launcher artwork.
 
 ```sh
-python3 tools/new_mobile_app.py ../my-xrack-app \
+python3 tools/mobile/new_mobile_app.py ../my-xrack-app \
   --name "Pocket Notes" --app-id com.example.notes \
   --version 1.0.0 --build-number 1 \
   --icon bazel/mobile/launcher.svg --icon-background '#1C1C40'
@@ -28,7 +28,7 @@ bazel run --config=ios-sim //:ios_app \
 
 The generator accepts just a directory if you want the defaults. Use `--media` to start with the [mobile video example](../examples/video/MOBILE.md) and a local MP4. You can also enable `--config=mobile-media` later. Use `--config=android-x86_64` when targeting an x86_64 Android emulator. Bazel supplies the Android SDK, NDK, JDK and LLVM toolchain.
 
-The generated [MODULE.bazel](../tools/mobile_app_template/MODULE.bazel.in) refers to the XRack checkout with `local_path_override`. Update that path if you move the checkout. Declare app-specific Rust dependencies in the generated module using a distinct crate repository name, such as `app_crates`, and add the labels to `xr_mobile_application`'s `deps`.
+The generated [MODULE.bazel](../tools/mobile/templates/MODULE.bazel.in) refers to the XRack checkout with `local_path_override`. Update that path if you move the checkout. Declare app-specific Rust dependencies in the generated module using a distinct crate repository name, such as `app_crates`, and add the labels to `xr_mobile_application`'s `deps`.
 
 ### App identity and launcher icons
 

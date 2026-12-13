@@ -70,8 +70,8 @@ The published `xrack-build` asks Cargo for the `xrackc-bin-*` package matching t
 The [Cargo example](../examples/cargo-consumer) uses the same entry point. Framework contributors can point `XRACKC` at a custom compiler of the same version, or verify the default integration from the repository root using staged host packages.
 
 ```sh
-CARGO_BAZEL_ISOLATED=false python3 tools/package_xrackc.py
-python3 tools/test_cargo_consumer.py .tools/dist aarch64-apple-darwin
+CARGO_BAZEL_ISOLATED=false python3 tools/release/package_xrackc.py
+python3 tools/release/test_cargo_consumer.py .tools/dist aarch64-apple-darwin
 ```
 
 Replace the last argument with the host triple from `rustc -vV`. The script builds the example in a separate temporary directory.
@@ -132,7 +132,7 @@ Register `Fn` callbacks with `ui.on`. For a non-`pure` callback, use `ui.on_mut`
 
 Use `ui.get_snapshot("rows")` for a detached snapshot, like `get_rows()` in generated Rust. Use `record_model` or `string_model` to work with the shared model when updating rows in place or preserving row identities.
 
-The published packages select Bazel-built MLIR static libraries for the target platform. Building an app requires Rust and the platform's ordinary linking tools. Resolve resource paths relative to the `.mlir` file. Verify release artifacts with `python3 tools/test_cargo_consumer.py .tools/dist <host-triple> --interpreter`.
+The published packages select Bazel-built MLIR static libraries for the target platform. Building an app requires Rust and the platform's ordinary linking tools. Resolve resource paths relative to the `.mlir` file. Verify release artifacts with `python3 tools/release/test_cargo_consumer.py .tools/dist <host-triple> --interpreter`.
 
 ### Play local video and HLS
 
@@ -145,4 +145,4 @@ xrack = { version = "=0.13.0", features = ["media"] }
 
 The media libraries are shipped with the app executable. Supported targets are macOS arm64, Linux GNU arm64 and x64, and Windows MSVC arm64 and x64. Custom hosts register the backend by calling `xrack::install_media()`. To use a different media library, point `XRACK_MEDIA_LIBRARY` at the absolute path to a compatible library. Release assets include the corresponding FFmpeg source and build configuration. [MediaPlayer usage](controls.md#mediaplayer)
 
-Use `MediaPlayer { source: "https://example.org/live.m3u8"; autoplay: true; }` to play an HLS stream. Run `python3 tools/test_cargo_consumer.py <host-triple> --media --published` to test an external Cargo project against crates.io. The test serves a local stream using small HLS segments from this repository.
+Use `MediaPlayer { source: "https://example.org/live.m3u8"; autoplay: true; }` to play an HLS stream. Run `python3 tools/release/test_cargo_consumer.py <host-triple> --media --published` to test an external Cargo project against crates.io. The test serves a local stream using small HLS segments from this repository.
