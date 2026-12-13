@@ -1,5 +1,5 @@
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
-import { NavigationLocation3D, NavigationMesh3D, NavigationMeshIssue, NavigationPathFollower3D, NavigationRoute3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationLocation3D, NavigationMesh3D, NavigationPathFollower3D, NavigationRoute3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
 
 component RampCourse inherits Rectangle {
     in property <bool> open: true;
@@ -63,10 +63,10 @@ export component RampJunction inherits Window {
     }
     runner := NavigationPathFollower3D { speed: 2; }
 
-    pure function map-x(point: point3d) -> length { 62px + point.x * 57px }
-    pure function map-y(point: point3d) -> length { 34px + point.z * 50px }
+    public pure function map-x(point: point3d) -> length { 62px + point.x * 57px }
+    public pure function map-y(point: point3d) -> length { 34px + point.z * 50px }
 
-    callback replan() => {
+    public function replan() {
         root.ready = nav.bake();
         root.route = nav.plan(course.start, course.goal, 0.12);
         root.markers = [];
@@ -89,8 +89,8 @@ export component RampJunction inherits Window {
         } else { runner.stop(); }
     }
 
-    callback toggle-gate() => { root.open = !root.open; root.replan(); }
-    callback advance(seconds: float) => { runner.advance(seconds); }
+    public function toggle-gate() { root.open = !root.open; root.replan(); }
+    public function advance(seconds: float) { runner.advance(seconds); }
 
     clock := GameClock {
         steps-per-second: 12;
@@ -220,13 +220,13 @@ export component NavigationMeshProbe inherits Window {
         min-portal-width <- root.width-limit;
     }
 
-    callback bake() -> bool => { nav.bake() }
-    callback plan(reverse: bool) => {
+    public function bake() -> bool { nav.bake() }
+    public function plan(reverse: bool) {
         root.route = nav.plan(reverse ? course.goal : course.start, reverse ? course.start : course.goal, 0.12);
     }
-    callback plan-between(from: point3d, to: point3d) => { root.route = nav.plan(from, to, 0.12); }
-    callback project(point: point3d, tolerance: float) => { root.location = nav.locate(point, tolerance); }
-    callback read(index: int) => {
+    public function plan-between(from: point3d, to: point3d) { root.route = nav.plan(from, to, 0.12); }
+    public function project(point: point3d, tolerance: float) { root.location = nav.locate(point, tolerance); }
+    public function read(index: int) {
         let point = Model.at(root.route.points, index, root.missing);
         root.sample = point.position;
     }

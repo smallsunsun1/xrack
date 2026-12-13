@@ -10,16 +10,16 @@ export component SceneMinimap3D inherits Rectangle {
     in property <color> scene-background: #172638;
     in property <string> selected-object: "";
     in property <bool> interactive: true;
-    callback map-clicked(position: point3d, hit: hit3d);
+    signal map-clicked(position: point3d, hit: hit3d);
 
     private property <bool> pressed-on-map: false;
     private property <int> contact: 0;
     private property <length> press-x: 0px;
     private property <length> press-y: 0px;
 
-    pure function project(position: point3d) -> projectedpoint3d { viewport.project(position) }
-    pure function hit-at(point: point2d) -> hit3d { viewport.hit(point) }
-    pure function ground-at(point: point2d) -> point3d {
+    public pure function project(position: point3d) -> projectedpoint3d { viewport.project(position) }
+    public pure function hit-at(point: point2d) -> hit3d { viewport.hit(point) }
+    public pure function ground-at(point: point2d) -> point3d {
         let center = root.fit-bounds.valid ? root.fit-bounds.center : Point3D.new(0, 0, 0);
         let projected = viewport.project(center);
         let world = viewport.unproject(point, projected.depth, center);
@@ -59,7 +59,7 @@ export component SceneMinimap3D inherits Rectangle {
                 if root.interactive && event.kind == PointerEventKind.up && event.inside
                     && Math.abs(event.x - root.press-x) <= 6px && Math.abs(event.y - root.press-y) <= 6px {
                     let point = Point2D.new(event.x, event.y);
-                    root.map-clicked(root.ground-at(point), root.hit-at(point));
+                    root.map-clicked.emit(root.ground-at(point), root.hit-at(point));
                 }
             }
         }

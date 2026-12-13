@@ -108,7 +108,7 @@ impl Instance {
                     return Ok(input.is_none_or(|input| input.is_current()));
                 };
                 let arguments = [Value::String(destination.into()), Value::Bool(removing)];
-                let execute = || self.execute(handler, &arguments, None);
+                let execute = || self.execute(handler, &arguments);
                 let result = match input {
                     Some(input) => input.without_new_reads(execute),
                     None => execute(),

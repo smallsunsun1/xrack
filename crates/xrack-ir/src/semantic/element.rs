@@ -464,7 +464,7 @@ pub(super) fn element<'a>(
                         span: h.span,
                         message: format!("unknown callback `{kind}.{}`", h.name),
                     })?;
-                if !handlers.insert(&h.name) {
+                if !info.signature.signal && !handlers.insert(&h.name) {
                     return fail(h.span, "duplicate instance callback handler");
                 }
                 if info.signature.method {

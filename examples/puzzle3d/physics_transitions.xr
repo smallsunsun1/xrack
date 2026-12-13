@@ -1,6 +1,6 @@
 component Portal inherits SceneView3D {
     in property <color> tint: #69cee1;
-    callback transition(string, int);
+    signal transition(phase: string, body: int);
 
     gate := Trigger3D {
         CollisionShape3D { size: Vector3D.new(0.36, 1.0, 0.72); }
@@ -10,8 +10,8 @@ component Portal inherits SceneView3D {
             color <- root.tint;
             opacity: 0.37;
         }
-        trigger-entered(body) => { root.transition("E", body); }
-        trigger-exited(body) => { root.transition("X", body); }
+        trigger-entered(body) => { root.transition.emit("E", body); }
+        trigger-exited(body) => { root.transition.emit("X", body); }
     }
 }
 

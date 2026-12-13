@@ -49,7 +49,7 @@ export component GameSplitScreen inherits Rectangle {
         }
     }
 
-    pure function target() -> bool {
+    public pure function target() -> bool {
         match root.mode {
             Adaptive => root.split ? root.separation > root.merge-distance : root.separation >= root.split-distance,
             Shared => false,
@@ -57,13 +57,13 @@ export component GameSplitScreen inherits Rectangle {
         }
     }
 
-    pure function progress-after(progress: float, split: bool, seconds: float) -> float {
+    public pure function progress-after(progress: float, split: bool, seconds: float) -> float {
         let direction = split ? 1 : -1;
         root.transition-seconds == 0 ? (split ? 1 : 0)
             : Math.clamp(progress + direction * (seconds / root.transition-seconds), 0, 1)
     }
 
-    callback advance(seconds: float) -> bool => {
+    public function advance(seconds: float) -> bool {
         let adaptive = root.mode == SplitScreenMode::Adaptive;
         let valid = Math.is-finite(seconds) && seconds >= 0
             && Math.is-finite(root.transition-seconds) && root.transition-seconds >= 0

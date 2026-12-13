@@ -17,7 +17,7 @@ component TurnSaveCodec inherits Rectangle {
 
     visible: false;
 
-    callback encode(state: TurnSaveState) -> [string] => {
+    public function encode(state: TurnSaveState) -> [string] {
         root.tokens = [root.version, state.round + "", state.active-id, state.budget + "", state.remaining + "",
             Model.count(state.participants) + ""];
         for seat in state.participants {
@@ -37,7 +37,7 @@ component TurnSaveCodec inherits Rectangle {
         saved
     }
 
-    callback decode-effects(tokens: [string], count: int) => {
+    private function decode-effects(tokens: [string], count: int) {
         root.effects = [];
         for index in count {
             if root.valid {
@@ -56,7 +56,7 @@ component TurnSaveCodec inherits Rectangle {
         }
     }
 
-    callback decode-seat(tokens: [string], round: int, size: int) => {
+    private function decode-seat(tokens: [string], round: int, size: int) {
         root.valid = size - root.cursor >= 5;
         if root.valid {
             let id = Model.at(tokens, root.cursor, "");
@@ -80,7 +80,7 @@ component TurnSaveCodec inherits Rectangle {
         }
     }
 
-    callback decode(tokens: [string]) -> TurnSaveState => {
+    public function decode(tokens: [string]) -> TurnSaveState {
         let size = Model.count(tokens);
         let round = Strings.to-int(Model.at(tokens, 1, ""), -1);
         let active-id = Model.at(tokens, 2, "");
@@ -129,19 +129,19 @@ export component GameTurns inherits Rectangle {
 
     codec := TurnSaveCodec {}
 
-    callback began(turn: GameTurn);
+    signal began(turn: GameTurn);
 
-    pure function valid-participant(participant: TurnParticipant) -> bool {
+    public pure function valid-participant(participant: TurnParticipant) -> bool {
         participant.id != "" && participant.action-points >= 0
     }
 
-    pure function pending-budget-effect(participant: string, id: string) -> TurnBudgetEffect {
+    public pure function pending-budget-effect(participant: string, id: string) -> TurnBudgetEffect {
         let row = Model.index-of(root.entries, "id", participant);
         let entry = Model.at(root.entries, row, root.missing);
         Model.at(entry.effects, Model.index-of(entry.effects, "id", id), root.no-effect)
     }
 
-    callback prepare(participants: [TurnParticipant]) -> bool => {
+    public function prepare(participants: [TurnParticipant]) -> bool {
         root.staged = [];
         root.valid = !Model.is-empty(participants);
         for participant in participants {
@@ -155,7 +155,7 @@ export component GameTurns inherits Rectangle {
         root.valid
     }
 
-    callback choose() => {
+    public function choose() {
         root.chosen = -1;
         for entry[row] in root.entries {
             if entry.next-round <= root.round && (root.chosen < 0 || entry.participant.initiative > root.initiative) {
@@ -165,7 +165,7 @@ export component GameTurns inherits Rectangle {
         }
     }
 
-    callback advance() => {
+    public function advance() {
         root.chosen = -1;
         if root.sequence < 9223372036854775807 && !Model.is-empty(root.entries) {
             root.choose();
@@ -189,12 +189,12 @@ export component GameTurns inherits Rectangle {
             root.active = GameTurn { participant: entry.participant, ticket: root.sequence,
                 budget: root.budget, remaining: root.budget };
             root.delivering = true;
-            root.began(root.active);
+            root.began.emit(root.active);
             root.delivering = false;
         } else { root.active = root.idle; }
     }
 
-    callback start(participants: [TurnParticipant]) -> bool => {
+    public function start(participants: [TurnParticipant]) -> bool {
         let accepted = !root.delivering && root.sequence < 9223372036854775807 && root.prepare(participants);
         if accepted {
             root.entries = root.staged;
@@ -205,7 +205,7 @@ export component GameTurns inherits Rectangle {
         accepted
     }
 
-    callback join(participant: TurnParticipant) -> bool => {
+    public function join(participant: TurnParticipant) -> bool {
         let accepted = !root.delivering && root.round > 0 && root.round < 9223372036854775807
             && root.sequence < 9223372036854775807 && root.valid-participant(participant)
             && Model.index-of(root.entries, "id", participant.id) < 0;
@@ -216,7 +216,7 @@ export component GameTurns inherits Rectangle {
         accepted
     }
 
-    callback remove(id: string) -> bool => {
+    public function remove(id: string) -> bool {
         let row = Model.index-of(root.entries, "id", id);
         let accepted = !root.delivering && row >= 0;
         if accepted {
@@ -226,14 +226,14 @@ export component GameTurns inherits Rectangle {
         accepted
     }
 
-    callback spend(ticket: int, cost: int) -> bool => {
+    public function spend(ticket: int, cost: int) -> bool {
         let accepted = !root.delivering && ticket > 0 && ticket == root.active.ticket
             && cost >= 0 && cost <= root.active.remaining;
         if accepted { root.active = GameTurn { remaining: root.active.remaining - cost, ..root.active }; }
         accepted
     }
 
-    callback schedule-budget(ticket: int, participant: string, effect: TurnBudgetEffect, cost: int) -> bool => {
+    public function schedule-budget(ticket: int, participant: string, effect: TurnBudgetEffect, cost: int) -> bool {
         let row = Model.index-of(root.entries, "id", participant);
         let valid = row >= 0 && effect.id != "" && effect.turns > 0;
         let accepted = valid && root.spend(ticket, cost);
@@ -249,20 +249,20 @@ export component GameTurns inherits Rectangle {
         accepted
     }
 
-    callback end(ticket: int) -> bool => {
+    public function end(ticket: int) -> bool {
         let accepted = !root.delivering && ticket > 0 && ticket == root.active.ticket;
         if accepted { root.advance(); }
         accepted
     }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         codec.encode(TurnSaveState { valid: true, round: root.round, active-id: root.active.participant.id,
             budget: root.active.budget, remaining: root.active.remaining, participants: root.entries })
     }
 
-    callback inspect-state(tokens: [string]) -> TurnSaveState => { codec.decode(tokens) }
+    public function inspect-state(tokens: [string]) -> TurnSaveState { codec.decode(tokens) }
 
-    callback load-state(tokens: [string]) -> bool => {
+    public function load-state(tokens: [string]) -> bool {
         let ready = !root.delivering && root.sequence < 9223372036854775807;
         let saved = ready ? codec.decode(tokens) : root.invalid-save;
         if saved.valid {

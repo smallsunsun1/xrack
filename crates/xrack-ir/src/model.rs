@@ -39,6 +39,8 @@ pub struct Property {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Callback {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub method: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<String>,
@@ -102,6 +104,9 @@ pub enum Statement {
         span: Span,
     },
     Assignment(Assignment),
+    Emit {
+        signal: CallbackCall,
+    },
     Invoke(CallbackCall),
     Evaluate {
         evaluate: Expr,

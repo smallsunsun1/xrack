@@ -9,17 +9,17 @@ struct DuoSceneRow {
 }
 
 global DuoWorld {
-    pure function object(id: string, mesh: string, at: point3d, scale: vector3d, tint: color) -> DuoSceneRow {
+    public pure function object(id: string, mesh: string, at: point3d, scale: vector3d, tint: color) -> DuoSceneRow {
         DuoSceneRow { id: id, mesh: mesh, x: at.x, y: at.y, z: at.z,
             yaw: 0, pitch: 0, roll: 0,
             scale-x: scale.x, scale-y: scale.y, scale-z: scale.z, color: tint }
     }
 
-    pure function center(point: point2d, height: float) -> point3d {
+    public pure function center(point: point2d, height: float) -> point3d {
         Point3D.new((point.x - 340px) / 64px, height, (point.y - 109px) / 64px)
     }
 
-    pure function blend(from: point2d, to: point2d, amount: float) -> point2d {
+    public pure function blend(from: point2d, to: point2d, amount: float) -> point2d {
         Point2D.new(from.x + (to.x - from.x) * amount, from.y + (to.y - from.y) * amount)
     }
 }
@@ -192,9 +192,9 @@ export component DuoRelay inherits Window {
         });
     }
 
-    pure function sim-device(player: int) -> int { 2147483600 + player }
+    public pure function sim-device(player: int) -> int { 2147483600 + player }
 
-    callback simulated-input(player: int, connected: bool, buttons: int) => {
+    public function simulated-input(player: int, connected: bool, buttons: int) {
         let moving = player == 1 ? root.one-driving : root.two-driving;
         let device = root.sim-device(player);
         players.submit-gamepad(GamepadSnapshot { device: device, connected: connected, buttons: buttons,
@@ -202,7 +202,7 @@ export component DuoRelay inherits Window {
         });
     }
 
-    callback toggle-sim-player(player: int) => {
+    public function toggle-sim-player(player: int) {
         let device = root.sim-device(player);
         if players.device-for(player) == device {
             root.simulated-input(player, false, 0);
@@ -213,30 +213,30 @@ export component DuoRelay inherits Window {
         }
     }
 
-    callback toggle-drive(player: int) => {
+    public function toggle-drive(player: int) {
         if players.device-for(player) == root.sim-device(player) {
             if player == 1 { root.one-driving = !root.one-driving; } else { root.two-driving = !root.two-driving; }
             root.simulated-input(player, true, 0);
         }
     }
 
-    callback sim-pulse(player: int) => {
+    public function sim-pulse(player: int) {
         if players.device-for(player) == root.sim-device(player) {
             root.simulated-input(player, true, player == 1 ? GamepadButtons.south : GamepadButtons.east);
             root.simulated-input(player, true, 0);
         }
     }
 
-    pure function move-rover(position: point2d, direction: vector3d, seconds: float) -> point2d {
+    public pure function move-rover(position: point2d, direction: vector3d, seconds: float) -> point2d {
         Point2D.new(Math.clamp(position.x + 168px * direction.x * seconds, 20px, 660px),
             Math.clamp(position.y + 168px * direction.z * seconds, 20px, 198px))
     }
 
-    pure function on-relay(position: point2d, relay: point2d) -> bool {
+    public pure function on-relay(position: point2d, relay: point2d) -> bool {
         Math.abs(position.x - relay.x) < 24px && Math.abs(position.y - relay.y) < 24px
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if Math.is-finite(seconds) && seconds > 0 {
             let p1 = one-input.consume();
             let p2 = two-input.consume();
@@ -292,7 +292,7 @@ export component DuoRelay inherits Window {
         }
     }
 
-    callback regroup() => {
+    public function regroup() {
         if root.one-driving { root.toggle-drive(1); }
         if root.two-driving { root.toggle-drive(2); }
         root.one-position = root.one-start;

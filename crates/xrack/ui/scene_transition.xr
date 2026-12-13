@@ -3,12 +3,12 @@ export enum SceneTransitionResult { Shown, Failed, TimedOut, Cancelled }
 
 component TransitionClock inherits Rectangle {
     in property <bool> advancing: false;
-    callback step(seconds: float);
+    signal step(seconds: float);
     width: 0px; height: 0px;
 
     clock := FrameAnimation {
         running <- root.advancing;
-        triggered(frame-time, elapsed-time, current-frame) => { root.step(frame-time); }
+        triggered(frame-time, elapsed-time, current-frame) => { root.step.emit(frame-time); }
     }
 }
 
@@ -33,10 +33,10 @@ export component GameSceneTransition inherits Rectangle {
     private property <bool> committing: false;
     private property <SceneTransitionResult> outcome: SceneTransitionResult::Failed;
 
-    callback covered(target: string, ticket: int);
+    signal covered(target: string, ticket: int);
     callback commit(target: string, ticket: int) -> bool => { true }
-    callback settled(target: string, ticket: int, result: SceneTransitionResult);
-    callback finished(target: string, ticket: int, result: SceneTransitionResult);
+    signal settled(target: string, ticket: int, result: SceneTransitionResult);
+    signal finished(target: string, ticket: int, result: SceneTransitionResult);
 
     clock := TransitionClock {
         advancing <- root.automatic && root.busy;
@@ -55,9 +55,9 @@ export component GameSceneTransition inherits Rectangle {
         visible <- root.curtain-opacity > 0;
     }
 
-    pure function duration(seconds: float) -> float { Math.is-finite(seconds) ? Math.max(0, seconds) : 0 }
+    public pure function duration(seconds: float) -> float { Math.is-finite(seconds) ? Math.max(0, seconds) : 0 }
 
-    callback request(target: string) -> int => {
+    public function request(target: string) -> int {
         let valid = target != "" && !root.busy && root.ticket < 9223372036854775807;
         if valid {
             root.cover-time = root.duration(root.cover-seconds);
@@ -72,17 +72,17 @@ export component GameSceneTransition inherits Rectangle {
         valid ? root.ticket : 0
     }
 
-    callback settle(result: SceneTransitionResult) => {
+    public function settle(result: SceneTransitionResult) {
         root.committing = true;
         root.outcome = result;
         root.reveal-from = root.curtain-opacity;
         root.elapsed = 0;
         root.phase = SceneTransitionPhase::Revealing;
-        root.settled(root.target, root.ticket, result);
+        root.settled.emit(root.target, root.ticket, result);
         root.committing = false;
     }
 
-    callback ready(ticket: int) -> bool => {
+    public function ready(ticket: int) -> bool {
         let accepted = !root.committing && ticket == root.ticket && root.phase == SceneTransitionPhase::Loading;
         if accepted {
             root.committing = true;
@@ -92,20 +92,20 @@ export component GameSceneTransition inherits Rectangle {
         accepted
     }
 
-    callback fail(ticket: int) -> bool => {
+    public function fail(ticket: int) -> bool {
         let accepted = !root.committing && ticket == root.ticket && root.phase == SceneTransitionPhase::Loading;
         if accepted { root.settle(SceneTransitionResult::Failed); }
         accepted
     }
 
-    callback cancel(ticket: int) -> bool => {
+    public function cancel(ticket: int) -> bool {
         let accepted = !root.committing && ticket == root.ticket
             && (root.phase == SceneTransitionPhase::Covering || root.phase == SceneTransitionPhase::Loading);
         if accepted { root.settle(SceneTransitionResult::Cancelled); }
         accepted
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if !root.committing && Math.is-finite(seconds) && seconds >= 0 {
             if root.phase == SceneTransitionPhase::Covering {
                 root.elapsed = Math.min(root.cover-time, root.elapsed + seconds);
@@ -113,7 +113,7 @@ export component GameSceneTransition inherits Rectangle {
                 if root.elapsed >= root.cover-time {
                     root.elapsed = 0;
                     root.phase = SceneTransitionPhase::Loading;
-                    root.covered(root.target, root.ticket);
+                    root.covered.emit(root.target, root.ticket);
                 }
             } else if root.phase == SceneTransitionPhase::Loading && root.timeout > 0 {
                 root.elapsed = Math.min(root.timeout, root.elapsed + seconds);
@@ -127,7 +127,7 @@ export component GameSceneTransition inherits Rectangle {
                     let result = root.outcome;
                     root.target = "";
                     root.phase = SceneTransitionPhase::Idle;
-                    root.finished(shown, ticket, result);
+                    root.finished.emit(shown, ticket, result);
                 }
             }
         }

@@ -19,5 +19,5 @@ export component AudioMixProbe inherits Window {
             AudioDuck { id: "cue", bus: root.send-to, active: true, gain: 0.2, attack: 0.2, release: 0.4 },
         ] : root.empty;
     }
-    callback advance(delta: float) => { mix.advance(delta); }
+    public function advance(delta: float) { mix.advance(delta); }
 }

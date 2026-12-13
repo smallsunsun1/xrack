@@ -59,7 +59,7 @@ export component LedgeHop inherits Window {
         shake-seed: 1021;
     }
 
-    callback read-controls() -> GameInputFrame => {
+    public function read-controls() -> GameInputFrame {
         let jump-count = keys.action-press-count("jump");
         let drop-count = keys.action-press-count("drop");
         let jump = root.jump-queued || jump-count != root.jump-presses;
@@ -76,7 +76,7 @@ export component LedgeHop inherits Window {
         }
     }
 
-    callback reset-round() => {
+    public function reset-round() {
         effects.reset();
         runner.teleport(root.spawn);
         follow.snap();

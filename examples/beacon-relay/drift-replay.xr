@@ -59,7 +59,7 @@ export component DriftReplay inherits Window {
         step(delta, elapsed, tick) => { root.step-replay(); }
     }
 
-    pure function expected-position(value: CheckpointValue) -> point3d {
+    public pure function expected-position(value: CheckpointValue) -> point3d {
         match value {
             Position3D(point) => point,
             Missing => root.origin, Flag(_) => root.origin, Count(_) => root.origin,
@@ -67,7 +67,7 @@ export component DriftReplay inherits Window {
         }
     }
 
-    pure function describe(value: CheckpointValue) -> string {
+    public pure function describe(value: CheckpointValue) -> string {
         match value {
             Missing => "—", Flag(flag) => flag ? "true" : "false",
             Count(count) => Strings.format("{}", count),
@@ -78,9 +78,9 @@ export component DriftReplay inherits Window {
         }
     }
 
-    pure function at-slot(slot: int) -> point3d { Point3D.new(-1.6 + slot * 0.18, 0.25, 0) }
+    public pure function at-slot(slot: int) -> point3d { Point3D.new(-1.6 + slot * 0.18, 0.25, 0) }
 
-    pure function read-start(tokens: [string]) -> DriftStart {
+    public pure function read-start(tokens: [string]) -> DriftStart {
         let seed = Model.at(tokens, 1, "");
         let slot = Model.at(tokens, 2, "");
         let lane = Strings.to-int(slot, 0);
@@ -91,7 +91,7 @@ export component DriftReplay inherits Window {
         }
     }
 
-    pure function state-fields(pose: point3d, charge: int, rng: int) -> [CheckpointField] {
+    public pure function state-fields(pose: point3d, charge: int, rng: int) -> [CheckpointField] {
         [
             CheckpointField { key: "rover.position", value: CheckpointValue::Position3D(pose) },
             CheckpointField { key: "charge", value: CheckpointValue::Count(charge) },
@@ -99,9 +99,9 @@ export component DriftReplay inherits Window {
         ]
     }
 
-    pure function fields() -> [CheckpointField] { root.state-fields(root.pose, root.charge, root.rng) }
+    public pure function fields() -> [CheckpointField] { root.state-fields(root.pose, root.charge, root.rng) }
 
-    callback reset-world() => {
+    public function reset-world() {
         root.playing = false;
         root.world = Physics3D.new(Vector3D.new(0, 0, 0), root.interval);
         root.body = Physics3D.add-sphere(root.world, root.origin, 0.22, 1, 0, 0);
@@ -112,7 +112,7 @@ export component DriftReplay inherits Window {
         random.reset(root.seed);
     }
 
-    callback simulate(drift: bool) => {
+    public function simulate(drift: bool) {
         let speed = root.throttle * 0.58 + (drift ? 4.0 : 0.0);
         Physics3D.set-linear-velocity(root.world, root.body, Vector3D.new(speed, 0, 0));
         Physics3D.step(root.world);
@@ -121,7 +121,7 @@ export component DriftReplay inherits Window {
         root.tick += 1;
     }
 
-    callback record-route() => {
+    public function record-route() {
         let slot = Math.clamp(root.route-slot, -2, 2);
         root.seed = root.route-seed;
         root.origin = root.at-slot(slot);
@@ -143,7 +143,7 @@ export component DriftReplay inherits Window {
         tape.stop();
     }
 
-    callback start-replay() -> bool => {
+    public function start-replay() -> bool {
         let accepted = tape.play() && audit.check();
         if accepted {
             root.reset-world();
@@ -153,13 +153,13 @@ export component DriftReplay inherits Window {
         accepted
     }
 
-    callback export-replay() -> [string] => {
+    public function export-replay() -> [string] {
         tape.can-play ? archive.encode(GameReplayArchive {
             initial: root.initial, tape: tape.snapshot(), samples: audit.snapshot(),
         }) : []
     }
 
-    callback compatible(tape: GameCommandTape) -> bool => {
+    public function compatible(tape: GameCommandTape) -> bool {
         root.known-commands = tape.ticks == root.end-tick;
         for batch in tape.batches {
             if batch.tick >= tape.ticks { root.known-commands = false; }
@@ -174,7 +174,7 @@ export component DriftReplay inherits Window {
         root.known-commands
     }
 
-    callback import-replay(tokens: [string]) -> bool => {
+    public function import-replay(tokens: [string]) -> bool {
         let decoded = archive.decode(tokens);
         let report = decoded.archive;
         let start = root.read-start(report.initial);
@@ -202,7 +202,7 @@ export component DriftReplay inherits Window {
     callback store-file(tokens: [string]) -> bool => { true }
     callback read-file() -> [string] => { root.local-file }
 
-    callback save-file() -> bool => {
+    public function save-file() -> bool {
         let tokens = root.export-replay();
         let accepted = !Model.is-empty(tokens) && root.store-file(tokens);
         if accepted { root.local-file = tokens; }
@@ -210,9 +210,9 @@ export component DriftReplay inherits Window {
         accepted
     }
 
-    callback load-file() -> bool => { root.import-replay(root.read-file()) }
+    public function load-file() -> bool { root.import-replay(root.read-file()) }
 
-    callback step-replay() => {
+    public function step-replay() {
         if root.active {
             let frame = tape.step();
             for command in frame.commands {

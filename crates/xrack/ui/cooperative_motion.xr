@@ -65,7 +65,7 @@ export component CooperativeMotion inherits Rectangle {
     callback request-paths(starts: [int], goals: [int], placing: bool) -> [int];
     pure callback walkable(cell: int) -> bool;
     callback allows-slot(intents: [GridMoveIntent]) -> bool;
-    callback slot-committed(slot: int);
+    signal slot-committed(slot: int);
 
     private property <[GridTrafficRequest]> plan-start;
     private property <[TrafficReservation]> saved-actors;
@@ -86,7 +86,7 @@ export component CooperativeMotion inherits Rectangle {
     pure callback checkpoint-paths(starts: [int], goals: [int]) -> [int] => { [-2] }
     callback accept-map() => {}
 
-    callback checkpoint() -> TrafficCheckpoint => {
+    public function checkpoint() -> TrafficCheckpoint {
         root.saved-actors = [];
         for actor[i] in root.actors {
             let order = Model.at(root.plan-start, i, root.no-request);
@@ -106,7 +106,7 @@ export component CooperativeMotion inherits Rectangle {
         saved
     }
 
-    pure function valid-header(saved: TrafficCheckpoint) -> bool {
+    public pure function valid-header(saved: TrafficCheckpoint) -> bool {
         let count = Model.count(saved.actors);
         count >= 1 && count <= 16 && root.horizon >= 1 && root.horizon <= 64
             && saved.plan-slot >= 0 && saved.plan-slot <= root.horizon
@@ -118,7 +118,7 @@ export component CooperativeMotion inherits Rectangle {
                 && (saved.status == GridPlanStatus::NoRoute || saved.status == GridPlanStatus::BudgetExceeded)))
     }
 
-    callback stage-actor(actor: TrafficReservation) => {
+    private function stage-actor(actor: TrafficReservation) {
         let same = Model.at(root.restored-goals, Model.nearest-index(root.restored-goals, "goal", actor.requested), root.absent-goal);
         root.compatible = actor.id != "" && Model.index-of(root.orders, "id", actor.id) < 0
             && root.walkable(actor.start) && root.walkable(actor.goal) && root.walkable(actor.requested)
@@ -131,7 +131,7 @@ export component CooperativeMotion inherits Rectangle {
         }
     }
 
-    callback stage-checkpoint(saved: TrafficCheckpoint) => {
+    private function stage-checkpoint(saved: TrafficCheckpoint) {
         root.compatible = root.valid-header(saved);
         if root.compatible {
             for actor in saved.actors {
@@ -178,12 +178,12 @@ export component CooperativeMotion inherits Rectangle {
         }
     }
 
-    callback discard-staging() => {
+    private function discard-staging() {
         root.prepared-paths = []; root.sources = []; root.destinations = []; root.orders = [];
         root.restored-actors = []; root.restored-moves = []; root.restored-goals = [];
     }
 
-    callback can-restore(saved: TrafficCheckpoint) -> bool => {
+    public function can-restore(saved: TrafficCheckpoint) -> bool {
         let allowed = !root.installing && !root.stepping && !root.notifying;
         if allowed {
             root.stage-checkpoint(saved);
@@ -192,7 +192,7 @@ export component CooperativeMotion inherits Rectangle {
         allowed && root.compatible
     }
 
-    callback restore(saved: TrafficCheckpoint) -> bool => {
+    public function restore(saved: TrafficCheckpoint) -> bool {
         let allowed = !root.installing && !root.stepping && !root.notifying;
         if allowed { root.stage-checkpoint(saved); }
         if allowed && root.compatible {
@@ -222,16 +222,16 @@ export component CooperativeMotion inherits Rectangle {
         allowed && root.compatible
     }
 
-    pure function actor(id: string) -> GridTrafficActor {
+    public pure function actor(id: string) -> GridTrafficActor {
         Model.at(root.actors, Model.index-of(root.actors, "id", id), root.absent)
     }
 
-    pure function node-at(id: string, offset: int) -> int {
+    public pure function node-at(id: string, offset: int) -> int {
         let available = planner.planned-horizon - root.plan-slot;
         offset >= 0 && offset <= available ? planner.cell-at(id, root.plan-slot + offset) : -1
     }
 
-    pure function pose(id: string) -> GridRoutePose {
+    public pure function pose(id: string) -> GridRoutePose {
         let actor = root.actor(id);
         let row = root.moving ? Model.index-of(root.reserved-moves, "id", id) : -1;
         let movement = Model.at(root.reserved-moves, row, root.absent-move);
@@ -239,18 +239,18 @@ export component CooperativeMotion inherits Rectangle {
             progress: row >= 0 ? root.progress : 0 }
     }
 
-    pure function reserved(cell: int) -> bool {
+    public pure function reserved(cell: int) -> bool {
         let actor = Model.at(root.actors, Model.nearest-index(root.actors, "cell", cell), root.absent);
         let move = Model.at(root.reserved-moves, Model.nearest-index(root.reserved-moves, "to", cell), root.absent-move);
         cell >= 0 && (actor.cell == cell || root.moving && move.to == cell)
     }
 
-    callback update-arrival() => {
+    public function update-arrival() {
         root.arrived = root.status == GridPlanStatus::Ready && !Model.is-empty(root.actors);
         for actor in root.actors { root.arrived = root.arrived && actor.cell == actor.goal; }
     }
 
-    callback refresh-plan() -> bool => {
+    public function refresh-plan() -> bool {
         let ready = !root.moving && !root.notifying && !Model.is-empty(root.actors);
         if ready {
             let replace = !Model.is-empty(root.queued);
@@ -277,7 +277,7 @@ export component CooperativeMotion inherits Rectangle {
     }
 
     // Explicit reset drops the entire group, including a partially traversed slot.
-    callback clear() -> bool => {
+    public function clear() -> bool {
         let ok = !root.stepping && !root.notifying;
         if ok {
             root.actors = []; root.reserved-moves = []; root.queued = [];
@@ -289,7 +289,7 @@ export component CooperativeMotion inherits Rectangle {
         ok
     }
 
-    callback place(requests: [GridTrafficRequest]) -> bool => {
+    public function place(requests: [GridTrafficRequest]) -> bool {
         let count = Model.count(requests);
         let ready = !root.moving && !root.stepping && count > 0 && count <= 16;
         root.valid = ready;
@@ -324,14 +324,14 @@ export component CooperativeMotion inherits Rectangle {
         root.valid
     }
 
-    callback replan() -> bool => {
+    public function replan() -> bool {
         let ready = !Model.is-empty(root.actors);
         if ready && (root.moving || root.stepping) { root.queued-plan = true; }
         let immediate = ready && !root.moving && !root.stepping;
         ready && (!immediate || root.refresh-plan())
     }
 
-    callback reroute(goals: [GridTrafficGoal]) -> bool => {
+    public function reroute(goals: [GridTrafficGoal]) -> bool {
         root.valid = !Model.is-empty(root.actors) && Model.count(goals) == Model.count(root.actors);
         if root.valid {
             for actor in root.actors {
@@ -351,7 +351,7 @@ export component CooperativeMotion inherits Rectangle {
         root.valid
     }
 
-    callback open-slot() -> bool => {
+    public function open-slot() -> bool {
         let ready = root.stepping && !root.notifying && !root.moving
             && root.status == GridPlanStatus::Ready && !root.arrived
             && root.plan-slot < planner.planned-horizon && root.ticks-per-slot > 0
@@ -376,7 +376,7 @@ export component CooperativeMotion inherits Rectangle {
         root.valid
     }
 
-    callback commit-slot() => {
+    public function commit-slot() {
         if root.stepping && root.moving && root.slot-tick == root.duration {
             for actor[index] in root.actors {
                 let move = Model.at(root.reserved-moves, index, root.absent-move);
@@ -390,12 +390,12 @@ export component CooperativeMotion inherits Rectangle {
             root.reserved-moves = [];
             root.update-arrival();
             root.notifying = true;
-            root.slot-committed(root.completed-slots);
+            root.slot-committed.emit(root.completed-slots);
             root.notifying = false;
         }
     }
 
-    callback step() -> bool => {
+    public function step() -> bool {
         let ready = !root.stepping && !Model.is-empty(root.actors);
         let before = root.completed-slots;
         if ready {
@@ -463,12 +463,12 @@ export component TrafficArchive inherits Rectangle {
     };
     visible: false;
 
-    callback encode(saved: TrafficCheckpoint) -> [string] => {
+    public function encode(saved: TrafficCheckpoint) -> [string] {
         let empty: [string] = [];
         root.encode-after(empty, saved)
     }
 
-    callback encode-after(header: [string], saved: TrafficCheckpoint) -> [string] => {
+    public function encode-after(header: [string], saved: TrafficCheckpoint) -> [string] {
         let status = match saved.status {
             Ready => "ready", NoRoute => "blocked", BudgetExceeded => "limited", Idle => "", Invalid => "",
         };
@@ -497,11 +497,11 @@ export component TrafficArchive inherits Rectangle {
         tokens
     }
 
-    callback decode(tokens: [string]) -> TrafficCheckpoint => {
+    public function decode(tokens: [string]) -> TrafficCheckpoint {
         root.decode-at(tokens, 0)
     }
 
-    callback decode-at(tokens: [string], offset: int) -> TrafficCheckpoint => {
+    public function decode-at(tokens: [string], offset: int) -> TrafficCheckpoint {
         let valid-offset = offset >= 0 && offset <= Model.count(tokens);
         let length = valid-offset ? Model.count(tokens) - offset : 0;
         let base = length >= 14 ? offset : 0;

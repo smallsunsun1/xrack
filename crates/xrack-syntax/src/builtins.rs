@@ -2350,6 +2350,7 @@ operations!(PhysicsFunction {
     SetLinearVelocity => "set-linear-velocity",
     SetAngularVelocity => "set-angular-velocity",
     ResetBody => "reset-body",
+    DriveBodies => "drive-bodies",
     RestoreMotion => "restore-motion",
     CaptureGroupMotion => "capture-group-motion",
     RestoreGroupMotion => "restore-group-motion",
@@ -2405,6 +2406,7 @@ operations!(PhysicsFunction {
     CharacterAirJumpCount => "character-air-jump-count",
     ReleaseCharacterJump => "release-character-jump",
     TeleportCharacter => "teleport-character",
+    IsCharacter => "is-character",
     CharacterGrounded => "character-grounded",
     CharacterHitWall => "character-hit-wall",
     CharacterHitCeiling => "character-hit-ceiling",
@@ -2545,6 +2547,7 @@ impl PhysicsFunction {
             | Self::SetLinearVelocity
             | Self::SetAngularVelocity
             | Self::ResetBody
+            | Self::DriveBodies
             | Self::RestoreMotion
             | Self::RestoreGroupMotion
             | Self::IsDynamic
@@ -2581,6 +2584,7 @@ impl PhysicsFunction {
             | Self::SetCharacterAirJumps
             | Self::ReleaseCharacterJump
             | Self::TeleportCharacter
+            | Self::IsCharacter
             | Self::CharacterGrounded
             | Self::CharacterWallSliding
             | Self::CharacterHitWall
@@ -2655,6 +2659,7 @@ impl PhysicsFunction {
                 | Self::SetLinearVelocity
                 | Self::SetAngularVelocity
                 | Self::ResetBody
+                | Self::DriveBodies
                 | Self::RestoreMotion
                 | Self::RestoreGroupMotion
                 | Self::WarpBody
@@ -4298,6 +4303,12 @@ pub const BUOYANCY_SAMPLE3D_FIELDS: &[(&str, Type)] = &[
     ("position", Type::Point3D),
     ("height", Type::Float),
     ("volume", Type::Float),
+];
+pub const PHYSICS_BODY_DRIVE3D_FIELDS: &[(&str, Type)] = &[
+    ("body", Type::Int),
+    ("kinematic", Type::Bool),
+    ("position", Type::Point3D),
+    ("orientation", Type::Quaternion3D),
 ];
 pub const PHYSICS_BODY_MOTION3D_FIELDS: &[(&str, Type)] = &[
     ("body", Type::Int),
@@ -6248,6 +6259,11 @@ pub const FUNCTIONS: &[Function] = &[
         "Move a dynamic body directly to a pose and clear its velocities, forces and torques.",
     ),
     physics(
+        PhysicsFunction::DriveBodies,
+        &[PHYSICS_WORLD, Parameter::new("targets: [record]")],
+        "Validate all body, kinematic, position and orientation fields before switching control. Kinematic targets apply on the next step. Released bodies inherit the last committed velocity.",
+    ),
+    physics(
         PhysicsFunction::RestoreMotion,
         &[PHYSICS_WORLD, Parameter::new("bodies: [record]")],
         "Restore position, orientation and both velocities for all listed dynamic bodies. Invalid or duplicate handles reject the whole batch.",
@@ -6610,6 +6626,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::TeleportCharacter,
         &[PHYSICS_WORLD, PHYSICS_BODY, PHYSICS_CENTER],
         "Move the character directly to a center and clear falling speed and contact state.",
+    ),
+    physics(
+        PhysicsFunction::IsCharacter,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Test whether a live body is a character controller in this world.",
     ),
     physics(
         PhysicsFunction::CharacterGrounded,

@@ -79,26 +79,26 @@ export component NavigationTraversalProbe inherits Window {
         transfer-requested(request) => { root.ground-notifications += 1; }
     }
 
-    callback bake() -> bool => { nav.bake() }
-    callback plan(back: bool, onward: bool) => {
+    public function bake() -> bool { nav.bake() }
+    public function plan(back: bool, onward: bool) {
         root.route = nav.plan(back ? root.center : root.west, back ? root.west : onward ? root.east : root.center, 0.12);
         if root.route.found { pilot.follow-route(root.route); }
         else { pilot.stop(); }
     }
-    callback plan-avoiding(back: bool, avoiding: [string]) => {
+    public function plan-avoiding(back: bool, avoiding: [string]) {
         root.route = nav.plan-avoiding(back ? root.center : root.west, back ? root.west : root.center, 0.12, avoiding);
     }
 
-    callback reject-bad-route() -> bool => {
+    public function reject-bad-route() -> bool {
         let bad = NavigationTransfer3D { arrival: root.first.departure, ..root.first };
         pilot.follow-route(NavigationRoute3D { transfers: [bad], ..root.route })
     }
-    callback advance() => { pilot.advance(1); }
-    callback complete(ticket: int) -> bool => { pilot.complete-transfer(ticket) }
-    callback cancel(ticket: int) -> bool => { pilot.cancel-transfer(ticket) }
-    callback follow-ground(actual: point3d) -> bool => { walker.follow-route(root.route, actual) }
-    callback observe-ground(actual: point3d) => { walker.observe-ground(actual); }
-    callback complete-ground(ticket: int, actual: point3d) -> bool => { walker.complete-transfer(ticket, actual) }
+    public function advance() { pilot.advance(1); }
+    public function complete(ticket: int) -> bool { pilot.complete-transfer(ticket) }
+    public function cancel(ticket: int) -> bool { pilot.cancel-transfer(ticket) }
+    public function follow-ground(actual: point3d) -> bool { walker.follow-route(root.route, actual) }
+    public function observe-ground(actual: point3d) { walker.observe-ground(actual); }
+    public function complete-ground(ticket: int, actual: point3d) -> bool { walker.complete-transfer(ticket, actual) }
 }
 
 export component NavigationCostProbe3D inherits Window {
@@ -142,11 +142,11 @@ export component NavigationCostProbe3D inherits Window {
         ] : root.no-costs;
     }
 
-    callback bake() -> bool => { nav.bake() }
-    callback plan(back: bool) => {
+    public function bake() -> bool { nav.bake() }
+    public function plan(back: bool) {
         root.route = nav.plan(back ? root.target : root.source, back ? root.source : root.target, 0.05);
     }
-    callback plan-avoiding(back: bool, avoiding: [string]) => {
+    public function plan-avoiding(back: bool, avoiding: [string]) {
         root.route = nav.plan-avoiding(back ? root.target : root.source, back ? root.source : root.target, 0.05, avoiding);
     }
 }

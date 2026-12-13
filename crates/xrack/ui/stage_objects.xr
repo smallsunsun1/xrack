@@ -36,15 +36,15 @@ export component GameStageObjects inherits Rectangle {
     codec := TileStageCodec {}
 
     callback grant(actor: string, marker: TileStageMarker) -> bool => { true }
-    callback event(event: StageObjectEvent);
+    signal event(event: StageObjectEvent);
 
-    pure function pickup-key(id: string, tag: string) -> string { Strings.format("{}\u0000{}", id, tag) }
+    public pure function pickup-key(id: string, tag: string) -> string { Strings.format("{}\u0000{}", id, tag) }
 
-    pure function picked-up(id: string, tag: string) -> bool {
+    public pure function picked-up(id: string, tag: string) -> bool {
         root.bound-stage == root.stage-key && Model.index-of(root.consumed, "key", root.pickup-key(id, tag)) >= 0
     }
 
-    callback valid-actors(stage: TileStage, actors: [StageActorCell]) -> bool => {
+    public function valid-actors(stage: TileStage, actors: [StageActorCell]) -> bool {
         root.valid = Model.count(actors) <= Math.clamp(root.actor-capacity, 1, 128);
         if root.valid {
             for actor[index] in actors {
@@ -58,7 +58,7 @@ export component GameStageObjects inherits Rectangle {
         root.valid
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         let ready = !root.busy;
         if ready {
             root.consumed = [];
@@ -69,7 +69,7 @@ export component GameStageObjects inherits Rectangle {
         ready
     }
 
-    callback stage-contacts() => {
+    private function stage-contacts() {
         root.next-contacts = [];
         root.trigger-count = 0;
         for marker in root.markers {
@@ -111,7 +111,7 @@ export component GameStageObjects inherits Rectangle {
         root.next-contacts = [];
     }
 
-    callback grant-pickups(limit: int) => {
+    public function grant-pickups(limit: int) {
         for marker in root.markers {
             if marker.kind == TileMarkerKind::Pickup {
                 let key = root.pickup-key(marker.id, marker.tag);
@@ -129,7 +129,7 @@ export component GameStageObjects inherits Rectangle {
         }
     }
 
-    callback sample(actors: [StageActorCell]) -> StageObjectStep => {
+    public function sample(actors: [StageActorCell]) -> StageObjectStep {
         let ready = !root.busy;
         let stage = root.stage;
         let key = root.stage-key;
@@ -154,8 +154,8 @@ export component GameStageObjects inherits Rectangle {
             root.activations = [];
             root.stage-contacts();
             root.grant-pickups(root.pickup-limit);
-            for event in root.emitted { root.event(event); }
-            for event in root.activations { root.event(event); }
+            for event in root.emitted { root.event.emit(event); }
+            for event in root.activations { root.event.emit(event); }
             root.actors = [];
             root.markers = [];
             root.emitted = [];
@@ -166,7 +166,7 @@ export component GameStageObjects inherits Rectangle {
             : !valid-actors ? StageObjectStep::InvalidActor : StageObjectStep::Applied
     }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         let active = root.bound-stage == root.stage-key;
         root.tokens = ["stage-objects-1", root.stage-key, Strings.format("{}", root.taken-count)];
         if active {
@@ -180,7 +180,7 @@ export component GameStageObjects inherits Rectangle {
         state
     }
 
-    callback decode-pickups(tokens: [string]) -> bool => {
+    public function decode-pickups(tokens: [string]) -> bool {
         let length = Model.count(tokens);
         let count = Strings.to-int(Model.at(tokens, 2, ""), -1);
         root.valid = length >= 3 && count >= 0 && count <= root.pickup-limit
@@ -202,13 +202,13 @@ export component GameStageObjects inherits Rectangle {
         root.valid
     }
 
-    callback can-load-state(tokens: [string]) -> bool => {
+    public function can-load-state(tokens: [string]) -> bool {
         let accepted = !root.busy && root.decode-pickups(tokens);
         root.reading = [];
         accepted
     }
 
-    callback load-state(tokens: [string]) -> bool => {
+    public function load-state(tokens: [string]) -> bool {
         let accepted = !root.busy && root.decode-pickups(tokens);
         if accepted {
             root.consumed = root.reading;

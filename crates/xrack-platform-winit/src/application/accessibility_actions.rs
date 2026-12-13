@@ -10,7 +10,7 @@ impl<C: Component> Application<C> {
         if let Some(gesture) = &self.android_back_gesture
             && Some(&gesture.target) != back_target.as_ref()
         {
-            self.finish_android_back_gesture(false);
+            self.discard_android_back_gesture();
         }
         #[cfg(target_os = "android")]
         let back_mode = match back_target {

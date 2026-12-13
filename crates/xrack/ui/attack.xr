@@ -56,19 +56,19 @@ export component GameAttack inherits Rectangle {
 
     visible: false;
 
-    callback hit(strike: AttackHit);
-    callback window-opened(ticket: int, position: float);
-    callback window-closing(ticket: int, position: float);
+    signal hit(strike: AttackHit);
+    signal window-opened(ticket: int, position: float);
+    signal window-closing(ticket: int, position: float);
 
-    pure function has-hit(id: string) -> bool { Model.index-of(root.touched, "id", id) >= 0 }
+    public pure function has-hit(id: string) -> bool { Model.index-of(root.touched, "id", id) >= 0 }
 
-    pure function valid-tick-spec(spec: AttackTickSpec) -> bool {
+    public pure function valid-tick-spec(spec: AttackTickSpec) -> bool {
         spec.action.attacker != "" && spec.action.damage > 0 && spec.windup >= 0 && spec.active-ticks > 0
             && spec.recovery >= 0 && spec.active-ticks <= 9223372036854775807 - spec.windup
             && spec.recovery <= 9223372036854775807 - spec.windup - spec.active-ticks
     }
 
-    callback begin-ticked(spec: AttackTickSpec) -> int => {
+    public function begin-ticked(spec: AttackTickSpec) -> int {
         let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && root.valid-tick-spec(spec);
         if valid {
             let active-end = spec.windup + spec.active-ticks;
@@ -82,7 +82,7 @@ export component GameAttack inherits Rectangle {
         valid ? root.sequence : 0
     }
 
-    callback advance-ticks(ticks: int) -> bool => {
+    public function advance-ticks(ticks: int) -> bool {
         let accepted = root.ticket > 0 && root.current.tick-end > 0 && ticks > 0;
         if accepted {
             if ticks >= root.current.tick-end - root.elapsed-ticks { root.cancel(root.ticket); }
@@ -91,7 +91,7 @@ export component GameAttack inherits Rectangle {
         accepted
     }
 
-    callback begin(spec: AttackSpec) -> int => {
+    public function begin(spec: AttackSpec) -> int {
         let active-end = spec.windup + spec.active-time;
         let end = active-end + spec.recovery;
         let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && spec.attacker != "" && spec.damage > 0
@@ -111,12 +111,12 @@ export component GameAttack inherits Rectangle {
         valid ? root.sequence : 0
     }
 
-    pure function valid-marker-spec(action: AttackAction, track: AttackMarkerTrack) -> bool {
+    public pure function valid-marker-spec(action: AttackAction, track: AttackMarkerTrack) -> bool {
         action.attacker != "" && action.damage > 0 && track.clip != ""
             && track.open-marker != "" && track.close-marker != "" && track.open-marker != track.close-marker
     }
 
-    callback begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int => {
+    public function begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int {
         let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && root.valid-marker-spec(action, track);
         if valid {
             root.sequence += 1;
@@ -128,7 +128,7 @@ export component GameAttack inherits Rectangle {
         valid ? root.sequence : 0
     }
 
-    callback animation-marker(ticket: int, clip: string, name: string, position: float) -> AttackMarkerResult => {
+    public function animation-marker(ticket: int, clip: string, name: string, position: float) -> AttackMarkerResult {
         let current = root.current;
         let track = current.track;
         let matches = ticket > 0 && ticket == current.ticket && track.clip != "" && clip == track.clip
@@ -140,9 +140,9 @@ export component GameAttack inherits Rectangle {
                 marked-phase: AttackPhase::Active,
                 marker-position: position, ..current
             };
-            root.window-opened(ticket, position);
+            root.window-opened.emit(ticket, position);
         } else if closes {
-            if current.marked-phase == AttackPhase::Active { root.window-closing(ticket, position); }
+            if current.marked-phase == AttackPhase::Active { root.window-closing.emit(ticket, position); }
             if root.ticket == ticket {
                 root.current = AttackRun {
                     marked-phase: AttackPhase::Recovery, marker-position: position, ..current
@@ -152,11 +152,11 @@ export component GameAttack inherits Rectangle {
         opens ? AttackMarkerResult::Opened : closes ? AttackMarkerResult::Closed : AttackMarkerResult::Ignored
     }
 
-    callback animation-finished(ticket: int, clip: string) -> bool => {
+    public function animation-finished(ticket: int, clip: string) -> bool {
         root.current.track.clip != "" && clip == root.current.track.clip && root.cancel(ticket)
     }
 
-    callback cancel(ticket: int) -> bool => {
+    public function cancel(ticket: int) -> bool {
         let accepted = ticket > 0 && ticket == root.ticket;
         if accepted {
             root.current = root.idle;
@@ -168,7 +168,7 @@ export component GameAttack inherits Rectangle {
         accepted
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.ticket != 0 && root.current.track.clip == "" && root.current.tick-end == 0
             && seconds > 0 && Math.is-finite(seconds) {
             let elapsed = root.elapsed + seconds;
@@ -177,7 +177,7 @@ export component GameAttack inherits Rectangle {
         }
     }
 
-    callback contact(ticket: int, target: AttackTarget) -> AttackContact => {
+    public function contact(ticket: int, target: AttackTarget) -> AttackContact {
         let action = root.current.action;
         let result = ticket <= 0 || ticket != root.ticket ? AttackContact::Stale
             : root.phase != AttackPhase::Active ? AttackContact::Closed
@@ -188,14 +188,14 @@ export component GameAttack inherits Rectangle {
             : AttackContact::Accepted;
         if result == AttackContact::Accepted {
             Model.append(root.touched, target);
-            root.hit(AttackHit {
+            root.hit.emit(AttackHit {
                 ticket: ticket, attacker: action.attacker, target: target, damage: action.damage, damage-mode: action.damage-mode,
             });
         }
         result
     }
 
-    callback contact-sweep(ticket: int, sweep: AttackSweepResult, hitboxes: [AttackHitbox]) -> int => {
+    public function contact-sweep(ticket: int, sweep: AttackSweepResult, hitboxes: [AttackHitbox]) -> int {
         let ready = !root.delivering-sweep && ticket > 0 && ticket == root.ticket
             && root.phase == AttackPhase::Active && root.blocked-by == 0;
         if ready {
@@ -232,7 +232,7 @@ export component AttackSweep3D inherits Rectangle {
 
     visible: false;
 
-    pure function overlap(center: point3d) -> AttackSweepResult {
+    public pure function overlap(center: point3d) -> AttackSweepResult {
         let blockers = root.blocker-mask != 0 ? Physics3D.shape-overlap(root.world, center, root.rotation,
             root.shapes, root.blocker-mask, root.ignore-body, false) : root.empty;
         let blocker = Model.at(blockers, 0, 0);
@@ -241,7 +241,7 @@ export component AttackSweep3D inherits Rectangle {
         AttackSweepResult { bodies: bodies, blocker: blocker, fraction: blocker != 0 ? 0 : 1 }
     }
 
-    callback cast(start: point3d, finish: point3d) -> AttackSweepResult => {
+    public function cast(start: point3d, finish: point3d) -> AttackSweepResult {
         let direction = Vector3D.new(finish.x - start.x, finish.y - start.y, finish.z - start.z);
         let distance = Math.hypot(Math.hypot(direction.x, direction.y), direction.z);
         let stationary = distance == 0;
@@ -284,7 +284,7 @@ export component AttackSweep2D inherits Rectangle {
         shapes <- [root.local-shape()];
     }
 
-    pure function local-shape() -> AttackSweepShape3D {
+    public pure function local-shape() -> AttackSweepShape3D {
         match root.shape {
             Circle(radius) => AttackSweepShape3D {
                 shape: "sphere", size: Vector3D.new(radius / 50px, radius / 50px, radius / 50px), ..root.origin
@@ -295,9 +295,9 @@ export component AttackSweep2D inherits Rectangle {
         }
     }
 
-    pure function to-world(point: point2d) -> point3d { Point3D.new(point.x / 100px, point.y / 100px, 0) }
+    public pure function to-world(point: point2d) -> point3d { Point3D.new(point.x / 100px, point.y / 100px, 0) }
 
-    callback cast(start: point2d, finish: point2d) -> AttackSweepResult => {
+    public function cast(start: point2d, finish: point2d) -> AttackSweepResult {
         spatial.cast(root.to-world(start), root.to-world(finish))
     }
 }

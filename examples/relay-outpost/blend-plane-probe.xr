@@ -25,7 +25,7 @@ export component BlendPlaneProbe inherits Window {
             if root.seek { root.phase = 0.125; }
         }
     }
-    callback setup(fault: int) -> bool => {
+    public function setup(fault: int) -> bool {
         root.points = [
             AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
             AnimationBlendPoint2D { x: 1, y: 0, clip: "East", cycle-seconds: 1 },
@@ -41,5 +41,5 @@ export component BlendPlaneProbe inherits Window {
         Model.clear(root.triangles);
         ok
     }
-    callback advance(x: float, y: float, seconds: float) -> bool => { plane.advance(x, y, seconds) }
+    public function advance(x: float, y: float, seconds: float) -> bool { plane.advance(x, y, seconds) }
 }

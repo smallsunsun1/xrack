@@ -4,7 +4,7 @@ struct Placement { position: point3d }
 
 component MountedControl inherits SceneView3D {
     in property <bool> accepts-picking: true;
-    callback activated();
+    signal activated();
     card := Item2D {
         position: Point3D.new(-2.1, 0.6, 0);
         width: 90px; height: 60px; units-per-pixel: 0.02;
@@ -13,7 +13,7 @@ component MountedControl inherits SceneView3D {
             width: 90px; height: 60px; background: #286edc;
             card-button := Button {
                 x: 10px; y: 10px; width: 70px; height: 40px; text: "Card";
-                clicked => { root.activated(); }
+                clicked => { root.activated.emit(); }
             }
         }
     }
@@ -50,9 +50,8 @@ export component ViewportUiDepthDemo inherits Window {
     out property <int> left-instance <- root.left-screen.instance-index;
     out property <int> right-instance <- root.right-screen.instance-index;
     out property <int> left-row <- root.left-screen.row-index;
-    callback reorder() => { Model.move(root.placements, 0, 1); }
-    callback replace-placement(int);
-    replace-placement(index) => {
+    public function reorder() { Model.move(root.placements, 0, 1); }
+    public function replace-placement(index: int) {
         let placement = Model.at(root.placements, index, Placement { position: Point3D.new(0, 0, 0) });
         Model.remove(root.placements, index);
         Model.insert(root.placements, index, placement);
@@ -168,8 +167,7 @@ export component UnifiedSceneHitDemo inherits Window {
     private property <hit3d> no-hit;
     private property <hit3d> target-hit <- root.hit-index < 0 ? root.screen-hit
         : Model.at(root.screen-hits, root.hit-index, root.no-hit);
-    callback send-hit(bool);
-    send-hit(state) => { view.set-hit-touchpoint(root.target-hit, 1, state); }
+    public function send-hit(state: bool) { view.set-hit-touchpoint(root.target-hit, 1, state); }
 
     console := Rectangle {
         width: 90px; height: 60px;

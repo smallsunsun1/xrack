@@ -14,10 +14,8 @@ component Exhibit inherits Rectangle {
     in property <color> tint: #ffffff;
     in-out property <float> size-factor: 1;
     out property <int> edits: 0;
-    callback stretch();
-    stretch => { root.size-factor = 0.55; }
-    callback bump(int) -> int;
-    bump(delta) => { root.edits += delta; root.edits }
+    public function stretch() { root.size-factor = 0.55; }
+    public function bump(delta: int) -> int { root.edits += delta; root.edits }
     private property <[ExhibitPart]> pieces <- [
         ExhibitPart {
             id: "base", parent: "", mesh: root.shape, color: root.tint,
@@ -80,19 +78,14 @@ export component RepeaterScene inherits Window {
     out property <bool> left-hit <- root.left-contact.valid;
     out property <bool> right-hit <- root.right-contact.valid;
 
-    callback track-first();
-    callback edit-tracked();
-    callback edit-from-delegate();
-    track-first => { root.tracked-object = exhibits-3d.object-at(0); }
-    edit-tracked => {
+    public function track-first() { root.tracked-object = exhibits-3d.object-at(0); }
+    public function edit-tracked() {
         root.model-write-result = exhibits-3d.set(root.tracked-object, "size-factor", 0.8);
         root.action-result = exhibits-3d.call(root.tracked-object, "bump", -1, 3);
     }
-    edit-from-delegate => { exhibits-3d.call(root.tracked-object, "stretch"); }
-    callback move-first();
-    callback remove-last();
-    move-first => { Model.move(root.exhibits, 0, 1); }
-    remove-last => { Model.remove(root.exhibits, Model.count(root.exhibits) - 1); }
+    public function edit-from-delegate() { exhibits-3d.call(root.tracked-object, "stretch"); }
+    public function move-first() { Model.move(root.exhibits, 0, 1); }
+    public function remove-last() { Model.remove(root.exhibits, Model.count(root.exhibits) - 1); }
 
     exhibits-3d := Repeater3D {
         delegate-model-access <- root.model-writable ? "read-write" : "read-only";

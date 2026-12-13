@@ -30,16 +30,15 @@ export component PhysicsCcdDemo inherits Window {
     out property <point3d> gold-position <- root.gold == 0 ? root.gold-start
         : root.to-view(Physics3D.position(root.swept, root.gold));
 
-    pure function to-solver(point: point3d) -> point3d {
+    public pure function to-solver(point: point3d) -> point3d {
         Point3D.new(point.x * root.units, point.y * root.units, point.z * root.units)
     }
-    pure function to-view(point: point3d) -> point3d {
+    public pure function to-view(point: point3d) -> point3d {
         Point3D.new(point.x / root.units, point.y / root.units, point.z / root.units)
     }
-    pure function rounded(value: float) -> float { Math.round(value * 100) / 100.0 }
+    public pure function rounded(value: float) -> float { Math.round(value * 100) / 100.0 }
 
-    callback setup();
-    setup() => {
+    public function setup() {
         Physics3D.clear(root.discrete);
         Physics3D.clear(root.swept);
         Physics3D.set-gravity(root.discrete, root.zero);
@@ -64,8 +63,7 @@ export component PhysicsCcdDemo inherits Window {
         Physics3D.set-body-ccd(root.swept, root.gold, !root.speculative);
         Physics3D.set-soft-ccd(root.swept, root.gold, root.speculative ? 4 * root.units : 0);
     }
-    callback shoot();
-    shoot() => {
+    public function shoot() {
         root.setup();
         let velocity = Vector3D.new(40 * root.units, 0, 0);
         Physics3D.set-linear-velocity(root.discrete, root.blue, velocity);
@@ -74,7 +72,7 @@ export component PhysicsCcdDemo inherits Window {
         Physics3D.step(root.swept);
     }
 
-    pure function part(id: string, mesh: string, center: point3d, size: vector3d, tint: color) -> CcdActor {
+    public pure function part(id: string, mesh: string, center: point3d, size: vector3d, tint: color) -> CcdActor {
         CcdActor {
             id: id, mesh: mesh, x: center.x, y: center.y, z: center.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z, yaw: 0, pitch: 0, roll: 0,

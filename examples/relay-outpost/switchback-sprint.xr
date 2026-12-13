@@ -68,20 +68,20 @@ export component SwitchbackSprint inherits Window {
 
     callback store-best(tokens: [string]) -> bool => { false }
 
-    callback export-save() -> [string] => { archive.encode(root.track-key, ghost.snapshot()) }
+    public function export-save() -> [string] { archive.encode(root.track-key, ghost.snapshot()) }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let decoded = archive.decode(root.track-key, tokens);
         let accepted = decoded.valid && ghost.restore(decoded.recording);
         if accepted { root.reset(); }
         accepted
     }
 
-    pure function racer-pose() -> RaceGhostPose2D {
+    public pure function racer-pose() -> RaceGhostPose2D {
         RaceGhostPose2D { position: root.position, angle: root.heading }
     }
 
-    callback reset() => {
+    public function reset() {
         root.position = Point2D.new(64px, 76px);
         root.time = 0;
         root.heading = 0;
@@ -107,13 +107,13 @@ export component SwitchbackSprint inherits Window {
         } else { root.rival-ready = false; }
     }
 
-    pure function on-track(point: point2d) -> bool {
+    public pure function on-track(point: point2d) -> bool {
         point.x >= 30px && point.x <= 370px && point.y >= 42px && point.y <= 110px
             || point.x >= 300px && point.x <= 370px && point.y >= 110px && point.y <= 275px
             || point.x >= 370px && point.x <= 502px && point.y >= 207px && point.y <= 277px
     }
 
-    callback move-rival(delta: float) => {
+    public function move-rival(delta: float) {
         if root.rival-ready && opponent.running
             && pilot.update(root.rival-position, root.rival-heading, root.rival-speed) {
             let direction = pilot.direction;

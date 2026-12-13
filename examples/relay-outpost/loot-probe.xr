@@ -47,14 +47,14 @@ export component LootProbe inherits Window {
         claimed(ticket, rewards) => { root.receipts += 1; }
     }
 
-    callback seed(value: int) => { table.reset(value); }
-    callback restore(value: int) -> bool => { table.restore(value) }
-    callback roll(count: int) => { root.roll-result = table.roll(count); }
-    callback fill() => { bag.restore([InventoryStack { id: "filler", count: 1 }]); }
-    callback unload() => { bag.restore([]); }
-    callback publish(count: int) -> int => { pickup.publish([InventoryStack { id: "a", count: count }]) }
-    callback clear() => { pickup.clear(); }
-    callback claim(ticket: int) => {
+    public function seed(value: int) { table.reset(value); }
+    public function restore(value: int) -> bool { table.restore(value) }
+    public function roll(count: int) { root.roll-result = table.roll(count); }
+    public function fill() { bag.restore([InventoryStack { id: "filler", count: 1 }]); }
+    public function unload() { bag.restore([]); }
+    public function publish(count: int) -> int { pickup.publish([InventoryStack { id: "a", count: count }]) }
+    public function clear() { pickup.clear(); }
+    public function claim(ticket: int) {
         root.claim-result = match pickup.claim(ticket) {
             Claimed => "claimed", Invalid => "invalid", NoSpace => "full", Stale => "stale", Busy => "busy",
         };

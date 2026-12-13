@@ -20,9 +20,9 @@ export component CooperativeNavigation3D inherits CooperativeMotion {
             && Math.is-finite(node.position.x) && Math.is-finite(node.position.y) && Math.is-finite(node.position.z)
     }
 
-    // Copy model inputs at the callback boundary. A live edit cannot bend
+    // Copy model inputs at the method boundary. A live edit cannot bend
     // an edge underneath a group that is partway across it.
-    callback capture(vertices: [NavigationPoint3D], edges: [NavigationLink3D]) => {
+    public function capture(vertices: [NavigationPoint3D], edges: [NavigationLink3D]) {
         root.nodes = vertices;
         root.roads = edges;
         root.planned-spacing = root.spacing;
@@ -55,7 +55,7 @@ export component CooperativeNavigation3D inherits CooperativeMotion {
         root.planned-spacing == root.spacing && root.nodes == root.points && root.roads == root.links
     }
 
-    pure function position(id: string) -> point3d {
+    public pure function position(id: string) -> point3d {
         let pose = root.pose(id);
         let a = Model.at(root.nodes, pose.from, root.missing);
         let b = Model.at(root.nodes, pose.to, root.missing);

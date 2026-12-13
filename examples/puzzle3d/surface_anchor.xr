@@ -44,25 +44,25 @@ export component SurfaceAnchorDemo inherits Window {
         }
     }
 
-    callback capture(point: point2d) -> bool => {
+    public function capture(point: point2d) -> bool {
         let sample = view.surface-anchor(point);
         if sample.valid { root.anchor = sample; }
         root.sample-at = point;
         root.saved-instance = view.pick-instance-reference(point);
         sample.valid
     }
-    callback reorder() => {
+    public function reorder() {
         Model.move(root.placements, 0, 1);
         root.reordered = !root.reordered;
     }
-    callback move-blue() => {
+    public function move-blue() {
         root.moved = !root.moved;
         Model.set(root.placements, root.reordered ? 1 : 0, Placement {
             position: root.moved ? Point3D.new(-0.65, 0.65, 0.4) : Point3D.new(-1.5, 0, 0),
             color: #79abdf,
         });
     }
-    callback remove-blue() => {
+    public function remove-blue() {
         if Model.count(root.placements) == 2 {
             Model.remove(root.placements, root.reordered ? 1 : 0);
         }

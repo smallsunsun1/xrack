@@ -17,11 +17,11 @@ export component GridTurnStageCodec inherits Rectangle {
 
     codec := TileStageCodec { require-route: false; }
 
-    pure function marker(items: [TileStageMarker], id: string) -> TileStageMarker {
+    public pure function marker(items: [TileStageMarker], id: string) -> TileStageMarker {
         Model.at(items, Model.index-of(items, "id", id), root.missing)
     }
 
-    callback decode(text: string) -> GridTurnStage => {
+    public function decode(text: string) -> GridTurnStage {
         let document = codec.decode(text);
         let level = document.stage.level;
         let markers = document.stage.markers;

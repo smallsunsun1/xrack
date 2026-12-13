@@ -206,6 +206,15 @@ fn language_objects(rendered: &mut String) -> Result<(), Box<dyn std::error::Err
             "changed property(old, new)".into(),
         ],
     )];
+    entries.push((
+        "signal",
+        vec![
+            "signal damaged(amount: int);".into(),
+            "root.damaged.emit(amount);".into(),
+            "on player.damaged(amount) => { ... }".into(),
+            "player.damaged().connect(slot)".into(),
+        ],
+    ));
     for component in &library.components {
         let mut api = Vec::new();
         for member in &component.members {

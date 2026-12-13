@@ -36,40 +36,40 @@ export component BeaconRooms inherits Window {
         step(delta, elapsed, tick) => { root.advance-sound(delta); }
     }
 
-    pure function yard-zone() -> AudioZone {
+    public pure function yard-zone() -> AudioZone {
         AudioZone { id: "yard", priority: 0, low-pass-cutoff: 0,
             shape: root.spatial-3d
                 ? AudioZoneShape::Box(Point3D.new(0, 0, 0), Vector3D.new(5, 2, 2), 0.5)
                 : AudioZoneShape::Rectangle(Point2D.new(0px, 0px), Vector2D.new(500px, 200px), 50px) }
     }
 
-    pure function booth-zone() -> AudioZone {
+    public pure function booth-zone() -> AudioZone {
         AudioZone { id: "booth", priority: root.equal-priority ? 0 : 10, low-pass-cutoff: 800,
             shape: root.spatial-3d
                 ? AudioZoneShape::Box(Point3D.new(1.25, 0, 0), Vector3D.new(1.5, 2, 1.4), 0.5)
                 : AudioZoneShape::Rectangle(Point2D.new(125px, 0px), Vector2D.new(150px, 140px), 50px) }
     }
 
-    callback update-zones() -> bool => {
+    public function update-zones() -> bool {
         zones.configure(root.booth-enabled ? [root.yard-zone(), root.booth-zone()] : [root.yard-zone()])
     }
 
-    callback setup() => {
+    public function setup() {
         root.ready = root.update-zones();
         zones.snap();
     }
 
-    callback move(name: string) => {
+    public function move(name: string) {
         root.location = name;
         root.world-x = name == "Booth" ? 1.25 : name == "Door" ? 0.75 : name == "Yard" ? -1 : -3.1;
     }
 
-    callback switch-space() => { root.spatial-3d = !root.spatial-3d; root.update-zones(); }
-    callback disable-booth() => { root.booth-enabled = false; root.update-zones(); }
-    callback advance-sound(seconds: float) => { zones.advance(seconds); }
-    callback settle() => { zones.snap(); }
-    callback start-audio() => { beacon.play(); }
-    callback stop-audio() => { beacon.stop(); }
+    public function switch-space() { root.spatial-3d = !root.spatial-3d; root.update-zones(); }
+    public function disable-booth() { root.booth-enabled = false; root.update-zones(); }
+    public function advance-sound(seconds: float) { zones.advance(seconds); }
+    public function settle() { zones.snap(); }
+    public function start-audio() { beacon.play(); }
+    public function stop-audio() { beacon.stop(); }
 
     Text { x: 23px; y: 12px; width: 520px; height: 43px; text: "Beacon Rooms"; font-size: 30px; color: #eaf8ff; }
     location-label := Text { x: 470px; y: 25px; width: 275px; height: 27px; horizontal-alignment: right;

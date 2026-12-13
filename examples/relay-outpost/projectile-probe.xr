@@ -44,7 +44,7 @@ export component ProjectileProbe inherits Window {
         }
     }
 
-    callback setup() => {
+    public function setup() {
         root.sensor = Physics3D.add-box-trigger(root.world, Point3D.new(2, 0, 0), Vector3D.new(0.2, 1, 1),
             Vector3D.new(0, 0, 0));
         Physics3D.set-collision-filter(root.world, root.sensor, 2, 0);
@@ -52,7 +52,7 @@ export component ProjectileProbe inherits Window {
         Physics3D.set-collision-filter(root.world, root.wall, 1, 0);
     }
 
-    callback start(at: point3d, velocity: vector3d) -> bool => { orb.launch(at, velocity) }
-    callback tick(delta: float) => { orb.step(delta); }
-    callback clear() => { orb.reset(); }
+    public function start(at: point3d, velocity: vector3d) -> bool { orb.launch(at, velocity) }
+    public function tick(delta: float) { orb.step(delta); }
+    public function clear() { orb.reset(); }
 }

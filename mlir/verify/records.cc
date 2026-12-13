@@ -1624,6 +1624,12 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
                {"drag", "float"}, {"group-mask", "int"}, {"priority", "int"},
                {"replace-gravity", "bool"}}, {})))
         return WalkResult::interrupt();
+      if (kind == "drive-bodies" && inputs.size() == 2 &&
+          failed(verifySceneRecords(op, inputs[1].getType(), records, enums,
+              "rigid body drive",
+              {{"body", "int"}, {"kinematic", "bool"}, {"position", "point3d"},
+               {"orientation", "quaternion3d"}}, {})))
+        return WalkResult::interrupt();
       if (kind == "restore-motion" && inputs.size() == 2 &&
           failed(verifySceneRecords(op, inputs[1].getType(), records, enums,
               "rigid body motion",

@@ -25,11 +25,11 @@ component CameraInput inherits TouchArea {
     in property <bool> mouse-enabled: true;
     in property <bool> pan-enabled: false;
     in property <bool> zoom-enabled: false;
-    callback begin-look();
-    callback look(dx: length, dy: length);
-    callback pan(dx: length, dy: length);
-    callback zoom(point: point2d, amount: float);
-    callback tapped(point: point2d);
+    signal begin-look();
+    signal look(dx: length, dy: length);
+    signal pan(dx: length, dy: length);
+    signal zoom(point: point2d, amount: float);
+    signal tapped(point: point2d);
 
     private property <bool> tracking: false;
     private property <bool> dragged: false;
@@ -51,7 +51,7 @@ component CameraInput inherits TouchArea {
             root.last-y = event.y;
             root.panning = root.pan-enabled && (event.button != PointerButton.primary
                 || event.modifiers.control || event.modifiers.primary);
-            root.begin-look();
+            root.begin-look.emit();
         } else if root.tracking && event.touch-finger-id == root.contact {
             if event.kind == PointerEventKind.move {
                 let dx = event.x - root.last-x;
@@ -60,21 +60,21 @@ component CameraInput inherits TouchArea {
                     root.dragged = true;
                     root.last-x = event.x;
                     root.last-y = event.y;
-                    if root.panning { root.pan(dx, dy); }
-                    else { root.look(dx, dy); }
+                    if root.panning { root.pan.emit(dx, dy); }
+                    else { root.look.emit(dx, dy); }
                 }
             } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                 root.tracking = false;
                 if event.kind == PointerEventKind.up && event.inside
                     && event.button == PointerButton.primary && !root.dragged && !root.panning {
-                    root.tapped(Point2D.new(event.x, event.y));
+                    root.tapped.emit(Point2D.new(event.x, event.y));
                 }
             }
         }
     }
     scroll-event(event) => {
         if root.zoom-enabled && event.delta-y != 0px {
-            root.zoom(Point2D.new(event.x, event.y), event.delta-y / 120px);
+            root.zoom.emit(Point2D.new(event.x, event.y), event.delta-y / 120px);
         }
         root.zoom-enabled && event.delta-y != 0px ? EventResult.accept : EventResult.reject
     }
@@ -99,7 +99,7 @@ component CameraController inherits FocusScope {
     out property <point3d> camera-position <- root.eye-position;
     out property <quaternion3d> camera-orientation <- Quaternion3D.compose(Quaternion3D.from-euler(
         Vector3D.new(root.yaw, Math.clamp(root.pitch, -89, 89), 0)), root.orientation-basis);
-    pure function camera_for_lens(kind: string, height: float) -> scenemodel3d {
+    public pure function camera_for_lens(kind: string, height: float) -> scenemodel3d {
         Scene3D.prepare([ControllerCamera {
             id: root.camera-id,
             mesh: "",
@@ -117,11 +117,10 @@ component CameraController inherits FocusScope {
             layers: root.layers,
         }])
     }
-    callback tapped(point: point2d);
+    signal tapped(point: point2d);
     enabled <- root.active;
 
-    callback turn(dx: length, dy: length);
-    turn(dx, dy) => {
+    public function turn(dx: length, dy: length) {
         root.yaw += (root.invert-x ? dx : -dx) / 1px * root.x-sensitivity;
         root.pitch = Math.clamp(
             root.pitch + (root.invert-y ? -dy : dy) / 1px * root.y-sensitivity, -89, 89);
@@ -178,19 +177,16 @@ export component OrbitCameraController inherits CameraController {
         root.pivot.y + root.eye-offset.y,
         root.pivot.z + root.eye-offset.z);
 
-    callback align-view(orientation: quaternion3d);
-    align-view(orientation) => {
+    public function align-view(orientation: quaternion3d) {
         root.cancel-transition();
         root.aligned-basis = orientation;
         root.yaw = 0;
         root.pitch = 0;
     }
 
-    callback animate-view(orientation: quaternion3d, seconds: float);
-    animate-view(orientation, seconds) => { root.fly-to(root.pivot, orientation, root.distance, seconds); }
+    public function animate-view(orientation: quaternion3d, seconds: float) { root.fly-to(root.pivot, orientation, root.distance, seconds); }
 
-    callback fly-to(pivot: point3d, orientation: quaternion3d, distance: float, seconds: float);
-    fly-to(pivot, orientation, distance, seconds) => {
+    public function fly-to(pivot: point3d, orientation: quaternion3d, distance: float, seconds: float) {
         let scaled-distance = distance * root.effective-distance-scale;
         if root.finite_point(pivot) && Math.is-finite(scaled-distance) {
             let from-distance = root.effective-distance / root.effective-distance-scale;
@@ -214,11 +210,9 @@ export component OrbitCameraController inherits CameraController {
         }
     }
 
-    callback cancel-transition();
-    cancel-transition => { root.transitioning = false; }
+    public function cancel-transition() { root.transitioning = false; }
 
-    callback advance-view(seconds: float);
-    advance-view(seconds) => {
+    public function advance-view(seconds: float) {
         if root.transitioning && Math.is-finite(seconds) && seconds > 0 {
             root.view-time = Math.min(root.view-duration, root.view-time + seconds);
             let phase = root.view-time / root.view-duration;
@@ -240,15 +234,15 @@ export component OrbitCameraController inherits CameraController {
         }
     }
 
-    pure function finite_point(point: point3d) -> bool {
+    public pure function finite_point(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function box_support(direction: vector3d, half: vector3d) -> float {
+    public pure function box_support(direction: vector3d, half: vector3d) -> float {
         Math.abs(direction.x) * half.x + Math.abs(direction.y) * half.y + Math.abs(direction.z) * half.z
     }
 
-    pure function fit_depth(eye: vector3d, axis: vector3d, focal: float, half: vector3d) -> float {
+    public pure function fit_depth(eye: vector3d, axis: vector3d, focal: float, half: vector3d) -> float {
         let x = axis.x * focal;
         let y = axis.y * focal;
         let z = axis.z * focal;
@@ -257,8 +251,7 @@ export component OrbitCameraController inherits CameraController {
             root.box_support(Vector3D.new(eye.x - x, eye.y - y, eye.z - z), half))
     }
 
-    callback frame-bounds(bounds: bounds3d, margin: float, seconds: float);
-    frame-bounds(bounds, margin, seconds) => {
+    public function frame-bounds(bounds: bounds3d, margin: float, seconds: float) {
         if bounds.valid && root.layout-width > 0px && root.layout-height > 0px
             && root.field-of-view >= 1 && root.field-of-view <= 175 {
             let aspect = root.layout-width / root.layout-height;
@@ -285,13 +278,12 @@ export component OrbitCameraController inherits CameraController {
         triggered(delta, elapsed, frame) => { root.advance-view(delta); }
     }
 
-    pure function bounded-distance(candidate: float) -> float {
+    public pure function bounded-distance(candidate: float) -> float {
         let minimum = Math.max(0.001, root.min-distance);
         Math.clamp(candidate, minimum, Math.max(minimum, root.max-distance))
     }
 
-    callback apply_zoom(point: point2d, candidate: float, anchored: bool);
-    apply_zoom(point, candidate, anchored) => {
+    public function apply_zoom(point: point2d, candidate: float, anchored: bool) {
         root.cancel-transition();
         let old-distance = root.effective-distance;
         let new-distance = root.bounded-distance(candidate);
@@ -312,15 +304,13 @@ export component OrbitCameraController inherits CameraController {
         }
     }
 
-    callback zoom-at(point: point2d, factor: float);
-    zoom-at(point, factor) => {
+    public function zoom-at(point: point2d, factor: float) {
         if root.zoom-enabled && Math.is-finite(factor) && factor > 0 {
             root.apply_zoom(point, root.effective-distance * factor, true);
         }
     }
 
-    callback pan-camera(dx: length, dy: length);
-    pan-camera(dx, dy) => {
+    public function pan-camera(dx: length, dy: length) {
         if root.pan-enabled {
             root.cancel-transition();
             let size = Point2D.new(root.layout-width, root.layout-height);
@@ -368,7 +358,7 @@ export component OrbitCameraController inherits CameraController {
                 let scale = 1 + Math.clamp(amount * root.zoom-speed, -0.8, 3);
                 root.apply_zoom(point, root.effective-distance * scale, root.zoom-to-cursor);
             }
-            tapped(point) => { root.tapped(point); }
+            tapped(point) => { root.tapped.emit(point); }
         }
     }
 }
@@ -407,8 +397,7 @@ component ViewCubeFace inherits Node3D {
 export component ViewCube3D inherits Rectangle {
     in property <bool> active: true;
     in property <quaternion3d> orientation: Quaternion3D.identity();
-    callback view-requested(orientation: quaternion3d, direction: vector3d);
-    callback choose-direction(direction: vector3d);
+    signal view-requested(orientation: quaternion3d, direction: vector3d);
 
     width: 112px; height: 112px;
     border-radius: 8px; clip: true;
@@ -416,18 +405,18 @@ export component ViewCube3D inherits Rectangle {
     accessible-name: "View orientation";
     private property <vector3d> eye-offset <- Quaternion3D.rotate(root.orientation, Vector3D.new(0, 0, 3));
 
-    pure function face_axis(value: float) -> float {
+    public pure function face_axis(value: float) -> float {
         value >= 0.34 ? 1 : value <= -0.34 ? -1 : 0
     }
 
-    choose-direction(direction) => {
+    public function choose-direction(direction: vector3d) {
         let axis = Vector3D.normalized(direction);
         if root.active && axis != Vector3D.new(0, 0, 0) {
             let pole = Math.hypot(axis.x, axis.z) < 1e-9;
             let aligned = pole ? Vector3D.new(0, Math.sign(axis.y), 0) : axis;
             let up = pole ? Vector3D.new(0, 0, -aligned.y) : Vector3D.new(0, 1, 0);
             let view = Quaternion3D.look-rotation(Vector3D.new(-aligned.x, -aligned.y, -aligned.z), up);
-            root.view-requested(view, aligned);
+            root.view-requested.emit(view, aligned);
         }
     }
 
@@ -512,16 +501,14 @@ export component FlyCameraController inherits CameraController {
     focus-on-click <- root.keys-enabled;
     focus-on-tab-navigation <- root.keys-enabled;
 
-    callback clear-keys();
-    clear-keys => {
+    public function clear-keys() {
         root.held = FlightKeys { w: false, up: false, s: false, down: false,
             a: false, left: false, d: false, right: false, r: false, page-up: false,
             f: false, page-down: false };
         root.shift-held = false;
     }
 
-    callback set-key(key: string, down: bool) -> bool;
-    set-key(key, down) => {
+    public function set-key(key: string, down: bool) -> bool {
         let w = key == "w" || key == "W";
         let a = key == "a" || key == "A";
         let s = key == "s" || key == "S";
@@ -587,6 +574,6 @@ export component FlyCameraController inherits CameraController {
         mouse-enabled <- root.mouse-enabled;
         begin-look => { if root.keys-enabled { root.focus(); } }
         look(dx, dy) => { root.turn(dx, dy); }
-        tapped(point) => { root.tapped(point); }
+        tapped(point) => { root.tapped.emit(point); }
     }
 }

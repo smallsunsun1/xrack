@@ -33,13 +33,15 @@ transitionAnimation: 'animate' (reference (',' reference)* | '*') animationBody;
 property: visibility? 'property' '<' typeName '>' identifier ((':' | oneWayBinding) expression | '<->' reference)? ';';
 visibility: 'in' | 'out' | 'in-out' | 'private';
 typeName: identifier typeArguments? | '[' identifier typeArguments? ']';
-callback: 'pure'? 'callback' identifier ('<->' reference | '(' (parameter (',' parameter)* ','?)? ')' ('->' typeName)?)? ';';
+callback: 'pure'? 'callback' identifier ('<->' reference | '(' (parameter (',' parameter)* ','?)? ')' ('->' typeName)?)? ';'
+        | 'signal' identifier '(' (parameter (',' parameter)* ','?)? ')' ';';
 parameter: (identifier ':')? typeName;
 binding: identifier ((':' | oneWayBinding) expression | '<->' reference) ';';
 // Keep '<' and '-' separate so an expression can still compare to a negative number.
 oneWayBinding: '<' '-';
 changeHandler: 'changed' identifier '(' identifier ',' identifier ')' '=>' '{' statement* '}';
-handler: identifier ('(' (identifier (',' identifier)*)? ')')? '=>' '{' statement* (expression ';'?)? '}';
+signalSource: 'root' | identifier;
+handler: ('on' signalSource '.')? identifier ('(' (identifier (',' identifier)*)? ')')? '=>' '{' statement* (expression ';'?)? '}';
 statement: (reference assignmentOp expression | call) ';' | ifStatement | forStatement | letStatement | jumpStatement | matchStatement;
 matchStatement: 'match' expression '{' statementArm (',' statementArm)* ','? '}';
 statementArm: enumPattern '=>' statementBlock;
@@ -100,7 +102,7 @@ gradientStop: expression (NUMBER '%')?;
 reference: ('root' | 'self' | identifier) ('.' identifier)*;
 // Type words are contextual: `color: ...` is an ordinary element binding.
 identifier: IDENT | 'int' | 'float' | 'bool' | 'string' | 'length' | 'color' | 'brush' | 'image'
-          | 'ImageFit' | 'LayoutAlignment' | 'CrossAxisAlignment' | 'Orientation' | 'DialInputMode' | 'ScrollBarPolicy' | 'TextWrap' | 'DialogRole' | 'DrawerEdge' | 'SelectionTarget' | 'circle' | 'deg' | 'duration' | 'ms' | 'as' | 'from' | 'pure' | 'struct' | 'states' | 'when' | 'translations' | 'else' | 'let' | 'slot' | 'enum' | 'match' | 'function' | 'type' | 'changed' | 'public' | 'mut' | 'return' | 'break' | 'continue';
+          | 'ImageFit' | 'LayoutAlignment' | 'CrossAxisAlignment' | 'Orientation' | 'DialInputMode' | 'ScrollBarPolicy' | 'TextWrap' | 'DialogRole' | 'DrawerEdge' | 'SelectionTarget' | 'circle' | 'deg' | 'duration' | 'ms' | 'as' | 'from' | 'pure' | 'struct' | 'states' | 'when' | 'translations' | 'else' | 'let' | 'slot' | 'enum' | 'match' | 'function' | 'type' | 'changed' | 'public' | 'signal' | 'on' | 'mut' | 'return' | 'break' | 'continue';
 
 view: element | viewIf | viewFor | viewMatch;
 viewBlock: '{' view* '}';

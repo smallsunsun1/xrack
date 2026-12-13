@@ -17,7 +17,7 @@ fn archive_keeps_planar_spawn_coordinates_typed() -> TestResult {
         import { CheckpointSnapshot, CheckpointSpawn } from "../../crates/xrack/ui/checkpoints.xr";
         export component PlanarSaveProbe inherits Rectangle {
             codec := ChunkWorldSaveCodec {}
-            callback round-trip() -> point2d => {
+            public function round-trip() -> point2d {
                 let empty: [CheckpointSnapshot] = [];
                 let saved = codec.decode("planar-world", codec.encode("planar-world",
                     CheckpointSpawn::At2D(Point2D.new(-75.25px, 211.5px)), empty));

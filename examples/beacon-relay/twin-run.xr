@@ -1,0 +1,445 @@
+import { CharacterMotor, CharacterMotion, CharacterContact } from "../../crates/xrack/ui/character_motor.xr";
+import { CharacterAnimator3D } from "../../crates/xrack/ui/character_animation.xr";
+import { AnimationAction } from "../../crates/xrack/ui/animation_action.xr";
+import { AnimationLayer3D } from "../../crates/xrack/ui/animation_layer3d.xr";
+import { RunnerRig } from "runner-rig.xr";
+import { TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct RunKey { action: string, key: string }
+struct Neon { unlit: bool }
+
+// Two independent collision solvers, one input tape. The 2D runner uses
+// 56 px/m. Both lanes have a half-metre barrier at 5 m and at 10 m.
+export component TwinRun inherits Window {
+    title: "XRack · Twin Run";
+    width: 984px; height: 558px; background: #0a1120;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -18, 0), 1.0 / 60);
+    private property <int> body;
+    private property <point3d> center <- root.ready ? Physics3D.position(root.world, root.body) : Point3D.new(1, 0.51, 0);
+    private property <Neon> neon: Neon { unlit: true };
+    private property <int> jump-seen;
+    private property <bool> queued;
+    private property <bool> wave-queued;
+    private property <int> wave-seen;
+    private property <bool> first-lit;
+    private property <bool> second-lit;
+    out property <int> beacons <- (root.first-lit ? 1 : 0) + (root.second-lit ? 1 : 0);
+    out property <int> cues;
+    out property <bool> waving <- wave.playing;
+    out property <float> wave-phase <- wave.phase;
+    out property <float> wave-weight <- wave.weight;
+    out property <point2d> flat-hand <- puppet.hand.position;
+    out property <point2d> flat-foot <- puppet.foot.position;
+    out property <meshnode3d> elbow <- Scene3D.scene-node(scene.prepared-model(), "hero", "Elbow.L");
+    private property <[int]> tape;
+    private property <int> seed;
+    out property <bool> ready;
+    out property <bool> follow;
+    out property <bool> running;
+    out property <bool> sprint;
+    out property <int> ticks <- flat.tick;
+    out property <string> planar <- root.label(flat.state);
+    out property <string> spatial <- root.label(depth.state);
+    private property <string> rig: @mesh-url("courier.gltf");
+    out property <string> pose <- skin.active-clip;
+    out property <float> pose-blend <- skin.blend;
+    out property <float> stride-phase <- depth.phase;
+    out property <float> stride-mix <- skin.run-weight;
+    out property <int> pose-layers <- Model.count(arm.layers);
+    out property <float> heading <- depth.facing.x;
+    out property <meshnode3d> visual-root <- Scene3D.scene-node(scene.prepared-model(), "hero", "Drive");
+    out property <meshnode3d> boot <- Scene3D.scene-node(scene.prepared-model(), "hero", "Boot.L");
+    out property <int> flat-steps <- flat.footsteps;
+    out property <int> depth-steps <- depth.footsteps;
+    out property <int> flat-jumps <- flat.jumps;
+    out property <int> depth-jumps <- depth.jumps;
+    out property <int> flat-landings;
+    out property <int> depth-landings;
+    out property <float> flat-x <- runner.position.x / 56px;
+    out property <float> depth-x <- root.center.x;
+    out property <float> flat-height <- (84px - runner.position.y) / 56px;
+    out property <float> depth-height <- Math.max(0.0, root.center.y - 0.505);
+    out property <bool> complete <- root.flat-x >= 14 && root.depth-x >= 14 && flat.grounded && depth.grounded;
+    out property <bool> blocked <- flat.state == CharacterMotion::Blocked && depth.state == CharacterMotion::Blocked;
+    out property <bool> finished <- root.complete || root.ticks >= 600;
+    private property <bool> held <- keys.action-axis("left", "right") != 0;
+    private property <bool> active <- root.running || root.held || root.queued
+        || keys.action-press-count("jump") != root.jump-seen
+        || flat.state != CharacterMotion::Idle || depth.state != CharacterMotion::Idle
+        || skin.blend < 1 || wave.playing || root.wave-queued || keys.action-press-count("wave") != root.wave-seen;
+    wave := AnimationAction {
+        duration: 0.75; fade-in: 0.1; fade-out: 0.15; cue-phase: 0.4;
+        cue => {
+            root.cues += 1;
+            if Math.abs(root.flat-x - 5.25) <= 1.5 && Math.abs(root.depth-x - 5.25) <= 1.5 { root.first-lit = true; }
+            if Math.abs(root.flat-x - 10.25) <= 1.5 && Math.abs(root.depth-x - 10.25) <= 1.5 { root.second-lit = true; }
+        }
+    }
+    arm := AnimationLayer3D {
+        source <- root.rig; base <- skin.layers;
+        clip-name: "Wave"; root-node: "Shoulder.L";
+        phase <- wave.phase; weight <- wave.weight;
+    }
+
+    flat := CharacterMotor {
+        walk-speed: 4; run-speed: 6; acceleration: 36; braking: 40; stride: 1.65;
+        landed => { root.flat-landings += 1; }
+    }
+    depth := CharacterMotor {
+        walk-speed: 4; run-speed: 6; acceleration: 36; braking: 40; speed-epsilon: 0.03;
+        landed => { root.depth-landings += 1; }
+    }
+    skin := CharacterAnimator3D {
+        source <- root.rig; node: "Drive";
+        walk-speed: 4; run-speed: 6; fade-seconds: 0.066;
+        rising: "Rise"; falling: "Fall"; landing: "Land"; blocked: "Brace";
+    }
+    runner := TileCharacter2D {
+        visible: false;
+        map-columns: 32; tile-width: 28px; tile-height: 28px;
+        tiles: [
+            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+            1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+            1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1,
+            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        ];
+        position: Point2D.new(56px, 84px);
+        body-width: 28px; body-height: 56px;
+        gravity: 1008px; speed: 336px; jump-speed: 364px;
+        jump-buffer-seconds: 0.1; coyote-seconds: 0.08;
+    }
+
+    private pure function count-label(count: int, unit: string) -> string {
+        Strings.format("{} {}{}", count, unit, count == 1 ? "" : "s")
+    }
+
+    private pure function label(state: CharacterMotion) -> string {
+        match state {
+            Idle => "Ready", Walking => "Walk", Running => "Sprint", Rising => "Takeoff",
+            Falling => "Descent", Landing => "Landing", Blocked => "Blocked",
+            Sliding => "Slide", Climbing => "Climb"
+        }
+    }
+
+    private function setup() -> bool {
+        root.ready = false;
+        root.follow = false;
+        root.running = false;
+        root.sprint = false;
+        root.queued = false;
+        root.jump-seen = keys.action-press-count("jump");
+        root.wave-seen = keys.action-press-count("wave");
+        root.wave-queued = false;
+        root.first-lit = false;
+        root.second-lit = false;
+        root.cues = 0;
+        wave.reset();
+        root.seed = 0;
+        root.flat-landings = 0;
+        root.depth-landings = 0;
+        root.tape = [];
+        Physics3D.clear(root.world);
+        let floor = Physics3D.add-box(root.world, Point3D.new(8,-0.25,0), Vector3D.new(16,0.5,2), 0,0.6,0);
+        let start = Physics3D.add-box(root.world, Point3D.new(0.25,1,0), Vector3D.new(0.5,2,2), 0,0.6,0);
+        let end = Physics3D.add-box(root.world, Point3D.new(15.75,1,0), Vector3D.new(0.5,2,2), 0,0.6,0);
+        let first = Physics3D.add-box(root.world, Point3D.new(5.25,0.25,0), Vector3D.new(0.5,0.5,2), 0,0.6,0);
+        let second = Physics3D.add-box(root.world, Point3D.new(10.25,0.25,0), Vector3D.new(0.5,0.5,2), 0,0.6,0);
+        root.body = Physics3D.add-character(root.world, Point3D.new(1,0.505,0), 0.25,0.50);
+        if floor <= 0 || start <= 0 || end <= 0 || first <= 0 || second <= 0
+            || !Physics3D.set-character-options(root.world, root.body, 0,0.06,45,0) { return false; }
+        runner.teleport(Point2D.new(56px, 84px));
+        for frame in 4 { Physics3D.step(root.world); }
+        root.ready = runner.on-floor && Physics3D.character-grounded(root.world, root.body)
+            && flat.reset(true, 0) && depth.reset(true, 0) && skin.reset() && arm.available && puppet.valid;
+        root.ready
+    }
+
+    public function reset() {
+        root.setup();
+        clock.restart();
+    }
+
+    private function advance(code: int) -> bool {
+        if !root.ready || root.finished || code >= 12 && wave.playing { return false; }
+        let axis = code % 3 - 1;
+        let jump = code % 12 >= 6;
+        let fast = code % 6 >= 3;
+        let tick = root.ticks + 1;
+        let dt = Physics3D.timestep(root.world);
+        let before = runner.position;
+        if !flat.prepare(tick, dt, axis, 0, fast) { return false; }
+        if !depth.prepare(tick, dt, axis, 0, fast) {
+            flat.cancel();
+            return false;
+        }
+        let stride = skin.stride(depth.phase, depth.requested, dt);
+        if !depth.submit-3d(root.world, root.body, stride) {
+            depth.cancel();
+            flat.cancel();
+            return false;
+        }
+        runner.step-input(dt, flat.requested.x / 6, 0, jump, false);
+        if jump { Physics3D.request-character-jump(root.world, root.body, 6.5, 0.1, 0.08); }
+        Physics3D.step(root.world);
+        let contact = CharacterContact {
+            grounded: runner.on-floor, wall: runner.hit-wall, climbing: runner.climbing,
+            sliding: runner.wall-sliding, jumps: runner.jump-count,
+        };
+        if !flat.resolve-2d(tick, before, runner.position, runner.carried-motion, 56px, contact)
+            || !depth.resolve-3d(tick) { return false; }
+        if !skin.advance(tick, dt, depth.state, depth.phase, depth.speed) { return false; }
+        if code >= 12 { wave.play(); }
+        if wave.playing { wave.advance(dt); }
+        if root.finished && wave.playing { wave.reset(); }
+        Model.append(root.tape, code);
+        true
+    }
+
+    clock := GameClock {
+        steps-per-second: 60; initial-tick <- root.seed;
+        running <- !root.ready || !root.finished && root.active;
+        step(delta, elapsed, tick) => {
+            if !root.ready { root.setup(); keys.focus(); }
+            else {
+                let axis = keys.action-axis("left", "right");
+                let input = axis < 0 ? 0 : axis > 0 || root.running ? 2 : 1;
+                let fast = root.sprint || keys.action-pressed("fast");
+                let count = keys.action-press-count("jump");
+                let jump = root.queued || count != root.jump-seen;
+                let gesture = keys.action-press-count("wave");
+                let start-wave = !wave.playing && (root.wave-queued || gesture != root.wave-seen);
+                root.wave-seen = gesture;
+                root.wave-queued = false;
+                root.jump-seen = count;
+                root.queued = false;
+                if !root.advance(input + (fast ? 3 : 0) + (jump ? 6 : 0) + (start-wave ? 12 : 0)) { root.running = false; }
+                if root.finished { root.running = false; }
+                if !root.active || root.finished { root.seed = root.ticks; }
+            }
+        }
+    }
+
+    private pure function flags() -> int {
+        (root.running ? 1 : 0) + (root.sprint ? 2 : 0) + (root.queued ? 4 : 0)
+            + (root.follow ? 8 : 0) + (root.wave-queued ? 16 : 0)
+    }
+
+    // A short race has at most 600 inputs. Rebuild the actual capsule, buffer,
+    // jump velocity, phase and contacts by replaying the same fixed steps.
+    public function export-save() -> [string] {
+        if !root.ready { return []; }
+        let flags = root.flags();
+        let mut tokens: [string] = ["twin/2", "" + flags, "" + root.ticks];
+        for code in root.tape { Model.append(tokens, "" + code); }
+        tokens
+    }
+
+    private function replay(inputs: [int], flags: int) -> bool {
+        if !root.setup() { return false; }
+        for input in inputs { if !root.advance(input) { return false; } }
+        root.running = flags % 2 == 1;
+        root.sprint = flags % 4 >= 2;
+        root.queued = flags % 8 >= 4;
+        root.follow = flags % 16 >= 8;
+        root.wave-queued = flags >= 16;
+        root.seed = root.ticks;
+        clock.restart();
+        !root.finished || !root.running && !root.queued && !root.wave-queued
+    }
+
+    public function import-save(tokens: [string]) -> bool {
+        let flags = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        let count = Model.count(tokens) - 3;
+        let version = Model.at(tokens, 0, "");
+        let legacy = version == "twin/1";
+        if !legacy && version != "twin/2" || flags < 0 || flags > (legacy ? 15 : 31) || count < 0 || count > 600
+            || Model.at(tokens, 1, "") != "" + flags || Model.at(tokens, 2, "") != "" + count { return false; }
+        let mut inputs: [int] = [];
+        for part[index] in tokens {
+            if index < 3 { continue; }
+            let code = Strings.to-int(part, -1);
+            if code < 0 || code >= (legacy ? 12 : 24) || part != "" + code { return false; }
+            Model.append(inputs, code);
+        }
+        // A syntactically valid tape can still contain ticks after the finish.
+        let previous = root.tape;
+        let mode = root.flags();
+        if root.replay(inputs, flags) { return true; }
+        root.replay(previous, mode);
+        false
+    }
+
+    private property <color> mint: #52efce;
+    private property <color> gold: #ffb966;
+    private property <string> message <- root.complete ? "Both lanes clear!" : root.finished ? "Time up"
+        : wave.playing ? "Sending a signal…"
+        : root.blocked ? "Wave here, then jump!" : "Jump both orange barriers";
+    private property <color> accent <- root.finished && !root.complete || root.blocked ? root.gold : root.mint;
+    for slash in 2 : Rectangle {
+        x <- 29px + slash * 12px; y: 21px; width: 8px; height: 27px; transform: Transform2D.rotation(20);
+        background <- slash == 0 ? root.mint : #7888ff;
+    }
+    Text { x: 64px; y: 13px; text: "Twin Run"; font-size: 31px; font-weight: 800; color: #effaff; }
+    Text { x: 251px; y: 25px; text <- root.message; color <- root.accent; font-size: 16px; font-weight: 620; }
+    Text { x: 493px; y: 25px; color <- root.beacons == 2 ? root.mint : root.gold; font-size: 14px; font-weight: 650;
+        text <- Strings.format("BEACONS   {} / 2", root.beacons); }
+    for i in 2 : Rectangle {
+        x <- 625px + 25px * i; y: 26px; width: 13px; height: 13px; border-radius: 7px;
+        background <- (i == 0 ? root.first-lit : root.second-lit) ? root.mint : #354967;
+    }
+    Text { x: 725px; y: 25px; text: "TIME LEFT"; color: #93aaca; font-size: 13px; font-weight: 700; }
+    Rectangle { x: 818px; y: 31px; width: 146px; height: 7px; background: #293952;
+        Rectangle { width <- (600 - root.ticks) / 600.0 * 146px; height: 7px;
+            background <- root.ticks < 480 ? root.mint : root.gold; } }
+
+    scene := SceneView3D {
+        x: 20px; y: 68px; width: 944px; height: 226px;
+        scene-background: #162744; camera <- root.follow ? "chase" : "eye"; ambient-intensity: 0.82; scene-tone-map: none; multisampling: true;
+        chase := Camera3D {
+            position <- Point3D.new(root.center.x + 2.3, 2.0 + root.depth-height * 0.8, 3.7);
+            look-at-point <- Point3D.new(root.center.x + 0.4, 0.67 + root.depth-height * 0.8, 0);
+            orthographic-height: 1.92;
+        }
+        eye := Camera3D { position: Point3D.new(9.6, 5.5, 17); look-at-point: Point3D.new(8, 0.71, 0); orthographic-height: 4.05; }
+        Light3D { kind: "directional"; intensity: 1.63; orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-0.85,-0.55)); }
+        Light3D { kind: "directional"; intensity: 0.65; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.65,-0.5,0.45)); }
+        for i in 35 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((i * 53 % 109) / 10.0 - 1, (i * 19 % 32) / 20.0, -4.5);
+            scale: Vector3D.new(0.036,0.036,0.036); color: #839fc5; material <- root.neon;
+        }
+        for i in 21 : Node3D {
+            position <- Point3D.new(i * 0.9 - 1, -2.45 + (i * 19 % 13) * 0.16, -3.8);
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.76, 3.4, 0.7); color: #1e3451; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(-0.2,1.46,0.36);
+                scale: Vector3D.new(0.18,0.05,0.02); color: #4a6894; material <- root.neon; }
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(8,-0.42,0); scale: Vector3D.new(15.5,0.75,2); color: #172d4a; }
+        for i in 15 : Node3D {
+            position <- Point3D.new(i + 1,0,0);
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.05,0);
+                scale: Vector3D.new(0.978,0.1,2); color <- i % 2 == 0 ? #406184 : #3a5479; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.20,1.02);
+                scale: Vector3D.new(0.83,0.045,0.03); color <- i + 1 <= root.depth-x ? root.mint : #456488; material <- root.neon; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.01,0.73);
+                scale: Vector3D.new(0.48,0.02,0.06); color: #98bedb; material <- root.neon; }
+        }
+        for barrier in 2 : Node3D {
+            position <- Point3D.new(5.25 + barrier * 5,0.25,0);
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.5,0.5,2); color: #e3703d; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.48,-0.94);
+                scale: Vector3D.new(0.055,0.75,0.055); color: #708aa2; }
+            Model3D { mesh: "primitive:sphere"; position: Point3D.new(0,0.86,-0.94);
+                scale: Vector3D.new(0.15,0.15,0.15); material <- root.neon;
+                color <- (barrier == 0 ? root.first-lit : root.second-lit) ? root.mint : root.gold; }
+            for band in 4 : Model3D { mesh: "primitive:box"; position <- Point3D.new(0,0.006,band * 0.49 - 0.74);
+                scale: Vector3D.new(0.512,0.51,0.23); color <- root.gold; material <- root.neon; }
+        }
+        for post in 2 : Model3D { mesh: "primitive:box"; position <- Point3D.new(14,0.79,post == 0 ? -0.94 : 0.94);
+            scale: Vector3D.new(0.075,1.58,0.075); color <- root.mint; material <- root.neon; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(14,1.58,0); scale: Vector3D.new(0.1,0.1,2);
+            color <- root.mint; material <- root.neon; }
+        Model3D { mesh: "primitive:cylinder"; position <- Point3D.new(root.center.x,0.012,0);
+            scale: Vector3D.new(0.72,0.015,0.58); color: #1a2c49; material <- root.neon; }
+        hero := Model3D {
+            mesh <- root.rig; color: #ffffff;
+            position <- Point3D.new(root.center.x, root.center.y - 0.5, root.center.z);
+            orientation <- skin.orientation(depth.facing);
+            animation-layers <- arm.layers;
+            animation-node-overrides <- skin.overrides;
+        }
+    }
+    Rectangle {
+        x: 20px; y: 306px; width: 944px; height: 162px;
+        background: @linear-gradient(125deg, #202955, #302955, #192d54); clip: true;
+        Rectangle { x: 673px; y: 17px; width: 80px; height: 80px; border-radius: 40px;
+            background: @linear-gradient(180deg, #bdb1fd, #695aaa);
+            for i in 5 : Rectangle { y <- 39px + i * 8px; height <- (i + 1) * 1px; width: 80px; background: #282958; } }
+        for i in 52 : Rectangle {
+            x <- (i * 163 % 649) * 1px; y <- 3px + (i * i * 17 % 69) * 1px;
+            height: 2px; width <- i % 6 == 0 ? 4px : 2px; background <- i % 4 == 0 ? #ac9dd2 : #655d9a;
+        }
+        for i in 34 : Rectangle {
+            x <- i * 28px; y <- 56px + (i * 13 % 29) * 2px; width: 24px; height: 90px; background: #202349;
+            Rectangle { x: 6px; y: 6px; width: 4px; height: 3px; background: #534c82; }
+        }
+        Rectangle { x: 52px; y: 147px; width: 840px; height: 15px; background: #141d37; }
+        for i in 15 : Rectangle { x <- 52px + 56px * i; y: 147px; width: 55px; height: 6px; background: #716fc8;
+            Rectangle { x: 4px; y: 9px; width: 47px; height: 3px; background <- i + 1 <= root.flat-x ? #aa9aff : #3a3d6b; } }
+        for i in 2 : Rectangle {
+            x <- 316px + i * 280px; y: 71px; width: 3px; height: 48px; background: #707aaf;
+        }
+        for i in 2 : Rectangle {
+            x <- 310px + i * 280px; y: 64px; width: 15px; height: 15px; border-radius: 8px;
+            background <- (i == 0 ? root.first-lit : root.second-lit) ? root.mint : root.gold;
+        }
+        for i in 2 : Rectangle {
+            x <- 304px + i * 280px; y: 119px; width: 28px; height: 28px; background: #ec7249;
+            for band in 3 : Rectangle { x <- 1px + band * 10px; width: 6px; height: 28px; background <- root.gold; }
+        }
+        Rectangle { x: 806px; y: 67px; width: 4px; height: 80px; background <- root.mint; }
+        Rectangle { x: 810px; y: 67px; width: 26px; height: 17px; background <- root.mint; }
+        puppet := RunnerRig {
+            x <- runner.position.x - 11px; y <- runner.position.y;
+            reversed <- flat.facing.x < 0; state <- flat.state; stride <- flat.phase;
+            influence <- root.wave-weight; wave <- root.wave-phase;
+        }
+    }
+    for lane in 2 : Rectangle {
+        x: 32px; y <- lane == 0 ? 72px : 308px; height: 22px; width: 230px; border-radius: 6px; background: #0b1429;
+        Text { x: 12px; y: 2px; font-size: 13px; font-weight: 710; color <- lane == 0 ? root.mint : #b8acff;
+            text <- lane == 0 ? "3D" : "2D"; }
+        Text { x: 47px; y: 2px; font-size: 13px; color: #ecf5ff; text <- lane == 0 ? root.spatial : root.planar; }
+        Text { x: 132px; y: 2px; font-size: 13px; color: #9fb4d1;
+            text <- root.count-label(lane == 0 ? root.depth-steps : root.flat-steps, "step"); }
+    }
+    for lane in 2 : Text {
+        x: 736px; y <- lane == 0 ? 74px : 310px; width: 212px; horizontal-alignment: right;
+        font-size: 13px; font-weight: 610; color: #bdcce7;
+        text <- Strings.format("{}     {} cm", root.count-label(lane == 0 ? root.depth-jumps : root.flat-jumps, "jump"),
+            Math.max(0, Math.round((lane == 0 ? root.depth-height : root.flat-height) * 100)));
+    }
+    Rectangle { x: 32px; y: 265px; width: 308px; height: 22px; border-radius: 6px; background: #0b1429; }
+    Text {
+        x: 43px; y: 268px; color: #b6d6e8; font-size: 12px; font-weight: 600;
+        text <- Strings.format("{}    ·    {}%    /    Phase {}%    /    {}",
+            root.pose, Math.round(root.pose-blend * 100), Math.round(root.stride-phase * 100),
+            root.count-label(root.pose-layers, "layer"));
+    }
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- reset-button;
+        game-actions: [
+            RunKey { action: "left", key: "a" }, RunKey { action: "left", key: "ArrowLeft" },
+            RunKey { action: "right", key: "d" }, RunKey { action: "right", key: "ArrowRight" },
+            RunKey { action: "jump", key: "Space" }, RunKey { action: "jump", key: " " },
+            RunKey { action: "fast", key: "Shift" }, RunKey { action: "wave", key: "e" },
+        ];
+        track := TouchArea {
+            x: 20px; y: 68px; width: 944px; height: 400px;
+            enabled <- root.ready && !root.finished;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.inside { root.queued = true; }
+            }
+        }
+        run-button := Button { x: 20px; y: 488px; width: 146px; height: 48px; background: #205d6c;
+            enabled <- root.ready && !root.finished; text <- root.running ? "Stop" : "Auto run";
+            clicked => {
+                root.running = !root.running;
+                if !root.active { root.seed = root.ticks; }
+            } }
+        jump-button := Button { x: 176px; y: 488px; width: 146px; height: 48px; background: #3955ad;
+            enabled <- root.ready && !root.finished; text: "Jump"; clicked => { root.queued = true; } }
+        sprint-button := Button { x: 332px; y: 488px; width: 146px; height: 48px; background <- root.sprint ? #5b4aa8 : #293754;
+            enabled <- root.ready && !root.finished; text <- root.sprint ? "Sprint on" : "Sprint off";
+            clicked => { root.sprint = !root.sprint; } }
+        camera-button := Button { x: 488px; y: 488px; width: 130px; height: 48px; background: #293754;
+            text <- root.follow ? "Full track" : "Follow"; clicked => { root.follow = !root.follow; } }
+        wave-button := Button { x: 628px; y: 488px; width: 186px; height: 48px; background: #68479e;
+            text <- root.waving ? Strings.format("Wave   {}%", Math.round(root.wave-phase * 100)) : "Wave   ·   E";
+            enabled <- root.ready && !root.finished && !root.waving;
+            clicked => { root.wave-queued = true; } }
+        reset-button := Button { x: 824px; y: 488px; width: 140px; height: 48px; background: #293754;
+            text <- root.finished ? "Play again" : "Restart"; clicked => { root.reset(); } }
+    }
+}

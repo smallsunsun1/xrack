@@ -7,6 +7,32 @@ fn compile(source: &str, filename: &str) -> Result<Compilation, String> {
 }
 
 #[test]
+fn aot_emits_exact_math_constants_without_rounding_nearby_literals() {
+    let source = r#"
+        component Orbit inherits Window {
+            out property <float> half-turn: Math.pi;
+            out property <float> turn: Math.tau;
+            out property <float> rate: Math.e;
+            out property <float> near: 3.141592653589794;
+            out property <vector3d> angles: Vector3D.new(-Math.pi, 0, Math.tau);
+        }
+    "#;
+    let rust = compile(source, "orbit.xr")
+        .unwrap()
+        .rust
+        .to_string()
+        .replace(' ', "");
+    for name in ["PI", "TAU", "E"] {
+        assert!(
+            rust.contains(&format!("::core::f64::consts::{name}")),
+            "{name}"
+        );
+    }
+    assert!(rust.contains("3.141592653589794f64"));
+    assert!(!rust.contains("3.141592653589793f64"));
+}
+
+#[test]
 fn lexical_control_flow_rejects_invalid_exits_and_effects() {
     for source in [
         "component A inherits Object { Text {} }",
@@ -7967,11 +7993,15 @@ fn return_key_hints_are_typed_and_limited_to_single_line_editors() {
             LineEdit { return-key <- root.action; }
             TextInput { return-key <- done; }
             ComboBox { editable <- true; return-key <- auto; }
+            LineEdit { return-key <- go; }
+            TextInput { return-key <- ReturnKey.send; }
+            ComboBox { editable <- true; return-key <- search; }
+            LineEdit { return-key <- previous; }
         }
     "#;
     let compilation = compile(source, "return-key.xr").unwrap();
     assert!(compilation.mlir.contains("!xr.returnkey"));
-    for mode in ["Next", "Done", "Auto"] {
+    for mode in ["Next", "Done", "Auto", "Go", "Send", "Search", "Previous"] {
         assert!(
             compilation
                 .rust
@@ -7982,7 +8012,7 @@ fn return_key_hints_are_typed_and_limited_to_single_line_editors() {
     assert!(compile(&source.replace("<ReturnKey>", "<string>"), "return-key.xr").is_err());
     assert!(compile(&source.replace("TextInput", "TextArea"), "return-key.xr").is_err());
     let raw = lower(source, "return-key.xr");
-    assert!(mlir::process(&raw.replace("\"next\"", "\"previous\"")).is_err());
+    assert!(mlir::process(&raw.replace("\"previous\"", "\"unsupported\"")).is_err());
     assert!(
         mlir::process(&raw.replace(
             "kind = #xr.item_kind<TextInput>",
@@ -15825,4 +15855,46 @@ fn generated_intrinsic_metadata_rejects_invalid_bindings_links_and_handlers() {
     assert_ne!(invalid, linked);
     let error = mlir::Module::parse(&invalid).unwrap_err();
     assert!(error.contains("writable property reference"), "{error}");
+}
+
+#[test]
+fn physics_drive_batches_require_typed_targets_and_effectful_calls() -> Result<(), String> {
+    let source = r#"
+        struct Target { body: int, kinematic: bool, position: point3d, orientation: quaternion3d }
+        export component Demo inherits Window {
+            property <physicsworld3d> world;
+            in property <[Target]> targets;
+            callback submit() -> bool => {
+                Physics3D.drive-bodies(root.world, root.targets);
+                Physics3D.drive-bodies(root.world, root.targets)
+            }
+        }
+    "#;
+    let output = compile(source, "drive.xr")?;
+    // Neither a discarded result nor identical operands allow a write to be elided.
+    assert_eq!(output.mlir.matches(r#"value = "drive-bodies""#).count(), 2);
+    mlir::Module::parse(&output.mlir)?;
+    for (field, ty, wrong) in [
+        ("kinematic", "bool", "int"),
+        ("position", "point3d", "vector3d"),
+        ("orientation", "quaternion3d", "vector3d"),
+        ("body", "int", "float"),
+    ] {
+        let bad = source.replace(&format!("{field}: {ty}"), &format!("{field}: {wrong}"));
+        assert!(compile(&bad, "drive.xr").is_err(), "{field}");
+        let needle = format!(r#"\22{field}\22,\22ty\22:\22{ty}\22"#);
+        let replacement = format!(r#"\22{field}\22,\22ty\22:\22{wrong}\22"#);
+        let broken = output.mlir.replace(&needle, &replacement);
+        assert_ne!(output.mlir, broken);
+        assert!(mlir::Module::parse(&broken).is_err(), "{field}");
+    }
+    let pure = source.replace(
+        "callback submit() -> bool =>",
+        "pure function submit() -> bool",
+    );
+    let err = compile(&pure, "drive.xr")
+        .err()
+        .ok_or("accepted pure call")?;
+    assert!(err.contains("impure"), "{err}");
+    Ok(())
 }

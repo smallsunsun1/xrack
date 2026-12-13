@@ -15,9 +15,9 @@ component DirectionButton inherits Button {
     in property <string> caption: "";
     in property <int> dx: 0;
     in property <int> dy: 0;
-    callback steer(int, int);
+    signal steer(dx: int, dy: int);
     text <- root.caption;
-    clicked => { root.steer(root.dx, root.dy); }
+    clicked => { root.steer.emit(root.dx, root.dy); }
 }
 
 export component BeaconRelay inherits Window {
@@ -63,22 +63,19 @@ export component BeaconRelay inherits Window {
     property <int> move-x <- root.steering-by-keyboard ? keys.action-axis("west", "east") : root.direction-x;
     property <int> move-y <- root.steering-by-keyboard ? keys.action-axis("north", "south") : root.direction-y;
 
-    callback steer(int, int);
-    steer(dx, dy) => {
+    public function steer(dx: int, dy: int) {
         root.direction-x = dx;
         root.direction-y = dy;
     }
 
-    callback send-drone(int);
-    send-drone(destination) => {
+    public function send-drone(destination: int) {
         let start = Tiles2D.cell-index(root.level, root.level-columns, 1px, 1px,
             Point2D.new((root.drone-x + 0.5) * 1px, (root.drone-y + 0.5) * 1px));
         root.drone-route = Tiles2D.find-path(root.level, root.level-columns, start, destination, [1], true);
         root.drone-step = 0;
     }
 
-    callback advance-drone(float);
-    advance-drone(seconds) => {
+    public function advance-drone(seconds: float) {
         root.drone-step-left = 3.0 * seconds;
         for cell[index] in root.drone-route {
             if index == root.drone-step && root.drone-step-left > 0.0 {
@@ -101,8 +98,7 @@ export component BeaconRelay inherits Window {
         }
     }
 
-    callback reset();
-    reset => {
+    public function reset() {
         root.player-x = 1.0;
         root.player-y = 2.0;
         root.drone-x = 2.0;

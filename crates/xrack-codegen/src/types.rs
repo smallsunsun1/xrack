@@ -122,6 +122,13 @@ pub(super) fn ty(t: &Type) -> TokenStream {
     }
 }
 
+pub(super) fn signal_payload<T: quote::ToTokens>(items: &[T]) -> TokenStream {
+    match items {
+        [item] => quote!(#item),
+        _ => quote!((#(#items),*)),
+    }
+}
+
 pub(super) fn host_ty(t: &Type) -> TokenStream {
     if let Some(item) = t.list_item() {
         let item = ty(&item);
@@ -200,6 +207,25 @@ pub(super) fn value_type(op: OperationRef<'_>) -> Result<Type, String> {
         .map_err(|error| format!("{} has unsupported {error}", op.name()))
 }
 
+// MLIR may fold Math constants into scalar or geometry literals. Keep
+// exact matches symbolic in Rust, without rounding adjacent float values.
+fn float_literal(value: f64) -> TokenStream {
+    let constant = match value.abs() {
+        std::f64::consts::PI => quote!(::core::f64::consts::PI),
+        std::f64::consts::TAU => quote!(::core::f64::consts::TAU),
+        std::f64::consts::E => quote!(::core::f64::consts::E),
+        _ => {
+            let number = Literal::f64_suffixed(value);
+            return quote!(#number);
+        }
+    };
+    if value.is_sign_negative() {
+        quote!((-#constant))
+    } else {
+        constant
+    }
+}
+
 pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
     use xrack_resources::literal::Literal as XrLiteral;
 
@@ -208,33 +234,30 @@ pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
             let number = Literal::i64_suffixed(value);
             quote!(#number)
         }
-        XrLiteral::Float(value) => {
-            let number = Literal::f64_suffixed(value);
-            quote!(#number)
-        }
+        XrLiteral::Float(value) => float_literal(value),
         XrLiteral::Length(value) => {
-            let number = Literal::f64_suffixed(value.0);
+            let number = float_literal(value.0);
             quote!(::xrack_runtime::Length(#number))
         }
         XrLiteral::Point2D(value) => {
-            let [x, y] = [value.x.0, value.y.0].map(Literal::f64_suffixed);
+            let [x, y] = [value.x.0, value.y.0].map(float_literal);
             quote!(::xrack_runtime::Point2D::new(::xrack_runtime::Length(#x), ::xrack_runtime::Length(#y)))
         }
         XrLiteral::Point3D(value) => {
-            let [x, y, z] = [value.x, value.y, value.z].map(Literal::f64_suffixed);
+            let [x, y, z] = [value.x, value.y, value.z].map(float_literal);
             quote!(::xrack_runtime::Point3D::new(#x, #y, #z))
         }
         XrLiteral::Vector3D(value) => {
-            let [x, y, z] = [value.x, value.y, value.z].map(Literal::f64_suffixed);
+            let [x, y, z] = [value.x, value.y, value.z].map(float_literal);
             quote!(::xrack_runtime::Vector3D::new(#x, #y, #z))
         }
         XrLiteral::Quaternion3D(value) => {
-            let [x, y, z, w] = value.map(Literal::f64_suffixed);
+            let [x, y, z, w] = value.map(float_literal);
             quote!(::xrack_runtime::Quaternion3D::new(#x, #y, #z, #w))
         }
         XrLiteral::RotationTrack3D(keys) => {
             let keys = keys.into_iter().map(|key| {
-                let [time, x, y, z, w] = key.map(Literal::f64_suffixed);
+                let [time, x, y, z, w] = key.map(float_literal);
                 quote!((#time, ::xrack_runtime::Quaternion3D::new(#x, #y, #z, #w)))
             });
             quote!({
@@ -266,19 +289,19 @@ pub(super) fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
             })
         }
         XrLiteral::Vector2D(value) => {
-            let [x, y] = [value.x.0, value.y.0].map(Literal::f64_suffixed);
+            let [x, y] = [value.x.0, value.y.0].map(float_literal);
             quote!(::xrack_runtime::Vector2D::new(::xrack_runtime::Length(#x), ::xrack_runtime::Length(#y)))
         }
         XrLiteral::Transform2D(value) => {
-            let coeffs = value.coefficients().map(Literal::f64_suffixed);
+            let coeffs = value.coefficients().map(float_literal);
             quote!(::xrack_runtime::Transform2D::from_coefficients([#(#coeffs),*]))
         }
         XrLiteral::Transform3D(value) => {
-            let coeffs = value.coefficients().map(Literal::f64_suffixed);
+            let coeffs = value.coefficients().map(float_literal);
             quote!(::xrack_runtime::Transform3D::from_coefficients([#(#coeffs),*]))
         }
         XrLiteral::Percent(value) => {
-            let number = Literal::f64_suffixed(value.0);
+            let number = float_literal(value.0);
             quote!(::xrack_runtime::Percent(#number))
         }
         XrLiteral::Bool(value) => quote!(#value),

@@ -59,6 +59,15 @@ pub(super) fn physics_call(
             &[],
         )?;
     }
+    if kind == builtins::PhysicsFunction::DriveBodies {
+        validate_scene_records(
+            &args[1],
+            scope,
+            "Physics3D.drive-bodies targets",
+            builtins::PHYSICS_BODY_DRIVE3D_FIELDS,
+            &[],
+        )?;
+    }
     if kind == builtins::PhysicsFunction::RestoreMotion {
         validate_scene_records(
             &args[1],

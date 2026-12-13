@@ -12,18 +12,18 @@ export component TriggerEvents inherits Rectangle {
 
     visible: false;
 
-    callback entered(body: int);
-    callback exited(body: int);
-    callback changed(event: TriggerEvent);
+    signal entered(body: int);
+    signal exited(body: int);
+    signal changed(event: TriggerEvent);
 
-    callback reset() => {
+    public function reset() {
         if !root.delivering {
             root.delivered-sensor = root.sensor;
             root.delivered-step = root.step-count;
         }
     }
 
-    callback deliver() -> int => {
+    public function deliver() -> int {
         let sensor = root.sensor;
         let step = root.step-count;
         let ready = !root.delivering && sensor > 0 && step > 0
@@ -39,8 +39,8 @@ export component TriggerEvents inherits Rectangle {
                     let body = Math.abs(entry);
                     let entering = entry > 0;
                     root.count += 1;
-                    root.changed(TriggerEvent { sensor: sensor, body: body, entering: entering });
-                    if entering { root.entered(body); } else { root.exited(body); }
+                    root.changed.emit(TriggerEvent { sensor: sensor, body: body, entering: entering });
+                    if entering { root.entered.emit(body); } else { root.exited.emit(body); }
                 }
             }
             root.delivering = false;

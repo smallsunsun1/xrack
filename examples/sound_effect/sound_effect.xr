@@ -79,10 +79,8 @@ export component SpatialSoundDemo inherits Window {
     in-out property <string> attenuation: "linear";
     out property <bool> sound-playing <- emitter-audio.playing;
     out property <int> loops-remaining <- emitter-audio.loops-remaining;
-    callback start();
-    callback stop-sound();
-    start => { emitter-audio.play(); }
-    stop-sound => { emitter-audio.stop(); }
+    public function start() { emitter-audio.play(); }
+    public function stop-sound() { emitter-audio.stop(); }
 
     property <SoundMarker> marker: SoundMarker {
         id: "", mesh: "primitive:sphere", x: 0, y: 0, z: 0,

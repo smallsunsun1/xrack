@@ -23,24 +23,24 @@ export component InventoryProbe inherits Window {
         }
     }
 
-    pure function label(result: InventoryResult) -> string {
+    public pure function label(result: InventoryResult) -> string {
         match result { Applied => "ok", Invalid => "invalid", MissingItems => "missing", NoSpace => "full" }
     }
 
-    callback add(id: string, count: int) -> string => { root.label(pack.add(id, count)) }
-    callback take(id: string, count: int) -> string => { root.label(pack.take(id, count)) }
-    callback forge(count: int) -> string => {
+    public function add(id: string, count: int) -> string { root.label(pack.add(id, count)) }
+    public function take(id: string, count: int) -> string { root.label(pack.take(id, count)) }
+    public function forge(count: int) -> string {
         root.label(pack.exchange([InventoryStack { id: "plate", count: 1 }, InventoryStack { id: "plate", count: 1 },
             InventoryStack { id: "cell", count: 1 }], [InventoryStack { id: "relay", count: count }]))
     }
-    callback save() => { root.saved = pack.snapshot(); }
-    callback damage-snapshot() => {
+    public function save() { root.saved = pack.snapshot(); }
+    public function damage-snapshot() {
         root.mutable-copy = pack.snapshot();
         Model.set(root.mutable-copy, 0, InventoryStack { id: "plate", count: 999 });
     }
-    callback restore() -> string => { root.label(pack.restore(root.saved)) }
-    callback restore-duplicate() -> string => {
+    public function restore() -> string { root.label(pack.restore(root.saved)) }
+    public function restore-duplicate() -> string {
         root.label(pack.restore([InventoryStack { id: "plate", count: 1 }, InventoryStack { id: "plate", count: 2 }]))
     }
-    callback clear() -> string => { root.label(pack.restore([])) }
+    public function clear() -> string { root.label(pack.restore([])) }
 }

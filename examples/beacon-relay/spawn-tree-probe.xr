@@ -1,0 +1,160 @@
+import { GameSpawnPool, GameSpawnHandle, GameSpawnPose, GameSpawnRequest, GameSpawnSnapshot, GameSpawnSlot }
+    from "../../crates/xrack/ui/spawn_pool.xr";
+import { GameSpawnBodies, GameSpawnBodyProfile } from "../../crates/xrack/ui/spawn_bodies.xr";
+import { GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
+
+export component SpawnTreeProbe inherits Window {
+    pool := GameSpawnPool {}
+    codec := GameSpawnSaveCodec {}
+    out property <[GameSpawnSlot]> slots <- pool.slots;
+    out property <[GameSpawnHandle]> instances <- pool.instances;
+    out property <int> links <- pool.link-count;
+    out property <int> queued <- pool.queued-count;
+    out property <int> active-count <- pool.active-count;
+    private property <GameSpawnHandle> prior;
+    private property <GameSpawnSnapshot> empty;
+
+    private pure function pose(x: float, yaw: float) -> GameSpawnPose {
+        GameSpawnPose { center: Point2D.new(x * 10px, 0px), position: Point3D.new(x, 0, 0),
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),yaw) }
+    }
+    public function make(size: int) -> bool {
+        pool.restore(root.empty);
+        if !pool.reserve(size + 1) { return false; }
+        for index in size {
+            let handle = pool.spawn(GameSpawnRequest { kind: "part", pose: root.pose(index, 0), lifetime: 0 });
+            if handle.slot != index { return false; }
+            // Parents are created after the child. Never depend on slot order.
+            if index > 0 && !pool.attach(pool.handle-at(index - 1),handle,root.pose(1,0)) { return false; }
+        }
+        root.prior = pool.handle-at(1);
+        true
+    }
+    public function turn(slot: int, x: float, yaw: float) -> bool {
+        pool.move(pool.handle-at(slot),root.pose(x,yaw))
+    }
+    public function local(slot: int, x: float, yaw: float) -> bool {
+        pool.move-local(pool.handle-at(slot),root.pose(x,yaw))
+    }
+    public function connect(child: int, owner: int) -> bool {
+        pool.attach(pool.handle-at(child), pool.handle-at(owner), root.pose(1,0))
+    }
+    public function switch-owner(child: int, owner: int) -> bool {
+        pool.reparent(pool.handle-at(child), pool.handle-at(owner))
+    }
+    public function unhook(slot: int) -> bool { pool.detach(pool.handle-at(slot)) }
+    public function queue(slot: int) -> int { pool.queue-subtree(pool.handle-at(slot)) }
+    public function cancel(slot: int) -> bool { pool.cancel-release(pool.handle-at(slot)) }
+    public function flush() -> int { pool.flush-releases() }
+    public pure function owner(slot: int) -> int {
+        let handle = pool.parent-of(pool.handle-at(slot));
+        handle.slot
+    }
+    public pure function offset(slot: int) -> float {
+        let pose = pool.local-pose(pool.handle-at(slot));
+        pose.position.x
+    }
+    public function replace-owner() -> bool {
+        if !pool.release(root.prior) { return false; }
+        let fresh = pool.spawn(GameSpawnRequest { kind: "other", pose: root.pose(40,0), lifetime: 1 });
+        fresh.slot == root.prior.slot && root.stale-rejected()
+    }
+    public function stale-rejected() -> bool {
+        let other = pool.handle-at(0);
+        let stale = pool.parent-of(root.prior);
+        stale.ticket == 0 && !pool.reparent(root.prior, other) && !pool.reparent(other, root.prior)
+            && !pool.attach(other, root.prior, root.pose(1,0)) && !pool.detach(root.prior)
+            && !pool.move-local(root.prior, root.pose(0,0)) && pool.queue-subtree(root.prior) == 0
+    }
+    public function expire() -> int {
+        let expired = pool.advance(1);
+        Model.count(expired)
+    }
+    public function restore-parents(owners: [int]) -> bool {
+        let saved = pool.snapshot();
+        pool.restore(GameSpawnSnapshot { parents: owners, ..saved })
+    }
+    public function overflow() -> bool {
+        let huge = GameSpawnPose { position: Point3D.new(1.1e308, 0, 0), ..root.pose(0,0) };
+        if !pool.move-local(pool.handle-at(0), huge) { return false; }
+        let before = pool.get(pool.handle-at(2));
+        let rejected = !pool.move(pool.handle-at(2), huge);
+        let after = pool.get(pool.handle-at(2));
+        rejected && after.position == before.position
+    }
+    public function export-save() -> [string] { codec.encode("tree", pool.snapshot(), -1, []) }
+    public function import-save(data: [string]) -> bool {
+        let state = codec.decode("tree",data);
+        state.valid && pool.restore(state.pool)
+    }
+}
+
+// A moving carrier switches its child to the solver while both stay mounted.
+// This also checks that structural syncs keep the original spawn declaration.
+export component SpawnDriveProbe inherits Window {
+    out property <physicsworld3d> world: Physics3D.new(Vector3D.new(0,0,0),0.1);
+    out property <int> carrier <- rig.body(root.first);
+    out property <int> payload <- rig.body(root.second);
+    out property <bool> linked <- root.owner.ticket != 0;
+    private property <GameSpawnHandle> first;
+    private property <GameSpawnHandle> second;
+    private property <GameSpawnHandle> third;
+    private property <GameSpawnHandle> owner <- pool.parent-of(root.second);
+    private property <length> scale: 40px;
+    in property <bool> flat;
+    private property <bool> resized;
+    pool := GameSpawnPool {}
+    rig := GameSpawnBodies {
+        world <- root.world;
+        slots <- pool.slots;
+        group: "probe";
+        planar <- root.flat;
+        pixels-per-unit <- root.scale;
+        kinematic-for(row) => { row.slot != 1 || root.linked }
+        profile-for(row) => {
+            root.resized && row.slot == 1 ? GameSpawnBodyProfile { size: Vector3D.new(0.8,0.8,0.8), ..rig.profile } : rig.profile
+        }
+    }
+
+    private pure function pose(x: float) -> GameSpawnPose {
+        GameSpawnPose { center: Point2D.new(x * 40px,0px), position: Point3D.new(x,0,0),
+            orientation: Quaternion3D.identity() }
+    }
+    private function add(x: float) -> GameSpawnHandle {
+        pool.spawn(GameSpawnRequest { kind: "probe", pose: root.pose(x), lifetime: 0 })
+    }
+    public function start() -> bool {
+        pool.reserve(3);
+        root.first = root.add(0);
+        root.second = root.add(2);
+        pool.reparent(root.second, root.first) && rig.sync-rig()
+    }
+    public function shift() -> bool {
+        pool.move(root.first,root.pose(1)) && rig.drive() && Physics3D.step(root.world)
+    }
+    public function add-sibling() -> bool {
+        root.third = root.add(9);
+        !rig.drive() && rig.sync-rig()
+    }
+    public function release() -> bool {
+        pool.detach(root.second) && rig.drive()
+    }
+    public function stale() -> bool {
+        let removed = pool.release(root.third);
+        let fresh = root.add(11);
+        let replaced = rig.body(root.third) == 0 && fresh.ticket > root.third.ticket;
+        root.third = fresh;
+        removed && replaced && pool.reparent(root.second,root.first) && !rig.drive()
+    }
+    public function invalid-scale() -> bool {
+        root.scale = 0px;
+        let rejected = !rig.sync-rig() && !rig.drive();
+        root.scale = 40px;
+        rejected
+    }
+    public function resync() -> bool { rig.sync-rig() }
+    public function resize() -> bool {
+        root.resized = true;
+        rig.sync-rig()
+    }
+}

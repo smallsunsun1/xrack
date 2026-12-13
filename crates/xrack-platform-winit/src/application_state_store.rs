@@ -4,6 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod writer;
+pub use writer::{ApplicationStateWriter, StateWriteOutcome};
+
 /// Stores explicit application snapshots in private, durable storage.
 #[derive(Clone, Debug)]
 pub struct ApplicationStateStore {
@@ -46,6 +49,21 @@ impl ApplicationStateStore {
         }
     }
 
+    /// Read a complete snapshot on a background thread without a Tokio runtime.
+    /// Await any outstanding write first if this read must see its result.
+    pub async fn load_async(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
+        self.path(key)?;
+        let store = self.clone();
+        let key = key.to_owned();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("xrack-state-reader".into())
+            .spawn(move || {
+                let _ = send.send(store.load(&key));
+            })?;
+        receive.await.map_err(io::Error::other)?
+    }
+
     /// Atomically replace a snapshot. Concurrent readers see one whole version.
     pub fn save(&self, key: &str, state: &[u8]) -> io::Result<()> {
         let path = self.path(key)?;
@@ -70,6 +88,23 @@ impl ApplicationStateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn async_load_distinguishes_missing_empty_and_invalid_state() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = ApplicationStateStore::new(root.path());
+        let read = |key| pollster::block_on(store.load_async(key));
+        assert_eq!(read("name")?, None);
+        store.save("name", b"")?;
+        assert_eq!(read("name")?, Some(Vec::new()));
+        store.save("name", "乔".as_bytes())?;
+        assert_eq!(read("name")?, Some("乔".as_bytes().to_vec()));
+        assert_eq!(read("").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        fs::remove_file(store.path("name")?)?;
+        fs::create_dir(store.path("name")?)?;
+        assert!(read("name").is_err());
+        Ok(())
+    }
 
     #[test]
     fn a_new_store_reads_saved_bytes_and_deletion_is_idempotent() -> io::Result<()> {

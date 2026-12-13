@@ -56,13 +56,13 @@ export component IKRelay inherits Window {
         lower-node: "Elbow";
     }
 
-    pure function bend() -> vector3d {
+    public pure function bend() -> vector3d {
         let side = root.clockwise ? 1 : -1;
         let y = root.target.x == 0 && root.target.y == 0 ? -side : -root.target.x * side;
         Vector3D.new(root.target.y * side, y, 0)
     }
 
-    callback aim(x: float, y: float, z: float) => {
+    public function aim(x: float, y: float, z: float) {
         root.goal = Point2D.new(root.base.x + root.units * x, root.base.y - root.units * y);
         root.depth = z;
     }

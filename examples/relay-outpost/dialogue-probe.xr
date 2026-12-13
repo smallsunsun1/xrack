@@ -1,4 +1,4 @@
-import { DialogueChoice, DialogueEnd, DialogueFlag, DialogueLine, DialogueOption, DialogueResult, GameDialogue } from "../../crates/xrack/ui/dialogue.xr";
+import { DialogueChoice, DialogueFlag, DialogueLine, DialogueOption, DialogueResult, GameDialogue } from "../../crates/xrack/ui/dialogue.xr";
 
 export component DialogueProbe inherits Window {
     in property <bool> permitted: false;
@@ -34,14 +34,14 @@ export component DialogueProbe inherits Window {
         }
     }
 
-    pure function result-label(result: DialogueResult) -> string {
+    public pure function result-label(result: DialogueResult) -> string {
         match result {
             Accepted => "accepted", Inactive => "inactive", Stale => "stale",
             NeedsChoice => "needs-choice", UnknownChoice => "unknown-choice", Locked => "locked",
         }
     }
-    callback start(id: string) -> bool => { talk.start(id) }
-    callback choose(ticket: int, id: string) -> string => { root.result-label(talk.choose(ticket, id)) }
-    callback advance(ticket: int) -> string => { root.result-label(talk.advance(ticket)) }
-    callback cancel(ticket: int) -> string => { root.result-label(talk.cancel(ticket)) }
+    public function start(id: string) -> bool { talk.start(id) }
+    public function choose(ticket: int, id: string) -> string { root.result-label(talk.choose(ticket, id)) }
+    public function advance(ticket: int) -> string { root.result-label(talk.advance(ticket)) }
+    public function cancel(ticket: int) -> string { root.result-label(talk.cancel(ticket)) }
 }

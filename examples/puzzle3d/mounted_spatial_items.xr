@@ -4,7 +4,7 @@ struct CoverFinish { unlit: bool }
 
 component ControlPanelScene inherits SceneView3D {
     property <int> presses: 0;
-    callback changed(int);
+    signal changed(count: int);
     panel := Item2D {
         width: 60px; height: 32px; units-per-pixel: 0.02; layers: 2;
         Rectangle {
@@ -13,7 +13,7 @@ component ControlPanelScene inherits SceneView3D {
             button := Button {
                 x: 7px; y: 5px; width: 46px; height: 22px;
                 text <- "Tap " + root.presses;
-                clicked => { root.presses += 1; root.changed(root.presses); }
+                clicked => { root.presses += 1; root.changed.emit(root.presses); }
             }
         }
     }

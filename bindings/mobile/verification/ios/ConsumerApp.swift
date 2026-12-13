@@ -450,6 +450,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private weak var restorationView: XRackView?
     private var networkMonitor: XRackNetworkMonitor?
     private var networkUpdates: Task<Void, Never>?
+    private var stateWriter: XRackStateWriter?
+    private var stateUpdate: Task<Void, Never>?
     private var documentImport: Task<Void, Never>?
     private var deviceAuthentication: Task<Void, Never>?
     private var fileDropFixtureDirectory: URL?
@@ -519,6 +521,9 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        stateUpdate?.cancel()
+        stateWriter?.close()
+        stateWriter = nil
         mediaPermissionUpdates?.cancel()
         mediaPermissionObservation?.cancel()
         webUpdates?.cancel()
@@ -584,6 +589,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
+        try? stateWriter?.requestFlush()
         guard let component = restorationView?.component else { return }
         do {
             let activity = NSUserActivity(activityType: Self.activityType)
@@ -1027,7 +1033,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             let appearance = arguments.contains("--appearance")
             let haptics = arguments.contains("--haptics")
             let keyboard = arguments.contains("--keyboard")
-            let keyboardForm = arguments.contains("--keyboard-form")
+            let keyboardActions = arguments.contains("--keyboard-actions")
+            let keyboardForm = arguments.contains("--keyboard-form") || keyboardActions
             let contactAutofill = arguments.contains("--contact-autofill")
             let autofillForm = arguments.contains("--autofill-form") || contactAutofill
             let gestures = arguments.contains("--gestures")
@@ -1047,7 +1054,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 case (_, _, _, true, _, _, _, _): "GeometryConsumer"
                 case (_, _, _, _, true, _, _, _): "GestureConsumer"
                 case (_, _, _, _, _, true, _, _): "TextMenuConsumer"
-                case (_, _, _, _, _, _, true, _): "KeyboardFormConsumer"
+                case (_, _, _, _, _, _, true, _): keyboardActions ? "KeyboardActionsConsumer" : "KeyboardFormConsumer"
                 case (_, _, _, _, _, _, _, true): contactAutofill ? "ContactAutofillConsumer" : "AutofillConsumer"
                 default: "Consumer"
             }
@@ -1088,7 +1095,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let packagedSDK = Bundle.main.object(forInfoDictionaryKey: "XRackPackagedSDKFixture") as? Bool == true
-            let height = view.heightAnchor.constraint(equalToConstant: packagedSDK ? 200 : (contactAutofill ? 400 : 300))
+            let formHeight: CGFloat = keyboardForm && !keyboardActions ? 244 : 300
+            let height = view.heightAnchor.constraint(equalToConstant: packagedSDK ? 200 : (contactAutofill ? 400 : formHeight))
             height.isActive = true
             view.onFirstFrame = {
                 status.text = "XRack rendered in UIKit"
@@ -1096,9 +1104,10 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             view.onRenderError = { error in status.text = error.localizedDescription }
             content.addArrangedSubview(view)
-            if packagedSDK || appearance {
+            if packagedSDK || appearance || keyboardForm {
                 status.heightAnchor.constraint(equalToConstant: status.intrinsicContentSize.height).isActive = true
             }
+            if keyboardActions { return }
             if appearance {
                 let change = UIButton(type: .system)
                 change.setTitle("Change host traits", for: .normal)
@@ -2263,6 +2272,26 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = XRackViewController(component: component)
         let observer = XRackApplicationLifecycle(scene: scene)
         applicationLifecycle = observer
+        var starts: Int64 = 0
+        var stops: Int64 = 0
+        let watch = observer.repeatWhileActive { [weak component] in
+            let monitor = XRackPowerMonitor()
+            starts += 1
+            try? component?.set("watch-starts", to: .int(starts))
+            defer {
+                monitor.cancel()
+                stops += 1
+                try? component?.set("watch-stops", to: .int(stops))
+            }
+            for await policy in monitor.updates {
+                guard let component, !Task.isCancelled else { return }
+                try? component.set("power-status", to: .string(policy.lowPowerMode ? "Saving" : "Normal"))
+            }
+        }
+        try component.on("stop-watching") { _, _ in
+            watch.cancel()
+            return nil
+        }
         try component.on("check-initial-state") { [weak scene] owner, _ in
             guard let scene else { return nil }
             let lateObserver = XRackApplicationLifecycle(scene: scene)
@@ -2541,39 +2570,75 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = controller
     }
 
+    private static func verifyWriteQueue(_ store: XRackStateStore) async throws {
+        let key = "verification/write-order"
+        let writer = try store.writer(key, intervalMillis: 60_000)
+        defer { writer.close() }
+        let first = try writer.stage(nil)
+        var bytes = Data([3, 5])
+        let latest = try writer.stage(bytes)
+        bytes[0] = 0
+        try writer.requestFlush()
+        guard try await first.value == .superseded, try await latest.value == .applied,
+              try await store.load(key) == Data([3, 5]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let empty = try writer.stage(Data())
+        try writer.requestFlush()
+        guard try await empty.value == .applied, try await store.load(key) == Data() else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let removal = try writer.stage(nil)
+        writer.close()
+        guard try await removal.value == .applied, try await store.load(key) == nil else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            try writer.stage(nil)
+            throw CocoaError(.fileWriteUnknown)
+        } catch is XRackError { }
+    }
+
+    private func queuePreferences(_ snapshot: Data?, for component: XRackComponent) throws {
+        guard let stateWriter else { return }
+        stateUpdate?.cancel()
+        let receipt = try stateWriter.stage(snapshot)
+        let message = snapshot == nil ? "Preferences cleared" : "Preferences saved"
+        try component.set("storage-status", to: .string("Updating preferences"))
+        stateUpdate = Task { [weak component] in
+            do {
+                guard try await receipt.value == .applied, !Task.isCancelled else { return }
+                try component?.set("storage-status", to: .string(message))
+            } catch {
+                guard !Task.isCancelled else { return }
+                try? component?.set("storage-status", to: .string("Update failed: \(error)"))
+            }
+        }
+    }
+
     private func showStateStore(in window: UIWindow, module: URL, interface: URL, reset: Bool, status: UILabel) {
         let store = XRackStateStore()
         let key = "verification/preferences"
         status.text = "Loading preferences"
-        Task { [weak window, weak status] in
+        stateUpdate = Task { [weak self, weak window, weak status] in
             do {
-                if reset { _ = try await store.remove(key) }
+                if reset {
+                    try await Self.verifyWriteQueue(store)
+                    _ = try await store.remove(key)
+                }
                 let saved = try await store.load(key)
-                guard let window else { return }
+                guard let self, let window, !Task.isCancelled else { return }
+                self.stateWriter = try store.writer(key)
                 let component = try XRackComponent(module: module, interface: interface,
                     exportedName: "StoredSettingsConsumer", restoring: saved)
                 if saved != nil { try component.set("storage-status", to: .string("Preferences restored")) }
-                try component.on("save-preferences") { current, _ in
+                try component.on("save-preferences") { [weak self] current, _ in
                     let state = try current.saveState(["item-count", "theme-choice"])
-                    Task {
-                        do {
-                            try await store.save(state, for: key)
-                            try current.set("storage-status", to: .string("Preferences saved"))
-                        } catch {
-                            try? current.set("storage-status", to: .string("Save failed: \(error)"))
-                        }
-                    }
+                    try self?.queuePreferences(state, for: current)
                     return nil
                 }
-                try component.on("clear-preferences") { current, _ in
-                    Task {
-                        do {
-                            _ = try await store.remove(key)
-                            try current.set("storage-status", to: .string("Preferences cleared"))
-                        } catch {
-                            try? current.set("storage-status", to: .string("Clear failed: \(error)"))
-                        }
-                    }
+                try component.on("clear-preferences") { [weak self] current, _ in
+                    try self?.queuePreferences(nil, for: current)
                     return nil
                 }
                 window.rootViewController = XRackViewController(component: component)
@@ -3050,6 +3115,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         home.view.backgroundColor = .systemBackground
 
         let component = try XRackComponent(module: module, interface: interface, exportedName: "BackConsumer")
+        try component.set("page-transition", to: .int(240))
         let surface = XRackView(component: component)
         surface.edgeBackEnabled = edgeBack
         let screen = UIViewController()

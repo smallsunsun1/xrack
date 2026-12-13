@@ -561,6 +561,7 @@ fn callback_with_body<'input>(
         })
         .collect();
     let handler = Handler {
+        signal_source: None,
         name: name.clone(),
         parameters: parameters
             .iter()
@@ -575,6 +576,7 @@ fn callback_with_body<'input>(
         result: result.map(expression),
     };
     let callback = Callback {
+        signal: false,
         method: private || public || qualifier == "function",
         observation: None,
         private,
@@ -710,6 +712,7 @@ fn member(ctx: &MemberContextAll<'_>) -> Member {
         })
     } else if let Some(callback) = ctx.callback() {
         Member::Callback(Callback {
+            signal: starts_with(&*callback, "signal"),
             method: false,
             observation: None,
             private: false,
@@ -756,6 +759,7 @@ fn member(ctx: &MemberContextAll<'_>) -> Member {
     } else if let Some(change) = ctx.changeHandler() {
         let names = change.identifier_all();
         Member::Handler(Handler {
+            signal_source: None,
             name: format!("@changed.{}", names[0].get_text()),
             parameters: names[1..].iter().map(|name| name.get_text()).collect(),
             parameter_spans: names[1..].iter().map(|name| span(&**name)).collect(),
@@ -769,6 +773,7 @@ fn member(ctx: &MemberContextAll<'_>) -> Member {
         })
     } else if let Some(handler) = ctx.handler() {
         Member::Handler(Handler {
+            signal_source: handler.signalSource().map(|source| source.get_text()),
             name: handler.identifier(0).required("handler name").get_text(),
             parameters: handler
                 .identifier_all()
@@ -787,7 +792,10 @@ fn member(ctx: &MemberContextAll<'_>) -> Member {
                 .iter()
                 .map(|ctx| statement(ctx))
                 .collect(),
-            span: span(&*handler),
+            span: handler
+                .signalSource()
+                .as_deref()
+                .map_or_else(|| span(&*handler), span),
             result: handler.expression().as_deref().map(expression),
         })
     } else if let Some(block) = ctx.stateBlock() {

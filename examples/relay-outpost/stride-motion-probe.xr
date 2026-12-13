@@ -26,7 +26,7 @@ export component StrideMotionProbe inherits Window {
         source <- root.turning ? root.rig : root.bot;
         node <- root.node; step <- gait.last-step; extract-yaw <- root.turning;
     }
-    callback setup(turning: bool, invalid: bool) -> bool => {
+    public function setup(turning: bool, invalid: bool) -> bool {
         root.turning = turning;
         root.phase = 0;
         gait.configure([
@@ -35,10 +35,10 @@ export component StrideMotionProbe inherits Window {
             AnimationBlendPoint2D { x: 0, y: 1, clip: invalid ? "Missing" : turning ? "Turn" : "TravelForward", cycle-seconds: 1 },
         ], [AnimationBlendTriangle2D { a: 1, b: 2, c: 0 }])
     }
-    callback sample(x: float, y: float, seconds: float) -> bool => {
+    public function sample(x: float, y: float, seconds: float) -> bool {
         gait.advance(x, y, seconds) && drive.sample.valid
     }
-    callback tile-step(seconds: float) -> bool => {
+    public function tile-step(seconds: float) -> bool {
         let ok = root.sample(1, 0, seconds);
         if ok {
             root.tile-position = Tiles2D.move-box([0,0,1, 0,0,1, 0,0,1], 3, 20px, 20px,

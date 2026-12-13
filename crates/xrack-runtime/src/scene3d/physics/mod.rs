@@ -65,6 +65,7 @@ pub use dynamics::PhysicsBodyMotion3D;
 pub use force_fields::{MAX_PHYSICS_FORCE_FIELDS, PhysicsForceField3D};
 use joints::{BrokenJoint, JointEntry, JointImpulse};
 use kinematic::KinematicMotion;
+pub use kinematic::PhysicsBodyDrive3D;
 pub(in crate::scene3d) use mass::AuthoredMass;
 use materials::WorldHooks;
 pub use query::{

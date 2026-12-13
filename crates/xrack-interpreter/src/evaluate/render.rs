@@ -295,7 +295,7 @@ impl Instance {
                             return false;
                         };
                         matches!(
-                            owner.execute(handler, &[Value::Point2D(point)], None),
+                            owner.execute(handler, &[Value::Point2D(point)]),
                             Ok(Some(Value::Bool(true)))
                         )
                     }));
@@ -877,7 +877,7 @@ impl Instance {
                         result.error.into(),
                         result.image.into(),
                     ];
-                    owner.handle_result(owner.execute(handler, &args, None).map(|_| true))
+                    owner.handle_result(owner.execute(handler, &args).map(|_| true))
                 });
             if let Some(canvas) = &mut registrations.canvas
                 && let Some(requests) = canvas_image_requests
@@ -938,7 +938,7 @@ impl Instance {
                     };
                     element.handlers.get("finished").is_some_and(|handler| {
                         !handler.body.is_empty()
-                            && owner.handle_result(owner.execute(handler, &[], None).map(|_| true))
+                            && owner.handle_result(owner.execute(handler, &[]).map(|_| true))
                     })
                 }));
         }

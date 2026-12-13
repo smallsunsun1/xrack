@@ -44,7 +44,7 @@ export component CrewRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(delta); }
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             root.ready = crew.sync-roster([
                 SelectableUnit { id: "Alpha", enabled: true }, SelectableUnit { id: "Beta", enabled: true },
@@ -53,8 +53,8 @@ export component CrewRelay inherits Window {
         }
     }
 
-    callback commit(ids: [string]) => { root.prepare(); crew.commit(ids); }
-    callback commit-spatial(nodes: [string]) => {
+    public function commit(ids: [string]) { root.prepare(); crew.commit(ids); }
+    public function commit-spatial(nodes: [string]) {
         root.picks = [];
         for node in nodes {
             let id = node == root.alpha-node ? "Alpha" : node == root.beta-node ? "Beta"
@@ -65,10 +65,10 @@ export component CrewRelay inherits Window {
         root.picks = [];
     }
 
-    callback save() => { root.prepare(); crew.save-group("Team A"); }
-    callback recall() => { root.prepare(); crew.recall-group("Team A"); }
+    public function save() { root.prepare(); crew.save-group("Team A"); }
+    public function recall() { root.prepare(); crew.recall-group("Team A"); }
 
-    callback send() => {
+    public function send() {
         for pilot[row] in root.pilots {
             if crew.contains(pilot.id) {
                 Model.set(root.pilots, row, CrewPilot { goal: -0.65, ..pilot });
@@ -78,7 +78,7 @@ export component CrewRelay inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if Math.is-finite(seconds) && seconds > 0 {
             root.moving = false;
             for pilot[row] in root.pilots {
@@ -91,20 +91,20 @@ export component CrewRelay inherits Window {
         }
     }
 
-    pure function map-point(pilot: CrewPilot) -> point2d { Point2D.new(pilot.x * 100px, pilot.z * 100px) }
-    pure function world-point(pilot: CrewPilot) -> point3d { Point3D.new(pilot.x, 0.18, pilot.z) }
-    pure function node-for(id: string) -> string {
+    public pure function map-point(pilot: CrewPilot) -> point2d { Point2D.new(pilot.x * 100px, pilot.z * 100px) }
+    public pure function world-point(pilot: CrewPilot) -> point3d { Point3D.new(pilot.x, 0.18, pilot.z) }
+    public pure function node-for(id: string) -> string {
         id == "Alpha" ? root.alpha-node : id == "Beta" ? root.beta-node : id == "Gamma" ? root.gamma-node : ""
     }
 
-    pure function in-map(pilot: CrewPilot, first: point2d, last: point2d) -> string {
+    public pure function in-map(pilot: CrewPilot, first: point2d, last: point2d) -> string {
         let point = map.map-from-world(root.map-point(pilot), root.outside);
         let intersects = point.x + 15px >= Math.min(first.x, last.x) && point.x - 15px <= Math.max(first.x, last.x)
             && point.y + 15px >= Math.min(first.y, last.y) && point.y - 15px <= Math.max(first.y, last.y);
         intersects ? pilot.id : ""
     }
 
-    pure function map-pick(point: point2d) -> string {
+    public pure function map-pick(point: point2d) -> string {
         let first = root.in-map(root.alpha, point, point);
         let second = root.in-map(root.beta, point, point);
         first != "" ? first : second != "" ? second : root.in-map(root.gamma, point, point)
@@ -181,7 +181,7 @@ export component CrewRelay inherits Window {
     send-button := Button { x: 594px; y: 372px; width: 176px; height: 41px; text: "Send to signal";
         enabled <- !Model.is-empty(crew.selection); clicked => { root.send(); } }
 
-    pure function pilot-color(pilot: CrewPilot) -> color {
+    public pure function pilot-color(pilot: CrewPilot) -> color {
         crew.contains(pilot.id) ? Colors.mix(pilot.tint, #fffce7, 0.55) : pilot.tint
     }
 }
@@ -202,13 +202,13 @@ export component SelectionProbe inherits Window {
 
     crew := GameSelection { changed(ids) => { root.changes += 1; } }
 
-    callback sync(profile: int) -> bool => {
+    public function sync(profile: int) -> bool {
         crew.sync-roster(profile == 1 ? [root.c, root.b, root.a] : profile == 2 ? [root.a, root.c]
             : profile == 3 ? [root.a, root.a] : profile == 4 ? [root.a, root.b, root.disabled]
             : [root.a, root.b, root.c])
     }
-    callback commit(ids: [string]) -> bool => { crew.commit(ids) }
-    callback save() -> bool => { crew.save-group("team") }
-    callback recall() -> bool => { crew.recall-group("team") }
-    callback forget() -> bool => { crew.forget-group("team") }
+    public function commit(ids: [string]) -> bool { crew.commit(ids) }
+    public function save() -> bool { crew.save-group("team") }
+    public function recall() -> bool { crew.recall-group("team") }
+    public function forget() -> bool { crew.forget-group("team") }
 }

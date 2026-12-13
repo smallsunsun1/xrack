@@ -43,7 +43,7 @@ export component InputRelay inherits Window {
     }
     tape := GameReplay {}
 
-    callback reset-scene() => {
+    public function reset-scene() {
         mixer.disconnect("pad");
         mixer.consume();
         root.position = Point2D.new(100px, 90px);
@@ -55,10 +55,10 @@ export component InputRelay inherits Window {
         root.touch-releases = pulse.release-count;
     }
 
-    callback begin-recording() => { root.reset-scene(); tape.record(); }
-    callback play-recording() => { if tape.play() { root.reset-scene(); } }
+    public function begin-recording() { root.reset-scene(); tape.record(); }
+    public function play-recording() { if tape.play() { root.reset-scene(); } }
 
-    callback submit-pad(frame: GameInputFrame) -> bool => {
+    public function submit-pad(frame: GameInputFrame) -> bool {
         mixer.submit(GameInputSource { id: "pad", dead-zone: 0.18, input: frame })
     }
 
@@ -67,7 +67,7 @@ export component InputRelay inherits Window {
         mixer.submit-gamepad(device, connected, left-stick, right-stick, buttons);
     }
 
-    callback toggle-pulse-rebind() => {
+    public function toggle-pulse-rebind() {
         if root.rebinding-pulse { mixer.cancel-rebind(); }
         else {
             mixer.disconnect("pad");
@@ -78,8 +78,8 @@ export component InputRelay inherits Window {
 
     callback store-input-profile(tokens: [string]) -> bool;
     store-input-profile(tokens) => { false }
-    callback save-input-profile() -> [string] => { mixer.save-profile() }
-    callback load-input-profile(tokens: [string]) -> bool => {
+    public function save-input-profile() -> [string] { mixer.save-profile() }
+    public function load-input-profile(tokens: [string]) -> bool {
         let loaded = mixer.load-profile(tokens);
         if loaded {
             root.pulse-button = root.single-pulse-binding ? root.first-binding.button : 0;
@@ -87,7 +87,7 @@ export component InputRelay inherits Window {
         loaded
     }
 
-    callback simulated-pad(tap: bool) => {
+    public function simulated-pad(tap: bool) {
         if root.rebinding-pulse {
             if tap {
                 let simulator = 2147483647;
@@ -101,7 +101,7 @@ export component InputRelay inherits Window {
         }
     }
 
-    callback sample-controls() => {
+    public function sample-controls() {
         let presses = keys.action-press-count("pulse");
         let releases = keys.action-release-count("pulse");
         mixer.submit(GameInputSource { id: "keyboard", dead-zone: 0, input: GameInputFrame {
@@ -120,7 +120,7 @@ export component InputRelay inherits Window {
         root.touch-releases = pulse.release-count;
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if Math.is-finite(seconds) && seconds > 0 {
             root.sample-controls();
             let frame = mixer.consume();

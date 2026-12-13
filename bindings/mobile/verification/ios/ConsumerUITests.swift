@@ -10,6 +10,9 @@ final class ConsumerUITests: XCTestCase {
         defer { app.terminate() }
         XCTAssertTrue(app.staticTexts["Scene: Active"].waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Page refreshes: 0"].exists)
+        XCTAssertTrue(app.staticTexts["Power watch: 1 started, 0 stopped"].waitForExistence(timeout: 5))
+        let policy = NSPredicate(format: "label IN %@", ["Power policy: Normal", "Power policy: Saving"])
+        XCTAssertTrue(app.staticTexts.matching(policy).firstMatch.waitForExistence(timeout: 5))
 
         XCUIDevice.shared.press(.home)
         let background = NSPredicate { _, _ in
@@ -21,6 +24,16 @@ final class ConsumerUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Scene: Active"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Page refreshes: 1"].exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Power watch: 2 started, 1 stopped"].waitForExistence(timeout: 5))
+        app.buttons["Stop power watch"].tap()
+        XCTAssertTrue(app.staticTexts["Power watch: 2 started, 2 stopped"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: background, object: nil)],
+                                       timeout: 10), .completed)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Page refreshes: 2"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Power watch off"].exists)
+        XCTAssertTrue(app.staticTexts["Power watch: 2 started, 2 stopped"].exists)
     }
 
     @MainActor
@@ -226,13 +239,15 @@ final class ConsumerUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Temporary: session default"].exists)
         }
 
-        app.buttons["Forget preferences"].tap()
+        app.buttons["Save then forget"].tap()
         XCTAssertTrue(app.staticTexts["Preferences cleared"].waitForExistence(timeout: 5))
         app.terminate()
         launch()
         XCTAssertTrue(app.staticTexts["Preferences count: 7"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Preferences ready"].exists)
         XCTAssertTrue(app.staticTexts["Preferences theme: system"].exists)
+        app.buttons["Forget preferences"].tap()
+        XCTAssertTrue(app.staticTexts["Preferences cleared"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -687,6 +702,58 @@ final class ConsumerUITests: XCTestCase {
                 XCTAssertTrue(advanced.exists || advanced.waitForExistence(timeout: 3), app.debugDescription)
             }
             app.terminate()
+        }
+    }
+
+    @MainActor
+    func testEmbeddedKeyboardSearchGoPreviousAndRepeatedSend() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-actions"]
+        app.launch()
+        let keyboard = app.keyboards.firstMatch
+        func tapField(_ name: String) {
+            let field = app.descendants(matching: .any)[name].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 15), app.debugDescription)
+            field.tap()
+        }
+        func pressKey(_ name: String, _ translated: String) {
+            let match = NSPredicate(format: "identifier IN %@ OR label IN %@",
+                                    [name, name + ":"], [name, translated])
+            let button = keyboard.buttons.matching(match).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), app.debugDescription)
+            button.tap()
+        }
+        tapField("Find a conversation")
+        pressKey("Search", "搜索")
+        XCTAssertTrue(app.staticTexts["Search submitted"].waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+
+        tapField("Room number")
+        // XRack exposes a virtual editor. Drive the system keyboard itself.
+        XCTAssertTrue(keyboard.keys["4"].waitForExistence(timeout: 5))
+        keyboard.keys["4"].tap()
+        keyboard.keys["7"].tap()
+        let previous = app.buttons["Previous"].firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["Room confirmed"].waitForExistence(timeout: 5))
+        pressKey("Go", "前往")
+        XCTAssertTrue(app.staticTexts["Link submitted"].waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+
+        tapField("Message")
+        pressKey("Send", "发送")
+        XCTAssertTrue(app.staticTexts["Link submitted"].exists)
+        for count in 1...2 {
+            for letter in ["o", "k"] {
+                let key = NSPredicate(format: "label ==[c] %@", letter)
+                keyboard.keys.matching(key).firstMatch.tap()
+            }
+            pressKey("Send", "发送")
+            let sent = NSPredicate(format: "label ==[c] %@", "Sent \(count) / ok")
+            XCTAssertTrue(app.staticTexts.matching(sent).firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(keyboard.exists)
         }
     }
 

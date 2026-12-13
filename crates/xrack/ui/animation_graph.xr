@@ -18,6 +18,10 @@ export component GameAnimationGraph inherits Rectangle {
     in property <[AnimationTransition]> transitions;
 
     out property <AnimationRequest> playback;
+    // Indices are snapshots of the accepted request, not a new resolution
+    // of the guards after the player has entered the destination.
+    out property <int> state-index: -1;
+    out property <int> transition-index: -1;
     out property <bool> active <- root.playback.ticket > 0;
     out property <bool> completed: false;
 
@@ -26,21 +30,22 @@ export component GameAnimationGraph inherits Rectangle {
     private property <AnimationState> chosen;
     private property <AnimationTransition> empty-edge;
     private property <AnimationTransition> best-edge;
+    private property <int> best-index;
     private property <int> sequence: 0;
 
     visible: false;
 
     pure callback playable(state: AnimationState) -> bool => { true }
 
-    pure function named(id: string) -> AnimationState {
+    public pure function named(id: string) -> AnimationState {
         Model.at(root.states, Model.index-of(root.states, "id", id), root.missing)
     }
 
-    pure function usable(state: AnimationState) -> bool {
+    public pure function usable(state: AnimationState) -> bool {
         state.id != "" && state.clip != "" && state.rate != 0 && Math.is-finite(state.rate) && root.playable(state)
     }
 
-    pure function matches(left: AnimationTransitionOn, right: AnimationTransitionOn) -> bool {
+    public pure function matches(left: AnimationTransitionOn, right: AnimationTransitionOn) -> bool {
         match left {
             Signal(name) => match right {
                 Signal(other) => name == other,
@@ -53,11 +58,17 @@ export component GameAnimationGraph inherits Rectangle {
         }
     }
 
-    callback request(state: AnimationState, blend: float) -> bool => {
+    public function request(state: AnimationState, blend: float) -> bool {
+        root.commit(state, blend, -1)
+    }
+
+    private function commit(state: AnimationState, blend: float, edge: int) -> bool {
         let accepted = root.sequence < 9223372036854775807;
         if accepted {
             root.sequence += 1;
             root.completed = false;
+            root.state-index = Model.index-of(root.states, "id", state.id);
+            root.transition-index = edge;
             root.playback = AnimationRequest {
                 state: state.id, clip: state.clip, ticket: root.sequence,
                 looping: state.looping, rate: state.rate, blend: blend,
@@ -66,21 +77,23 @@ export component GameAnimationGraph inherits Rectangle {
         accepted
     }
 
-    callback start(id: string) -> bool => {
+    public function start(id: string) -> bool {
         let state = root.named(id);
         root.usable(state) && root.request(state, 0)
     }
 
-    callback stop() => {
+    public function stop() {
+        root.state-index = -1;
+        root.transition-index = -1;
         root.playback = root.empty-playback;
         root.completed = false;
     }
 
-    callback resolve(on: AnimationTransitionOn) -> bool => {
+    private function resolve(on: AnimationTransitionOn) -> bool {
         root.best-edge = root.empty-edge;
         root.chosen = root.missing;
         let current = root.playback.state;
-        for edge in root.transitions {
+        for edge[index] in root.transitions {
             let from-current = edge.from == current;
             let prefer = root.chosen.id == "" || edge.priority > root.best-edge.priority
                 || (edge.priority == root.best-edge.priority && from-current && root.best-edge.from != current);
@@ -88,19 +101,20 @@ export component GameAnimationGraph inherits Rectangle {
                 && edge.blend >= 0 && Math.is-finite(edge.blend) {
                 let state = root.named(edge.to);
                 if root.usable(state) {
+                    root.best-index = index;
                     root.best-edge = edge;
                     root.chosen = state;
                 }
             }
         }
-        root.chosen.id != "" && root.request(root.chosen, root.best-edge.blend)
+        root.chosen.id != "" && root.commit(root.chosen, root.best-edge.blend, root.best-index)
     }
 
-    callback signal(name: string) -> bool => {
+    public function signal(name: string) -> bool {
         root.active && name != "" && root.resolve(AnimationTransitionOn::Signal(name))
     }
 
-    callback complete(ticket: int) -> bool => {
+    public function complete(ticket: int) -> bool {
         let accepted = root.active && ticket == root.playback.ticket && !root.playback.looping && !root.completed;
         if accepted {
             root.completed = true;
@@ -132,7 +146,7 @@ export component AnimationBlendSpace1D inherits Rectangle {
     out property <AnimationBlendSample1D> sample <- root.read-sample(root.active);
     out property <AnimationBlendStep1D> last-step;
     out property <bool> markers-truncated: false;
-    callback marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
+    signal marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
 
     private property <[AnimationBlendPoint1D]> points;
     private property <[AnimationBlendPoint1D]> staged;
@@ -156,7 +170,7 @@ export component AnimationBlendSpace1D inherits Rectangle {
         }
     }
 
-    callback configure(points: [AnimationBlendPoint1D]) -> bool => {
+    public function configure(points: [AnimationBlendPoint1D]) -> bool {
         root.staged = [];
         root.previous = root.missing-point;
         root.accepted = Model.count(points) > 0;
@@ -177,7 +191,7 @@ export component AnimationBlendSpace1D inherits Rectangle {
         root.accepted
     }
 
-    callback interval-at(value: float) -> AnimationBlendInterval1D => {
+    public function interval-at(value: float) -> AnimationBlendInterval1D {
         let first = Model.at(root.points, 0, root.missing-point);
         root.left = first;
         root.right = first;
@@ -194,7 +208,7 @@ export component AnimationBlendSpace1D inherits Rectangle {
         AnimationBlendInterval1D { from: root.left, to: root.right, weight: weight }
     }
 
-    pure function read-sample(interval: AnimationBlendInterval1D) -> AnimationBlendSample1D {
+    public pure function read-sample(interval: AnimationBlendInterval1D) -> AnimationBlendSample1D {
         let low = interval.from.cycle-seconds;
         let high = interval.to.cycle-seconds;
         let weight = interval.weight;
@@ -206,7 +220,7 @@ export component AnimationBlendSpace1D inherits Rectangle {
         }
     }
 
-    callback advance(axis: float, seconds: float) -> bool => {
+    public function advance(axis: float, seconds: float) -> bool {
         let ready = !root.advancing && Model.count(root.points) > 0
             && Math.is-finite(axis) && Math.is-finite(seconds);
         let interval = ready && axis != root.axis ? root.interval-at(axis) : root.active;
@@ -233,7 +247,7 @@ export component AnimationBlendSpace1D inherits Rectangle {
             if collect {
                 for marker in cues.take() {
                     if !root.replaced && root.phase == next {
-                        root.marker-reached(AnimationPhaseMarker1D { name: marker.name, phase: marker.position }, cycles < 0);
+                        root.marker-reached.emit(AnimationPhaseMarker1D { name: marker.name, phase: marker.position }, cycles < 0);
                     }
                 }
             }
@@ -272,7 +286,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
     };
     out property <AnimationBlendStep2D> last-step;
     out property <bool> markers-truncated: false;
-    callback marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
+    signal marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
 
     private property <[BlendFace]> faces;
     private property <[BlendFace]> staged;
@@ -297,18 +311,18 @@ export component AnimationBlendSpace2D inherits Rectangle {
         }
     }
 
-    pure function valid-point(p: AnimationBlendPoint2D) -> bool {
+    public pure function valid-point(p: AnimationBlendPoint2D) -> bool {
         p.clip != "" && Math.is-finite(p.x) && Math.is-finite(p.y)
             && p.cycle-seconds > 0 && Math.is-finite(p.cycle-seconds)
     }
 
-    pure function edge-size(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D) -> float {
+    public pure function edge-size(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D) -> float {
         let dx = q.x - p.x;
         let dy = q.y - p.y;
         dx * dx + dy * dy
     }
 
-    callback configure(points: [AnimationBlendPoint2D], triangles: [AnimationBlendTriangle2D]) -> bool => {
+    public function configure(points: [AnimationBlendPoint2D], triangles: [AnimationBlendTriangle2D]) -> bool {
         let count = Model.count(points);
         root.accepted = count >= 3 && !Model.is-empty(triangles);
         root.staged = [];
@@ -343,7 +357,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
     }
 
     // Project onto each closed edge, rotating its two weights back into A/B/C order.
-    pure function edge(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D, slot: int,
+    public pure function edge(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D, slot: int,
                        x: float, y: float) -> BlendProjection {
         let dx = q.x - p.x;
         let dy = q.y - p.y;
@@ -357,7 +371,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
         }
     }
 
-    pure function project(face: BlendFace, x: float, y: float) -> BlendProjection {
+    public pure function project(face: BlendFace, x: float, y: float) -> BlendProjection {
         let dx = x - face.a.x;
         let dy = y - face.a.y;
         let b = (dx * (face.c.y - face.a.y) - dy * (face.c.x - face.a.x)) / face.determinant;
@@ -371,7 +385,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
         ca.distance < nearest.distance ? ca : nearest
     }
 
-    pure function mix(face: BlendFace, w: BlendProjection, index: int) -> AnimationBlendSample2D {
+    public pure function mix(face: BlendFace, w: BlendProjection, index: int) -> AnimationBlendSample2D {
         let duration = w.a * face.a.cycle-seconds + w.b * face.b.cycle-seconds + w.c * face.c.cycle-seconds;
         let dominant = w.a >= w.b && w.a >= w.c ? face.a.clip : w.b >= w.c ? face.b.clip : face.c.clip;
         AnimationBlendSample2D {
@@ -385,7 +399,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
         }
     }
 
-    callback locate(faces: [BlendFace], x: float, y: float) -> AnimationBlendSample2D => {
+    public function locate(faces: [BlendFace], x: float, y: float) -> AnimationBlendSample2D {
         root.distance = -1;
         root.candidate = root.invalid;
         for face[index] in faces {
@@ -400,7 +414,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
         root.candidate
     }
 
-    callback advance(x: float, y: float, seconds: float) -> bool => {
+    public function advance(x: float, y: float, seconds: float) -> bool {
         let ready = !root.advancing && root.pose.valid && Math.is-finite(x)
             && Math.is-finite(y) && Math.is-finite(seconds);
         let moved = x != root.axis-x || y != root.axis-y;
@@ -430,7 +444,7 @@ export component AnimationBlendSpace2D inherits Rectangle {
             if collect {
                 for marker in cues.take() {
                     if !root.replaced && root.phase == next {
-                        root.marker-reached(AnimationPhaseMarker1D { name: marker.name, phase: marker.position }, travel < 0);
+                        root.marker-reached.emit(AnimationPhaseMarker1D { name: marker.name, phase: marker.position }, travel < 0);
                     }
                 }
             }

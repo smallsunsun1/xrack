@@ -27,8 +27,7 @@ export component PhysicsKinematicDemo inherits Window {
     out property <vector3d> speed <- Physics3D.velocity(root.world, root.arm);
     out property <vector3d> spin <- Physics3D.angular-velocity(root.world, root.arm);
 
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.11, 0), Vector3D.new(8.65, 0.22, 5.8), 0, 0.3, 0);
         root.sensor = Physics3D.add-box-trigger(root.world, Point3D.new(-1.5, 0.9, -0.15),
@@ -39,28 +38,24 @@ export component PhysicsKinematicDemo inherits Window {
         root.ticks = 0;
         root.running = false;
     }
-    callback take();
-    take() => {
+    public function take() {
         if root.arm == 0 { root.reset(); }
         root.running = false;
         Physics3D.set-kinematic(root.world, root.arm, true);
     }
-    callback queue-next();
-    queue-next() => {
+    public function queue-next() {
         if root.controlled && root.target-yaw < 72 {
             root.target-yaw += 8;
             Physics3D.set-kinematic-target-with-pivot(root.world, root.arm, root.start,
                 Vector3D.new(root.target-yaw, 0, 0), root.pivot);
         }
     }
-    callback release();
-    release() => {
+    public function release() {
         if root.controlled && Physics3D.set-kinematic(root.world, root.arm, false) {
             root.ticks = 0;
         }
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.arm == 0 { root.reset(); }
         if Physics3D.step(root.world) {
             root.ticks += 1;
@@ -72,7 +67,7 @@ export component PhysicsKinematicDemo inherits Window {
     }
     clock := Timer { interval <- 50; repeat <- true; running <- root.running; triggered => { root.advance(); } }
 
-    pure function part(id: string, mesh: string, point: point3d, size: vector3d, rotation: vector3d, tint: color) -> HandoffActor {
+    public pure function part(id: string, mesh: string, point: point3d, size: vector3d, rotation: vector3d, tint: color) -> HandoffActor {
         HandoffActor {
             id: id, mesh: mesh, x: point.x, y: point.y, z: point.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z,

@@ -16,7 +16,7 @@ component CampaignCatalog inherits Rectangle {
 
     visible: false;
 
-    callback prepare(levels: [GameLevel], requirements: [GameLevelRequirement]) -> CampaignRules => {
+    public function prepare(levels: [GameLevel], requirements: [GameLevelRequirement]) -> CampaignRules {
         root.staging = [];
         for level in levels {
             if level.id != "" && Model.index-of(root.staging, "id", level.id) < 0 {
@@ -57,7 +57,7 @@ component CampaignCatalog inherits Rectangle {
         root.valid ? rules : root.invalid
     }
 
-    callback ready(rules: CampaignRules, id: string, completed: [GameLevel]) -> bool => {
+    private function ready(rules: CampaignRules, id: string, completed: [GameLevel]) -> bool {
         root.allowed = true;
         for edge in rules.requirements {
             if edge.level == id && Model.index-of(completed, "id", edge.prerequisite) < 0 {
@@ -67,7 +67,7 @@ component CampaignCatalog inherits Rectangle {
         root.allowed
     }
 
-    callback choices(rules: CampaignRules, completed: [GameLevel]) -> CampaignChoices => {
+    public function choices(rules: CampaignRules, completed: [GameLevel]) -> CampaignChoices {
         root.staging = [];
         root.pending = [];
         let branching = !Model.is-empty(rules.requirements);
@@ -84,13 +84,13 @@ component CampaignCatalog inherits Rectangle {
         choices
     }
 
-    callback first(rules: CampaignRules) -> GameLevel => {
+    public function first(rules: CampaignRules) -> GameLevel {
         let empty: [GameLevel] = [];
         let choices = root.choices(rules, empty);
         Model.at(choices.unlocked, 0, root.missing)
     }
 
-    callback decode(rules: CampaignRules, state: [string]) -> CampaignState => {
+    public function decode(rules: CampaignRules, state: [string]) -> CampaignState {
         root.staging = [];
         let version = Model.at(state, 0, "");
         let branching = !Model.is-empty(rules.requirements);
@@ -152,38 +152,38 @@ export component GameCampaign inherits Rectangle {
 
     codec := CampaignCatalog {}
 
-    callback entered(level: GameLevel, ticket: int);
-    callback level-cleared(level: GameLevel, ticket: int);
+    signal entered(level: GameLevel, ticket: int);
+    signal level-cleared(level: GameLevel, ticket: int);
 
-    pure function unlocked(id: string) -> bool {
+    public pure function unlocked(id: string) -> bool {
         Model.index-of(root.choices.unlocked, "id", id) >= 0
     }
 
-    pure function has-completed(id: string) -> bool {
+    public pure function has-completed(id: string) -> bool {
         Model.index-of(root.completed, "id", id) >= 0
     }
 
-    callback play(id: string) -> bool => {
+    public function play(id: string) -> bool {
         let accepted = root.unlocked(id);
         if accepted {
             root.index = Model.index-of(root.rules.levels, "id", id);
             root.cleared = false;
             root.ticket += 1;
-            root.entered(root.level, root.ticket);
+            root.entered.emit(root.level, root.ticket);
         }
         accepted
     }
 
-    callback initial-level(levels: [GameLevel], requirements: [GameLevelRequirement]) -> GameLevel => {
+    public function initial-level(levels: [GameLevel], requirements: [GameLevelRequirement]) -> GameLevel {
         codec.first(codec.prepare(levels, requirements))
     }
 
-    callback can-start() -> bool => {
+    public function can-start() -> bool {
         let level = root.initial-level(root.levels, root.requirements);
         level.id != ""
     }
 
-    callback start() -> bool => {
+    public function start() -> bool {
         let rules = codec.prepare(root.levels, root.requirements);
         let first = codec.first(rules);
         if first.id != "" {
@@ -195,9 +195,9 @@ export component GameCampaign inherits Rectangle {
         first.id != ""
     }
 
-    callback retry() -> bool => { root.play(root.level.id) }
+    public function retry() -> bool { root.play(root.level.id) }
 
-    callback complete(ticket: int) -> bool => {
+    public function complete(ticket: int) -> bool {
         let accepted = root.index >= 0 && ticket == root.ticket && !root.cleared;
         if accepted {
             if !root.has-completed(root.level.id) {
@@ -205,14 +205,14 @@ export component GameCampaign inherits Rectangle {
                 root.choices = codec.choices(root.rules, root.completed);
             }
             root.cleared = true;
-            root.level-cleared(root.level, ticket);
+            root.level-cleared.emit(root.level, ticket);
         }
         accepted
     }
 
-    callback advance() -> bool => { root.can-advance && root.play(root.next-level.id) }
+    public function advance() -> bool { root.can-advance && root.play(root.next-level.id) }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         root.save-entries = [];
         if root.index >= 0 {
             Model.append(root.save-entries, root.branching ? "xrack-campaign-3" : "xrack-campaign-2");
@@ -225,23 +225,23 @@ export component GameCampaign inherits Rectangle {
         state
     }
 
-    callback can-load-state(state: [string]) -> bool => {
+    public function can-load-state(state: [string]) -> bool {
         let decoded = codec.decode(codec.prepare(root.levels, root.requirements), state);
         decoded.valid
     }
 
-    callback saved-level(levels: [GameLevel], state: [string]) -> GameLevel => {
+    public function saved-level(levels: [GameLevel], state: [string]) -> GameLevel {
         root.saved-level-with-requirements(levels, root.requirements, state)
     }
 
-    callback saved-level-with-requirements(levels: [GameLevel], requirements: [GameLevelRequirement],
-                                           state: [string]) -> GameLevel => {
+    public function saved-level-with-requirements(levels: [GameLevel], requirements: [GameLevelRequirement],
+                                           state: [string]) -> GameLevel {
         let rules = codec.prepare(levels, requirements);
         let decoded = codec.decode(rules, state);
         Model.at(rules.levels, decoded.valid ? decoded.index : -1, root.missing)
     }
 
-    callback load-state(state: [string]) -> bool => {
+    public function load-state(state: [string]) -> bool {
         let rules = codec.prepare(root.levels, root.requirements);
         let decoded = codec.decode(rules, state);
         if decoded.valid {
@@ -251,7 +251,7 @@ export component GameCampaign inherits Rectangle {
             root.index = decoded.index;
             root.cleared = decoded.cleared;
             root.ticket += 1;
-            root.entered(root.level, root.ticket);
+            root.entered.emit(root.level, root.ticket);
         }
         decoded.valid
     }

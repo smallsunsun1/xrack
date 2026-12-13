@@ -1,4 +1,7 @@
-use crate::{ActivationKey, EditAction, Point, PointerStep, Size, UiDriver};
+use crate::{
+    ActivationKey, ApplicationState, EditAction, FixedText, Point, PointerStep, Rect, Size,
+    UiDriver, mobile,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::{
@@ -32,8 +35,45 @@ pub enum Key {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(remote = "ApplicationState", rename_all = "snake_case")]
+enum StateName {
+    Active,
+    Inactive,
+    Background,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
+    SetViewport {
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        safe_area: [f32; 4],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keyboard: Option<[f32; 4]>,
+    },
+    ShowKeyboard {
+        bounds: [f32; 4],
+    },
+    HideKeyboard {},
+    SubmitEditor {
+        accepted: bool,
+    },
+    SetApplicationState {
+        #[serde(with = "StateName")]
+        state: ApplicationState,
+    },
+    SystemBack {
+        handled: bool,
+    },
+    ExpectInView {
+        id: String,
+        #[serde(default)]
+        min_width: f32,
+        #[serde(default)]
+        min_height: f32,
+    },
     Click {
         id: String,
     },
@@ -150,6 +190,10 @@ pub fn value_json(value: &Value) -> Option<Json> {
     }
 }
 
+fn rectangle([x, y, width, height]: [f32; 4]) -> Rect {
+    Rect::new(x, y, width, height)
+}
+
 impl Scenario {
     pub fn parse(data: &str) -> Result<Self, String> {
         serde_json::from_str(data).map_err(|error| error.to_string())
@@ -178,6 +222,42 @@ impl Scenario {
         for (index, step) in self.steps.iter().enumerate() {
             let number = index + 1;
             match step {
+                Step::SetViewport {
+                    width,
+                    height,
+                    safe_area,
+                    keyboard,
+                } => {
+                    mobile::validate_geometry(
+                        Size::new(*width, *height),
+                        *safe_area,
+                        keyboard.map(rectangle),
+                    )
+                    .map_err(|message| format!("step {number}: {message}"))?;
+                }
+                Step::ShowKeyboard { bounds } => {
+                    mobile::validate_geometry(
+                        Size::new(self.viewport[0], self.viewport[1]),
+                        [0.0; 4],
+                        Some(rectangle(*bounds)),
+                    )
+                    .map_err(|message| format!("step {number}: {message}"))?;
+                }
+                Step::ExpectInView {
+                    id,
+                    min_width,
+                    min_height,
+                } => {
+                    if id.trim().is_empty()
+                        || [*min_width, *min_height]
+                            .into_iter()
+                            .any(|v| !v.is_finite() || v < 0.0)
+                    {
+                        return Err(format!(
+                            "step {number}: expect_in_view needs an id and nonnegative minimum dimensions"
+                        ));
+                    }
+                }
                 Step::AdvanceTicks { ticks: 0 } => {
                     return Err(format!(
                         "step {number}: advance_ticks requires a positive tick count"
@@ -292,9 +372,7 @@ impl Scenario {
             return Err(format!("failed to prepare the initial frame: {error}"));
         }
         for (index, action) in self.steps.iter().enumerate() {
-            let result = apply(
-                &mut ui, action, &read, viewport, &mut saves, &export, &restore,
-            );
+            let result = apply(&mut ui, action, &read, &mut saves, &export, &restore);
             if let Step::Checkpoint { name }
             | Step::RestoreCheckpoint { name }
             | Step::ExpectCheckpoint { name } = action
@@ -365,13 +443,101 @@ fn apply<C: Component>(
     ui: &mut UiDriver<C>,
     action: &Step,
     read: &impl Fn(&C, &str) -> Result<Json, String>,
-    viewport: Size,
     saves: &mut BTreeMap<String, Vec<String>>,
     export: &impl Fn(&mut C) -> Result<Vec<String>, String>,
     restore: &impl Fn(&[String]) -> Result<C, String>,
 ) -> Result<(), FailedStep> {
     let target_error = |error: crate::TargetError| error.to_string();
+    if ui
+        .application_state
+        .is_some_and(|s| s != ApplicationState::Active)
+        && matches!(
+            action,
+            Step::Click { .. }
+                | Step::Fill { .. }
+                | Step::Tab { .. }
+                | Step::Activate { .. }
+                | Step::SubmitEditor { .. }
+                | Step::KeyEvent { .. }
+                | Step::PointerEvent(_)
+                | Step::Scroll { .. }
+                | Step::Gamepad { .. }
+        )
+    {
+        return Err(
+            "cannot deliver user input while the application is inactive"
+                .to_owned()
+                .into(),
+        );
+    }
     match action {
+        Step::SetViewport {
+            width,
+            height,
+            safe_area,
+            keyboard,
+        } => {
+            ui.set_window_geometry(
+                Size::new(*width, *height),
+                *safe_area,
+                keyboard.map(rectangle),
+            )?;
+        }
+        Step::ShowKeyboard { bounds } => ui.set_keyboard(Some(rectangle(*bounds)))?,
+        Step::HideKeyboard {} => ui.set_keyboard(None)?,
+        Step::SubmitEditor { accepted } => compare(
+            "editor submission accepted".into(),
+            &Json::Bool(*accepted),
+            Json::Bool(ui.submit_editor()),
+        )?,
+        Step::SetApplicationState { state } => ui.set_application_state(*state),
+        Step::SystemBack { handled } => compare(
+            "system Back handled".into(),
+            &Json::Bool(*handled),
+            Json::Bool(ui.system_back()),
+        )?,
+        Step::ExpectInView {
+            id,
+            min_width,
+            min_height,
+        } => {
+            let target = ui.find_path(id).map_err(target_error)?;
+            let item = ui
+                .prepared_frame()
+                .item_at(&target)
+                .ok_or_else(|| format!("{id} has no prepared layout"))?
+                .layout;
+            let bounds = item.window_bounds(item.bounds);
+            let geometry = ui.window_geometry();
+            let [left, top, _, _] = geometry.content_insets;
+            let [width, height] = geometry.content_size();
+            let content = Rect::new(left as f32, top as f32, width as f32, height as f32);
+            let visible = item.visible_window_bounds(item.bounds).intersect(content);
+            let covered = ui.input.floating_keyboard().is_some_and(|keyboard| {
+                let cover = keyboard.intersect(bounds);
+                cover.width > 0.0 && cover.height > 0.0
+            });
+            const EPSILON: f32 = 0.01;
+            if !item.visible
+                || covered
+                || visible.width <= 0.0
+                || visible.height <= 0.0
+                || visible.width + EPSILON < bounds.width.max(*min_width)
+                || visible.height + EPSILON < bounds.height.max(*min_height)
+            {
+                let edges = |r: Rect| [r.x, r.y, r.width, r.height];
+                return Err(FailedStep {
+                    message: format!("{id} is hidden, clipped, keyboard-covered or too small"),
+                    expected: Some(
+                        serde_json::json!({"fully_visible":true,"min_width":min_width,"min_height":min_height}),
+                    ),
+                    actual: Some(serde_json::json!({
+                        "visible": item.visible, "bounds":edges(bounds), "clipped_bounds":edges(visible),
+                        "content":edges(content), "keyboard":geometry.keyboard,
+                    })),
+                });
+            }
+        }
         Step::Click { id } => ui.try_click(id).map_err(target_error)?,
         Step::Fill { id, text } => {
             ui.try_click(id).map_err(target_error)?;
@@ -482,7 +648,13 @@ fn apply<C: Component>(
                 .ok_or_else(|| format!("unknown checkpoint {name:?}"))?;
             let component =
                 restore(tokens).map_err(|message| format!("checkpoint {name:?}: {message}"))?;
-            *ui = UiDriver::headless(component, viewport);
+            *ui = UiDriver::with_window(
+                component,
+                FixedText,
+                ui.window_geometry(),
+                ui.input.floating_keyboard(),
+                ui.application_state,
+            );
         }
         Step::ExpectCheckpoint { name } => {
             let expected = saves

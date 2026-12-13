@@ -258,7 +258,7 @@ impl<'a> Generator<'a> {
                     let value = expression(self.operand(statement, 0)?)?;
                     statements.extend(quote!(let _ = #value;));
                 }
-                OperationKind::Invoke => {
+                OperationKind::Invoke | OperationKind::Emit => {
                     let call = self.callback_call(statement, statement.attr("name")?, context)?;
                     statements.extend(quote!(let _ = #call;));
                 }

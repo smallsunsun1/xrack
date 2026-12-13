@@ -69,12 +69,12 @@ export component FormationRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(1); }
     }
 
-    pure function pilot(id: string, x: float, z: float, tint: color) -> FormationPilot {
+    public pure function pilot(id: string, x: float, z: float, tint: color) -> FormationPilot {
         let position = Point3D.new(x, 0.16, z);
         FormationPilot { id: id, position: position, goal: position, tint: tint }
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             root.ready = crew.sync-roster([
                 SelectableUnit { id: "A", enabled: true }, SelectableUnit { id: "B", enabled: true },
@@ -85,18 +85,18 @@ export component FormationRelay inherits Window {
         }
     }
 
-    callback toggle-pair() => {
+    public function toggle-pair() {
         root.prepare();
         root.pair = !root.pair;
         crew.commit(root.pair ? ["A", "C"] : ["A", "B", "C", "D"]);
     }
-    callback toggle-grid() => { root.grid = !root.grid; }
-    callback toggle-barrier() => {
+    public function toggle-grid() { root.grid = !root.grid; }
+    public function toggle-barrier() {
         if root.barrier > 0 { Physics3D.remove(root.world, root.barrier); root.barrier = 0; }
         else { root.barrier = Physics3D.add-box(root.world, root.barrier-center, root.barrier-size, 0, 0.5, 0); }
     }
 
-    callback future-position(unit: FormationPilot) -> point3d => {
+    public function future-position(unit: FormationPilot) -> point3d {
         root.projected-origin = unit.position;
         if root.appending {
             for order in itinerary.orders {
@@ -106,7 +106,7 @@ export component FormationRelay inherits Window {
         root.projected-origin
     }
 
-    callback rally(east: bool) -> bool => {
+    public function rally(east: bool) -> bool {
         root.prepare();
         root.members = [];
         for selected in crew.selection {
@@ -133,14 +133,14 @@ export component FormationRelay inherits Window {
         issued
     }
 
-    pure function clears(position: point3d, velocity: vector3d, seconds: float) -> bool {
+    public pure function clears(position: point3d, velocity: vector3d, seconds: float) -> bool {
         let distance = Math.hypot(velocity.x, velocity.z) * seconds;
         let hit = root.barrier > 0 && distance > 0 ? Physics3D.shape-cast(root.world, position, root.zero,
             root.probe, velocity, distance, 1, 0, false) : root.miss;
         hit.body == 0
     }
 
-    pure function preferred(unit: FormationPilot, target: point3d, seconds: float) -> vector3d {
+    public pure function preferred(unit: FormationPilot, target: point3d, seconds: float) -> vector3d {
         let dx = target.x - unit.position.x;
         let dz = target.z - unit.position.z;
         let distance = Math.hypot(dx, dz);
@@ -148,7 +148,7 @@ export component FormationRelay inherits Window {
         distance < 0.0001 ? root.zero : Vector3D.new(dx / distance * speed, 0, dz / distance * speed)
     }
 
-    callback move-once() => {
+    public function move-once() {
         let seconds = 1.0 / 60;
         root.actors = [];
         for unit in root.pilots {
@@ -179,7 +179,7 @@ export component FormationRelay inherits Window {
         root.actors = [];
     }
 
-    callback advance(steps: int) => {
+    public function advance(steps: int) {
         for index in Math.clamp(steps, 0, 120) { if root.moving { root.move-once(); } }
     }
 
@@ -269,28 +269,28 @@ export component UnitOrdersProbe inherits Window {
         }
     }
 
-    pure function request(id: string, x: float) -> UnitMoveRequest {
+    public pure function request(id: string, x: float) -> UnitMoveRequest {
         UnitMoveRequest { unit: id, destination: Point3D.new(x, 0, 0) }
     }
 
-    callback roster(profile: int) -> bool => {
+    public function roster(profile: int) -> bool {
         itinerary.sync-roster(profile == 1 ? ["b", "a"] : profile == 2 ? ["b"]
             : profile == 3 ? ["a", "a"] : ["a", "b"])
     }
-    callback first-orders() -> bool => {
+    public function first-orders() -> bool {
         itinerary.issue([root.request("a", 1), root.request("b", 2)], UnitOrderMode::Replace)
     }
-    callback issue-a(x: float, append: bool) -> bool => {
+    public function issue-a(x: float, append: bool) -> bool {
         itinerary.issue([root.request("a", x)], append ? UnitOrderMode::Append : UnitOrderMode::Replace)
     }
-    callback together() -> bool => {
+    public function together() -> bool {
         itinerary.issue([root.request("a", 3), root.request("b", 4)], UnitOrderMode::AppendTogether)
     }
-    callback invalid-batch(duplicate: bool) -> bool => {
+    public function invalid-batch(duplicate: bool) -> bool {
         itinerary.issue([root.request("a", 4), root.request(duplicate ? "a" : "absent", 5)], UnitOrderMode::Replace)
     }
-    callback complete(id: string, ticket: int, arrived: bool) -> bool => { itinerary.complete(id, ticket, arrived) }
-    callback cancel(id: string) -> bool => { itinerary.cancel(id) }
+    public function complete(id: string, ticket: int, arrived: bool) -> bool { itinerary.complete(id, ticket, arrived) }
+    public function cancel(id: string) -> bool { itinerary.cancel(id) }
 }
 
 export component FormationProbe inherits Window {
@@ -315,17 +315,17 @@ export component FormationProbe inherits Window {
         allows(member, slot) => { root.rule == 0 || (root.rule == 1 ? member.id != "b" || slot.index == 1 : slot.index == 0) }
     }
 
-    callback assign(duplicate: bool) -> string => {
+    public function assign(duplicate: bool) -> string {
         let result = plan.plan(duplicate ? [root.a, root.a] : [root.a, root.b], root.origin, 0, FormationShape::Line, 2);
         match result { Planned => "planned", Invalid => "invalid", Blocked => "blocked" }
     }
 
-    callback reject-collapsed() -> bool => {
+    public function reject-collapsed() -> bool {
         plan.plan([root.a, root.b], Point3D.new(1e30, 0, 1e30), 0, FormationShape::Line, 2)
             == FormationResult::Invalid
     }
 
-    callback rotate-grid() -> bool => {
+    public function rotate-grid() -> bool {
         plan.plan([
             FormationMember { id: "a", position: Point3D.new(1, 0, -1), radius: 0.2 },
             FormationMember { id: "b", position: Point3D.new(1, 0, 1), radius: 0.2 },

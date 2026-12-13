@@ -879,7 +879,7 @@ fn drift_checkpoint_continues_in_a_fresh_aot_process() -> TestResult {
     let test_executable = std::env::current_exe()?;
     for phase in ["write", "read"] {
         let result = Command::new(&test_executable)
-            .args(["--exact", "drift_save_worker"])
+            .args(["--exact", "drift_yard_test::drift_save_worker"])
             .env("XRACK_DRIFT_SAVE_PATH", &path)
             .env("XRACK_DRIFT_SAVE_PHASE", phase)
             .output()?;

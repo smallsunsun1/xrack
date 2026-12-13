@@ -48,10 +48,10 @@ export component SentrySweep inherits Window {
         step(delta, elapsed, tick) => { root.advance(delta); }
     }
 
-    pure function map-cell(at: point2d) -> int {
+    public pure function map-cell(at: point2d) -> int {
         Tiles2D.cell-index(root.tiles, 11, 40px, 40px, at)
     }
-    callback start() => {
+    public function start() {
         Model.set(root.tiles, 38, 1);
         root.facing = Vector2D.new(1px, 0px);
         root.acquisitions = 0;
@@ -63,17 +63,17 @@ export component SentrySweep inherits Window {
         runner.destination = 40;
         sight.reset();
     }
-    callback set-gate(closed: bool) -> bool => {
+    public function set-gate(closed: bool) -> bool {
         let accepted = root.active && (!closed || (!runner.occupies-cell(38) && !guard.occupies-cell(38)));
         if accepted { Model.set(root.tiles, 38, closed ? 1 : 0); }
         accepted
     }
-    callback move-runner(cell: int) -> bool => {
+    public function move-runner(cell: int) -> bool {
         let accepted = root.active && !root.caught && !root.extracted && Model.at(root.tiles, cell, -1) == 0;
         if accepted { runner.destination = cell; }
         accepted
     }
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.active && !root.caught && !root.extracted && seconds > 0 && Math.is-finite(seconds) {
             runner.step(seconds);
             sight.step(seconds);

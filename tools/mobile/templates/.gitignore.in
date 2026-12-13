@@ -1,2 +1,7 @@
 /bazel-*
+/.xrack-tools/
 /rust-project.json
+*.mobileprovision
+*.p12
+*.jks
+*.keystore

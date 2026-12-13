@@ -38,7 +38,7 @@ export component DynamicNavigationGrid3D inherits NavigationGrid3D {
             root.probe-depth + root.headroom, root.rows * root.cell-size + 2 * root.radius) },
     ];
 
-    callback scan-bodies(mask: int) -> [GridBodyPose3D] => {
+    public function scan-bodies(mask: int) -> [GridBodyPose3D] {
         root.samples = [];
         // shape-overlap is sorted by handle. Identical poses on two different
         // bodies must remain distinguishable, including after a filter change.
@@ -54,7 +54,7 @@ export component DynamicNavigationGrid3D inherits NavigationGrid3D {
     }
 
     // Call once before preparing the crowd, even when all agents are waiting.
-    callback sync() -> bool => {
+    public function sync() -> bool {
         if root.configured() && Physics3D.timestep(root.world) > 0 && Math.is-finite(root.headroom + root.probe-depth) {
             let floor = root.scan-bodies(root.ground-mask);
             let walls = root.ground-mask == root.obstacle-mask ? floor : root.scan-bodies(root.obstacle-mask);
@@ -73,7 +73,7 @@ export component DynamicNavigationGrid3D inherits NavigationGrid3D {
 
     // The grid emits capsule centers. NavigationNavigator3D follows feet and
     // expects the actual starting pose as the first point of the route.
-    callback ground-route(from: point3d, to: point3d) -> NavigationRoute3D => {
+    public function ground-route(from: point3d, to: point3d) -> NavigationRoute3D {
         let empty: [NavigationPoint3D] = [];
         let turns = root.ready && Math.is-finite(from.y) ? root.plan(from, to) : empty;
         root.feet = [];
@@ -96,14 +96,14 @@ export component DynamicNavigationGrid3D inherits NavigationGrid3D {
 
     // A local avoidance turn may stray off the global path. Test its landing
     // and ground support as well as the horizontal capsule sweep.
-    callback allows-step(from: point3d, velocity: vector3d, seconds: float) -> bool => {
+    public function allows-step(from: point3d, velocity: vector3d, seconds: float) -> bool {
         let x = from.x + velocity.x * seconds;
         let z = from.z + velocity.z * seconds;
         let valid = root.ready && seconds > 0 && Math.is-finite(seconds) && velocity.y == 0
             && root.node-at(from.x, from.z) >= 0 && root.node-at(x, z) >= 0;
         valid && root.supported-step(from, x, z)
     }
-    callback supported-step(from: point3d, x: float, z: float) -> bool => {
+    public function supported-step(from: point3d, x: float, z: float) -> bool {
         let a = root.sample(from.x, from.z);
         let b = root.sample(x, z);
         a.valid && b.valid && Math.abs(a.position.y - b.position.y) <= root.max-rise

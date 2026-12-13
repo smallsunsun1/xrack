@@ -322,6 +322,9 @@ def XR_LogOp : XR_Op<"log", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "Fo
 def XR_EvaluateOp : XR_Op<"evaluate", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
   let arguments = (ins XR_Value:$input);
 }
+def XR_EmitOp : XR_Op<"emit", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
+  let arguments = (ins Variadic<XR_Value>:$args, StrAttr:$owner, StrAttr:$name);
+}
 def XR_InvokeOp : XR_Op<"invoke"> {
   let arguments = (ins Variadic<XR_Value>:$args, StrAttr:$owner, StrAttr:$name);
 }

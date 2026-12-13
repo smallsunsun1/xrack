@@ -22,10 +22,11 @@ xr_mobile_application(
     src = "app.rs",
     srcs = ["note.rs"],
     android_application_id = "dev.xrack.mobile_voice",
-    android_manifest = "AndroidManifest.xml",
+    capabilities = {
+        "microphone": "Show the live input level from your microphone.",
+    },
     display_name = "XRack Voice",
     ios_bundle_id = "dev.xrack.mobile-voice",
-    ios_infoplists = ["Info.plist"],
     ios_options = {"bundle_name": "VoiceDemo"},
     target_compatible_with = _VOICE_ENABLED,
     deps = [

@@ -81,11 +81,19 @@ type Read = Box<dyn Fn() -> bool>;
 #[doc(hidden)]
 #[derive(Default)]
 pub struct SceneMeshInputs {
+    transient: bool,
     reads: RefCell<BTreeMap<Stamp, Read>>,
     geometry_jobs: RefCell<Vec<Rc<GeometryRequest>>>,
 }
 
 impl SceneMeshInputs {
+    pub(crate) fn transient() -> Self {
+        Self {
+            transient: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn current(&self) -> bool {
         self.reads.borrow().values().all(|read| read())
             && self
@@ -119,6 +127,9 @@ impl SceneMeshInputs {
     }
 
     pub(crate) fn remember<T: 'static>(&self, model: &VecModel<T>) -> Stamp {
+        if self.transient {
+            return model.snapshot_stamp();
+        }
         let stamp = model.contents_stamp();
         self.reads
             .borrow_mut()

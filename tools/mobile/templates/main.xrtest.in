@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "component": "App",
+  "source": "main.xr",
+  "viewport": [390, 844],
+  "steps": [
+    { "type": "click", "id": "add" },
+    { "type": "set_viewport", "width": 690, "height": 272, "safe_area": [44, 0, 44, 21] },
+    { "type": "expect_in_view", "id": "add", "min_width": 44, "min_height": 44 },
+    { "type": "expect_in_view", "id": "reset", "min_width": 44, "min_height": 44 },
+    { "type": "expect_property", "name": "count", "value": 1 },
+    { "type": "click", "id": "reset" },
+    { "type": "expect_property", "name": "count", "value": 0 }
+  ]
+}

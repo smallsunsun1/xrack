@@ -25,11 +25,11 @@ export component CampaignProbe inherits Window {
         }
     }
 
-    callback start() -> bool => { flow.start() }
-    callback play(id: string) -> bool => { flow.play(id) }
-    callback retry() -> bool => { flow.retry() }
-    callback complete(ticket: int) -> bool => { flow.complete(ticket) }
-    callback advance() -> bool => { flow.advance() }
-    callback save() -> [string] => { flow.save-state() }
-    callback load(state: [string]) -> bool => { flow.load-state(state) }
+    public function start() -> bool { flow.start() }
+    public function play(id: string) -> bool { flow.play(id) }
+    public function retry() -> bool { flow.retry() }
+    public function complete(ticket: int) -> bool { flow.complete(ticket) }
+    public function advance() -> bool { flow.advance() }
+    public function save() -> [string] { flow.save-state() }
+    public function load(state: [string]) -> bool { flow.load-state(state) }
 }

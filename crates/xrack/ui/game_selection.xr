@@ -23,16 +23,16 @@ export component GameSelection inherits Rectangle {
 
     visible: false;
 
-    callback changed(ids: [string]);
+    signal changed(ids: [string]);
 
-    pure function selectable(id: string) -> bool {
+    public pure function selectable(id: string) -> bool {
         let unit = Model.at(root.roster, Model.index-of(root.roster, "id", id), root.no-unit);
         unit.enabled
     }
 
-    pure function contains(id: string) -> bool { Model.index-of(root.selected, "id", id) >= 0 }
+    public pure function contains(id: string) -> bool { Model.index-of(root.selected, "id", id) >= 0 }
 
-    callback publish(members: [SelectedUnit]) => {
+    public function publish(members: [SelectedUnit]) {
         let count = Model.count(root.selected);
         root.changed-selection = false;
         for row in count {
@@ -59,12 +59,12 @@ export component GameSelection inherits Rectangle {
             root.ids = root.string-draft;
             root.string-draft = [];
             root.delivering = true;
-            root.changed(root.ids);
+            root.changed.emit(root.ids);
             root.delivering = false;
         }
     }
 
-    callback commit(ids: [string]) -> bool => {
+    public function commit(ids: [string]) -> bool {
         let accepted = !root.delivering;
         if accepted {
             root.desired = [];
@@ -79,7 +79,7 @@ export component GameSelection inherits Rectangle {
         accepted
     }
 
-    callback prepare-roster(units: [SelectableUnit]) -> bool => {
+    public function prepare-roster(units: [SelectableUnit]) -> bool {
         root.roster-draft = [];
         root.valid-roster = true;
         for unit in units {
@@ -91,7 +91,7 @@ export component GameSelection inherits Rectangle {
         root.valid-roster
     }
 
-    callback prune-groups() => {
+    public function prune-groups() {
         for row in Model.count(root.groups) {
             let group = Model.at(root.groups, row, root.no-group);
             root.desired = [];
@@ -105,7 +105,7 @@ export component GameSelection inherits Rectangle {
         root.desired = [];
     }
 
-    callback sync-roster(units: [SelectableUnit]) -> bool => {
+    public function sync-roster(units: [SelectableUnit]) -> bool {
         let accepted = !root.delivering && root.prepare-roster(units);
         if accepted {
             root.roster = root.roster-draft;
@@ -116,7 +116,7 @@ export component GameSelection inherits Rectangle {
         accepted
     }
 
-    callback save-group(name: string) -> bool => {
+    public function save-group(name: string) -> bool {
         let accepted = !root.delivering && name != "";
         if accepted {
             let row = Model.index-of(root.groups, "name", name);
@@ -130,7 +130,7 @@ export component GameSelection inherits Rectangle {
         accepted
     }
 
-    callback recall-group(name: string) -> bool => {
+    public function recall-group(name: string) -> bool {
         let row = Model.index-of(root.groups, "name", name);
         let accepted = !root.delivering && row >= 0;
         if accepted {
@@ -140,7 +140,7 @@ export component GameSelection inherits Rectangle {
         accepted
     }
 
-    callback forget-group(name: string) -> bool => {
+    public function forget-group(name: string) -> bool {
         let row = Model.index-of(root.groups, "name", name);
         let accepted = !root.delivering && row >= 0;
         if accepted { Model.remove(root.groups, row); }

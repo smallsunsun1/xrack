@@ -208,6 +208,19 @@ impl<'a> Generator<'a> {
                     )
                 }
             })
+        } else if kind == PhysicsFunction::DriveBodies {
+            quote!({
+                let (__xr_world, __xr_bodies) = (#(#args),*);
+                let __xr_targets = __xr_bodies.snapshot().into_iter().map(|row| {
+                    ::xrack_runtime::PhysicsBodyDrive3D {
+                        body: row.body,
+                        kinematic: row.kinematic,
+                        position: row.position,
+                        orientation: row.orientation,
+                    }
+                }).collect::<::std::vec::Vec<_>>();
+                __xr_world.drive_bodies(&__xr_targets)
+            })
         } else if kind == PhysicsFunction::RestoreMotion {
             quote!({
                 let (__xr_world, __xr_bodies) = (#(#args),*);

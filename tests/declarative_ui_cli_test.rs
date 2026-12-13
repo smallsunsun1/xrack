@@ -47,6 +47,166 @@ fn json_and_xr_scenarios_replay_the_same_component() {
 }
 
 #[test]
+fn mobile_definition_replays_geometry_focus_back_and_lifecycle() {
+    let (compiler, scenario) = locations();
+    let result = run(&compiler, &scenario.with_file_name("tst_mobile.xr"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["completed_steps"], 53);
+    assert_eq!(report["backend"], "interpreter");
+}
+
+fn mobile_scenario(steps: Value, name: &str) -> Output {
+    let (compiler, original) = locations();
+    let scenario = serde_json::json!({
+        "version":1, "source": original.with_file_name("mobile.xr"),
+        "component":"MobileForm","viewport":[390,844],"steps":steps
+    });
+    let path = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap()).join(name);
+    fs::write(&path, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    run(&compiler, &path)
+}
+
+#[test]
+fn editor_actions_report_rejected_submissions_and_navigation() {
+    let result = mobile_scenario(
+        serde_json::json!([
+            {"type":"click","id":"open-form"},
+            {"type":"fill","id":"editor","text":"x"},
+            {"type":"submit_editor","accepted":false},
+            {"type":"expect_focus","id":"editor"},
+            {"type":"fill","id":"editor","text":"ready"},
+            {"type":"submit_editor","accepted":true},
+            {"type":"expect_focus","id":"detail"},
+            {"type":"submit_editor","accepted":true},
+            {"type":"expect_focus","id":"editor"}
+        ]),
+        "keyboard-actions.xrtest",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = mobile_scenario(
+        serde_json::json!([
+            {"type":"click","id":"open-form"},
+            {"type":"click","id":"editor"},
+            {"type":"submit_editor","accepted":true}
+        ]),
+        "keyboard-rejection.xrtest",
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("editor submission accepted"));
+}
+
+#[test]
+fn floating_keyboard_cannot_hide_a_control_from_the_test_report() {
+    let result = mobile_scenario(
+        serde_json::json!([
+            {"type":"click", "id":"open-form"},
+            {"type":"show_keyboard","bounds":[244,700,146,144]},
+            {"type":"expect_property","name":"usable-height","value":844},
+            {"type":"expect_in_view","id":"save","min_height":44}
+        ]),
+        "covered.xrtest",
+    );
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["failure"]["step"], 4);
+    assert_eq!(report["failure"]["actual"]["keyboard"][0], 244.0);
+    assert_eq!(report["failure"]["actual"]["bounds"][2], 132.0);
+    let result = mobile_scenario(
+        serde_json::json!([
+            {"type":"click","id":"open-form"},
+            {"type":"show_keyboard","bounds":[244,700,146,144]},
+            {"type":"click","id":"save"}
+        ]),
+        "keyboard-hit.xrtest",
+    );
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["failure"]["step"], 3);
+}
+
+#[test]
+fn inactive_scenes_reject_input_and_unknown_keyboard_fields_are_not_ignored() {
+    let result = mobile_scenario(
+        serde_json::json!([
+            {"type":"set_application_state", "state":"inactive"},
+            {"type":"system_back", "handled": false},
+            {"type":"click", "id":"open-form"}
+        ]),
+        "inactive.xrtest",
+    );
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["failure"]["step"], 3);
+    assert!(
+        report["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("inactive")
+    );
+    let result = mobile_scenario(
+        serde_json::json!([
+            {"type":"hide_keyboard", "bounds":[1,2,3,4]}
+        ]),
+        "bad-keyboard.xrtest",
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("bounds"));
+}
+
+#[test]
+fn focus_loss_cancels_touch_and_allows_reusing_the_contact() {
+    let (compiler, original) = locations();
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    scenario["source"] = serde_json::json!(original.with_file_name("counter.xr"));
+    scenario["steps"] = serde_json::json!([
+        {"type":"set_application_state","state":"active"},
+        {"type":"pointer_event","contact":3,"device":"touch","phase":"down","at":[200,20]},
+        {"type":"set_application_state","state":"inactive"},
+        {"type":"set_application_state","state":"background"},
+        {"type":"expect_property","name":"pointer-code","value":14},
+        {"type":"set_application_state","state":"active"},
+        {"type":"pointer_event","contact":3,"device":"touch","phase":"down","at":[200,20]},
+        {"type":"pointer_event","contact":3,"device":"touch","phase":"up","at":[200,20]},
+        {"type":"expect_property","name":"pointer-code","value":1413}
+    ]);
+    let path = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap()).join("cancel-touch.xrtest");
+    fs::write(&path, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    let result = run(&compiler, &path);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn invalid_mobile_metrics_fail_before_any_actions_run() {
+    for action in [
+        serde_json::json!({"type":"set_viewport","width":0,"height":600}),
+        serde_json::json!({"type":"set_viewport","width":320,"height":600,"safe_area":[0,-1,0,0]}),
+        serde_json::json!({"type":"show_keyboard","bounds":[0,20,120,0]}),
+        serde_json::json!({"type":"expect_in_view","id":"save","min_height":-1}),
+    ] {
+        let result = mobile_scenario(
+            serde_json::json!([{"type":"click","id":"missing"}, action]),
+            "invalid-geometry.xrtest",
+        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("step 2"));
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
 fn failed_assertions_return_nonzero_and_keep_the_failure_context() {
     let (compiler, original) = locations();
     let mut scenario: Value = serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();

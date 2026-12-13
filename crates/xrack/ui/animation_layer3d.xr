@@ -1,0 +1,48 @@
+import { AnimationPoseLayer3D } from "animation_blend3d.xr";
+import { ActionBlend } from "animation_action.xr";
+
+export struct MaskedLayer3D {
+    clip: string, time: float, weight: float, mode: string, root-node: string,
+}
+
+// Bind the unmasked pose once. Additional actions chain through previous.
+// Missing clips and invalid masks preserve the underlying pose.
+export component AnimationLayer3D inherits Object {
+    in property <string> source;
+    in property <meshasset3d> asset;
+    in property <[AnimationPoseLayer3D]> base;
+    in property <[MaskedLayer3D]> previous;
+    in property <string> clip-name;
+    in property <string> root-node;
+    in property <ActionBlend> mode: ActionBlend::Override;
+    in property <float> phase;
+    in property <float> weight;
+
+    private property <meshnode3d> mask <- root.source != ""
+        ? Scene3D.mesh-node(root.source,root.root-node) : Scene3D.mesh-node(root.asset,root.root-node);
+    out property <float> duration <- root.clip-name == "" ? 0 : root.source != ""
+        ? Scene3D.mesh-animation-duration(root.source,root.clip-name)
+        : Scene3D.mesh-animation-duration(root.asset,root.clip-name);
+    out property <bool> available <- root.duration > 0 && root.root-node != "" && root.mask.valid
+        && Model.count(root.base) + Model.count(root.previous) < 16;
+    out property <bool> applied <- root.available && root.phase >= 0 && root.phase <= 1
+        && root.weight > 0 && root.weight <= 1;
+    out property <[MaskedLayer3D]> layers <- root.compose();
+
+    private pure function compose() -> [MaskedLayer3D] {
+        let mut result: [MaskedLayer3D] = [];
+        for layer in root.base {
+            Model.append(result, MaskedLayer3D { clip: layer.clip, time: layer.time,
+                weight: layer.weight, mode: layer.mode, root-node: "" });
+        }
+        for layer in root.previous { Model.append(result, layer); }
+        if root.applied {
+            let mode = match root.mode {
+                Override => "override", Additive => "additive", Blend => "blend"
+            };
+            Model.append(result, MaskedLayer3D { clip: root.clip-name, time: root.duration * root.phase,
+                weight: root.weight, root-node: root.root-node, mode: mode });
+        }
+        result
+    }
+}

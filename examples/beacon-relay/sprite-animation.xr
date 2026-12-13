@@ -21,24 +21,18 @@ export component SpriteAnimationProbe inherits Window {
     out property <bool> markers-truncated <- sprite.markers-truncated;
     private property <[SpriteMarker2D]> empty-markers;
 
-    callback advance(float);
-    advance(seconds) => { sprite.advance(seconds); }
+    public function advance(seconds: float) { sprite.advance(seconds); }
 
-    callback play(string);
-    play(name) => { root.accepted = sprite.play(name); }
+    public function play(name: string) { root.accepted = sprite.play(name); }
 
-    callback pause();
-    pause() => { sprite.pause(); }
+    public function pause() { sprite.pause(); }
 
-    callback resume();
-    resume() => { sprite.resume(); }
+    public function resume() { sprite.resume(); }
 
-    callback stop();
-    stop() => { sprite.stop(); }
+    public function stop() { sprite.stop(); }
 
-    callback seek(float);
-    seek(seconds) => { sprite.seek(seconds); }
-    callback clear-events() => { root.events = []; }
+    public function seek(seconds: float) { sprite.seek(seconds); }
+    public function clear-events() { root.events = []; }
 
     sprite := AnimatedSprite2D {
         x: 16px; y: 8px; width: 64px; height: 64px;

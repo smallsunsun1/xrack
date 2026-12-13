@@ -1,0 +1,222 @@
+import { AnimationMarkerBatch, TimelineMarker } from "animation_timeline.xr";
+
+// Tangents are rates in value units per second. Each key owns its outgoing interval.
+export enum TrackCurve { Hold, Linear, Smooth, Cubic }
+export struct CurveKey { time: float, value: float, curve: TrackCurve, incoming: float, outgoing: float }
+export struct AnimationCue { time: float, name: string }
+export enum TrackBlend { Override, Additive, Multiply }
+export struct FloatLayer { name: string, value: float, mode: TrackBlend, weight: float, enabled: bool }
+
+export component AnimationTimeline inherits Rectangle {
+    visible: false;
+    in property <float> duration: 1;
+    in property <float> rate: 1;
+    in property <bool> looping: false;
+    in property <[AnimationCue]> cues;
+    out property <bool> valid <- root.duration > 0 && Math.is-finite(root.duration) && Math.is-finite(root.rate);
+    out property <float> time <- root.valid ? Math.clamp(root.cursor, 0, root.duration) : 0;
+    out property <float> progress <- root.valid ? root.time / root.duration : 0;
+    out property <bool> markers-truncated;
+    signal cue-reached(name: string, reverse: bool);
+    signal finished(reverse: bool);
+    private property <float> cursor;
+    private property <float> compensation;
+    private property <float> origin;
+    private property <float> travel;
+    private property <float> previous-duration;
+    private property <bool> was-looping;
+    private function restart(position: float) {
+        root.origin = position;
+        root.travel = 0;
+        root.compensation = 0;
+        root.previous-duration = root.duration;
+        root.was-looping = root.looping;
+    }
+    private property <bool> delivering;
+    private property <bool> cancelled;
+    private property <AnimationCue> missing;
+    batch := AnimationMarkerBatch {
+        marker-count <- Model.count(root.cues);
+        marker-at(index) => {
+            let cue = Model.at(root.cues, index, root.missing);
+            TimelineMarker { clip: "", name: cue.name, position: cue.time }
+        }
+    }
+
+    public function seek(seconds: float) -> bool {
+        if !root.valid || !Math.is-finite(seconds) { return false; }
+        root.cancelled = true;
+        root.markers-truncated = false;
+        root.cursor = Math.clamp(seconds, 0, root.duration);
+        root.restart(root.cursor);
+        true
+    }
+
+    public function advance(seconds: float) -> bool {
+        let delta = seconds * root.rate;
+        if root.delivering || !root.valid || !Math.is-finite(delta) { return false; }
+        if delta == 0 { return true; }
+        let start = root.time;
+        let span = root.duration;
+        // Sum signed travel from a fixed origin. Accumulating directly into
+        // the cursor can leave a tiny positive remainder on the last reverse
+        // tick. Rebase at direction changes and at least once per lap.
+        if root.previous-duration != span || root.was-looping != root.looping
+            || (root.travel < 0) != (delta < 0) || Math.abs(delta) >= span
+            || !Math.is-finite(root.travel + delta) {
+            root.restart(start);
+        }
+        let adjusted = delta - root.compensation;
+        let total = root.travel + adjusted;
+        if !Math.is-finite(total) { return false; }
+        let next = batch.advance-position(root.origin, span, total, root.looping);
+        root.compensation = (total - root.travel) - adjusted;
+        root.travel = total;
+        if Math.abs(total) >= span || (!root.looping && (next == span || next == 0)) {
+            root.restart(next);
+        }
+        let ended = !root.looping && start != next && (next == span || next == 0);
+        batch.begin();
+        if Model.count(root.cues) > 0 { batch.collect("", start, next, span, delta, root.looping); }
+        root.markers-truncated = batch.overflow;
+        root.cursor = next;
+        root.cancelled = false;
+        root.delivering = true;
+        for cue in batch.take() {
+            if !root.cancelled { root.cue-reached.emit(cue.name, delta < 0); }
+        }
+        if ended && !root.cancelled { root.finished.emit(delta < 0); }
+        root.delivering = false;
+        true
+    }
+}
+
+struct CurveSample { index: int, value: float, valid: bool }
+
+export component FloatTrack inherits Object {
+    in property <[CurveKey]> keys;
+    in property <float> time;
+    in property <float> fallback;
+    out property <float> duration <- Math.max(0, root.end-time);
+    out property <bool> valid <- root.current.valid;
+    out property <int> key-index <- root.current.index;
+    out property <float> value <- root.current.value;
+    private property <CurveKey> empty;
+    private property <float> end-time <- root.duration-of(root.keys);
+    private property <CurveSample> current <- root.evaluate(root.time);
+    private property <CurveSample> missing <- CurveSample {
+        index: -1, value: Math.is-finite(root.fallback) ? root.fallback : 0, valid: false,
+    };
+
+    // Return -1 for an invalid table. Clip libraries use the same checks as live tracks.
+    public pure function duration-of(keys: [CurveKey]) -> float {
+        let mut last = -1.0;
+        for key in keys {
+            if !Math.is-finite(key.time) || key.time < 0 || key.time <= last
+                || !Math.is-finite(key.value) || !Math.is-finite(key.incoming) || !Math.is-finite(key.outgoing) {
+                return -1.0;
+            }
+            last = key.time;
+        }
+        last
+    }
+
+    private pure function key(index: int) -> CurveKey {
+        Model.at(root.keys, index, root.empty)
+    }
+
+    private pure function interpolate(a: CurveKey, b: CurveKey, seconds: float) -> float {
+        let span = b.time - a.time;
+        let t = (seconds - a.time) / span;
+        let s = 1 - t;
+        let middle = t * t * (3 - 2 * t);
+        let smooth = a.value * (1 - middle) + b.value * middle;
+        match a.curve {
+            Hold => a.value,
+            Linear => a.value * s + b.value * t,
+            Smooth => smooth,
+            Cubic => smooth + span * t * s * (s * a.outgoing - t * b.incoming),
+        }
+    }
+
+    // A track can start late or finish before its clock. Hold the nearest
+    // endpoint outside the authored interval. A single key is a constant.
+    private pure function evaluate(seconds: float) -> CurveSample {
+        if root.end-time < 0 || !Math.is-finite(seconds) { return root.missing; }
+        let mut left = 0;
+        let mut right = Model.count(root.keys);
+        for pass in 63 {
+            if right - left <= 1 { break; }
+            let middle = left + (right - left) / 2;
+            let probe = root.key(middle);
+            if probe.time <= seconds { left = middle; }
+            else { right = middle; }
+        }
+        let a = root.key(left);
+        let result = seconds <= a.time || seconds >= root.end-time
+            ? a.value : root.interpolate(a, root.key(right), seconds);
+        Math.is-finite(result) ? CurveSample { index: left, value: result, valid: true } : root.missing
+    }
+
+    public pure function sample(seconds: float) -> float {
+        let point = root.evaluate(seconds);
+        point.value
+    }
+}
+
+struct MixResult { value: float, valid: bool, count: int }
+
+// The table is ordered. A disabled or zero-weight layer is transparent.
+export component FloatMixer inherits Object {
+    in property <float> base;
+    in property <[FloatLayer]> layers;
+    out property <float> value <- root.output.value;
+    out property <bool> valid <- root.output.valid;
+    out property <int> active-layers <- root.output.count;
+    private property <MixResult> output <- root.mix();
+    private property <MixResult> invalid <- MixResult {
+        value: Math.is-finite(root.base) ? root.base : 0, valid: false, count: 0,
+    };
+
+    private pure function mix() -> MixResult {
+        if !Math.is-finite(root.base) { return root.invalid; }
+        let mut total = root.base;
+        let mut count = 0;
+        for layer in root.layers {
+            if !layer.enabled || layer.weight == 0 { continue; }
+            let w = layer.weight;
+            if !Math.is-finite(w) || w < 0 || w > 1 || !Math.is-finite(layer.value) { return root.invalid; }
+            total = match layer.mode {
+                Override => total * (1 - w) + layer.value * w,
+                Additive => total + layer.value * w,
+                Multiply => total * (1 - w + layer.value * w),
+            };
+            if !Math.is-finite(total) { return root.invalid; }
+            count += 1;
+        }
+        MixResult { value: total, valid: true, count: count }
+    }
+}
+
+// Bind progress to a track, a mixer or an application expression. Numeric
+// motion can overshoot, while color and quaternion blends stay in [0, 1].
+export component PropertyTween inherits Object {
+    in property <float> progress;
+    private property <float> t <- Math.is-finite(root.progress) ? root.progress : 0;
+
+    public pure function number(a: float, b: float) -> float { a * (1 - root.t) + b * root.t }
+    public pure function distance(a: length, b: length) -> length { a * (1 - root.t) + b * root.t }
+    public pure function position2d(a: point2d, b: point2d) -> point2d {
+        Point2D.new(root.distance(a.x, b.x), root.distance(a.y, b.y))
+    }
+    public pure function position3d(a: point3d, b: point3d) -> point3d {
+        Point3D.new(root.number(a.x, b.x), root.number(a.y, b.y), root.number(a.z, b.z))
+    }
+    public pure function direction3d(a: vector3d, b: vector3d) -> vector3d {
+        Vector3D.new(root.number(a.x, b.x), root.number(a.y, b.y), root.number(a.z, b.z))
+    }
+    public pure function tint(a: color, b: color) -> color { Colors.mix(a, b, Math.clamp(root.t, 0, 1)) }
+    public pure function orientation(a: quaternion3d, b: quaternion3d) -> quaternion3d {
+        Quaternion3D.slerp(a, b, Math.clamp(root.t, 0, 1))
+    }
+}

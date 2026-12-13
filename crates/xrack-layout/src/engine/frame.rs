@@ -121,6 +121,7 @@ pub enum FramePreparation {
 /// bindings resolve through weak references to component state.
 #[derive(Clone)]
 pub struct PreparedFrame {
+    pub(crate) source_generation: u64,
     scene: Rc<Node>,
     layout: Rc<LayoutNode>,
     viewport: Size,
@@ -660,6 +661,7 @@ impl FrameCache {
                 (scene, self.uses_base_scene)
             };
         PreparedFrame {
+            source_generation: 0,
             scene,
             layout,
             viewport,

@@ -31,14 +31,10 @@ export component TileCharacterProbe inherits Window {
          1,  1,  1,  1,  1,  1,
     ];
 
-    callback place(point2d);
-    place(point) => { actor.teleport(point); }
-    callback sample(float, float, bool);
-    sample(seconds, move, jump) => { actor.step(seconds, move, jump); }
-    callback set-tile(int, int);
-    set-tile(cell, tile) => { Model.set(root.level, cell, tile); }
-    callback drop();
-    drop() => { root.drop-accepted = actor.drop-through(); }
+    public function place(point: point2d) { actor.teleport(point); }
+    public function sample(seconds: float, move: float, jump: bool) { actor.step(seconds, move, jump); }
+    public function set-tile(cell: int, tile: int) { Model.set(root.level, cell, tile); }
+    public function drop() { root.drop-accepted = actor.drop-through(); }
 
     actor := TileCharacter2D {
         position: Point2D.new(30px, 75px);

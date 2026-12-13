@@ -31,7 +31,7 @@ export component Leg3D inherits Node3D {
     in property <TwoBonePose3D> pose;
     in property <color> tone;
 
-    pure function middle(a: point3d, b: point3d) -> point3d {
+    public pure function middle(a: point3d, b: point3d) -> point3d {
         Point3D.new((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
     }
 
@@ -108,13 +108,13 @@ export component BipedGaitRelay inherits Window {
         upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
     }
 
-    pure function label(state: FootPlantState) -> string {
+    public pure function label(state: FootPlantState) -> string {
         match state {
             Swing => "Swing", Seeking => "Seeking", Planted => "Planted", Lost => "Lost",
         }
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         Physics3D.clear(planar-world.physics-world);
         Physics3D.clear(root.world);
         let ground2 = planar-world.add-box(Point2D.new(235px, 10px), Vector2D.new(470px, 20px), 0, 0.6, 0);
@@ -131,13 +131,13 @@ export component BipedGaitRelay inherits Window {
         root.ready
     }
 
-    callback stop() => {
+    public function stop() {
         root.running = false;
         planar.settle();
         spatial.settle();
     }
 
-    callback advance() -> bool => {
+    public function advance() -> bool {
         let sign = root.backwards ? -1 : 1;
         let next = Math.clamp(root.actor-x + sign * root.distance-per-tick, 0.65, 4.05);
         let travel = Math.abs(next - root.actor-x);

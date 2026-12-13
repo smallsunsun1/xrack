@@ -39,7 +39,7 @@ export component TileStageNavigator3D inherits Rectangle {
         reach-height <- root.reach-height;
     }
 
-    callback start(feet: point3d) -> bool => {
+    public function start(feet: point3d) -> bool {
         root.explicit-plan = false;
         let level = root.level;
         let count = Model.count(level.cells);
@@ -53,14 +53,14 @@ export component TileStageNavigator3D inherits Rectangle {
         root.follow-segment(feet, route)
     }
 
-    callback follow-plan(feet: point3d, route: [int]) -> bool => {
+    public function follow-plan(feet: point3d, route: [int]) -> bool {
         let cell = root.cell-at(feet);
         let valid = cell >= 0 && Model.at(route, 0, -1) == cell;
         root.explicit-plan = valid;
         root.follow-segment(feet, valid ? route : root.no-route)
     }
 
-    callback follow-segment(feet: point3d, route: [int]) -> bool => {
+    public function follow-segment(feet: point3d, route: [int]) -> bool {
         let found = !Model.is-empty(route);
         root.points = [];
         if found {
@@ -88,7 +88,7 @@ export component TileStageNavigator3D inherits Rectangle {
         accepted
     }
 
-    callback ground-steer(feet: point3d, seconds: float) -> vector3d => {
+    public function ground-steer(feet: point3d, seconds: float) -> vector3d {
         if !root.explicit-plan && (root.state == TileStageTravelState3D::Walking || root.state == TileStageTravelState3D::Unreachable)
             && (root.planned-revision != root.revision || root.planned-cost-revision != root.cost-revision
                 || root.planned-destination != root.destination || root.planned-enter-destination != root.enter-destination) {
@@ -97,14 +97,14 @@ export component TileStageNavigator3D inherits Rectangle {
         root.state == TileStageTravelState3D::Walking ? follower.ground-steer(feet, seconds) : root.stationary
     }
 
-    callback observe-ground(feet: point3d) => {
+    public function observe-ground(feet: point3d) {
         if root.state == TileStageTravelState3D::Walking {
             follower.observe-ground(feet);
             if follower.arrived { root.state = TileStageTravelState3D::Arrived; }
         }
     }
 
-    callback stop() => {
+    public function stop() {
         follower.stop();
         root.explicit-plan = false;
         root.route = [];

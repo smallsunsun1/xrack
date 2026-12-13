@@ -1,4 +1,4 @@
-import { NavigationLink3D, NavigationPoint3D, PatrolAgent3D, PatrolState3D, SightState3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationLink3D, NavigationPoint3D, PatrolAgent3D, SightState3D } from "../../crates/xrack/ui/game3d.xr";
 
 export component PatrolProbe inherits Window {
     in property <bool> alarm: false;
@@ -37,8 +37,8 @@ export component PatrolProbe inherits Window {
         }
     }
 
-    callback start(node: int) -> bool => { guard.start(node) }
-    callback investigate() -> bool => { guard.investigate(root.reported-position) }
-    callback advance(seconds: float) => { guard.step(seconds); }
-    callback stop() => { guard.stop(); }
+    public function start(node: int) -> bool { guard.start(node) }
+    public function investigate() -> bool { guard.investigate(root.reported-position) }
+    public function advance(seconds: float) { guard.step(seconds); }
+    public function stop() { guard.stop(); }
 }

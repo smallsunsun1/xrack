@@ -8,6 +8,8 @@ function previewTemplate(id, label, description, example = 'relay-outpost', modu
     };
 }
 
+const relayAssets = ['../beacon-relay/courier.gltf', '../beacon-relay/runner-atlas.png', '../puzzle3d/models/animated-panel.glb', 'assets/motion-courier.gltf'];
+
 const templates = [
     {
         id: 'switchyard',
@@ -20,6 +22,15 @@ const templates = [
     },
     previewTemplate('lane-shift', 'Lane Shift', 'Live Preview · dynamic navigation and crowd steering'),
     previewTemplate('switchline', 'Switchline', 'Live Preview · coordinated rail traffic and overpasses'),
+    previewTemplate('orbit-yard', 'Orbit Yard', 'Live Preview · a cargo crane with parent and child entities', 'beacon-relay'),
+    previewTemplate('pocket-port', 'Pocket Port', 'World Inspector · carry a battery across rooms in 2D and 3D', 'beacon-relay', ['courier.gltf', 'port-kit.xr']),
+    previewTemplate('prism-stage', 'Prism Stage', 'Clip Sequencer · time two dancers with a reusable move library', 'beacon-relay', ['courier.gltf', 'amber-fox.gltf', 'dance-library.xr']),
+    previewTemplate('sky-rings', 'Sky Rings', 'Curve Editor · fly a courier through three sky rings', 'beacon-relay', ['courier.gltf']),
+    previewTemplate('crane-loop', 'Crane Loop', 'IK Timeline · time a pickup with paired 2D and 3D arms', 'relay-outpost', ['ik-arm.gltf']),
+    previewTemplate('animation-relay', 'Animation Relay', 'Animation Graph · one state machine drives a sprite and a 3D model', 'relay-outpost', relayAssets.map(asset => path.basename(asset))),
+    previewTemplate('pose-echo', 'Pose Echo', 'Live Preview · transfer moves to another skeleton and repeat the pattern', 'beacon-relay', ['courier.gltf', 'amber-fox.gltf']),
+    previewTemplate('step-deck', 'Step Deck', 'Live Preview · solve a landing puzzle with 2D and 3D foot IK', 'beacon-relay', ['courier.gltf', 'runner-rig.xr']),
+    previewTemplate('twin-run', 'Twin Run', 'Live Preview · a 2D runner and a skinned 3D courier with root motion', 'beacon-relay', ['courier.gltf', 'runner-rig.xr']),
     previewTemplate('prism-link', 'Prism Link', 'Live Preview · reusable 2D and 3D pieces', 'beacon-relay', ['prism-pieces.xr']),
     previewTemplate('passing-bay', 'Passing Bay', 'Live Preview · tile reservations and rerouting', 'beacon-relay'),
 ];
@@ -30,8 +41,13 @@ async function readTemplate(template, file) {
     } catch (error) {
         // An unpackaged development host runs directly from the source tree.
         if (!template.example || error.code !== 'ENOENT') throw error;
-        const source = path.resolve(__dirname, '../../../examples', template.example, file);
-        return (await fs.readFile(source, 'utf8')).replaceAll('../../crates/xrack/ui/', 'xrack/ui/');
+        const assets = template.id === 'animation-relay' ? relayAssets : template.id === 'crane-loop' ? ['assets/ik-arm.gltf'] : [];
+        const asset = assets.find(source => path.basename(source) === file);
+        const source = path.resolve(__dirname, '../../../examples', template.example, asset ?? file);
+        if (asset) return fs.readFile(source);
+        let contents = (await fs.readFile(source, 'utf8')).replaceAll('../../crates/xrack/ui/', 'xrack/ui/');
+        for (const input of assets) contents = contents.replaceAll(input, path.basename(input));
+        return contents;
     }
 }
 

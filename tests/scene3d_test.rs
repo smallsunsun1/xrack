@@ -9179,7 +9179,6 @@ fn authored_morph_surface_updates_sampling_coverage_and_binormals_in_both_backen
 
     // Keep nonzero weights on both frames so the motion pass reads two wide tables.
     let mut app = weak.upgrade().ok_or("missing surface morph demo")?;
-    let mut dynamic = dynamic.clone();
     app.set_wireframe(false);
     app.set_debug("none".into());
     dynamic.set("wireframe", Value::Bool(false))?;
@@ -9337,7 +9336,6 @@ fn prepared_scene_models_supply_instanced_particles_and_keep_posed_surface_data(
 
     let mut app = weak.upgrade().ok_or("missing scene particle demo")?;
     app.set_prototype(Arc::default());
-    let mut dynamic = dynamic.clone();
     dynamic.set("prototype", Value::SceneObjects(Arc::default()))?;
     for node in [app.render(), dynamic.render()] {
         let view = node
@@ -9387,7 +9385,7 @@ fn multiple_particle_instance_models_share_one_stream_in_both_backends() -> Test
         Ok(emitters)
     }
     let verify_binding = |expected| -> TestResult {
-        let mut app = weak.upgrade().ok_or("missing particle instance demo")?;
+        let app = weak.upgrade().ok_or("missing particle instance demo")?;
         let mut node = app.render();
         assert_eq!(
             emitters(&node)?[0]
@@ -29030,7 +29028,7 @@ fn motion_vectors_track_gltf_skin_and_morph_poses() -> TestResult {
     };
 
     let mut skinned = SkinnedScene::new();
-    let mut dynamic_skin = program.create("SkinnedScene")?;
+    let dynamic_skin = program.create("SkinnedScene")?;
     let rest = draw(
         1,
         skinned.render(),
@@ -29050,7 +29048,7 @@ fn motion_vectors_track_gltf_skin_and_morph_poses() -> TestResult {
     assert!(rest != posed);
 
     let mut morph = MorphScene::new();
-    let mut dynamic_morph = program.create("MorphScene")?;
+    let dynamic_morph = program.create("MorphScene")?;
     morph.set_clip("Morph".into());
     dynamic_morph.set("clip", Value::String("Morph".into()))?;
     let rest = draw(
@@ -29077,7 +29075,7 @@ fn motion_vectors_track_gltf_skin_and_morph_poses() -> TestResult {
     let (program, _) =
         xrack_interpreter::Program::from_module_with_file_resources(&preview.module, LOD, None)?;
     let mut combined = lod_ui::LodDemo::new();
-    let mut dynamic = program.create("LodDemo")?;
+    let dynamic = program.create("LodDemo")?;
     combined.set_automatic(true);
     combined.set_deformation(true);
     dynamic.set("automatic", Value::Bool(true))?;
@@ -29134,7 +29132,7 @@ fn motion_vectors_track_gltf_skin_and_morph_poses() -> TestResult {
     let (program, _) =
         xrack_interpreter::Program::from_module_with_file_resources(&preview.module, GLASS, None)?;
     let mut glass = transmission_ui::TransmissionDemo::new();
-    let mut dynamic = program.create("TransmissionDemo")?;
+    let dynamic = program.create("TransmissionDemo")?;
     glass.set_overlay(true);
     glass.set_optical_overlay(true);
     dynamic.set("overlay", Value::Bool(true))?;

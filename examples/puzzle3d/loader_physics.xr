@@ -157,8 +157,7 @@ export component KinematicPivotDemo inherits Window {
             + "   ·   X " + Math.round(root.arm-position.x * 100) / 100.0
             + "   ·   Z " + Math.round(root.arm-position.z * 100) / 100.0;
     }
-    callback advance();
-    advance => { Physics3D.step(root.world); }
+    public function advance() { Physics3D.step(root.world); }
     mode-button := Button {
         x: 12px; y: 246px; width: 130px; height: 32px;
         text <- root.take-control ? "Release arm" : "Take control";

@@ -30,15 +30,14 @@ export component AuthoredPhysicsDemo inherits Window {
     out property <point3d> position-before-step;
     out property <point3d> smoothed-position <- Physics3D.interpolated-position(root.world, root.ball);
 
-    pure function body(id: string, kind: string, center: point3d, shape: string, size: vector3d) -> AuthoredBody {
+    public pure function body(id: string, kind: string, center: point3d, shape: string, size: vector3d) -> AuthoredBody {
         AuthoredBody {
             id: id, body-kind: kind, position: center,
             shapes: [AuthoredCollider { shape: shape, size: size }],
         }
     }
 
-    callback commit(reverse: bool, shift: bool, duplicate: bool);
-    commit(reverse, shift, duplicate) => {
+    public function commit(reverse: bool, shift: bool, duplicate: bool) {
         let floor = root.body("floor", "fixed", root.floor-center, "box", root.floor-size);
         let ball = root.body("ball", "dynamic", root.ball-start, "sphere", root.ball-size);
         let wall = root.body("wall", "fixed", Point3D.new(shift ? 2.8 : 1.85, 0.75, 0), "box", root.wall-size);
@@ -50,32 +49,28 @@ export component AuthoredPhysicsDemo inherits Window {
         }
     }
 
-    callback launch();
-    launch() => {
+    public function launch() {
         if root.ball == 0 { root.commit(root.reversed, root.shifted, false); }
         Physics3D.set-linear-velocity(root.world, root.ball, Vector3D.new(2.5, 0, 0));
         root.advance();
     }
 
-    callback advance();
-    advance() => {
+    public function advance() {
         let before = Scene3D.prepare(root.actors, root.world);
         Physics3D.advance(root.world, 0.16, 4);
         root.position-before-step = root.center(before);
     }
 
-    callback freeze-view();
-    freeze-view() => {
+    public function freeze-view() {
         if !root.frozen { root.frozen-scene = root.current-scene; }
         root.frozen = !root.frozen;
     }
 
-    callback set-smoothing(enabled: bool);
-    set-smoothing(enabled) => {
+    public function set-smoothing(enabled: bool) {
         Physics3D.set-pose-interpolation(root.world, root.ball, enabled);
     }
 
-    pure function actor(id: string, mesh: string, rigid-body: string, parent: string, center: point3d, size: vector3d, tint: color) -> AuthoredActor {
+    public pure function actor(id: string, mesh: string, rigid-body: string, parent: string, center: point3d, size: vector3d, tint: color) -> AuthoredActor {
         AuthoredActor {
             id: id, mesh: mesh, physics-body: rigid-body, parent: parent,
             x: center.x, y: center.y, z: center.z,
@@ -100,7 +95,7 @@ export component AuthoredPhysicsDemo inherits Window {
     out property <hit3d> displayed-hit <- Scene3D.ray-hit(root.displayed-scene,
         Point3D.new(root.displayed-center.x, root.displayed-center.y, 4), Vector3D.new(0, 0, -1), 6);
 
-    pure function center(scene: scenemodel3d) -> point3d {
+    public pure function center(scene: scenemodel3d) -> point3d {
         Scene3D.map-position(scene, "ball", "", Point3D.new(0, 0, 0), root.ball-start)
     }
 

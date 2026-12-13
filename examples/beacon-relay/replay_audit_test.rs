@@ -301,7 +301,7 @@ fn an_audited_reproduction_can_be_shared_with_a_fresh_process() -> TestResult {
             std::fs::rename(&origin, &relocated)?;
         }
         let result = Command::new(&native_test)
-            .args(["--exact", "replay_file_process"])
+            .args(["--exact", "replay_audit_test::replay_file_process"])
             .env("XRACK_REPLAY_TEST_PHASE", phase)
             .env("XRACK_REPLAY_TEST_FILE", path)
             .output()?;

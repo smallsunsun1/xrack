@@ -1,0 +1,72 @@
+// A normalized, manually stepped action. Share its phase and weight between
+// a sprite rig and one or more 3D models even if their clips differ in length.
+export enum ActionBlend { Override, Additive, Blend }
+
+export component AnimationAction inherits Object {
+    in property <float> duration: 0.8;
+    in property <float> fade-in: 0.1;
+    in property <float> fade-out: 0.15;
+    in property <float> cue-phase: 0.5;
+    out property <bool> playing;
+    out property <float> phase;
+    out property <float> weight;
+    out property <bool> cued;
+    signal cue();
+    signal finished();
+
+    private property <float> span;
+    private property <float> attack;
+    private property <float> release;
+    private property <float> marker;
+    private property <float> elapsed;
+    private property <bool> notifying;
+
+    public function reset() -> bool {
+        if root.notifying { return false; }
+        root.playing = false;
+        root.phase = 0;
+        root.weight = 0;
+        root.cued = false;
+        root.elapsed = 0;
+        true
+    }
+
+    // Snapshot the timing parameters. Live changes affect the next play.
+    public function play() -> bool {
+        if root.notifying || root.playing || root.duration <= 0 || root.fade-in < 0 || root.fade-out < 0
+            || root.cue-phase <= 0 || root.cue-phase > 1
+            || !Math.is-finite(root.duration + root.fade-in + root.fade-out + root.cue-phase) { return false; }
+        root.span = root.duration;
+        root.attack = root.fade-in;
+        root.release = root.fade-out;
+        root.marker = root.cue-phase;
+        root.elapsed = 0;
+        root.phase = 0;
+        root.weight = root.attack == 0 ? 1 : 0;
+        root.cued = false;
+        root.playing = true;
+        true
+    }
+
+    public function advance(seconds: float) -> bool {
+        if root.notifying || !root.playing || seconds <= 0 || !Math.is-finite(seconds) { return false; }
+        let time = Math.min(root.span, root.elapsed + seconds);
+        // Normalize before comparing so e.g. 18 ticks at 60 Hz reach
+        // the 40% cue of a 750 ms action on that tick.
+        let done = time / root.span >= 1 - 0.000000000001;
+        let phase = done ? 1.0 : time / root.span;
+        let fire = !root.cued && phase >= root.marker * (1 - 0.000000000001);
+        let rise = root.attack > 0 ? time / root.attack : 1.0;
+        let fall = root.release > 0 ? (root.span - time) / root.release : 1.0;
+        root.elapsed = time;
+        root.phase = phase;
+        root.weight = done ? 0 : Math.min(1.0, Math.min(rise, fall));
+        root.playing = !done;
+        root.cued = root.cued || fire;
+        root.notifying = true;
+        if fire { root.cue.emit(); }
+        if done { root.finished.emit(); }
+        root.notifying = false;
+        true
+    }
+}

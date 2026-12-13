@@ -242,6 +242,25 @@ impl Interaction {
         revealed
     }
 
+    /// Resolve the advertised key and optional toolbar in the current focus scope.
+    #[doc(hidden)]
+    pub fn editor_actions(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        node: &Node,
+    ) -> (xrack_runtime::ReturnKey, Option<[bool; 2]>) {
+        let key = node.return_key();
+        let toolbar = node.keyboard_navigation();
+        if !toolbar && key.reverse_navigation().is_none() {
+            return (key, None);
+        }
+        let neighbors = self
+            .adjacent_text_fields(scene, layout)
+            .map(|field| field.is_some());
+        (key.with_neighbors(neighbors), toolbar.then_some(neighbors))
+    }
+
     /// The next editable field in the current popup or window's tab order.
     #[doc(hidden)]
     pub fn next_text_field(&self, scene: &Node, layout: &LayoutNode) -> Option<Target> {

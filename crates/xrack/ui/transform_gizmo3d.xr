@@ -58,11 +58,10 @@ export component TransformGizmo3D inherits TouchArea {
 
     pure callback hit-at(point: point2d) -> hit3d;
     callback ray-at(point: point2d) -> viewray3d;
-    callback drag-started(pose: GizmoPose3D, handle: string);
-    callback drag-moved(pose: GizmoPose3D);
-    callback drag-ended(pose: GizmoPose3D);
-    callback drag-canceled(original: GizmoPose3D);
-    callback cancel-drag();
+    signal drag-started(pose: GizmoPose3D, handle: string);
+    signal drag-moved(pose: GizmoPose3D);
+    signal drag-ended(pose: GizmoPose3D);
+    signal drag-canceled(original: GizmoPose3D);
 
     private property <GizmoPose3D> original;
     private property <string> captured-id: "";
@@ -105,7 +104,7 @@ export component TransformGizmo3D inherits TouchArea {
     ]);
     private property <scenemodel3d> uniform-model <- Scene3D.fragment([root.uniform_handle()]);
 
-    pure function fragment(mode: TransformGizmoMode3D, uniform: bool) -> scenemodel3d {
+    public pure function fragment(mode: TransformGizmoMode3D, uniform: bool) -> scenemodel3d {
         match mode {
             Translate => root.translation-model,
             Rotate => root.rotation-model,
@@ -113,7 +112,7 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function uniform_handle() -> GizmoPart {
+    public pure function uniform_handle() -> GizmoPart {
         GizmoPart {
             id: root.id-prefix + "/uniform", mesh: "primitive:box", x: 0.61, y: 0.61, z: 0.61,
             scale-x: 0.17, scale-y: 0.17, scale-z: 0.17, color: #f9df9e, material: GizmoMaterial { unlit: true },
@@ -122,7 +121,7 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function axis_vector(axis: ScaleDragMode3D) -> vector3d {
+    public pure function axis_vector(axis: ScaleDragMode3D) -> vector3d {
         match axis {
             Uniform => Vector3D.new(0, 0, 0),
             X => Vector3D.new(1, 0, 0),
@@ -131,19 +130,19 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function axis_name(axis: ScaleDragMode3D) -> string {
+    public pure function axis_name(axis: ScaleDragMode3D) -> string {
         match axis { Uniform => "uniform", X => "x", Y => "y", Z => "z" }
     }
 
-    pure function axis_color(axis: ScaleDragMode3D) -> color {
+    public pure function axis_color(axis: ScaleDragMode3D) -> color {
         match axis { Uniform => #f9df9e, X => #ff747c, Y => #73dcaa, Z => #80a7ff }
     }
 
-    pure function plane_name(plane: GizmoPlane3D) -> string {
+    public pure function plane_name(plane: GizmoPlane3D) -> string {
         match plane { None => "", XY => "xy", XZ => "xz", YZ => "yz" }
     }
 
-    pure function plane_normal(plane: GizmoPlane3D) -> vector3d {
+    public pure function plane_normal(plane: GizmoPlane3D) -> vector3d {
         match plane {
             None => Vector3D.new(0, 0, 0),
             XY => Vector3D.new(0, 0, 1),
@@ -152,7 +151,7 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function pad(plane: GizmoPlane3D, axis: ScaleDragMode3D) -> GizmoPart {
+    public pure function pad(plane: GizmoPlane3D, axis: ScaleDragMode3D) -> GizmoPart {
         let normal = root.plane_normal(plane);
         GizmoPart {
             id: root.id-prefix + "/" + root.plane_name(plane), mesh: "primitive:box",
@@ -166,30 +165,30 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function selected_plane(id: string) -> GizmoPlane3D {
+    public pure function selected_plane(id: string) -> GizmoPlane3D {
         id == root.id-prefix + "/xy" ? GizmoPlane3D::XY
             : id == root.id-prefix + "/xz" ? GizmoPlane3D::XZ
             : id == root.id-prefix + "/yz" ? GizmoPlane3D::YZ : GizmoPlane3D::None
     }
 
-    pure function hits_plane(hit: hit3d) -> bool {
+    public pure function hits_plane(hit: hit3d) -> bool {
         let plane = root.selected_plane(hit.object-id);
         let normal = Quaternion3D.rotate(root.basis, root.plane_normal(plane));
         Math.abs(Vector3D.dot(hit.normal, normal)) > 0.5
     }
 
-    pure function axis_point(axis: ScaleDragMode3D, distance: float) -> point3d {
+    public pure function axis_point(axis: ScaleDragMode3D, distance: float) -> point3d {
         let v = root.axis_vector(axis);
         Point3D.new(v.x * distance, v.y * distance, v.z * distance)
     }
 
-    pure function along_axis(axis: ScaleDragMode3D) -> quaternion3d {
+    public pure function along_axis(axis: ScaleDragMode3D) -> quaternion3d {
         axis == ScaleDragMode3D::X ? Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), -90)
             : axis == ScaleDragMode3D::Z ? Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), 90)
             : Quaternion3D.identity()
     }
 
-    pure function handle(axis: ScaleDragMode3D, mesh: string, size: vector3d) -> GizmoPart {
+    public pure function handle(axis: ScaleDragMode3D, mesh: string, size: vector3d) -> GizmoPart {
         let point = root.axis_point(axis, 1.0);
         GizmoPart {
             id: root.id-prefix + "/" + root.axis_name(axis), mesh: mesh, x: point.x, y: point.y, z: point.z,
@@ -200,7 +199,7 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function shaft(axis: ScaleDragMode3D) -> GizmoPart {
+    public pure function shaft(axis: ScaleDragMode3D) -> GizmoPart {
         let point = root.axis_point(axis, 0.54);
         GizmoPart {
             id: root.id-prefix + "/" + root.axis_name(axis) + "-shaft", x: point.x, y: point.y, z: point.z,
@@ -208,7 +207,7 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function ring(axis: ScaleDragMode3D) -> GizmoPart {
+    public pure function ring(axis: ScaleDragMode3D) -> GizmoPart {
         GizmoPart {
             id: root.id-prefix + "/" + root.axis_name(axis),
             geometry: GizmoGeometry { shape: "torus", radius: 0.95, tube-radius: 0.04, segments: 48, rings: 8 },
@@ -221,19 +220,19 @@ export component TransformGizmo3D inherits TouchArea {
         }
     }
 
-    pure function hit_is_axis(id: string, axis: ScaleDragMode3D) -> bool {
+    public pure function hit_is_axis(id: string, axis: ScaleDragMode3D) -> bool {
         let name = root.id-prefix + "/" + root.axis_name(axis);
         id == name || id == name + "-shaft"
     }
 
-    pure function selected_axis(id: string) -> ScaleDragMode3D {
+    public pure function selected_axis(id: string) -> ScaleDragMode3D {
         root.hit_is_axis(id, ScaleDragMode3D::X) ? ScaleDragMode3D::X
             : root.hit_is_axis(id, ScaleDragMode3D::Y) ? ScaleDragMode3D::Y
             : root.hit_is_axis(id, ScaleDragMode3D::Z) ? ScaleDragMode3D::Z
             : ScaleDragMode3D::Uniform
     }
 
-    pure function hits_handle(hit: hit3d) -> bool {
+    public pure function hits_handle(hit: hit3d) -> bool {
         let scaling = root.mode == TransformGizmoMode3D::Scale;
         let planar = root.mode == TransformGizmoMode3D::Translate && root.plane-handles;
         hit.valid && ((scaling && hit.object-id == root.id-prefix + "/uniform")
@@ -258,10 +257,10 @@ export component TransformGizmo3D inherits TouchArea {
             ? Vector3D.new(0, 1, 0) : Vector3D.new(1, 0, 0));
         grid-step <- root.translation-step;
         ray-at(point) => { root.ray-at(point) }
-        drag-started(position) => { root.drag-started(root.original, root.captured-id); }
-        drag-moved(position, delta) => { root.drag-moved(GizmoPose3D { position: position, ..root.original }); }
-        drag-ended(position) => { root.drag-ended(GizmoPose3D { position: position, ..root.original }); }
-        drag-canceled(original) => { root.drag-canceled(root.original); }
+        drag-started(position) => { root.drag-started.emit(root.original, root.captured-id); }
+        drag-moved(position, delta) => { root.drag-moved.emit(GizmoPose3D { position: position, ..root.original }); }
+        drag-ended(position) => { root.drag-ended.emit(GizmoPose3D { position: position, ..root.original }); }
+        drag-canceled(original) => { root.drag-canceled.emit(root.original); }
     }
     rotation := RotationDrag3D {
         visible: false;
@@ -272,10 +271,10 @@ export component TransformGizmo3D inherits TouchArea {
         angular-step <- root.angular-step;
         minimum-radius <- root.extent * 0.04;
         ray-at(point) => { root.ray-at(point) }
-        drag-started(orientation) => { root.drag-started(root.original, root.captured-id); }
-        drag-moved(orientation, degrees) => { root.drag-moved(GizmoPose3D { orientation: orientation, ..root.original }); }
-        drag-ended(orientation, degrees) => { root.drag-ended(GizmoPose3D { orientation: orientation, ..root.original }); }
-        drag-canceled(original) => { root.drag-canceled(root.original); }
+        drag-started(orientation) => { root.drag-started.emit(root.original, root.captured-id); }
+        drag-moved(orientation, degrees) => { root.drag-moved.emit(GizmoPose3D { orientation: orientation, ..root.original }); }
+        drag-ended(orientation, degrees) => { root.drag-ended.emit(GizmoPose3D { orientation: orientation, ..root.original }); }
+        drag-canceled(original) => { root.drag-canceled.emit(root.original); }
     }
     scaling := ScaleDrag3D {
         visible: false;
@@ -289,17 +288,17 @@ export component TransformGizmo3D inherits TouchArea {
         max-factor <- root.max-scale-factor;
         minimum-distance <- root.extent * 0.04;
         ray-at(point) => { root.ray-at(point) }
-        drag-started(scale) => { root.drag-started(root.original, root.captured-id); }
-        drag-moved(scale, factor) => { root.drag-moved(GizmoPose3D { scale: scale, ..root.original }); }
-        drag-ended(scale, factor) => { root.drag-ended(GizmoPose3D { scale: scale, ..root.original }); }
-        drag-canceled(original) => { root.drag-canceled(root.original); }
+        drag-started(scale) => { root.drag-started.emit(root.original, root.captured-id); }
+        drag-moved(scale, factor) => { root.drag-moved.emit(GizmoPose3D { scale: scale, ..root.original }); }
+        drag-ended(scale, factor) => { root.drag-ended.emit(GizmoPose3D { scale: scale, ..root.original }); }
+        drag-canceled(original) => { root.drag-canceled.emit(root.original); }
     }
 
     accepted-buttons: [primary];
     cursor-shape: crosshair;
     enabled <- root.active && root.extent > 0;
     hit-test(point) => { root.hits_handle(root.hit-at(point)) }
-    cancel-drag => {
+    public function cancel-drag() {
         if root.dragging {
             if root.captured-mode == TransformGizmoMode3D::Translate {
                 translation.cancel-drag();
@@ -371,18 +370,17 @@ export component GroupTransformGizmo3D inherits Rectangle {
 
     pure callback hit-at(point: point2d) -> hit3d;
     callback ray-at(point: point2d) -> viewray3d;
-    callback drag-started(members: [GizmoGroupMember3D], handle: string);
-    callback drag-moved(members: [GizmoGroupMember3D], pivot: point3d);
-    callback drag-ended(members: [GizmoGroupMember3D], pivot: point3d, orientation: quaternion3d);
-    callback drag-canceled(original: [GizmoGroupMember3D]);
-    callback cancel-drag();
+    signal drag-started(members: [GizmoGroupMember3D], handle: string);
+    signal drag-moved(members: [GizmoGroupMember3D], pivot: point3d);
+    signal drag-ended(members: [GizmoGroupMember3D], pivot: point3d, orientation: quaternion3d);
+    signal drag-canceled(original: [GizmoGroupMember3D]);
 
     private property <GizmoPose3D> original-pose;
     private property <[GizmoGroupMember3D]> original: [];
     private property <[GizmoGroupMember3D]> current: [];
     private property <[GizmoGroupMember3D]> staging: [];
 
-    pure function transformed(member: GizmoGroupMember3D, translation: point3d, rotation: quaternion3d, factor: float)
+    public pure function transformed(member: GizmoGroupMember3D, translation: point3d, rotation: quaternion3d, factor: float)
         -> GizmoGroupMember3D {
         let offset = Vector3D.new(
             (member.pose.position.x - root.original-pose.position.x) * factor,
@@ -399,7 +397,7 @@ export component GroupTransformGizmo3D inherits Rectangle {
         }
     }
 
-    cancel-drag => { gizmo.cancel-drag(); }
+    public function cancel-drag() { gizmo.cancel-drag(); }
 
     gizmo := TransformGizmo3D {
         width: 100%; height: 100%;
@@ -427,7 +425,7 @@ export component GroupTransformGizmo3D inherits Rectangle {
             root.original = [];
             for member in root.members { Model.append(root.original, member); }
             root.current = root.original;
-            root.drag-started(root.original, handle);
+            root.drag-started.emit(root.original, handle);
         }
         drag-moved(pose) => {
             let rotation = Quaternion3D.compose(Quaternion3D.inverse(root.original-pose.orientation), pose.orientation);
@@ -436,10 +434,10 @@ export component GroupTransformGizmo3D inherits Rectangle {
                 Model.append(root.staging, root.transformed(member, pose.position, rotation, pose.scale.x));
             }
             root.current = root.staging;
-            root.drag-moved(root.current, pose.position);
+            root.drag-moved.emit(root.current, pose.position);
         }
-        drag-ended(pose) => { root.drag-ended(root.current, pose.position, pose.orientation); }
-        drag-canceled(original) => { root.drag-canceled(root.original); }
+        drag-ended(pose) => { root.drag-ended.emit(root.current, pose.position, pose.orientation); }
+        drag-canceled(original) => { root.drag-canceled.emit(root.original); }
     }
 }
 
@@ -459,11 +457,7 @@ export component TransformHistory3D inherits Rectangle {
     out property <bool> can-undo <- !root.replaying && root.cursor > 0;
     out property <bool> can-redo <- !root.replaying && root.cursor < Model.count(root.edits);
 
-    callback record-edit(before: GizmoEditState3D, after: GizmoEditState3D);
     callback apply(state: GizmoEditState3D) -> bool;
-    callback undo();
-    callback redo();
-    callback clear();
     apply(state) => { false }
 
     private property <[GizmoEdit3D]> edits: [];
@@ -477,7 +471,7 @@ export component TransformHistory3D inherits Rectangle {
 
     visible: false;
 
-    record-edit(before, after) => {
+    public function record-edit(before: GizmoEditState3D, after: GizmoEditState3D) {
         if !root.replaying {
             if root.limit <= 0 {
                 root.clear();
@@ -518,8 +512,7 @@ export component TransformHistory3D inherits Rectangle {
         }
     }
 
-    callback step(forward: bool);
-    step(forward) => {
+    public function step(forward: bool) {
         if forward ? root.can-redo : root.can-undo {
             let index = forward ? root.cursor : root.cursor - 1;
             let edit = Model.at(root.edits, index, root.empty-edit);
@@ -532,9 +525,9 @@ export component TransformHistory3D inherits Rectangle {
         }
     }
 
-    undo => { root.step(false); }
-    redo => { root.step(true); }
-    clear => {
+    public function undo() { root.step(false); }
+    public function redo() { root.step(true); }
+    public function clear() {
         if !root.replaying {
             root.edits = [];
             root.cursor = 0;

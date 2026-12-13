@@ -409,7 +409,7 @@ bridge_values! {
             AddressCity, AddressRegion, PostalCode, CountryName, AddressSublocality
         },
         KeyboardCapitalization { Auto, #[pyo3(name = "None_")] None, Words, Sentences, Characters },
-        ReturnKey { Auto, Next, Done },
+        ReturnKey { Auto, Next, Done, Go, Send, Search, Previous },
         LayoutAlignment { Stretch, Center, Start, End, SpaceBetween, SpaceAround, SpaceEvenly },
         LayoutDirection { LeftToRight, RightToLeft },
         LogLevel { Trace, Debug, Info, Warn, Error },

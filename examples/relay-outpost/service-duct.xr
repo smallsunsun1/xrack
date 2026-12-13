@@ -38,9 +38,9 @@ export component ServiceDuct inherits Window {
 
     stance := CapsuleStance3D { scene <- root.terrain; }
 
-    callback toggle() => { if !root.won { root.wants-crouch = !root.wants-crouch; } }
+    public function toggle() { if !root.won { root.wants-crouch = !root.wants-crouch; } }
 
-    callback reset() => {
+    public function reset() {
         if stance.place(root.spawn, CapsuleStanceKind3D::Standing) {
             root.position = root.spawn;
             root.wants-crouch = false;
@@ -50,7 +50,7 @@ export component ServiceDuct inherits Window {
         }
     }
 
-    callback advance(seconds: float, axis: float) => {
+    public function advance(seconds: float, axis: float) {
         if !root.won && seconds > 0 && Math.is-finite(seconds) && Math.is-finite(axis) {
             let wanted = root.wants-crouch ? CapsuleStanceKind3D::Crouched : CapsuleStanceKind3D::Standing;
             let body = stance.apply(root.position, wanted, seconds);

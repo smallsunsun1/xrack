@@ -27,13 +27,13 @@ component CraftingPlanner inherits Rectangle {
     callback exchange(costs: [InventoryStack], rewards: [InventoryStack], tools: [InventoryStack]) -> InventoryResult => {
         InventoryResult::Invalid
     }
-    callback crafted(receipt: CraftQuote);
+    signal crafted(receipt: CraftQuote);
 
-    pure function scaled(row: InventoryStack, batches: int) -> bool {
+    private pure function scaled(row: InventoryStack, batches: int) -> bool {
         row.id != "" && row.count > 0 && row.count <= 9223372036854775807 / batches
     }
 
-    pure function outcome(result: InventoryResult, apply: bool) -> CraftResult {
+    private pure function outcome(result: InventoryResult, apply: bool) -> CraftResult {
         match result {
             Applied => apply ? CraftResult::Crafted : CraftResult::Ready,
             Invalid => CraftResult::Invalid,
@@ -42,7 +42,7 @@ component CraftingPlanner inherits Rectangle {
         }
     }
 
-    callback stage(recipe: CraftRecipe, batches: int) => {
+    private function stage(recipe: CraftRecipe, batches: int) {
         root.staged-costs = [];
         root.staged-rewards = [];
         root.staged-tools = [];
@@ -61,7 +61,7 @@ component CraftingPlanner inherits Rectangle {
         }
     }
 
-    callback submit(recipe: CraftRecipe, batches: int, apply: bool) -> CraftQuote => {
+    private function submit(recipe: CraftRecipe, batches: int, apply: bool) -> CraftQuote {
         root.busy = true;
         root.stage(recipe, batches);
         let costs = root.staged-costs;
@@ -76,12 +76,12 @@ component CraftingPlanner inherits Rectangle {
         root.staged-costs = [];
         root.staged-rewards = [];
         root.staged-tools = [];
-        if result == CraftResult::Crafted { root.crafted(quote); }
+        if result == CraftResult::Crafted { root.crafted.emit(quote); }
         root.busy = false;
         quote
     }
 
-    callback process(id: string, batches: int, apply: bool) -> CraftQuote => {
+    private function process(id: string, batches: int, apply: bool) -> CraftQuote {
         let matches = Model.lookup(root.recipes, "id", id);
         let count = Model.count(matches);
         let recipe = Model.at(matches, 0, root.missing);
@@ -93,8 +93,8 @@ component CraftingPlanner inherits Rectangle {
             : CraftQuote { id: id, batches: batches, costs: [], rewards: [], tools: [], result: result }
     }
 
-    callback quote(id: string, batches: int) -> CraftQuote => { root.process(id, batches, false) }
-    callback craft(id: string, batches: int) -> CraftQuote => { root.process(id, batches, true) }
+    public function quote(id: string, batches: int) -> CraftQuote { root.process(id, batches, false) }
+    public function craft(id: string, batches: int) -> CraftQuote { root.process(id, batches, true) }
 }
 
 export component GameCrafting inherits Rectangle {
@@ -107,7 +107,7 @@ export component GameCrafting inherits Rectangle {
         unlocked(id) => { root.unlocked(id) }
         inspect(costs, rewards, tools) => { root.inspect(costs, rewards, tools) }
         exchange(costs, rewards, tools) => { root.exchange(costs, rewards, tools) }
-        crafted(receipt) => { root.crafted(receipt); }
+        crafted(receipt) => { root.crafted.emit(receipt); }
     }
 
     pure callback unlocked(id: string) -> bool => { true }
@@ -117,8 +117,8 @@ export component GameCrafting inherits Rectangle {
     callback exchange(costs: [InventoryStack], rewards: [InventoryStack], tools: [InventoryStack]) -> InventoryResult => {
         InventoryResult::Invalid
     }
-    callback crafted(receipt: CraftQuote);
+    signal crafted(receipt: CraftQuote);
 
-    callback quote(id: string, batches: int) -> CraftQuote => { planner.quote(id, batches) }
-    callback craft(id: string, batches: int) -> CraftQuote => { planner.craft(id, batches) }
+    public function quote(id: string, batches: int) -> CraftQuote { planner.quote(id, batches) }
+    public function craft(id: string, batches: int) -> CraftQuote { planner.craft(id, batches) }
 }

@@ -67,38 +67,38 @@ export component AnimationPlayer3D inherits Rectangle {
         }
     }
 
-    pure function selected(name: string) -> string {
+    public pure function selected(name: string) -> string {
         name == "" ? Model.at(root.clips, 0, "") : name
     }
 
-    pure function duration-of(name: string) -> float {
+    public pure function duration-of(name: string) -> float {
         name == "" ? 0 : root.source != ""
             ? Scene3D.mesh-animation-duration(root.source, name)
             : Scene3D.mesh-animation-duration(root.asset, name)
     }
 
-    pure function start-time(clip-duration: float) -> float {
+    public pure function start-time(clip-duration: float) -> float {
         root.effective-rate < 0 ? clip-duration : 0
     }
 
-    pure function clamped-time(value: float, limit: float) -> float {
+    public pure function clamped-time(value: float, limit: float) -> float {
         Math.is-finite(value) ? Math.clamp(value, 0, limit) : 0
     }
 
-    pure function valid-fade(seconds: float) -> bool {
+    public pure function valid-fade(seconds: float) -> bool {
         seconds > 0 && Math.is-finite(seconds)
     }
 
-    pure function next-time(current: float, clip-duration: float, delta: float) -> float {
+    public pure function next-time(current: float, clip-duration: float, delta: float) -> float {
         let bounded = root.clamped-time(current, clip-duration);
         cues.advance-position(bounded, clip-duration, delta, root.looping)
     }
 
-    pure function at-end(current: float, clip-duration: float) -> bool {
+    public pure function at-end(current: float, clip-duration: float) -> bool {
         !root.looping && (root.effective-rate < 0 ? current <= 0 : current >= clip-duration)
     }
 
-    pure function start-fade(current: AnimationPlayerState, target: string, seconds: float)
+    public pure function start-fade(current: AnimationPlayerState, target: string, seconds: float)
         -> AnimationPlayerState {
         AnimationPlayerState {
             target: target, target-time: root.start-time(root.duration-of(target)),
@@ -107,7 +107,7 @@ export component AnimationPlayer3D inherits Rectangle {
         }
     }
 
-    pure function consume(current: AnimationPlayerState, seconds: float) -> AnimationPlayerStep {
+    public pure function consume(current: AnimationPlayerState, seconds: float) -> AnimationPlayerStep {
         let clip-duration = root.duration-of(current.clip);
         let target-duration = root.duration-of(current.target);
         let has-fade = target-duration > 0 && root.valid-fade(current.fade-duration);
@@ -139,16 +139,16 @@ export component AnimationPlayer3D inherits Rectangle {
         }
     }
 
-    callback finished(clip: string);
-    callback marker-reached(marker: AnimationMarker3D);
+    signal finished(clip: string);
+    signal marker-reached(marker: AnimationMarker3D);
 
-    callback queue-markers(state: AnimationPlayerState, travel: float) => {
+    public function queue-markers(state: AnimationPlayerState, travel: float) {
         let duration = root.duration-of(state.clip);
         let start = root.clamped-time(state.time, duration);
         cues.collect(state.clip, start, root.next-time(start, duration, travel), duration, travel, root.looping);
     }
 
-    callback play(name: string) -> bool => {
+    public function play(name: string) -> bool {
         let selected = root.selected(name);
         let clip-duration = root.duration-of(selected);
         if clip-duration > 0 {
@@ -161,22 +161,22 @@ export component AnimationPlayer3D inherits Rectangle {
         clip-duration > 0
     }
 
-    callback pause() => {
+    public function pause() {
         root.playback-revision += 1;
         root.state = AnimationPlayerState { running: false, ..root.state };
     }
 
-    callback resume() => {
+    public function resume() {
         if root.duration > 0 { root.state = AnimationPlayerState { running: true, ..root.state }; }
     }
 
-    callback stop() => {
+    public function stop() {
         root.playback-revision += 1;
         root.markers-truncated = false;
         root.state = AnimationPlayerState { clip: root.state.clip, ..root.empty-state };
     }
 
-    callback seek(seconds: float) => {
+    public function seek(seconds: float) {
         if root.duration > 0 && Math.is-finite(seconds) {
             root.playback-revision += 1;
             root.markers-truncated = false;
@@ -187,7 +187,7 @@ export component AnimationPlayer3D inherits Rectangle {
         }
     }
 
-    callback transition-to(name: string, seconds: float) -> bool => {
+    public function transition-to(name: string, seconds: float) -> bool {
         let selected = root.selected(name);
         let valid = root.duration-of(selected) > 0 && Math.is-finite(seconds);
         if valid {
@@ -210,7 +210,7 @@ export component AnimationPlayer3D inherits Rectangle {
         valid
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if !root.advancing && root.playing && seconds > 0 && root.effective-rate != 0
             && Math.is-finite(seconds) && Math.is-finite(seconds * root.effective-rate) {
             root.advancing = true;
@@ -234,14 +234,14 @@ export component AnimationPlayer3D inherits Rectangle {
             if has-markers {
                 for marker in cues.take() {
                     if revision == root.playback-revision {
-                        root.marker-reached(AnimationMarker3D {
+                        root.marker-reached.emit(AnimationMarker3D {
                             clip: marker.clip, name: marker.name, time: marker.position,
                         });
                     }
                 }
             }
             if last.finished && revision == root.playback-revision {
-                root.finished(last.state.clip);
+                root.finished.emit(last.state.clip);
             }
             root.advancing = false;
         }
@@ -296,28 +296,28 @@ export component AnimationRootMotion3D inherits Rectangle {
 
     visible: false;
 
-    pure function pose(time: float) -> meshnode3d {
+    public pure function pose(time: float) -> meshnode3d {
         root.source != "" ? Scene3D.mesh-animation-node(root.source, root.clip-name, time, root.node)
             : Scene3D.mesh-animation-node(root.asset, root.clip-name, time, root.node)
     }
 
-    pure function sample-time(time: float) -> float {
+    public pure function sample-time(time: float) -> float {
         root.looping ? Math.mod(time, root.duration) : Math.clamp(time, 0, root.duration)
     }
 
-    pure function difference(to: point3d, from: point3d) -> vector3d {
+    public pure function difference(to: point3d, from: point3d) -> vector3d {
         Vector3D.new(to.x - from.x, root.horizontal-only ? 0 : to.y - from.y, to.z - from.z)
     }
 
-    pure function length(axis: vector3d) -> float {
+    public pure function length(axis: vector3d) -> float {
         Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
     }
 
-    pure function yaw-rotation(angle: float) -> quaternion3d {
+    public pure function yaw-rotation(angle: float) -> quaternion3d {
         Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), Math.to-degrees(Math.mod(angle, Math.tau)))
     }
 
-    pure function turn-frame(pose: meshnode3d) -> RootMotionTurnFrame3D {
+    public pure function turn-frame(pose: meshnode3d) -> RootMotionTurnFrame3D {
         let handedness = Vector3D.dot(pose.axis-x, Vector3D.cross(pose.axis-y, pose.axis-z));
         let orientation = Quaternion3D.look-rotation(
             Vector3D.new(-pose.axis-z.x, -pose.axis-z.y, -pose.axis-z.z), pose.axis-y);
@@ -328,7 +328,7 @@ export component AnimationRootMotion3D inherits Rectangle {
         }
     }
 
-    pure function with-turn(sample: RootMotionSample3D, left: meshnode3d, right: meshnode3d,
+    public pure function with-turn(sample: RootMotionSample3D, left: meshnode3d, right: meshnode3d,
                             cycles: float) -> RootMotionSample3D {
         let start = root.turn-frame(left);
         let end = root.turn-frame(right);
@@ -355,7 +355,7 @@ export component AnimationRootMotion3D inherits Rectangle {
         } : root.invalid
     }
 
-    pure function sampled-interval(from-time: float, to-time: float, cycles: float) -> RootMotionSample3D {
+    public pure function sampled-interval(from-time: float, to-time: float, cycles: float) -> RootMotionSample3D {
         let left = root.pose(from-time);
         let right = root.pose(to-time);
         let delta = root.difference(right.origin, left.origin);
@@ -375,30 +375,30 @@ export component AnimationRootMotion3D inherits Rectangle {
                 ? sample : root.invalid
     }
 
-    pure function interval(from: float, to: float) -> RootMotionSample3D {
+    public pure function interval(from: float, to: float) -> RootMotionSample3D {
         let from-time = root.sample-time(from);
         let to-time = root.sample-time(to);
         let cycles = root.looping ? ((to - from) - (to-time - from-time)) / root.duration : 0;
         root.sampled-interval(from-time, to-time, cycles)
     }
 
-    pure function between-phases(start: float, end: float, travel: float) -> RootMotionSample3D {
+    public pure function between-phases(start: float, end: float, travel: float) -> RootMotionSample3D {
         let valid = root.available && Math.is-finite(travel) && start >= 0 && start <= 1 && end >= 0 && end <= 1;
         valid ? root.sampled-interval(start * root.duration, end * root.duration, travel - (end - start))
             : root.invalid
     }
 
-    pure function between(from: float, to: float) -> RootMotionSample3D {
+    public pure function between(from: float, to: float) -> RootMotionSample3D {
         root.available && Math.is-finite(from) && Math.is-finite(to) ? root.interval(from, to) : root.invalid
     }
 
-    pure function in-place(sample: RootMotionSample3D) -> [RootMotionTranslationOverride3D] {
+    public pure function in-place(sample: RootMotionSample3D) -> [RootMotionTranslationOverride3D] {
         sample.valid && root.available
             ? [RootMotionTranslationOverride3D { node: root.node, translation: sample.pose-translation }]
             : root.no-overrides
     }
 
-    pure function in-place-pose(sample: RootMotionSample3D) -> [RootMotionPoseOverride3D] {
+    public pure function in-place-pose(sample: RootMotionSample3D) -> [RootMotionPoseOverride3D] {
         sample.valid && root.available && root.extract-yaw
             ? [RootMotionPoseOverride3D {
                 node: root.node, translation: sample.pose-translation, rotation: sample.pose-rotation,

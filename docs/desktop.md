@@ -140,6 +140,25 @@ Android stores the snapshot in the Activity's saved state. iOS uses the UIKit sc
 
 When an app registers session restoration, launch URLs and document requests wait until XRack has restored the snapshot or the platform has finished startup without one. A link handler can then read the restored data and select the requested page.
 
+### Recovering edits across cold launches
+
+On Android and iOS, `desktop.application_state_store()?` opens a private directory for snapshots that should survive a fresh launch. The synchronous `load`, `save` and `remove` methods take a key of 1 to 96 UTF-8 bytes. Perform these operations off the UI thread. Use one shared `ApplicationStateWriter` per frequently updated key to order writes and removals.
+
+```rust
+let writer = store.writer("draft-v1", std::time::Duration::from_millis(300))?;
+let pending = writer.stage(Some(draft.into_bytes()));
+// When leaving the foreground, skip the rest of the batching interval.
+writer.request_flush();
+match pending.await? {
+    xrack::StateWriteOutcome::Applied => println!("Draft backup complete"),
+    xrack::StateWriteOutcome::Superseded => {} // A newer edit is pending.
+}
+```
+
+Calling `stage` queues the change immediately. Dropping the future stops observing its result. The worker finishes the current operation and keeps only the newest pending change. The interval starts at the first pending edit, so continuous typing cannot keep delaying it. Use `stage_with` to serialize owned data on the worker. An encoder that gets replaced before it starts never runs.
+
+Use `stage(None)` on the same writer to remove the backup. `Some(Vec::new())` saves an empty snapshot. A second writer or a direct store operation on that key can race with queued changes. Both `request_flush()` and dropping the writer are nonblocking. Only `Applied` confirms completion. A process terminated sooner can lose pending edits. [Notebook lifecycle and recovery](../examples/mobile-notebook/README.md)
+
 <a name="移动端网络状态"></a>
 
 ### Mobile network state
@@ -176,11 +195,11 @@ iOS uses the applied Keychain entry, which is readable when the device is unlock
 
 ## Mobile camera and microphone permissions
 
-Android and iOS applications can search for authorization from the current window `permission_status(MobilePermission::Microphone).await` and request system authorization `request_permission(...).await` when the user selects the functionality. Camera Counter `MobilePermission::Camera`. Wait in `spawn_local` to get `PermissionStatus::Granted` before creating a media session. Android 's query reports as unauthorised `Denied` and iOS returns `Undetermined` or `Restricted`. The authorized request returns directly to its current status. [Android Runtime Permissions](https://developer.android.com/training/permissions/requesting) · [Apple Media Authorization Status](https://developer.apple.com/documentation/avfoundation/avauthorizationstatus)
+Use `window.permission_status(MobilePermission::Microphone).await` to read the current status. Use `MobilePermission::Camera` for camera access. When a user selects a feature that needs access, call `window.request_permission(permission).await` from a `spawn_local` task. Start capture only after receiving `PermissionStatus::Granted`. A status query can return `Denied` on Android and `Undetermined` or `Restricted` on iOS. [Android runtime permissions](https://developer.android.com/training/permissions/requesting) · [Apple media authorization](https://developer.apple.com/documentation/avfoundation/avauthorizationstatus)
 
-Create an observation with `window.observe_permission(permission)?` and call `updates.next().await` in an interface task. The window activates and authorizes a request for authorization is re-examined and only the result of the change is delivered. Updates the interface when you return to the application settings. The observation itself does not eject a system hint and closes the window or release the object of the observation.
+Create an observation with `window.observe_permission(permission)?` and await `updates.next()` in a UI task. The observer checks the permission when the window becomes active and after a request. It reports changes without opening a system prompt. This lets your UI reflect permission changes made in Settings. Dropping the observation or closing the window stops delivery.
 
-Application still requires a declaration of the authority to actually use. Android provides `NSCameraUsageDescription` or `NSMicrophoneUsageDescription` in its own Manifest Declaration `android.permission.CAMERA` or `android.permission.RECORD_AUDIO`, iOS in its own `Info.plist`. The missing configuration returns as an error. [Examples of dual platform privileges](../examples/mobile-permissions/README.md)
+For a standalone project, declare [mobile capabilities](mobile.md#declare-mobile-capabilities) in the Bazel build. The `camera` and `microphone` entries generate Android's `CAMERA` and `RECORD_AUDIO` permissions and Apple's `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`. An embedded SDK host declares access in its own manifest or Info.plist. [Permission example](../examples/mobile-permissions/README.md)
 
 Use the `Desktop::on_open_url` registration link entry in the same start-up closed package. The links that are sent to the system when it is created for application and the links that are opened in operation are given to the same callback. XRack passes URLs to business code, and the page selection is determined by the business code according to the protocol and path allowed. Pocket Tasks opens comments with `xrack-pocket://notes` and returns the task page with `xrack-pocket://tasks`.
 
@@ -258,7 +277,7 @@ XRack routes a new notification tap after session restoration when the applicati
 
 `notification_settings().await` Reads the current notification settings, `observe_notification_settings()` refreshs after the window has been activated, authorized or successfully scheduled. Android returns the state of the application switch and alarm channel, iOS returns the authorization level and the alarm, sound, angle setting. Open the system settings with `open_notification_settings().await`. Android Application Notices are open and reach the alarm channel when it exists. [Android Channel Settings](https://developer.android.com/reference/android/provider/Settings#ACTION_CHANNEL_NOTIFICATION_SETTINGS) · [Apple Notification Settings](https://developer.apple.com/documentation/usernotifications/unnotificationsettings)
 
-Android applies the `RECEIVE_BOOT_COMPLETED` that you can declare in your own Manifest and add `dev.xrack.platform.XRackNotifications` filters to `BOOT_COMPLETED` to enable restart. Restoring a new or updated appointment to take effect from this version. After the system is unlocked, XRack reads the pending alarms in the private storage application. Future alarms are re-registered by appointment, and expired alarms are in the drop-in queue. The system only restores each ID of the latest unresolved appointment. [Example](../examples/mobile-notifications/AndroidManifest.xml) · [Android alarm restored.](https://developer.android.com/develop/background-work/services/alarms#boot)
+On Android, enable both `notifications` and `restore-notifications` to restore scheduled reminders after reboot. XRack registers the private receiver and requests `RECEIVE_BOOT_COMPLETED` in the generated manifest. After unlock, the receiver reads the latest pending reminder for each ID from app storage. It schedules future reminders again and queues overdue reminders for delivery. [Example](../examples/mobile-notifications/BUILD.bazel) · [Android alarm scheduling](https://developer.android.com/develop/background-work/services/alarms#boot)
 
 Use `window.schedule_local_notification_with_actions(notification, actions).await?` to attach buttons. Each `LocalNotificationAction` supplies a title and a route. Selecting the button opens the app and delivers its route through `Desktop::on_open_url`, including when the app starts cold. The notification's main tap continues to use `LocalNotification::route`. [Mobile reminders example](../examples/mobile-notifications/README.md)
 

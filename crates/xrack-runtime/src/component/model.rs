@@ -375,6 +375,7 @@ struct ModelData<T> {
     count: ChangeSignal,
     structure: ChangeSignal,
     values: ChangeSignal,
+    snapshot_edits: OnceCell<ChangeSignal>,
     row_signals: RefCell<RowSignals>,
     projections: RefCell<Vec<RowProjection<T>>>,
     row_observers: RefCell<Vec<ModelRowObserver<T>>>,
@@ -467,6 +468,7 @@ impl<T> VecModel<T> {
                 count: ChangeSignal::default(),
                 structure: ChangeSignal::default(),
                 values: ChangeSignal::default(),
+                snapshot_edits: OnceCell::new(),
                 row_signals: RefCell::default(),
                 projections: RefCell::default(),
                 row_observers: RefCell::default(),
@@ -759,6 +761,18 @@ impl<T> VecModel<T> {
         )
     }
 
+    /// A by-value projection should observe subsequent edits to nested
+    /// lists that outlive it, without subscribing to temporary list lifetimes.
+    pub(crate) fn snapshot_stamp(&self) -> (u64, u64) {
+        if ChangeSignal::is_tracking() {
+            self.0
+                .snapshot_edits
+                .get_or_init(ChangeSignal::changes_only)
+                .track();
+        }
+        self.edit_stamp()
+    }
+
     pub(crate) fn contents_stamp(&self) -> (u64, u64) {
         self.0.values.track();
         self.edit_stamp()
@@ -1044,6 +1058,9 @@ impl<T> VecModel<T> {
             .edit_revision
             .set(self.0.edit_revision.get().wrapping_add(1));
         self.0.values.notify();
+        if let Some(signal) = self.0.snapshot_edits.get() {
+            signal.notify();
+        }
     }
 }
 
@@ -1169,6 +1186,7 @@ impl<T: Clone> VecModel<T> {
                 count: ChangeSignal::default(),
                 structure: ChangeSignal::default(),
                 values: ChangeSignal::default(),
+                snapshot_edits: OnceCell::new(),
                 row_signals: RefCell::default(),
                 projections: RefCell::default(),
                 row_observers: RefCell::default(),

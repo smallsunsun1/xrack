@@ -25,11 +25,50 @@ impl Interaction {
         native_editor: Option<&Target>,
     ) {
         let (scene, layout) = frame.parts();
+        if self.source_generation != frame.source_generation {
+            self.source_generation = frame.source_generation;
+            self.restore_reloaded_editor(scene, layout);
+        }
         self.reconcile_inner(scene, layout, native_editor, |target| {
             let mut moved = target.clone();
             moved.path = frame.resolve_target(target)?.path.into_owned();
             valid(&moved, scene, layout).then_some(moved)
         });
+    }
+
+    // A source reload mounts a new item tree. Recover only an unambiguous
+    // named editor. Never transfer pointer captures, row editors or IME marks.
+    fn restore_reloaded_editor(&mut self, scene: &Node, layout: &LayoutNode) {
+        let Some(current) = self.focused.as_ref() else {
+            return;
+        };
+        let (Some(name), Some(kind)) = (current.element_id(), current.source_kind) else {
+            return;
+        };
+        if name.is_empty() || current.row_key.is_some() || !is_text_input(kind) {
+            return;
+        }
+        let scope = self
+            .focused_popup(layout)
+            .or_else(|| self.active_dialog(layout))
+            .unwrap_or_default();
+        let mut candidates = focus_targets(scene, layout, scope)
+            .into_iter()
+            .filter(|target| {
+                target.element_id() == Some(name)
+                    && target.row_key.is_none()
+                    && target.source_kind == Some(kind)
+                    && target
+                        .node_in(scene)
+                        .is_some_and(|node| !node.text_read_only())
+            });
+        let Some(next) = candidates.next() else {
+            return;
+        };
+        if candidates.next().is_none() {
+            self.cancel_text_composition(None);
+            self.set_focus_with_reason(Some(next), xrack_runtime::FocusReason::LayoutChange);
+        }
     }
 
     fn reconcile_inner(
@@ -40,16 +79,15 @@ impl Interaction {
         resolve: impl Fn(&Target) -> Option<Target>,
     ) {
         if let Some(motion) = &self.system_back
-            && (self.menu_open()
-                || self.choice_open()
-                || self
-                    .overlay_layers(layout)
-                    .any(|path| self.allows_popup(layout, path))
-                || !matches!(self.window_stack_back(scene, layout),
-                    WindowStackBack::Pop(ControlInput {ref path, action: ControlAction::StackBack { revision } })
-                    if *path == motion.path && revision == motion.revision))
+            && !self.back_target_matches(
+                scene,
+                layout,
+                &motion.path,
+                motion.revision,
+                &motion.lease.0,
+            )
         {
-            self.finish_system_back(false);
+            self.discard_system_back();
         }
         if self
             .swipe_page_motion

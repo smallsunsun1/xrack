@@ -78,25 +78,25 @@ export component RoverRelay inherits Window {
 
     callback store-best(tokens: [string]) -> bool => { false }
 
-    callback export-save() -> [string] => { archive.encode(root.track-key, ghost.snapshot()) }
+    public function export-save() -> [string] { archive.encode(root.track-key, ghost.snapshot()) }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let decoded = archive.decode(root.track-key, tokens);
         let accepted = decoded.valid && ghost.restore(decoded.recording);
         if accepted { root.reset(false); }
         accepted
     }
 
-    pure function racer-pose() -> RaceGhostPose3D {
+    public pure function racer-pose() -> RaceGhostPose3D {
         RaceGhostPose3D { position: root.position, orientation: Physics3D.orientation(root.world, root.chassis) }
     }
 
-    pure function gate(id: string, center: point3d) -> RaceGate3D {
+    public pure function gate(id: string, center: point3d) -> RaceGate3D {
         RaceGate3D { id: id, center: center, forward: Vector3D.new(0, 0, 1), up: Vector3D.new(0, 1, 0),
             half-width: 1.85, half-height: 1 }
     }
 
-    pure function wheel(x: float, z: float, steer: float) -> VehicleWheel3D {
+    public pure function wheel(x: float, z: float, steer: float) -> VehicleWheel3D {
         VehicleWheel3D {
             mount: Point3D.new(x, -0.14, z), radius: root.invalid-wheel && steer == 0 ? 0 : 0.24,
             rest-length: 0.34, spring: 340, damper: 18, grip: 1.35,
@@ -117,14 +117,14 @@ export component RoverRelay inherits Window {
         wheels <- rover.wheels;
     }
 
-    callback setup-chassis(body: int) => {
+    public function setup-chassis(body: int) {
         Physics3D.set-mass-properties(root.world, body, 6,
             Point3D.new(0, -0.16, 0), Vector3D.new(1.8, 2.4, 0.7), root.zero);
         Physics3D.set-damping(root.world, body, 0.15, 2);
         Physics3D.set-body-ccd(root.world, body, true);
     }
 
-    callback start-rival() -> bool => {
+    public function start-rival() -> bool {
         let ready = (opponent.gate-count > 0 || opponent.configure([
             root.gate("Ramp entry", root.entry-gate), root.gate("Finish", root.finish-gate),
         ], 1)) && opponent.start(root.rival-start, 0) && pilot.configure([
@@ -139,7 +139,7 @@ export component RoverRelay inherits Window {
         root.rival-body > 0
     }
 
-    callback reset(airborne: bool) -> bool => {
+    public function reset(airborne: bool) -> bool {
         Physics3D.clear(root.world);
         root.rival-body = 0;
         root.pedal = 0;
@@ -174,16 +174,16 @@ export component RoverRelay inherits Window {
         valid
     }
 
-    callback set-invalid-wheel(invalid: bool) => { root.invalid-wheel = invalid; }
+    public function set-invalid-wheel(invalid: bool) { root.invalid-wheel = invalid; }
 
-    callback prepare(throttle: float, steer: float, brake: float) -> int => {
+    public function prepare(throttle: float, steer: float, brake: float) -> int {
         let status = rover.prepare(throttle, steer, brake);
         status == VehicleStep3D::Prepared ? 1 : status == VehicleStep3D::AlreadyPrepared ? 2 : 0
     }
 
-    callback physics-step() -> bool => { Physics3D.step(root.world) }
+    public function physics-step() -> bool { Physics3D.step(root.world) }
 
-    callback tick(throttle: float, steer: float, brake: float) -> bool => {
+    public function tick(throttle: float, steer: float, brake: float) -> bool {
         let accepted = rover.prepare(throttle, steer, brake) == VehicleStep3D::Prepared;
         if accepted && root.rival-body > 0 {
             let velocity = Physics3D.velocity(root.world, root.rival-body);

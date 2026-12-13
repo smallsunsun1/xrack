@@ -797,6 +797,29 @@ fn inherited_test_case_provides_game_steps_and_named_arguments() {
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     let prefix = r#"import { UiTestCase as Case } from "test_case.xr"; export component Play inherits Case { run => { root."#;
     for (partial, name, argument) in [
+        (
+            "set-view",
+            "set-viewport",
+            "width: length, height: length, left: length, top: length, right: length, bottom: length",
+        ),
+        (
+            "show-key",
+            "show-keyboard",
+            "x: length, y: length, width: length, height: length",
+        ),
+        ("hide-key", "hide-keyboard", ""),
+        ("submit-e", "submit-editor", "accepted: bool"),
+        (
+            "set-appl",
+            "set-application-state",
+            "state: ApplicationState",
+        ),
+        ("system-b", "system-back", "handled: bool"),
+        (
+            "expect-in-v",
+            "expect-in-view",
+            "id: string, min-width: length, min-height: length",
+        ),
         ("advance-t", "advance-ticks", "ticks: int"),
         ("checkp", "checkpoint", "name: string"),
         ("restore-c", "restore-checkpoint", "name: string"),

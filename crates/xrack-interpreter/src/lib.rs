@@ -54,6 +54,8 @@ use xrack_runtime::{
 
 pub use load::load_mlir;
 pub use reload::ReloadableInstance;
+#[doc(hidden)]
+pub use reload::{LiveComponent, LiveUi};
 use xrack_mlir::{BinaryOperator, RowSceneCache, UnaryOperator, VisualCacheGroup, VisualCacheKey};
 use xrack_resources::{EmbeddedTranslations, field::BuiltinField};
 #[doc(hidden)]
@@ -888,6 +890,7 @@ impl CallSite {
 
 #[derive(Clone)]
 struct Function {
+    signal: bool,
     method: bool,
     observation: Option<String>,
     private: bool,
@@ -1008,7 +1011,7 @@ struct Element {
     section_field: Option<Rc<[String]>>,
     typeahead_field: Option<Rc<[String]>>,
     row_key_field: Option<Rc<[String]>>,
-    instance_handlers: BTreeMap<Vec<Member>, Function>,
+    instance_handlers: BTreeMap<Vec<Member>, Vec<Function>>,
     visual: Visual,
     grid_plan: Option<Arc<[xrack_runtime::GridCellSlot]>>,
     paint_plan: Option<Arc<[usize]>>,
@@ -1195,6 +1198,30 @@ impl Instance {
             })
     }
 
+    /// Inspect a materialized integer on a named child, optionally inside a
+    /// public record. Never evaluate lazy inputs or expose the record itself.
+    #[doc(hidden)]
+    pub fn cached_preview_child_integer(
+        &self,
+        id: &str,
+        name: &str,
+        field: Option<&str>,
+    ) -> Option<i64> {
+        let child = self.children().get(id)?;
+        let member = Member::root(name);
+        child.require_public(&member, false).ok()?;
+        let cached = child.cached_property(&member)?;
+        let value = match (field, &cached) {
+            (None, value) => value,
+            (Some(key), Value::Record(record)) => record.field(key)?,
+            _ => return None,
+        };
+        match value {
+            Value::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
     /// Inspect only materialized root properties. Reading a paused simulation
     /// must never evaluate a lazy binding or call back into application code.
     #[doc(hidden)]
@@ -1235,11 +1262,22 @@ impl Instance {
             .collect()
     }
 
+    /// Public events, separate from the callable methods and replaceable callbacks.
+    pub fn signals(&self) -> impl Iterator<Item = (&str, &[ValueType])> {
+        self.definition()
+            .callbacks
+            .iter()
+            .filter(|(member, function)| member.owner == "root" && function.signal)
+            .map(|(member, function)| (member.name.as_str(), function.parameters.as_slice()))
+    }
+
     pub fn callbacks(&self) -> impl Iterator<Item = (&str, &[ValueType], Option<ValueType>)> {
         self.definition()
             .callbacks
             .iter()
-            .filter(|(member, function)| member.owner == "root" && !function.private)
+            .filter(|(member, function)| {
+                member.owner == "root" && !function.private && !function.signal
+            })
             .map(|(member, function)| {
                 (
                     member.name.as_str(),
@@ -1413,21 +1451,49 @@ impl Instance {
         self.write(&member, value)
     }
 
-    fn public_callback(&self, name: &str) -> Result<Member> {
+    /// Subscribe to a component signal without granting permission to emit it.
+    /// The payload uses the same host values as a callback argument list.
+    pub fn signal(&self, name: &str) -> Result<xrack_runtime::SignalReceiver<Vec<Value>>> {
         let member = Member::root(name);
-        if self
+        if !self
             .definition()
             .callbacks
             .get(&member)
-            .is_some_and(|info| info.private)
+            .is_some_and(|info| info.signal)
         {
+            return Err(Error::Evaluation(format!("unknown signal {name}")));
+        }
+        Ok(self.signal_source(&member).receiver())
+    }
+
+    pub fn connect(
+        &self,
+        name: &str,
+        slot: impl Fn(&[Value]) + 'static,
+    ) -> Result<xrack_runtime::Connection> {
+        Ok(self.signal(name)?.connect(move |args| slot(args)))
+    }
+
+    fn public_callback(&self, name: &str) -> Result<(Member, &Function)> {
+        let member = Member::root(name);
+        let function = self
+            .definition()
+            .callbacks
+            .get(&member)
+            .ok_or_else(|| Error::Evaluation(format!("unknown callback root.{name}")))?;
+        if function.signal {
+            return Err(Error::Evaluation(format!(
+                "signal {name} can only be observed with connect"
+            )));
+        }
+        if function.private {
             return Err(Error::Evaluation(format!("private function {name}")));
         }
-        Ok(member)
+        Ok((member, function))
     }
 
     pub fn on(&self, name: &str, callback: Callback) -> Result<()> {
-        self.register_callback(&self.public_callback(name)?, callback)
+        self.register_callback(name, callback)
     }
 
     /// Install a handler with mutable captured state for a non-pure callback.
@@ -1439,11 +1505,11 @@ impl Instance {
         name: &str,
         callback: impl FnMut(&[Value]) -> std::result::Result<Option<Value>, String> + 'static,
     ) -> Result<()> {
-        self.register_mut_callback(&self.public_callback(name)?, callback)
+        self.register_mut_callback(name, callback)
     }
 
     pub fn invoke(&self, name: &str, arguments: &[Value]) -> Result<Option<Value>> {
-        let member = self.public_callback(name)?;
+        let (member, _) = self.public_callback(name)?;
         let arguments: Vec<_> = arguments
             .iter()
             .cloned()

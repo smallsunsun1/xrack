@@ -1,6 +1,5 @@
 import { TileMarkerKind, TileStage3D, TileStageCodec, TileStageCommand, TileStageEdit, TileStageIssue, TileStageMarker, TileStagePlacement, TileWallChange } from "../../crates/xrack/ui/tile_stage.xr";
 import { TileStageLayer, TileStageLayerBrush, TileStageLayerPaint, TileStageLayerPlane, TileStageLayerView2D } from "../../crates/xrack/ui/tile_stage.xr";
-import { TileWorldResult } from "../../crates/xrack/ui/tile_world3d.xr";
 import { TileStageNavigator3D, TileStageTravelState3D } from "../../crates/xrack/ui/stage_navigation.xr";
 import { GameStageObjects, StageActorCell, StageObjectEventKind } from "../../crates/xrack/ui/stage_objects.xr";
 
@@ -114,17 +113,17 @@ export component MarkerWorkshop inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    pure function tint(kind: TileMarkerKind) -> color {
+    public pure function tint(kind: TileMarkerKind) -> color {
         match kind {
             Spawn => #83ddba, Pickup => #ffc281, Trigger => #c9a7ed, Waypoint => #83bbef,
             Portal => #bba4ff, Checkpoint => #74e8cf, Door => #de9b61, Switch => #f9d691, Unknown => #f1f8fa,
         }
     }
 
-    pure function map-x(cell: int) -> length { let point = workshop.map-center(cell); point.x }
-    pure function map-y(cell: int) -> length { let point = workshop.map-center(cell); point.y }
+    public pure function map-x(cell: int) -> length { let point = workshop.map-center(cell); point.x }
+    public pure function map-y(cell: int) -> length { let point = workshop.map-center(cell); point.y }
 
-    callback load(text: string) -> bool => {
+    public function load(text: string) -> bool {
         let document = codec.decode(text);
         let valid = document.issue == TileStageIssue::Valid;
         root.loading-stage = valid;
@@ -151,14 +150,14 @@ export component MarkerWorkshop inherits Window {
         accepted
     }
 
-    callback export-stage() -> string => { codec.encode-with-layers(workshop.stage, workshop.layers) }
-    callback import-stage(contents: string) -> bool => { root.load(contents) }
-    pure callback wall-body(cell: int) -> int => { workshop.body-at(cell) }
-    pure callback art-frame-at(id: string, cell: int) -> int => {
+    public function export-stage() -> string { codec.encode-with-layers(workshop.stage, workshop.layers) }
+    public function import-stage(contents: string) -> bool { root.load(contents) }
+    public pure function wall-body(cell: int) -> int { workshop.body-at(cell) }
+    public pure function art-frame-at(id: string, cell: int) -> int {
         let layer = Model.at(workshop.layers, Model.index-of(workshop.layers, "id", id), root.missing-layer);
         Model.at(layer.frames, cell, -1)
     }
-    pure callback art-transform-at(id: string, cell: int) -> int => {
+    public pure function art-transform-at(id: string, cell: int) -> int {
         let layer = Model.at(workshop.layers, Model.index-of(workshop.layers, "id", id), root.missing-layer);
         Model.at(layer.transforms, cell, 0)
     }
@@ -166,35 +165,35 @@ export component MarkerWorkshop inherits Window {
     callback read-stage-file(path: string) -> string;
     callback write-stage-file(path: string, contents: string) -> bool;
 
-    callback open-stage-file(path: string) -> bool => {
+    public function open-stage-file(path: string) -> bool {
         let text = root.native-files && path != "" ? root.read-stage-file(path) : "";
         if text == "" { root.status = "Could not read the stage file"; }
         text != "" && root.import-stage(text)
     }
 
-    callback save-stage-file(path: string) -> bool => {
+    public function save-stage-file(path: string) -> bool {
         let text = root.native-files && path != "" ? root.export-stage() : "";
         let saved = text != "" && root.write-stage-file(path, text);
         root.status = saved ? "Stage file saved" : "Could not save the stage file";
         saved
     }
 
-    callback setup() => { root.load(root.authored); }
+    public function setup() { root.load(root.authored); }
 
-    callback select-tool(tool: WorkshopTool) => {
+    public function select-tool(tool: WorkshopTool) {
         root.tool = tool;
         root.stroke-start = -1;
         root.stroke-end = -1;
     }
 
-    callback track-supply() => {
+    public function track-supply() {
         if root.supply-cell != root.observed-supply-cell {
             objects.reset();
             root.observed-supply-cell = root.supply-cell;
         }
     }
 
-    callback finish-edit(result: TileStageEdit, message: string) -> bool => {
+    public function finish-edit(result: TileStageEdit, message: string) -> bool {
         if result == TileStageEdit::Applied { root.track-supply(); }
         root.status = match result {
             Applied => message,
@@ -219,7 +218,7 @@ export component MarkerWorkshop inherits Window {
         result == TileStageEdit::Applied
     }
 
-    callback rectangle-cells(first: int, last: int) -> [int] => {
+    public function rectangle-cells(first: int, last: int) -> [int] {
         let level = workshop.stage.level;
         let count = Model.count(level.cells);
         let valid = first >= 0 && first < count && last >= 0 && last < count;
@@ -242,7 +241,7 @@ export component MarkerWorkshop inherits Window {
         cells
     }
 
-    callback paint-rect(first: int, last: int, blocked: bool) -> bool => {
+    public function paint-rect(first: int, last: int, blocked: bool) -> bool {
         let cells = root.rectangle-cells(first, last);
         root.stroke = [];
         for cell in cells { Model.append(root.stroke, TileStageCommand::Wall(TileWallChange { cell: cell, blocked: blocked })); }
@@ -251,16 +250,16 @@ export component MarkerWorkshop inherits Window {
         root.finish-edit(result, blocked ? "Walls painted" : "Walls erased")
     }
 
-    callback paint-art(first: int, last: int, above: bool, frame: int) -> bool => {
+    public function paint-art(first: int, last: int, above: bool, frame: int) -> bool {
         root.paint-transformed-art(first, last, above, frame, 0)
     }
 
-    pure function brush-transform() -> int {
+    public pure function brush-transform() -> int {
         // Codes map destination samples back to the source atlas.
         Model.at(root.art-mirrored ? [1, 4, 2, 7] : [0, 6, 3, 5], root.art-turn, 0)
     }
 
-    callback paint-transformed-art(first: int, last: int, above: bool, frame: int, transform: int) -> bool => {
+    public function paint-transformed-art(first: int, last: int, above: bool, frame: int, transform: int) -> bool {
         let cells = root.rectangle-cells(first, last);
         let result = Model.is-empty(cells) ? TileStageEdit::InvalidCell : workshop.edit([
             TileStageCommand::PaintTransformedLayer(TileStageLayerBrush {
@@ -275,7 +274,7 @@ export component MarkerWorkshop inherits Window {
         root.finish-edit(result, frame < 0 ? "Art erased" : "Art painted")
     }
 
-    callback move-and-seal(cell: int) -> bool => {
+    public function move-and-seal(cell: int) -> bool {
         let prior = root.supply;
         let result = prior.found ? workshop.edit([
             TileStageCommand::Wall(TileWallChange { cell: prior.marker.cell, blocked: true }),
@@ -284,10 +283,10 @@ export component MarkerWorkshop inherits Window {
         root.finish-edit(result, "Supply moved and old cell sealed")
     }
 
-    callback undo-stage() -> bool => { root.finish-edit(workshop.undo(), "Edit undone") }
-    callback redo-stage() -> bool => { root.finish-edit(workshop.redo(), "Edit redone") }
+    public function undo-stage() -> bool { root.finish-edit(workshop.undo(), "Edit undone") }
+    public function redo-stage() -> bool { root.finish-edit(workshop.redo(), "Edit redone") }
 
-    callback wall(cell: int) => {
+    public function wall(cell: int) {
         let tile = Model.at(workshop.stage.level.cells, cell, -1);
         root.status = match workshop.set-wall(cell, tile == 0) {
             Applied => tile == 0 ? "Wall added" : "Wall removed",
@@ -297,7 +296,7 @@ export component MarkerWorkshop inherits Window {
         };
     }
 
-    callback move-supply(cell: int) => {
+    public function move-supply(cell: int) {
         let result = workshop.move-marker("cell-pack", cell);
         if result == TileStageEdit::Applied { root.track-supply(); }
         root.status = match result {
@@ -307,7 +306,7 @@ export component MarkerWorkshop inherits Window {
         };
     }
 
-    callback plan() -> bool => {
+    public function plan() -> bool {
         let found = !root.collected && root.supply-found && root.character > 0
             && Physics3D.character-grounded(workshop.world, root.character) && navigator.start(root.feet);
         root.walking = found;
@@ -315,13 +314,13 @@ export component MarkerWorkshop inherits Window {
         found
     }
 
-    callback stop-walking() => {
+    public function stop-walking() {
         root.walking = false;
         navigator.stop();
         if root.character > 0 { Physics3D.set-character-movement(workshop.world, root.character, root.stationary); }
     }
 
-    callback advance() => {
+    public function advance() {
         if root.walking {
             let motion = navigator.ground-steer(root.feet, 1.0 / 60);
             Physics3D.set-character-movement(workshop.world, root.character, motion);

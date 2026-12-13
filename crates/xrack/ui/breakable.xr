@@ -29,14 +29,14 @@ export component PhysicsBreakable inherits Rectangle {
 
     visible: false;
 
-    callback rebuilt(state: BreakableState);
-    callback hit(change: BreakableHit);
+    signal rebuilt(state: BreakableState);
+    signal hit(change: BreakableHit);
 
-    pure function valid-vector(value: vector3d) -> bool {
+    public pure function valid-vector(value: vector3d) -> bool {
         Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
     }
 
-    callback body-present() -> bool => {
+    public function body-present() -> bool {
         let assembly = root.assembly;
         root.found-body = false;
         for body in Physics3D.shape-overlap(assembly.world, assembly.center, assembly.rotation, assembly.shape) {
@@ -45,7 +45,7 @@ export component PhysicsBreakable inherits Rectangle {
         root.found-body
     }
 
-    callback rebuild() -> BreakableBuild => {
+    public function rebuild() -> BreakableBuild {
         let world = root.world;
         let center = root.center;
         let size = root.size;
@@ -67,13 +67,13 @@ export component PhysicsBreakable inherits Rectangle {
             root.assembly = BreakableAssembly {
                 world: world, center: center, rotation: rotation, shape: shape, state: state,
             };
-            root.rebuilt(state);
+            root.rebuilt.emit(state);
             root.delivering = false;
         }
         verdict == BreakableBuild::Built && body == 0 ? BreakableBuild::Invalid : verdict
     }
 
-    callback strike(world: physicsworld3d, body: int, amount: int, source: string) -> BreakableHit => {
+    public function strike(world: physicsworld3d, body: int, amount: int, source: string) -> BreakableHit {
         let before = root.state;
         let assembly = root.assembly;
         let valid = !root.delivering && body > 0 && body == before.body && amount > 0
@@ -89,13 +89,13 @@ export component PhysicsBreakable inherits Rectangle {
         if damage > 0 {
             root.delivering = true;
             root.assembly = BreakableAssembly { state: state, ..assembly };
-            root.hit(change);
+            root.hit.emit(change);
             root.delivering = false;
         }
         change
     }
 
-    callback clear() -> bool => {
+    public function clear() -> bool {
         let accepted = !root.delivering && root.state.max-integrity > 0;
         if accepted {
             if root.intact { Physics3D.remove(root.assembly.world, root.state.body); }

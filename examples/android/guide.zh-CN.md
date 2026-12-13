@@ -34,6 +34,15 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:bundletool -- \
   validate --bundle="$bundle"
 ```
 
+在用脚手架创建的独立项目里，日常调试可以用 `--config=android` 或 `--config=android-x86_64`。交付前执行以下命令，一次构建并检查包含两个 ABI 的 APK 和 AAB。
+
+```sh
+bazel build --config=android-universal //:android_app_universal_check
+cat bazel-bin/android_app_universal_check.txt
+```
+
+检查会逐个模块核对原生库。应用主库必须位于基础模块，`arm64-v8a` 和 `x86_64` 目录里的 ELF 架构也必须匹配。仓库内的计数器对应 `//examples/counter:android_counter_universal_check`。详见[独立应用交付检查](../../docs/mobile.md#check-a-standalone-app-before-distribution)。
+
 用 `//bazel:bundletool` 的 `build-apks` 和 `install-apks` 命令在设备上验证 AAB 派生的安装包。该目标会传入 Bazel 下载的 AAPT2 和 ADB。安装验证使用调试签名。接入自己的 Play 应用时设置 `applicationId`、Manifest 的版本号和上传密钥，用 `jarsigner` 给 AAB 签名，再提交到 Play Console 的测试轨道。[bundletool 本地验证](https://developer.android.com/tools/bundletool) · [Google Play 应用签名](https://developer.android.com/studio/publish/app-signing)
 
 ## 模拟器测试

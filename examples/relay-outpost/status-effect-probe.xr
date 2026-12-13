@@ -41,17 +41,17 @@ export component StatusEffectProbe inherits Window {
         }
     }
 
-    callback apply(id: string) => {
+    public function apply(id: string) {
         root.result = match effects.apply(id) {
             Applied => "applied", Refreshed => "refreshed", Stacked => "stacked", Ignored => "ignored",
             Unknown => "unknown", Invalid => "invalid", Busy => "busy",
         };
     }
 
-    callback tick() => { effects.tick(); }
-    callback cleanse() => { effects.remove("corrosion"); }
-    callback clear-trace() => { root.trace = ""; }
-    callback edit-definition() => {
+    public function tick() { effects.tick(); }
+    public function cleanse() { effects.remove("corrosion"); }
+    public function clear-trace() { root.trace = ""; }
+    public function edit-definition() {
         Model.set(root.corrosion-modifiers, 0, EffectModifier { stat: "travel", add: -2, multiplier: 1 });
     }
 }

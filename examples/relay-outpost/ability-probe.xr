@@ -36,9 +36,9 @@ export component AbilityProbe inherits Window {
         }
     }
 
-    callback configure() -> bool => { book.configure() }
+    public function configure() -> bool { book.configure() }
 
-    callback request(id: string, mode: int) => {
+    public function request(id: string, mode: int) {
         let target = mode == 1 ? AbilityTarget::At2D(Point2D.new(12px, 4px))
             : mode == 2 ? AbilityTarget::At3D(Point3D.new(1, 3, -2))
             : mode == 3 ? AbilityTarget::Entity("") : AbilityTarget::Caster;
@@ -51,7 +51,7 @@ export component AbilityProbe inherits Window {
         };
     }
 
-    callback interrupt(ticket: int) -> bool => { book.interrupt(ticket) }
-    callback refill(amount: int) -> int => { book.restore-energy(amount) }
-    callback tick() => { book.tick(); }
+    public function interrupt(ticket: int) -> bool { book.interrupt(ticket) }
+    public function refill(amount: int) -> int { book.restore-energy(amount) }
+    public function tick() { book.tick(); }
 }

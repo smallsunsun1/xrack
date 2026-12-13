@@ -23,21 +23,21 @@ export component GameHearing inherits Rectangle {
     visible: false;
 
     pure callback transmission(cue: NoiseCue) -> float => { 1 }
-    callback heard(noise: HeardNoise);
+    signal heard(noise: HeardNoise);
 
-    pure function position(range: NoiseRange) -> HearingPosition {
+    public pure function position(range: NoiseRange) -> HearingPosition {
         match range {
             Planar(center, _) => HearingPosition::At2D(center),
             Spatial(center, _) => HearingPosition::At3D(center),
         }
     }
 
-    pure function falloff(distance: float, radius: float) -> float {
+    public pure function falloff(distance: float, radius: float) -> float {
         Math.is-finite(distance) && Math.is-finite(radius) && radius > 0 && distance < radius
             ? 1 - distance / radius : 0
     }
 
-    pure function planar-weight(center: point2d, radius: length) -> float {
+    public pure function planar-weight(center: point2d, radius: length) -> float {
         match root.listener {
             At2D(ear) => root.falloff(Math.hypot((center.x - ear.x) / 1px,
                 (center.y - ear.y) / 1px), radius / 1px),
@@ -45,7 +45,7 @@ export component GameHearing inherits Rectangle {
         }
     }
 
-    pure function spatial-weight(center: point3d, radius: float) -> float {
+    public pure function spatial-weight(center: point3d, radius: float) -> float {
         match root.listener {
             At3D(ear) => root.falloff(Math.hypot(Math.hypot(center.x - ear.x, center.y - ear.y),
                 center.z - ear.z), radius),
@@ -53,25 +53,25 @@ export component GameHearing inherits Rectangle {
         }
     }
 
-    pure function weight(range: NoiseRange) -> float {
+    public pure function weight(range: NoiseRange) -> float {
         match range {
             Planar(center, radius) => root.planar-weight(center, radius),
             Spatial(center, radius) => root.spatial-weight(center, radius),
         }
     }
 
-    pure function strength(cue: NoiseCue) -> float {
+    public pure function strength(cue: NoiseCue) -> float {
         let unblocked = cue.id != "" && Math.is-finite(cue.loudness) && cue.loudness > 0
             ? root.weight(cue.range) * Math.min(cue.loudness, 1) : 0;
         let factor = unblocked > 0 && unblocked >= root.threshold ? root.transmission(cue) : 0;
         Math.is-finite(factor) ? unblocked * Math.clamp(factor, 0, 1) : 0
     }
 
-    callback reset() => {
+    public function reset() {
         root.memory = HearingMemory { noise: root.silence, remaining: 0 };
     }
 
-    callback step(seconds: float, cues: [NoiseCue]) -> bool => {
+    public function step(seconds: float, cues: [NoiseCue]) -> bool {
         root.candidate = root.silence;
         if !root.enabled { root.reset(); }
         let valid-time = root.enabled && Math.is-finite(seconds) && seconds >= 0;
@@ -89,7 +89,7 @@ export component GameHearing inherits Rectangle {
             if selected.id != "" {
                 let duration = Math.is-finite(root.memory-time) ? Math.max(0, root.memory-time) : 0;
                 root.memory = HearingMemory { noise: selected, remaining: duration };
-                root.heard(selected);
+                root.heard.emit(selected);
             } else if seconds > 0 && root.has-last-heard {
                 let remaining = Math.max(0, root.memory.remaining - seconds);
                 root.memory = remaining > 0 ? HearingMemory { noise: root.memory.noise, remaining: remaining }

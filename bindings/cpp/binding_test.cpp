@@ -1,6 +1,7 @@
 #include "bindings/cpp/host_probe.hpp"
 
 #include <cstdlib>
+#include <future>
 #include <iostream>
 
 template<class T> concept CountWritable = requires(T& ui) { ui.set_count(1); };
@@ -27,10 +28,42 @@ void check_calendar_values() {
     require(xrack_read_time(date.get(), &clock) == -1);
 }
 
+void check_state_write_failures(std::string_view file) {
+    using xrack::detail::bytes;
+    // An existing MLIR file cannot be used as a state directory.
+    require(xrack_state_writer_new(bytes(file), bytes(""), 0) == nullptr);
+    auto writer = xrack_state_writer_new(bytes(file), bytes("prefs"), 60000);
+    require(writer != nullptr);
+    auto snapshot = bytes("sample");
+    require(xrack_state_writer_stage(writer, &snapshot, nullptr, nullptr) == -1);
+    using Result = std::pair<int, std::string>;
+    auto finish = [](void *context, int outcome, xrack_bytes error) {
+        std::unique_ptr<std::promise<Result>> promise(static_cast<std::promise<Result> *>(context));
+        promise->set_value({outcome, std::string(error.data, error.size)});
+    };
+    auto stage = [&](const xrack_bytes *value) {
+        auto promise = std::make_unique<std::promise<Result>>();
+        auto result = promise->get_future();
+        auto *context = promise.release();
+        if (xrack_state_writer_stage(writer, value, finish, context) < 0) {
+            delete context;
+            throw std::runtime_error(xrack_last_error());
+        }
+        return result;
+    };
+    auto replaced = stage(nullptr);
+    auto failed = stage(&snapshot);
+    xrack_state_writer_drop(writer);
+    require(replaced.get() == Result{0, ""});
+    const auto [code, error] = failed.get();
+    require(code == -1 && !error.empty());
+}
+
 int main(int argc, char **argv) {
     try {
         require(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--embedded"));
         check_calendar_values();
+        check_state_write_failures(argv[1]);
         probe::HostProbe ui(argv[1]);
         probe::SearchRow row{"XRack", {"Shenzhen", {"desktop", "UI"}}, 0.75};
         ui.set_rows({row});

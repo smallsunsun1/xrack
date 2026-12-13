@@ -317,7 +317,9 @@ LogicalResult LiteralOp::verify() {
     valid = spelling == "auto" || spelling == "none" || spelling == "words" ||
             spelling == "sentences" || spelling == "characters";
   } else if (isa<ReturnKeyType>(type)) {
-    valid = spelling == "auto" || spelling == "next" || spelling == "done";
+    valid = spelling == "auto" || spelling == "next" || spelling == "done" ||
+            spelling == "go" || spelling == "send" || spelling == "search" ||
+            spelling == "previous";
   } else if (isa<AccessibleLiveType>(type)) {
     valid = spelling == "off" || spelling == "polite" || spelling == "assertive";
   } else if (isa<ColorSchemeType>(type)) {

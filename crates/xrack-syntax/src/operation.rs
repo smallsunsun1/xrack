@@ -81,6 +81,7 @@ operations! {
         Log => "log",
         Evaluate => "evaluate",
         Invoke => "invoke",
+        Emit => "emit",
         Navigate => "navigate",
         TimerCommand => "timer_command",
         MediaCommand => "media_command",

@@ -20,7 +20,7 @@ export component Item2DScreenPixelsDemo inherits Window {
     private property <projectedpoint3d> projected <- view.project(root.anchor);
     out property <point2d> screen <- root.projected.point;
     out property <hit3d> contact <- view.hit-item(root.screen);
-    callback panel-at(point: point2d) -> hit3d => { view.hit-item(point) }
+    public function panel-at(point: point2d) -> hit3d { view.hit-item(point) }
 
     view := SceneView3D {
         x: 16px; y: 16px;

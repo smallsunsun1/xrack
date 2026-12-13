@@ -6,7 +6,7 @@ component HangarEntities inherits Rectangle {
     in property <physicsworld3d> world;
     in property <string> group;
     in property <bool> planar;
-    callback applied(accepted: bool, body: int, sensor: int);
+    signal applied(accepted: bool, body: int, sensor: int);
 
     private property <GameSpawnHandle> entity;
     pool := GameSpawnPool {}
@@ -26,7 +26,7 @@ component HangarEntities inherits Rectangle {
                 } });
             }
             let accepted = root.entity.ticket > 0 && bodies.sync() && sensors.sync();
-            root.applied(accepted, bodies.body(root.entity), sensors.sensor(root.entity));
+            root.applied.emit(accepted, bodies.body(root.entity), sensors.sensor(root.entity));
         }
     }
 }
@@ -54,12 +54,12 @@ export component EntityHangar inherits Window {
     private property <physicsworld3d> flat-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
     private property <physicsworld3d> depth-world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
 
-    callback toggle-mount() => {
+    public function toggle-mount() {
         root.mounted = !root.mounted;
         root.message = root.mounted ? "Loader mounted. Synchronize to create the entity." : "Loader released. Both worlds stay alive.";
     }
 
-    callback select-reserved() => {
+    public function select-reserved() {
         if root.reserved-body == 0 {
             Physics3D.sync-bodies(root.depth-world, [HangarBody { id: "wall", body-kind: "fixed",
                 position: Point3D.new(0.9, 0.3, 0), shapes: [HangarShape { shape: "box", size: Vector3D.new(0.23, 0.6, 1.0) }],

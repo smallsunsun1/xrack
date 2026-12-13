@@ -408,6 +408,11 @@ impl PhysicsWorld3D {
         .is_some()
     }
 
+    /// Check the live character table, not just the rigid body's kinematic flag.
+    pub fn is_character(&self, body: i64) -> bool {
+        self.read_character(body, |_| true)
+    }
+
     pub fn character_grounded(&self, body: i64) -> bool {
         self.character_collisions(body) & DOWN != 0
     }
@@ -1345,6 +1350,24 @@ fn shape_hit_report(body: i64, hit: ShapeCastHit, impulse: Vector) -> Option<Phy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_lookup_excludes_platforms_and_removed_handles() {
+        let world = world();
+        let platform = world.add_kinematic_box(
+            Point3D::new(0.0, 0.15, 0.0),
+            Vector3D::new(3.0, 0.3, 3.0),
+            Vector3D::default(),
+            0.5,
+            0.0,
+        );
+        let actor = world.add_character(Point3D::new(0.0, 1.006, 0.0), 0.28, 0.84);
+        assert!(world.is_kinematic(platform));
+        assert!(!world.is_character(platform));
+        assert!(world.is_character(actor));
+        assert!(world.remove(actor));
+        assert!(!world.is_character(actor));
+    }
 
     #[test]
     fn jump_release_cuts_intrinsic_rise_once_and_keeps_platform_departure() {

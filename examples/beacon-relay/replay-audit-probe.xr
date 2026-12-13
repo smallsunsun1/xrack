@@ -24,19 +24,19 @@ export component ReplayAuditProbe inherits Window {
 
     audit := GameReplayAudit { sample-capacity: 2; diverged(difference) => { root.notices += 1; } }
 
-    pure function energy(count: int) -> CheckpointField {
+    public pure function energy(count: int) -> CheckpointField {
         CheckpointField { key: "charge", value: CheckpointValue::Count(count) }
     }
 
-    pure function ready() -> CheckpointField {
+    public pure function ready() -> CheckpointField {
         CheckpointField { key: "open", value: CheckpointValue::Flag(true) }
     }
 
-    pure function grid(count: int) -> CheckpointField {
+    public pure function grid(count: int) -> CheckpointField {
         CheckpointField { key: "grid.cell", value: CheckpointValue::Position2D(Point2D.new(count * 1px, 2px)) }
     }
 
-    callback prepare() -> bool => {
+    public function prepare() -> bool {
         audit.record();
         root.working = [root.energy(1), root.ready(), root.grid(1)];
         let before-zero = audit.capture(1, root.working);
@@ -52,12 +52,12 @@ export component ReplayAuditProbe inherits Window {
         !before-zero && initial && second && !too-many && loaded && audit.check()
     }
 
-    callback bad-load() -> bool => {
+    public function bad-load() -> bool {
         let first = ReplayAuditSample { tick: 0, fields: [root.energy(90)] };
         audit.load([first, first])
     }
 
-    callback verify(tick: int, count: int, kind: string) -> bool => {
+    public function verify(tick: int, count: int, kind: string) -> bool {
         let field = root.energy(count);
         let valid = root.ready();
         let cell = root.grid(kind == "moved" ? count + 1 : count);
@@ -67,9 +67,9 @@ export component ReplayAuditProbe inherits Window {
         audit.verify(tick, fields)
     }
 
-    callback finish(tick: int) -> bool => { audit.finish(tick) }
+    public function finish(tick: int) -> bool { audit.finish(tick) }
 
-    callback terminal-archive(boundary: int) -> bool => {
+    public function terminal-archive(boundary: int) -> bool {
         let fields = [
             root.energy(3), root.ready(), root.grid(1),
             CheckpointField { key: "position", value: CheckpointValue::Position3D(Point3D.new(0.125, 0.25, -2)) },

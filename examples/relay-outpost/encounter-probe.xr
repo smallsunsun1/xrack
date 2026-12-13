@@ -53,11 +53,11 @@ export component EncounterProbe inherits Window {
         }
     }
 
-    callback start() -> bool => { director.start() }
-    callback advance(seconds: float) => { director.advance(seconds); }
-    callback retire(ticket: int, id: string, defeat: bool) -> bool => {
+    public function start() -> bool { director.start() }
+    public function advance(seconds: float) { director.advance(seconds); }
+    public function retire(ticket: int, id: string, defeat: bool) -> bool {
         director.retire(ticket, id, defeat ? EncounterRetirement::Defeated : EncounterRetirement::Despawned)
     }
-    callback cancel(ticket: int) -> bool => { director.cancel(ticket) }
-    callback edit-input() => { Model.clear(root.initial); }
+    public function cancel(ticket: int) -> bool { director.cancel(ticket) }
+    public function edit-input() { Model.clear(root.initial); }
 }

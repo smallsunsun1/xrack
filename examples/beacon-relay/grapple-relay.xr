@@ -47,7 +47,7 @@ export component GrappleRelay inherits Window {
     }
     clock := GameClock { running <- root.realtime && root.cargo > 0; step(delta, elapsed, tick) => { root.advance(delta); } }
 
-    callback reset() => {
+    public function reset() {
         cable.release();
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.10, 0), Vector3D.new(4.4, 0.2, 1.4), 0, 0.55, 0);
@@ -63,7 +63,7 @@ export component GrappleRelay inherits Window {
         clock.restart();
     }
 
-    callback toggle-blocker() => {
+    public function toggle-blocker() {
         if root.cargo == 0 { root.reset(); }
         if root.blocker > 0 {
             Physics3D.remove(root.world, root.blocker);
@@ -76,7 +76,7 @@ export component GrappleRelay inherits Window {
         }
     }
 
-    callback fire() -> bool => {
+    public function fire() -> bool {
         if root.cargo == 0 { root.reset(); }
         let from = root.cargo-position;
         let target = root.hook-position;
@@ -85,11 +85,11 @@ export component GrappleRelay inherits Window {
         attached
     }
 
-    callback set-reel(axis: int) => { if root.active { root.reel = axis; } }
-    callback release() -> bool => { cable.release() }
-    callback move-gantry() => { if root.active && !root.blocked { root.moving = true; } }
+    public function set-reel(axis: int) { if root.active { root.reel = axis; } }
+    public function release() -> bool { cable.release() }
+    public function move-gantry() { if root.active && !root.blocked { root.moving = true; } }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.cargo > 0 && Math.is-finite(seconds) && seconds > 0 {
             cable.prepare(root.reel, seconds);
             let x = root.hook-position.x;
@@ -101,8 +101,8 @@ export component GrappleRelay inherits Window {
         }
     }
 
-    pure function map-x(point: point3d) -> length { 173px + point.x * 64px }
-    pure function map-y(point: point3d) -> length { 237px - point.y * 64px }
+    public pure function map-x(point: point3d) -> length { 173px + point.x * 64px }
+    public pure function map-y(point: point3d) -> length { 237px - point.y * 64px }
 
     Text { x: 22px; y: 12px; width: 460px; height: 38px; text: "Grapple Relay"; font-size: 28px; color: #eef6f9; }
     status := Text {
@@ -207,7 +207,7 @@ export component GrapplePlanarProbe inherits Window {
         }
     }
 
-    callback reset() => {
+    public function reset() {
         rope.release();
         flat.clear();
         root.mount = flat.add-box(Point2D.new(170px, 45px), Vector2D.new(30px, 22px), 0, 0.4, 0);
@@ -215,9 +215,9 @@ export component GrapplePlanarProbe inherits Window {
         root.result = 0;
         root.ended = 0;
     }
-    callback fire() -> bool => { rope.fire(Vector2D.new(0px, -1px)) }
-    callback release() -> bool => { rope.release() }
-    callback drive(axis: float) -> bool => { rope.prepare(axis, 1.0 / 60) }
-    callback step() => { flat.step(); }
-    callback remove-anchor() => { Physics3D.remove(flat.physics-world, root.mount); }
+    public function fire() -> bool { rope.fire(Vector2D.new(0px, -1px)) }
+    public function release() -> bool { rope.release() }
+    public function drive(axis: float) -> bool { rope.prepare(axis, 1.0 / 60) }
+    public function step() { flat.step(); }
+    public function remove-anchor() { Physics3D.remove(flat.physics-world, root.mount); }
 }

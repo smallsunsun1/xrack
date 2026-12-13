@@ -30,12 +30,12 @@ export component GateDispatch inherits Window {
         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ];
 
-    pure function route-dot(cell: int, horizontal: bool) -> length {
+    public pure function route-dot(cell: int, horizontal: bool) -> length {
         let center = courier.cell-center(cell);
         (horizontal ? center.x : center.y) - 3px
     }
 
-    callback update-gate() => {
+    public function update-gate() {
         if root.close-requested && !root.gate-closed && !root.gate-occupied {
             Model.set(root.map, root.gate, 1);
             root.gate-closed = true;
@@ -45,12 +45,12 @@ export component GateDispatch inherits Window {
         }
     }
 
-    callback toggle-gate() => {
+    public function toggle-gate() {
         root.close-requested = !root.close-requested;
         root.update-gate();
     }
 
-    callback reset() => {
+    public function reset() {
         root.close-requested = false;
         root.update-gate();
         courier.destination = -1;
@@ -61,7 +61,7 @@ export component GateDispatch inherits Window {
         clock.restart();
     }
 
-    callback dispatch() => {
+    public function dispatch() {
         if !root.flying {
             courier.place(root.entry);
             root.used-bypass = false;
@@ -71,7 +71,7 @@ export component GateDispatch inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         root.update-gate();
         if root.flying {
             courier.step(seconds);

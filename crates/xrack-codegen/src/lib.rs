@@ -930,132 +930,9 @@ fn generate_with_resources(
             fields,
             variants,
         } = RecordDeclRef::from_operation(op)?;
-        let rust_name = ident(name);
-        let restrict = |field: TokenStream, ty: &Type| match ty {
-            Type::Record(_) => quote!(::xrack_runtime::ReadOnlyRecord::make_read_only(#field);),
-            Type::RecordList(_) => quote!(*#field = (#field).read_only_records();),
-            Type::TouchPoints => TokenStream::new(),
-            ty if ty.list_item().is_some() => quote!(*#field = (#field).read_only();),
-            _ => TokenStream::new(),
-        };
-        if let Some(first) = variants.first() {
-            use xrack_syntax::ast::EnumShape;
-            let declarations = variants.iter().map(|variant| {
-                let name = ident(&variant.name);
-                let types = variant.fields.iter().map(|field| ty(&field.ty));
-                match variant.shape {
-                    EnumShape::Unit => quote!(#name),
-                    EnumShape::Tuple => quote!(#name(#(#types),*)),
-                    EnumShape::Named => {
-                        let names = variant.fields.iter().map(|field| ident(&field.name));
-                        quote!(#name { #(#names: #types),* })
-                    }
-                }
-            });
-            let tags = variants.iter().enumerate().map(|(index, variant)| {
-                let name = ident(&variant.name);
-                let index = Literal::i64_unsuffixed(index as i64);
-                let pattern = match variant.shape {
-                    EnumShape::Unit => quote!(Self::#name),
-                    EnumShape::Tuple => quote!(Self::#name(..)),
-                    EnumShape::Named => quote!(Self::#name { .. }),
-                };
-                quote!(#pattern => #index)
-            });
-            let values = first
-                .fields
-                .iter()
-                .map(|field| {
-                    (
-                        ident(&field.name),
-                        quote!(::core::default::Default::default()),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let default = enum_variant_tokens(&format_ident!("Self"), first, &values)?;
-            let mut read_only = Vec::new();
-            let sizes =
-                variants
-                    .iter()
-                    .map(|variant| {
-                        let bindings: Vec<_> = variant
-                            .fields
-                            .iter()
-                            .enumerate()
-                            .map(|(index, field)| {
-                                let binding = format_ident!("__xr_field_{index}");
-                                (ident(&field.name), quote!(#binding))
-                            })
-                            .collect();
-                        let pattern =
-                            enum_variant_tokens(&format_ident!("Self"), variant, &bindings)?;
-                        let guards = variant
-                            .fields
-                            .iter()
-                            .zip(&bindings)
-                            .map(|(field, (_, binding))| restrict(binding.clone(), &field.ty));
-                        read_only.push(quote!(#pattern => { #(#guards)* }));
-                        let sizes = variant.fields.iter().zip(bindings).filter_map(
-                            |(field, (_, binding))| table_history_payload_size(binding, &field.ty),
-                        );
-                        Ok(quote!(#pattern => 0usize #(.saturating_add(#sizes))*))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-            out.extend(quote! {
-                #[allow(non_camel_case_types, non_snake_case)]
-                #[derive(Clone, Debug, PartialEq)]
-                pub enum #rust_name { #(#declarations),* }
-
-                impl ::xrack_runtime::ReadOnlyRecord for #rust_name {
-                    fn make_read_only(&mut self) {
-                        match self { #(#read_only),* }
-                    }
-                }
-
-                impl ::core::default::Default for #rust_name {
-                    fn default() -> Self { #default }
-                }
-
-                impl ::xrack_runtime::TableHistoryPayload for #rust_name {
-                    fn history_payload_bytes(&self) -> ::core::primitive::usize {
-                        match self { #(#sizes),* }
-                    }
-                }
-
-                impl #rust_name {
-                    #[allow(dead_code)]
-                    fn __xr_discriminant(&self) -> ::core::primitive::i64 {
-                        match self { #(#tags),* }
-                    }
-                }
-            });
+        emit_record_type(&mut out, name, &fields, &variants)?;
+        if !variants.is_empty() {
             enum_types.insert(name, variants);
-        } else {
-            let names = fields.iter().map(|field| ident(&field.name));
-            let types = fields.iter().map(|field| ty(&field.ty));
-            let guards = fields.iter().map(|field| {
-                let name = ident(&field.name);
-                restrict(quote!(&mut self.#name), &field.ty)
-            });
-            let sizes = fields.iter().filter_map(|field| {
-                let name = ident(&field.name);
-                table_history_payload_size(quote!(&self.#name), &field.ty)
-            });
-            out.extend(quote! {
-                #[allow(non_camel_case_types)]
-                #[derive(Clone, Debug, Default, PartialEq)]
-                pub struct #rust_name { #(pub #names: #types),* }
-
-                impl ::xrack_runtime::ReadOnlyRecord for #rust_name {
-                    fn make_read_only(&mut self) { #(#guards)* }
-                }
-
-                impl ::xrack_runtime::TableHistoryPayload for #rust_name {
-                    fn history_payload_bytes(&self) -> ::core::primitive::usize {
-                        0usize #(.saturating_add(#sizes))*
-                    }
-                }
-            });
         }
         records.insert(name, fields);
     }
@@ -1207,4 +1084,143 @@ fn generate_with_resources(
         out.extend(generator.component(op)?);
     }
     Ok(out)
+}
+
+/// AOT and live bindings expose the same Rust structs and enum variants.
+fn emit_record_type(
+    out: &mut TokenStream,
+    name: &str,
+    fields: &[Parameter],
+    variants: &[xrack_syntax::ast::EnumVariantSchema],
+) -> Result<(), String> {
+    let rust_name = ident(name);
+    let restrict = |field: TokenStream, ty: &Type| match ty {
+        Type::Record(_) => quote!(::xrack_runtime::ReadOnlyRecord::make_read_only(#field);),
+        Type::RecordList(_) => quote!(*#field = (#field).read_only_records();),
+        Type::TouchPoints => TokenStream::new(),
+        ty if ty.list_item().is_some() => quote!(*#field = (#field).read_only();),
+        _ => TokenStream::new(),
+    };
+    if let Some(first) = variants.first() {
+        use xrack_syntax::ast::EnumShape;
+        let declarations = variants.iter().map(|variant| {
+            let name = ident(&variant.name);
+            let types = variant.fields.iter().map(|field| ty(&field.ty));
+            match variant.shape {
+                EnumShape::Unit => quote!(#name),
+                EnumShape::Tuple => quote!(#name(#(#types),*)),
+                EnumShape::Named => {
+                    let names = variant.fields.iter().map(|field| ident(&field.name));
+                    quote!(#name { #(#names: #types),* })
+                }
+            }
+        });
+        let tags = variants.iter().enumerate().map(|(index, variant)| {
+            let name = ident(&variant.name);
+            let index = Literal::i64_unsuffixed(index as i64);
+            let pattern = match variant.shape {
+                EnumShape::Unit => quote!(Self::#name),
+                EnumShape::Tuple => quote!(Self::#name(..)),
+                EnumShape::Named => quote!(Self::#name { .. }),
+            };
+            quote!(#pattern => #index)
+        });
+        let values = first
+            .fields
+            .iter()
+            .map(|field| {
+                (
+                    ident(&field.name),
+                    quote!(::core::default::Default::default()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let default = enum_variant_tokens(&format_ident!("Self"), first, &values)?;
+        let mut read_only = Vec::new();
+        let sizes = variants
+            .iter()
+            .map(|variant| {
+                let bindings: Vec<_> = variant
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        let binding = format_ident!("__xr_field_{index}");
+                        (ident(&field.name), quote!(#binding))
+                    })
+                    .collect();
+                let pattern = enum_variant_tokens(&format_ident!("Self"), variant, &bindings)?;
+                let guards = variant
+                    .fields
+                    .iter()
+                    .zip(&bindings)
+                    .map(|(field, (_, binding))| restrict(binding.clone(), &field.ty));
+                read_only.push(quote!(#pattern => { #(#guards)* }));
+                let sizes =
+                    variant
+                        .fields
+                        .iter()
+                        .zip(bindings)
+                        .filter_map(|(field, (_, binding))| {
+                            table_history_payload_size(binding, &field.ty)
+                        });
+                Ok(quote!(#pattern => 0usize #(.saturating_add(#sizes))*))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        out.extend(quote! {
+            #[allow(non_camel_case_types, non_snake_case)]
+            #[derive(Clone, Debug, PartialEq)]
+            pub enum #rust_name { #(#declarations),* }
+
+            impl ::xrack_runtime::ReadOnlyRecord for #rust_name {
+                fn make_read_only(&mut self) {
+                    match self { #(#read_only),* }
+                }
+            }
+
+            impl ::core::default::Default for #rust_name {
+                fn default() -> Self { #default }
+            }
+
+            impl ::xrack_runtime::TableHistoryPayload for #rust_name {
+                fn history_payload_bytes(&self) -> ::core::primitive::usize {
+                    match self { #(#sizes),* }
+                }
+            }
+
+            impl #rust_name {
+                #[allow(dead_code)]
+                fn __xr_discriminant(&self) -> ::core::primitive::i64 {
+                    match self { #(#tags),* }
+                }
+            }
+        });
+    } else {
+        let names = fields.iter().map(|field| ident(&field.name));
+        let types = fields.iter().map(|field| ty(&field.ty));
+        let guards = fields.iter().map(|field| {
+            let name = ident(&field.name);
+            restrict(quote!(&mut self.#name), &field.ty)
+        });
+        let sizes = fields.iter().filter_map(|field| {
+            let name = ident(&field.name);
+            table_history_payload_size(quote!(&self.#name), &field.ty)
+        });
+        out.extend(quote! {
+            #[allow(non_camel_case_types)]
+            #[derive(Clone, Debug, Default, PartialEq)]
+            pub struct #rust_name { #(pub #names: #types),* }
+
+            impl ::xrack_runtime::ReadOnlyRecord for #rust_name {
+                fn make_read_only(&mut self) { #(#guards)* }
+            }
+
+            impl ::xrack_runtime::TableHistoryPayload for #rust_name {
+                fn history_payload_bytes(&self) -> ::core::primitive::usize {
+                    0usize #(.saturating_add(#sizes))*
+                }
+            }
+        });
+    }
+    Ok(())
 }

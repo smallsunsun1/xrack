@@ -26,16 +26,16 @@ export component GameImpactEvents inherits Rectangle {
     visible: false;
 
     pure callback accepts(contact: physicscontact3d) -> bool => { true }
-    callback impacted(event: ImpactEvent);
+    signal impacted(event: ImpactEvent);
 
-    pure function valid(contact: physicscontact3d, receiver: int) -> bool {
+    public pure function valid(contact: physicscontact3d, receiver: int) -> bool {
         contact.body > 0 && contact.body != receiver && contact.normal-impulse > 0
             && Math.is-finite(contact.normal-impulse)
             && Math.is-finite(contact.position.x) && Math.is-finite(contact.position.y) && Math.is-finite(contact.position.z)
             && Math.is-finite(contact.normal.x) && Math.is-finite(contact.normal.y) && Math.is-finite(contact.normal.z)
     }
 
-    callback sample(contact: physicscontact3d) => {
+    public function sample(contact: physicscontact3d) {
         let key = Strings.format("{}", contact.body);
         let row = Model.index-of(root.peaks, "key", key);
         if row < 0 { Model.append(root.peaks, ImpactPeak { key: key, contact: contact }); }
@@ -47,7 +47,7 @@ export component GameImpactEvents inherits Rectangle {
         }
     }
 
-    callback scan(receiver: int, step: int, threshold: float, release: float, quiet-samples: int) => {
+    public function scan(receiver: int, step: int, threshold: float, release: float, quiet-samples: int) {
         root.peaks = [];
         root.staged-latches = [];
         root.staged-events = [];
@@ -72,10 +72,10 @@ export component GameImpactEvents inherits Rectangle {
         root.peaks = [];
         root.staged-latches = [];
         root.staged-events = [];
-        for event in root.impacts { root.impacted(event); }
+        for event in root.impacts { root.impacted.emit(event); }
     }
 
-    callback deliver() -> int => {
+    public function deliver() -> int {
         let receiver = root.receiver;
         let step = root.step-count;
         let threshold = root.threshold;
@@ -99,7 +99,7 @@ export component GameImpactEvents inherits Rectangle {
         accepted ? Model.count(root.impacts) : 0
     }
 
-    callback reset() => {
+    public function reset() {
         if !root.delivering {
             root.delivered-receiver = root.receiver;
             root.delivered-step = root.step-count;

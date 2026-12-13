@@ -1,0 +1,56 @@
+import { ClipSequence, ClipSegment, ClipTrack, ClipStatus, AnimationClip } from "../../crates/xrack/ui/animation_clips.xr";
+import { DanceLibrary } from "dance-library.xr";
+
+export component ClipProbe inherits Window {
+    in-out property <float> incoming: 0.5;
+    in-out property <float> outgoing: 0.5;
+    in-out property <float> speed: 1;
+    in-out property <float> rate: 1;
+    in-out property <string> source: "Spin";
+    in-out property <float> trim: 1.75;
+    in-out property <bool> looping;
+    in-out property <bool> interrupt;
+    in-out property <bool> duplicate;
+    private property <AnimationClip> empty;
+    private property <AnimationClip> head <- Model.at(moves.clips, 0, root.empty);
+    out property <bool> ambiguous <- scene.status == ClipStatus::DuplicateClip;
+    out property <bool> invalid-rate <- scene.status == ClipStatus::InvalidRate;
+    out property <bool> valid <- scene.valid;
+    out property <int> error-index <- scene.error-index;
+    out property <bool> too-many <- scene.status == ClipStatus::InvalidOverlap;
+    out property <int> index <- scene.pose.index;
+    out property <int> next <- scene.pose.next-index;
+    out property <float> time <- scene.time;
+    out property <float> local <- scene.pose.time;
+    out property <float> next-time <- scene.pose.next-time;
+    out property <float> mix <- scene.pose.weight;
+    out property <float> duration <- scene.duration;
+    out property <float> glow <- light.value;
+    out property <float> level <- jump.value;
+    out property <int> count;
+    out property <string> log;
+    out property <int> ends;
+    out property <bool> overflow <- scene.markers-truncated;
+
+    moves := DanceLibrary {}
+    scene := ClipSequence {
+        clips <- root.duplicate ? [root.head, root.head] : moves.clips;
+        looping <- root.looping;
+        rate <- root.rate;
+        segments <- [
+            ClipSegment { clip: "Vault", from: 0, to: 2, speed: 1, overlap: 0 },
+            ClipSegment { clip: root.source, from: 0.25, to: root.trim, speed: root.speed, overlap: root.incoming },
+            ClipSegment { clip: "Vault", from: 2, to: 0, speed: 1, overlap: root.outgoing },
+        ];
+        cue-reached(row, clip, name, reverse) => {
+            root.count += 1;
+            root.log = root.log + (reverse ? "-" : "+") + row + "/" + clip + "/" + name;
+            if root.interrupt { scene.seek(0.25); }
+        }
+        finished(reverse) => { root.ends += 1; }
+    }
+    jump := ClipTrack { pose <- scene.pose; channel: "lift"; }
+    light := ClipTrack { pose <- scene.pose; channel: "glow"; fallback: 0.1; }
+    public function seek(time: float) -> bool { scene.seek(time) }
+    public function advance(delta: float) -> bool { scene.advance(delta) }
+}

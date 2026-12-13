@@ -27,7 +27,7 @@ use winit::{
 };
 use winit::{event::WindowEvent, event_loop::ControlFlow, window::WindowId};
 use xrack_renderer_wgpu::{RenderDevice, Renderer};
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use xrack_runtime::ApplicationState;
 use xrack_runtime::{
     Component, EventLoopError, EventLoopRegistration, LocaleContext, LocaleId,
@@ -330,6 +330,8 @@ struct Commands {
     application_state: tokio::sync::watch::Sender<ApplicationState>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     state_handler: RefCell<Option<StateHandler>>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    foreground: Rc<crate::local_task::active::ActiveTasks>,
     #[cfg(target_os = "ios")]
     motion: crate::ios::motion::MotionService,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -745,6 +747,8 @@ impl Desktop {
                 Box::new(window)
             }),
         ))?;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        commands.foreground.open(key);
         Ok(DesktopWindow {
             desktop: self.clone(),
             key,
@@ -824,6 +828,22 @@ impl Drop for ScreenAwakeGuard {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl DesktopWindow {
+    /// Run a fresh UI-thread future once per active period. Going inactive
+    /// drops the previous future, including on rapid background/return cycles.
+    /// Completion waits for a new activation. Closing the window or calling
+    /// ForegroundTask::abort stops all future runs of this registration.
+    pub fn repeat_while_active<F: Future<Output = ()> + 'static>(
+        &self,
+        start: impl Fn() -> F + 'static,
+    ) -> Result<crate::ForegroundTask, String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        commands.foreground.register(self.key, start)
+    }
+
     /// Obtain one foreground position after requesting `MobilePermission::Location`.
     /// The request ends when the application leaves the foreground.
     pub async fn current_location(&self) -> Result<crate::LocationFix, String> {
@@ -2052,7 +2072,7 @@ impl DesktopRuntime {
         locale.set_system_locales(crate::ios_preferred_locales());
         Self {
             callbacks,
-            tasks,
+            tasks: tasks.clone(),
             commands: Rc::new(Commands {
                 frame_profile,
                 locale,
@@ -2086,6 +2106,8 @@ impl DesktopRuntime {
                 application_state: tokio::sync::watch::Sender::new(ApplicationState::Background),
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 state_handler: RefCell::new(None),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                foreground: crate::local_task::active::ActiveTasks::new(&tasks),
                 #[cfg(target_os = "ios")]
                 motion: crate::ios::motion::MotionService::default(),
                 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2301,6 +2323,9 @@ impl DesktopRuntime {
             }
             let handler = self.commands.state_handler.borrow().clone();
             let _scope = self.tasks.enter();
+            self.commands
+                .foreground
+                .set_active(state == ApplicationState::Active);
             for window in self.windows.values_mut() {
                 window.publish_application_state(state, true);
             }
@@ -2404,6 +2429,8 @@ impl DesktopRuntime {
             self.retire(child);
         }
         self.owned.remove(&key);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.commands.foreground.close_window(key);
         if let Some(mut window) = self.windows.remove(&key) {
             if let Some(id) = window.window_id() {
                 self.native.remove(&id);

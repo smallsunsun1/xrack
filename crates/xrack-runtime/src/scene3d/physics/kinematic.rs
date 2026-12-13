@@ -11,7 +11,17 @@ use super::{
     mass::valid_properties,
     scene_pose, vector,
 };
-use crate::{Point3D, Vector3D};
+use crate::{Point3D, Quaternion3D, Vector3D};
+use std::collections::BTreeSet;
+
+/// A world-space pose target, or a release back to the solver when kinematic is false.
+#[derive(Clone, Copy, Debug)]
+pub struct PhysicsBodyDrive3D {
+    pub body: i64,
+    pub kinematic: bool,
+    pub position: Point3D,
+    pub orientation: Quaternion3D,
+}
 
 /// The pose at the start of a queued step and the velocity of the previous committed step.
 pub(super) struct KinematicMotion {
@@ -47,6 +57,39 @@ impl PhysicsWorld3D {
     pub fn set_kinematic(&self, body: i64, enabled: bool) -> bool {
         self.update(|simulation| simulation.set_kinematic_mode(body, enabled))
             .is_some()
+    }
+
+    /// Commit authority changes and queue targets in one validated batch.
+    /// A bad sibling must leave the previous targets and velocities untouched.
+    pub fn drive_bodies(&self, targets: &[PhysicsBodyDrive3D]) -> bool {
+        self.update_selectively(|simulation| {
+            let mut seen = BTreeSet::new();
+            let mut prepared = Vec::with_capacity(targets.len());
+            for target in targets {
+                if !seen.insert(target.body) {
+                    return None;
+                }
+                simulation.kinematic_body(target.body, target.kinematic)?;
+                let pose = super::KinematicTarget {
+                    position: target.position,
+                    orientation: target.orientation,
+                    pivot: Vector3D::default(),
+                }
+                .prepare(Pose::IDENTITY)?;
+                prepared.push((target.body, target.kinematic.then_some(pose)));
+            }
+            // The exclusive borrow and unique handles keep each preflight
+            // valid. Changing control never reallocates a body or collider.
+            let mut changed = false;
+            for (id, target) in prepared {
+                changed |= simulation.set_kinematic_mode(id, target.is_some())?;
+                if let Some(pose) = target {
+                    simulation.queue_kinematic_pose(id, pose)?;
+                }
+            }
+            Some(((), changed))
+        })
+        .is_some()
     }
 
     /// Queue a pose for the next step. Replacing it again before stepping keeps the last target.
@@ -220,6 +263,66 @@ fn convex_or_compound(shape: &dyn Shape) -> bool {
 mod tests {
     use super::*;
     use crate::{PhysicsCollider3D, PhysicsShape3D, VecModel};
+
+    #[test]
+    fn drive_batch_is_atomic_and_preserves_committed_release_velocity() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.1);
+        let make = |x, mass| {
+            world.add_box(
+                Point3D::new(x, 0., 0.),
+                Vector3D::new(0.5, 0.5, 0.5),
+                mass,
+                0.5,
+                0.,
+            )
+        };
+        let first = make(0., 1.);
+        let second = make(10., 1.);
+        let fixed = make(20., 0.);
+        let target = |body, x| PhysicsBodyDrive3D {
+            body,
+            kinematic: true,
+            position: Point3D::new(x, 0., 0.),
+            orientation: Quaternion3D::from_axis_angle(Vector3D::new(0., 1., 0.), 90.),
+        };
+        let released = PhysicsBodyDrive3D {
+            kinematic: false,
+            ..target(first, 0.)
+        };
+        assert!(world.drive_bodies(&[]));
+        assert!(world.set_linear_velocity(first, Vector3D::new(2., 0., 0.)));
+        for bad in [
+            target(first, 2.),
+            target(fixed, 3.),
+            target(0, 1.),
+            target(second, f64::INFINITY),
+            target(second, 1.0e300),
+        ] {
+            assert!(!world.drive_bodies(&[target(first, 1.), bad]));
+            assert!(world.is_dynamic(first));
+            assert_eq!(world.velocity(first).x, 2.);
+        }
+        assert!(world.drive_bodies(&[target(first, 0.5), target(second, 11.)]));
+        assert!(world.drive_bodies(&[target(first, 1.)]));
+        assert!(world.is_kinematic(first));
+        assert_eq!(world.position(first).x, 0.);
+        assert!(!world.drive_bodies(&[released, target(0, 0.)]));
+        assert!(world.is_kinematic(first));
+        assert!(world.step());
+        assert_eq!(world.position(first).x, 1.);
+        assert_eq!(world.position(second).x, 11.);
+        let velocity = world.velocity(first);
+        let angular = world.angular_velocity(first);
+        assert!((velocity.x - 10.).abs() < 1e-4 && angular.y > 15.);
+        assert!(world.drive_bodies(&[target(first, 4.)]));
+        assert!(world.drive_bodies(&[released]));
+        assert!(world.is_dynamic(first));
+        assert_eq!(world.velocity(first), velocity);
+        assert_eq!(world.angular_velocity(first), angular);
+        assert!(world.step());
+        assert!((world.position(first).x - 2.).abs() < 1e-4);
+        assert_eq!(world.position(second).x, 11.);
+    }
 
     #[test]
     fn take_and_release_preserves_identity_and_committed_pivot_motion() {

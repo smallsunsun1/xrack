@@ -9,6 +9,10 @@
 }
 -keepclasseswithmembernames class dev.xrack.platform.XRackSurfaceView { native <methods>; }
 -keepclasseswithmembernames class dev.xrack.platform.XRackStateStore { native <methods>; }
+-keepclasseswithmembernames class dev.xrack.platform.XRackStateWriter { native <methods>; }
+-keep class dev.xrack.platform.XRackStateWriter$Completion {
+    void finish(int, java.lang.String);
+}
 -keepclasseswithmembernames class dev.xrack.platform.XRackBrowserAuthorizationNative { native <methods>; }
 -keepclasseswithmembernames class dev.xrack.platform.XRackVoiceNative { native <methods>; }
 -keepclassmembers class dev.xrack.platform.XRackSurfaceView {

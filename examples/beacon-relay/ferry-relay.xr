@@ -40,10 +40,10 @@ export component FerryRelay inherits Window {
         step(delta, elapsed, tick) => { root.step-worlds(); }
     }
 
-    pure function flat-at(progress: float) -> point2d { Point2D.new(42px + progress * 220px, 132px) }
-    pure function deck-at(progress: float) -> point3d { Point3D.new(-1.1 + progress * 2.2, 0.36, 0) }
+    public pure function flat-at(progress: float) -> point2d { Point2D.new(42px + progress * 220px, 132px) }
+    public pure function deck-at(progress: float) -> point3d { Point3D.new(-1.1 + progress * 2.2, 0.36, 0) }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             ferry.configure(root.docks, "West");
             raft.teleport(root.flat-at(0));
@@ -55,7 +55,7 @@ export component FerryRelay inherits Window {
         }
     }
 
-    callback step-worlds() => {
+    public function step-worlds() {
         root.prepare();
         if root.ready {
             ferry.step(1.0 / 60);
@@ -66,11 +66,11 @@ export component FerryRelay inherits Window {
         }
     }
 
-    callback request(dock: string) => { root.prepare(); ferry.request(dock); }
-    callback queue-eastbound() => { root.request("Center"); root.request("East"); }
-    callback advance(steps: int) => { for tick in Math.clamp(steps, 0, 120) { root.step-worlds(); } }
+    public function request(dock: string) { root.prepare(); ferry.request(dock); }
+    public function queue-eastbound() { root.request("Center"); root.request("East"); }
+    public function advance(steps: int) { for tick in Math.clamp(steps, 0, 120) { root.step-worlds(); } }
 
-    pure function status() -> string {
+    public pure function status() -> string {
         ferry.phase == TransitPhase::Moving ? Strings.format("Approaching {}", ferry.destination)
             : ferry.phase == TransitPhase::Dwelling ? Strings.format("Doors open · {}", ferry.station)
             : Strings.format("Docked · {}", root.ready ? ferry.station : "West")
@@ -159,14 +159,14 @@ export component TransitProbe inherits Window {
         }
     }
 
-    callback configure(initial: string) -> bool => { ferry.configure(root.stops, initial) }
-    callback reject-duplicate() -> bool => {
+    public function configure(initial: string) -> bool { ferry.configure(root.stops, initial) }
+    public function reject-duplicate() -> bool {
         ferry.configure([TransitStop { id: "West", progress: 0, dwell: 0 },
             TransitStop { id: "West", progress: 1, dwell: 0 }], "West")
     }
-    callback cancel(id: string) -> bool => { ferry.cancel(id) }
-    callback step(seconds: float) -> bool => { ferry.step(seconds) }
-    callback request(id: string) -> string => {
+    public function cancel(id: string) -> bool { ferry.cancel(id) }
+    public function step(seconds: float) -> bool { ferry.step(seconds) }
+    public function request(id: string) -> string {
         match ferry.request(id) {
             Queued => "queued", Pending => "pending", AtStation => "at station", UnknownStation => "unknown",
         }

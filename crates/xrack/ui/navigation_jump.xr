@@ -33,26 +33,26 @@ export component NavigationJump3D inherits Rectangle {
 
     visible: false;
 
-    callback landed(ticket: int, actual: point3d);
-    callback failed(ticket: int, reason: NavigationJumpIssue3D);
+    signal landed(ticket: int, actual: point3d);
+    signal failed(ticket: int, reason: NavigationJumpIssue3D);
 
-    pure function positive(number: float) -> bool { Math.is-finite(number) && number > 0 }
+    public pure function positive(number: float) -> bool { Math.is-finite(number) && number > 0 }
 
-    pure function finite(point: point3d) -> bool {
+    public pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function read-feet(world: physicsworld3d, body: int, offset: float) -> point3d {
+    public pure function read-feet(world: physicsworld3d, body: int, offset: float) -> point3d {
         let center = Physics3D.position(world, body);
         Point3D.new(center.x, center.y - offset, center.z)
     }
 
-    pure function near(actual: point3d, target: point3d, radius: float, height: float) -> bool {
+    public pure function near(actual: point3d, target: point3d, radius: float, height: float) -> bool {
         root.finite(actual) && Math.hypot(target.x - actual.x, target.z - actual.z) <= radius
             && Math.abs(target.y - actual.y) <= height
     }
 
-    pure function steer(actual: point3d, to: point3d, seconds: float, limit: float) -> vector3d {
+    public pure function steer(actual: point3d, to: point3d, seconds: float, limit: float) -> vector3d {
         let dx = to.x - actual.x;
         let dz = to.z - actual.z;
         let span = Math.hypot(dx, dz);
@@ -60,13 +60,13 @@ export component NavigationJump3D inherits Rectangle {
         Vector3D.new(dx * speed, 0, dz * speed)
     }
 
-    pure function attached() -> bool {
+    public pure function attached() -> bool {
         root.enabled && root.flight.world == root.world && root.flight.body == root.body
             && Physics3D.character-gravity(root.flight.world, root.flight.body) == root.flight.gravity
             && Physics3D.step-count(root.flight.world) >= root.flight.start-tick
     }
 
-    callback launch(request: NavigationTraversal3D, landing-body: int) -> NavigationJumpIssue3D => {
+    public function launch(request: NavigationTraversal3D, landing-body: int) -> NavigationJumpIssue3D {
         let from = root.feet;
         let to = request.transfer.to;
         let gravity = Physics3D.character-gravity(root.world, root.body);
@@ -106,7 +106,7 @@ export component NavigationJump3D inherits Rectangle {
             : NavigationJumpIssue3D::Interrupted
     }
 
-    callback begin(request: NavigationTraversal3D, landing-body: int) -> bool => {
+    public function begin(request: NavigationTraversal3D, landing-body: int) -> bool {
         let idle = !root.active;
         if idle {
             root.issue = root.launch(request, landing-body);
@@ -116,18 +116,18 @@ export component NavigationJump3D inherits Rectangle {
         idle && root.active
     }
 
-    callback finish(reason: NavigationJumpIssue3D, actual: point3d) => {
+    public function finish(reason: NavigationJumpIssue3D, actual: point3d) {
         let previous = root.flight;
         root.issue = reason;
         root.state = reason == NavigationJumpIssue3D::Clear ? NavigationJumpState3D::Landed
             : NavigationJumpState3D::Failed;
         root.flight = root.idle-flight;
         Physics3D.set-character-movement(previous.world, previous.body, root.still);
-        if reason == NavigationJumpIssue3D::Clear { root.landed(previous.ticket, actual); }
-        else { root.failed(previous.ticket, reason); }
+        if reason == NavigationJumpIssue3D::Clear { root.landed.emit(previous.ticket, actual); }
+        else { root.failed.emit(previous.ticket, reason); }
     }
 
-    callback prepare() -> bool => {
+    public function prepare() -> bool {
         if root.active {
             let flight = root.flight;
             let actual = root.read-feet(flight.world, flight.body, flight.foot-offset);
@@ -144,7 +144,7 @@ export component NavigationJump3D inherits Rectangle {
         root.active
     }
 
-    callback observe() => {
+    public function observe() {
         if root.active {
             let flight = root.flight;
             let actual = root.read-feet(flight.world, flight.body, flight.foot-offset);
@@ -166,7 +166,7 @@ export component NavigationJump3D inherits Rectangle {
         }
     }
 
-    callback cancel(ticket: int) -> bool => {
+    public function cancel(ticket: int) -> bool {
         let accepted = root.active && ticket == root.flight.ticket;
         if accepted {
             let flight = root.flight;

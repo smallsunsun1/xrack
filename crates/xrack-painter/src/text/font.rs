@@ -49,10 +49,6 @@ pub struct Glyph {
     pub metrics: GlyphMetrics,
 }
 
-pub enum GlyphRendering<'a> {
-    RenderAsPath(Ref<'a, Path>),
-}
-
 #[derive(Copy, Clone, Default, Debug)]
 struct FontFlags(u8);
 
@@ -463,16 +459,6 @@ impl Font {
         })
     }
 
-    #[allow(dead_code)]
-    pub fn data(&self) -> &[u8] {
-        (*self.data).as_ref()
-    }
-
-    #[allow(dead_code)]
-    pub fn face_index(&self) -> u32 {
-        self.face_index
-    }
-
     #[expect(
         clippy::expect_used,
         reason = "Construction validated the font face and the owning bytes are immutable."
@@ -575,7 +561,6 @@ impl Font {
             .collect()
     }
 
-    #[allow(dead_code)]
     fn hash_normalized_coords(coords: &[i16]) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = fnv::FnvHasher::default();
@@ -646,18 +631,13 @@ impl Font {
             .is_some_and(|glyph| glyph.path.is_none())
     }
 
-    pub(crate) fn glyph_rendering_representation(
+    pub(crate) fn glyph_path(
         &self,
         face: &FontFaceRef<'_>,
         codepoint: u16,
-        #[allow(unused_variables)] pixels_per_em: u16,
         normalized_coords: &[i16],
-    ) -> Option<GlyphRendering<'_>> {
-        self.glyph(face, codepoint, normalized_coords)
-            .and_then(|glyph| {
-                Ref::filter_map(glyph, |glyph| glyph.path.as_ref())
-                    .ok()
-                    .map(GlyphRendering::RenderAsPath)
-            })
+    ) -> Option<Ref<'_, Path>> {
+        let glyph = self.glyph(face, codepoint, normalized_coords)?;
+        Ref::filter_map(glyph, |glyph| glyph.path.as_ref()).ok()
     }
 }

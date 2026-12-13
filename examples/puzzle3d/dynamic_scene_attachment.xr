@@ -7,8 +7,7 @@ struct AnchorRow {
 
 component PayloadRig inherits SceneView3D {
     out property <int> marks: 0;
-    callback mark();
-    mark => { root.marks += 1; }
+    public function mark() { root.marks += 1; }
 
     payload := Model3D {
         mesh: "primitive:box";
@@ -50,16 +49,14 @@ export component DynamicSceneAttachmentDemo inherits Window {
         AnchorRow { id: "stand", x: 1.9, ..root.origin },
     ];
     private property <scenemodel3d> base <- Scene3D.prepare(root.anchors);
-    callback move-boom(bool);
-    move-boom(raised) => {
+    public function move-boom(raised: bool) {
         root.raised = raised;
         Model.set(root.anchors, 0, AnchorRow {
             id: "boom", x: -1.2, roll: raised ? 90 : 0,
             scale-x: 1.5, scale-y: 0.6, ..root.origin
         });
     }
-    callback set-tip(bool);
-    set-tip(visible) => {
+    public function set-tip(visible: bool) {
         root.show-tip = visible;
         Model.set(root.anchors, 1, AnchorRow {
             id: "boom/tip", parent: "boom", x: 0.4, visible: visible, ..root.origin
@@ -73,8 +70,7 @@ export component DynamicSceneAttachmentDemo inherits Window {
     out property <scenemodel3d> assembled <- Scene3D.attach(
         Scene3D.attach(root.base, "boom/tip", payload-loader.scene-model, "primary", root.attached),
         "stand", root.spare, "spare", root.duplicate);
-    callback mark();
-    mark => {
+    public function mark() {
         root.selection = payload-loader.item();
         payload-loader.call(root.selection, "mark");
     }
@@ -168,12 +164,12 @@ export component ComposedPlacementDemo inherits Window {
         RackPlacement { key: "lower", position: Point3D.new(0, -1, 0), active: true },
     ];
 
-    callback reverse-racks() => { Model.move(root.placements, 0, 1); }
-    callback pick-at(point: point2d) -> hit3d => { view.hit(point) }
-    callback world-position(node: string) -> point3d => {
+    public function reverse-racks() { Model.move(root.placements, 0, 1); }
+    public function pick-at(point: point2d) -> hit3d { view.hit(point) }
+    public function world-position(node: string) -> point3d {
         Scene3D.node-position(root.scene, node, Point3D.new(-99, -99, -99))
     }
-    callback select-at(point: point2d) => { root.selected = view.pick-node(point); }
+    public function select-at(point: point2d) { root.selected = view.pick-node(point); }
 
     loader := Loader3D {
         active <- root.mode == 3;

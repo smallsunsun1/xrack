@@ -17,13 +17,13 @@ export component GameTimeControl inherits Rectangle {
 
     visible: false;
 
-    callback expired(lease: GameTimeLease);
+    signal expired(lease: GameTimeLease);
 
-    pure function clock-scale(scale: float) -> float {
+    public pure function clock-scale(scale: float) -> float {
         Math.is-finite(scale) ? Math.round(Math.clamp(scale, 0, 64) * 65536) / 65536.0 : 0
     }
 
-    callback acquire(reason: string, max-scale: float, ticks: int) -> string => {
+    public function acquire(reason: string, max-scale: float, ticks: int) -> string {
         let valid = reason != "" && Math.is-finite(max-scale) && max-scale >= 0 && max-scale <= 64
             && ticks >= 0 && ticks <= 9223372036854775807 - root.unscaled-tick
             && root.sequence < 9223372036854775807;
@@ -39,13 +39,13 @@ export component GameTimeControl inherits Rectangle {
         ticket
     }
 
-    callback release(ticket: string) -> bool => {
+    public function release(ticket: string) -> bool {
         let row = Model.index-of(root.active, "ticket", ticket);
         if row >= 0 { Model.remove(root.active, row); }
         row >= 0
     }
 
-    callback advance(tick: int) -> bool => {
+    public function advance(tick: int) -> bool {
         let accepted = !root.delivering && tick > root.unscaled-tick;
         if accepted {
             root.delivering = true;
@@ -59,7 +59,7 @@ export component GameTimeControl inherits Rectangle {
                 } else { root.cursor += 1; }
             }
             if !Model.is-empty(root.finished) {
-                for lease in root.finished { root.expired(lease); }
+                for lease in root.finished { root.expired.emit(lease); }
                 root.finished = [];
             }
             root.delivering = false;
@@ -67,7 +67,7 @@ export component GameTimeControl inherits Rectangle {
         accepted
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         let accepted = !root.delivering;
         if accepted {
             root.active = [];

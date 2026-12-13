@@ -1,17 +1,187 @@
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 load("@xrack_vscode_version//:version.bzl", "VERSION")
+load("//bazel:mobile_app.bzl", "xr_mobile_live_application")
 load("//bazel:vscode.bzl", "vscode_package")
+load("//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
+
+expand_template(
+    name = "profile_template_source",
+    out = "profile/main.xr",
+    substitutions = {"@APP_NAME@": '"Pocket ID"'},
+    template = "mobile/templates/profile.xr.in",
+)
+
+expand_template(
+    name = "profile_template_scenario",
+    out = "profile/main.xrtest",
+    substitutions = {},
+    template = "mobile/templates/profile.xrtest.in",
+)
+
+xr_ui_test(
+    name = "profile_template_test",
+    src = ":profile_template_scenario",
+    sources = [":profile_template_source"],
+)
+
+expand_template(
+    name = "profile_live_main",
+    out = "profile/main.rs",
+    substitutions = {},
+    template = "mobile/templates/profile.rs.in",
+)
+
+xr_mobile_live_application(
+    name = "profile_live",
+    src = ":profile_live_main",
+    android_application_id = "dev.xrack.profile",
+    display_name = "Pocket ID",
+    ios_bundle_id = "dev.xrack.profile",
+    ui = ":profile_template_source",
+)
+
+rust_test(
+    name = "mobile_live_test",
+    size = "small",
+    srcs = ["mobile/mobile_live_test.rs"],
+    data = [":profile_template_source"],
+    edition = "2024",
+    deps = [
+        ":profile_live_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-preview:xrack_preview_mobile",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
+py_test(
+    name = "mobile_live_device_test",
+    size = "medium",
+    srcs = ["mobile/mobile_live_device_test.py"],
+    args = [
+        "--source=$(rootpath :profile_template_source)",
+        "--compiler=$(rootpath //crates/xrack-compiler:xrackc)",
+        "--adb=$(rlocationpath @androidsdk//:platform-tools/adb)",
+        "--aapt2=$(rlocationpath @androidsdk//:aapt2)",
+    ],
+    data = [
+        ":profile_template_source",
+        "//crates/xrack-compiler:xrackc",
+        "@androidsdk//:aapt2",
+        "@androidsdk//:platform-tools/adb",
+    ],
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+        "//examples/ios:simulator_driver",
+    ],
+)
+
+py_test(
+    name = "android_profile_test",
+    size = "medium",
+    srcs = ["mobile/android_profile_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)
+
+py_test(
+    name = "ios_profile_test",
+    size = "medium",
+    srcs = ["mobile/ios_profile_test.py"],
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+        "no-sandbox",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/ios:simulator_driver"],
+)
+
+expand_template(
+    name = "mobile_starter_source",
+    out = "mobile_starter.xr",
+    substitutions = {"@APP_NAME@": '"XRack Starter"'},
+    template = "mobile/templates/main.xr.in",
+)
+
+xr_ui_library(
+    name = "mobile_starter_ui",
+    src = ":mobile_starter_source",
+)
+
+rust_test(
+    name = "mobile_starter_test",
+    size = "small",
+    srcs = ["mobile/mobile_starter_test.rs"],
+    data = [":mobile_starter_source"],
+    edition = "2024",
+    deps = [
+        ":mobile_starter_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+_MOBILE_SCAFFOLD = glob(["mobile/templates/*.in"]) + [
+    "//:.bazelversion",
+    "//:MODULE.bazel",
+    "//mlir:mobile_binding_inputs",
+    "//bazel:mobile_scaffold_files",
+    "//crates/xrack-media:audio_device.h",
+    "//crates/xrack-media:tests/sync.mp4",
+    "//examples/mobile-permissions:app.rs",
+    "//examples/mobile-permissions:capabilities.bzl",
+    "//examples/mobile-permissions:permissions.xr",
+    "//examples/video:mobile.xr",
+]
 
 py_library(
     name = "mobile_scaffold",
     srcs = ["mobile/new_mobile_app.py"],
-    data = glob(["mobile/templates/*.in"]) + [
-        "//:.bazelversion",
-        "//bazel:mobile_scaffold_files",
-        "//crates/xrack-media:tests/sync.mp4",
-        "//examples/video:mobile.xr",
-    ],
+    data = _MOBILE_SCAFFOLD,
     imports = ["mobile"],
+)
+
+py_binary(
+    name = "new_mobile_app",
+    args = [
+        "--compiler=$(rootpath //crates/xrack-compiler:xrackc)",
+        "--audio-bindings=$(rootpath //crates/xrack-media:audio_bindings.rs)",
+        "--mlir-bindings=$(rootpath //mlir:generated_host_bindings)",
+    ],
+    data = [
+        "//crates/xrack-compiler:xrackc",
+        "//crates/xrack-media:audio_bindings.rs",
+        "//mlir:generated_host_bindings",
+    ],
+    main_module = "new_mobile_app",
+    python_version = "3.11",
+    deps = [":mobile_scaffold"],
 )
 
 py_test(
@@ -153,13 +323,19 @@ test_suite(
     name = "vscode_js_test",
     tags = ["manual"],
     tests = [
+        "//crates/xrack-lsp/vscode:animation_graph_test",
+        "//crates/xrack-lsp/vscode:clip_editor_test",
+        "//crates/xrack-lsp/vscode:curve_editor_test",
         "//crates/xrack-lsp/vscode:debugger_test",
         "//crates/xrack-lsp/vscode:game_project_test",
+        "//crates/xrack-lsp/vscode:ik_timeline_test",
+        "//crates/xrack-lsp/vscode:joint_map_test",
         "//crates/xrack-lsp/vscode:preview_gamepad_test",
         "//crates/xrack-lsp/vscode:preview_queue_test",
         "//crates/xrack-lsp/vscode:preview_test",
         "//crates/xrack-lsp/vscode:scene_translation_test",
         "//crates/xrack-lsp/vscode:stage_grid_test",
+        "//crates/xrack-lsp/vscode:world_test",
     ],
 )
 

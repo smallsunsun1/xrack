@@ -75,7 +75,7 @@ export component StrideRun inherits Window {
         controls.submit-gamepad(device, connected, left-stick, right-stick, buttons);
     }
 
-    callback initialize() -> bool => {
+    public function initialize() -> bool {
         let configured = gait.configure([
             AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
             AnimationBlendPoint2D { x: 0, y: -1, clip: "TravelBack", cycle-seconds: 1.2 },
@@ -96,7 +96,7 @@ export component StrideRun inherits Window {
         root.body = Physics3D.add-character(root.world, root.spawn, 0.22, 0.36);
         configured && root.body > 0 && Physics3D.step(root.world) && grid.bake() && gait.advance(0, 0, 0) && drive.sample.valid
     }
-    callback restart() -> bool => {
+    public function restart() -> bool {
         let ok = root.initialize();
         if ok {
             root.score = 0; root.steps = 0; root.contacts = 0; root.route = []; root.blocked = false;
@@ -104,8 +104,8 @@ export component StrideRun inherits Window {
         }
         ok
     }
-    pure function on-board(x: float, z: float) -> bool { x >= 0 && z >= 0 && x <= 8 && z <= 5 }
-    callback target(x: float, z: float) -> bool => {
+    public pure function on-board(x: float, z: float) -> bool { x >= 0 && z >= 0 && x <= 8 && z <= 5 }
+    public function target(x: float, z: float) -> bool {
         let valid = !root.won && root.on-board(x, z) && (root.body > 0 || root.initialize());
         let destination = Point3D.new(x, 0, z);
         let empty: [NavigationPoint3D] = [];
@@ -117,35 +117,35 @@ export component StrideRun inherits Window {
         } else if valid && !root.navigating { root.blocked = true; }
         !Model.is-empty(path)
     }
-    pure function leg-start(index: int) -> point3d {
+    public pure function leg-start(index: int) -> point3d {
         let previous = Model.at(root.route, index - 1, root.no-turn);
         index == 0 ? root.character-center : previous.position
     }
-    pure function leg-point(index: int, t: float) -> point3d {
+    public pure function leg-point(index: int, t: float) -> point3d {
         let a = root.leg-start(index);
         let b = Model.at(root.route, index, root.no-turn);
         Point3D.new(a.x + (b.position.x - a.x) * t, 0.027, a.z + (b.position.z - a.z) * t)
     }
-    pure function leg-length(index: int) -> float {
+    public pure function leg-length(index: int) -> float {
         let a = root.leg-start(index);
         let b = Model.at(root.route, index, root.no-turn);
         Math.hypot(b.position.x - a.x, b.position.z - a.z)
     }
-    pure function leg-angle(index: int) -> float {
+    public pure function leg-angle(index: int) -> float {
         let a = root.leg-start(index);
         let b = Model.at(root.route, index, root.no-turn);
         Math.to-degrees(Math.atan2(b.position.z - a.z, b.position.x - a.x))
     }
-    callback target-scene(point: point2d) -> bool => {
+    public function target-scene(point: point2d) -> bool {
         let hit = Scene3D.plane-hit(stage.screen-ray(point), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
         root.snap(point, false, hit.valid, hit.position.x, hit.position.z)
     }
-    callback snap(point: point2d, map: bool, valid: bool, x: float, z: float) -> bool => {
+    public function snap(point: point2d, map: bool, valid: bool, x: float, z: float) -> bool {
         let destination = root.nearest(point, map);
         destination.x > 0 ? root.target(destination.x, destination.z) : valid && root.target(x, z)
     }
     private property <RunBeacon> selected;
-    callback nearest(point: point2d, map: bool) -> RunBeacon => {
+    public function nearest(point: point2d, map: bool) -> RunBeacon {
         root.selected = root.missing;
         for beacon in root.beacons {
             let p = stage.project(Point3D.new(beacon.x, 0.28, beacon.z));
@@ -156,18 +156,18 @@ export component StrideRun inherits Window {
         }
         root.selected
     }
-    pure function projected(x: float, z: float) -> point2d {
+    public pure function projected(x: float, z: float) -> point2d {
         let p = stage.project(Point3D.new(x, 0, z));
         p.point
     }
-    callback stop() => {
+    public function stop() {
         root.route = [];
         if root.body > 0 { gait.advance(0, 0, 0); }
     }
 
     // Feed only the current animation delta to the character. Never accumulate
     // rejected movement while walking into a barrier.
-    callback move(x: float, z: float) -> bool => {
+    public function move(x: float, z: float) -> bool {
         let norm = Math.max(1.0, Math.abs(x) + Math.abs(z));
         let can-move = root.body > 0 && !root.won && Math.is-finite(norm) && Math.is-finite(x) && Math.is-finite(z)
             && root.steps < 9223372036854775807;
@@ -190,7 +190,7 @@ export component StrideRun inherits Window {
         }
         ok
     }
-    callback advance() -> bool => {
+    public function advance() -> bool {
         let keyboard = root.key-x != 0 || root.key-z != 0;
         if root.manual { root.route = []; }
         else if root.navigating && Math.hypot(root.waypoint.x - root.world-x, root.waypoint.z - root.world-z) < 0.04 {
@@ -218,7 +218,7 @@ export component StrideRun inherits Window {
     // Save only XZ corners. The final destination is already in the header.
     private property <[string]> archive;
     private property <[NavigationPoint3D]> restored;
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         let empty: [string] = [];
         root.archive = root.ready ? [
             "stride-run/2", Strings.format("{}", root.world-x), Strings.format("{}", root.world-z),
@@ -242,7 +242,7 @@ export component StrideRun inherits Window {
 
     // Re-sample heights and require a direct, supported sweep for every saved
     // leg. Never teleport the actor or replace the old route on partial success.
-    callback restore-route(tokens: [string], origin: point3d, destination: point3d) -> [NavigationPoint3D] => {
+    public function restore-route(tokens: [string], origin: point3d, destination: point3d) -> [NavigationPoint3D] {
         root.restored = [];
         let corners = (Model.count(tokens) - 14) / 2;
         for i in corners + 1 {
@@ -261,11 +261,11 @@ export component StrideRun inherits Window {
         root.restored = [];
         result
     }
-    pure function clear(x: float, z: float) -> bool {
+    public pure function clear(x: float, z: float) -> bool {
         let gap = Math.hypot(Math.max(0, Math.abs(x - 4) - 1), Math.max(0, Math.abs(z - 3) - 1));
         x >= 0.2199 && z >= 0.2199 && x <= 7.7801 && z <= 4.7801 && gap >= 0.2199
     }
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let x = Strings.to-float(Model.at(tokens, 1, ""), -1);
         let z = Strings.to-float(Model.at(tokens, 2, ""), -1);
         let phase = Strings.to-float(Model.at(tokens, 3, ""), -1);

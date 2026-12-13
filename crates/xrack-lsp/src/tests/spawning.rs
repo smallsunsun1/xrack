@@ -142,6 +142,10 @@ fn spawn_pool_completes_requests_lifetimes_and_aliased_spawns() {
             "step-batch-id",
         ),
         (
+            r#"import { GameSpawnSnapshot as Checkpoint } from "spawn_pool.xr"; component App inherits Window { property <Checkpoint> saved: Checkpoint { par| }; }"#,
+            "parents",
+        ),
+        (
             r#"import { GameSpawnSnapshot as Checkpoint } from "spawn_pool.xr"; component App inherits Window { property <Checkpoint> saved: Checkpoint { fr| }; }"#,
             "free",
         ),
@@ -218,6 +222,30 @@ fn spawn_bodies_exposes_pose_models_and_typed_motion_restore() {
     let uri = workspace_file_uri(&root.join("app.xr"));
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
+        (
+            r#"import { GameSpawnBodies as Bodies } from "spawn_bodies.xr"; component App inherits Window { Bodies { kine| } }"#,
+            "kinematic-for",
+        ),
+        (
+            r#"import { GameSpawnBodies as Bodies } from "spawn_bodies.xr"; component App inherits Window { Bodies { pixels-per-| } }"#,
+            "pixels-per-unit",
+        ),
+        (
+            r#"import { GameSpawnSensors as Sensors } from "spawn_pool.xr"; component App inherits Window { Sensors { pixels-per-| } }"#,
+            "pixels-per-unit",
+        ),
+        (
+            r#"import { GameSpawnBodies as Bodies } from "spawn_bodies.xr"; component App inherits Window { Bodies { kinematic-for(entry) => { entry.tic| } } }"#,
+            "ticket",
+        ),
+        (
+            r#"import { GameSpawnBodies as Bodies } from "spawn_bodies.xr"; component App inherits Window { bodies := Bodies {} callback go() => { bodies.sync-r|; } }"#,
+            "sync-rig",
+        ),
+        (
+            r#"import { GameSpawnBodies as Bodies } from "spawn_bodies.xr"; component App inherits Window { bodies := Bodies {} callback go() => { bodies.dri|; } }"#,
+            "drive",
+        ),
         (
             r#"import { GameSpawnBo| } from "spawn_bodies.xr"; component App inherits Window {}"#,
             "GameSpawnBodies",
@@ -340,6 +368,10 @@ fn live_prefab_rows_and_picked_handles_keep_their_imported_types() {
     let prefix = r#"import { GameSpawnPool as Pool } from "spawn_pool.xr"; import { Tile, Piece as Gem } from "pieces.xr"; component Board inherits Window { pool := Pool {} "#;
     for (fragment, label) in [
         ("for handle in pool.inst| : Tile {}", "instances"),
+        ("callback act() => { pool.move-l|; }", "move-local"),
+        ("callback act() => { pool.repa|; }", "reparent"),
+        ("callback act() => { pool.queue-su|; }", "queue-subtree"),
+        ("out property <int> amount <- pool.link-c|;", "link-count"),
         ("for handle in pool.instances : Tile { ent| }", "entity"),
         (
             "for handle in pool.instances : Tile { picked(item, taps) => { let x = item.tic|; } }",
@@ -364,7 +396,49 @@ fn live_prefab_rows_and_picked_handles_keep_their_imported_types() {
             "{fragment} expected {label}: {items:?}"
         );
     }
+    let methods = complete_in(
+        &format!("{prefix}callback act() => {{ pool.| }} }}"),
+        Some(&workspace),
+    );
+    for hidden in [
+        "write-pose",
+        "connect",
+        "unlink",
+        "resolve-rows",
+        "release-links",
+        "valid-rows",
+    ] {
+        assert!(
+            !methods.iter().any(|item| item["label"] == hidden),
+            "exposed pool helper {hidden}"
+        );
+    }
     for (method, expected) in [
+        (
+            "parent-of",
+            "parent-of(handle: GameSpawnHandle) -> GameSpawnHandle",
+        ),
+        (
+            "local-pose",
+            "local-pose(handle: GameSpawnHandle) -> GameSpawnPose",
+        ),
+        (
+            "attach",
+            "attach(child: GameSpawnHandle, owner: GameSpawnHandle, offset: GameSpawnPose) -> bool",
+        ),
+        (
+            "reparent",
+            "reparent(child: GameSpawnHandle, owner: GameSpawnHandle) -> bool",
+        ),
+        ("detach", "detach(child: GameSpawnHandle) -> bool"),
+        (
+            "move-local",
+            "move-local(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool",
+        ),
+        (
+            "queue-subtree",
+            "queue-subtree(handle: GameSpawnHandle) -> int",
+        ),
         ("kind-of", "kind-of(handle: GameSpawnHandle) -> string"),
         ("instance-at", "instance-at(index: int) -> GameSpawnHandle"),
         (

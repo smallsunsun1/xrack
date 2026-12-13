@@ -37,14 +37,14 @@ export component ArchiveRun inherits Window {
     callback read-save() -> [string];
     read-save => { root.local-save }
 
-    callback begin() => {
+    public function begin() {
         campaign.start();
         pack.restore([]);
         tasks.begin();
         root.message = "Recover the scanner at the dock.";
     }
 
-    callback recover() => {
+    public function recover() {
         if root.level-id == "dock" && root.scanner.count == 0 && pack.add("scanner", 1) == InventoryResult::Applied {
             if tasks.record(tasks.ticket, "recover", "dock/scanner", 1) == ObjectiveResult::Recorded {
                 campaign.complete(campaign.ticket);
@@ -53,11 +53,11 @@ export component ArchiveRun inherits Window {
         }
     }
 
-    callback enter-tower() => {
+    public function enter-tower() {
         if campaign.advance() { root.message = "Tower ready. Use the scanner to upload."; }
     }
 
-    callback upload() => {
+    public function upload() {
         if root.level-id == "tower" && root.scanners > 0
             && tasks.record(tasks.ticket, "upload", "tower/upload", 1) == ObjectiveResult::Recorded {
             campaign.complete(campaign.ticket);
@@ -65,7 +65,7 @@ export component ArchiveRun inherits Window {
         }
     }
 
-    callback save-game() -> bool => {
+    public function save-game() -> bool {
         let saved = root.level-id != "" && root.store-save(codec.encode([
             GameSaveSection { id: "campaign", tokens: campaign.save-state() },
             GameSaveSection { id: "inventory", tokens: codec.encode-inventory(pack.snapshot()) },
@@ -75,7 +75,7 @@ export component ArchiveRun inherits Window {
         saved
     }
 
-    callback continue-game() -> bool => {
+    public function continue-game() -> bool {
         let tokens = root.read-save();
         let bundle = codec.decode(tokens);
         let profile = codec.section(bundle, "campaign");

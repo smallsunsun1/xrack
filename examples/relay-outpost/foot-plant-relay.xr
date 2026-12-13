@@ -42,28 +42,28 @@ export component FootPlantRelay inherits Window {
         upper-length: 0.71; lower-length: 0.63; bend-direction: Vector3D.new(1, 0, 0);
     }
 
-    pure function project(point: point3d) -> point2d {
+    public pure function project(point: point3d) -> point2d {
         Point2D.new(157px + point.x * 100px, 190px - point.y * 100px)
     }
 
-    pure function middle(a: point3d, b: point3d) -> point3d {
+    public pure function middle(a: point3d, b: point3d) -> point3d {
         Point3D.new((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
     }
 
-    pure function label(state: FootPlantState) -> string {
+    public pure function label(state: FootPlantState) -> string {
         match state {
             Swing => "Swing", Seeking => "Seeking ground", Planted => "Planted", Lost => "Support lost",
         }
     }
 
-    callback sample(stance: bool) -> bool => {
+    public function sample(stance: bool) -> bool {
         root.stance = stance;
         let flat = foot2.step(stance);
         let depth = foot3.step(stance);
         flat && depth
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         root.sample(false);
         Physics3D.clear(planar.physics-world);
         Physics3D.clear(root.world);
@@ -82,14 +82,14 @@ export component FootPlantRelay inherits Window {
         root.ready && root.sample(true)
     }
 
-    callback shift-actor(x: float) => {
+    public function shift-actor(x: float) {
         if Math.is-finite(x) {
             root.actor-x = x;
             root.sample(root.stance);
         }
     }
 
-    callback move-deck(x: float, angle: float) -> bool => {
+    public function move-deck(x: float, angle: float) -> bool {
         let ready = root.deck2 > 0 && root.deck3 > 0 && Math.is-finite(x) && Math.is-finite(angle);
         let flat = ready && Physics3D.set-kinematic-target(planar.physics-world, root.deck2,
             Point3D.new(1.57 + x, 1.99, 0), Vector3D.new(0, 0, -angle));
@@ -104,7 +104,7 @@ export component FootPlantRelay inherits Window {
         moved
     }
 
-    callback remove-deck() -> bool => {
+    public function remove-deck() -> bool {
         let flat = planar.remove(root.deck2);
         let depth = Physics3D.remove(root.world, root.deck3);
         if flat { root.deck2 = 0; }

@@ -1,5 +1,87 @@
 use super::*;
 
+/// Resolve a component's `on child.event` members to the same instance input
+/// as inline listeners. Keep declaration order, including forward references.
+pub(super) fn place_signal_listeners(component: &mut ast::Component) -> Result<()> {
+    fn place(
+        members: &mut [Member],
+        listeners: &mut BTreeMap<String, Vec<ast::Handler>>,
+    ) -> Result<()> {
+        for member in members {
+            let Member::Element(child) = member else {
+                continue;
+            };
+            if let Some(name) = &child.id
+                && let Some(handlers) = listeners.remove(name)
+            {
+                if child.repeat.is_some() || child.condition.is_some() || is_builtin(&child.ty) {
+                    return fail(
+                        handlers[0].span,
+                        "on requires a statically named component instance",
+                    );
+                }
+                for handler in handlers {
+                    let position = child
+                        .members
+                        .iter()
+                        .position(|other| {
+                            matches!(other, Member::Handler(h) if h.name == handler.name &&
+                            h.span.source == handler.span.source &&
+                            (h.span.line, h.span.column) > (handler.span.line, handler.span.column))
+                        })
+                        .unwrap_or(child.members.len());
+                    child.members.insert(position, Member::Handler(handler));
+                }
+            }
+            if child.repeat.is_none() && child.condition.is_none() {
+                place(&mut child.members, listeners)?;
+            }
+        }
+        Ok(())
+    }
+    // A nested qualified declaration would look like an inline handler
+    // but resolve in the wrong component's lexical scope.
+    fn check_nested(members: &[Member]) -> Result<()> {
+        for member in members {
+            match member {
+                Member::Handler(h) if h.signal_source.is_some() => {
+                    return fail(h.span, "declare on listeners at component scope");
+                }
+                Member::Element(child) => check_nested(&child.members)?,
+                Member::SlotFill { members, .. } => check_nested(members)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for member in &component.members {
+        if let Member::Element(e) = member {
+            check_nested(&e.members)?;
+        }
+    }
+    let mut listeners = BTreeMap::<String, Vec<ast::Handler>>::new();
+    component.members.retain(|member| {
+        if let Member::Handler(h) = member
+            && let Some(source) = &h.signal_source
+            && source != "root"
+        {
+            listeners.entry(source.clone()).or_default().push(h.clone());
+            return false;
+        }
+        true
+    });
+    if !listeners.is_empty() {
+        place(&mut component.members, &mut listeners)?;
+        if let Some((name, handlers)) = listeners.first_key_value() {
+            return fail(
+                handlers[0].span,
+                format!("unknown or non-static signal source `{name}`"),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Observers use the same typing, capture and effect checks as private callbacks.
 pub(super) fn declare_observers(component: &mut ast::Component) -> Result<()> {
     let mut declarations = Vec::new();
@@ -7,6 +89,16 @@ pub(super) fn declare_observers(component: &mut ast::Component) -> Result<()> {
         let Member::Handler(handler) = member else {
             continue;
         };
+        if handler.signal_source.is_some() {
+            if !component
+                .members
+                .iter()
+                .any(|m| matches!(m, Member::Callback(c) if c.signal && c.name == handler.name))
+            {
+                return fail(handler.span, "on requires a declared signal");
+            }
+            continue;
+        }
         let (name, event, parameters) =
             if let Some(property) = handler.name.strip_prefix("@changed.") {
                 let Some(decl) = component
@@ -60,6 +152,7 @@ pub(super) fn declare_observers(component: &mut ast::Component) -> Result<()> {
                 name,
                 parameters,
                 private: true,
+                signal: false,
                 method: false,
                 observation: Some(event),
                 span: handler.span,
@@ -175,7 +268,7 @@ impl CallbackResolver<'_, '_> {
                     target_name,
                     declaration.span,
                 )?;
-                if resolved.signature.method {
+                if resolved.signature.method || resolved.signature.signal {
                     return fail(declaration.span, "only callbacks can be forwarded with <->");
                 }
                 if resolved.signature.private {
@@ -239,6 +332,7 @@ impl CallbackResolver<'_, '_> {
             };
             ResolvedCallback {
                 signature: ast::Callback {
+                    signal: false,
                     method: false,
                     observation: None,
                     private: false,
@@ -426,6 +520,7 @@ pub(super) fn lower_callable(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut callback = ir::Callback {
+        signal: definition.signal,
         method: definition.method,
         observation: definition.observation.clone(),
         private: definition.private,
@@ -451,7 +546,18 @@ pub(super) fn lower_callable(
         composed_body: false,
     };
     if let Some(handler) = handler {
-        if !info.builtin {
+        if let Some(source) = &handler.signal_source {
+            if !definition.signal {
+                return fail(handler.span, "on requires a declared signal");
+            }
+            scope.member_reference(
+                handler.span,
+                &format!("{source}.{}", handler.name),
+                owner,
+                definition.span,
+                &definition.name,
+            );
+        } else if !info.builtin {
             scope.reference(
                 handler.span,
                 &handler.name,
@@ -460,9 +566,12 @@ pub(super) fn lower_callable(
                 &definition.name,
             );
         }
-        let mut handler_scope = scope
-            .for_caller(owner, &handler.name)
-            .unwrap_or_else(|| scope.clone());
+        let origin = if definition.signal {
+            scope.for_caller(owner, &crate::slots::listener_key(handler))
+        } else {
+            scope.for_caller(owner, &handler.name)
+        };
+        let mut handler_scope = origin.unwrap_or_else(|| scope.clone());
         callback.composed_body = handler_scope.caller_lexical_scope(owner) != 0;
         handler_scope.effects_allowed = !callback.pure;
         handler_scope.record_handler_parameters(handler);
@@ -503,6 +612,39 @@ pub(super) fn lower_local_callbacks<'a>(
             Member::Handler(handler) if handler.name == info.signature.name => Some(handler),
             _ => None,
         });
+        if info.signature.signal {
+            let mut signal = lower_callable(info, None, scope, owner)?;
+            signal.composed_body = owner != "root";
+            for (index, handler) in handlers.enumerate() {
+                // Separate bodies give each slot its own locals and early returns.
+                let mut slot = lower_callable(info, Some(handler), scope, owner)?;
+                slot.name = format!("xr-slot-{}-{index}", signal.name);
+                slot.signal = false;
+                slot.method = true;
+                slot.private = true;
+                slot.span = handler.span;
+                signal.body.push(ir::Statement::Invoke(ir::CallbackCall {
+                    owner: owner.into(),
+                    name: slot.name.clone(),
+                    args: signal
+                        .parameters
+                        .iter()
+                        .map(|p| ir::Expr {
+                            op: "param".into(),
+                            value: p.name.clone(),
+                            ty: p.ty.clone(),
+                            owner: None,
+                            args: vec![],
+                            span: handler.span,
+                        })
+                        .collect(),
+                    span: handler.span,
+                }));
+                lowered.push(LoweredMember::Callback(slot));
+            }
+            lowered.push(LoweredMember::Callback(signal));
+            continue;
+        }
         let handler = handlers.next();
         if let Some(duplicate) = handlers.next() {
             return fail(

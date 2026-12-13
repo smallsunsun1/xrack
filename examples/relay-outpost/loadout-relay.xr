@@ -45,7 +45,7 @@ export component LoadoutRelay inherits Window {
         changed => { root.changes += 1; }
     }
 
-    pure function label(result: EquipmentResult) -> string {
+    public pure function label(result: EquipmentResult) -> string {
         match result {
             Applied => "Loadout updated", Unchanged => "Already set", UnknownSlot => "Unknown slot",
             UnknownItem => "Unknown item", Incompatible => "Wrong slot", Locked => "Item locked",
@@ -53,7 +53,7 @@ export component LoadoutRelay inherits Window {
         }
     }
 
-    callback start() => {
+    public function start() {
         bag.restore([]);
         let cleared = gear.apply-loadout([]);
         root.ready = (cleared == EquipmentResult::Applied || cleared == EquipmentResult::Unchanged)
@@ -66,14 +66,14 @@ export component LoadoutRelay inherits Window {
         root.changes = 0;
     }
 
-    callback fill() => {
+    public function fill() {
         if root.ready && bag.add("cargo", 1) == InventoryResult::Applied { root.status = "Pack filled"; }
     }
-    callback change-drive(item: string) => { if root.ready { root.status = root.label(gear.equip("drive", item)); } }
-    callback remove-drive() => { if root.ready { root.status = root.label(gear.unequip("drive")); } }
-    callback install-plate() => { if root.ready { root.status = root.label(gear.equip("guard", "plate")); } }
+    public function change-drive(item: string) { if root.ready { root.status = root.label(gear.equip("drive", item)); } }
+    public function remove-drive() { if root.ready { root.status = root.label(gear.unequip("drive")); } }
+    public function install-plate() { if root.ready { root.status = root.label(gear.equip("guard", "plate")); } }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.ready && seconds > 0 && Math.is-finite(seconds) {
             root.distance = Math.min(10, root.distance + root.speed * seconds);
         }

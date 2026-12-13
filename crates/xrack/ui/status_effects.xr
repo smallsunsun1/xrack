@@ -5,7 +5,7 @@ export enum EffectEventKind { Applied, Refreshed, Stacked, Pulse, Expired, Remov
 export struct EffectModifier { stat: string, add: float, multiplier: float }
 
 export global GameModifierMath {
-    pure function combine(previous: EffectModifier, modifier: EffectModifier, stacks: int) -> EffectModifier {
+    public pure function combine(previous: EffectModifier, modifier: EffectModifier, stacks: int) -> EffectModifier {
         EffectModifier {
             stat: modifier.stat,
             add: previous.add + modifier.add * stacks,
@@ -13,7 +13,7 @@ export global GameModifierMath {
         }
     }
 
-    pure function apply(base: float, modifier: EffectModifier) -> float {
+    public pure function apply(base: float, modifier: EffectModifier) -> float {
         let value = (base + modifier.add) * modifier.multiplier;
         Math.is-finite(value) ? value : base
     }
@@ -43,21 +43,21 @@ component EffectEngine inherits Rectangle {
 
     visible: false;
 
-    callback event(info: EffectEvent);
+    signal event(info: EffectEvent);
 
-    pure function current(id: string) -> ActiveGameEffect {
+    public pure function current(id: string) -> ActiveGameEffect {
         Model.at(root.roster, Model.index-of(root.roster, "id", id), root.missing)
     }
 
-    pure function modifier(id: string) -> EffectModifier {
+    public pure function modifier(id: string) -> EffectModifier {
         Model.at(root.stats, Model.index-of(root.stats, "stat", id), root.neutral)
     }
 
-    pure function stat(id: string, base: float) -> float {
+    public pure function stat(id: string, base: float) -> float {
         GameModifierMath.apply(base, root.modifier(id))
     }
 
-    callback rebuild-stats() => {
+    private function rebuild-stats() {
         root.staged-stats = [];
         for entry in root.roster {
             for modifier in entry.spec.modifiers {
@@ -72,7 +72,7 @@ component EffectEngine inherits Rectangle {
         root.staged-stats = [];
     }
 
-    callback start(id: string) -> EffectApply => {
+    private function start(id: string) -> EffectApply {
         let matches = Model.lookup(root.definitions, "id", id);
         let count = Model.count(matches);
         let spec = Model.at(matches, 0, root.missing-spec);
@@ -91,13 +91,13 @@ component EffectEngine inherits Rectangle {
                 id: id, spec: snapshot, remaining: spec.duration, until-pulse: spec.interval, stacks: 1,
             });
             root.rebuild-stats();
-            root.event(EffectEvent { id: id, kind: EffectEventKind::Applied, stacks: 1, amount: 0 });
+            root.event.emit(EffectEvent { id: id, kind: EffectEventKind::Applied, stacks: 1, amount: 0 });
         }
         root.staged-modifiers = [];
         root.valid ? EffectApply::Applied : count == 0 ? EffectApply::Unknown : EffectApply::Invalid
     }
 
-    callback reapply(row: int) -> EffectApply => {
+    private function reapply(row: int) -> EffectApply {
         let before = Model.at(root.roster, row, root.missing);
         let stacks = before.spec.stacking == EffectStacking::StackAndRefresh && before.stacks < before.spec.max-stacks
             ? before.stacks + 1 : before.stacks;
@@ -106,7 +106,7 @@ component EffectEngine inherits Rectangle {
         if stacked || refreshed {
             Model.set(root.roster, row, ActiveGameEffect { stacks: stacks, remaining: before.spec.duration, ..before });
             if stacked { root.rebuild-stats(); }
-            root.event(EffectEvent {
+            root.event.emit(EffectEvent {
                 id: before.id, stacks: stacks, amount: 0,
                 kind: stacked ? EffectEventKind::Stacked : EffectEventKind::Refreshed,
             });
@@ -114,7 +114,7 @@ component EffectEngine inherits Rectangle {
         stacked ? EffectApply::Stacked : refreshed ? EffectApply::Refreshed : EffectApply::Ignored
     }
 
-    callback apply-id(id: string) -> EffectApply => {
+    private function apply-id(id: string) -> EffectApply {
         let row = Model.index-of(root.roster, "id", id);
         root.busy = true;
         let result = row >= 0 ? root.reapply(row) : root.start(id);
@@ -122,11 +122,11 @@ component EffectEngine inherits Rectangle {
         result
     }
 
-    callback apply(id: string) -> EffectApply => {
+    public function apply(id: string) -> EffectApply {
         root.busy ? EffectApply::Busy : id == "" ? EffectApply::Invalid : root.apply-id(id)
     }
 
-    callback remove(id: string) -> bool => {
+    public function remove(id: string) -> bool {
         let row = Model.index-of(root.roster, "id", id);
         let accepted = !root.busy && row >= 0;
         if accepted {
@@ -134,20 +134,20 @@ component EffectEngine inherits Rectangle {
             let before = Model.at(root.roster, row, root.missing);
             Model.remove(root.roster, row);
             root.rebuild-stats();
-            root.event(EffectEvent { id: id, stacks: before.stacks, amount: 0, kind: EffectEventKind::Removed });
+            root.event.emit(EffectEvent { id: id, stacks: before.stacks, amount: 0, kind: EffectEventKind::Removed });
             root.busy = false;
         }
         accepted
     }
 
-    callback clear() => {
+    public function clear() {
         if !root.busy {
             Model.clear(root.roster);
             root.stats = [];
         }
     }
 
-    callback tick() => {
+    public function tick() {
         let count = Model.count(root.roster);
         if !root.busy && count > 0 {
             root.busy = true;
@@ -177,7 +177,7 @@ component EffectEngine inherits Rectangle {
                 }
                 root.rebuild-stats();
             }
-            for info in root.events { root.event(info); }
+            for info in root.events { root.event.emit(info); }
             Model.clear(root.events);
             root.busy = false;
         }
@@ -192,21 +192,21 @@ export component GameEffects inherits Rectangle {
 
     engine := EffectEngine {
         definitions <- root.definitions;
-        event(info) => { root.event(info); }
+        event(info) => { root.event.emit(info); }
     }
 
-    callback event(info: EffectEvent);
+    signal event(info: EffectEvent);
 
-    pure function current(id: string) -> ActiveGameEffect { engine.current(id) }
-    pure function stat(id: string, base: float) -> float { engine.stat(id, base) }
-    pure function stat-with(id: string, base: float, external: EffectModifier) -> float {
+    public pure function current(id: string) -> ActiveGameEffect { engine.current(id) }
+    public pure function stat(id: string, base: float) -> float { engine.stat(id, base) }
+    public pure function stat-with(id: string, base: float, external: EffectModifier) -> float {
         external.stat == id
             ? GameModifierMath.apply(base, GameModifierMath.combine(external, engine.modifier(id), 1))
             : engine.stat(id, base)
     }
 
-    callback apply(id: string) -> EffectApply => { engine.apply(id) }
-    callback remove(id: string) -> bool => { engine.remove(id) }
-    callback clear() => { engine.clear(); }
-    callback tick() => { engine.tick(); }
+    public function apply(id: string) -> EffectApply { engine.apply(id) }
+    public function remove(id: string) -> bool { engine.remove(id) }
+    public function clear() { engine.clear(); }
+    public function tick() { engine.tick(); }
 }

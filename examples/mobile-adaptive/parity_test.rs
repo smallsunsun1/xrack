@@ -1,16 +1,11 @@
 use reports_ui::FieldReports;
 use xrack_interpreter::load_mlir_file;
-use xrack_runtime::{Component, Value, WindowGeometry};
+use xrack_runtime::{Component, Value};
 use xrack_testing::{Size, UiDriver};
 
 fn verify<C: Component>(component: C, protect: impl Fn(&mut C, bool)) {
     let narrow = Size::new(390.0, 540.0);
     let wide = Size::new(890.0, 540.0);
-    let geometry = |size: Size| WindowGeometry {
-        size: [f64::from(size.width), f64::from(size.height)],
-        ..Default::default()
-    };
-    component.publish_window_geometry(geometry(narrow));
     let mut ui = UiDriver::headless(component, narrow);
     assert_eq!(ui.node("layout-status").text("text"), Some("One pane"));
     ui.click("pump");
@@ -24,8 +19,13 @@ fn verify<C: Component>(component: C, protect: impl Fn(&mut C, bool)) {
     ui.fill_focused("Inspect the coupling");
     assert_eq!(ui.focused(), Some("draft-input"));
 
-    ui.resize(wide);
-    ui.update(|app| app.publish_window_geometry(geometry(wide)));
+    // Split view selection follows the safe content width, not the full screen.
+    ui.set_window_geometry(wide, [100.0, 0.0, 100.0, 0.0], None)
+        .unwrap();
+    assert_eq!(ui.node("layout-status").text("text"), Some("One pane"));
+    assert_eq!(ui.focused(), Some("draft-input"));
+    ui.set_window_geometry(wide, [44.0, 0.0, 44.0, 21.0], None)
+        .unwrap();
     assert_eq!(ui.node("layout-status").text("text"), Some("Two panes"));
     assert!(ui.can_hit("pump") && ui.can_hit("draft-input"));
     assert_eq!(ui.focused(), Some("draft-input"));
@@ -40,7 +40,6 @@ fn verify<C: Component>(component: C, protect: impl Fn(&mut C, bool)) {
     assert!(ui.bounds("draft-input").x > ui.bounds("pump").x + ui.bounds("pump").width);
 
     ui.resize(narrow);
-    ui.update(|app| app.publish_window_geometry(geometry(narrow)));
     assert_eq!(ui.node("layout-status").text("text"), Some("One pane"));
     assert!(ui.try_click("pump").is_err());
     assert_eq!(ui.focused(), Some("draft-input"));

@@ -7,12 +7,17 @@ export component ApplicationLifecycleConsumer inherits Window {
     in property <bool> observed-background: false;
     in property <bool> can-open-dialog: false;
     in property <bool> show-native-observations: true;
+    in property <int> watch-starts: 0;
+    in property <int> watch-stops: 0;
+    in property <string> power-status: "Connecting";
+    private property <bool> watching: true;
     in property <string> initial-observation: "Waiting for late observer";
     out property <int> page-refreshes: 0;
     out property <bool> scene-observed-inactive: false;
     private property <bool> refresh-on-return: false;
     callback open-dialog;
     callback check-initial-state;
+    callback stop-watching;
 
     application-state-changed(state) => {
         if state == ApplicationState.inactive { root.scene-observed-inactive = true; }
@@ -38,6 +43,18 @@ export component ApplicationLifecycleConsumer inherits Window {
         scene-refreshes := Label { text <- "Page refreshes: " + root.page-refreshes; }
         scene-inactive := Label {
             text <- root.scene-observed-inactive ? "Scene observed inactive" : "Scene waiting for inactive";
+        }
+        watch-count := Label {
+            text <- "Power watch: " + root.watch-starts + " started, " + root.watch-stops + " stopped";
+        }
+        watch-state := Label {
+            text <- root.watching ? "Power policy: " + root.power-status : "Power watch off";
+        }
+        stop := Button {
+            enabled <- root.watching;
+            min-height <- 44px;
+            text <- "Stop power watch";
+            clicked => { root.watching = false; root.stop-watching(); }
         }
         dialog-button := Button {
             visible <- root.can-open-dialog;

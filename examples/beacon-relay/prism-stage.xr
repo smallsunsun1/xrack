@@ -1,0 +1,163 @@
+import { DanceLibrary as Moves } from "dance-library.xr";
+import { ClipSequence as Sequence, ClipSegment as Take, ClipTrack as Lane } from "../../crates/xrack/ui/animation_clips.xr";
+
+struct StageLight { unlit: bool }
+struct StageButton { key: string, action: string }
+
+export component PrismStage inherits Window {
+    title: "XRack · Prism Stage"; width: 800px; height: 450px; background: #0b1022;
+    in-out property <bool> playing;
+    out property <bool> valid <- show.valid;
+    out property <float> seconds <- show.time;
+    out property <float> duration <- show.duration;
+    out property <int> segment <- show.pose.index;
+    out property <int> incoming <- show.pose.next-index;
+    out property <float> overlap-weight <- show.pose.weight;
+    out property <float> local <- show.pose.time;
+    out property <float> other-local <- show.pose.next-time;
+    out property <float> height-sample <- lead.value;
+    out property <float> echo-height <- echo.value;
+    out property <float> glow <- lights.value;
+    out property <float> turn <- angle.value;
+    out property <int> score;
+    out property <int> attempts;
+    out property <int> cues;
+    out property <bool> reversed;
+    out property <string> beat;
+    out property <bool> finished;
+    out property <bool> ready <- root.beat != "" && !root.used && root.seconds < root.deadline;
+    private property <float> deadline;
+    private property <bool> used;
+    private property <int> seen-j;
+    private property <int> seen-k;
+    private property <color> mint: #4beace;
+    private property <color> gold: #ffb975;
+    private property <StageLight> light: StageLight { unlit: true };
+
+    moves := Moves {}
+    show := Sequence {
+        clips <- moves.clips;
+        segments: [
+            Take { clip: "Vault", from: 0, to: 2, speed: 1, overlap: 0 },
+            Take { clip: "Spin", from: 0.25, to: 1.75, speed: 1, overlap: 0.5 },
+            Take { clip: "Vault", from: 2, to: 0, speed: 1, overlap: 0.5 },
+        ];
+        cue-reached(index, clip, name, reverse) => {
+            if name == "jump" || name == "turn" {
+                root.beat = name;
+                root.reversed = reverse;
+                root.deadline = show.time + 0.50;
+                root.used = false;
+                root.cues += 1;
+            }
+        }
+        finished(reverse) => { root.finished = true; root.playing = false; }
+    }
+    lead := Lane { pose <- show.pose; channel: "lift"; }
+    angle := Lane { pose <- show.pose; channel: "turn"; }
+    lights := Lane { pose <- show.pose; channel: "glow"; fallback: 0.1; }
+    echo := Lane { pose <- show.sample(show.time - 0.375); channel: "lift"; }
+    echo-angle := Lane { pose <- show.sample(show.time - 0.375); channel: "turn"; }
+
+    public function seek(time: float) { show.seek(time); }
+    public function advance(delta: float) { show.advance(delta); }
+    public function hit(action: string) {
+        if root.ready {
+            root.used = true;
+            root.attempts += 1;
+            if root.beat == action { root.score += 1; }
+        }
+    }
+    public function reset() {
+        root.playing = false; root.finished = false;
+        root.used = false; root.beat = ""; root.reversed = false;
+        root.attempts = 0; root.score = 0; root.cues = 0;
+        show.seek(0);
+    }
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.playing || root.seen-j != controls.action-press-count("jump")
+            || root.seen-k != controls.action-press-count("turn");
+        step(delta, elapsed, tick) => {
+            if root.seen-j != controls.action-press-count("jump") { root.hit("jump"); }
+            if root.seen-k != controls.action-press-count("turn") { root.hit("turn"); }
+            root.seen-j = controls.action-press-count("jump");
+            root.seen-k = controls.action-press-count("turn");
+            if root.playing { root.advance(delta); }
+        }
+    }
+
+    Text { x: 20px; y: 10px; font-size: 26px; font-weight: 760; color: #f2f6ff; text: "Prism Stage"; }
+    Text { x: 227px; y: 19px; font-size: 14px; font-weight: 650;
+        text <- root.finished ? "End of set" : root.ready ? (root.beat == "jump" ? "JUMP    /    J" : "TURN    /    K")
+            : root.used ? "Beat recorded" : "Match the prompt as the dancers move";
+        color <- root.ready ? root.beat == "jump" ? root.mint : root.gold : #a6bcd9; }
+    Text { x: 626px; y: 18px; font-weight: 720; color: #ffbd75; font-size: 16px;
+        text <- Strings.format("SCORE    {}  /  3", root.score); }
+    SceneView3D {
+        x: 18px; y: 55px; width: 764px; height: 245px; camera: "eye";
+        scene-background: #181d3e; ambient-intensity: 0.96; scene-tone-map: none; multisampling: true;
+        eye := Camera3D { position: Point3D.new(0,3.1,8); look-at-point: Point3D.new(0,1,0); orthographic-height: 3.5; }
+        Light3D { kind: "directional"; intensity: 1.35; orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-0.9,-0.55)); }
+        Light3D { kind: "directional"; intensity: 0.68; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6,-0.6,0.5)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.365,0); scale: Vector3D.new(14,0.12,7); color: #152141; }
+        for i in 39 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((i - 19) * 0.30, 0.05, -2.6);
+            scale <- Vector3D.new(0.16, 0.56 + root.glow + (i * 17 % 13) * 0.15 + root.height-sample * 0.7, 0.12);
+            color <- Colors.mix(#313c78, i % 3 == 0 ? #bb65ce : #529dff, root.glow * 0.55);
+            material <- root.light;
+        }
+        for i in 2 : Node3D {
+            position <- Point3D.new(i == 0 ? -2 : 2, 0, 0);
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.16,0); scale: Vector3D.new(2.8,0.26,2.8); color: #2b3b5e; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.083,0); scale: Vector3D.new(2.84,0.045,2.84);
+                color <- i == 0 ? root.mint : root.gold; material <- root.light; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.021,0); scale: Vector3D.new(2.7,0.056,2.7); color: #293756; }
+            for s in 16 : Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),s * 22.5 + angle.value);
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.01,1.23); scale: Vector3D.new(0.18,0.015,0.05);
+                    color <- i == 0 ? root.mint : root.gold; material <- root.light; }
+            }
+        }
+        scout := Model3D {
+            mesh: @mesh-url("courier.gltf"); color: #ffffff;
+            position <- Point3D.new(-2,0.02 + lead.value,0);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-34 + angle.value);
+            animation: "Wave"; animation-time <- show.time;
+        }
+        fox := Model3D {
+            mesh: @mesh-url("amber-fox.gltf"); color: #ffffff;
+            position <- Point3D.new(2,0.02 + echo.value,0);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-142 + echo-angle.value);
+        }
+    }
+    Text { x: 34px; y: 68px; text: "01   /   LEAD"; color <- root.mint; font-weight: 700; }
+    Text { x: 595px; y: 68px; text: "02   /   ECHO  +375 ms"; color <- root.gold; font-weight: 700; }
+    Rectangle {
+        x: 18px; y: 309px; width: 764px; height: 63px; background: #18233c; border-radius: 8px;
+        Text { x: 15px; y: 10px; font-size: 15px; font-weight: 670; color: #eaf3ff;
+            text <- show.pose.next-index < 0 ? show.pose.clip : Strings.format("{}  →  {}   {}%", show.pose.clip, show.pose.next-clip, Math.round(show.pose.weight * 100)); }
+        Text { x: 15px; y: 34px; color: #92adcc; text <- Strings.format("{} ms", Math.round(show.time * 1000)); }
+        for j in 2 : Rectangle {
+            x: 240px; y <- 3px + j * 28px; width: 490px; height: 28px;
+            Rectangle { y: 16px; width: 486px; height: 3px; background: #33486a; }
+            Rectangle { x <- 468px * (j == 0 ? show.progress : show.duration > 0 ? Math.max(0, show.time - 0.375) / show.duration : 0);
+                y <- 11px - (j == 0 ? lead.value : echo.value) * 7px;
+                width: 17px; height: 13px; border-radius: 5px; background <- j == 0 ? root.mint : root.gold; }
+        }
+    }
+    controls := FocusScope {
+        width: 100%; height: 100%; initial-focus <- play-button;
+        game-actions: [StageButton {key: "J", action: "jump"}, StageButton {key: "K", action: "turn"}];
+        play-button := Button { x: 18px; y: 387px; width: 123px; height: 44px;
+            text <- root.playing ? "Pause" : root.finished ? "Replay" : "Play";
+            clicked => { if root.finished { root.reset(); } root.playing = !root.playing; } }
+        step-button := Button { x: 151px; y: 387px; width: 137px; height: 44px; text: "Step 0.25 s"; enabled <- !root.playing && !root.finished;
+            clicked => { root.advance(0.25); } }
+        jump-button := Button { x: 298px; y: 387px; width: 166px; height: 44px; text: "Jump    /    J";
+            background <- root.ready && root.beat == "jump" ? #167061 : #28385b; clicked => { root.hit("jump"); } }
+        turn-button := Button { x: 474px; y: 387px; width: 166px; height: 44px; text: "Turn    /    K";
+            background <- root.ready && root.beat == "turn" ? #995b37 : #28385b; clicked => { root.hit("turn"); } }
+        reset-button := Button { x: 650px; y: 387px; width: 132px; height: 44px; text: "Reset"; clicked => { root.reset(); } }
+    }
+}

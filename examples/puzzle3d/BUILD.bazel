@@ -3472,24 +3472,6 @@ rust_binary(
     ],
 )
 
-rust_test(
-    name = "animation_cues_test",
-    srcs = ["animation_cues_test.rs"],
-    compile_data = ["animation_cues.xr"],
-    data = [
-        "models/animated-panel.glb",
-        "//crates/xrack:ui/animation3d.xr",
-        "//crates/xrack:ui/animation_timeline.xr",
-    ],
-    edition = "2024",
-    deps = [
-        ":animation_cues_ui",
-        "//crates/xrack-compiler:xrack_compiler",
-        "//crates/xrack-interpreter:xrack_interpreter",
-        "//crates/xrack-runtime:xrack_runtime",
-    ],
-)
-
 exports_files(["planar_reflections.xr", "effects/planar_mirror.wgsl"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(
@@ -5019,21 +5001,6 @@ rust_binary(
     ],
 )
 
-rust_test(
-    name = "trigger_patrol_test",
-    srcs = ["trigger_patrol_test.rs"],
-    compile_data = ["trigger-patrol.xr"],
-    edition = "2024",
-    deps = [
-        ":trigger_patrol_ui",
-        "//crates/xrack-compiler:xrack_compiler",
-        "//crates/xrack-interpreter:xrack_interpreter",
-        "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-runtime:xrack_runtime",
-        "//crates/xrack-testing:xrack_testing",
-    ],
-)
-
 xr_ui_library(
     name = "particle_systems_ui",
     src = "particle_systems.xr",
@@ -5324,6 +5291,37 @@ rust_test(
     crate_root = "orbit_replay.rs",
     edition = "2024",
     deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+# Share the compiler and interpreter within each game feature group.
+# Filter individual modules with --test_arg=<module_name>::.
+rust_test(
+    name = "game_simulation_test",
+    srcs = [
+        "animation_cues_test.rs",
+        "game_simulation_test.rs",
+        "trigger_patrol_test.rs",
+    ],
+    compile_data = [
+        "animation_cues.xr",
+        "trigger-patrol.xr",
+    ],
+    crate_root = "game_simulation_test.rs",
+    data = [
+        "models/animated-panel.glb",
+        "//crates/xrack:ui/animation3d.xr",
+        "//crates/xrack:ui/animation_timeline.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":animation_cues_ui",
+        ":trigger_patrol_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
     ],

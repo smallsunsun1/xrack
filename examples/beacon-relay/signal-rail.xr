@@ -42,7 +42,7 @@ export component SignalRail inherits Window {
         step(delta, elapsed, tick) => { motion.advance(1.4 * delta); }
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             map.configure([
                 RouteWaypoint2D { position: root.origin },
@@ -55,13 +55,13 @@ export component SignalRail inherits Window {
         }
     }
 
-    callback restart-route() => {
+    public function restart-route() {
         motion.begin(root.travel-mode, 0, 1, root.markers);
         root.markers-passed = 0; root.boundaries = 0; root.last-marker = "—";
         root.running = false;
     }
 
-    callback next-mode() => {
+    public function next-mode() {
         root.prepare();
         root.travel-mode = match root.travel-mode {
             PingPong => RouteMode::Loop, Loop => RouteMode::Once, Once => RouteMode::PingPong,
@@ -69,19 +69,19 @@ export component SignalRail inherits Window {
         root.restart-route();
     }
 
-    callback toggle-run() => {
+    public function toggle-run() {
         root.prepare();
         if !motion.active { root.restart-route(); }
         root.running = !root.running;
     }
 
-    callback advance(fraction: float) => {
+    public function advance(fraction: float) {
         root.prepare();
         root.running = false;
         motion.advance(root.route-length * fraction);
     }
 
-    pure function mode-label() -> string {
+    public pure function mode-label() -> string {
         match root.travel-mode { Once => "Single trip", Loop => "Loop", PingPong => "Ping-pong" }
     }
 
@@ -179,21 +179,21 @@ export component RouteMotionProbe inherits Window {
     }
     map := PolylineRoute2D {}
 
-    callback begin(mode: int, progress: float, direction: int) -> bool => {
+    public function begin(mode: int, progress: float, direction: int) -> bool {
         let playback = mode == 1 ? RouteMode::Loop : mode == 2 ? RouteMode::PingPong : RouteMode::Once;
         motion.begin(playback, progress, direction, root.markers)
     }
 
-    callback reject-markers() -> bool => {
+    public function reject-markers() -> bool {
         motion.begin(RouteMode::Once, 0, 1, [RouteMarker { id: "A", progress: 0.2 }, RouteMarker { id: "A", progress: 0.5 }])
     }
 
-    callback advance(distance: float) -> bool => {
+    public function advance(distance: float) -> bool {
         root.trace = "";
         motion.advance(distance)
     }
 
-    callback prepare-map(valid: bool) -> bool => {
+    public function prepare-map(valid: bool) -> bool {
         let start = RouteWaypoint2D { position: Point2D.new(0px, 0px) };
         map.configure(valid ? [start, start,
             RouteWaypoint2D { position: Point2D.new(30px, 0px) },
@@ -201,7 +201,7 @@ export component RouteMotionProbe inherits Window {
         ] : [start, start])
     }
 
-    callback sample(progress: float, direction: int) => {
+    public function sample(progress: float, direction: int) {
         let pose = map.sample(progress, direction);
         root.sample-x = pose.position.x / 1px; root.sample-y = pose.position.y / 1px;
         root.tangent-x = pose.tangent.x / 1px; root.tangent-y = pose.tangent.y / 1px;

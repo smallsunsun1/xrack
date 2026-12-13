@@ -45,7 +45,7 @@ export component GameCheckpointReplay inherits Rectangle {
     callback simulate-tick() -> bool => { false }
     pure callback inspect-state() -> [CheckpointField] => { [] }
 
-    callback begin-recording() -> bool => {
+    public function begin-recording() -> bool {
         let available = !root.busy && root.mode != CommandReplayMode::Recording
             && root.mode != CommandReplayMode::Playing && root.mode != CommandReplayMode::Paused;
         if available {
@@ -68,7 +68,7 @@ export component GameCheckpointReplay inherits Rectangle {
         available && root.operation-succeeded
     }
 
-    callback submit(command: GameCommand) -> bool => {
+    public function submit(command: GameCommand) -> bool {
         let recording = root.mode == CommandReplayMode::Recording;
         let ready = !root.busy && (recording || root.mode == CommandReplayMode::Idle) && root.accepts(command);
         if ready {
@@ -84,7 +84,7 @@ export component GameCheckpointReplay inherits Rectangle {
         ready && root.operation-succeeded
     }
 
-    callback tick() -> bool => {
+    public function tick() -> bool {
         let recording = root.mode == CommandReplayMode::Recording;
         let ready = !root.busy && (recording || root.mode == CommandReplayMode::Idle);
         if ready {
@@ -101,7 +101,7 @@ export component GameCheckpointReplay inherits Rectangle {
         ready && root.operation-succeeded
     }
 
-    callback end-recording() -> bool => {
+    public function end-recording() -> bool {
         let recording = !root.busy && root.mode == CommandReplayMode::Recording;
         if recording {
             let ready = tape.can-play && (!root.commands-at-boundary
@@ -113,7 +113,7 @@ export component GameCheckpointReplay inherits Rectangle {
         recording && root.complete
     }
 
-    callback begin-replay() -> bool => {
+    public function begin-replay() -> bool {
         let ready = !root.busy && root.can-replay && root.mode != CommandReplayMode::Recording;
         if ready {
             root.busy = true;
@@ -133,16 +133,16 @@ export component GameCheckpointReplay inherits Rectangle {
         ready && root.operation-succeeded
     }
 
-    callback resume-replay() -> bool => {
+    public function resume-replay() -> bool {
         if !root.busy && root.mode == CommandReplayMode::Paused { tape.resume(); }
         root.mode == CommandReplayMode::Playing
     }
 
-    callback pause-replay() => {
+    public function pause-replay() {
         if !root.busy { tape.pause(); }
     }
 
-    callback step-replay() -> bool => {
+    public function step-replay() -> bool {
         let playing = root.mode == CommandReplayMode::Playing;
         let ready = !root.busy && (playing || root.mode == CommandReplayMode::Paused);
         if ready {
@@ -169,14 +169,14 @@ export component GameCheckpointReplay inherits Rectangle {
         ready && root.frame-valid
     }
 
-    callback leave-replay() => {
+    public function leave-replay() {
         if !root.busy && root.mode != CommandReplayMode::Recording {
             tape.stop();
             root.error = "";
         }
     }
 
-    callback seek(target: int) -> bool => {
+    public function seek(target: int) -> bool {
         let ready = !root.busy && root.can-replay && root.mode != CommandReplayMode::Recording
             && target >= 0 && target <= root.end-boundary;
         if ready {
@@ -190,7 +190,7 @@ export component GameCheckpointReplay inherits Rectangle {
         ready && root.boundary == target && (root.mode == CommandReplayMode::Paused || root.mode == CommandReplayMode::Finished)
     }
 
-    callback branch() -> bool => {
+    public function branch() -> bool {
         let parked = root.mode == CommandReplayMode::Paused || root.mode == CommandReplayMode::Finished;
         let verified = audit.mode == ReplayAuditMode::Checking || audit.mode == ReplayAuditMode::Passed;
         let tick = root.cursor;
@@ -211,13 +211,13 @@ export component GameCheckpointReplay inherits Rectangle {
         ready && root.mode == CommandReplayMode::Recording
     }
 
-    callback export-replay() -> [string] => {
+    public function export-replay() -> [string] {
         !root.busy && root.can-replay ? archive.encode(GameReplayArchive {
             initial: root.initial, tape: tape.snapshot(), samples: audit.snapshot(),
         }) : []
     }
 
-    callback import-replay(tokens: [string]) -> bool => {
+    public function import-replay(tokens: [string]) -> bool {
         let ready = !root.busy && root.mode != CommandReplayMode::Recording;
         if ready {
             root.busy = true;

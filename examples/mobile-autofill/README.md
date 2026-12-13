@@ -1,5 +1,51 @@
 # Mobile autofill
 
+## Keyboard actions
+
+The [keyboard demo](../../bindings/mobile/consumer/consumer.xr) uses the same `KeyboardActionsConsumer` in a standalone Rust app and in the two native SDKs. The page records the action locally. It never sends data to a server.
+
+| Field | Primary action | Expected result |
+| --- | --- | --- |
+| Find a conversation | Search on the regular text layout | Show **Search submitted** and close the keyboard |
+| Conversation link | Go on the URL layout | Show **Link submitted** and close the keyboard |
+| Room number | Previous on the number pad | Focus the link field. UIKit provides Previous on the toolbar. |
+| Message | Send | Reject fewer than two characters. Otherwise show the message, clear the field and keep the keyboard up for the next message. |
+
+See [keyboard actions](../../docs/controls.md#mobile-keyboard-actions) for validation, focus and navigation options.
+
+```sh
+bazel build --config=android //examples/mobile-autofill:android_actions
+apk="$(cd bazel-bin && pwd -P)/examples/mobile-autofill/android_actions.apk"
+bazel run //bazel:adb -- install -r "$apk"
+bazel run //bazel:adb -- shell am start -n dev.xrack.keyboard_actions/dev.xrack.platform.XRackActivity
+
+bazel run --config=ios-sim //examples/mobile-autofill:ios_actions \
+  --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
+  --@rules_apple//apple/build_settings:ios_simulator_version=18.2
+```
+
+Use a dedicated Android emulator. The test installs a temporary keyboard to inspect the advertised IME action, presses its Submit button and checks the app's response. It restores the previous keyboard on exit. The macOS host uses Vision to locate controls inside the separate keyboard window.
+
+```sh
+bazel build --config=android --config=mobile-sdk \
+  //examples/mobile-autofill:android_actions //bindings/mobile/consumer:android_sdk_consumer \
+  //examples/android:share_receiver
+bin="$(cd bazel-bin && pwd -P)"
+bazel test --nocache_test_results //examples/mobile-autofill:android_keyboard_actions_test \
+  --test_arg=--serial=emulator-5586 \
+  --test_arg="--apk=$bin/examples/mobile-autofill/android_actions.apk" \
+  --test_arg="--sdk-apk=$bin/bindings/mobile/consumer/android_sdk_consumer.apk" \
+  --test_arg="--keyboard-apk=$bin/examples/android/share_receiver.apk"
+
+bazel test --config=ios-sim //examples/mobile-autofill:ios_keyboard_actions_test \
+  --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
+  --@rules_apple//apple/build_settings:ios_simulator_version=18.2
+```
+
+The Swift consumer's `testEmbeddedKeyboardSearchGoPreviousAndRepeatedSend` exercises the same actions with the software keyboard. The host-side `//bindings/mobile/consumer:embedded_parity_test` compares Rust AOT and the interpreter, including pending composition, changing an action while focused and rejecting a stale editor session.
+
+## Sign-in and shipping fields
+
 This standalone app uses `mobile_main!` to open the [sign-in form](../../bindings/mobile/consumer/consumer.xr). The declarations identify account, password, and verification code fields. The account uses an email keyboard, the password is masked, and the code accepts digits only.
 
 ```sh

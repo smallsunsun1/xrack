@@ -1,0 +1,213 @@
+import { AnimationTimeline, AnimationCue, FloatTrack, CurveKey, TrackCurve,
+    FloatMixer, FloatLayer, TrackBlend, PropertyTween } from "../../crates/xrack/ui/property_animation.xr";
+
+struct FlightButton { key: string, action: string }
+struct RingMaterial { unlit: bool }
+struct FlightRoot { node: string, translation: vector3d }
+
+export component SkyRings inherits Window {
+    title: "XRack · Sky Rings"; width: 800px; height: 454px; background: #0b1124;
+    in-out property <bool> playing;
+    in-out property <bool> gusts: true;
+    out property <float> seconds <- flight.time;
+    out property <float> height-sample <- altitude.value;
+    out property <point2d> cursor <- Point2D.new(58px + 684px * travel.value, 357px - 19px * altitude.value);
+    out property <point3d> center <- Point3D.new(path.x, 0.69 + altitude.value, 0);
+    out property <int> collected;
+    out property <int> misses;
+    out property <int> cues;
+    out property <string> last-cue;
+    out property <bool> ended;
+    out property <bool> won <- root.collected == 3;
+    out property <bool> aligned <- root.gate >= 0 && !root.taken(root.gate);
+    // The authored flight path owns translation, including at clip wraps.
+    out property <meshnode3d> visual-root <- Scene3D.scene-node(stage.prepared-model(), "runner", "Drive");
+    private property <int> gate <- root.nearest();
+    private property <int> seen;
+    private property <bool> first;
+    private property <bool> second;
+    private property <bool> third;
+    private property <color> mint: #4ff2ce;
+    private property <color> peach: #ffbb67;
+    private property <RingMaterial> light: RingMaterial { unlit: true };
+
+    flight := AnimationTimeline {
+        duration: 6;
+        cues: [
+            AnimationCue { time: 1, name: "rise" },
+            AnimationCue { time: 3, name: "summit" },
+            AnimationCue { time: 5, name: "glide" },
+        ];
+        cue-reached(name, reverse) => {
+            root.cues += 1;
+            root.last-cue = name;
+        }
+        finished(reverse) => { root.playing = false; root.ended = true; }
+    }
+
+    lift := FloatTrack {
+        time <- flight.time;
+        keys: [
+            CurveKey { time: 0, value: 0, curve: TrackCurve::Cubic, incoming: 0, outgoing: 1.65 },
+            CurveKey { time: 1, value: 1.1, curve: TrackCurve::Cubic, incoming: 0, outgoing: 0 },
+            CurveKey { time: 2, value: 0.12, curve: TrackCurve::Smooth, incoming: -0.24, outgoing: 0 },
+            CurveKey { time: 3, value: 1.8, curve: TrackCurve::Cubic, incoming: 0, outgoing: -0.25 },
+            CurveKey { time: 4, value: 0.15, curve: TrackCurve::Cubic, incoming: -0.2, outgoing: 0.65 },
+            CurveKey { time: 5, value: 1.25, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 6, value: 0, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+        ];
+    }
+    gust := FloatTrack {
+        time <- flight.time;
+        keys: [
+            CurveKey { time: 0, value: 0, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 1, value: 0.5, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 2, value: 0, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 3, value: -0.4, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 4, value: 0, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 5, value: 0.3, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 6, value: 0, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+        ];
+    }
+    travel := FloatTrack {
+        time <- flight.time;
+        keys: [
+            CurveKey { time: 0, value: 0, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+            CurveKey { time: 6, value: 1, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+        ];
+    }
+    altitude := FloatMixer {
+        base: 0;
+        layers <- [
+            FloatLayer { name: "Flight", value: lift.value, mode: TrackBlend::Override, weight: 1, enabled: true },
+            FloatLayer { name: "Wind", value: gust.value, mode: TrackBlend::Additive, weight: 0.5, enabled: root.gusts },
+        ];
+    }
+    route := PropertyTween { progress <- travel.value; }
+    tilt := PropertyTween { progress <- altitude.value / 2; }
+    private property <point3d> path <- route.position3d(Point3D.new(-5.4,0,0), Point3D.new(5.4,0,0));
+    private property <color> trail <- tilt.tint(#7aa2ff, root.mint);
+
+    private pure function taken(i: int) -> bool {
+        i == 0 ? root.first : i == 1 ? root.second : root.third
+    }
+    private pure function level(i: int) -> float { i == 0 ? 1.35 : i == 1 ? 1.60 : 1.40 }
+    private pure function nearest() -> int {
+        for i in 3 {
+            if Math.hypot(root.center.x - (i - 1) * 3.6, altitude.value - root.level(i)) <= 0.48 { return i; }
+        }
+        -1
+    }
+
+    public function collect() {
+        let i = root.gate;
+        if i < 0 { root.misses += 1; }
+        else if !root.taken(i) {
+            if i == 0 { root.first = true; }
+            else if i == 1 { root.second = true; }
+            else { root.third = true; }
+            root.collected += 1;
+        }
+    }
+    public function seek(seconds: float) { flight.seek(seconds); }
+    public function advance(seconds: float) { flight.advance(seconds); }
+    public function reset() {
+        root.playing = false; root.ended = false;
+        root.first = false; root.second = false; root.third = false;
+        root.collected = 0; root.misses = 0; root.cues = 0; root.last-cue = "";
+        flight.seek(0);
+    }
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.playing || root.seen != controls.action-press-count("catch");
+        step(delta,elapsed,tick) => {
+            if root.seen != controls.action-press-count("catch") {
+                root.seen = controls.action-press-count("catch");
+                root.collect();
+            }
+            if root.playing { root.advance(delta); }
+        }
+    }
+
+    for i in 3 : Rectangle {
+        x <- 20px + i * 7px; y <- 23px - i * 4px; width: 4px; height <- 12px + i * 4px;
+        border-radius: 2px; background <- i == 2 ? root.peach : root.mint;
+    }
+    Text { x: 51px; y: 9px; font-size: 26px; font-weight: 770; text: "Sky Rings"; color: #f3f8ff; }
+    Text { x: 249px; y: 18px; color <- root.aligned ? root.mint : #a9bdd9; font-weight: 570;
+        text <- root.won ? "Perfect flight!" : root.ended ? "Reset to try again" : root.aligned ? "Catch now!" : "Catch each ring as the runner crosses"; }
+    Text { x: 644px; y: 17px; color: #ffc274; font-size: 16px; font-weight: 740;
+        text <- Strings.format("RINGS    {}  /  3",root.collected); }
+
+    stage := SceneView3D {
+        x: 18px; y: 55px; width: 764px; height: 240px; camera: "eye"; scene-background: #192449;
+        ambient-intensity: 0.85; scene-tone-map: none; multisampling: true;
+        eye := Camera3D { position: Point3D.new(0,2.5,8); look-at-point: Point3D.new(0,1.41,0); orthographic-height: 3.98; }
+        Light3D { kind: "directional"; intensity: 1.4; orientation: Quaternion3D.look-rotation(Vector3D.new(0.45,-0.9,-0.6)); }
+        Light3D { kind: "directional"; intensity: 0.7; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5,-0.4,0.7)); }
+        for i in 28 : Model3D {
+            mesh: "primitive:box";
+            position <- Point3D.new(i * 0.52 - 6.7,-0.36,-2.5);
+            scale <- Vector3D.new(0.44,1.2 + (i * 7 % 13) * 0.163,0.41);
+            color <- i % 3 == 1 ? #2e4270 : #263965; material <- root.light;
+        }
+        for i in 25 : Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(i * 0.53 - 6.2, 1.3 + (i * 17 % 23) * 0.09,-3);
+            scale: Vector3D.new(0.028,0.028,0.028); color: #a5c6ff; material <- root.light;
+        }
+        for i in 32 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(i * 0.41 - 6.3, -0.17, 0);
+            scale: Vector3D.new(0.389,0.30,1.48); color <- i % 4 == 0 ? #32486c : #243859;
+        }
+        for i in 3 : Node3D {
+            position <- Point3D.new((i - 1) * 3.6,root.level(i)+0.69,-0.33);
+            for j in 24 : Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,0,1),j * 15);
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.80,0);
+                    scale <- Vector3D.new(0.22,root.gate == i ? 0.105 : 0.064,0.09);
+                    color <- root.taken(i) ? root.mint : root.gate == i ? #fff6b9 : root.peach; material <- root.light; }
+            }
+        }
+        Model3D { mesh: "primitive:cylinder"; position <- Point3D.new(root.center.x,0,0);
+            scale: Vector3D.new(0.9,0.013,0.58); color: #0e162c; material <- root.light; }
+        runner := Model3D {
+            mesh: @mesh-url("courier.gltf"); color: #ffffff;
+            animation-node-overrides: [FlightRoot { node:"Drive", translation:Vector3D.new(0,0,0) }];
+            position <- Point3D.new(root.center.x,altitude.value,0);
+            orientation <- tilt.orientation(Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-29),
+                Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-58));
+            animation: "Run"; animation-time <- flight.time;
+        }
+    }
+    Rectangle {
+        x: 18px; y: 304px; width: 764px; height: 74px; background: #131f37; border-radius: 9px;
+        Rectangle { x: 40px; y: 53px; width: 684px; height: 1px; background: #344969; }
+        Text { x: 13px; y: 7px; text: "BASE"; font-size: 10px; color: #9cb8dc; font-weight: 700; }
+        for i in 87 : Rectangle {
+            x <- 40px + i * 684px / 86; y <- 52px - 19px * lift.sample(i * 6.0 / 86.0);
+            width: 3px; height: 3px; border-radius: 1.5px; background <- i * 6.0 / 86.0 <= root.seconds ? root.trail : #52698b;
+        }
+        for i in 3 : Rectangle {
+            x <- 146px + i * 228px; y <- 45px - root.level(i) * 19px;
+            width: 16px; height: 16px; border-radius: 8px; border-width: 2px;
+            border-color <- root.taken(i) ? root.mint : root.peach;
+        }
+    }
+    Rectangle { x <- root.cursor.x - 6px; y <- root.cursor.y - 6px; width: 12px; height: 12px;
+        background: #f1ffff; border-radius: 6px; }
+    controls := FocusScope {
+        width: 100%; height: 100%; initial-focus <- play-button;
+        game-actions: [FlightButton {key: "C", action: "catch"}];
+        play-button := Button { x: 18px; y: 391px; width: 128px; height: 44px;
+            text <- root.playing ? "Pause" : root.ended ? "Replay" : "Fly";
+            clicked => { if root.ended { root.reset(); } root.playing = !root.playing; } }
+        step-button := Button { x: 156px; y: 391px; width: 133px; height: 44px; text: "Step 0.25 s";
+            enabled <- !root.playing && !root.ended; clicked => { root.advance(0.25); } }
+        catch-button := Button { x: 299px; y: 391px; width: 185px; height: 44px; text: "Catch    /    C";
+            background <- root.aligned ? #187564 : #293954; clicked => { root.collect(); } }
+        wind-button := Button { x: 494px; y: 391px; width: 143px; height: 44px;
+            text <- root.gusts ? "Wind   on" : "Wind   off"; clicked => { root.gusts = !root.gusts; } }
+        reset-button := Button { x: 647px; y: 391px; width: 135px; height: 44px; text: "Reset";
+            clicked => { root.reset(); } }
+    }
+}

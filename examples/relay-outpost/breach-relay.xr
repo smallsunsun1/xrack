@@ -60,29 +60,29 @@ export component BreachRelay inherits Window {
         }
     }
 
-    pure function build-label(result: BreakableBuild) -> string {
+    public pure function build-label(result: BreakableBuild) -> string {
         match result {
             Built => "Built", Attached => "Already intact", Occupied => "Opening occupied",
             Invalid => "Invalid barrier", Busy => "Delivering hit",
         }
     }
 
-    pure function target(world: physicsworld3d, y: float) -> int {
+    public pure function target(world: physicsworld3d, y: float) -> int {
         let hit = Physics3D.ray-cast(world, Point3D.new(-1.7, y, 0), Vector3D.new(1, 0, 0), 3.4, 1);
         hit.body
     }
 
-    callback build-gates() => {
+    public function build-gates() {
         root.planar-build = root.build-label(panel-2d.rebuild());
         root.spatial-build = root.build-label(panel-3d.rebuild());
     }
 
-    callback rebuild() => {
+    public function rebuild() {
         if !root.initialized { root.reset(); }
         else { root.build-gates(); }
     }
 
-    callback reset() => {
+    public function reset() {
         panel-2d.clear(); panel-3d.clear();
         planar.clear(); Physics3D.clear(root.world);
         root.planar-courier = planar.add-circle(Point2D.new(-140px, 0px), 12px, 1, 0, 0);
@@ -97,20 +97,20 @@ export component BreachRelay inherits Window {
         root.build-gates();
     }
 
-    callback fire(amount: int) => {
+    public function fire(amount: int) {
         if !root.initialized { root.reset(); }
         panel-2d.strike(planar.physics-world, root.planar-ray, amount, "pulse");
         panel-3d.strike(root.world, root.spatial-ray, amount, "pulse");
         root.planar-build = ""; root.spatial-build = "";
     }
 
-    callback reject-old(cross-world: bool) -> bool => {
+    public function reject-old(cross-world: bool) -> bool {
         let change = panel-2d.strike(cross-world ? root.world : planar.physics-world,
             cross-world ? panel-2d.state.body : root.old-body, 30, "delayed");
         change.kind == BreakableHitKind::Ignored
     }
 
-    callback park(inside: bool) -> bool => {
+    public function park(inside: bool) -> bool {
         if !root.initialized { root.reset(); }
         let accepted = !inside || (!panel-2d.intact && !panel-3d.intact);
         if accepted {
@@ -122,7 +122,7 @@ export component BreachRelay inherits Window {
         accepted
     }
 
-    callback roll(steps: int) => {
+    public function roll(steps: int) {
         root.park(false);
         let motion = Vector3D.new(3, 0, 0);
         Physics3D.set-linear-velocity(planar.physics-world, root.planar-courier, motion);
@@ -130,7 +130,7 @@ export component BreachRelay inherits Window {
         for step in Math.clamp(steps, 0, 96) { planar.step(); Physics3D.step(root.world); }
     }
 
-    callback lose-bodies() -> bool => {
+    public function lose-bodies() -> bool {
         let retired = panel-2d.state.body;
         planar.clear();
         Physics3D.clear(root.world);
@@ -138,7 +138,7 @@ export component BreachRelay inherits Window {
         change.kind == BreakableHitKind::Ignored
     }
 
-    pure function status(integrity: int, build: string) -> string {
+    public pure function status(integrity: int, build: string) -> string {
         let detail = !root.initialized ? "Gate ready" : integrity > 0
             ? Strings.format("Gate intact · Integrity {}", integrity) : "Gate open";
         build == "" || build == "Built" ? detail : Strings.format("{} · {}", detail, build)

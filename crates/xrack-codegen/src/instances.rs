@@ -176,12 +176,14 @@ impl<'a> Generator<'a> {
             .map(|tokens| tokens.unwrap_or_default())
     }
 
-    pub(super) fn callback_trait(op: OperationRef<'a>) -> TokenStream {
-        if op.attribute("pure") == Some("true") {
-            quote!(::core::ops::Fn)
-        } else {
-            quote!(::core::ops::FnMut)
+    // Use the exact position in the instance's callback list, since MLIR
+    // locations can be shared by several slots or stripped altogether.
+    fn handler_method(owner: &str, op: OperationRef<'a>, ordinal: usize) -> Result<Ident, String> {
+        let name = op.attr("name")?;
+        if op.attribute("xr.signal") == Some("true") {
+            return Ok(callback_method(&format!("signal_{ordinal}"), owner, name));
         }
+        Ok(callback_method("callback_body", owner, name))
     }
 
     fn callback_handler_value(
@@ -189,14 +191,19 @@ impl<'a> Generator<'a> {
         owner: &str,
         op: OperationRef<'a>,
         repeat: Option<OperationRef<'a>>,
+        ordinal: usize,
     ) -> Result<TokenStream, String> {
         let init_handle = self
             .globals
             .iter()
             .any(|op| op.attribute("sym_name") == Some(self.component_name))
             .then(|| quote!(__global_context: None,));
-        let name = op.attr("name")?;
-        let method = callback_method("callback_body", owner, name);
+        let method = Self::handler_method(owner, op, ordinal)?;
+        let handler = if op.attribute("xr.signal") == Some("true") {
+            quote!(__handler)
+        } else {
+            quote!(::core::option::Option::Some(__handler))
+        };
         let params = op.parameters()?;
         let args: Vec<_> = params.iter().map(|p| parameter_ident(&p.name)).collect();
         let types = params.iter().map(|p| host_ty(&p.ty));
@@ -221,7 +228,7 @@ impl<'a> Generator<'a> {
                         ::core::default::Default::default()
                     }
                 });
-            ::core::option::Option::Some(__handler)
+            #handler
         }))
     }
 
@@ -230,8 +237,9 @@ impl<'a> Generator<'a> {
         owner: &str,
         op: OperationRef<'a>,
         repeat: Option<OperationRef<'a>>,
+        ordinal: usize,
     ) -> Result<TokenStream, String> {
-        let method = callback_method("callback_body", owner, op.attr("name")?);
+        let method = Self::handler_method(owner, op, ordinal)?;
         let params = op.parameters()?;
         let args = params.iter().map(|p| parameter_ident(&p.name));
         let types = params.iter().map(|p| host_ty(&p.ty));
@@ -276,7 +284,7 @@ impl<'a> Generator<'a> {
             })
             .collect();
         if let Some(((owner, _), callback)) = forward.implementation {
-            inputs.push(self.callback_handler_value(owner, callback, None)?);
+            inputs.push(self.callback_handler_value(owner, callback, None, 0)?);
         }
         let Some((first, rest)) = inputs.split_first() else {
             return Ok(None);
@@ -291,17 +299,21 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let owner = element_key(instance)?;
         let mut handlers = BTreeMap::new();
+        let mut signals = BTreeMap::<_, Vec<TokenStream>>::new();
         let instance_bindings = self.analysis.instances.get(owner);
-        for handler in instance_bindings
+        for (ordinal, handler) in instance_bindings
             .into_iter()
             .flat_map(|bindings| &bindings.callbacks)
+            .enumerate()
         {
             let callback = handler.operation;
             let name = callback.attr("name")?;
-            handlers.insert(
-                handler.endpoint.clone(),
-                (name, self.callback_handler_value(owner, callback, repeat)?),
-            );
+            let slot = self.callback_handler_value(owner, callback, repeat, ordinal)?;
+            if callback.attribute("xr.signal") == Some("true") {
+                signals.entry(name).or_default().push(slot);
+            } else {
+                handlers.insert(handler.endpoint.clone(), (name, slot));
+            }
         }
         if repeat.is_none() {
             for (path, forward) in &self.analysis.callback_forwards {
@@ -319,12 +331,17 @@ impl<'a> Generator<'a> {
                 handlers.insert(endpoint.to_vec(), (forward.target.1, input));
             }
         }
+        let subscriptions = signals.into_iter().map(|(name, slots)| {
+            let field = callback_input_field(name);
+            quote!(#field: ::std::vec![#(#slots),*],)
+        });
         Ok(handlers
             .into_values()
             .map(|(name, input)| {
                 let field = callback_input_field(name);
                 quote!(#field: #input,)
             })
+            .chain(subscriptions)
             .collect())
     }
 

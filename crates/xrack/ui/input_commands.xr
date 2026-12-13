@@ -27,15 +27,15 @@ export component GameCommandBuffer inherits Rectangle {
 
     visible: false;
 
-    callback matched(id: string);
+    signal matched(id: string);
 
-    callback reset() => {
+    public function reset() {
         root.tick = 0;
         root.history = [];
         root.pending = [];
     }
 
-    callback configure() -> bool => {
+    public function configure() -> bool {
         root.valid = Model.count(root.commands) <= 64;
         root.staging = [];
         root.longest = 0;
@@ -72,17 +72,17 @@ export component GameCommandBuffer inherits Rectangle {
         root.valid
     }
 
-    pure function has-pending(id: string) -> bool {
+    public pure function has-pending(id: string) -> bool {
         Model.index-of(root.pending, "id", id) >= 0
     }
 
-    callback consume(id: string) -> bool => {
+    public function consume(id: string) -> bool {
         let row = Model.index-of(root.pending, "id", id);
         if row >= 0 { Model.remove(root.pending, row); }
         row >= 0
     }
 
-    callback match-suffix(command: GameInputCommand, count: int) -> bool => {
+    public function match-suffix(command: GameInputCommand, count: int) -> bool {
         let offset = Model.count(root.history) - count;
         root.matches = offset >= 0;
         for part[index] in command.steps {
@@ -97,7 +97,7 @@ export component GameCommandBuffer inherits Rectangle {
         root.matches
     }
 
-    callback step(input: GameInputFrame) -> string => {
+    public function step(input: GameInputFrame) -> string {
         root.winner-size = 0;
         if input.pressed >= 0 && input.held >= 0 && input.released >= 0 {
             root.tick += 1;
@@ -126,7 +126,7 @@ export component GameCommandBuffer inherits Rectangle {
             let entry = BufferedCommand { id: id, tick: root.tick, buffer-ticks: root.winner.buffer-ticks };
             if row >= 0 { Model.set(root.pending, row, entry); }
             else { Model.append(root.pending, entry); }
-            root.matched(id);
+            root.matched.emit(id);
         }
         id
     }

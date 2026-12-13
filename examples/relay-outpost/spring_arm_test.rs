@@ -24,7 +24,7 @@ fn spring_arm_checks_volume_and_reacts_to_the_current_physics_world() -> TestRes
     const PATH: &str = "examples/relay-outpost/spring-arm.xr";
     let preview =
         xrack_compiler::prepare_preview(include_str!("spring-arm.xr"), PATH, Default::default())?;
-    let mut interpreted = Program::from_module(&preview.module)?.create("SpringArmTest")?;
+    let interpreted = Program::from_module(&preview.module)?.create("SpringArmTest")?;
     let mut native = SpringArmTest::new();
     let full_eye = Point3D::new(0.0, 1.0, 6.0);
     let pivot = Point3D::new(0.0, 1.0, 0.0);

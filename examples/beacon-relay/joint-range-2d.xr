@@ -12,7 +12,7 @@ export component JointRange2DProbe inherits Window {
 
     rig := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
 
-    callback setup() -> bool => {
+    public function setup() -> bool {
         rig.clear();
         root.mount = rig.add-circle(root.origin, 6px, 0, 0, 0);
         root.bob = rig.add-circle(root.start, 8px, 1, 0, 0);
@@ -22,7 +22,7 @@ export component JointRange2DProbe inherits Window {
         }
     }
 
-    callback rejects-invalid-joints() -> bool => {
+    public function rejects-invalid-joints() -> bool {
         let invalid = rig.add-slider(root.mount, root.bob, root.origin, Vector2D.new(0px, 0px), 0px, 100px);
         let rejected = match invalid {
             Invalid => true, Fixed(_) => false, Hinge(_) => false, Slider(_) => false, Distance(_) => false,
@@ -33,9 +33,9 @@ export component JointRange2DProbe inherits Window {
             && !rig.set-length-limits(root.tether, 160px, 120px)
     }
 
-    callback impulse(amount: length) -> bool => { rig.impulse(root.bob, Vector2D.new(amount, 0px)) }
-    callback advance() -> bool => { rig.step() }
-    callback cap-distance(distance: length) -> bool => { rig.set-length-limits(root.tether, 100px, distance) }
-    callback remove-mount() -> bool => { rig.remove(root.mount) }
-    callback remove-tether() -> bool => { rig.remove-joint(root.tether) }
+    public function impulse(amount: length) -> bool { rig.impulse(root.bob, Vector2D.new(amount, 0px)) }
+    public function advance() -> bool { rig.step() }
+    public function cap-distance(distance: length) -> bool { rig.set-length-limits(root.tether, 100px, distance) }
+    public function remove-mount() -> bool { rig.remove(root.mount) }
+    public function remove-tether() -> bool { rig.remove-joint(root.tether) }
 }

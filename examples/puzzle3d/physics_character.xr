@@ -52,8 +52,7 @@ export component PhysicsCharacterDemo inherits Window {
     out property <point3d> crate-position <- root.crate-body == 0 ? root.crate-start : Physics3D.position(root.world, root.crate-body);
     out property <vector3d> crate-rotation <- Physics3D.rotation(root.world, root.crate-body);
 
-    callback setup(mode: int);
-    setup(mode) => {
+    public function setup(mode: int) {
         Physics3D.clear(root.world);
         root.mode = mode;
         root.floor = Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(11, 0.2, 6), 0, 0, 0);
@@ -74,17 +73,16 @@ export component PhysicsCharacterDemo inherits Window {
         root.impact = root.no-hit;
         root.platform-jump-pending = false;
     }
-    callback set-platform-inertia(enabled: bool) => {
+    public function set-platform-inertia(enabled: bool) {
         root.platform-inertia = enabled;
         if root.player > 0 { Physics3D.set-character-inherit-platform-velocity(root.world, root.player, enabled); }
     }
-    callback start-platform-jump() => {
+    public function start-platform-jump() {
         root.setup(1);
         root.platform-jump-pending = true;
         root.running = true;
     }
-    callback enable-hit-reports(enabled: bool);
-    enable-hit-reports(enabled) => {
+    public function enable-hit-reports(enabled: bool) {
         root.reporting = enabled;
         if root.player > 0 { Physics3D.set-character-hit-reports(root.world, root.player, enabled); }
         if !enabled {
@@ -92,13 +90,11 @@ export component PhysicsCharacterDemo inherits Window {
             root.impact = root.no-hit;
         }
     }
-    callback jump();
-    jump() => {
+    public function jump() {
         if root.player == 0 { root.setup(0); }
         if Physics3D.jump-character(root.world, root.player, 3.2) { root.running = true; }
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.player == 0 { root.setup(0); }
         if root.platform-jump-pending && root.ticks == 20 {
             root.platform-jump-pending = false;
@@ -127,14 +123,14 @@ export component PhysicsCharacterDemo inherits Window {
     }
     clock := Timer { interval <- 16; repeat <- true; running <- root.running; triggered => { root.advance(); } }
 
-    pure function part(id: string, mesh: string, center: point3d, size: vector3d, rotation: vector3d, tint: color) -> CharacterActor {
+    public pure function part(id: string, mesh: string, center: point3d, size: vector3d, rotation: vector3d, tint: color) -> CharacterActor {
         CharacterActor {
             id: id, mesh: mesh, x: center.x, y: center.y, z: center.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z,
             yaw: rotation.x, pitch: rotation.y, roll: rotation.z, color: tint, visible: true,
         }
     }
-    pure function cap(id: string, offset: float) -> CharacterActor {
+    public pure function cap(id: string, offset: float) -> CharacterActor {
         root.part(id, "primitive:sphere", Point3D.new(root.position.x, root.position.y + offset, root.position.z),
             Vector3D.new(root.radius, root.radius, root.radius), root.zero, #69dfc3)
     }

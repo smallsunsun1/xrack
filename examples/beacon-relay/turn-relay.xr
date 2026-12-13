@@ -33,27 +33,27 @@ export component TurnProbe inherits Window {
         }
     }
 
-    pure function participant(id: string, initiative: int, points: int) -> TurnParticipant {
+    public pure function participant(id: string, initiative: int, points: int) -> TurnParticipant {
         TurnParticipant { id: id, initiative: initiative, action-points: points }
     }
 
-    callback start(invalid: bool) -> bool => {
+    public function start(invalid: bool) -> bool {
         turns.start(invalid ? [root.participant("a", 1, 2), root.participant("a", 2, 1)]
             : [root.participant("a", 1, 2), root.participant("b", 4, 3), root.participant("c", 4, 0)])
     }
-    callback join(id: string, initiative: int) -> bool => { turns.join(root.participant(id, initiative, 1)) }
-    callback remove(id: string) -> bool => { turns.remove(id) }
-    callback spend(ticket: int, cost: int) -> bool => { turns.spend(ticket, cost) }
-    callback queue(ticket: int, participant: string, id: string, adjustment: int, count: int, cost: int) -> bool => {
+    public function join(id: string, initiative: int) -> bool { turns.join(root.participant(id, initiative, 1)) }
+    public function remove(id: string) -> bool { turns.remove(id) }
+    public function spend(ticket: int, cost: int) -> bool { turns.spend(ticket, cost) }
+    public function queue(ticket: int, participant: string, id: string, adjustment: int, count: int, cost: int) -> bool {
         turns.schedule-budget(ticket, participant, TurnBudgetEffect { id: id, adjustment: adjustment, turns: count }, cost)
     }
-    callback pending(participant: string, id: string) -> int => {
+    public function pending(participant: string, id: string) -> int {
         let effect = turns.pending-budget-effect(participant, id);
         effect.turns
     }
-    callback save-turn() -> [string] => { turns.save-state() }
-    callback restore-turn(tokens: [string]) -> bool => { turns.load-state(tokens) }
-    callback end(ticket: int) -> bool => { turns.end(ticket) }
+    public function save-turn() -> [string] { turns.save-state() }
+    public function restore-turn(tokens: [string]) -> bool { turns.load-state(tokens) }
+    public function end(ticket: int) -> bool { turns.end(ticket) }
 }
 
 export component ReachProbe inherits Window {
@@ -62,7 +62,7 @@ export component ReachProbe inherits Window {
     out property <int> before-wall;
     out property <int> after-wall;
 
-    callback block-middle() => {
+    public function block-middle() {
         let before = Tiles2D.reach-costs(root.tiles, 3, 0, 2, [1]);
         Model.set(root.tiles, 1, 1);
         let after = Tiles2D.reach-costs(root.tiles, 3, 0, 2, [1]);
@@ -99,11 +99,11 @@ export component GridRouteProbe inherits Window {
         }
     }
 
-    callback begin(invalid: bool) -> bool => { motion.follow(invalid ? [5, 6] : root.path, 3) }
-    callback step() -> bool => { motion.step() }
-    callback cancel() -> bool => { motion.cancel() }
-    callback place(cell: int) -> bool => { motion.place(cell) }
-    callback rewrite-destination() => { Model.set(root.path, 2, 1); }
+    public function begin(invalid: bool) -> bool { motion.follow(invalid ? [5, 6] : root.path, 3) }
+    public function step() -> bool { motion.step() }
+    public function cancel() -> bool { motion.cancel() }
+    public function place(cell: int) -> bool { motion.place(cell) }
+    public function rewrite-destination() { Model.set(root.path, 2, 1); }
 }
 
 export component GridAimProbe inherits Window {
@@ -120,7 +120,7 @@ export component GridAimProbe inherits Window {
 
     targeting := GridTargeting { tiles <- root.tiles; columns: 3; max-range <- root.limit; }
 
-    callback set-wall(cell: int, wall: bool) => { Model.set(root.tiles, cell, wall ? 1 : 0); }
+    public function set-wall(cell: int, wall: bool) { Model.set(root.tiles, cell, wall ? 1 : 0); }
 }
 
 export component GridContactProbe inherits Window {
@@ -135,8 +135,8 @@ export component GridContactProbe inherits Window {
 
     contacts := GridContactMemory { states <- root.states; map-key <- root.board; }
 
-    callback sight(cell: int, state: int) => { Model.set(root.states, cell, state); }
-    callback report(cell: int, duplicate: bool) -> bool => {
+    public function sight(cell: int, state: int) { Model.set(root.states, cell, state); }
+    public function report(cell: int, duplicate: bool) -> bool {
         let entity = GridSightEntity { id: "scout", cell: cell };
         contacts.observe(duplicate ? [entity, entity] : cell == -1 ? root.absent : [entity])
     }
@@ -153,8 +153,8 @@ export component GridBoardProbe inherits Window {
             root.singular ? Vector3D.new(0, 0, 2) : Vector3D.new(0, 3, 0), Vector3D.new(-4, 0, 0));
     }
 
-    callback center(cell: int, height: float) -> point3d => { board.center(cell, height, Point3D.new(-99, -99, -99)) }
-    callback locate(world: point3d) -> int => { board.cell-at(world) }
+    public function center(cell: int, height: float) -> point3d { board.center(cell, height, Point3D.new(-99, -99, -99)) }
+    public function locate(world: point3d) -> int { board.cell-at(world) }
 }
 
 export component GridTerrainProbe inherits Window {
@@ -168,15 +168,15 @@ export component GridTerrainProbe inherits Window {
         can-change(change, current) => { change.cell != 1 || change.tile != 1 }
     }
 
-    callback edit(first-cell: int, first-tile: int, second-cell: int, second-tile: int) -> string => {
+    public function edit(first-cell: int, first-tile: int, second-cell: int, second-tile: int) -> string {
         let result = terrain.apply([GridTerrainChange { cell: first-cell, tile: first-tile },
             GridTerrainChange { cell: second-cell, tile: second-tile }]);
         match result {
             Applied => "applied", Unchanged => "unchanged", InvalidCell => "invalid", Duplicate => "duplicate", Denied => "denied",
         }
     }
-    callback change-source() => { Model.set(root.source, 0, 7); }
-    callback reset() => { terrain.reset(); }
+    public function change-source() { Model.set(root.source, 0, 7); }
+    public function reset() { terrain.reset(); }
 }
 
 export component GridTurnPlannerProbe inherits Window {
@@ -202,9 +202,9 @@ export component GridTurnPlannerProbe inherits Window {
 
     planner := GridTurnPlanner { tiles <- root.tiles; columns: 3; costs <- root.costs; }
 
-    callback choose(start: int, points: int, tie: bool) => {
+    public function choose(start: int, points: int, tie: bool) {
         root.result = planner.plan(start, points, tie ? root.tied : root.goals);
     }
-    callback open-signal() => { Model.set(root.tiles, 2, 0); }
-    callback price-east(cost: int) => { Model.set(root.costs, 1, cost); }
+    public function open-signal() { Model.set(root.tiles, 2, 0); }
+    public function price-east(cost: int) { Model.set(root.costs, 1, cost); }
 }

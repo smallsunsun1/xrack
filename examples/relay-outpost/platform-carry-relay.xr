@@ -80,7 +80,7 @@ export component PlatformCarryRelay inherits Window {
         upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         Physics3D.clear(planar-world.physics-world);
         Physics3D.clear(root.world);
         root.deck-x = 1.35;
@@ -107,7 +107,7 @@ export component PlatformCarryRelay inherits Window {
         root.ready
     }
 
-    callback tick(x: float, height: float, axis: float) -> bool => {
+    public function tick(x: float, height: float, axis: float) -> bool {
         let valid = root.ready && Math.is-finite(x) && Math.is-finite(height) && Math.is-finite(axis);
         let direction = Math.clamp(axis, -1, 1);
         let moved = valid && Physics3D.set-kinematic-target(planar-world.physics-world, root.deck2,
@@ -128,7 +128,7 @@ export component PlatformCarryRelay inherits Window {
         moved
     }
 
-    pure function approach(current: float, target: float, limit: float) -> float {
+    public pure function approach(current: float, target: float, limit: float) -> float {
         current + Math.clamp(target - current, -limit, limit)
     }
 

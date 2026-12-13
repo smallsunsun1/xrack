@@ -157,14 +157,14 @@ fn return_key_hints_complete_with_or_without_enum_qualification() {
         "component App inherits Window { TextInput { return-key: ReturnKey.|",
     ] {
         let values = complete_at(source);
-        for mode in ["auto", "next", "done"] {
+        for mode in ["auto", "next", "done", "go", "send", "search", "previous"] {
             assert!(
                 values.iter().any(|item| item["label"] == mode),
                 "{values:?}"
             );
         }
     }
-    let valid = "component App inherits Window { LineEdit { return-key <- ReturnKey.next; } }";
+    let valid = "component App inherits Window { LineEdit { return-key <- ReturnKey.send; } TextInput { return-key <- go; } ComboBox { editable <- true; return-key <- search; } LineEdit { return-key <- previous; } }";
     let report = analysis::analyze(URI, valid, None).diagnostics;
     assert!(report.get(URI).is_none_or(Vec::is_empty), "{report:?}");
     let invalid = valid.replace("LineEdit", "TextArea");

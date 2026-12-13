@@ -21,10 +21,10 @@ export component TileTrafficProbe inherits Window {
         }
     }
 
-    callback request(actor: string) -> bool => { passage.request(actor) }
-    callback withdraw(actor: string) -> bool => { passage.withdraw(actor) }
-    callback release(actor: string) -> bool => { passage.release(actor) }
-    callback reset() => { passage.reset(); }
-    callback place(cell: int) -> bool => { agent.place(cell) }
-    callback advance(seconds: float) => { agent.step(seconds); }
+    public function request(actor: string) -> bool { passage.request(actor) }
+    public function withdraw(actor: string) -> bool { passage.withdraw(actor) }
+    public function release(actor: string) -> bool { passage.release(actor) }
+    public function reset() { passage.reset(); }
+    public function place(cell: int) -> bool { agent.place(cell) }
+    public function advance(seconds: float) { agent.step(seconds); }
 }

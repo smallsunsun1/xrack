@@ -134,30 +134,30 @@ export component OutpostTraverse inherits Window {
         loader-asset <- importer-b.asset; loader-error <- importer-b.error;
     }
 
-    pure function terrain(key: string) -> StreamedTerrain {
+    public pure function terrain(key: string) -> StreamedTerrain {
         Model.at(root.terrain-assets, Model.index-of(root.terrain-assets, "key", key), root.empty-terrain)
     }
 
-    pure function asset-path(work: ChunkTicket) -> string {
+    public pure function asset-path(work: ChunkTicket) -> string {
         Math.mod(work.coordinate.column + work.coordinate.row, 2) == 0 ? root.ridge-file : root.basin-file
     }
 
-    pure function unassigned(index: int) -> ChunkTicket {
+    public pure function unassigned(index: int) -> ChunkTicket {
         let work = Model.at(root.pending, index, root.missing);
         work.ticket != reader-a.request.ticket && work.ticket != reader-b.request.ticket ? work : root.missing
     }
 
-    pure function next-work() -> ChunkTicket {
+    public pure function next-work() -> ChunkTicket {
         let first = root.unassigned(0);
         let second = root.unassigned(1);
         first.ticket > 0 ? first : second.ticket > 0 ? second : root.unassigned(2)
     }
 
-    pure function hatch(key: string) -> bool {
+    public pure function hatch(key: string) -> bool {
         CheckpointData.flag(stream.checkpoint(key), "hatch-open", false)
     }
 
-    callback go(column: int, row: int, planar: bool) -> bool => {
+    public function go(column: int, row: int, planar: bool) -> bool {
         let accepted = root.plan-at(column, row, planar);
         if accepted {
             root.stop-route();
@@ -170,7 +170,7 @@ export component OutpostTraverse inherits Window {
         accepted
     }
 
-    callback plan-at(column: int, row: int, planar: bool) -> bool => {
+    public function plan-at(column: int, row: int, planar: bool) -> bool {
         let focus = planar ? ChunkFocus::Planar(Point2D.new((column + 0.5) * 100px, (row + 0.5) * 100px))
             : ChunkFocus::Spatial(Point3D.new(column * 4.0 + 2, 0, row * 4.0 + 2));
         let previous = root.sector;
@@ -184,7 +184,7 @@ export component OutpostTraverse inherits Window {
         delta.accepted
     }
 
-    callback retire(delta: ChunkPlan) => {
+    public function retire(delta: ChunkPlan) {
         root.cancellations += Model.count(delta.cancelled);
         root.evictions += Model.count(delta.evicted);
         for work in delta.cancelled {
@@ -197,7 +197,7 @@ export component OutpostTraverse inherits Window {
         if !Model.is-empty(delta.evicted) { walker.prepare(root.loaded); root.update-route(); }
     }
 
-    callback complete-next(available: bool) -> bool => {
+    public function complete-next(available: bool) -> bool {
         let work = Model.at(root.pending, 0, root.missing);
         let accepted = stream.complete(work, available);
         if accepted {
@@ -207,27 +207,27 @@ export component OutpostTraverse inherits Window {
         accepted
     }
 
-    callback cache-request() -> bool => {
+    public function cache-request() -> bool {
         root.remembered-request = Model.at(root.pending, 0, root.missing);
         root.remembered-request.ticket > 0
     }
 
-    callback complete-cached() -> bool => {
+    public function complete-cached() -> bool {
         let accepted = stream.complete(root.remembered-request, true);
         if accepted { root.publish-boundary(); }
         accepted
     }
 
-    callback publish-boundary() => {
+    public function publish-boundary() {
         walker.prepare(root.loaded);
         root.arrive();
         root.navigation-dirty = true;
         if root.route-state != OutpostRouteState::Walking || !root.route-complete { root.update-route(); }
     }
 
-    pure function sector-spawn() -> point3d { Point3D.new(root.world-x - 0.98, 0.45, root.world-z) }
+    public pure function sector-spawn() -> point3d { Point3D.new(root.world-x - 0.98, 0.45, root.world-z) }
 
-    callback arrive() => {
+    public function arrive() {
         if root.arrival && root.center-ready {
             let position = root.arrival-point;
             let placed = walker.warp(position) || root.restoring-player
@@ -250,12 +250,12 @@ export component OutpostTraverse inherits Window {
     callback read-save() -> [string];
     read-save => { root.local-save }
 
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         let empty: [string] = [];
         root.player-ready ? archive.encode(root.world-id, CheckpointSpawn::At3D(root.player), stream.checkpoints) : empty
     }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let saved = archive.decode(root.world-id, tokens);
         let accepted = saved.valid && match saved.spawn {
             At3D(player) => root.restore-world(player, saved.checkpoints),
@@ -265,7 +265,7 @@ export component OutpostTraverse inherits Window {
         accepted
     }
 
-    callback restore-world(player: point3d, checkpoints: [CheckpointSnapshot]) -> bool => {
+    public function restore-world(player: point3d, checkpoints: [CheckpointSnapshot]) -> bool {
         let height = walker.radius + walker.segment-height / 2;
         let in-height = player.y - height >= walker.lowest-y && player.y + height <= walker.highest-y;
         let empty: [ChunkTicket] = [];
@@ -288,16 +288,16 @@ export component OutpostTraverse inherits Window {
         delta.accepted
     }
 
-    callback save-world() -> bool => {
+    public function save-world() -> bool {
         let tokens = root.export-save();
         let saved = !Model.is-empty(tokens) && root.store-save(tokens);
         root.save-message = saved ? "World saved" : "Cannot save this world";
         saved
     }
 
-    callback continue-world() -> bool => { root.import-save(root.read-save()) }
+    public function continue-world() -> bool { root.import-save(root.read-save()) }
 
-    callback walk-step(dx: float, dz: float) -> bool => {
+    public function walk-step(dx: float, dz: float) -> bool {
         let moved = root.player-ready && walker.walk(dx, dz);
         if moved {
             let place = walker.center;
@@ -310,20 +310,20 @@ export component OutpostTraverse inherits Window {
         moved
     }
 
-    callback stop-route() => {
+    public function stop-route() {
         root.route-state = OutpostRouteState::Idle;
         root.route-dirty = false;
         root.waypoints = [];
     }
 
-    callback update-route() => {
+    public function update-route() {
         root.navigation-dirty = true;
         if root.route-state != OutpostRouteState::Idle && root.route-state != OutpostRouteState::Arrived {
             root.route-dirty = true;
         }
     }
 
-    callback navigate(x: float, z: float) -> bool => {
+    public function navigate(x: float, z: float) -> bool {
         let accepted = root.player-ready && Math.is-finite(x) && Math.is-finite(z)
             && Math.abs(x - root.player.x) <= 24 && Math.abs(z - root.player.z) <= 24;
         if accepted {
@@ -336,7 +336,7 @@ export component OutpostTraverse inherits Window {
         accepted
     }
 
-    callback plan-route() => {
+    public function plan-route() {
         let goal = root.destination;
         let column = Math.floor(goal.x / 4);
         let row = Math.floor(goal.z / 4);
@@ -357,7 +357,7 @@ export component OutpostTraverse inherits Window {
             : root.waiting > 0 ? OutpostRouteState::Waiting : OutpostRouteState::Blocked;
     }
 
-    callback advance-route(seconds: float) => {
+    public function advance-route(seconds: float) {
         if root.player-ready && Math.is-finite(seconds) && seconds > 0 {
             if root.route-dirty { root.plan-route(); }
             if root.route-state == OutpostRouteState::Walking {
@@ -382,13 +382,13 @@ export component OutpostTraverse inherits Window {
         }
     }
 
-    callback track-center() -> bool => {
+    public function track-center() -> bool {
         root.remembered-resident = root.current;
         root.watched = sectors.object-at(Model.index-of(root.loaded, "key", root.sector));
         root.watching
     }
 
-    callback toggle-hatch() -> bool => {
+    public function toggle-hatch() -> bool {
         let changed = stream.remember(root.current, CheckpointSnapshot { id: root.sector, spawn: CheckpointSpawn::Unset,
             fields: [CheckpointField { key: "hatch-open", value: CheckpointValue::Flag(!root.hatch-open) }],
         });
@@ -396,7 +396,7 @@ export component OutpostTraverse inherits Window {
         changed
     }
 
-    callback try-cached-write() -> bool => {
+    public function try-cached-write() -> bool {
         let changed = stream.remember(root.remembered-resident, CheckpointSnapshot {
             id: root.remembered-resident.key, spawn: CheckpointSpawn::Unset,
             fields: [CheckpointField { key: "hatch-open", value: CheckpointValue::Flag(false) }],
@@ -405,7 +405,7 @@ export component OutpostTraverse inherits Window {
         changed
     }
 
-    callback install-mesh(work: ChunkTicket, asset: meshasset3d) -> bool => {
+    public function install-mesh(work: ChunkTicket, asset: meshasset3d) -> bool {
         let accepted = stream.complete(work, true);
         if accepted {
             Model.append(root.terrain-assets, StreamedTerrain { key: work.key, asset: asset });
@@ -415,7 +415,7 @@ export component OutpostTraverse inherits Window {
         accepted
     }
 
-    callback fail-mesh(work: ChunkTicket, error: string) -> bool => {
+    public function fail-mesh(work: ChunkTicket, error: string) -> bool {
         let accepted = stream.complete(work, false);
         if accepted {
             Model.append(root.failures, SectorFailure { key: work.key, message: error });
@@ -426,7 +426,7 @@ export component OutpostTraverse inherits Window {
         accepted
     }
 
-    callback receive(result: ChunkMeshResult) -> bool => {
+    public function receive(result: ChunkMeshResult) -> bool {
         match result {
             Waiting => false,
             Ready(work, asset) => root.install-mesh(work, asset),
@@ -434,7 +434,7 @@ export component OutpostTraverse inherits Window {
         }
     }
 
-    callback poll-assets() => {
+    public function poll-assets() {
         root.receive(reader-a.take());
         root.receive(reader-b.take());
         if !reader-a.busy {
@@ -447,7 +447,7 @@ export component OutpostTraverse inherits Window {
         }
     }
 
-    callback retry-files() => {
+    public function retry-files() {
         root.failures = [];
         root.plan-at(root.sector-column, root.sector-row, root.planar);
         root.update-route();

@@ -6,13 +6,20 @@ export component Notebook inherits Window {
     in-out property <string> draft: "";
     in property <string> saved-draft: "";
     in property <bool> busy: true;
+    in property <bool> load-failed: false;
     in property <string> status: "Loading draft";
     in property <bool> screen-awake: false;
     in property <string> export-source: "";
+    private property <bool> wide <- root.content-width >= 600px;
+    private property <bool> compact <- root.content-height > 0px && root.content-height < 420px;
+    private property <bool> dirty <- root.draft != root.saved-draft;
     callback save-draft;
+    callback load-draft;
+    callback draft-edited(text: string);
+    callback discard-edits;
     callback export-draft;
     callback show-export;
-    callback export-finished(string);
+    callback export-finished(message: string);
     callback toggle-screen-awake;
 
     show-export => { save-copy.open(); }
@@ -27,11 +34,12 @@ export component Notebook inherits Window {
     }
 
     VerticalLayout {
-        padding <- 24px;
-        spacing <- 14px;
+        padding <- root.compact ? 6px : 24px;
+        spacing <- root.compact ? 5px : 14px;
 
         Label {
             text <- "Notebook";
+            visible <- !root.compact;
             font-size <- 28px;
             font-weight <- 700;
         }
@@ -40,38 +48,78 @@ export component Notebook inherits Window {
             placeholder-text <- "Write a note";
             text <-> root.draft;
             read-only <- root.busy;
+            edited(text) => { root.draft-edited(text); }
             vertical-stretch <- 1;
             min-height <- 44px;
+            preferred-height <- 44px;
             wrap <- word-wrap;
         }
-        draft-state := Label {
-            text <- if root.draft == root.saved-draft { root.status } else { "Unsaved changes" };
-            wrap <- word-wrap;
-        }
-        operation-status := Label {
-            text <- root.status;
-            visible <- root.draft != root.saved-draft && root.status != "";
-            wrap <- word-wrap;
-        }
-        HorizontalLayout {
-            spacing <- 8px;
-            save := Button {
-                text <- "Save draft";
-                enabled <- !root.busy && root.draft != root.saved-draft;
-                min-height <- 44px;
-                clicked => { root.save-draft(); }
+        FlexboxLayout {
+            vertical-stretch <- 0;
+            min-height <- !root.wide && root.dirty && root.status != "" ? 54px : 24px;
+            flex-direction <- root.wide ? FlexboxLayoutDirection.row : FlexboxLayoutDirection.column;
+            flex-wrap <- no-wrap;
+            alignment <- root.wide ? LayoutAlignment.space-between : LayoutAlignment.start;
+            spacing <- 6px;
+            cross-axis-alignment <- stretch;
+            draft-state := Label {
+                text <- root.dirty ? "Unsaved changes" : root.status;
+                wrap <- word-wrap;
             }
-            export-copy := Button {
-                text <- "Export copy";
-                enabled <- !root.busy && root.draft != "";
-                min-height <- 44px;
-                clicked => { root.export-draft(); }
+            operation-status := Label {
+                text <- root.status;
+                visible <- root.dirty && root.status != "";
+                wrap <- word-wrap;
             }
         }
-        wake := Button {
-            text <- if root.screen-awake { "Allow screen sleep" } else { "Keep screen awake" };
+        retry := Button {
+            text <- "Retry loading";
+            visible <- root.load-failed;
+            enabled <- root.load-failed;
             min-height <- 44px;
-            clicked => { root.toggle-screen-awake(); }
+            clicked => { root.load-draft(); }
+        }
+        FlexboxLayout {
+            visible <- !root.load-failed;
+            vertical-stretch <- 0;
+            // Narrow windows need two or three 44px rows with 8px gaps.
+            min-height <- root.wide ? 44px : (root.dirty ? 148px : 96px);
+            flex-direction <- root.wide ? FlexboxLayoutDirection.row : FlexboxLayoutDirection.column;
+            flex-wrap <- no-wrap;
+            alignment <- root.wide ? LayoutAlignment.stretch : LayoutAlignment.start;
+            cross-axis-alignment <- stretch;
+            spacing <- 8px;
+            HorizontalLayout {
+                spacing <- 8px;
+                horizontal-stretch <- 2;
+                save := Button {
+                    text <- "Save draft";
+                    enabled <- !root.busy && root.dirty;
+                    min-height <- 44px;
+                    clicked => { root.save-draft(); }
+                }
+                export-copy := Button {
+                    text <- "Export copy";
+                    primary <- false;
+                    enabled <- !root.busy && root.draft != "";
+                    min-height <- 44px;
+                    clicked => { root.export-draft(); }
+                }
+            }
+            discard := Button {
+                text <- "Discard edits";
+                primary <- false;
+                visible <- root.dirty;
+                enabled <- !root.busy && root.dirty;
+                min-height <- 44px;
+                clicked => { root.discard-edits(); }
+            }
+            wake := Button {
+                text <- if root.screen-awake { "Allow screen sleep" } else { "Keep screen awake" };
+                primary <- root.screen-awake;
+                min-height <- 44px;
+                clicked => { root.toggle-screen-awake(); }
+            }
         }
     }
 }

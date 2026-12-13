@@ -15,10 +15,12 @@ xr_mobile_application(
     name = "app",
     src = "app.rs",
     android_application_id = "dev.xrack.mobile_notifications",
-    android_manifest = "AndroidManifest.xml",
+    capabilities = {
+        "notifications": True,
+        "restore-notifications": True,
+    },
     display_name = "XRack Reminders",
     ios_bundle_id = "dev.xrack.mobile-notifications",
-    ios_infoplists = ["Info.plist"],
     ios_options = {"bundle_name": "RemindersDemo"},
     deps = [":reminders_ui"],
 )

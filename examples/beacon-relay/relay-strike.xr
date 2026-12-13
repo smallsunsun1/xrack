@@ -12,7 +12,7 @@ export component RelayStrike inherits Window {
     out property <int> contact-frame: -1;
     out property <string> outcome: "Move the relay, then try a strike.";
 
-    callback strike() => {
+    public function strike() {
         if !root.striking {
             root.contact-frame = -1;
             root.outcome = "Winding up";
@@ -20,8 +20,8 @@ export component RelayStrike inherits Window {
         }
     }
 
-    callback move-relay() => { root.in-reach = !root.in-reach; }
-    callback advance(seconds: float) => { actor.advance(seconds); }
+    public function move-relay() { root.in-reach = !root.in-reach; }
+    public function advance(seconds: float) { actor.advance(seconds); }
 
     Text {
         x: 20px; y: 14px; width: 310px; height: 40px;

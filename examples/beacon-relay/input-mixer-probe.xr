@@ -23,25 +23,25 @@ export component InputMixerProbe inherits Window {
         }
     }
 
-    callback feed(id: string, movement: vector3d, look: vector3d, dead-zone: float,
-        held: int, pressed: int, released: int) -> bool => {
+    public function feed(id: string, movement: vector3d, look: vector3d, dead-zone: float,
+        held: int, pressed: int, released: int) -> bool {
         mixer.submit(GameInputSource { id: id, dead-zone: dead-zone, input: GameInputFrame {
             movement: movement, look: look, held: held, pressed: pressed, released: released,
         } })
     }
-    callback disconnect(id: string) -> bool => { mixer.disconnect(id) }
-    callback configure(first: int, second: int, action: int) -> bool => {
+    public function disconnect(id: string) -> bool { mixer.disconnect(id) }
+    public function configure(first: int, second: int, action: int) -> bool {
         mixer.configure-buttons([
             GamepadButtonBinding { button: first, action: action },
             GamepadButtonBinding { button: second, action: action },
         ])
     }
-    callback save-pad-profile() -> [string] => { mixer.save-profile() }
-    callback load-pad-profile(tokens: [string]) -> bool => { mixer.load-profile(tokens) }
-    callback begin-binding(action: int) -> bool => { mixer.begin-rebind(action) }
-    callback cancel-binding() => { mixer.cancel-rebind(); }
-    callback feed-pad(device: int, connected: bool, buttons: int, left: vector3d, right: vector3d) -> bool => {
+    public function save-pad-profile() -> [string] { mixer.save-profile() }
+    public function load-pad-profile(tokens: [string]) -> bool { mixer.load-profile(tokens) }
+    public function begin-binding(action: int) -> bool { mixer.begin-rebind(action) }
+    public function cancel-binding() { mixer.cancel-rebind(); }
+    public function feed-pad(device: int, connected: bool, buttons: int, left: vector3d, right: vector3d) -> bool {
         mixer.submit-gamepad(device, connected, left, right, buttons)
     }
-    callback consume() => { root.frame = mixer.consume(); }
+    public function consume() { root.frame = mixer.consume(); }
 }

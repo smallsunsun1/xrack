@@ -112,6 +112,8 @@ cc_library(
     hdrs = ["audio_device.h"],
 )
 
+exports_files(["audio_device.h"], visibility = ["//tools:__pkg__"])
+
 rust_bindgen(
     name = "audio_bindings",
     bindgen_flags = [
@@ -130,17 +132,24 @@ rust_bindgen(
     header = "audio_device.h",
     merge_cc_lib_objects_into_rlib = False,
     tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+label_flag(
+    name = "mobile_audio_source",
+    build_setting_default = ":audio_bindings.rs",
+    visibility = ["//visibility:public"],
 )
 
 rust_generated_source(
     name = "audio_bindings_src",
-    src = ":audio_bindings.rs",
+    src = ":mobile_audio_source",
 )
 
 rust_library(
     name = "xrack_audio_sys",
     srcs = [":audio_bindings_src"],
-    crate_root = ":audio_bindings.rs",
+    crate_root = ":mobile_audio_source",
     edition = "2024",
     rustc_flags = ["--allow=nonstandard_style"],
     tags = ["manual", "no-clippy", "no-rustfmt"],

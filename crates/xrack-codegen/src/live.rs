@@ -6,10 +6,23 @@ use quote::{format_ident, quote};
 use xrack_mlir::OperationKind;
 use xrack_mlir::{Module, OperationRef};
 
+mod records;
+
 pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<TokenStream, String> {
     module.verify()?;
-    let interface = xrack_mlir::host_interface(module)?.to_string();
+    let public = xrack_mlir::host_interface(module)?;
+    let interface = public.to_string();
     let mut output = TokenStream::new();
+    for op in module
+        .operations()
+        .filter(|op| op.kind() == OperationKind::RecordDecl)
+    {
+        let record = xrack_mlir::RecordDeclRef::from_operation(op)?;
+        if public["records"].get(record.name).is_some() {
+            crate::emit_record_type(&mut output, record.name, &record.fields, &record.variants)?;
+            output.extend(records::codec(&record)?);
+        }
+    }
     for component in module.operations().filter(|op| {
         op.kind() == OperationKind::Component && op.attribute("exported") == Some("true")
     }) {
@@ -131,6 +144,8 @@ fn operand_type(op: OperationRef<'_>) -> Result<Type, String> {
 
 fn value_variant(ty: &Type) -> Result<Ident, String> {
     let variant = match ty {
+        Type::Record(_) => "Record",
+        Type::RecordList(_) => "RecordList",
         Type::Bool => "Bool",
         Type::Int => "Int",
         Type::Float => "Float",
@@ -139,6 +154,26 @@ fn value_variant(ty: &Type) -> Result<Ident, String> {
         Type::IntList => "IntList",
         Type::DateList => "DateList",
         Type::Date => "Date",
+        Type::Time => "Time",
+        Type::Font => "Font",
+        Type::StyledText => "StyledText",
+        Type::KeyEvent => "KeyEvent",
+        Type::WheelEvent => "WheelEvent",
+        Type::KeyModifiers => "KeyModifiers",
+        Type::PointerEvent => "PointerEvent",
+        Type::PointerEventKind => "PointerEventKind",
+        Type::PointerButton => "PointerButton",
+        Type::PointerButtons => "PointerButtons",
+        Type::TouchPoint => "TouchPoint",
+        Type::TouchPoints => "TouchPoints",
+        Type::EventResult => "EventResult",
+        Type::CheckState => "CheckState",
+        Type::FocusReason => "FocusReason",
+        Type::ApplicationState => "ApplicationState",
+        Type::Orientation => "Orientation",
+        Type::LogLevel => "LogLevel",
+        Type::Brush => "Brush",
+        Type::Percent => "Percent",
         Type::Length => "Length",
         Type::Point2D => "Point2D",
         Type::Point3D => "Point3D",
@@ -182,7 +217,16 @@ fn value_variant(ty: &Type) -> Result<Ident, String> {
 }
 
 fn pack_value(ty: &Type, variant: &Ident, source: TokenStream) -> TokenStream {
-    let source = if matches!(
+    let source = if *ty == Type::Transform3D {
+        quote!(::std::sync::Arc::new(#source))
+    } else if *ty == Type::TouchPoints {
+        quote!(::xrack_runtime::TouchPoints::from(#source))
+    } else if let Type::Record(_) = ty {
+        quote!((#source).__xr_into_record())
+    } else if let Type::RecordList(name) = ty {
+        let record = ident(name);
+        quote!(::xrack_runtime::RecordList::new(#name, (#source).into_iter().map(#record::__xr_into_record).collect()))
+    } else if matches!(
         ty,
         Type::Hit3DList | Type::PhysicsContact3DList | Type::PhysicsHit3DList
     ) {
@@ -194,6 +238,16 @@ fn pack_value(ty: &Type, variant: &Ident, source: TokenStream) -> TokenStream {
 }
 
 fn unpack_value(ty: &Type, source: TokenStream) -> TokenStream {
+    if *ty == Type::Transform3D {
+        return quote!((*#source).clone());
+    }
+    if *ty == Type::TouchPoints {
+        return quote!((#source).into_snapshot());
+    }
+    if matches!(ty, Type::Record(_) | Type::RecordList(_)) {
+        let decoded = records::unpack(ty, source);
+        return quote!((#decoded).ok_or_else(|| ::std::string::String::from("incompatible XRack record payload"))?);
+    }
     if matches!(
         ty,
         Type::Hit3DList | Type::PhysicsContact3DList | Type::PhysicsHit3DList
@@ -307,10 +361,6 @@ fn property_methods(property: OperationRef<'_>, writable: bool) -> Result<TokenS
 
 fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
     let name = callback.attr("name")?;
-    let name_rust = rust_name(name);
-    let on = format_ident!("on_{name_rust}");
-    let invoke = format_ident!("invoke_{name_rust}");
-    let try_invoke = format_ident!("try_invoke_{name_rust}");
     let parameters = callback.parameters()?;
     let types: Vec<_> = parameters
         .iter()
@@ -323,73 +373,107 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
     let args: Vec<_> = (0..parameters.len())
         .map(|index| format_ident!("arg{index}"))
         .collect();
+    if callback.attribute("xr.signal") == Some("true") {
+        let accessor = ident(name);
+        let payload = crate::types::signal_payload(&types);
+        let values = parameters
+            .iter()
+            .zip(&args)
+            .map(|(param, arg)| {
+                let value = quote!(#arg.clone());
+                if matches!(param.ty, Type::Record(_) | Type::RecordList(_)) {
+                    let decoded = records::unpack(&param.ty, value);
+                    quote!((#decoded)?)
+                } else {
+                    unpack_value(&param.ty, value)
+                }
+            })
+            .collect::<Vec<_>>();
+        let event = crate::types::signal_payload(&values);
+        return Ok(quote! {
+            pub fn #accessor(&self) -> ::xrack_runtime::SignalReceiver<#payload> {
+                self.__xr_component().signal(#name)
+                    .unwrap_or_else(|error| ::core::panic!("XRack live signal {}: {}", #name, error))
+                    .project(|args| {
+                        let [#(::xrack_runtime::Value::#variants(#args)),*] = args.as_slice() else {
+                            return ::core::option::Option::None;
+                        };
+                        ::core::option::Option::Some(#event)
+                    })
+            }
+        });
+    }
+    let name_rust = rust_name(name);
+    let invoke = format_ident!("invoke_{name_rust}");
+    let try_invoke = format_ident!("try_invoke_{name_rust}");
     let result = callback
         .children_of(OperationKind::Return)
         .next()
         .map(operand_type)
         .transpose()?;
     let returns = result.as_ref().map(host_ty).unwrap_or_else(|| quote!(()));
-    let (pack, unpack) = if let Some(ty) = &result {
-        let variant = value_variant(ty)?;
-        let packed = pack_value(ty, &variant, quote!(value));
+    let result = result
+        .as_ref()
+        .map(|ty| value_variant(ty).map(|variant| (ty, variant)))
+        .transpose()?;
+    let unpack = if let Some((ty, variant)) = &result {
         let snapshot = unpack_value(ty, quote!(value));
-        (
-            quote!(::core::result::Result::Ok(::core::option::Option::Some(
-                #packed
-            ))),
-            quote! {
-                match result {
-                    ::core::option::Option::Some(::xrack_runtime::Value::#variant(value)) => ::core::result::Result::Ok(#snapshot),
-                    _ => ::core::result::Result::Err(::std::format!("XRack live callback {} returned an incompatible value", #name)),
-                }
-            },
-        )
+        quote! {
+            match result {
+                ::core::option::Option::Some(::xrack_runtime::Value::#variant(value)) => ::core::result::Result::Ok(#snapshot),
+                _ => ::core::result::Result::Err(::std::format!("XRack live callback {} returned an incompatible value", #name)),
+            }
+        }
     } else {
-        (
-            quote!(::core::result::Result::Ok(::core::option::Option::None)),
-            quote! { let _ = result; ::core::result::Result::Ok(()) },
-        )
+        quote! { let _ = result; ::core::result::Result::Ok(()) }
     };
-    let unpacked_args = parameters
-        .iter()
-        .zip(&args)
-        .map(|(parameter, arg)| unpack_value(&parameter.ty, quote!(#arg.clone())));
-    let args_value = quote!(#(#unpacked_args),*);
     let packed_args = parameters
         .iter()
         .zip(&args)
         .zip(&variants)
         .map(|((parameter, arg), variant)| pack_value(&parameter.ty, variant, quote!(#arg)));
-    let method = callback.attribute("xr.method") == Some("true");
-    let (call, bind, bound) = if callback.attribute("pure") == Some("true") {
-        (
-            quote!(callback(#args_value)),
-            TokenStream::new(),
-            quote!(::core::ops::Fn),
-        )
-    } else {
-        (
+    let register = (callback.attribute("xr.method") != Some("true")).then(|| {
+        let on = format_ident!("on_{name_rust}");
+        let unpacked_args = parameters.iter().zip(&args)
+            .map(|(parameter, arg)| unpack_value(&parameter.ty, quote!(#arg.clone())));
+        let args_value = quote!(#(#args),*);
+        let (call, bind, bound) = if callback.attribute("pure") == Some("true") {
+            (
+                quote!(callback(#args_value)),
+                TokenStream::new(),
+                quote!(::core::ops::Fn),
+            )
+        } else {
+            (
+                quote! {
+                    callback.try_call(|handler| handler(#args_value))
+                        .map_err(|error| error.to_string())?
+                },
+                quote!(let callback = ::xrack_runtime::EffectfulCallback::new(callback);),
+                quote!(::core::ops::FnMut),
+            )
+        };
+        let invoke_handler = if let Some((ty, variant)) = &result {
+            let packed = pack_value(ty, variant, quote!(value));
             quote! {
-                callback.try_call(|handler| handler(#args_value))
-                    .map_err(|error| error.to_string())?
-            },
-            quote!(let callback = ::xrack_runtime::EffectfulCallback::new(callback);),
-            quote!(::core::ops::FnMut),
-        )
-    };
-    let register = (!method).then(|| quote! {
-        pub fn #on(&mut self, callback: impl #bound(#(#types),*) -> #returns + 'static) {
-            #bind
-            self.__xr_component().on(#name, ::std::rc::Rc::new(move |arguments| {
-                let [#(::xrack_runtime::Value::#variants(#args)),*] = arguments else {
-                    return ::core::result::Result::Err(::std::format!("XRack live callback {} received incompatible arguments", #name));
-                };
-                #[allow(unused_variables)]
                 let value = #call;
-                #pack
-            })).unwrap();
+                ::core::result::Result::Ok(::core::option::Option::Some(#packed))
+            }
+        } else {
+            quote! { #call; ::core::result::Result::Ok(::core::option::Option::None) }
+        };
+        quote! {
+            pub fn #on(&mut self, callback: impl #bound(#(#types),*) -> #returns + 'static) {
+                #bind
+                self.__xr_component().on(#name, ::std::rc::Rc::new(move |arguments| {
+                    let [#(::xrack_runtime::Value::#variants(#args)),*] = arguments else {
+                        return ::core::result::Result::Err(::std::format!("XRack live callback {} received incompatible arguments", #name));
+                    };
+                    #(let #args = #unpacked_args;)*
+                    #invoke_handler
+                })).unwrap();
+            }
         }
-
     });
     Ok(quote! {
         #register

@@ -115,7 +115,7 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             let size = Vector3D.new(0.12, 1.8, 2.4);
             root.planar-wall = Physics3D.add-box(root.planar-world, Point3D.new(1.25, 0, 0), size, 0, 0, 0.9);
@@ -125,13 +125,13 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback sync-bodies() -> bool => {
+    public function sync-bodies() -> bool {
         let flat-ready = planar.sync();
         let depth-ready = spatial.sync();
         flat-ready && depth-ready
     }
 
-    callback launch(lifetime: int) -> bool => {
+    public function launch(lifetime: int) -> bool {
         root.prepare();
         let lane = root.active-count * 0.40 - 0.4;
         let entity = pool.spawn(GameSpawnRequest {
@@ -155,7 +155,7 @@ export component DriftYard inherits Window {
         accepted
     }
 
-    callback advance(ticks: int) => {
+    public function advance(ticks: int) {
         if ticks > 0 && ticks <= 240 && ticks <= 9223372036854775807 - root.clock && root.ready {
             for index in ticks {
                 Physics3D.step(root.planar-world);
@@ -174,9 +174,9 @@ export component DriftYard inherits Window {
     callback store-save(tokens: [string]) -> bool => { true }
     callback read-save() -> [string] => { root.saved }
 
-    pure function launch-command() -> GameCommand { GameCommand { name: "launch", value: GameCommandValue::Index(600) } }
+    public pure function launch-command() -> GameCommand { GameCommand { name: "launch", value: GameCommandValue::Index(600) } }
 
-    callback encode-queue(state: GameScheduleState) -> [string] => {
+    public function encode-queue(state: GameScheduleState) -> [string] {
         root.queue-tokens = ["drift-launches-1", Strings.format("{}", state.sequence)];
         for action in state.actions {
             Model.append(root.queue-tokens, Strings.format("{}", action.ticket));
@@ -187,7 +187,7 @@ export component DriftYard inherits Window {
         tokens
     }
 
-    callback decode-queue(tokens: [string], tick: int) -> GameScheduleState => {
+    public function decode-queue(tokens: [string], tick: int) -> GameScheduleState {
         let size = Model.count(tokens);
         let valid = size >= 2 && size <= 8 && size % 2 == 0 && Model.at(tokens, 0, "") == "drift-launches-1";
         let sequence = valid ? Strings.to-int(Model.at(tokens, 1, ""), -1) : -1;
@@ -206,7 +206,7 @@ export component DriftYard inherits Window {
         state
     }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         let current = pool.get(root.current);
         let physics = archive.encode("drift-yard-1", pool.snapshot(), current.active ? current.slot : -1, [
             GameSpawnMotionSection { id: "planar", bodies: planar.capture() },
@@ -218,7 +218,7 @@ export component DriftYard inherits Window {
         ]) : physics
     }
 
-    callback save-checkpoint() => {
+    public function save-checkpoint() {
         let tokens = root.save-state();
         if !Model.is-empty(tokens) && root.store-save(tokens) {
             root.saved = tokens;
@@ -227,17 +227,17 @@ export component DriftYard inherits Window {
         } else { root.message = "Checkpoint could not be saved."; }
     }
 
-    callback valid-archive(saved: GameSpawnSave) -> bool => {
+    public function valid-archive(saved: GameSpawnSave) -> bool {
         let flat = archive.world(saved, "planar");
         let depth = archive.world(saved, "spatial");
         let count = Model.count(saved.pool.rows) - Model.count(saved.pool.free);
-        saved.valid && Model.count(saved.pool.rows) == 3 && Model.count(saved.worlds) == 2
+        saved.valid && Model.count(saved.pool.rows) == 3 && Model.is-empty(saved.pool.parents) && Model.count(saved.worlds) == 2
             && flat.id == "planar" && depth.id == "spatial"
             && Model.count(flat.bodies) == count && Model.count(depth.bodies) == count
             && pool.validate-snapshot(saved.pool)
     }
 
-    callback decode-state(tokens: [string]) -> DriftSave => {
+    public function decode-state(tokens: [string]) -> DriftSave {
         let bundle = save-bundle.decode(tokens);
         let physics = save-bundle.section(bundle, "physics");
         let queued = save-bundle.section(bundle, "launch-queue");
@@ -252,12 +252,12 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback valid-state(tokens: [string]) -> bool => {
+    public function valid-state(tokens: [string]) -> bool {
         let save = root.decode-state(tokens);
         save.valid
     }
 
-    callback apply-state(tokens: [string]) -> bool => {
+    public function apply-state(tokens: [string]) -> bool {
         let decoded = root.decode-state(tokens);
         let saved = decoded.physics;
         let flat = archive.world(saved, "planar");
@@ -274,7 +274,7 @@ export component DriftYard inherits Window {
         restored
     }
 
-    callback load-state(tokens: [string]) -> bool => {
+    public function load-state(tokens: [string]) -> bool {
         let restored = root.apply-state(tokens);
         if restored {
             root.saved = tokens;
@@ -284,15 +284,15 @@ export component DriftYard inherits Window {
         restored
     }
 
-    callback restore-checkpoint() -> bool => { root.load-state(root.read-save()) }
+    public function restore-checkpoint() -> bool { root.load-state(root.read-save()) }
 
-    callback recall() => {
+    public function recall() {
         pool.clear();
         root.sync-bodies();
         root.message = "Cleared all pucks.";
     }
 
-    pure function known-command(command: GameCommand) -> bool {
+    public pure function known-command(command: GameCommand) -> bool {
         match command.value {
             Index(arg) => command.name == "launch" && arg >= 0 || command.name == "push" && (arg == -1 || arg == 1)
                 || command.name == "queue-launch" && arg > 0 && arg <= 240,
@@ -302,7 +302,7 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback push(direction: int) -> bool => {
+    public function push(direction: int) -> bool {
         let body = root.planar-body;
         let depth = root.spatial-body;
         let impulse = Vector3D.new(direction * 0.8, 0, 0);
@@ -311,7 +311,7 @@ export component DriftYard inherits Window {
             && Physics3D.apply-impulse(root.spatial-world, depth, impulse)
     }
 
-    callback drive(direction: point3d) -> bool => {
+    public function drive(direction: point3d) -> bool {
         let body = root.planar-body;
         let depth = root.spatial-body;
         Physics3D.is-dynamic(root.planar-world, body) && Physics3D.is-dynamic(root.spatial-world, depth)
@@ -319,13 +319,13 @@ export component DriftYard inherits Window {
             && Physics3D.apply-impulse(root.spatial-world, depth, Vector3D.new(direction.x * 0.065, 0, direction.z * 0.065))
     }
 
-    callback clear-action() -> bool => {
+    public function clear-action() -> bool {
         let occupied = root.active-count > 0;
         if occupied { root.recall(); }
         occupied
     }
 
-    callback apply-action(command: GameCommand) -> bool => {
+    public function apply-action(command: GameCommand) -> bool {
         match command.value {
             Index(value) => command.name == "launch" ? root.launch(value) : command.name == "push" ? root.push(value)
                 : command.name == "queue-launch" && root.queue-launch(value),
@@ -335,25 +335,25 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback queue-launch(delay: int) -> bool => {
+    public function queue-launch(delay: int) -> bool {
         root.prepare();
         launches.schedule(root.launch-command(), delay, 0) > 0
     }
 
-    pure function launch-sample(index: int) -> CheckpointValue {
+    public pure function launch-sample(index: int) -> CheckpointValue {
         let action = launches.at(index);
         CheckpointValue::Text(Strings.format("{}:{}", action.ticket, action.due))
     }
 
-    pure function quantize(value: float) -> float { Math.round(value * 10000) / 10000.0 }
+    public pure function quantize(value: float) -> float { Math.round(value * 10000) / 10000.0 }
 
-    pure function pose-sample(row: GameSpawnSlot) -> CheckpointValue {
+    public pure function pose-sample(row: GameSpawnSlot) -> CheckpointValue {
         row.active ? CheckpointValue::Position3D(Point3D.new(
             root.quantize(row.position.x), root.quantize(row.position.y), root.quantize(row.position.z)))
             : CheckpointValue::Flag(false)
     }
 
-    pure function velocity-sample(row: GameSpawnSlot, depth: bool) -> CheckpointValue {
+    public pure function velocity-sample(row: GameSpawnSlot, depth: bool) -> CheckpointValue {
         let handle = GameSpawnHandle { slot: row.slot, ticket: row.ticket };
         let velocity = depth ? Physics3D.velocity(root.spatial-world, spatial.body(handle))
             : Physics3D.velocity(root.planar-world, planar.body(handle));
@@ -362,7 +362,7 @@ export component DriftYard inherits Window {
             : CheckpointValue::Flag(false)
     }
 
-    pure function replay-fields() -> [CheckpointField] {
+    public pure function replay-fields() -> [CheckpointField] {
         let p0 = Model.at(root.planar-poses, 0, root.absent-slot);
         let p1 = Model.at(root.planar-poses, 1, root.absent-slot);
         let p2 = Model.at(root.planar-poses, 2, root.absent-slot);
@@ -396,21 +396,21 @@ export component DriftYard inherits Window {
         ]
     }
 
-    callback record-replay() -> bool => { root.prepare(); replay.begin-recording() }
-    callback end-recording() -> bool => { replay.end-recording() }
-    callback begin-replay() -> bool => {
+    public function record-replay() -> bool { root.prepare(); replay.begin-recording() }
+    public function end-recording() -> bool { replay.end-recording() }
+    public function begin-replay() -> bool {
         let accepted = replay.begin-replay();
         if accepted { root.running = false; root.discard-input(); root.seek-target = 0; }
         accepted
     }
-    callback seek-replay(target: int) -> bool => {
+    public function seek-replay(target: int) -> bool {
         let ready = replay.can-replay && target >= 0 && target <= replay.end-boundary;
         if ready { root.running = false; root.discard-input(); }
         let accepted = ready && replay.seek(target);
         if accepted { root.seek-target = target; }
         accepted
     }
-    callback branch-replay() -> bool => {
+    public function branch-replay() -> bool {
         let accepted = replay.branch();
         if accepted {
             root.running = false;
@@ -419,21 +419,21 @@ export component DriftYard inherits Window {
         }
         accepted
     }
-    callback export-replay() -> [string] => { replay.export-replay() }
-    callback import-replay(tokens: [string]) -> bool => { replay.import-replay(tokens) }
-    callback submit-launch(lifetime: int) -> bool => {
+    public function export-replay() -> [string] { replay.export-replay() }
+    public function import-replay(tokens: [string]) -> bool { replay.import-replay(tokens) }
+    public function submit-launch(lifetime: int) -> bool {
         replay.submit(GameCommand { name: "launch", value: GameCommandValue::Index(lifetime) })
     }
-    callback submit-push(direction: int) -> bool => {
+    public function submit-push(direction: int) -> bool {
         replay.submit(GameCommand { name: "push", value: GameCommandValue::Index(direction) })
     }
-    callback submit-clear() -> bool => { replay.submit(GameCommand { name: "clear", value: GameCommandValue::None }) }
-    callback submit-queue-launch(delay: int) -> bool => {
+    public function submit-clear() -> bool { replay.submit(GameCommand { name: "clear", value: GameCommandValue::None }) }
+    public function submit-queue-launch(delay: int) -> bool {
         replay.submit(GameCommand { name: "queue-launch", value: GameCommandValue::Index(delay) })
     }
-    callback submit-cancel-launch() -> bool => { replay.submit(GameCommand { name: "cancel-launch", value: GameCommandValue::None }) }
+    public function submit-cancel-launch() -> bool { replay.submit(GameCommand { name: "cancel-launch", value: GameCommandValue::None }) }
 
-    callback advance-actions(ticks: int) => {
+    public function advance-actions(ticks: int) {
         if !root.running && ticks > 0 && ticks <= 240 {
             let playback = root.replay-mode == CommandReplayMode::Paused;
             if playback { for index in ticks { replay.step-replay(); } }
@@ -447,12 +447,12 @@ export component DriftYard inherits Window {
         if !root.running || !root.live-controls { input.consume(); }
     }
 
-    callback discard-input() => {
+    public function discard-input() {
         root.launch-presses = keys.action-press-count("launch");
         input.consume();
     }
 
-    callback sample-controls() => {
+    public function sample-controls() {
         let presses = keys.action-press-count("launch");
         input.submit(GameInputSource { id: "keyboard", dead-zone: 0, input: GameInputFrame {
             movement: Vector3D.new(keys.action-axis("west", "east"), 0, keys.action-axis("north", "south")),
@@ -469,7 +469,7 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback realtime-step() => {
+    public function realtime-step() {
         if root.running {
             if root.replay-mode == CommandReplayMode::Playing {
                 let advanced = replay.step-replay();
@@ -481,7 +481,7 @@ export component DriftYard inherits Window {
         }
     }
 
-    callback toggle-running() => {
+    public function toggle-running() {
         if root.running {
             root.running = false;
             replay.pause-replay();
@@ -622,18 +622,18 @@ export component DriftScheduleProbe inherits Window {
         }
     }
 
-    callback queue(name: string, delay: int, interval: int) -> int => {
+    public function queue(name: string, delay: int, interval: int) -> int {
         scheduler.schedule(GameCommand { name: name, value: GameCommandValue::None }, delay, interval)
     }
-    callback step(tick: int) -> bool => { scheduler.advance(tick) }
-    callback cancel(ticket: int) -> bool => { scheduler.cancel(ticket) }
-    callback save() => { root.saved = scheduler.snapshot(); }
-    callback restore() -> bool => {
+    public function step(tick: int) -> bool { scheduler.advance(tick) }
+    public function cancel(ticket: int) -> bool { scheduler.cancel(ticket) }
+    public function save() { root.saved = scheduler.snapshot(); }
+    public function restore() -> bool {
         let restored = scheduler.restore(root.saved);
         if restored { root.trace = ""; }
         restored
     }
-    callback reject-duplicate() -> bool => {
+    public function reject-duplicate() -> bool {
         let state = scheduler.snapshot();
         let first = scheduler.next;
         scheduler.restore(GameScheduleState {
@@ -668,14 +668,14 @@ export component DriftContactProbe inherits Window {
         }
     }
 
-    pure function request(z: float) -> GameSpawnRequest {
+    public pure function request(z: float) -> GameSpawnRequest {
         GameSpawnRequest { kind: "probe", lifetime: 0, pose: GameSpawnPose {
             center: Point2D.new(-100px, z * 100px), position: Point3D.new(-1, 0, z),
             orientation: Quaternion3D.identity(),
         } }
     }
 
-    callback bounce(replace: bool) -> int => {
+    public function bounce(replace: bool) -> int {
         root.replace-second = replace;
         Physics3D.add-box(root.world, Point3D.new(0, 0, 0), Vector3D.new(0.3, 2, 2), 0, 0, 1);
         pool.reserve(2);
@@ -689,5 +689,5 @@ export component DriftContactProbe inherits Window {
         bodies.deliver-contacts()
     }
 
-    callback deliver-again() -> int => { bodies.deliver-contacts() }
+    public function deliver-again() -> int { bodies.deliver-contacts() }
 }

@@ -19,17 +19,17 @@ export component DynamicGridProbe inherits Window {
         ground-mask: 1; obstacle-mask: 2;
     }
 
-    callback setup() => {
+    public function setup() {
         Physics3D.add-box(root.world, Point3D.new(3, -0.1, 1.5), Vector3D.new(6, 0.2, 3), 0, 0.5, 0);
         root.wall = Physics3D.add-box(root.world, Point3D.new(3, 0.5, 6), Vector3D.new(0.2, 1, 2.8), 1, 0.5, 0);
         Physics3D.set-collision-filter(root.world, root.wall, 1, 0);
     }
-    callback place(z: float, angle: float) -> bool => {
+    public function place(z: float, angle: float) -> bool {
         Physics3D.reset-body(root.world, root.wall, Point3D.new(3, 0.5, z), Vector3D.new(0, angle, 0))
     }
-    callback group(index: int) -> bool => { Physics3D.set-collision-filter(root.world, root.wall, index, 0) }
-    callback remove() => { Physics3D.remove(root.world, root.wall); }
-    callback sample() -> bool => {
+    public function group(index: int) -> bool { Physics3D.set-collision-filter(root.world, root.wall, index, 0) }
+    public function remove() { Physics3D.remove(root.world, root.wall); }
+    public function sample() -> bool {
         let ok = grid.sync();
         let route = grid.ground-route(Point3D.new(0.5, 0, 1.5), Point3D.new(5.6, 0, 1.5));
         root.count = Model.count(route.points);

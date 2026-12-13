@@ -15,11 +15,11 @@ component DialogueCatalog inherits Rectangle {
 
     visible: false;
 
-    pure function destination(next: string) -> bool {
+    private pure function destination(next: string) -> bool {
         next == "" || Model.index-of(root.staging, "id", next) >= 0
     }
 
-    callback compile(lines: [DialogueLine]) -> [DialogueLine] => {
+    public function compile(lines: [DialogueLine]) -> [DialogueLine] {
         root.staging = [];
         root.valid = true;
         for line in lines {
@@ -76,14 +76,14 @@ export component GameDialogue inherits Rectangle {
 
     catalog := DialogueCatalog {}
 
-    callback transitioned(transition: DialogueTransition);
+    signal transitioned(transition: DialogueTransition);
 
-    pure function allowed(flag: string) -> bool {
+    public pure function allowed(flag: string) -> bool {
         let found = Model.at(root.flags, Model.index-of(root.flags, "id", flag), root.missing-flag);
         flag == "" || found.enabled
     }
 
-    pure function option(index: int) -> DialogueOption {
+    public pure function option(index: int) -> DialogueOption {
         let choice = Model.at(root.current.choices, index, root.missing-choice);
         DialogueOption {
             id: choice.id, text: choice.text, enabled: choice.id != "" && root.allowed(choice.requires),
@@ -91,15 +91,15 @@ export component GameDialogue inherits Rectangle {
         }
     }
 
-    pure function gate(ticket: int) -> DialogueResult {
+    public pure function gate(ticket: int) -> DialogueResult {
         ticket != root.ticket ? DialogueResult::Stale : root.active ? DialogueResult::Accepted : DialogueResult::Inactive
     }
 
-    pure function notice(previous: string, choice: string, action: string, end: DialogueEnd) -> DialogueTransition {
+    public pure function notice(previous: string, choice: string, action: string, end: DialogueEnd) -> DialogueTransition {
         DialogueTransition { previous: previous, line: root.line-id, choice: choice, action: action, end: end, ticket: root.ticket }
     }
 
-    callback start(id: string) -> bool => {
+    public function start(id: string) -> bool {
         let graph = catalog.compile(root.lines);
         let index = Model.index-of(graph, "id", id);
         if index >= 0 {
@@ -107,12 +107,12 @@ export component GameDialogue inherits Rectangle {
             root.graph = graph;
             root.position = index;
             root.ticket += 1;
-            root.transitioned(root.notice(previous, "", "", DialogueEnd::Open));
+            root.transitioned.emit(root.notice(previous, "", "", DialogueEnd::Open));
         }
         index >= 0
     }
 
-    callback choose(ticket: int, id: string) -> DialogueResult => {
+    public function choose(ticket: int, id: string) -> DialogueResult {
         let gate = root.gate(ticket);
         let index = Model.index-of(root.current.choices, "id", id);
         let choice = Model.at(root.current.choices, index, root.missing-choice);
@@ -122,30 +122,30 @@ export component GameDialogue inherits Rectangle {
             let previous = root.line-id;
             root.position = Model.index-of(root.graph, "id", choice.next);
             root.ticket += 1;
-            root.transitioned(root.notice(previous, choice.id, choice.action, root.active ? DialogueEnd::Open : DialogueEnd::Finished));
+            root.transitioned.emit(root.notice(previous, choice.id, choice.action, root.active ? DialogueEnd::Open : DialogueEnd::Finished));
         }
         result
     }
 
-    callback advance(ticket: int) -> DialogueResult => {
+    public function advance(ticket: int) -> DialogueResult {
         let gate = root.gate(ticket);
         let result = gate == DialogueResult::Accepted && !root.can-advance ? DialogueResult::NeedsChoice : gate;
         if result == DialogueResult::Accepted {
             let previous = root.line-id;
             root.position = Model.index-of(root.graph, "id", root.current.next);
             root.ticket += 1;
-            root.transitioned(root.notice(previous, "", "", root.active ? DialogueEnd::Open : DialogueEnd::Finished));
+            root.transitioned.emit(root.notice(previous, "", "", root.active ? DialogueEnd::Open : DialogueEnd::Finished));
         }
         result
     }
 
-    callback cancel(ticket: int) -> DialogueResult => {
+    public function cancel(ticket: int) -> DialogueResult {
         let result = root.gate(ticket);
         if result == DialogueResult::Accepted {
             let previous = root.line-id;
             root.position = -1;
             root.ticket += 1;
-            root.transitioned(root.notice(previous, "", "", DialogueEnd::Cancelled));
+            root.transitioned.emit(root.notice(previous, "", "", DialogueEnd::Cancelled));
         }
         result
     }

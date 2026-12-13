@@ -50,7 +50,7 @@ export component EquipmentProbe inherits Window {
             modifiers: [EffectModifier { stat: "power", add: 2, multiplier: 2 }] }];
     }
 
-    pure function label(result: EquipmentResult) -> string {
+    public pure function label(result: EquipmentResult) -> string {
         match result {
             Applied => "applied", Unchanged => "unchanged", UnknownSlot => "slot", UnknownItem => "item",
             Incompatible => "incompatible", Locked => "locked", Invalid => "invalid",
@@ -58,24 +58,24 @@ export component EquipmentProbe inherits Window {
         }
     }
 
-    callback start() => {
+    public function start() {
         bag.restore([InventoryStack { id: "red", count: 1 }, InventoryStack { id: "blue", count: 1 }]);
         root.bag-events = 0;
         root.gear-events = 0;
     }
-    callback fill() => { bag.add("cargo", 2); }
-    callback surge() => { effects.apply("surge"); }
-    callback empty-pack() => { bag.restore([]); }
-    callback equip(slot: string, item: string) => { root.status = root.label(gear.equip(slot, item)); }
-    callback swap() => {
+    public function fill() { bag.add("cargo", 2); }
+    public function surge() { effects.apply("surge"); }
+    public function empty-pack() { bag.restore([]); }
+    public function equip(slot: string, item: string) { root.status = root.label(gear.equip(slot, item)); }
+    public function swap() {
         root.status = root.label(gear.apply-loadout([
             EquipmentSelection { slot: "left", item: "blue" }, EquipmentSelection { slot: "right", item: "red" },
         ]));
     }
-    callback duplicate() => {
+    public function duplicate() {
         root.status = root.label(gear.apply-loadout([
             EquipmentSelection { slot: "left", item: "blue" }, EquipmentSelection { slot: "left", item: "red" },
         ]));
     }
-    callback clear-loadout() => { root.status = root.label(gear.apply-loadout([])); }
+    public function clear-loadout() { root.status = root.label(gear.apply-loadout([])); }
 }

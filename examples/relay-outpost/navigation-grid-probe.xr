@@ -25,18 +25,18 @@ export component NavigationGridProbe inherits Window {
         ground-mask: 1; obstacle-mask <- root.obstacle-mask;
     }
 
-    callback make-gap() => {
+    public function make-gap() {
         root.obstacle-mask = 3;
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(-1, -0.1, 0), Vector3D.new(1.94, 0.2, 1.2), 0, 0.4, 0);
         Physics3D.add-box(root.world, Point3D.new(1, -0.1, 0), Vector3D.new(1.94, 0.2, 1.2), 0, 0.4, 0);
     }
 
-    callback add-bypass() => {
+    public function add-bypass() {
         Physics3D.add-box(root.world, Point3D.new(0, -0.1, 1.1), Vector3D.new(4.1, 0.2, 1), 0, 0.4, 0);
     }
 
-    callback make-roof() => {
+    public function make-roof() {
         root.obstacle-mask = 3;
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(4.1, 0.2, 1.2), 0, 0.4, 0);
@@ -44,7 +44,7 @@ export component NavigationGridProbe inherits Window {
         Physics3D.set-collision-filter(root.world, roof, 1, 0);
     }
 
-    callback make-ramp(angle: float) => {
+    public function make-ramp(angle: float) {
         root.obstacle-mask = 3;
         Physics3D.clear(root.world);
         Physics3D.add-body(root.world, Point3D.new(0, 0, 0), Vector3D.new(0, 0, angle), [
@@ -52,7 +52,7 @@ export component NavigationGridProbe inherits Window {
         ], 0, 0.4, 0);
     }
 
-    callback make-lintel() => {
+    public function make-lintel() {
         root.obstacle-mask = 2;
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(4.1, 0.2, 1.2), 0, 0.4, 0);
@@ -62,10 +62,10 @@ export component NavigationGridProbe inherits Window {
         Physics3D.set-collision-filter(root.world, lintel, 1, 0);
     }
 
-    callback plan(x: float, goal: float) -> int => {
+    public function plan(x: float, goal: float) -> int {
         let turns = grid.plan(Point3D.new(x, 0, 0), Point3D.new(goal, 0, 0));
         Model.count(turns)
     }
 
-    callback bake() -> bool => { grid.bake() }
+    public function bake() -> bool { grid.bake() }
 }

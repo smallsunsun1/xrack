@@ -49,13 +49,13 @@ export component GridCourier inherits Window {
         }
     }
 
-    callback add-wall(center: point3d, size: vector3d) -> int => {
+    public function add-wall(center: point3d, size: vector3d) -> int {
         let body = Physics3D.add-box(root.world, center, size, 0, 0.4, 0);
         Physics3D.set-collision-filter(root.world, body, 1, 0);
         body
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.prepared {
             Physics3D.add-box(root.world, Point3D.new(0, -0.14, 0), Vector3D.new(8.1, 0.28, 7.1), 0, 0.4, 0);
             root.add-wall(root.north, root.wall-size);
@@ -64,7 +64,7 @@ export component GridCourier inherits Window {
         }
     }
 
-    callback scan() => {
+    public function scan() {
         root.prepare();
         if grid.bake() {
             root.moving = false;
@@ -83,7 +83,7 @@ export component GridCourier inherits Window {
         }
     }
 
-    callback toggle-gate() => {
+    public function toggle-gate() {
         root.prepare();
         if root.gate-closed {
             Physics3D.remove(root.world, root.door-body);
@@ -93,7 +93,7 @@ export component GridCourier inherits Window {
         root.scan();
     }
 
-    callback dispatch() => {
+    public function dispatch() {
         if !root.moving {
             root.scan();
             if root.route-length > 1 {
@@ -103,7 +103,7 @@ export component GridCourier inherits Window {
         }
     }
 
-    callback advance(delta: float) => { if root.moving { agent.step(delta); } }
+    public function advance(delta: float) { if root.moving { agent.step(delta); } }
 
     clock := GameClock {
         running <- root.realtime && root.moving;

@@ -41,30 +41,30 @@ export component RaceDriver3D inherits Rectangle {
 
     visible: false;
 
-    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+    public pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
 
-    pure function finite(position: point3d) -> bool {
+    public pure function finite(position: point3d) -> bool {
         Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
     }
 
-    pure function delta(from: point3d, to: point3d) -> vector3d {
+    public pure function delta(from: point3d, to: point3d) -> vector3d {
         Vector3D.new(to.x - from.x, 0, to.z - from.z)
     }
 
-    pure function unit(vector: vector3d) -> vector3d {
+    public pure function unit(vector: vector3d) -> vector3d {
         let length = Math.hypot(vector.x, vector.z);
         root.positive(length) ? Vector3D.new(vector.x / length, 0, vector.z / length) : root.zero
     }
 
-    pure function at(index: int) -> RaceDriverLine { Model.at(root.lines, index, root.missing) }
+    public pure function at(index: int) -> RaceDriverLine { Model.at(root.lines, index, root.missing) }
 
-    pure function point(line: RaceDriverLine, fraction: float) -> point3d {
+    public pure function point(line: RaceDriverLine, fraction: float) -> point3d {
         let t = Math.clamp(fraction, 0, 1);
         Point3D.new(line.from.x * (1 - t) + line.to.x * t, line.from.y * (1 - t) + line.to.y * t,
             line.from.z * (1 - t) + line.to.z * t)
     }
 
-    pure function project(line: RaceDriverLine, position: point3d) -> RaceDriverProjection {
+    public pure function project(line: RaceDriverLine, position: point3d) -> RaceDriverProjection {
         let fraction = Math.clamp(Vector3D.dot(root.delta(line.from, position), line.heading) / line.span, 0, 1);
         let offset = root.delta(root.point(line, fraction), position);
         RaceDriverProjection {
@@ -72,7 +72,7 @@ export component RaceDriver3D inherits Rectangle {
         }
     }
 
-    callback configure(points: [RaceDriverWaypoint3D], looped: bool) -> bool => {
+    public function configure(points: [RaceDriverWaypoint3D], looped: bool) -> bool {
         let count = Model.count(points);
         root.valid = count >= (looped ? 3 : 2) && count <= 4096;
         root.staged-length = 0;
@@ -105,7 +105,7 @@ export component RaceDriver3D inherits Rectangle {
         root.valid
     }
 
-    callback hold(state: RaceDriverState) => {
+    public function hold(state: RaceDriverState) {
         root.state = state;
         root.target-speed = 0;
         root.direction = root.zero;
@@ -114,7 +114,7 @@ export component RaceDriver3D inherits Rectangle {
         root.brake = 1;
     }
 
-    callback reset(segment: int) -> bool => {
+    public function reset(segment: int) -> bool {
         let accepted = segment >= 0 && segment < Model.count(root.lines);
         if accepted {
             let line = root.at(segment);
@@ -127,7 +127,7 @@ export component RaceDriver3D inherits Rectangle {
         accepted
     }
 
-    callback aim(distance: float) -> point3d => {
+    public function aim(distance: float) -> point3d {
         let ready = root.path-length > 0 && Math.is-finite(distance);
         if ready {
             root.low = 0;
@@ -145,7 +145,7 @@ export component RaceDriver3D inherits Rectangle {
         ready ? root.point(line, (distance - line.start) / line.span) : root.target
     }
 
-    callback update(position: point3d, forward: vector3d, speed: float) -> bool => {
+    public function update(position: point3d, forward: vector3d, speed: float) -> bool {
         let heading = root.unit(forward);
         let accepted = root.path-length > 0 && root.finite(position) && heading != root.zero
             && Math.is-finite(speed) && speed >= 0 && root.positive(root.line-width)
@@ -228,9 +228,9 @@ export component RaceDriver2D inherits Rectangle {
         braking-deceleration <- root.braking-deceleration / 1px;
     }
 
-    pure function spatial(position: point2d) -> point3d { Point3D.new(position.x / 1px, 0, position.y / 1px) }
+    public pure function spatial(position: point2d) -> point3d { Point3D.new(position.x / 1px, 0, position.y / 1px) }
 
-    callback configure(points: [RaceDriverWaypoint2D], looped: bool) -> bool => {
+    public function configure(points: [RaceDriverWaypoint2D], looped: bool) -> bool {
         for point in points {
             Model.append(root.staged, RaceDriverWaypoint3D {
                 position: root.spatial(point.position), speed: point.speed / 1px,
@@ -241,9 +241,9 @@ export component RaceDriver2D inherits Rectangle {
         accepted
     }
 
-    callback reset(segment: int) -> bool => { driver.reset(segment) }
+    public function reset(segment: int) -> bool { driver.reset(segment) }
 
-    callback update(position: point2d, forward: vector2d, speed: length) -> bool => {
+    public function update(position: point2d, forward: vector2d, speed: length) -> bool {
         driver.update(root.spatial(position), Vector3D.new(forward.x / 1px, 0, forward.y / 1px), speed / 1px)
     }
 }

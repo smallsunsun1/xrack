@@ -52,7 +52,7 @@ export component ConvoyArchive inherits Window {
         }
     }
 
-    callback setup() => {
+    public function setup() {
         if Model.is-empty(root.initial) { root.initial = player.save-state(); }
         root.ready = player.load-state(root.initial) == ProfileLoadResult::Applied
             && player.exchange([], [InventoryStack { id: "starter", count: 1 },
@@ -65,7 +65,7 @@ export component ConvoyArchive inherits Window {
         root.status = root.ready ? "Convoy ready" : "Setup failed";
     }
 
-    callback draw() => {
+    public function draw() {
         if root.ready {
             let roll = player.roll-loot(1);
             if roll.result == LootResult::Rolled {
@@ -79,7 +79,7 @@ export component ConvoyArchive inherits Window {
         }
     }
 
-    callback swap-motor() => {
+    public function swap-motor() {
         if root.ready {
             let applied = player.equip("motor", root.motor == "boost" ? "starter" : "boost");
             root.status = applied == EquipmentResult::Applied ? "Motor swapped" : "Motor unavailable";
@@ -89,7 +89,7 @@ export component ConvoyArchive inherits Window {
     callback store-save(tokens: [string]) -> bool => { true }
     callback read-save() -> [string] => { root.memory-save }
 
-    callback save-game() -> bool => {
+    public function save-game() -> bool {
         let saved = player.save-state();
         let accepted = root.ready && !Model.is-empty(saved) && root.store-save(saved);
         if accepted { root.memory-save = saved; }
@@ -97,7 +97,7 @@ export component ConvoyArchive inherits Window {
         accepted
     }
 
-    callback load(tokens: [string]) -> ProfileLoadResult => {
+    public function load(tokens: [string]) -> ProfileLoadResult {
         let result = player.load-state(tokens);
         if result == ProfileLoadResult::Applied {
             root.ready = true;
@@ -111,14 +111,14 @@ export component ConvoyArchive inherits Window {
         result
     }
 
-    callback continue-game() -> bool => {
+    public function continue-game() -> bool {
         let saved = root.read-save();
         let accepted = root.load(saved) == ProfileLoadResult::Applied;
         if accepted { root.memory-save = saved; }
         accepted
     }
 
-    callback try-bad-save() => {
+    public function try-bad-save() {
         if root.can-load {
             root.damaged = [];
             for token in root.memory-save { Model.append(root.damaged, token); }

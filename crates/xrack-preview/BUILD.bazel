@@ -1,6 +1,16 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_library(
+    name = "xrack_preview_mobile",
+    srcs = ["src/mobile.rs"],
+    crate_name = "xrack_preview",
+    crate_root = "src/mobile.rs",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = ["//crates/xrack-interpreter:xrack_interpreter"],
+)
+
+rust_library(
     name = "xrack_preview_live",
     srcs = ["src/lib.rs"],
     crate_name = "xrack_preview",

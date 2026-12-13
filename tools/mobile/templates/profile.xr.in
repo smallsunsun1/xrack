@@ -1,0 +1,148 @@
+export component App inherits Window {
+    title <- @APP_NAME@;
+    color-scheme: system;
+    private property <bool> dark <- System.color-scheme() == ColorScheme.dark;
+    private property <bool> compact <- root.content-height < 300px;
+    private property <length> panel-width <- Math.min(424px, Math.max(0px, root.content-width - 32px));
+    private property <color> surface <- root.dark ? #192942 : #ffffff;
+    private property <color> ink <- root.dark ? #ecf4ff : #162944;
+    private property <color> muted <- root.dark ? #a8bfdc : #506688;
+    background <- root.dark ? #0c182a : #eef3fa;
+
+    in-out property <string> display-name: "";
+    in-out property <string> draft: "";
+    in property <bool> busy: false;
+    in property <bool> load-failed: false;
+    in property <bool> save-failed: false;
+    in property <string> status: "On this device";
+    out property <string> page <- navigation.current-page;
+    out property <bool> confirming: false;
+    out property <bool> keyboard-shown <- root.keyboard-visible;
+    out property <length> available-height <- root.content-height;
+    out property <int> returns: 0;
+    private property <bool> was-away: false;
+    callback load-profile;
+    callback persist(name: string);
+
+    application-state-changed(state) => {
+        if state == ApplicationState.background { root.was-away = true; }
+        if state == ApplicationState.active && root.was-away {
+            root.was-away = false;
+            root.returns += 1;
+        }
+    }
+
+    navigation := StackView {
+        anchor-fill: parent;
+        initial-page: "profile";
+        transition-duration: 220;
+        profile := StackPage {
+            Rectangle {
+                anchor-center-in: parent;
+                width <- root.panel-width;
+                height <- root.compact ? 148px : 252px;
+                border-radius: 24px;
+                background <- root.surface;
+                VerticalLayout {
+                    anchor-fill: parent;
+                    padding <- root.compact ? 12px : 24px;
+                    spacing <- root.compact ? 6px : 12px;
+                    Label {
+                        visible <- !root.compact;
+                        text <- @APP_NAME@;
+                        color <- root.muted;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    summary := Label {
+                        text <- root.display-name == "" ? "Your profile" : root.display-name;
+                        color <- root.ink;
+                        font-size <- root.compact ? 22px : 32px;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-stretch: 1;
+                    }
+                    storage := Label { text <- root.status; color <- root.muted; }
+                    edit := Button {
+                        height: 48px;
+                        enabled <- !root.busy;
+                        text <- root.load-failed ? "Retry loading" : root.save-failed ? "Retry saving" : "Edit profile";
+                        clicked => {
+                            if root.load-failed { root.load-profile(); }
+                            else if root.save-failed { root.persist(root.display-name); }
+                            else {
+                                root.draft = root.display-name;
+                                navigation.push("editor");
+                                name-field.focus();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        editor := StackPage {
+            leave-requested(destination, removing) => {
+                root.confirming = removing && root.draft != root.display-name;
+                !root.confirming
+            }
+            Rectangle {
+                anchor-center-in: parent;
+                width <- root.panel-width;
+                height <- root.compact ? 124px : 248px;
+                border-radius: 24px;
+                background <- root.surface;
+                VerticalLayout {
+                    anchor-fill: parent;
+                    padding <- root.compact ? 10px : 24px;
+                    spacing <- root.compact ? 8px : 12px;
+                    Label {
+                        visible <- !root.compact;
+                        text: "Profile details";
+                        color <- root.ink;
+                        font-weight: 700;
+                        font-size: 23px;
+                        vertical-stretch: 1;
+                    }
+                    name-field := LineEdit {
+                        height: 48px;
+                        accessible-name: "Display name";
+                        placeholder-text: "Enter a name";
+                        text <-> root.draft;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        height: 48px;
+                        back := Button {
+                            text: "Back";
+                            primary: false;
+                            horizontal-stretch: 1;
+                            clicked => { navigation.pop(); }
+                        }
+                        save := Button {
+                            text: "Save";
+                            horizontal-stretch: 2;
+                            enabled <- Strings.trim(root.draft) != "" && !root.busy;
+                            clicked => {
+                                root.draft = Strings.trim(root.draft);
+                                root.display-name = root.draft;
+                                root.persist(root.display-name);
+                                navigation.pop();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    confirmation := Dialog {
+        title: "Discard changes?";
+        open <-> root.confirming;
+        width <- Math.min(root.panel-width, 330px);
+        accepted => { root.draft = root.display-name; navigation.pop(); }
+        DialogButtonBox {
+            keep := DialogButton { text: "Keep editing"; role: reject; min-height: 44px; }
+            discard := DialogButton { text: "Discard"; role: accept; min-height: 44px; }
+        }
+    }
+}

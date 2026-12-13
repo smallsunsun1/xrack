@@ -12,8 +12,7 @@ component Station inherits Rectangle {
     in property <float> channel: 0;
     in property <int> source-index: -1;
     out property <int> presses: 0;
-    callback press();
-    press => { root.presses += 1; }
+    public function press() { root.presses += 1; }
     private property <instancetable3d> no-instancing;
     private property <[StationPart]> parts <- [
         StationPart {
@@ -75,8 +74,7 @@ export component InstanceRepeaterDemo inherits Window {
     out property <int> presses <- copies.get(root.tracked, "presses", -1);
     out property <int> source-index <- copies.get(copies.object-at(1), "source-index", -1);
     out property <float> source-channel <- copies.get(copies.object-at(1), "channel", -1.0);
-    callback choose();
-    choose => { root.tracked = copies.object-at(0); copies.call(root.tracked, "press"); }
+    public function choose() { root.tracked = copies.object-at(0); copies.call(root.tracked, "press"); }
 
     copies := Repeater3D {
         object-added(i, item) => { root.additions += 1; }

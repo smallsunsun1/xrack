@@ -55,7 +55,7 @@ export component RepeatedCamera2DProbe inherits Window {
     ];
     out property <int> clicks: 0;
 
-    callback jump(x: length, y: length) => {
+    public function jump(x: length, y: length) {
         root.target = Point2D.new(x, y);
         Model.set(root.markers, 0, CameraMarker { position: Point2D.new(x - 9px, y - 8px), color: #00f });
         Model.set(root.markers, 1, CameraMarker { position: Point2D.new(x + 40px, y - 8px), color: #0f0 });

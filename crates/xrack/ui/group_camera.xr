@@ -26,13 +26,13 @@ export component GroupCamera inherits Rectangle {
 
     visible: false;
 
-    pure function point(vector: vector3d) -> point3d { Point3D.new(vector.x, vector.y, vector.z) }
-    pure function vector(point: point3d) -> vector3d { Vector3D.new(point.x, point.y, point.z) }
-    pure function finite(vector: vector3d) -> bool {
+    public pure function point(vector: vector3d) -> point3d { Point3D.new(vector.x, vector.y, vector.z) }
+    public pure function vector(point: point3d) -> vector3d { Vector3D.new(point.x, point.y, point.z) }
+    public pure function finite(vector: vector3d) -> bool {
         Math.is-finite(vector.x) && Math.is-finite(vector.y) && Math.is-finite(vector.z)
     }
 
-    callback measure(inverse: quaternion3d) -> bool => {
+    public function measure(inverse: quaternion3d) -> bool {
         root.valid-bounds = !Model.is-empty(root.subjects);
         for subject[index] in root.subjects {
             if root.valid-bounds {
@@ -53,15 +53,15 @@ export component GroupCamera inherits Rectangle {
         root.valid-bounds
     }
 
-    pure function weight(seconds: float, half-life: float) -> float {
+    public pure function weight(seconds: float, half-life: float) -> float {
         half-life == 0 ? 1 : 1 - Math.pow(0.5, seconds / half-life)
     }
 
-    pure function blend(from: float, to: float, weight: float) -> float {
+    public pure function blend(from: float, to: float, weight: float) -> float {
         from * (1 - weight) + to * weight
     }
 
-    callback update-frame(seconds: float, snap: bool) -> bool => {
+    public function update-frame(seconds: float, snap: bool) -> bool {
         let valid = Math.is-finite(seconds) && seconds >= 0
             && Math.is-finite(root.aspect) && root.aspect > 0 && Math.is-finite(root.padding) && root.padding >= 0
             && Math.is-finite(root.minimum-height) && root.minimum-height > 0
@@ -105,6 +105,6 @@ export component GroupCamera inherits Rectangle {
         measured && root.valid-bounds
     }
 
-    callback snap() -> bool => { root.update-frame(0, true) }
-    callback step(seconds: float) -> bool => { root.update-frame(seconds, false) }
+    public function snap() -> bool { root.update-frame(0, true) }
+    public function step(seconds: float) -> bool { root.update-frame(seconds, false) }
 }

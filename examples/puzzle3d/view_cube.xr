@@ -17,8 +17,7 @@ export component ViewCubeDemo inherits Window {
     out property <bool> transitioning <- orbit.transitioning;
     out property <bounds3d> focus-bounds <- Scene3D.subtree-bounds(view.prepared-model(), "east");
 
-    callback advance-view(seconds: float);
-    advance-view(seconds) => { orbit.advance-view(seconds); }
+    public function advance-view(seconds: float) { orbit.advance-view(seconds); }
 
     view := SceneView3D {
         x: 16px; y: 16px; width: 468px; height: 262px;

@@ -101,7 +101,7 @@ impl<'m> Loader<'m> {
                     expression(self, 0)?,
                 )),
                 OperationKind::Evaluate => body.push(Statement::Evaluate(expression(self, 0)?)),
-                OperationKind::Invoke => {
+                OperationKind::Invoke | OperationKind::Emit => {
                     let arguments = (0..statement.operand_count())
                         .map(|index| expression(self, index))
                         .collect::<Result<_>>()?;

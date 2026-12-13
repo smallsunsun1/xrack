@@ -106,7 +106,7 @@ impl Instance {
                     .range_with_live_bounds(element, range)?
                     .with_value(self.range_value(element, "value")?)
                     .value();
-                self.execute(handler, &[value.into()], None).map(|_| ())
+                self.execute(handler, &[value.into()]).map(|_| ())
             },
         )
     }
@@ -186,7 +186,7 @@ impl Instance {
             let values = SliderInterval::from_range(range, lower, upper)
                 .values()
                 .map(Value::Float);
-            self.execute(handler, &values, None).map(|_| ())
+            self.execute(handler, &values).map(|_| ())
         };
         action.try_deliver(
             interval.changed_values(handle, action, [lower, upper]),

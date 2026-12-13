@@ -49,7 +49,7 @@ export component PlatformStageObjects inherits Rectangle {
         PlatformStageSpawn { valid: true, position: at }
     }
 
-    pure function axis-span(start: length, finish: length, low: length, high: length) -> ContactSpan {
+    public pure function axis-span(start: length, finish: length, low: length, high: length) -> ContactSpan {
         let delta = finish - start;
         let divisor = delta == 0px ? 1px : delta;
         let a = (low - start) / divisor;
@@ -62,7 +62,7 @@ export component PlatformStageObjects inherits Rectangle {
         }
     }
 
-    pure function contact-time(area: PlatformStageArea, from: point2d, to: point2d) -> float {
+    public pure function contact-time(area: PlatformStageArea, from: point2d, to: point2d) -> float {
         let x = root.axis-span(from.x, to.x, area.origin.x - root.half-size.x,
             area.origin.x + area.size.x + root.half-size.x);
         let y = root.axis-span(from.y, to.y, area.origin.y - root.half-size.y,
@@ -72,15 +72,15 @@ export component PlatformStageObjects inherits Rectangle {
         enter <= leave ? enter : -1
     }
 
-    pure function find(id: string) -> PlatformStageArea {
+    public pure function find(id: string) -> PlatformStageArea {
         Model.at(root.areas, Model.index-of(root.areas, "object.id", id), root.missing-area)
     }
 
-    pure function picked-up(id: string) -> bool {
+    public pure function picked-up(id: string) -> bool {
         Model.index-of(root.picked, "id", id) >= 0
     }
 
-    callback safe-at(position: point2d) -> bool => {
+    public function safe-at(position: point2d) -> bool {
         root.safe = true;
         for area in root.areas {
             if area.object.kind == PlatformStageObjectKind::Hazard
@@ -91,7 +91,7 @@ export component PlatformStageObjects inherits Rectangle {
         root.safe
     }
 
-    callback configure(objects: [PlatformStageObject]) -> bool => {
+    public function configure(objects: [PlatformStageObject]) -> bool {
         root.draft = [];
         root.valid = true;
         for object[index] in objects {
@@ -121,7 +121,7 @@ export component PlatformStageObjects inherits Rectangle {
         root.valid
     }
 
-    callback restore(state: PlatformObjectProgress) => {
+    public function restore(state: PlatformObjectProgress) {
         root.picked = [];
         for pickup in state.pickups {
             let area = root.find(pickup.id);
@@ -135,7 +135,7 @@ export component PlatformStageObjects inherits Rectangle {
             && root.safe-at(area.spawn) ? area.object.id : "";
     }
 
-    callback sample(from: point2d, to: point2d) -> PlatformObjectStep => {
+    public function sample(from: point2d, to: point2d) -> PlatformObjectStep {
         root.contacts = [];
         root.collected = [];
         root.hazard-time = 2;

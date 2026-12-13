@@ -1,4 +1,4 @@
-import { AttackAction, AttackContact, AttackMarkerTrack, AttackPhase, AttackTarget, AttackTickSpec } from "../../crates/xrack/ui/attack.xr";
+import { AttackAction, AttackContact, AttackMarkerTrack, AttackTarget, AttackTickSpec } from "../../crates/xrack/ui/attack.xr";
 import { AttackChainLink, AttackChainMarkedMove, AttackChainMarkerLink, AttackChainMove, GameAttackChain } from "../../crates/xrack/ui/attack_chain.xr";
 import { DamageMode } from "../../crates/xrack/ui/health.xr";
 
@@ -26,13 +26,13 @@ export component AttackChainProbe inherits Window {
         window-closing(ticket, position) => { root.closes += 1; }
     }
 
-    pure function spec(windup: int, damage: int) -> AttackTickSpec {
+    public pure function spec(windup: int, damage: int) -> AttackTickSpec {
         AttackTickSpec { windup: windup, active-ticks: 3, recovery: 3,
             action: AttackAction { attacker: "tester", team: "cyan", friendly-fire: false,
                 damage: damage, damage-mode: DamageMode::ShieldFirst } }
     }
 
-    callback configure(invalid: bool) -> bool => {
+    public function configure(invalid: bool) -> bool {
         chain.configure([
             AttackChainMove { id: "jab", spec: root.spec(1, 1) },
             AttackChainMove { id: "surge", spec: root.spec(0, 3) },
@@ -43,7 +43,7 @@ export component AttackChainProbe inherits Window {
         ])
     }
 
-    pure function marked(id: string, damage: int) -> AttackChainMarkedMove {
+    public pure function marked(id: string, damage: int) -> AttackChainMarkedMove {
         AttackChainMarkedMove {
             id: id, action: AttackAction { attacker: "tester", team: "cyan", friendly-fire: false,
                 damage: damage, damage-mode: DamageMode::ShieldFirst },
@@ -51,7 +51,7 @@ export component AttackChainProbe inherits Window {
         }
     }
 
-    callback configure-marked() -> bool => {
+    public function configure-marked() -> bool {
         chain.configure-marked([root.marked("jab", 1), root.marked("surge", 3)], [
             AttackChainMarkerLink { from: "", command: "light", to: "jab",
                 open-marker: "", close-marker: "", require-hit: false },
@@ -60,18 +60,18 @@ export component AttackChainProbe inherits Window {
         ])
     }
 
-    callback marker(ticket: int, clip: string, name: string, position: float) -> bool => {
+    public function marker(ticket: int, clip: string, name: string, position: float) -> bool {
         chain.animation-marker(ticket, clip, name, position)
     }
 
-    callback finished(ticket: int, clip: string) -> bool => { chain.animation-finished(ticket, clip) }
+    public function finished(ticket: int, clip: string) -> bool { chain.animation-finished(ticket, clip) }
 
-    callback request(command: string) -> bool => { chain.request(command) }
-    callback start(command: string) -> bool => { chain.start(command) }
-    callback step() -> bool => { chain.step() }
-    callback cancel(ticket: int) -> bool => { chain.cancel(ticket) }
-    callback confirm(ticket: int) -> bool => { chain.confirm-hit(ticket) }
-    callback contact(ticket: int) -> bool => {
+    public function request(command: string) -> bool { chain.request(command) }
+    public function start(command: string) -> bool { chain.start(command) }
+    public function step() -> bool { chain.step() }
+    public function cancel(ticket: int) -> bool { chain.cancel(ticket) }
+    public function confirm(ticket: int) -> bool { chain.confirm-hit(ticket) }
+    public function contact(ticket: int) -> bool {
         chain.contact(ticket, AttackTarget { id: "dummy", team: "amber" }) == AttackContact::Accepted
     }
 }

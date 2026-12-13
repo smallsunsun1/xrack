@@ -41,25 +41,23 @@ export component Switchyard inherits Window {
         root.link(1, 4, true), root.link(4, 5, true), root.link(5, 2, true),
     ];
 
-    pure function point(index: int) -> point3d {
+    public pure function point(index: int) -> point3d {
         let row = Model.at(root.points, index, root.missing);
         row.position
     }
-    pure function segment(start: int, end: int) -> [NavigationPoint3D] {
+    public pure function segment(start: int, end: int) -> [NavigationPoint3D] {
         [NavigationPoint3D { position: root.point(start) }, NavigationPoint3D { position: root.point(end) }]
     }
-    pure function link(start: int, end: int, enabled: bool) -> NavigationLink3D {
+    public pure function link(start: int, end: int, enabled: bool) -> NavigationLink3D {
         NavigationLink3D { from-node: start, to-node: end, enabled: enabled, two-way: true, penalty: 0 }
     }
 
-    callback dispatch();
-    dispatch() => {
+    public function dispatch() {
         navigator.place(0);
         navigator.destination = 3;
     }
 
-    callback reset();
-    reset() => {
+    public function reset() {
         navigator.destination = -1;
         navigator.place(0);
         root.set-gate(true);
@@ -67,20 +65,17 @@ export component Switchyard inherits Window {
         root.deliveries = 0;
     }
 
-    callback set-gate(bool);
-    set-gate(open) => {
+    public function set-gate(open: bool) {
         root.gate-open = open;
         Model.set(root.links, 1, root.link(1, 2, open));
     }
 
-    callback set-upper(bool);
-    set-upper(open) => {
+    public function set-upper(open: bool) {
         root.upper-open = open;
         Model.set(root.links, 4, root.link(4, 5, open));
     }
 
-    callback advance(float);
-    advance(seconds) => { navigator.step(seconds); }
+    public function advance(seconds: float) { navigator.step(seconds); }
 
     navigator := NavigationAgent3D {
         points <- root.points;

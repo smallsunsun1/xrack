@@ -296,7 +296,10 @@ fn input_profile_can_be_restored_in_another_process() -> TestResult {
     );
     for backend in ["aot", "interpreter"] {
         let output = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "input_profile_process_worker"])
+            .args([
+                "--exact",
+                "game_input_mixer_test::input_profile_process_worker",
+            ])
             .env("XRACK_TEST_INPUT_PROFILE", &path)
             .env("XRACK_TEST_INPUT_BACKEND", backend)
             .output()?;

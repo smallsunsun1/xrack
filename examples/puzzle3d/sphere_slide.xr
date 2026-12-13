@@ -22,8 +22,7 @@ export component SphereSlideDemo inherits Window {
     out property <hit3d> first-contact <- Scene3D.sphere-cast(
         root.obstacles, root.center, root.displacement,
         Math.hypot(root.drive-x, root.drive-z), root.radius, root.mask);
-    callback walk(float, float);
-    walk(dx, dz) => {
+    public function walk(dx: float, dz: float) {
         root.center = Scene3D.sphere-slide(
             root.obstacles, root.center, Vector3D.new(dx, 0, dz), root.radius, root.mask);
     }

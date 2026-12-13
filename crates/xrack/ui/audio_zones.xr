@@ -35,16 +35,16 @@ export component GameAudioZones inherits Rectangle {
 
     visible: false;
 
-    pure function finite2(position: point2d) -> bool {
+    public pure function finite2(position: point2d) -> bool {
         Math.is-finite(position.x / 1px) && Math.is-finite(position.y / 1px)
     }
-    pure function finite3(position: point3d) -> bool {
+    public pure function finite3(position: point3d) -> bool {
         Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
     }
-    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
-    pure function fade(value: float) -> bool { Math.is-finite(value) && value >= 0 }
+    public pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+    public pure function fade(value: float) -> bool { Math.is-finite(value) && value >= 0 }
 
-    pure function geometry(shape: AudioZoneShape) -> bool {
+    public pure function geometry(shape: AudioZoneShape) -> bool {
         match shape {
             Rectangle(center, size, edge) => root.finite2(center) && root.positive(size.x / 1px)
                 && root.positive(size.y / 1px) && root.fade(edge / 1px),
@@ -55,11 +55,11 @@ export component GameAudioZones inherits Rectangle {
         }
     }
 
-    pure function weight(distance: float, edge: float) -> float {
+    public pure function weight(distance: float, edge: float) -> float {
         distance < 0 || !Math.is-finite(distance) ? 0 : edge == 0 ? 1 : Math.clamp(distance / edge, 0, 1)
     }
 
-    pure function weight2(shape: AudioZoneShape, point: point2d) -> float {
+    public pure function weight2(shape: AudioZoneShape, point: point2d) -> float {
         match shape {
             Rectangle(center, size, edge) => root.weight(Math.min(
                 (size.x / 2 - Math.abs(point.x - center.x)) / 1px,
@@ -71,7 +71,7 @@ export component GameAudioZones inherits Rectangle {
         }
     }
 
-    pure function weight3(shape: AudioZoneShape, point: point3d) -> float {
+    public pure function weight3(shape: AudioZoneShape, point: point3d) -> float {
         match shape {
             Rectangle(_, _, _) => 0,
             Circle(_, _, _) => 0,
@@ -82,14 +82,14 @@ export component GameAudioZones inherits Rectangle {
         }
     }
 
-    pure function coverage(zone: AudioZone, listener: AudioZoneListener) -> float {
+    public pure function coverage(zone: AudioZone, listener: AudioZoneListener) -> float {
         match listener {
             At2D(point) => root.finite2(point) ? root.weight2(zone.shape, point) : 0,
             At3D(point) => root.finite3(point) ? root.weight3(zone.shape, point) : 0,
         }
     }
 
-    callback configure(zones: [AudioZone]) -> bool => {
+    public function configure(zones: [AudioZone]) -> bool {
         root.valid = Model.count(zones) <= 128;
         root.staged-zones = [];
         if root.valid {
@@ -107,12 +107,12 @@ export component GameAudioZones inherits Rectangle {
         root.valid
     }
 
-    pure function gain(id: string) -> float {
+    public pure function gain(id: string) -> float {
         let zone = Model.at(root.mix.levels, Model.index-of(root.mix.levels, "id", id), root.missing);
         Math.sqrt(zone.weight * root.mix.weight-scale)
     }
 
-    callback flush-group() => {
+    public function flush-group() {
         if root.group-weight > 0 && root.remaining > 0 {
             let share = Math.min(root.group-weight, 1) * root.remaining;
             for member in root.group {
@@ -124,7 +124,7 @@ export component GameAudioZones inherits Rectangle {
         root.group-weight = 0;
     }
 
-    callback build-goals() => {
+    public function build-goals() {
         root.goals = [];
         root.group = [];
         root.group-weight = 0;
@@ -144,7 +144,7 @@ export component GameAudioZones inherits Rectangle {
         root.flush-group();
     }
 
-    callback stage(before: AudioZoneLevel, goal: AudioZoneLevel, ratio: float) => {
+    public function stage(before: AudioZoneLevel, goal: AudioZoneLevel, ratio: float) {
         let estimate = before.weight + (goal.weight - before.weight) * ratio;
         let weight = Math.abs(estimate - goal.weight) < 0.00001 ? goal.weight : estimate;
         let hz = before.id == "" ? goal.cutoff : before.cutoff + (goal.cutoff - before.cutoff) * ratio;
@@ -158,7 +158,7 @@ export component GameAudioZones inherits Rectangle {
         if weight != before.weight || (weight > 0 && cutoff != before.cutoff) { root.changed = true; }
     }
 
-    callback update(ratio: float) => {
+    public function update(ratio: float) {
         root.build-goals();
         root.staged = [];
         root.total-weight = 0;
@@ -184,9 +184,9 @@ export component GameAudioZones inherits Rectangle {
         root.goals = [];
     }
 
-    callback snap() => { root.update(1); }
+    public function snap() { root.update(1); }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.fade(seconds) {
             let duration = root.half-life;
             let ratio = root.positive(duration) ? 1 - Math.pow(0.5, seconds / duration) : 1;

@@ -675,9 +675,11 @@ def exercise_stack_edge_feedback(ui: Simulator) -> None:
 
         def wait_page(background: bytes) -> tuple[bytes, bytes]:
             deadline = time.monotonic() + 12
+            other = home if background == details else details
             while time.monotonic() < deadline:
                 captured = pixels()
-                if captured[1].count(background) > 50_000:
+                # The first frame containing the new page may still be mid-slide.
+                if captured[1].count(background) > 50_000 and other not in captured[1]:
                     return captured
                 time.sleep(0.15)
             raise AssertionError(f"Missing page background {background.hex()}")
@@ -721,21 +723,18 @@ def exercise_stack_edge_feedback(ui: Simulator) -> None:
                     f"No two-page Back preview, inbox pixels: {revealed}"
                 )
             short.result()
-        time.sleep(0.2)
-        assert pixels() == before, (
+        assert wait_page(details) == before, (
             "The page and counter did not return to their original pixels"
         )
 
         ui.ui("swipe", "3", "424", "185", "424", "--duration", "0.5", "--delta", "5")
-        time.sleep(0.25)
-        blocked = pixels()
+        blocked = wait_page(details)
         assert blocked[0] != before[0] and blocked[1] == before[1], (
             "A guarded swipe should update only the leave count"
         )
         ui.ui("tap", "86", "258", "--duration", "0.12")
         ui.ui("swipe", "3", "424", "185", "424", "--duration", "0.5", "--delta", "5")
-        time.sleep(0.35)
-        returned = pixels()
+        returned = wait_page(home)
         assert returned[0] != blocked[0] and returned[1] == root[1], (
             "An allowed swipe should update the count and return to the root"
         )

@@ -1,0 +1,346 @@
+import { AnimationRetarget3D, JointMap3D } from "../../crates/xrack/ui/animation_retarget3d.xr";
+
+struct EchoKey { key: string, action: string }
+struct EchoLight { unlit: bool }
+struct EchoPin { node: string, translation: vector3d }
+
+// The courier supplies all animation. Amber has a different rest hierarchy,
+// faces -Z and contains no animation clips. Both actors stay on their stages.
+export component PoseEcho inherits Window {
+    title: "XRack · Pose Echo";
+    width: 984px; height: 558px; background: #0b1221;
+    private property <string> courier: @mesh-url("courier.gltf");
+    private property <string> fox: @mesh-url("amber-fox.gltf");
+    private property <quaternion3d> axes: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),90);
+    private property <[EchoPin]> pins: [EchoPin { node: "Drive", translation: Vector3D.new(0,0,0) }];
+    private property <EchoLight> glow: EchoLight { unlit: true };
+
+    out property <bool> ready <- transfer.valid;
+    out property <int> mapped <- Model.count(transfer.overrides);
+    out property <int> native-clips <- Model.count(Scene3D.mesh-animation-clips(root.fox));
+    out property <string> mode: "Explore";
+    out property <int> round: 1;
+    out property <int> index;
+    out property <int> ticks;
+    out property <int> frame: 5;
+    out property <int> motion: 2;
+    out property <bool> running;
+    out property <int> strength: 100;
+    out property <int> count <- root.round + 1;
+    out property <bool> won <- root.mode == "Won";
+    out property <bool> watching <- root.mode == "Watch";
+    out property <bool> accepting <- !root.running && (root.mode == "Explore" || root.mode == "Copy");
+    out property <string> clip-name <- root.motion == 3 && root.frame >= 20 ? "Land"
+        : root.motion == 3 && root.frame >= 12 ? "Fall" : root.clip(root.motion);
+    out property <float> progress <- root.frame / 24.0;
+    private property <int> expected <- root.sequence(root.round,root.index);
+    private property <int> seed;
+    private property <int> seen;
+    private property <int> presses <- keys.action-press-count("wave") + keys.action-press-count("run")
+        + keys.action-press-count("jump") + keys.action-press-count("brace");
+    private property <int> last-wave;
+    private property <int> last-run;
+    private property <int> last-jump;
+
+    transfer := AnimationRetarget3D {
+        source <- root.courier; target <- root.fox; alignment <- root.axes;
+        clip-name <- root.clip-name;
+        time <- root.sample-time;
+        looping: false;
+        weight <- root.watching ? 0 : root.strength / 100.0;
+        mapping: [
+            JointMap3D { source-node: "Drive", target-node: "Origin", translation-scale: 0 },
+            JointMap3D { source-node: "Hips", target-node: "Pelvis", translation-scale: 1.4 },
+            JointMap3D { source-node: "Chest", target-node: "Spine", translation-scale: 0 },
+            JointMap3D { source-node: "Helmet", target-node: "Mask", translation-scale: 0 },
+            JointMap3D { source-node: "Scarf", target-node: "Pennant", translation-scale: 0 },
+            JointMap3D { source-node: "Hip.L", target-node: "Thigh_A", translation-scale: 0 },
+            JointMap3D { source-node: "Knee.L", target-node: "Shin_A", translation-scale: 0 },
+            JointMap3D { source-node: "Boot.L", target-node: "Shoe_A", translation-scale: 0 },
+            JointMap3D { source-node: "Shoulder.L", target-node: "Arm_A", translation-scale: 0 },
+            JointMap3D { source-node: "Elbow.L", target-node: "Forearm_A", translation-scale: 0 },
+            JointMap3D { source-node: "Hip.R", target-node: "Thigh_B", translation-scale: 0 },
+            JointMap3D { source-node: "Knee.R", target-node: "Shin_B", translation-scale: 0 },
+            JointMap3D { source-node: "Boot.R", target-node: "Shoe_B", translation-scale: 0 },
+            JointMap3D { source-node: "Shoulder.R", target-node: "Arm_B", translation-scale: 0 },
+            JointMap3D { source-node: "Elbow.R", target-node: "Forearm_B", translation-scale: 0 },
+        ];
+    }
+    private property <float> clip-progress <- root.motion == 3 ? (root.frame < 12 ? root.frame / 12.0
+        : root.frame < 20 ? (root.frame - 12) / 8.0 : (root.frame - 20) / 4.0)
+        : root.motion == 2 && !root.running && root.frame == 24 ? 0.25 : root.progress;
+    private property <float> sample-time <- root.clip-progress * Scene3D.mesh-animation-duration(root.courier,root.clip-name);
+    private property <float> hop <- root.motion == 3 && root.frame < 20 ? 0.185 * Math.sin(Math.pi * root.frame / 20.0) : 0.0;
+    private property <bool> show-source <- root.mode == "Explore" || root.watching;
+    out property <meshnode3d> source-foot <- Scene3D.scene-node(stage.prepared-model(),"scout","Boot.L");
+    out property <meshnode3d> target-foot <- Scene3D.scene-node(stage.prepared-model(),"amber","Shoe_A");
+    out property <meshnode3d> source-knee <- Scene3D.scene-node(stage.prepared-model(),"scout","Knee.L");
+    out property <meshnode3d> target-knee <- Scene3D.scene-node(stage.prepared-model(),"amber","Shin_A");
+    out property <meshnode3d> source-shoulder <- Scene3D.scene-node(stage.prepared-model(),"scout","Shoulder.L");
+    out property <meshnode3d> target-shoulder <- Scene3D.scene-node(stage.prepared-model(),"amber","Arm_A");
+    out property <meshnode3d> source-hip <- Scene3D.scene-node(stage.prepared-model(),"scout","Hips");
+    out property <meshnode3d> target-hip <- Scene3D.scene-node(stage.prepared-model(),"amber","Pelvis");
+    out property <meshnode3d> source-elbow <- Scene3D.scene-node(stage.prepared-model(),"scout","Elbow.L");
+    out property <meshnode3d> target-elbow <- Scene3D.scene-node(stage.prepared-model(),"amber","Forearm_A");
+
+    private pure function clip(id: int) -> string {
+        id == 1 ? "Wave" : id == 2 ? "Run" : id == 3 ? "Rise" : id == 4 ? "Brace" : "Idle"
+    }
+    private pure function sequence(round: int, index: int) -> int {
+        if round == 1 { return index == 0 ? 1 : 2; }
+        if round == 2 { return index == 0 ? 4 : index == 1 ? 3 : 1; }
+        index == 0 ? 3 : index == 1 ? 2 : index == 2 ? 1 : 4
+    }
+
+    private function clear-input() {
+        root.last-wave = keys.action-press-count("wave");
+        root.last-run = keys.action-press-count("run");
+        root.last-jump = keys.action-press-count("jump");
+        root.seen = root.presses;
+    }
+    private function begin(id: int) {
+        root.motion = id;
+        root.frame = 0;
+        root.seed = root.ticks;
+        root.running = true;
+    }
+    public function choose(id: int) -> bool {
+        if !root.accepting || !root.ready || id < 1 || id > 4 { return false; }
+        if root.mode == "Copy" { root.mode = "Echo"; }
+        root.begin(id);
+        true
+    }
+    public function challenge() {
+        if root.running || !root.ready { return; }
+        if root.mode == "Next" { root.round += 1; }
+        if root.won { root.round = 1; }
+        root.index = 0;
+        root.strength = 100;
+        root.mode = "Watch";
+        root.begin(root.expected);
+    }
+    public function reset() {
+        root.running = false;
+        root.mode = "Explore";
+        root.round = 1;
+        root.index = 0;
+        root.ticks = 0;
+        root.seed = 0;
+        root.frame = 5;
+        root.motion = 2;
+        root.strength = 100;
+        root.clear-input();
+        keys.focus();
+        clock.restart();
+    }
+
+    private function advance() {
+        if !root.running { return; }
+        root.frame += 1;
+        root.ticks += 1;
+        if root.frame < 24 { return; }
+        root.running = false;
+        root.seed = root.ticks;
+        if root.watching {
+            if root.index + 1 < root.count {
+                root.index += 1;
+                root.begin(root.expected);
+            } else {
+                root.index = 0;
+                root.frame = 0;
+                root.motion = 0;
+                root.mode = "Copy";
+            }
+        } else if root.mode == "Echo" {
+            if root.motion != root.expected { root.mode = "Retry"; }
+            else if root.index + 1 == root.count { root.mode = root.round == 3 ? "Won" : "Next"; }
+            else {
+                root.index += 1;
+                root.mode = "Copy";
+            }
+        }
+    }
+    clock := GameClock {
+        steps-per-second: 30; initial-tick <- root.seed;
+        running <- root.running || root.seen != root.presses;
+        step(delta,elapsed,tick) => {
+            if root.seen != root.presses {
+                root.choose(root.last-wave != keys.action-press-count("wave") ? 1
+                    : root.last-run != keys.action-press-count("run") ? 2
+                    : root.last-jump != keys.action-press-count("jump") ? 3 : 4);
+                root.clear-input();
+            }
+            root.advance();
+        }
+    }
+
+    public function export-save() -> [string] {
+        ["echo/1",root.mode,"" + root.round,"" + root.index,"" + root.ticks,"" + root.frame,
+            "" + root.motion,root.running ? "1" : "0","" + root.strength]
+    }
+    public function import-save(tokens: [string]) -> bool {
+        if Model.count(tokens) != 9 || Model.at(tokens,0,"") != "echo/1" { return false; }
+        let mode = Model.at(tokens,1,"");
+        let round = Strings.to-int(Model.at(tokens,2,""),-1);
+        let index = Strings.to-int(Model.at(tokens,3,""),-1);
+        let ticks = Strings.to-int(Model.at(tokens,4,""),-1);
+        let frame = Strings.to-int(Model.at(tokens,5,""),-1);
+        let motion = Strings.to-int(Model.at(tokens,6,""),-1);
+        let active = Strings.to-int(Model.at(tokens,7,""),-1);
+        let strength = Strings.to-int(Model.at(tokens,8,""),-1);
+        if round < 1 || round > 3 || index < 0 || index > round || ticks < 0 || ticks > 2147483647
+            || frame < 0 || frame > 24 || motion < 0 || motion > 4 || active < 0 || active > 1
+            || (strength != 0 && strength != 50 && strength != 100) || (mode != "Explore" && strength != 100) { return false; }
+        let playing = active == 1;
+        if playing && (motion == 0 || frame >= 24 || ticks < frame) { return false; }
+        let correct = motion == root.sequence(round,index);
+        let valid = (mode == "Explore" && index == 0 && round == 1 && motion > 0)
+            || (mode == "Watch" && playing && correct) || (mode == "Echo" && playing)
+            || (mode == "Copy" && !playing && (index == 0 ? motion == 0 && frame == 0
+                : frame == 24 && motion == root.sequence(round,index - 1)))
+            || (!playing && frame == 24 && motion > 0 && (mode == "Retry" && !correct
+                || correct && index == round && (mode == "Won" && round == 3 || mode == "Next" && round < 3)));
+        if !valid { return false; }
+        root.mode = mode;
+        root.round = round;
+        root.index = index;
+        root.ticks = ticks;
+        root.seed = ticks;
+        root.frame = frame;
+        root.motion = motion;
+        root.running = playing;
+        root.strength = strength;
+        root.clear-input();
+        clock.restart();
+        true
+    }
+
+    private property <color> mint: #51edd4;
+    private property <color> gold: #ffb856;
+    private property <string> prompt <- !root.ready ? Strings.format("Check map row {}",transfer.error-index)
+        : root.mode == "Explore" ? "Choose a move or start the challenge"
+        : root.watching ? "Memorize Scout’s moves"
+        : root.won ? "Perfect echo!" : root.mode == "Next" ? "Pattern matched"
+        : root.mode == "Retry" ? "Try this pattern again" : "Repeat the moves with Amber";
+
+    for i in 3 : Rectangle {
+        x <- 22px + i * 10px; y <- i == 1 ? 16px : 24px; width: 6px;
+        height <- i == 1 ? 35px : 19px; border-radius: 3px; background <- i == 2 ? root.gold : root.mint;
+    }
+    Text { x: 62px; y: 14px; font-size: 30px; font-weight: 800; text: "Pose Echo"; color: #f4f6ff; }
+    Text { x: 268px; y: 23px; font-size: 17px; font-weight: 600; text <- root.prompt;
+        color <- root.mode == "Retry" ? #ff9e83 : root.won ? root.mint : #c1d2e9; }
+    Text { x: 719px; y: 24px; width: 134px; font-size: 14px; font-weight: 680; color: #a7bbd9;
+        text <- root.mode == "Explore" ? "FREE PLAY" : Strings.format("ROUND    {} / 3",root.round); }
+    for i in 3 : Rectangle {
+        x <- 844px + i * 41px; y: 30px; width: 36px; height: 7px; border-radius: 4px;
+        background <- root.won || i + 1 < root.round || root.mode == "Next" && i + 1 == root.round ? root.mint : #394762;
+    }
+
+    stage := SceneView3D {
+        x: 20px; y: 68px; width: 944px; height: 330px;
+        scene-background: #151c38; ambient-intensity: 0.86; scene-tone-map: none; camera: "eye"; multisampling: true;
+        eye := Camera3D { position: Point3D.new(0,1.86,5); look-at-point: Point3D.new(0,0.60,0); orthographic-height: 2.14; }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-0.89,-0.55)); }
+        Light3D { kind: "directional"; intensity: 0.69; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.62,-0.58,0.45)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.29,0); scale: Vector3D.new(10,0.06,8); color: #1b2741; }
+        for i in 24 : Node3D {
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(i * 0.36 - 4.32,-0.255,0);
+                scale: Vector3D.new(0.006,0.006,8); color: #445672; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(0,-0.255,i * 0.36 - 4.32);
+                scale: Vector3D.new(8,0.006,0.006); color: #445672; }
+        }
+        for i in 23 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((i - 11) * 0.28,0.28,-2.45);
+            scale <- Vector3D.new(0.22, 0.8 + (i * 17 % 13) * 0.083, 0.27);
+            color <- i % 3 == 0 ? #213352 : #1f2f51;
+        }
+        for bay in 2 : Node3D {
+            position <- Point3D.new(bay == 0 ? -1.39 : 1.39,0,0);
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.16,0); scale: Vector3D.new(1.78,0.19,1.78); color: #182a47; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.083,0); scale: Vector3D.new(1.79,0.025,1.79);
+                color <- bay == 0 ? root.mint : root.gold; material <- root.glow; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.034,0); scale: Vector3D.new(1.76,0.067,1.76);
+                color <- bay == 0 ? #285160 : #594058; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,0.001,0);
+                scale: Vector3D.new(0.96,0.008,0.58); color: #132339; material <- root.glow; }
+            for strip in 18 : Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),strip * 20);
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.005,0.815);
+                    scale: Vector3D.new(0.105,0.01,0.041);
+                    color <- root.running && strip / 18.0 <= root.progress ? #fff8e9 : bay == 0 ? root.mint : root.gold;
+                    material <- root.glow; }
+            }
+        }
+        scout := Model3D {
+            mesh <- root.courier; color: #ffffff;
+            position <- Point3D.new(-1.39,0.01 + (root.show-source ? root.hop : 0),0);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-32);
+            animation <- root.show-source ? root.clip-name : "Idle";
+            animation-time <- root.show-source ? root.sample-time : 0;
+            animation-node-overrides <- root.pins;
+        }
+        amber := Model3D {
+            mesh <- root.fox; color: #ffffff;
+            position <- Point3D.new(1.39,0.01 + (root.watching ? 0 : root.hop * root.strength / 100.0),0);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-122);
+            animation-node-overrides <- transfer.overrides;
+        }
+    }
+    for side in 2 : Rectangle {
+        x <- side == 0 ? 35px : 771px; y: 82px; width: 178px; height: 29px; border-radius: 7px; background: #0b142a;
+        Rectangle { x: 10px; y: 10px; width: 8px; height: 8px; border-radius: 4px;
+            background <- side == 0 ? root.mint : root.gold; }
+        Text { x: 26px; y: 6px; font-size: 13px; font-weight: 690; color <- side == 0 ? root.mint : root.gold;
+            text <- side == 0 ? "SCOUT    /    SOURCE" : Strings.format("AMBER    /    {} CLIPS",root.native-clips); }
+    }
+    Rectangle {
+        x: 423px; y: 176px; width: 138px; height: 104px; border-radius: 15px; background: #0c142a;
+        Text { y: 13px; width: 138px; horizontal-alignment: center; color: #a6b8dd; font-size: 12px; font-weight: 700;
+            text <- Strings.format("{} JOINTS",root.mapped); }
+        Text { y: 33px; width: 138px; horizontal-alignment: center; color: #f3f6ff; font-size: 22px; font-weight: 760;
+            text <- root.mode == "Copy" ? "Your turn" : root.motion == 3 ? "Jump" : root.clip-name; }
+        for i in 9 : Rectangle {
+            x <- 16px + 12px * i; y: 77px; width: 8px; height: 5px; border-radius: 3px;
+            background <- i / 9.0 <= root.progress ? i < 5 ? root.mint : root.gold : #334365;
+        }
+    }
+    if root.mode != "Explore" : Rectangle {
+        x: 402px; y: 415px; width: 180px; height: 26px;
+        for i in root.count : Rectangle {
+            x <- (90 - 19 * root.count + 38 * i) * 1px; width: 30px; height: 10px; y: 9px; border-radius: 5px;
+            background <- root.mode == "Retry" && root.index == i ? #fa8168
+                : root.mode == "Next" || root.won || i < root.index ? root.mint
+                : i == root.index ? root.gold : #314768;
+        }
+    }
+    Text { x: 20px; y: 417px; font-size: 15px; color: #a6b8d6;
+        text <- root.mode == "Explore" ? "1 – 4    Play a move on both rigs" : root.watching ? "Watch Scout" : "Control Amber"; }
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- start-button;
+        game-actions: [
+            EchoKey { action: "wave", key: "1" }, EchoKey { action: "run", key: "2" },
+            EchoKey { action: "jump", key: "3" }, EchoKey { action: "brace", key: "4" },
+        ];
+        blend-button := Button {
+            x: 783px; y: 406px; width: 181px; height: 41px; visible <- root.mode == "Explore";
+            text <- Strings.format("Transfer    {}%",root.strength); background: #293d5d;
+            clicked => { root.strength = root.strength == 100 ? 50 : root.strength == 50 ? 0 : 100; }
+        }
+        wave-button := Button { x: 20px; y: 469px; width: 135px; height: 58px; text: "1    Wave";
+            background <- root.motion == 1 ? #397f7c : #253950; enabled <- root.accepting; clicked => { root.choose(1); } }
+        run-button := Button { x: 165px; y: 469px; width: 135px; height: 58px; text: "2    Run";
+            background <- root.motion == 2 ? #397f7c : #253950; enabled <- root.accepting; clicked => { root.choose(2); } }
+        jump-button := Button { x: 310px; y: 469px; width: 135px; height: 58px; text: "3    Jump";
+            background <- root.motion == 3 ? #397f7c : #253950; enabled <- root.accepting; clicked => { root.choose(3); } }
+        brace-button := Button { x: 455px; y: 469px; width: 135px; height: 58px; text: "4    Brace";
+            background <- root.motion == 4 ? #397f7c : #253950; enabled <- root.accepting; clicked => { root.choose(4); } }
+        start-button := Button { x: 608px; y: 469px; width: 202px; height: 58px; background: #554da6;
+            enabled <- root.ready && !root.running;
+            text <- root.mode == "Explore" ? "Challenge" : root.mode == "Next" ? "Next round"
+                : root.mode == "Retry" ? "Retry" : root.won ? "Play again" : "Replay";
+            clicked => { root.challenge(); } }
+        reset-button := Button { x: 820px; y: 469px; width: 144px; height: 58px; background: #2c3d56;
+            text: "Reset"; clicked => { root.reset(); } }
+    }
+}

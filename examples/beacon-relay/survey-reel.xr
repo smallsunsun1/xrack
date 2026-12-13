@@ -48,21 +48,18 @@ export component SurveyReel inherits Window {
     out property <string> last-cue: "";
     out property <string> result: "Ready";
 
-    pure function shot(x: length, y: length, zoom: float, rotation: float, eye: point3d, target: point3d, lens: float) -> CameraSequencePose {
+    public pure function shot(x: length, y: length, zoom: float, rotation: float, eye: point3d, target: point3d, lens: float) -> CameraSequencePose {
         CameraSequencePose { center: Point2D.new(x, y), zoom: zoom, rotation: rotation,
             position: eye, orientation: Quaternion3D.look-at(eye, target), field-of-view: lens }
     }
 
-    callback play() -> bool;
-    play => {
+    public function play() -> bool {
         reel.start(root.shots)
     }
 
-    callback advance(ticks: int);
-    advance(ticks) => { reel.advance(ticks); }
+    public function advance(ticks: int) { reel.advance(ticks); }
 
-    callback move() -> bool;
-    move => {
+    public function move() -> bool {
         if !reel.active { root.player = (root.player + 1) % 5; }
         !reel.active
     }

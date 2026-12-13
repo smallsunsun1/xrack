@@ -1,4 +1,4 @@
-use permission_ui::PermissionsDemo;
+use app_ui::PermissionsDemo;
 use std::rc::Rc;
 use xrack_platform_winit::{Desktop, MobilePermission, PermissionStatus, spawn_local};
 
@@ -7,9 +7,15 @@ xrack_platform_winit::mobile_main!(setup);
 const HELP_URL: &str = "https://smallsunsun1.github.io/xrack/";
 
 fn setup(desktop: &Desktop) -> Result<(), String> {
+    #[cfg(feature = "xrack-mobile-live")]
+    xrack_preview::initialize(desktop.application_cache_dir()?)?;
+    #[cfg(feature = "xrack-mobile-live")]
+    let ui = PermissionsDemo::try_new()?;
+    #[cfg(not(feature = "xrack-mobile-live"))]
     let ui = PermissionsDemo::new();
     let weak = ui.as_weak();
     let window = desktop.open(ui)?;
+    window.set_system_bars(Default::default())?;
     let mut ui = weak
         .upgrade()
         .ok_or("The permissions window was released.")?;

@@ -2,7 +2,7 @@ struct PanelCapture { name: string, camera: string, enabled: bool, background: c
 
 component RadioLabel inherits SceneView3D {
     in property <bool> face-camera;
-    callback activated();
+    signal activated();
     label-card := Item2D {
         width: 80px; height: 38px; units-per-pixel: 0.03;
         position: Point3D.new(-1.25, 0.25, 0);
@@ -14,7 +14,7 @@ component RadioLabel inherits SceneView3D {
             select := Button {
                 x: 8px; y: 6px; width: 64px; height: 26px;
                 text: "Radio";
-                clicked => { root.activated(); }
+                clicked => { root.activated.emit(); }
             }
         }
     }

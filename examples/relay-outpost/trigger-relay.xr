@@ -60,12 +60,12 @@ export component TriggerRelay inherits Window {
         exited(body) => { root.spatial-active -= 1; }
     }
 
-    pure function label(previous: string, name: string, entering: bool) -> string {
+    public pure function label(previous: string, name: string, entering: bool) -> string {
         let prefix = previous == "" ? "" : previous + " · ";
         prefix + name + (entering ? "+" : "−")
     }
 
-    callback reset() => {
+    public function reset() {
         flat.clear();
         Physics3D.clear(root.world);
         root.planar-events = "";
@@ -94,7 +94,7 @@ export component TriggerRelay inherits Window {
         }
     }
 
-    callback start-motion() => {
+    public function start-motion() {
         if root.ready && !root.moving {
             root.moving = true;
             flat.impulse(root.first-2d, Vector2D.new(400px, 0px));
@@ -104,7 +104,7 @@ export component TriggerRelay inherits Window {
         }
     }
 
-    callback step() => {
+    public function step() {
         root.start-motion();
         if root.ready {
             flat.step();
@@ -113,7 +113,7 @@ export component TriggerRelay inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         root.start-motion();
         if root.ready {
             flat.advance(seconds, 30);
@@ -122,7 +122,7 @@ export component TriggerRelay inherits Window {
         }
     }
 
-    callback repeat-delivery() => { root.repeated = planar.deliver() + spatial.deliver(); }
+    public function repeat-delivery() { root.repeated = planar.deliver() + spatial.deliver(); }
 
     Text {
         x: 18px; y: 13px; width: 652px; height: 34px; font-size: 26px;

@@ -36,6 +36,8 @@ fn graph_selects_valid_yet_specific_transitions_and_ignores_stale_completion() -
             &[
                 ("state", aot.get_state().into()),
                 ("ticket", aot.get_ticket().into()),
+                ("state-index", aot.get_state_index().into()),
+                ("transition-index", aot.get_transition_index().into()),
                 ("blend", aot.get_blend().into()),
                 ("completed", aot.get_completed().into()),
             ],
@@ -49,6 +51,7 @@ fn graph_selects_valid_yet_specific_transitions_and_ignores_stale_completion() -
         );
     }
     assert!(!aot.invoke_complete(1));
+    assert_eq!((aot.get_state_index(), aot.get_transition_index()), (0, -1));
     assert_eq!(
         live.invoke("complete", &[1_i64.into()])?,
         Some(false.into())
@@ -61,6 +64,7 @@ fn graph_selects_valid_yet_specific_transitions_and_ignores_stale_completion() -
     );
     assert_eq!(aot.get_state(), "action");
     assert_eq!(aot.get_ticket(), 2);
+    assert_eq!((aot.get_state_index(), aot.get_transition_index()), (1, 1));
     assert_eq!(aot.get_blend(), 0.25);
     check(&aot)?;
 
@@ -78,10 +82,15 @@ fn graph_selects_valid_yet_specific_transitions_and_ignores_stale_completion() -
         );
     }
     assert!(aot.get_completed());
+    assert_eq!((aot.get_state_index(), aot.get_transition_index()), (2, 4));
     check(&aot)?;
 
     aot.invoke_stop();
     live.invoke("stop", &[])?;
+    assert_eq!(
+        (aot.get_state_index(), aot.get_transition_index()),
+        (-1, -1)
+    );
     check(&aot)?;
     assert!(aot.invoke_start("idle".into()));
     assert_eq!(
@@ -94,6 +103,7 @@ fn graph_selects_valid_yet_specific_transitions_and_ignores_stale_completion() -
     assert!(aot.invoke_signal("go".into()));
     live.invoke("signal", &["go".to_owned().into()])?;
     assert_eq!(aot.get_state(), "fallback");
+    assert_eq!((aot.get_state_index(), aot.get_transition_index()), (3, 0));
     check(&aot)?;
 
     aot.set_blocked(false);
@@ -108,6 +118,7 @@ fn graph_selects_valid_yet_specific_transitions_and_ignores_stale_completion() -
     assert_eq!(live.invoke("complete", &[7_i64.into()])?, Some(true.into()));
     assert_eq!(aot.get_state(), "idle");
     assert_eq!(aot.get_ticket(), 8);
+    assert_eq!((aot.get_state_index(), aot.get_transition_index()), (0, 5));
     assert!(!aot.get_completed());
     check(&aot)
 }
@@ -118,6 +129,8 @@ fn check_players(aot: &AnimationRelay, live: &Instance) -> TestResult {
         &[
             ("state", aot.get_state().into()),
             ("ticket", aot.get_ticket().into()),
+            ("state-index", aot.get_state_index().into()),
+            ("transition-index", aot.get_transition_index().into()),
             ("moving", aot.get_moving().into()),
             ("flat-clip", aot.get_flat_clip().into()),
             ("flat-frame", aot.get_flat_frame().into()),
@@ -142,8 +155,8 @@ fn both_players_blend_locomotion_and_finish_an_interrupted_action_consistently()
     aot.invoke_start();
     live.invoke("start", &[])?;
     assert_eq!(aot.get_state(), "idle");
-    assert_eq!(aot.get_flat_clip(), "Step");
-    assert_eq!(aot.get_depth_clip(), "Step");
+    assert_eq!(aot.get_flat_clip(), "Idle");
+    assert_eq!(aot.get_depth_clip(), "Idle");
     check_players(&aot, &live)?;
 
     aot.invoke_toggle_movement();
@@ -151,7 +164,7 @@ fn both_players_blend_locomotion_and_finish_an_interrupted_action_consistently()
     aot.invoke_advance(0.25);
     live.invoke("advance", &[0.25_f64.into()])?;
     assert_eq!(aot.get_state(), "moving");
-    assert_eq!(aot.get_depth_target(), "Slide");
+    assert_eq!(aot.get_depth_target(), "Run");
     assert_eq!(aot.get_depth_blend(), 0.5);
     check_players(&aot, &live)?;
 
@@ -161,7 +174,7 @@ fn both_players_blend_locomotion_and_finish_an_interrupted_action_consistently()
     live.invoke("advance", &[0.25_f64.into()])?;
     assert_eq!(aot.get_state(), "strike");
     assert!(aot.get_depth_target().is_empty());
-    assert_eq!(aot.get_depth_clip(), "Curve");
+    assert_eq!(aot.get_depth_clip(), "Pulse");
     assert_eq!(aot.get_flat_cues(), 0);
 
     aot.invoke_hit();

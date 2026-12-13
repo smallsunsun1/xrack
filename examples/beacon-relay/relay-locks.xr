@@ -59,9 +59,9 @@ export component RelayLocks inherits Window {
         bodies <- [root.cargo-body]; press-at: 1.0; release-at: 0.7;
     }
 
-    callback configure() -> bool => { circuit.configure(root.layout) == CircuitBuild::Applied }
+    public function configure() -> bool { circuit.configure(root.layout) == CircuitBuild::Applied }
 
-    callback setup() => {
+    public function setup() {
         if !root.configured { root.configure(); }
         if root.amber == 0 {
             root.left-sensor = flat.add-box-sensor(Point2D.new(0px, 0px), Vector2D.new(180px, 160px), 0);
@@ -77,7 +77,7 @@ export component RelayLocks inherits Window {
         }
     }
 
-    callback sense(signals: [CircuitSignal]) -> bool => {
+    public function sense(signals: [CircuitSignal]) -> bool {
         let batch = circuit.step(signals);
         if batch.accepted {
             root.edges = "";
@@ -89,7 +89,7 @@ export component RelayLocks inherits Window {
         batch.accepted
     }
 
-    callback step(reset: bool) => {
+    public function step(reset: bool) {
         Physics3D.set-kinematic-target(root.space, root.gate-body, Point3D.new(0, root.target-height, 0), Vector3D.new(0, 0, 0));
         flat.step();
         Physics3D.step(root.space);
@@ -101,7 +101,7 @@ export component RelayLocks inherits Window {
         root.passage-blocked = hit.body == root.gate-body && root.gate-body > 0;
     }
 
-    callback place(slot: int, on: bool) => {
+    public function place(slot: int, on: bool) {
         if root.configured && root.amber > 0 {
             if slot == 0 {
                 root.amber-on = on;

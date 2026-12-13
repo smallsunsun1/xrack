@@ -37,12 +37,12 @@ export component CapsuleVault3D inherits Rectangle {
 
     visible: false;
 
-    pure function positive(value: float) -> bool { value > 0 && Math.is-finite(value) }
-    pure function finite(point: point3d) -> bool {
+    public pure function positive(value: float) -> bool { value > 0 && Math.is-finite(value) }
+    public pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function configured() -> bool {
+    public pure function configured() -> bool {
         root.positive(root.radius) && root.segment-height >= 0 && Math.is-finite(root.segment-height)
             && root.positive(root.reach) && root.positive(root.min-rise)
             && root.positive(root.max-rise) && root.max-rise >= root.min-rise
@@ -54,36 +54,36 @@ export component CapsuleVault3D inherits Rectangle {
             && root.positive(root.speed) && root.positive(root.recovery-depth) && root.layer-mask != 0
     }
 
-    pure function offset(from: point3d, to: point3d) -> vector3d {
+    public pure function offset(from: point3d, to: point3d) -> vector3d {
         Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
     }
 
-    pure function length(offset: vector3d) -> float {
+    public pure function length(offset: vector3d) -> float {
         Math.hypot(Math.hypot(offset.x, offset.z), offset.y)
     }
 
-    pure function moved(from: point3d, offset: vector3d, fraction: float) -> point3d {
+    public pure function moved(from: point3d, offset: vector3d, fraction: float) -> point3d {
         Point3D.new(from.x + offset.x * fraction, from.y + offset.y * fraction, from.z + offset.z * fraction)
     }
 
-    pure function cast(from: point3d, direction: vector3d, distance: float) -> hit3d {
+    public pure function cast(from: point3d, direction: vector3d, distance: float) -> hit3d {
         Scene3D.capsule-cast(root.scene, from, direction, distance, root.radius, root.segment-height, root.layer-mask)
     }
 
-    pure function clear(from: point3d, to: point3d) -> bool {
+    public pure function clear(from: point3d, to: point3d) -> bool {
         let direction = root.offset(from, to);
         let distance = root.length(direction);
         let hit = distance > 0 ? root.cast(from, direction, distance) : root.no-hit;
         !hit.valid
     }
 
-    pure function supported(from: point3d) -> bool {
+    public pure function supported(from: point3d) -> bool {
         let hit = root.cast(from, root.down, root.skin * 2);
         hit.valid && hit.normal.y >= root.minimum-normal
             && Model.is-empty(Scene3D.capsule-overlap(root.scene, from, root.radius, root.segment-height, root.layer-mask))
     }
 
-    callback place(point: point3d) -> bool => {
+    public function place(point: point3d) -> bool {
         let accepted = root.finite(point) && root.configured()
             && Model.is-empty(Scene3D.capsule-overlap(root.scene, point, root.radius, root.segment-height, root.layer-mask));
         if accepted {
@@ -95,12 +95,12 @@ export component CapsuleVault3D inherits Rectangle {
         accepted
     }
 
-    callback reject(issue: VaultIssue3D) => {
+    public function reject(issue: VaultIssue3D) {
         root.issue = issue;
         root.state = VaultState3D::Blocked;
     }
 
-    callback top(from: point3d, direction: vector3d, barrier: hit3d) -> hit3d => {
+    public function top(from: point3d, direction: vector3d, barrier: hit3d) -> hit3d {
         let xz = root.moved(from, direction, barrier.distance + root.radius * 1.15);
         let above = Point3D.new(xz.x, from.y + root.max-rise + root.skin * 2, xz.z);
         root.top-hit = root.no-hit;
@@ -115,7 +115,7 @@ export component CapsuleVault3D inherits Rectangle {
         root.top-hit
     }
 
-    callback try-landing(start: point3d, raised: point3d, xz: point3d, barrier: hit3d) => {
+    public function try-landing(start: point3d, raised: point3d, xz: point3d, barrier: hit3d) {
         let highest = Math.min(start.y + root.landing-rise, raised.y - root.clearance - root.skin);
         let lowest = start.y - root.landing-drop;
         let origin = Point3D.new(xz.x, highest + root.skin * 2, xz.z);
@@ -137,7 +137,7 @@ export component CapsuleVault3D inherits Rectangle {
         }
     }
 
-    callback find-landing(start: point3d, raised: point3d, direction: vector3d, barrier: hit3d) => {
+    public function find-landing(start: point3d, raised: point3d, direction: vector3d, barrier: hit3d) {
         let first = barrier.distance + root.radius * 2 + root.skin;
         let span = root.max-distance - first;
         if span >= 0 {
@@ -152,7 +152,7 @@ export component CapsuleVault3D inherits Rectangle {
         if root.state != VaultState3D::Vaulting { root.reject(VaultIssue3D::NoLanding); }
     }
 
-    callback probe(start: point3d, direction: vector3d) => {
+    public function probe(start: point3d, direction: vector3d) {
         let barrier = root.cast(start, direction, Math.min(root.reach, root.max-distance));
         let toward = barrier.normal.x * direction.x + barrier.normal.z * direction.z;
         if !barrier.valid || toward > -0.20 || Math.abs(barrier.normal.y) > 0.45 {
@@ -167,7 +167,7 @@ export component CapsuleVault3D inherits Rectangle {
         }
     }
 
-    callback begin(start: point3d, forward: vector3d) -> bool => {
+    public function begin(start: point3d, forward: vector3d) -> bool {
         let idle = !root.active;
         if idle {
             root.path = root.no-path;
@@ -183,7 +183,7 @@ export component CapsuleVault3D inherits Rectangle {
         idle && root.state == VaultState3D::Vaulting
     }
 
-    callback settle() => {
+    public function settle() {
         let hit = root.cast(root.position, root.down, root.recovery-depth);
         let distance = hit.valid && hit.normal.y >= root.minimum-normal ? Math.max(0, hit.distance - root.skin) : 0;
         root.issue = VaultIssue3D::Interrupted;
@@ -193,9 +193,9 @@ export component CapsuleVault3D inherits Rectangle {
         } else { root.state = VaultState3D::Blocked; }
     }
 
-    callback cancel() => { if root.state == VaultState3D::Vaulting { root.settle(); } }
+    public function cancel() { if root.state == VaultState3D::Vaulting { root.settle(); } }
 
-    callback move-segment() => {
+    public function move-segment() {
         let settling = root.state == VaultState3D::Settling;
         let target = settling ? root.recovery
             : root.segment == 0 ? root.path.raised : root.segment == 1 ? root.path.crossing : root.path.landing;
@@ -221,7 +221,7 @@ export component CapsuleVault3D inherits Rectangle {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.active && root.positive(seconds) {
             if root.configured() {
                 root.remaining = seconds * root.speed;

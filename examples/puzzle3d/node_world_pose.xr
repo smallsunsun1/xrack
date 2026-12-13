@@ -37,8 +37,7 @@ export component NodeWorldPoseDemo inherits Window {
     out property <vector3d> mapped-direction <- target.map-direction-to-world(root.direction-local);
     out property <vector3d> local-direction <- target.map-direction-from-world(root.mapped-direction);
     in-out property <point3d> sampled-point: Point3D.new(0, 0, 0);
-    callback sample-point();
-    sample-point => { root.sampled-point = target.map-position-to-world(root.probe-local); }
+    public function sample-point() { root.sampled-point = target.map-position-to-world(root.probe-local); }
 
     out property <transform3d> live-transform <- target.world-transform;
     out property <point3d> stored-origin <- root.live-transform.origin;
@@ -64,8 +63,7 @@ export component NodeWorldPoseDemo inherits Window {
     out property <transform3d> singular-inverse <- Transform3D.inverse(root.singular, root.translation);
     in-out property <transform3d> saved-transform;
     out property <point3d> saved-point <- Transform3D.map-point(root.saved-transform, root.probe-local);
-    callback save-transform();
-    save-transform => { root.saved-transform = target.world-transform; }
+    public function save-transform() { root.saved-transform = target.world-transform; }
 
     view := SceneView3D {
         width: 430px; height: 176px; camera: "eye"; scene-background: #1c2d43;

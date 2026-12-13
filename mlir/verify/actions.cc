@@ -66,7 +66,7 @@ LogicalResult InstanceOp::verify() {
       if (std::exchange(clipboard, true))
         return child.emitOpError("duplicate clipboard-paste handler");
     } else if (auto callback = dyn_cast<CallbackOp>(child)) {
-      if (!handlers.insert(callback.getName()).second)
+      if (!handlers.insert(callback.getName()).second && !callback->hasAttr("xr.signal"))
         return child.emitOpError("duplicate instance callback handler ") << callback.getName();
     } else if (auto repeat = dyn_cast<RepeatOp>(child)) {
       auto parent = cast<ElementOp>((*this)->getParentOp());

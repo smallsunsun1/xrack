@@ -461,7 +461,10 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
         Type::KeyboardCapitalization => enumeration!(KeyboardCapitalization,
             "auto" => Auto, "none" => None, "words" => Words,
             "sentences" => Sentences, "characters" => Characters),
-        Type::ReturnKey => enumeration!(ReturnKey, "auto" => Auto, "next" => Next, "done" => Done),
+        Type::ReturnKey => enumeration!(
+            ReturnKey, "auto" => Auto, "next" => Next, "done" => Done,
+            "go" => Go, "send" => Send, "search" => Search, "previous" => Previous
+        ),
         Type::AccessibleLive => enumeration!(AccessibleLive,
             "off" => Off, "polite" => Polite, "assertive" => Assertive),
         Type::LogLevel => enumeration!(LogLevel,

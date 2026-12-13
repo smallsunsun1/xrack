@@ -19,18 +19,18 @@ export component CooperativePlan inherits Rectangle {
 
     visible: false;
 
-    pure function cell-at(id: string, tick: int) -> int {
+    public pure function cell-at(id: string, tick: int) -> int {
         let index = Model.index-of(root.order, "id", id);
         root.status == GridPlanStatus::Ready && index >= 0 && tick >= 0 && tick <= root.planned-horizon
             ? Model.at(root.routes, 1 + index * (root.planned-horizon + 1) + tick, -1) : -1
     }
 
-    callback clear() => {
+    public function clear() {
         root.order = []; root.routes = []; root.planned-horizon = 0;
         root.status = GridPlanStatus::Idle;
     }
 
-    callback plan(requests: [GridTrafficRequest]) -> bool => {
+    public function plan(requests: [GridTrafficRequest]) -> bool {
         let count = Model.count(requests);
         root.valid-roster = count >= 1 && count <= 16;
         if root.valid-roster {

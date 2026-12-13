@@ -222,6 +222,21 @@ impl Drop for NavigationGuard<'_> {
 }
 
 impl StackState {
+    /// Copy only an explicitly navigated path, without invoking transition hooks.
+    /// The replacement must never accept commands carrying an old revision.
+    #[doc(hidden)]
+    pub fn restore_navigation(&self, previous: &Self, pages: &[String]) {
+        if let Some(committed) = previous.snapshot.explicit_value()
+            && committed
+                .routes
+                .iter()
+                .all(|route| pages.iter().any(|page| page == route))
+        {
+            self.snapshot
+                .set(Arc::new(StackSnapshot::new(committed.routes.clone())));
+        }
+    }
+
     /// Only mounted stacks with a predecessor need to observe Back requests.
     pub fn attach(&self, node: &mut crate::Node, snapshot: Arc<StackSnapshot>) {
         node.set_swipe_preview_handle(snapshot.can_go_back().then(|| self.preview.clone()));

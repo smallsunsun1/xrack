@@ -28,11 +28,11 @@ export component TileNavigationProbe inherits Window {
         allow-transition(source, target) => { root.permit-calls += 1; root.permit }
     }
 
-    callback place(cell: int) -> bool => { agent.place(cell) }
-    callback advance(seconds: float) => { agent.step(seconds); }
-    callback prepare(seconds: float) -> int => { agent.prepare-step(seconds) }
-    callback accepts(ticket: int, velocity: vector2d) -> bool => { agent.allows-step(ticket, velocity) }
-    callback apply-motion(ticket: int, velocity: vector2d) -> bool => { agent.apply-step(ticket, velocity) }
-    callback set-tile(cell: int, tile: int) => { Model.set(root.map, cell, tile); }
-    callback set-cost(cell: int, cost: int) => { Model.set(root.costs, cell, cost); }
+    public function place(cell: int) -> bool { agent.place(cell) }
+    public function advance(seconds: float) { agent.step(seconds); }
+    public function prepare(seconds: float) -> int { agent.prepare-step(seconds) }
+    public function accepts(ticket: int, velocity: vector2d) -> bool { agent.allows-step(ticket, velocity) }
+    public function apply-motion(ticket: int, velocity: vector2d) -> bool { agent.apply-step(ticket, velocity) }
+    public function set-tile(cell: int, tile: int) { Model.set(root.map, cell, tile); }
+    public function set-cost(cell: int, cost: int) { Model.set(root.costs, cell, cost); }
 }

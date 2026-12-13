@@ -1,0 +1,439 @@
+import { CharacterMotion } from "../../crates/xrack/ui/character_motor.xr";
+import { FootContact2D, FootContact3D, FootPlant3D, FootPlantState } from "../../crates/xrack/ui/foot_plant.xr";
+import { FootIK2D, FootIK3D, JointRotation3D } from "../../crates/xrack/ui/foot_ik.xr";
+import { RunnerRig } from "runner-rig.xr";
+
+struct DeckKey { key: string, action: string }
+struct DeckLight { unlit: bool }
+struct RigRow {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, animation: string, animation-time: float, animation-node-overrides: [JointRotation3D],
+    camera-kind: string, camera-height: float, camera-look-at-point: point3d,
+}
+
+// Both avatars stand on the same pair of physical supports. Their joint
+// lengths, coordinate systems and art are independent.
+export component StepDeck inherits Window {
+    width: 984px; height: 558px; title: "XRack · Step Deck"; background: #0b1323;
+    private property <string> rig: @mesh-url("courier.gltf");
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0,-9.81,0),1.0 / 60);
+    private property <int> pad-a;
+    private property <int> pad-b;
+    private property <int> seed;
+    private property <int> command;
+    private property <int> frame;
+    private property <float> progress <- root.frame / (root.command == 4 ? 36.0 : 12.0);
+    private property <float> smooth <- root.progress * root.progress * (3 - 2 * root.progress);
+    private property <int> seen-a;
+    private property <int> seen-b;
+    private property <int> seen-tilt;
+    private property <int> seen-hop;
+
+    out property <bool> ready;
+    out property <int> ticks;
+    out property <int> level;
+    out property <int> pads;
+    out property <int> goal <- root.level == 0 ? 1 : root.level == 1 ? 6 : 7;
+    out property <bool> matched <- root.pads == root.goal && !root.moving;
+    out property <bool> won <- root.level == 3;
+    out property <bool> moving <- root.command != 0;
+    out property <bool> airborne <- root.command == 4 && root.frame > 0;
+    out property <bool> assisted: true;
+    out property <bool> guides;
+    out property <bool> locked <- left.contact.state == FootPlantState::Planted
+        && right.contact.state == FootPlantState::Planted;
+    out property <bool> solved <- planar-a.reached && planar-b.reached && spatial-a.reached && spatial-b.reached;
+    out property <float> lift-a <- root.channel(1) * 0.12;
+    out property <float> lift-b <- root.channel(2) * 0.12;
+    out property <float> tilt <- root.channel(3) * 14;
+    private property <float> lift <- root.airborne ? 0.84 * root.progress * (1 - root.progress) : 0;
+    private property <float> base <- -0.085 + Math.min(root.lift-a,root.lift-b) * 0.7
+        + Math.max(root.lift-a,root.lift-b) * 0.16 + root.lift;
+    private property <point3d> origin <- Point3D.new(0,root.base,0);
+    private property <float> weight <- root.assisted ? 1.0 : 0.0;
+    private property <point3d> top-a <- Point3D.new(-0.14,root.lift-a,-0.078);
+    private property <point3d> top-b <- Point3D.new(0.14,root.lift-b,0.078);
+    private property <bool> input <- keys.action-press-count("a") != root.seen-a
+        || keys.action-press-count("b") != root.seen-b || keys.action-press-count("tilt") != root.seen-tilt
+        || keys.action-press-count("hop") != root.seen-hop;
+
+    private pure function raised(pads: int, index: int) -> bool {
+        index == 1 ? pads % 2 == 1 : index == 2 ? pads % 4 >= 2 : pads >= 4
+    }
+
+    private pure function channel(index: int) -> float {
+        let value = root.command == index ? root.smooth : 0.0;
+        root.raised(root.pads,index) ? 1 - value : value
+    }
+
+    private pure function deck-center(top: point3d, angle: float) -> point3d {
+        let radians = Math.to-radians(angle);
+        Point3D.new(top.x + 0.045 * Math.sin(radians),top.y - 0.045 * Math.cos(radians),top.z)
+    }
+
+    left := FootPlant3D { world <- root.world; target <- root.top-a; sole-offset: 0.065; }
+    right := FootPlant3D { world <- root.world; target <- root.top-b; sole-offset: 0.065; }
+
+    spatial-a := FootIK3D {
+        source <- root.rig; upper-node: "Hip.R"; lower-node: "Knee.R"; foot-node: "Boot.R";
+        model-position <- root.origin; contact <- left.contact; influence <- root.weight;
+    }
+    spatial-b := FootIK3D {
+        source <- root.rig; upper-node: "Hip.L"; lower-node: "Knee.L"; foot-node: "Boot.L";
+        model-position <- root.origin; contact <- right.contact; influence <- root.weight;
+        previous <- spatial-a.rotations;
+    }
+
+    private pure function flat(point: point3d) -> point2d {
+        Point2D.new(35px + point.x * 50px,44px + (root.base + 0.389 - point.y) * 50px)
+    }
+    // The 2D boot is 3 px from pivot to sole at 50 px/m. The 3D pivot
+    // sits 65 mm above its sole. Preserve the shared surface contact.
+    private pure function ankle(contact: FootContact3D) -> point2d {
+        let p = contact.position;
+        let n = contact.normal;
+        return root.flat(Point3D.new(p.x - n.x * 0.005,p.y - n.y * 0.005,p.z));
+    }
+    private pure function project(contact: FootContact3D) -> FootContact2D {
+        FootContact2D { position: root.ankle(contact), normal: Vector2D.new(contact.normal.x * 1px,
+            -contact.normal.y * 1px), state: contact.state, support: contact.support }
+    }
+
+    planar-a := FootIK2D {
+        animated <- doll.animated; upper-bone: "Hip.R"; lower-bone: "Knee.R"; foot-bone: "Boot.R";
+        contact <- root.project(left.contact); influence <- root.weight;
+    }
+    planar-b := FootIK2D {
+        animated <- doll.animated; upper-bone: "Hip.L"; lower-bone: "Knee.L"; foot-bone: "Boot.L";
+        contact <- root.project(right.contact); influence <- root.weight;
+        previous <- planar-a.rotations;
+    }
+
+    out property <point3d> target-a <- left.contact.position;
+    out property <point3d> target-b <- right.contact.position;
+    out property <point2d> planar-target-a <- root.ankle(left.contact);
+    out property <point2d> planar-target-b <- root.ankle(right.contact);
+    out property <point2d> foot-a <- doll.other-foot.position;
+    out property <point2d> foot-b <- doll.foot.position;
+    out property <transform2d> ankle-a <- doll.other-foot.transform;
+    out property <transform2d> ankle-b <- doll.foot.transform;
+    out property <meshnode3d> boot-a <- Scene3D.scene-node(root.model,"courier","Boot.R");
+    out property <meshnode3d> boot-b <- Scene3D.scene-node(root.model,"courier","Boot.L");
+    out property <vector3d> normal-a <- left.contact.normal;
+    out property <vector3d> normal-b <- right.contact.normal;
+
+    // Distances use the transformed boot soles and the actual plate planes.
+    private pure function gap2(ankle: transform2d, top: point3d, normal: vector3d) -> float {
+        let sole = Transform2D.map-point(ankle,Point2D.new(0px,3px));
+        let dx = (sole.x - 35px) / 50px - top.x;
+        let dy = root.base + 0.389 - (sole.y - 44px) / 50px - top.y;
+        Math.abs(dx * normal.x + dy * normal.y) * 1000
+    }
+    private pure function gap3(boot: meshnode3d, top: point3d, normal: vector3d) -> float {
+        let x = boot.origin.x - boot.axis-y.x * 0.065 - top.x;
+        let y = boot.origin.y - boot.axis-y.y * 0.065 - top.y;
+        let z = boot.origin.z - boot.axis-y.z * 0.065 - top.z;
+        Math.abs(x * normal.x + y * normal.y + z * normal.z) * 1000
+    }
+    out property <float> error-2d <- root.locked ? Math.max(root.gap2(root.ankle-a,root.top-a,root.normal-a),
+        root.gap2(root.ankle-b,root.top-b,root.normal-b)) : 0;
+    out property <float> error-3d <- root.locked ? Math.max(root.gap3(root.boot-a,root.top-a,root.normal-a),
+        root.gap3(root.boot-b,root.top-b,root.normal-b)) : 0;
+
+    private function sample() -> bool {
+        let a = Physics3D.set-kinematic-target(root.world,root.pad-a,root.deck-center(root.top-a,-root.tilt),
+            Vector3D.new(0,0,-root.tilt));
+        let b = Physics3D.set-kinematic-target(root.world,root.pad-b,root.deck-center(root.top-b,root.tilt),
+            Vector3D.new(0,0,root.tilt));
+        if !a || !b || !Physics3D.step(root.world) { return false; }
+        let first = left.step(!root.airborne);
+        let second = right.step(!root.airborne);
+        root.airborne || first && second
+    }
+
+    private function consume() {
+        root.seen-a = keys.action-press-count("a");
+        root.seen-b = keys.action-press-count("b");
+        root.seen-tilt = keys.action-press-count("tilt");
+        root.seen-hop = keys.action-press-count("hop");
+    }
+
+    private function setup() -> bool {
+        root.ready = false;
+        left.step(false);
+        right.step(false);
+        Physics3D.clear(root.world);
+        root.pads = 0;
+        root.command = 0;
+        root.level = 0;
+        root.frame = 0;
+        root.ticks = 0;
+        root.seed = 0;
+        root.assisted = true;
+        root.guides = false;
+        root.consume();
+        root.pad-a = Physics3D.add-box(root.world,root.deck-center(root.top-a,0),Vector3D.new(0.25,0.09,0.48),1,0.5,0);
+        root.pad-b = Physics3D.add-box(root.world,root.deck-center(root.top-b,0),Vector3D.new(0.25,0.09,0.48),1,0.5,0);
+        root.ready = root.pad-a > 0 && root.pad-b > 0 && Physics3D.set-kinematic(root.world,root.pad-a,true)
+            && Physics3D.set-kinematic(root.world,root.pad-b,true) && root.sample();
+        root.ready
+    }
+
+    public function reset() { root.setup(); clock.restart(); }
+    public function start(code: int) -> bool {
+        if !root.ready || root.moving || root.won || code < 1 || code > 4 { return false; }
+        root.seed = root.ticks;
+        root.command = code;
+        true
+    }
+
+    private function advance() {
+        if !root.moving { return; }
+        root.ticks += 1;
+        root.frame += 1;
+        let action = root.command;
+        let finish = root.frame == (action == 4 ? 36 : 12);
+        if finish {
+            if action != 4 {
+                let bit = action == 1 ? 1 : action == 2 ? 2 : 4;
+                root.pads += root.raised(root.pads,action) ? -bit : bit;
+            }
+            root.frame = 0;
+            root.command = 0;
+        }
+        let ok = root.sample();
+        if ok && finish && action == 4 && root.matched && root.locked { root.level += 1; }
+        if !root.moving { root.seed = root.ticks; }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60; initial-tick <- root.seed;
+        running <- !root.ready || !root.won && (root.moving || root.input);
+        step(delta,elapsed,tick) => {
+            if !root.ready { root.setup(); keys.focus(); }
+            else {
+                if root.input {
+                    if !root.moving {
+                        root.start(keys.action-press-count("hop") != root.seen-hop ? 4
+                            : keys.action-press-count("tilt") != root.seen-tilt ? 3
+                            : keys.action-press-count("a") != root.seen-a ? 1 : 2);
+                    }
+                    root.consume();
+                }
+                root.advance();
+            }
+        }
+    }
+
+    public function export-save() -> [string] {
+        if !root.ready { return []; }
+        ["deck/1","" + root.pads,"" + root.level,"" + root.command,"" + root.frame,
+            "" + root.ticks,root.assisted ? "1" : "0",root.guides ? "1" : "0"]
+    }
+
+    public function import-save(tokens: [string]) -> bool {
+        if Model.count(tokens) != 8 || Model.at(tokens,0,"") != "deck/1" { return false; }
+        let pads = Strings.to-int(Model.at(tokens,1,""),-1);
+        let level = Strings.to-int(Model.at(tokens,2,""),-1);
+        let command = Strings.to-int(Model.at(tokens,3,""),-1);
+        let frame = Strings.to-int(Model.at(tokens,4,""),-1);
+        let ticks = Strings.to-int(Model.at(tokens,5,""),-1);
+        let enabled = Model.at(tokens,6,"");
+        let guides = Model.at(tokens,7,"");
+        if pads < 0 || pads > 7 || level < 0 || level > 3 || command < 0 || command > 4
+            || frame < 0 || frame >= (command == 0 ? 1 : command == 4 ? 36 : 12)
+            || ticks < frame || ticks > 9223372036854775771 || (ticks - frame) % 12 != 0
+            || (guides != "0" && guides != "1") || (enabled != "0" && enabled != "1") || level == 3 && (command != 0 || pads != 7) { return false; }
+        if !root.setup() { return false; }
+        root.pads = pads;
+        root.level = level;
+        root.command = command;
+        root.frame = frame;
+        root.ticks = ticks;
+        root.seed = ticks;
+        root.assisted = enabled == "1";
+        root.guides = guides == "1";
+        let ok = root.sample();
+        clock.restart();
+        ok
+    }
+
+    private property <color> mint: #4ae5c4;
+    private property <color> orange: #ffae60;
+    private property <DeckLight> glow: DeckLight { unlit: true };
+    private property <bool> free <- root.ready && !root.won && !root.moving;
+    private property <string> next <- root.won ? "All three landings locked" : root.matched ? "Hop to lock the pose"
+        : root.airborne ? "In flight" : root.level == 0 ? "Raise pad A" : root.level == 1 ? "B up, A down, tilt on" : "Both up, tilt on";
+
+    for i in 3 : Rectangle {
+        x <- 22px + i * 11px; y <- 37px - i * 8px; width: 8px; height <- 12px + i * 8px;
+        border-radius: 2px; background <- i == 2 ? root.mint : #9485ff;
+    }
+    Text { x: 68px; y: 15px; text: "Step Deck"; font-size: 30px; font-weight: 800; color: #f4f6ff; }
+    Text { x: 291px; y: 24px; font-size: 17px; font-weight: 650; text <- root.next;
+        color <- root.matched || root.won ? root.mint : #e4e9fe; }
+    Text { x: 719px; y: 26px; font-size: 13px; font-weight: 680; text <- Strings.format("LOCKED    {} / 3",root.level); color: #9fb1d3; }
+    for i in 3 : Rectangle {
+        x <- 849px + i * 40px; y: 31px; width: 34px; height: 7px; border-radius: 4px;
+        background <- i < root.level ? root.mint : #314463;
+    }
+
+    Rectangle {
+        x: 20px; y: 73px; width: 386px; height: 390px; border-radius: 12px; clip: true;
+        background: @linear-gradient(145deg,#252451,#302957,#152344);
+        for i in 18 : Rectangle { x <- i * 23px; width: 1px; height: 390px; background: #383367; }
+        for i in 17 : Rectangle { y <- i * 23px; height: 1px; width: 386px; background: #383367; }
+        Rectangle { x: 0px; y: 302px; width: 386px; height: 88px; background: #151e39; }
+        for i in 2 : Rectangle {
+            x <- i == 0 ? 145px : 201px; y <- 294px - (i == 0 ? root.lift-a : root.lift-b) * 200px;
+            width: 40px; height: 78px; background: #354676;
+            for line in 4 : Rectangle { x: 6px; y <- 18px + line * 11px; height: 4px; width: 28px; background: #192947; }
+        }
+        for i in 2 : Rectangle {
+            x <- i == 0 ? 140px : 196px; y <- 294px - (i == 0 ? root.lift-a : root.lift-b) * 200px;
+            transform <- Transform2D.around(Transform2D.rotation(i == 0 ? root.tilt : -root.tilt),Point2D.new(25px,0px));
+            width: 50px; height: 18px; border-radius: 3px; background: #415584;
+            Rectangle { height: 4px; width: 50px; border-radius: 2px;
+                background <- i == 0 ? root.orange : root.mint; }
+            for slot in 5 : Rectangle { x <- 5px + slot * 9px; y: 9px; width: 5px; height: 3px; background: #182440; }
+        }
+        Rectangle {
+            x: 53px; y <- 294px - (44px + (root.base + 0.389) * 50px) * 4;
+            width: 70px; height: 70px; transform: Transform2D.scale(4,4);
+            doll := RunnerRig {
+                state <- !root.airborne ? CharacterMotion::Idle : root.progress < 0.5 ? CharacterMotion::Rising : CharacterMotion::Falling;
+                rotations <- planar-b.rotations;
+            }
+        }
+        for i in 2 : Text {
+            x <- i == 0 ? 22px : 256px; y: 358px; width: 108px; height: 21px; horizontal-alignment: center;
+            font-size: 14px; font-weight: 740; color <- i == 0 ? root.orange : root.mint;
+            text <- Strings.format("{}   {} cm", i == 0 ? "A" : "B", Math.round((i == 0 ? root.lift-a : root.lift-b) * 100));
+        }
+    }
+
+    private property <RigRow> actor <- RigRow {
+        id: "courier", mesh: root.rig, x: 0, y: root.base, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #ffffff,
+        animation: !root.airborne ? "" : root.progress < 0.5 ? "Rise" : "Fall",
+        animation-time: root.progress * 0.3, animation-node-overrides: spatial-b.rotations,
+        camera-kind: "", camera-height: 1.84, camera-look-at-point: Point3D.new(0,0.45,0),
+    };
+    private property <scenemodel3d> model <- Scene3D.prepare([
+        root.actor,
+        RigRow { id: "eye", x: 0.95, y: 1.18, z: 3.5, mesh: "", animation: "",
+            animation-node-overrides: [], camera-kind: "orthographic", ..root.actor },
+    ]);
+
+    stage := SceneView3D {
+        x: 418px; y: 73px; width: 546px; height: 390px;
+        scene-background: #12233b; camera: "eye"; ambient-intensity: 0.91; scene-tone-map: none; multisampling: true;
+        model <- root.model;
+        Light3D { kind: "directional"; intensity: 1.47; orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-0.85,-0.55)); }
+        Light3D { kind: "directional"; intensity: 0.83; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.62,-0.58,0.45)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.33,0); scale: Vector3D.new(4,0.06,4); color: #192f48; }
+        for i in 16 : Node3D {
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(i * 0.25 - 2,-0.296,0);
+                scale: Vector3D.new(0.005,0.004,4); color: #375370; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(0,-0.296,i * 0.25 - 2);
+                scale: Vector3D.new(4,0.004,0.005); color: #375370; }
+        }
+        for i in 2 : Node3D {
+            position <- i == 0 ? root.top-a : root.top-b;
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.30,0);
+                scale: Vector3D.new(0.18,0.48,0.35); color: #304f76; }
+            for band in 6 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(0,-0.145 - band * 0.043,0.18);
+                scale: Vector3D.new(0.145,0.012,0.014); color <- i == 0 ? root.orange : root.mint; material <- root.glow;
+            }
+            Node3D {
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,0,1),i == 0 ? -root.tilt : root.tilt);
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.045,0);
+                    scale: Vector3D.new(0.25,0.09,0.48); color: #516f91; }
+                Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.012,0);
+                    scale: Vector3D.new(0.251,0.023,0.481); color <- i == 0 ? root.orange : root.mint; material <- root.glow; }
+            }
+        }
+    }
+
+    for i in 2 : Rectangle {
+        x <- i == 0 ? 32px : 430px; y: 86px; width: 119px; height: 27px;
+        border-radius: 6px; background: #0c172c;
+        Text { x: 10px; y: 5px; font-size: 12px; font-weight: 670;
+            text <- i == 0 ? "2D   /   BONES" : "3D    /    SKIN";
+            color <- i == 0 ? #bbaaff : root.mint; }
+    }
+    Rectangle { x: 808px; y: 86px; width: 143px; height: 27px; border-radius: 6px; background: #0c172c;
+        Text { y: 5px; width: 143px; horizontal-alignment: center; font-size: 12px; font-weight: 680;
+            text <- !root.assisted ? "IK disabled" : root.airborne ? "In flight" : root.solved ? "Feet planted" : "Out of reach";
+            color <- root.solved ? root.mint : root.orange; }
+    }
+    for i in 2 : Rectangle {
+        x <- i == 0 ? 243px : 797px; y: 391px; width: 150px; height: 25px;
+        background: #101932; border-radius: 6px;
+        Text { x: 8px; y: 4px; width: 136px; height: 18px; font-size: 13px; color <- root.solved ? #b7c9e2 : root.orange;
+            text <- root.locked ? Strings.format("Sole gap   {} mm",
+                Math.round((i == 0 ? root.error-2d : root.error-3d) * 10) / 10.0) : "No support"; }
+    }
+    Text { x: 437px; y: 425px; font-size: 15px; font-weight: 600; color: #b7c9e2;
+        text <- Strings.format("Slope   {}°",Math.round(root.tilt)); }
+    private pure function pin(index: int, bone: string) -> point2d {
+        let name = bone + (index % 2 == 0 ? ".R" : ".L");
+        if index < 2 {
+            let joint = doll.joint-position(name);
+            return Point2D.new(73px + joint.x * 4,367px - (44px + (root.base + 0.389) * 50px) * 4 + joint.y * 4);
+        }
+        let node = Scene3D.scene-node(root.model,"courier",name);
+        let screen = Scene3D.project-camera(root.model,"eye",Point2D.new(546px,390px),node.origin);
+        Point2D.new(418px + screen.point.x,73px + screen.point.y)
+    }
+
+    private pure function link(start: point2d, finish: point2d) -> transform2d {
+        let dx = (finish.x - start.x) / 1px;
+        let dy = (finish.y - start.y) / 1px;
+        Transform2D.compose(
+            Transform2D.compose(Transform2D.scale(Math.hypot(dx,dy),1),
+                Transform2D.rotation(Math.to-degrees(Math.atan2(dy,dx)))),
+            Transform2D.translation(start.x,start.y))
+    }
+
+    private pure function dot(center: point2d) -> transform2d {
+        Transform2D.translation(center.x - 5px,center.y - 5px)
+    }
+
+    if root.guides : Rectangle {
+        x: 0px; y: 0px; width: 984px; height: 558px;
+        for i in 8 : Rectangle {
+            x: 0px; y: 0px; width: 1px; height: 3px;
+            transform <- root.link(root.pin(i / 2,i % 2 == 0 ? "Hip" : "Knee"),
+                root.pin(i / 2,i % 2 == 0 ? "Knee" : "Boot"));
+            background <- i / 2 % 2 == 0 ? root.orange : root.mint;
+        }
+        for i in 12 : Rectangle {
+            x: 0px; y: 0px; width: 10px; height: 10px; border-radius: 5px; background: #09142b; border-width: 2px;
+            transform <- root.dot(root.pin(i / 3,i % 3 == 0 ? "Hip" : i % 3 == 1 ? "Knee" : "Boot"));
+            border-color <- i / 3 % 2 == 0 ? root.orange : root.mint;
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- restart;
+        game-actions: [DeckKey { action: "a",key: "a" }, DeckKey { action: "b",key: "d" },
+            DeckKey { action: "tilt",key: "t" }, DeckKey { action: "hop",key: "Space" }, DeckKey { action: "hop",key: " " }];
+        guides-button := Button { x: 282px; y: 85px; width: 111px; height: 39px; background: #3f477a;
+            text <- root.guides ? "Joints on" : "Joints off"; clicked => { root.guides = !root.guides; } }
+        a-button := Button { x: 20px; y: 485px; width: 145px; height: 50px; background: #804e39;
+            text <- root.raised(root.pads,1) ? "A   Lower" : "A   Raise"; enabled <- root.free; clicked => { root.start(1); } }
+        b-button := Button { x: 175px; y: 485px; width: 145px; height: 50px; background: #205969;
+            text <- root.raised(root.pads,2) ? "B   Lower" : "B   Raise"; enabled <- root.free; clicked => { root.start(2); } }
+        tilt-button := Button { x: 330px; y: 485px; width: 145px; height: 50px; background: #454782;
+            text <- root.pads >= 4 ? "Flatten" : "Tilt"; enabled <- root.free; clicked => { root.start(3); } }
+        hop-button := Button { x: 485px; y: 485px; width: 145px; height: 50px; background: #3756ae;
+            text: "Hop"; enabled <- root.free; clicked => { root.start(4); } }
+        ik-button := Button { x: 640px; y: 485px; width: 163px; height: 50px; background: #25455e;
+            text <- root.assisted ? "IK on" : "IK off"; clicked => { root.assisted = !root.assisted; } }
+        restart := Button { x: 813px; y: 485px; width: 151px; height: 50px; background: #2c3952;
+            text <- root.won ? "Play again" : "Restart"; clicked => { root.reset(); } }
+    }
+}

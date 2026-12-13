@@ -76,7 +76,7 @@ export component BuoyPool inherits Window {
         }
     }
 
-    pure function sensor-volume(spatial: bool) -> GameSpawnSensorVolume {
+    public pure function sensor-volume(spatial: bool) -> GameSpawnSensorVolume {
         let diameter = spatial ? 0.8 : 0.32;
         let box-size = spatial ? Vector3D.new(1.7, 0.22, 0.5) : Vector3D.new(0.64, 0.20, 0.16);
         let axis = spatial ? Vector3D.new(0, 1, 0) : Vector3D.new(0, 0, 1);
@@ -88,26 +88,24 @@ export component BuoyPool inherits Window {
         }
     }
 
-    callback sync-sensors() => {
+    public function sync-sensors() {
         let flat = flat-sensors.sync();
         let depth = depth-sensors.sync();
         root.sensors-ready = flat && depth;
     }
 
-    pure function pose(x: float, z: float) -> GameSpawnPose {
+    public pure function pose(x: float, z: float) -> GameSpawnPose {
         GameSpawnPose { center: Point2D.new(170px + x * 39px, 122px + z * 39px), position: Point3D.new(x, 0, z),
             orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), x * 10) }
     }
 
-    callback reserve(count: int) -> bool;
-    reserve(count) => {
+    public function reserve(count: int) -> bool {
         let accepted = pool.reserve(count);
         if accepted { root.message = "Slots reserved."; }
         accepted
     }
 
-    callback deploy(kind: string, x: float, z: float, lifetime: int) -> bool;
-    deploy(kind, x, z, lifetime) => {
+    public function deploy(kind: string, x: float, z: float, lifetime: int) -> bool {
         let handle = pool.spawn(GameSpawnRequest { kind: kind, pose: root.pose(x, z), lifetime: lifetime });
         if handle.ticket > 0 {
             root.current = handle;
@@ -117,15 +115,13 @@ export component BuoyPool inherits Window {
         handle.ticket > 0
     }
 
-    callback tow(slot: int, ticket: int, x: float, z: float) -> bool;
-    tow(slot, ticket, x, z) => {
+    public function tow(slot: int, ticket: int, x: float, z: float) -> bool {
         let moved = pool.move(GameSpawnHandle { slot: slot, ticket: ticket }, root.pose(x, z));
         if moved { root.sync-sensors(); }
         moved
     }
 
-    callback recover(slot: int, ticket: int) -> bool;
-    recover(slot, ticket) => {
+    public function recover(slot: int, ticket: int) -> bool {
         let accepted = pool.release(GameSpawnHandle { slot: slot, ticket: ticket });
         if accepted {
             root.sync-sensors();
@@ -134,8 +130,7 @@ export component BuoyPool inherits Window {
         accepted
     }
 
-    callback advance(ticks: int);
-    advance(ticks) => {
+    public function advance(ticks: int) {
         let expired = pool.advance(ticks);
         let count = Model.count(expired);
         if count > 0 {
@@ -146,14 +141,13 @@ export component BuoyPool inherits Window {
         if root.flat-probe > 0 && root.depth-probe > 0 && ticks > 0 { root.step-sensors(); }
     }
 
-    callback recall() -> int;
-    recall => {
+    public function recall() -> int {
         let count = pool.clear();
         if count > 0 { root.sync-sensors(); }
         count
     }
 
-    callback save-checkpoint() => {
+    public function save-checkpoint() {
         root.checkpoint = pool.snapshot();
         root.checkpoint-selection = root.selected ? root.latest.slot : -1;
         root.checkpoint-expired = root.expired;
@@ -163,7 +157,7 @@ export component BuoyPool inherits Window {
         root.message = "Saved survey at tick " + root.clock + ".";
     }
 
-    callback restore-checkpoint() -> bool => {
+    public function restore-checkpoint() -> bool {
         let restored = root.checkpoint-ready && pool.restore(root.checkpoint);
         if restored {
             root.sensor-mode = root.checkpoint-sensor-mode;
@@ -176,7 +170,7 @@ export component BuoyPool inherits Window {
         restored
     }
 
-    callback detect-buoy(x: float, z: float, spatial: bool) -> int => {
+    public function detect-buoy(x: float, z: float, spatial: bool) -> int {
         let pose = root.pose(x, z);
         let hit = spatial
             ? Physics3D.ray-cast(root.depth-world, Point3D.new(x, -2, z), Vector3D.new(0, 1, 0), 4, 4294967295, 0, true)
@@ -185,19 +179,19 @@ export component BuoyPool inherits Window {
         hit.body
     }
 
-    callback place-probe(world: physicsworld3d, body: int, position: point3d) -> int => {
+    public function place-probe(world: physicsworld3d, body: int, position: point3d) -> int {
         if body > 0 { Physics3D.reset-body(world, body, position, Vector3D.new(0, 0, 0)); }
         let handle = body > 0 ? body : Physics3D.add-sphere(world, position, 0.06, 1, 0, 0);
         if body == 0 && handle > 0 { Physics3D.set-collision-filter(world, handle, 1, 0); }
         handle
     }
 
-    callback step-sensors() => {
+    public function step-sensors() {
         if Physics3D.step(root.flat-world) { flat-sensors.deliver(); }
         if Physics3D.step(root.depth-world) { depth-sensors.deliver(); }
     }
 
-    callback toggle-scan() => {
+    public function toggle-scan() {
         let center = root.current-buoy;
         let flat = root.scanning ? Point3D.new(-10, 0, 0)
             : Point3D.new(center.center.x / 100px, center.center.y / 100px, 0);
@@ -208,13 +202,13 @@ export component BuoyPool inherits Window {
         root.step-sensors();
     }
 
-    callback cycle-sensor() => {
+    public function cycle-sensor() {
         root.sensor-mode = (root.sensor-mode + 1) % 3;
         root.sync-sensors();
         if root.scanning { root.step-sensors(); }
     }
 
-    callback toggle-probe-filter() => {
+    public function toggle-probe-filter() {
         root.probe-filtered = !root.probe-filtered;
         root.sync-sensors();
         if root.scanning { root.step-sensors(); }
@@ -348,18 +342,18 @@ export component SpawnSnapshotProbe inherits Window {
     private property <GameSpawnHandle> handle <- pool.handle-at(0);
     out property <int> ticket <- root.handle.ticket;
 
-    callback prepare() => {
+    public function prepare() {
         pool.reserve(3);
         pool.spawn(GameSpawnRequest { kind: "probe", pose: root.origin, lifetime: 8 });
         pool.advance(3);
     }
 
-    callback restore-with-free(free: [int]) -> bool => {
+    public function restore-with-free(free: [int]) -> bool {
         let original = pool.snapshot();
         pool.restore(GameSpawnSnapshot { free: free, ..original })
     }
 
-    callback restore-with-row(deadline: int, x: float) -> bool => {
+    public function restore-with-row(deadline: int, x: float) -> bool {
         let original = pool.snapshot();
         let row = GameSpawnSnapshotRow {
             kind: "probe", deadline: deadline, pose: GameSpawnPose { position: Point3D.new(x, 0, 0), ..root.origin },
@@ -380,7 +374,7 @@ export component PhysicsGroupProbe inherits Window {
     private property <[GroupProbeBody]> empty-bodies;
     private property <[GroupProbeJoint]> empty-joints;
 
-    callback configure(group: string) -> bool => {
+    public function configure(group: string) -> bool {
         Physics3D.sync-scene(root.world, [
             GroupProbeBody { id: "rack", body-kind: "fixed", position: Point3D.new(0, 0, 0), shapes: root.shape },
             GroupProbeBody { id: "panel", body-kind: "dynamic", position: Point3D.new(1, 0, 0), shapes: root.shape },
@@ -390,9 +384,9 @@ export component PhysicsGroupProbe inherits Window {
         ], group)
     }
 
-    callback joint(group: string) -> int => { Physics3D.joint-by-id(root.world, "latch", group) }
+    public function joint(group: string) -> int { Physics3D.joint-by-id(root.world, "latch", group) }
 
-    callback clear(group: string) -> bool => {
+    public function clear(group: string) -> bool {
         Physics3D.sync-scene(root.world, root.empty-bodies, root.empty-joints, group)
     }
 }
@@ -424,29 +418,29 @@ export component PoolSensorEventProbe inherits Window {
         }
     }
 
-    pure function request(kind: string, x: float) -> GameSpawnRequest {
+    public pure function request(kind: string, x: float) -> GameSpawnRequest {
         GameSpawnRequest { kind: kind, lifetime: 0, pose: GameSpawnPose {
             position: Point3D.new(x, 0, 0), center: Point2D.new(x * 100px, 0px),
             orientation: Quaternion3D.identity(),
         } }
     }
 
-    callback prepare() => {
+    public function prepare() {
         pool.reserve(2);
         pool.spawn(root.request("first", 0));
         root.second = pool.spawn(root.request("second", 0.5));
         root.reset-world();
     }
 
-    callback reset-world() => {
+    public function reset-world() {
         Physics3D.clear(root.world);
         root.visitor = Physics3D.add-sphere(root.world, Point3D.new(3, 0, 0), 0.06, 1, 0, 0);
         sensors.sync();
     }
 
-    callback deliver() -> int => { sensors.deliver() }
+    public function deliver() -> int { sensors.deliver() }
 
-    callback step-at(x: float, replace-next: bool) -> int => {
+    public function step-at(x: float, replace-next: bool) -> int {
         root.events = "";
         root.replace-next = replace-next;
         Physics3D.reset-body(root.world, root.visitor, Point3D.new(x, 0, 0), root.zero);
@@ -454,7 +448,7 @@ export component PoolSensorEventProbe inherits Window {
         sensors.deliver()
     }
 
-    callback run-crossing() -> int => {
+    public function run-crossing() -> int {
         root.events = "";
         Physics3D.reset-body(root.world, root.visitor, Point3D.new(-1.5, 0, 0), root.zero);
         Physics3D.set-linear-velocity(root.world, root.visitor, Vector3D.new(30, 0, 0));
@@ -504,11 +498,11 @@ export component SpawnBatchProbe inherits Window {
         restored => { root.log += Strings.format("load@{} ", pool.queued-count); }
     }
 
-    pure function item(kind: string, life: int) -> GameSpawnRequest {
+    public pure function item(kind: string, life: int) -> GameSpawnRequest {
         GameSpawnRequest { kind: kind, pose: root.origin, lifetime: life }
     }
 
-    callback prepare() -> bool => {
+    public function prepare() -> bool {
         pool.reserve(3);
         let ok = root.item("auto", 0);
         let bad = pool.spawn-batch([ok, root.item("", 0)]);
@@ -527,9 +521,9 @@ export component SpawnBatchProbe inherits Window {
         prepared
     }
 
-    callback flush() -> int => { pool.flush-releases() }
+    public function flush() -> int { pool.flush-releases() }
 
-    callback reuse() -> bool => {
+    public function reuse() -> bool {
         let fresh = pool.spawn(root.item("short", 1));
         let expired = pool.queue-release(fresh);
         let rows = pool.advance(1);
@@ -542,10 +536,10 @@ export component SpawnBatchProbe inherits Window {
             && !pool.release(root.stale) && pool.is-queued(again) && pool.release(again)
     }
 
-    callback checkpoint() => { root.saved = pool.snapshot(); }
-    callback load() -> bool => { pool.restore(root.saved) }
-    callback invalid(slots: [int]) -> bool => {
+    public function checkpoint() { root.saved = pool.snapshot(); }
+    public function load() -> bool { pool.restore(root.saved) }
+    public function invalid(slots: [int]) -> bool {
         pool.restore(GameSpawnSnapshot { queued: slots, ..root.saved })
     }
-    callback clear() -> int => { pool.clear() }
+    public function clear() -> int { pool.clear() }
 }

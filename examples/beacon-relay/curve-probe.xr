@@ -1,0 +1,66 @@
+import { AnimationTimeline, AnimationCue, FloatTrack, CurveKey, TrackCurve,
+    FloatMixer, FloatLayer, TrackBlend, PropertyTween } from "../../crates/xrack/ui/property_animation.xr";
+
+export component CurveProbe inherits Window {
+    in-out property <float> middle: 2;
+    in-out property <float> slope: 2;
+    in-out property <float> gain: 0.25;
+    in-out property <float> speed: 1;
+    in-out property <bool> enabled-layer: true;
+    in-out property <bool> looping;
+    in-out property <bool> interrupt;
+    out property <float> seconds <- clock.time;
+    out property <int> key <- path.key-index;
+    out property <float> level <- path.value;
+    out property <bool> valid <- path.valid;
+    out property <float> mixed <- bus.value;
+    out property <bool> connected <- bus.valid;
+    out property <int> layers <- bus.active-layers;
+    out property <bool> truncated <- clock.markers-truncated;
+    out property <string> order;
+    out property <int> ends;
+    out property <int> hits;
+    out property <point2d> flat <- tween.position2d(Point2D.new(0px, 2px), Point2D.new(8px, 10px));
+    out property <point3d> depth <- tween.position3d(Point3D.new(0, 2, 1), Point3D.new(8, 10, 9));
+    out property <color> shade <- tween.tint(#000000, #ffffff);
+    out property <vector3d> size <- tween.direction3d(Vector3D.new(1, 1, 1), Vector3D.new(3, 5, 7));
+    out property <quaternion3d> turn <- tween.orientation(Quaternion3D.identity(),
+        Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 90));
+
+    clock := AnimationTimeline {
+        duration: 6; looping <- root.looping; rate <- root.speed;
+        cues: [
+            AnimationCue { time: 1, name: "a" },
+            AnimationCue { time: 2, name: "b" },
+            AnimationCue { time: 2, name: "c" },
+        ];
+        cue-reached(name, reverse) => {
+            root.hits += 1;
+            root.order = root.order + (reverse ? "-" : "+") + name;
+            if root.interrupt { clock.seek(0.25); }
+        }
+        finished(reverse) => { root.ends += 1; }
+    }
+    path := FloatTrack {
+        time <- clock.time; fallback: -7;
+        keys <- [
+            CurveKey { time: 0, value: 0, curve: TrackCurve::Cubic, incoming: 0, outgoing: root.slope },
+            CurveKey { time: root.middle, value: 2, curve: TrackCurve::Hold, incoming: 0, outgoing: -4 },
+            CurveKey { time: 3, value: 0, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+            CurveKey { time: 4, value: 1, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+            CurveKey { time: 5, value: -1, curve: TrackCurve::Hold, incoming: 0, outgoing: 0 },
+        ];
+    }
+    bus := FloatMixer {
+        base: 2;
+        layers <- [
+            FloatLayer { name: "replace", value: path.value, mode: TrackBlend::Override, weight: 0.5, enabled: true },
+            FloatLayer { name: "add", value: 4, mode: TrackBlend::Additive, weight: root.gain, enabled: root.enabled-layer },
+            FloatLayer { name: "gain", value: 3, mode: TrackBlend::Multiply, weight: 0.5, enabled: true },
+        ];
+    }
+    tween := PropertyTween { progress <- path.value; }
+    public function seek(time: float) -> bool { clock.seek(time) }
+    public function advance(seconds: float) -> bool { clock.advance(seconds) }
+    public function run-ticks(count: int) { for i in count { clock.advance(1.0 / 60); } }
+}

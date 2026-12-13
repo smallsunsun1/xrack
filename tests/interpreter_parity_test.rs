@@ -4994,7 +4994,7 @@ fn combo_content_reads_selection_lazily_when_the_editor_is_inactive() {
         Default::default(),
     )
     .unwrap();
-    let mut interpreted = Program::from_module(&preview.module)
+    let interpreted = Program::from_module(&preview.module)
         .unwrap()
         .create("ComboContentParity")
         .unwrap();
@@ -5063,7 +5063,7 @@ fn combo_state_reads_follow_the_model_before_rendering() {
     )
     .unwrap();
     let program = Program::from_module(&preview.module).unwrap();
-    let mut actual = program.create("RecordComboDemo").unwrap();
+    let actual = program.create("RecordComboDemo").unwrap();
     let mut generated = selection_ui::RecordComboDemo::new();
     let check = |actual: &xrack_interpreter::Instance,
                  generated: &selection_ui::RecordComboDemo,
@@ -11206,7 +11206,7 @@ fn table_paste_and_history_keep_the_live_ancestor_scope() {
     )
     .unwrap();
     let program = Program::from_module(&preview.module).unwrap();
-    let mut actual = program.create("RoutedCellCommitParity").unwrap();
+    let actual = program.create("RoutedCellCommitParity").unwrap();
     let mut expected = RoutedCellCommitParity::new();
     let size = Size::new(640.0, 420.0);
     let table = [0, 1];
@@ -17848,7 +17848,7 @@ fn button_lifecycle_preserves_input_order_and_touch_replay_in_both_backends() {
         let mut input = Interaction::default();
         let size = Size::new(476.0, 302.0);
         let path = &[0, 1, 0];
-        let (scene, layout) = prepare_list(&ui, &input, size);
+        let (_, layout) = prepare_list(&ui, &input, size);
         let bounds = layout.at_path(path).unwrap().bounds;
         let center = Point {
             x: bounds.x + bounds.width / 2.0,
@@ -24199,7 +24199,7 @@ fn repeated_swipe_pages_mount_lazily_and_keep_state_by_model_row() {
 fn dsl_model_edits_keep_shared_handles_and_invalidate_only_affected_data() {
     use navigation_ui::ModelEditFixture;
 
-    let mut interpreted = interpret_navigation_fixture("ModelEditFixture");
+    let interpreted = interpret_navigation_fixture("ModelEditFixture");
     let mut generated = ModelEditFixture::new();
     let labels = generated.model_labels();
     let codes = generated.model_codes();
@@ -32975,7 +32975,7 @@ fn row_counts_reuse_live_projections_and_distinguish_empty_models_in_both_backen
 fn source_row_count_does_not_evaluate_view_filters() {
     use std::{cell::Cell, rc::Rc};
 
-    let mut interpreter = interpret_list_fixture("ViewCountsDemo");
+    let interpreter = interpret_list_fixture("ViewCountsDemo");
     let mut compiled = list_ui::ViewCountsDemo::new();
     let interpreted_calls = Rc::new(Cell::new(0));
     let compiled_calls = interpreted_calls.clone();

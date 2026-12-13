@@ -49,6 +49,8 @@ mod table_editor;
 mod table_gestures;
 mod table_rows;
 mod text_editing;
+mod text_submission;
+pub use text_submission::EditorSubmission;
 mod wheel;
 pub(crate) mod window_chrome;
 
@@ -151,6 +153,8 @@ pub struct Target {
     owned_id: Option<std::sync::Arc<str>>,
     focus_target_id: Option<xrack_runtime::FocusTargetId>,
     mounted_item: Option<xrack_runtime::MountedItemId>,
+    // Used only to recover keyboard focus after a compatible program replacement.
+    source_kind: Option<ItemKind>,
     radio_option_key: Option<RowKey>,
 }
 
@@ -199,6 +203,7 @@ impl Target {
         target.radio_option_key = Self::radio_option_key(node);
         target.focus_target_id = node.focus_target_id();
         target.mounted_item = node.mounted_item().map(xrack_runtime::MountedItem::id);
+        target.source_kind = Some(node.kind);
         target
     }
 
@@ -218,6 +223,7 @@ impl Target {
             owned_id: None,
             focus_target_id: None,
             mounted_item: None,
+            source_kind: None,
             radio_option_key: None,
         };
         target.set_element_id(id);
@@ -1038,6 +1044,15 @@ struct SystemBackMotion {
 }
 
 #[derive(Clone, Debug)]
+struct SystemBackRelease {
+    path: Vec<usize>,
+    revision: u64,
+    displacement: f32,
+    preview: SwipePreviewHandle,
+    commit: bool,
+}
+
+#[derive(Clone, Debug)]
 struct SwipePageMotion {
     page: PageSwipe,
     lease: Rc<SwipePreviewLease>,
@@ -1264,6 +1279,7 @@ struct TextSelectionScroll {
 
 #[derive(Clone, Debug, Default)]
 pub struct Interaction {
+    source_generation: u64,
     pub hovered: Option<Target>,
     pub focused: Option<Target>,
     focus_reason: xrack_runtime::FocusReason,
@@ -1289,7 +1305,7 @@ pub struct Interaction {
     floating_keyboard: Option<Rect>,
     keyboard_avoidance: Option<(Vec<usize>, f32)>,
     system_back: Option<SystemBackMotion>,
-    system_back_commit: Option<(Vec<usize>, u64, f32)>,
+    system_back_release: Option<SystemBackRelease>,
     key_pressed: Option<(ActivationKey, Target)>,
     key_standard_button: Option<StandardButtonKind>,
     delay_hold: Option<DelayHold>,

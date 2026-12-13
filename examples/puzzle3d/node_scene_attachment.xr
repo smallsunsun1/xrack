@@ -35,8 +35,7 @@ export component NodeSceneAttachmentDemo inherits Window {
     out property <int> load-count: 0;
     out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
     out property <scenemodel3d> snapshot <- view.prepared-model();
-    callback drop-carrier();
-    drop-carrier => { Physics3D.advance(root.world, 0.20, 20); }
+    public function drop-carrier() { Physics3D.advance(root.world, 0.20, 20); }
 
     cargo := Loader3D {
         active <- root.loaded;

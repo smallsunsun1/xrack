@@ -1,6 +1,4 @@
-use std::{
-    borrow::Borrow, cell::RefCell, ffi::OsStr, fs, hash::Hash, path::Path as FilePath, rc::Rc,
-};
+use std::{cell::RefCell, ffi::OsStr, fs, hash::Hash, path::Path as FilePath, rc::Rc};
 
 use fnv::FnvHashMap;
 use rustybuzz::ttf_parser;
@@ -17,7 +15,7 @@ mod atlas;
 pub use atlas::Atlas;
 
 mod font;
-use font::{Font, GlyphRendering};
+use font::Font;
 pub use font::{FontMetrics, VariationAxisInfo};
 
 mod textlayout;
@@ -470,15 +468,6 @@ impl PendingMask<'_> {
 
         let mask_color = Color::rgbf(factor, factor, factor);
 
-        // 4x
-        // let points = [
-        //     (-3.0/8.0, 1.0/8.0),
-        //     (1.0/8.0, 3.0/8.0),
-        //     (3.0/8.0, -1.0/8.0),
-        //     (-1.0/8.0, -3.0/8.0),
-        // ];
-
-        // 8x
         let points = [
             (-7.0 / 16.0, -1.0 / 16.0),
             (-1.0 / 16.0, -5.0 / 16.0),
@@ -693,7 +682,7 @@ impl GlyphAtlas {
         font: &'a Font,
         font_face: &font::FontFaceRef<'_>,
         glyph_id: u16,
-        _subpixel_x: f32,
+        subpixel_x: f32,
         normalized_coords: &[i16],
     ) -> Result<Option<(RenderedGlyph, Option<PendingMask<'a>>)>, ErrorKind> {
         let (bitmap_glyph, maybe_glyph_metrics) = font
@@ -725,7 +714,7 @@ impl GlyphAtlas {
                 raster_size,
                 mode,
                 glyph_id,
-                _subpixel_x,
+                subpixel_x,
                 normalized_coords,
             )? {
                 return Ok(Some((result, None)));
@@ -734,38 +723,20 @@ impl GlyphAtlas {
 
         let padding = GLYPH_PADDING + GLYPH_MARGIN;
 
-        let (glyph_representation, glyph_metrics, scale) = {
-            let scale = font.scale(raster_size);
-            // A smaller copy is made from the largest strike, which the cell below is sized from.
-            let pixels_per_em = if raster_size == font_size {
-                raster_size as u16
-            } else {
-                u16::MAX
-            };
-
-            if let (Some(glyph_representation), Some(glyph_metrics)) = (
-                font.glyph_rendering_representation(
-                    font_face,
-                    glyph_id,
-                    pixels_per_em,
-                    normalized_coords,
-                ),
-                maybe_glyph_metrics,
-            ) {
-                (glyph_representation, glyph_metrics, scale)
-            } else {
-                return Ok(None);
-            }
+        // Swash handles bitmap strikes, including any downscaling. The remaining
+        // glyphs are outlines rendered directly at the requested size.
+        let (Some(glyph_metrics), Some(path)) = (
+            maybe_glyph_metrics,
+            font.glyph_path(font_face, glyph_id, normalized_coords),
+        ) else {
+            return Ok(None);
         };
-
-        let color_glyph = false;
-
-        let line_width = if color_glyph || mode != RenderMode::Stroke {
-            0.0
-        } else {
+        let scale = font.scale(font_size);
+        let line_width = if mode == RenderMode::Stroke {
             line_width
+        } else {
+            0.0
         };
-
         let line_width_offset = (line_width / 2.0).ceil();
 
         let glyph_width = (glyph_metrics.width * scale).ceil() as u32;
@@ -776,30 +747,10 @@ impl GlyphAtlas {
         let (dst_index, dst_image_id, (dst_x, dst_y)) =
             self.find_texture_or_alloc(canvas, width as usize, height as usize)?;
 
-        let rendered_bearing_x = (glyph_metrics.bearing_x * scale).round();
-        let rendered_bearing_y = (glyph_metrics.bearing_y * scale).round();
-        let x = dst_x as f32 - rendered_bearing_x + line_width_offset + padding as f32;
-        let y = TEXTURE_SIZE as f32
-            - dst_y as f32
-            - rendered_bearing_y
-            - line_width_offset
-            - padding as f32;
-
-        // A smaller copy is drawn where the bitmap is at font_size, and its glyph_width by
-        // glyph_height texels are scaled to the bitmap's size there.
-        let (bearing_x, bearing_y, texel_size) = if raster_size == font_size {
-            (rendered_bearing_x, rendered_bearing_y, [1.0, 1.0])
-        } else {
-            let font_scale = font.scale(font_size);
-            (
-                glyph_metrics.bearing_x * font_scale,
-                glyph_metrics.bearing_y * font_scale,
-                [
-                    glyph_metrics.width * font_scale / glyph_width as f32,
-                    glyph_metrics.height * font_scale / glyph_height as f32,
-                ],
-            )
-        };
+        let bearing_x = (glyph_metrics.bearing_x * scale).round();
+        let bearing_y = (glyph_metrics.bearing_y * scale).round();
+        let x = dst_x as f32 - bearing_x + line_width_offset + padding as f32;
+        let y = TEXTURE_SIZE as f32 - dst_y as f32 - bearing_y - line_width_offset - padding as f32;
 
         let rendered_glyph = RenderedGlyph {
             width: width - 2 * GLYPH_MARGIN,
@@ -809,27 +760,25 @@ impl GlyphAtlas {
             atlas_x: dst_x as u32 + GLYPH_MARGIN,
             atlas_y: dst_y as u32 + GLYPH_MARGIN,
             texture_index: dst_index,
-            color_glyph,
-            texel_size,
+            color_glyph: false,
+            texel_size: [1.0, 1.0],
         };
 
-        let pending_mask = match glyph_representation {
-            GlyphRendering::RenderAsPath(path) => Some(PendingMask {
-                path,
-                image_id: dst_image_id,
-                cell: (
-                    dst_x as u32,
-                    TEXTURE_SIZE as u32 - dst_y as u32 - height,
-                    width,
-                    height,
-                ),
-                origin: Transform2D::translation(x, y),
-                scale,
-                line_width: line_width / scale,
-            }),
+        let pending_mask = PendingMask {
+            path,
+            image_id: dst_image_id,
+            cell: (
+                dst_x as u32,
+                TEXTURE_SIZE as u32 - dst_y as u32 - height,
+                width,
+                height,
+            ),
+            origin: Transform2D::translation(x, y),
+            scale,
+            line_width: line_width / scale,
         };
 
-        Ok(Some((rendered_glyph, pending_mask)))
+        Ok(Some((rendered_glyph, Some(pending_mask))))
     }
 
     fn render_glyph_swash<T: Renderer>(
@@ -1111,25 +1060,10 @@ pub fn render_direct<T: Renderer>(
 ) -> Result<(), ErrorKind> {
     let face = font.face_ref_with_normalized_coords(normalized_coords);
 
+    let scale = font.scale(font_size);
     for glyph in glyphs {
-        let (glyph_rendering, scale) = {
-            let scale = font.scale(font_size);
-
-            let Some(glyph_rendering) = font.glyph_rendering_representation(
-                &face,
-                glyph.glyph_id,
-                font_size as u16,
-                normalized_coords,
-            ) else {
-                continue;
-            };
-
-            (glyph_rendering, scale)
-        };
-
-        let line_width = match mode {
-            RenderMode::Fill => stroke.line_width,
-            RenderMode::Stroke => stroke.line_width / scale,
+        let Some(path) = font.glyph_path(&face, glyph.glyph_id, normalized_coords) else {
+            continue;
         };
 
         // Maps the outline from font units (y up) to the glyph's position in the
@@ -1138,29 +1072,24 @@ pub fn render_direct<T: Renderer>(
         // image paint has to be mapped the same way for every glyph of the run.
         let outline_transform = Transform2D::new(scale, 0.0, 0.0, -scale, glyph.x, glyph.y);
 
-        match glyph_rendering {
-            GlyphRendering::RenderAsPath(path) => {
-                if mode == RenderMode::Stroke {
-                    canvas.stroke_path_internal(
-                        path.borrow(),
-                        Some(&outline_transform),
-                        paint_flavor,
-                        anti_alias,
-                        &StrokeSettings {
-                            line_width,
-                            ..stroke.clone()
-                        },
-                    );
-                } else {
-                    canvas.fill_path_internal(
-                        path.borrow(),
-                        Some(&outline_transform),
-                        paint_flavor,
-                        anti_alias,
-                        FillRule::NonZero,
-                    );
-                }
-            }
+        match mode {
+            RenderMode::Stroke => canvas.stroke_path_internal(
+                &path,
+                Some(&outline_transform),
+                paint_flavor,
+                anti_alias,
+                &StrokeSettings {
+                    line_width: stroke.line_width / scale,
+                    ..stroke.clone()
+                },
+            ),
+            RenderMode::Fill => canvas.fill_path_internal(
+                &path,
+                Some(&outline_transform),
+                paint_flavor,
+                anti_alias,
+                FillRule::NonZero,
+            ),
         }
     }
 

@@ -210,12 +210,19 @@ impl TextInput {
         &mut self,
         target: &Target,
         node: &Node,
-        return_key: ReturnKey,
+        keyboard: (ReturnKey, Option<[bool; 2]>),
         value: &str,
         selection: Range<usize>,
         composing: bool,
     ) -> bool {
-        let mode = input_mode(node, return_key);
+        let different_field = self.focused.as_ref() != Some(target);
+        // Do not retire the input connection while the IME is composing text.
+        let defer_traits = !different_field && (self.composing || composing || self.applying);
+        let mode = if defer_traits {
+            self.mode
+        } else {
+            input_mode(node, keyboard)
+        };
         let sensitive = node.is_password()
             || matches!(
                 node.input_purpose(),
@@ -223,9 +230,8 @@ impl TextInput {
                     | InputPurpose::NewPassword
                     | InputPurpose::OneTimeCode
             );
-        let different_field = self.focused.as_ref() != Some(target);
         let reopen_keyboard = different_field || self.keyboard_requested;
-        let assistance = if different_field || !(self.composing || composing || self.applying) {
+        let assistance = if !defer_traits {
             node.keyboard_assistance().native_code()
         } else {
             self.assistance
@@ -252,6 +258,13 @@ impl TextInput {
             return true;
         }
         self.sync(value, selection, true, reopen_keyboard).is_ok()
+    }
+
+    // Android can briefly drop window focus while rotating a live Activity.
+    // Keep the same settled editor served so the IME retains its visibility
+    // (including a deliberate dismissal). Compositions still need cancellation.
+    pub fn retains_editor(&self, target: &Target) -> bool {
+        !self.composing && self.focused.as_ref() == Some(target)
     }
 
     pub fn clear_focus(&mut self) {
@@ -399,7 +412,7 @@ impl Drop for TextInput {
     }
 }
 
-fn input_mode(node: &Node, return_key: ReturnKey) -> (i32, i32) {
+fn input_mode(node: &Node, (return_key, fields): (ReturnKey, Option<[bool; 2]>)) -> (i32, i32) {
     let (input_type, default_action) = match (node.kind, node.input_type()) {
         (_, InputType::Password) => (1 | 0x80, 6),
         (ItemKind::SpinBox, _) | (_, InputType::Number) => (2 | 0x1000, 6),
@@ -411,11 +424,23 @@ fn input_mode(node: &Node, return_key: ReturnKey) -> (i32, i32) {
         (kind, _) if is_multiline_text_input(kind) => (1 | 0x20000, 1),
         _ => (1, 6),
     };
-    let action = match return_key {
+    let mut action = match return_key {
         ReturnKey::Auto => default_action,
-        ReturnKey::Next => 5, // EditorInfo.IME_ACTION_NEXT
-        ReturnKey::Done => 6, // EditorInfo.IME_ACTION_DONE
+        ReturnKey::Go => 2, // EditorInfo.IME_ACTION_GO
+        ReturnKey::Search => 3,
+        ReturnKey::Send => 4,
+        ReturnKey::Next => 5,
+        ReturnKey::Done => 6,
+        ReturnKey::Previous => 7,
     };
+    if let Some([previous, next]) = fields {
+        if previous {
+            action |= 0x0400_0000; // EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS
+        }
+        if next {
+            action |= 0x0800_0000; // EditorInfo.IME_FLAG_NAVIGATE_NEXT
+        }
+    }
     (input_type, action)
 }
 

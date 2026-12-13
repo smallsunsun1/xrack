@@ -943,6 +943,9 @@ def verify_gradle_consumer(device: Device, apk: Path, *, voice_pcm: bool) -> Non
             "-n",
             f"{package}/.MainActivity",
             "--ez",
+            "xrack-test-writer",
+            "true",
+            "--ez",
             "xrack-test-output",
             "true" if voice_pcm else "false",
         )
@@ -1146,6 +1149,8 @@ def verify_application_lifecycle(device: Device) -> None:
     device.find("Page refreshes: 0")
     device.find("Activations: 1")
     device.find("Waiting for background")
+    device.find("Power watch: 1 started, 0 stopped")
+    device.find("Power policy: Normal", "Power policy: Saving")
     device.tap("Check current state")
     device.find("Initial state: Active")
 
@@ -1156,6 +1161,7 @@ def verify_application_lifecycle(device: Device) -> None:
     device.find("Scene observed inactive")
     device.find("Page refreshes: 0")
     device.find("Activations: 2")
+    device.find("Power watch: 2 started, 1 stopped")
     device.find("Waiting for background")
 
     device.call("shell", "input", "keyevent", "KEYCODE_HOME")
@@ -1169,6 +1175,14 @@ def verify_application_lifecycle(device: Device) -> None:
     device.find("Observed background")
     device.find("Scene: Active")
     device.find("Page refreshes: 1")
+    device.find("Power watch: 3 started, 2 stopped")
+    device.tap("Stop power watch")
+    device.find("Power watch: 3 started, 3 stopped")
+    device.tap("Open native dialog")
+    device.tap("Close dialog")
+    device.find("Activations: 4")
+    device.find("Power watch off")
+    device.find("Power watch: 3 started, 3 stopped")
 
 
 def verify_voice_capture(device: Device) -> None:
@@ -1775,12 +1789,14 @@ def verify_state_store(device: Device) -> None:
             device.find("Preferences theme: dark")
             device.find("Temporary: session default")
 
-        device.tap("Forget preferences")
+        device.tap("Save then forget")
         device.find("Preferences cleared")
         launch()
         device.find("Preferences ready")
         device.find("Preferences count: 7")
         device.find("Preferences theme: system")
+        device.tap("Forget preferences")
+        device.find("Preferences cleared")
         print("PASS durable XRack settings survive cold starts and reset independently", flush=True)
     finally:
         device.call("shell", "am", "force-stop", PACKAGE)

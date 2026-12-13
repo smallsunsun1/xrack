@@ -61,14 +61,14 @@ export component LiftRelay inherits Window {
         transfer-requested(request) => { root.requests += 1; }
     }
 
-    pure function mix(a: point3d, b: point3d, t: float) -> point3d {
+    public pure function mix(a: point3d, b: point3d, t: float) -> point3d {
         Point3D.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
     }
 
-    pure function radar-x(point: point3d) -> length { 174px + point.x * 53px }
-    pure function radar-y(point: point3d) -> length { 125px - point.y * 43px }
+    public pure function radar-x(point: point3d) -> length { 174px + point.x * 53px }
+    public pure function radar-y(point: point3d) -> length { 125px - point.y * 43px }
 
-    callback plan() => {
+    public function plan() {
         root.planned = nav.bake();
         root.route = nav.plan(root.reverse ? root.station-east : root.station-west,
             root.reverse ? root.station-west : root.station-east, 0.12);
@@ -82,11 +82,11 @@ export component LiftRelay inherits Window {
         root.completions = 0;
     }
 
-    callback toggle-gate() => { root.open = !root.open; root.plan(); }
-    callback toggle-direction() => { root.two-way = !root.two-way; root.plan(); }
-    callback reverse-route() => { root.reverse = !root.reverse; root.plan(); }
+    public function toggle-gate() { root.open = !root.open; root.plan(); }
+    public function toggle-direction() { root.two-way = !root.two-way; root.plan(); }
+    public function reverse-route() { root.reverse = !root.reverse; root.plan(); }
 
-    callback board() => {
+    public function board() {
         if root.waiting && !root.boarded {
             root.boarding-ticket = root.ticket;
             root.elapsed = 0;
@@ -94,9 +94,9 @@ export component LiftRelay inherits Window {
         }
     }
 
-    callback complete(ticket: int) -> bool => { pilot.complete-transfer(ticket) }
+    public function complete(ticket: int) -> bool { pilot.complete-transfer(ticket) }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if seconds > 0 && Math.is-finite(seconds) {
             if root.boarded {
                 root.elapsed = Math.min(1, root.elapsed + seconds);

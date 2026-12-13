@@ -30,8 +30,7 @@ export component AuthoredMeshDemo inherits Window {
     in-out property <[int]> topology: [0, 1, 2, 0, 2, 3];
     out property <string> before-edit: "";
     out property <string> after-edit: "";
-    callback move-corner();
-    move-corner => {
+    public function move-corner() {
         let scene = root.world;
         let area = Point2D.new(600px, 320px);
         let corner = Point2D.new(250px, 112px);
@@ -43,8 +42,7 @@ export component AuthoredMeshDemo inherits Window {
         });
         root.after-edit = Scene3D.pick-camera(scene, "eye", area, corner);
     }
-    callback set-last-index(int);
-    set-last-index(index) => { Model.set(root.topology, 5, index); }
+    public function set-last-index(index: int) { Model.set(root.topology, 5, index); }
 
     property <PanelMesh> panel <- PanelMesh { vertices: root.points, indices: root.topology };
     property <MeshActor> defaults <- MeshActor {

@@ -1,23 +1,93 @@
-load("@xrack//bazel:mobile_app.bzl", "xr_mobile_application")
-load("@xrack//bazel:xrack.bzl", "xr_ui_library")
+load("@xrack//bazel:mobile_app.bzl", "xr_mobile_application", "xr_mobile_live_application")
+load("@xrack//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
+load(":capabilities.bzl", "CAPABILITIES")
+
+# A local compiler is optional. A clean checkout builds the matching tool.
+_TOOLS = glob([".xrack-tools/xrackc"], allow_empty = True)
+_COMPILER = _TOOLS[0] if _TOOLS else "@xrack//crates/xrack-compiler:xrackc"
+
+# Keep imported .xr files and assets consistent in all three execution paths.
+_UI_SOURCES = []
+_UI_ASSETS = []
+
+exports_files(_TOOLS, visibility = ["//visibility:private"])
+
+# These run on the host. Each launcher selects the app's target configuration.
+alias(name = "android", actual = "@xrack//bazel:run_android", tags = ["manual"])
+alias(name = "ios", actual = "@xrack//bazel:run_ios", tags = ["manual"])
+
+# Supply a local profile with --//:provisioning_profile=//:MyApp.mobileprovision
+# when building a signed device package. Simulator builds don't use it.
+exports_files(
+    glob(
+        ["*.mobileprovision"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:private"],
+)
+
+filegroup(name = "no_provisioning_profile")
+
+label_flag(
+    name = "provisioning_profile",
+    build_setting_default = ":no_provisioning_profile",
+)
+
+config_setting(
+    name = "ios_device_package",
+    values = {"ios_multi_cpus": "arm64"},
+)
 
 xr_ui_library(
     name = "app_ui",
     src = "main.xr",
+    compiler = _COMPILER,
+    sources = _UI_SOURCES,
+    assets = _UI_ASSETS,
+)
+
+xr_ui_test(
+    name = "app_test",
+    src = "main.xrtest",
+    compiler = _COMPILER,
+    sources = ["main.xr"] + _UI_SOURCES,
+    assets = _UI_ASSETS,
 )
 
 xr_mobile_application(
     name = "app",
     src = "main.rs",
     android_application_id = @APP_ID@,
+    capabilities = CAPABILITIES,
 @APP_MEDIA_OPTIONS@
     app_icon = @APP_ICON@,
     app_icon_background = @APP_ICON_BACKGROUND@,
     build_number = @BUILD_NUMBER@,
     display_name = @APP_NAME@,
     ios_bundle_id = @APP_ID@,
+    ios_options = {
+        "provisioning_profile": select({
+            ":ios_device_package": ":provisioning_profile",
+            "//conditions:default": None,
+        }),
+    },
     version = @APP_VERSION@,
     deps = [":app_ui"],
+)
+
+# Separate development app, installed only by the --live runner.
+xr_mobile_live_application(
+    name = "app_live",
+    src = "main.rs",
+    ui = "main.xr",
+    compiler = _COMPILER,
+    sources = _UI_SOURCES,
+    assets = _UI_ASSETS,
+    android_application_id = @APP_ID@,
+    capabilities = CAPABILITIES,
+    ios_bundle_id = @APP_ID@,
+    display_name = @APP_NAME@,
+@APP_MEDIA_OPTIONS@
 )
 
 # rules_android uses the platform name for the packaged ABI directory.

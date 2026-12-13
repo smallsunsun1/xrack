@@ -21,7 +21,7 @@ export component SceneSelectionDemo inherits Window {
     out property <int> commits: 0;
     out property <int> cancels: 0;
 
-    callback visible-rows(start: point2d, end: point2d) -> [int] => {
+    public function visible-rows(start: point2d, end: point2d) -> [int] {
         view.pick-visible-in-rect(start, end)
     }
 
@@ -136,18 +136,15 @@ export component StableNodePickingDemo inherits Window {
         SelectableActor { id: "target", z: -1.15, scale-x: 1.7, scale-y: 1.6, ..root.basis },
         SelectableActor { id: "side", x: 2.1, color: #a3a6dd, ..root.basis },
     ];
-    callback save-targets();
-    save-targets => {
+    public function save-targets() {
         root.saved-record = Scene3D.node-reference(view.prepared-model(), 1);
         root.saved-fixed = root.fixed-reference;
         root.selection = [root.saved-record, "", root.saved-fixed, root.saved-record, "invalid"];
     }
-    callback reorder-target();
-    reorder-target => {
+    public function reorder-target() {
         if root.record-row >= 0 { Model.move(root.world, root.record-row, 0); }
     }
-    callback remove-target();
-    remove-target => {
+    public function remove-target() {
         if root.record-row >= 0 { Model.remove(root.world, root.record-row); }
     }
 

@@ -43,7 +43,7 @@ export component SignalWorks inherits Window {
         }
     }
 
-    callback reset() => {
+    public function reset() {
         root.running = false;
         root.releasing = false;
         root.ticks = 0;
@@ -63,14 +63,14 @@ export component SignalWorks inherits Window {
         clock.restart();
     }
 
-    callback raise-arm() -> bool => {
+    public function raise-arm() -> bool {
         if root.arm == 0 { root.reset(); }
         let accepted = !root.arm-raised && rig.drive-hinge(root.hinge, -105, 65);
         if accepted { root.running = true; }
         accepted
     }
 
-    callback release-latch() -> bool => {
+    public function release-latch() -> bool {
         let accepted = root.arm-raised && !root.route-open && rig.drive-slider(root.rail, 160px, 36);
         if accepted {
             root.releasing = true;
@@ -79,7 +79,7 @@ export component SignalWorks inherits Window {
         accepted
     }
 
-    callback advance() -> bool => { root.running && rig.step() }
+    public function advance() -> bool { root.running && rig.step() }
 
     clock := GameClock {
         steps-per-second: 60;

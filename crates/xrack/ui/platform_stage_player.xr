@@ -34,10 +34,10 @@ export component TilePlatformPlayer inherits Window {
     out property <int> respawns: 0;
     in property <[PlatformStageObject]> objects;
 
-    callback checkpoint-activated(object: PlatformStageObject);
-    callback pickup-collected(object: PlatformStageObject);
-    callback hazard-entered(object: PlatformStageObject);
-    callback respawned(position: point2d);
+    signal checkpoint-activated(object: PlatformStageObject);
+    signal pickup-collected(object: PlatformStageObject);
+    signal hazard-entered(object: PlatformStageObject);
+    signal respawned(position: point2d);
 
     in property <string> stage-heading: "Platform Stage";
     in property <string> entry-label: "Go to entry";
@@ -104,7 +104,7 @@ export component TilePlatformPlayer inherits Window {
         body-width <- root.body-width; body-height <- root.body-height; profile <- root.profile;
     }
 
-    pure function point-on-ground(marker: point2d) -> point2d {
+    public pure function point-on-ground(marker: point2d) -> point2d {
         let center = Point2D.new(marker.x, marker.y - root.half.y);
         if Tiles2D.box-clear(root.tiles, root.columns, root.tile-width, root.tile-height,
                 center, root.half, root.blocking, root.rise-right, root.rise-left) {
@@ -114,7 +114,7 @@ export component TilePlatformPlayer inherits Window {
         } else { center }
     }
 
-    pure function supported(at: point2d) -> bool {
+    public pure function supported(at: point2d) -> bool {
         Tiles2D.box-clear(root.tiles, root.columns, root.tile-width, root.tile-height,
             at, root.half, root.blocking, root.rise-right, root.rise-left)
         && Tiles2D.contact-cell(root.tiles, root.columns, root.tile-width, root.tile-height,
@@ -122,7 +122,7 @@ export component TilePlatformPlayer inherits Window {
             root.rise-right, root.rise-left) >= 0
     }
 
-    pure function valid-run(state: PlatformStageRun) -> bool {
+    public pure function valid-run(state: PlatformStageRun) -> bool {
         let at = state.position;
         state.valid && state.columns == root.columns && state.rows == root.rows
             && state.tile-size == Vector2D.new(root.tile-width, root.tile-height)
@@ -134,7 +134,7 @@ export component TilePlatformPlayer inherits Window {
                 at, root.half, root.blocking, root.rise-right, root.rise-left)
     }
 
-    callback capture-run() => {
+    public function capture-run() {
         root.run-state = PlatformStageRun {
             valid: root.ready, position: rover.position, velocity: rover.velocity,
             columns: root.columns, rows: root.rows,
@@ -145,12 +145,12 @@ export component TilePlatformPlayer inherits Window {
         };
     }
 
-    pure function spawn-position() -> point2d {
+    public pure function spawn-position() -> point2d {
         let anchor = stage.find(root.checkpoint-id);
         anchor.object.id == "" ? root.start : anchor.spawn
     }
 
-    callback initialize(resume: bool) -> bool => {
+    public function initialize(resume: bool) -> bool {
         let state = root.run-state;
         root.initialized = true;
         root.ready = root.columns > 0 && root.columns * root.rows == Model.count(root.tiles)
@@ -176,10 +176,10 @@ export component TilePlatformPlayer inherits Window {
         root.ready
     }
 
-    callback reset() -> bool => { root.initialize(false) }
-    callback resume() -> bool => { root.initialize(true) }
+    public function reset() -> bool { root.initialize(false) }
+    public function resume() -> bool { root.initialize(true) }
 
-    callback respawn() -> bool => {
+    public function respawn() -> bool {
         if root.ready {
             root.moving = false;
             root.arrived = false;
@@ -190,22 +190,22 @@ export component TilePlatformPlayer inherits Window {
             rover.teleport(spawn);
             root.status = root.checkpoint-id == "" ? "Respawned · Entry" : "Respawned · " + root.checkpoint-id;
             root.capture-run();
-            root.respawned(spawn);
+            root.respawned.emit(spawn);
         }
         root.ready
     }
 
-    callback sample-objects(from: point2d) -> bool => {
+    public function sample-objects(from: point2d) -> bool {
         let step = stage.sample(from, rover.position);
         let hit = step.hazard.id != "";
         if hit { root.respawn(); }
-        for pickup in step.pickups { root.pickup-collected(pickup); }
-        if step.checkpoint.id != "" { root.checkpoint-activated(step.checkpoint); }
-        if hit { root.hazard-entered(step.hazard); }
+        for pickup in step.pickups { root.pickup-collected.emit(pickup); }
+        if step.checkpoint.id != "" { root.checkpoint-activated.emit(step.checkpoint); }
+        if hit { root.hazard-entered.emit(step.hazard); }
         hit
     }
 
-    callback go(east: bool) -> bool => {
+    public function go(east: bool) -> bool {
         if !root.initialized { root.resume(); }
         let ready = root.ready && !root.moving && rover.on-floor;
         if ready {
@@ -224,7 +224,7 @@ export component TilePlatformPlayer inherits Window {
         ready && (root.moving || root.arrived)
     }
 
-    callback advance() => {
+    public function advance() {
         if root.moving {
             let leg = Model.at(root.route, root.cursor, root.empty-leg);
             let dt = planner.step-seconds;
@@ -256,7 +256,7 @@ export component TilePlatformPlayer inherits Window {
     private property <bool> jump-requested <- root.jump-presses != controls.action-press-count("jump");
     private property <bool> drop-requested <- root.drop-presses != controls.action-press-count("drop");
 
-    callback tick(seconds: float) => {
+    public function tick(seconds: float) {
         if !root.initialized { root.resume(); }
         else if root.ready {
             let manual = root.requested-axis != 0 || root.jump-requested || root.drop-requested;
@@ -276,7 +276,7 @@ export component TilePlatformPlayer inherits Window {
         }
     }
 
-    callback step-rover(seconds: float, horizontal: float, jump: bool, drop: bool) => {
+    public function step-rover(seconds: float, horizontal: float, jump: bool, drop: bool) {
         if root.ready && seconds > 0 && Math.is-finite(seconds) && Math.is-finite(horizontal) {
             if horizontal != 0 || jump || drop {
                 root.moving = false;

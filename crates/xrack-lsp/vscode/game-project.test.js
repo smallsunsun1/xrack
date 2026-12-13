@@ -29,6 +29,15 @@ for (const [id, component, moduleName] of [
     ['lane-shift', 'LaneShift', 'navigation_grid'],
     ['switchline', 'Switchline', 'cooperative_navigation'],
     ['passing-bay', 'PassingBay', 'cooperative_motion'],
+    ['orbit-yard', 'OrbitYard', 'spawn_pool'],
+    ['twin-run', 'TwinRun', 'character_motor'],
+    ['step-deck', 'StepDeck', 'foot_ik'],
+    ['animation-relay', 'AnimationRelay', 'animation_graph'],
+    ['crane-loop', 'CraneLoop', 'ik_track'],
+    ['sky-rings', 'SkyRings', 'property_animation'],
+    ['prism-stage', 'PrismStage', 'animation_clips'],
+    ['pocket-port', 'PocketPort', 'game_world'],
+    ['pose-echo', 'PoseEcho', 'animation_retarget3d'],
     ['prism-link', 'PrismLink', 'spawn_pool'],
 ]) {
     test(component + ' creates a portable preview with its matching playthrough', async () => {
@@ -37,16 +46,70 @@ for (const [id, component, moduleName] of [
             const file = await createGameProject(parent, 'Dispatch', id);
             const project = path.join(parent, 'Dispatch');
             assert.equal(file, path.join(project, id + '.xr'));
-            const extras = id === 'prism-link' ? ['prism-pieces.xr'] : [];
+            const courier = id === 'twin-run' || id === 'step-deck';
+            const extras = id === 'pocket-port' ? ['courier.gltf', 'port-kit.xr']
+                : id === 'prism-stage' ? ['courier.gltf', 'amber-fox.gltf', 'dance-library.xr']
+                : id === 'sky-rings' ? ['courier.gltf']
+                : id === 'crane-loop' ? ['ik-arm.gltf']
+                : id === 'animation-relay' ? ['courier.gltf','runner-atlas.png','animated-panel.glb','motion-courier.gltf']
+                : id === 'pose-echo' ? ['courier.gltf', 'amber-fox.gltf']
+                : id === 'prism-link' ? ['prism-pieces.xr'] : courier ? ['courier.gltf', 'runner-rig.xr'] : [];
             assert.deepEqual((await fs.readdir(project)).sort(), [id + '.xr', id + '.xrtest', ...extras].sort());
             const source = await fs.readFile(file, 'utf8');
             assert(source.includes('from "xrack/ui/' + moduleName + '.xr"'));
             assert.doesNotMatch(source, /\.\.\//);
-            for (const module of extras) {
+            if (id === 'sky-rings') {
+                assert(source.includes('@mesh-url("courier.gltf")'));
+                const rig = JSON.parse(await fs.readFile(path.join(project, 'courier.gltf'), 'utf8'));
+                assert(rig.nodes.some(node => node.name === 'Drive'));
+            }
+            if (id === 'crane-loop') {
+                assert(source.includes('@mesh-url("ik-arm.gltf")'));
+                const arm = JSON.parse(await fs.readFile(path.join(project,'ik-arm.gltf'),'utf8'));
+                assert(arm.nodes.some(n=>n.name==='Tip'));
+            }
+            if (id === 'animation-relay') {
+                for (const file of extras) assert(source.includes('"' + file + '"'));
+                assert.equal((await fs.readFile(path.join(project,'animated-panel.glb'))).toString('ascii',0,4), 'glTF');
+            }
+            if (id === 'pose-echo') {
+                const [actor, target] = await Promise.all(extras.map(async file =>
+                    JSON.parse(await fs.readFile(path.join(project, file), 'utf8'))));
+                assert(actor.animations.length >= 4);
+                assert.equal(target.animations?.length ?? 0, 0);
+                assert(target.skins[0].joints.length > actor.skins[0].joints.length);
+                assert(target.buffers.every(buffer => buffer.uri.startsWith('data:')));
+                assert(target.nodes.some(node => node.name === 'Waist mount'));
+            }
+            if (courier) {
+                if (id === 'twin-run') assert(source.includes('from "xrack/ui/character_animation.xr"'));
+                assert(source.includes('@mesh-url("courier.gltf")'));
+                const rig = JSON.parse(await fs.readFile(path.join(project, 'courier.gltf'), 'utf8'));
+                assert(rig.skins[0].joints.length > 10);
+                assert(rig.animations.some(clip => clip.name === 'Wave'));
+                assert(rig.buffers.every(buffer => buffer.uri.startsWith('data:')));
+                assert.deepEqual(rig.animations.slice(0, 7).map(clip => clip.name),
+                    ['Idle', 'Walk', 'Run', 'Rise', 'Fall', 'Land', 'Brace']);
+            }
+            for (const module of extras.filter(file => file.endsWith('.xr'))) {
                 assert(source.includes('from "' + module + '"'));
                 const text = await fs.readFile(path.join(project, module), 'utf8');
-                assert.match(text, /export component PrismPiece inherits SceneView3D/);
-                assert.match(text, /export component PrismTile inherits Rectangle/);
+                if (id === 'pocket-port') {
+                    assert.match(text, /export component PortKit inherits Object/);
+                    assert(text.includes('from "xrack/ui/game_world.xr"'));
+                    assert(text.includes('id: "Battery"'));
+                    assert(source.includes('@mesh-url("courier.gltf")'));
+                } else if (id === 'prism-stage') {
+                    assert.match(text, /export component DanceLibrary inherits Object/);
+                    assert(text.includes('from "xrack/ui/animation_clips.xr"'));
+                    assert(text.includes('name: "Vault"'));
+                } else if (courier) {
+                    assert.match(text, /export component RunnerRig inherits Rectangle/);
+                    assert(text.includes('from "xrack/ui/skeleton2d.xr"'));
+                } else {
+                    assert.match(text, /export component PrismPiece inherits SceneView3D/);
+                    assert.match(text, /export component PrismTile inherits Rectangle/);
+                }
                 assert.doesNotMatch(text, /\.\.\//);
             }
             const scenario = JSON.parse(await fs.readFile(path.join(project, id + '.xrtest'), 'utf8'));
@@ -107,4 +170,19 @@ test('the JSON schema exposes game ticks and all checkpoint operations', () => {
     for (const type of ['checkpoint', 'restore_checkpoint', 'expect_checkpoint']) {
         assert(!new RegExp(properties(type).name.pattern).test('  '));
     }
+});
+
+test('mobile scenarios describe insets, keyboard bounds, lifecycle and Back', () => {
+    const schema = require('./schemas/xrtest.schema.json');
+    const steps = schema.properties.steps.items.oneOf;
+    const step = name => steps.find(item => item.properties.type.const === name);
+    assert.equal(step('set_viewport').properties.safe_area.minItems, 4);
+    assert.equal(step('show_keyboard').properties.bounds.$ref, '#/definitions/keyboard');
+    assert.equal(schema.definitions.keyboard.items[2].exclusiveMinimum, 0);
+    assert.deepEqual(step('hide_keyboard').required, ['type']);
+    assert.deepEqual(step('set_application_state').properties.state.enum,
+        ['active', 'inactive', 'background']);
+    assert.equal(step('system_back').properties.handled.type, 'boolean');
+    assert.equal(step('submit_editor').properties.accepted.type, 'boolean');
+    assert.equal(step('expect_in_view').properties.min_height.minimum, 0);
 });

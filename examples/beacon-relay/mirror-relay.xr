@@ -56,22 +56,22 @@ export component MirrorRelay inherits Window {
 
     physics := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
 
-    pure function reflect(direction: vector2d, normal: vector2d) -> vector2d {
+    public pure function reflect(direction: vector2d, normal: vector2d) -> vector2d {
         let dot = (direction.x / 1px) * (normal.x / 1px) + (direction.y / 1px) * (normal.y / 1px);
         Vector2D.new(direction.x - 2 * dot * normal.x, direction.y - 2 * dot * normal.y)
     }
 
-    pure function trace-end(origin: point2d, direction: vector2d, distance: length) -> point2d {
+    public pure function trace-end(origin: point2d, direction: vector2d, distance: length) -> point2d {
         Point2D.new(origin.x + (direction.x / 1px) * distance, origin.y + (direction.y / 1px) * distance)
     }
 
-    callback replace-mirror() => {
+    public function replace-mirror() {
         if root.mirror-body > 0 { physics.remove(root.mirror-body); }
         root.mirror-body = physics.add-oriented-box(root.mirror-center, Vector2D.new(105px, 10px),
             root.angle, 0, 0.4, 0);
     }
 
-    callback sync-shutter() => {
+    public function sync-shutter() {
         if root.shutter-closed && root.shutter-body == 0 {
             root.shutter-body = physics.add-box(root.shutter-center, Vector2D.new(85px, 12px), 0, 0.4, 0);
         } else if !root.shutter-closed && root.shutter-body > 0 {
@@ -80,7 +80,7 @@ export component MirrorRelay inherits Window {
         }
     }
 
-    callback toggle-power() => {
+    public function toggle-power() {
         if root.powered {
             root.powered = false;
             physics.clear();
@@ -97,12 +97,12 @@ export component MirrorRelay inherits Window {
         }
     }
 
-    callback flip-mirror() => {
+    public function flip-mirror() {
         root.mirror-up = !root.mirror-up;
         if root.powered { root.replace-mirror(); }
     }
 
-    callback toggle-shutter() => {
+    public function toggle-shutter() {
         root.shutter-closed = !root.shutter-closed;
         if root.powered { root.sync-shutter(); }
     }

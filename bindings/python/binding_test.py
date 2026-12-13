@@ -2374,6 +2374,10 @@ class BindingTest(unittest.TestCase):
                 ("input-hint", xrack.InputPurpose.AddressSublocality),
                 ("keyboard-case", xrack.KeyboardCapitalization.None_),
                 ("enter-action", xrack.ReturnKey.Done),
+                ("enter-action", xrack.ReturnKey.Go),
+                ("enter-action", xrack.ReturnKey.Send),
+                ("enter-action", xrack.ReturnKey.Search),
+                ("enter-action", xrack.ReturnKey.Previous),
                 ("status-priority", xrack.AccessibleLive.Assertive),
             )
             for name, value in properties:

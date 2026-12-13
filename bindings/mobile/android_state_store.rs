@@ -1,11 +1,110 @@
 use jni::{
-    EnvUnowned,
-    objects::{JByteArray, JObject, JString},
-    sys::{jboolean, jbyteArray},
+    EnvUnowned, jni_sig, jni_str,
+    objects::{JByteArray, JObject, JString, JValue},
+    sys::{jboolean, jbyteArray, jlong},
 };
-use xrack_platform_winit::ApplicationStateStore;
+use std::{sync::Arc, time::Duration};
+use xrack_platform_winit::{ApplicationStateStore, ApplicationStateWriter, StateWriteOutcome};
 
 use crate::android_view::jni_result;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeOpen<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    directory: JString<'local>,
+    key: JString<'local>,
+    interval_ms: jlong,
+) -> jlong {
+    env.with_env(|env| -> jni::errors::Result<jlong> {
+        let store = ApplicationStateStore::new(directory.try_to_string(env)?);
+        let key = key.try_to_string(env)?;
+        let delay = jni_result(env, u64::try_from(interval_ms).map_err(|e| e.to_string()))?;
+        let writer = jni_result(
+            env,
+            store
+                .writer(&key, Duration::from_millis(delay))
+                .map_err(|e| e.to_string()),
+        )?;
+        Ok(Box::into_raw(Box::new(Arc::new(writer))) as jlong)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+fn writer(handle: jlong) -> Result<Arc<ApplicationStateWriter>, String> {
+    // Kotlin synchronizes these calls with close(). Hold a separate strong
+    // reference while delivering a superseded result, which can reenter Kotlin.
+    unsafe { (handle as *const Arc<ApplicationStateWriter>).as_ref() }
+        .cloned()
+        .ok_or_else(|| "The XRack state writer is closed".into())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeStage<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    handle: jlong,
+    state: JByteArray<'local>,
+    callback: JObject<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let writer = jni_result(env, writer(handle))?;
+        let bytes = if state.is_null() {
+            None
+        } else {
+            Some(env.convert_byte_array(&state)?)
+        };
+        let vm = env.get_java_vm()?;
+        let callback = env.new_global_ref(&callback)?;
+        writer.stage_with_completion(bytes, move |result| {
+            let delivery =
+                vm.attach_current_thread_for_scope(move |env| -> jni::errors::Result<()> {
+                    let (code, message) = match result {
+                        Ok(StateWriteOutcome::Applied) => (1, JString::null()),
+                        Ok(StateWriteOutcome::Superseded) => (0, JString::null()),
+                        Err(error) => (-1, env.new_string(error.to_string())?),
+                    };
+                    env.call_method(
+                        &callback,
+                        jni_str!("finish"),
+                        jni_sig!("(ILjava/lang/String;)V"),
+                        &[JValue::Int(code), JValue::Object(message.as_ref())],
+                    )?;
+                    Ok(())
+                });
+            if let Err(error) = delivery {
+                eprintln!("Could not deliver XRack state write result: {error}");
+            }
+        });
+        Ok(())
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeFlush<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    handle: jlong,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        jni_result(env, writer(handle))?.request_flush();
+        Ok(())
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackStateWriter_nativeClose(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    handle: jlong,
+) {
+    if handle != 0 {
+        // The synchronized owner relinquishes this handle exactly once.
+        unsafe { drop(Box::from_raw(handle as *mut Arc<ApplicationStateWriter>)) };
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackStateStore_nativeLoad<'local>(

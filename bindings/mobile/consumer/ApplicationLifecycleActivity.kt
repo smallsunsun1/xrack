@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.os.Bundle
 import dev.xrack.platform.XRackApplicationLifecycle
 import dev.xrack.platform.XRackApplicationState
+import dev.xrack.platform.XRackPowerMonitor
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackValue
 import java.io.File
@@ -39,6 +40,27 @@ class ApplicationLifecycleActivity : Activity() {
         }
         setContentView(view)
         lifecycle = XRackApplicationLifecycle(this)
+        val watch = scope.launch {
+            var starts = 0L
+            var stops = 0L
+            lifecycle.repeatWhileActive {
+                XRackPowerMonitor(this@ApplicationLifecycleActivity).use { monitor ->
+                    view.setValue("watch-starts", XRackValue.Int(++starts))
+                    try {
+                        monitor.status.collect { policy ->
+                            val mode = if (policy.lowPowerMode) "Saving" else "Normal"
+                            view.setValue("power-status", XRackValue.String(mode))
+                        }
+                    } finally {
+                        if (!isDestroyed) view.setValue("watch-stops", XRackValue.Int(++stops))
+                    }
+                }
+            }
+        }
+        view.on("stop-watching") {
+            watch.cancel()
+            null
+        }
         scope.launch {
             var activations = 0L
             lifecycle.state.collect { state ->

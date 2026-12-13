@@ -55,7 +55,7 @@ export component FlowRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(1); }
     }
 
-    callback reset() => {
+    public function reset() {
         root.running = false;
         root.north-delivered = 0; root.south-delivered = 0;
         root.traffic-waits = 0;
@@ -67,7 +67,7 @@ export component FlowRelay inherits Window {
         traffic.resolve([]);
     }
 
-    callback toggle-gate() -> bool => {
+    public function toggle-gate() -> bool {
         root.gate-free = true;
         for rover in root.rovers {
             if !rover.delivered && rover.cell == 13 { root.gate-free = false; }
@@ -77,14 +77,14 @@ export component FlowRelay inherits Window {
         accepted
     }
 
-    callback toggle-rough() => { Model.set(root.costs, 13, root.rough-gate ? 1 : 20); }
-    callback toggle-exits() => { root.both-exits = !root.both-exits; }
-    callback toggle-running() => {
+    public function toggle-rough() { Model.set(root.costs, 13, root.rough-gate ? 1 : 20); }
+    public function toggle-exits() { root.both-exits = !root.both-exits; }
+    public function toggle-running() {
         if root.delivered == Model.count(root.rovers) { root.reset(); }
         root.running = !root.running;
     }
 
-    callback move-rovers() => {
+    public function move-rovers() {
         let field = root.flow;
         root.intents = [];
         for rover in root.rovers {
@@ -115,21 +115,21 @@ export component FlowRelay inherits Window {
         if root.delivered == Model.count(root.rovers) { root.running = false; }
     }
 
-    callback advance(steps: int) => {
+    public function advance(steps: int) {
         for index in Math.clamp(steps, 0, 120) { root.move-rovers(); }
     }
 
-    pure function tile-color(cell: int) -> color {
+    public pure function tile-color(cell: int) -> color {
         Model.at(root.tiles, cell, 1) == 1 ? #263542
             : cell == 13 && root.rough-gate ? #ab7348
             : Model.at(root.flow, cell, -1) == cell ? #3e886f : #385968
     }
-    pure function arrow(cell: int) -> string {
+    public pure function arrow(cell: int) -> string {
         let next = Model.at(root.flow, cell, -1);
         next < 0 ? "" : next == cell ? "◎"
             : next == cell - 1 ? "←" : next == cell + 1 ? "→" : next < cell ? "↑" : "↓"
     }
-    pure function grid-point(cell: int, height: float) -> point3d {
+    public pure function grid-point(cell: int, height: float) -> point3d {
         Point3D.new(cell % 9 - 4, height, cell / 9 - 2)
     }
 
@@ -206,11 +206,11 @@ export component GridTrafficProbe inherits Window {
         can-enter(intent, cell) => { cell != root.closed-cell }
     }
 
-    pure function intent(id: string, from: int, to: int, priority: int) -> GridMoveIntent {
+    public pure function intent(id: string, from: int, to: int, priority: int) -> GridMoveIntent {
         GridMoveIntent { id: id, from: from, to: to, priority: priority }
     }
 
-    callback run(scenario: int) -> bool => {
+    public function run(scenario: int) -> bool {
         let accepted = scenario == 0 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 5, 6, 0), root.intent("C", 6, 7, 0)])
             : scenario == 1 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 6, 5, 0)])
             : scenario == 2 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 5, 6, 0), root.intent("C", 6, 6, 0)])
@@ -243,7 +243,7 @@ export component FlowFieldProbe inherits Window {
     private property <[int]> second;
     private property <[int]> tiles: [0, 0, 0];
 
-    callback exercise() => {
+    public function exercise() {
         root.first = Tiles2D.flow-field(root.tiles, 3, [2], []);
         root.second = Tiles2D.flow-field(root.tiles, 3, [2], []);
         Model.set(root.first, 0, 77);

@@ -27,19 +27,19 @@ export component GameTurrets inherits Rectangle {
 
     visible: false;
 
-    callback fired(shot: TurretShot);
+    signal fired(shot: TurretShot);
     pure callback can-engage(turret: TurretSpec, target: TurretTarget) -> bool => { true }
 
-    pure function valid-position(point: point3d) -> bool {
+    private pure function valid-position(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function valid-spec(spec: TurretSpec) -> bool {
+    public pure function valid-spec(spec: TurretSpec) -> bool {
         spec.id != "" && root.valid-position(spec.position) && spec.damage > 0
             && spec.range > 0 && Math.is-finite(spec.range) && spec.interval > 0 && Math.is-finite(spec.interval)
     }
 
-    callback deploy(spec: TurretSpec) -> bool => {
+    public function deploy(spec: TurretSpec) -> bool {
         let accepted = root.valid-spec(spec) && root.sequence < 9223372036854775807
             && Model.index-of(root.roster, "id", spec.id) < 0;
         if accepted {
@@ -49,7 +49,7 @@ export component GameTurrets inherits Rectangle {
         accepted
     }
 
-    callback configure(spec: TurretSpec) -> bool => {
+    public function configure(spec: TurretSpec) -> bool {
         let row = Model.index-of(root.roster, "id", spec.id);
         let accepted = row >= 0 && root.valid-spec(spec);
         if accepted {
@@ -59,15 +59,15 @@ export component GameTurrets inherits Rectangle {
         accepted
     }
 
-    callback remove(id: string) -> bool => {
+    public function remove(id: string) -> bool {
         let row = Model.index-of(root.roster, "id", id);
         if row >= 0 { Model.remove(root.roster, row); }
         row >= 0
     }
 
-    callback clear() => { root.roster = []; }
+    public function clear() { root.roster = []; }
 
-    callback select(spec: TurretSpec, targets: [TurretTarget]) -> TurretTarget => {
+    public function select(spec: TurretSpec, targets: [TurretTarget]) -> TurretTarget {
         root.selection = root.no-selection;
         for candidate in targets {
             if candidate.id != "" && root.valid-position(candidate.position) && Math.is-finite(candidate.progress) {
@@ -88,7 +88,7 @@ export component GameTurrets inherits Rectangle {
         target
     }
 
-    callback advance(seconds: float, targets: [TurretTarget]) => {
+    public function advance(seconds: float, targets: [TurretTarget]) {
         if !root.advancing && seconds >= 0 && Math.is-finite(seconds) {
             root.advancing = true;
             let turn = root.turrets;
@@ -102,7 +102,7 @@ export component GameTurrets inherits Rectangle {
                         let target = root.select(spec, targets);
                         if target.id != "" {
                             Model.set(root.roster, row, TurretState { remaining: spec.interval, ..turret });
-                            root.fired(TurretShot {
+                            root.fired.emit(TurretShot {
                                 turret: turret.id, target: target.id, origin: spec.position, impact: target.position,
                                 damage: spec.damage, mode: spec.mode,
                             });

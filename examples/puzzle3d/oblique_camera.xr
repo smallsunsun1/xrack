@@ -48,7 +48,7 @@ export component ObliqueCameraDemo inherits Window {
         CutMist { position: Point3D.new(0, 0, -1.5), size: Vector3D.new(8, 5, 5),
             density: 0.085, color: #517e9c },
     ];
-    pure function pick-at(point: point3d) -> string {
+    public pure function pick-at(point: point3d) -> string {
         let projected = Scene3D.project-camera(root.scene, "eye", root.viewport, point);
         Scene3D.pick-camera(root.scene, "eye", root.viewport, projected.point)
     }

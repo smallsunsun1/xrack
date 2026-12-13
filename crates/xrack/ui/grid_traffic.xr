@@ -32,13 +32,13 @@ export component GridTraffic inherits Rectangle {
 
     pure callback can-enter(intent: GridMoveIntent, cell: int) -> bool => { true }
 
-    pure function column(cell: int) -> int { cell % root.columns }
-    pure function line(cell: int) -> int { cell / root.columns }
-    pure function slant(intent: GridMoveIntent) -> bool {
+    public pure function column(cell: int) -> int { cell % root.columns }
+    public pure function line(cell: int) -> int { cell / root.columns }
+    public pure function slant(intent: GridMoveIntent) -> bool {
         root.column(intent.from) != root.column(intent.to) && root.line(intent.from) != root.line(intent.to)
     }
 
-    pure function status(intent: GridMoveIntent) -> GridMoveStatus {
+    public pure function status(intent: GridMoveIntent) -> GridMoveStatus {
         let to = intent.to;
         let from = intent.from;
         let valid-cell = to >= 0 && to < root.cell-count;
@@ -57,7 +57,7 @@ export component GridTraffic inherits Rectangle {
             : clear ? GridMoveStatus::Moved : GridMoveStatus::Blocked
     }
 
-    callback prepare(intents: [GridMoveIntent]) -> bool => {
+    public function prepare(intents: [GridMoveIntent]) -> bool {
         root.entries = [];
         root.candidate-count = 0;
         root.valid = root.columns > 0 && root.cell-count >= 0;
@@ -81,7 +81,7 @@ export component GridTraffic inherits Rectangle {
         root.valid
     }
 
-    pure function crosses(first: GridMoveIntent, second: GridMoveIntent) -> bool {
+    public pure function crosses(first: GridMoveIntent, second: GridMoveIntent) -> bool {
         let af = root.column(first.from);
         let at = root.column(first.to);
         let bf = root.column(second.from);
@@ -95,7 +95,7 @@ export component GridTraffic inherits Rectangle {
             && ((af < at) == (ay < az)) != ((bf < bt) == (by < bz))
     }
 
-    callback choose(count: int, start: int) => {
+    public function choose(count: int, start: int) {
         root.winner = -1;
         for offset in count {
             let row = (start + offset) % count;
@@ -107,7 +107,7 @@ export component GridTraffic inherits Rectangle {
         }
     }
 
-    callback claim(row: int) => {
+    public function claim(row: int) {
         let entry = Model.at(root.entries, row, root.missing);
         let contested = Model.index-of(root.claims, "target-key", entry.target-key) >= 0;
         root.crossing = false;
@@ -125,7 +125,7 @@ export component GridTraffic inherits Rectangle {
         });
     }
 
-    callback settle(count: int) => {
+    public function settle(count: int) {
         root.progressing = true;
         for pass in root.candidate-count {
             if root.progressing {
@@ -145,7 +145,7 @@ export component GridTraffic inherits Rectangle {
         }
     }
 
-    callback resolve(intents: [GridMoveIntent]) -> bool => {
+    public function resolve(intents: [GridMoveIntent]) -> bool {
         let accepted = root.prepare(intents);
         if accepted {
             let count = Model.count(root.entries);

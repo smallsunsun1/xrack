@@ -99,10 +99,12 @@ use_repo(android_maven, "xrack_android_maven")
 android = use_extension("@hermetic_android_toolchains//:extensions.bzl", "android", dev_dependency = True)
 android.sdk(version = "36", build_tools_version = "36.0.0")
 android.ndk(version = "r28c", api_level = 26)
-use_repo(android, "androidsdk", "androidndk")
+use_repo(android, "androidndk", xrack_android_sdk = "androidsdk")
 
 android_sdk = use_extension("@rules_android//rules/android_sdk_repository:rule.bzl", "android_sdk_repository_extension")
-override_repo(android_sdk, "androidsdk")
+override_repo(android_sdk, androidsdk = "xrack_android_sdk")
+# Consume the app root's SDK override even when XRack itself is a dependency.
+use_repo(android_sdk, "androidsdk")
 
 android_ndk = use_extension("@rules_android_ndk//:extension.bzl", "android_ndk_repository_extension")
 override_repo(android_ndk, "androidndk")

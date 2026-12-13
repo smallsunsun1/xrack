@@ -1,0 +1,188 @@
+import { AnimationTimeline, AnimationCue, CurveKey, FloatTrack } from "property_animation.xr";
+
+// A library is ordinary typed data. An instance owns its clock, never the clip's keys.
+export struct ClipChannel { name: string, keys: [CurveKey] }
+export struct AnimationClip { name: string, duration: float, channels: [ClipChannel], cues: [AnimationCue] }
+export struct ClipSegment { clip: string, from: float, to: float, speed: float, overlap: float }
+export enum ClipStatus { Ready, Empty, InvalidClip, DuplicateClip, InvalidChannel, InvalidCue,
+    MissingClip, InvalidTrim, InvalidSpeed, InvalidOverlap, InvalidRate }
+
+export struct ClipPose {
+    index: int, clip: string, time: float, channels: [ClipChannel],
+    next-index: int, next-clip: string, next-time: float, next-channels: [ClipChannel], weight: float,
+}
+
+struct ClipSpan { index: int, source: int, start: float, end: float, segment: ClipSegment }
+struct ClipEvent { segment: int, clip: string, name: string, reversed: bool }
+struct ClipSchedule {
+    status: ClipStatus, row: int, duration: float, spans: [ClipSpan], cues: [AnimationCue], events: [ClipEvent],
+}
+
+export component ClipSequence inherits Rectangle {
+    visible: false;
+    in property <[AnimationClip]> clips;
+    in property <[ClipSegment]> segments;
+    in property <bool> looping: false;
+    in property <float> rate: 1;
+
+    out property <ClipStatus> status <- root.plan.status == ClipStatus::Ready && !Math.is-finite(root.rate)
+        ? ClipStatus::InvalidRate : root.plan.status;
+    out property <int> error-index <- root.plan.row;
+    out property <bool> valid <- root.status == ClipStatus::Ready && clock.valid;
+    out property <float> duration <- root.plan.duration;
+    out property <float> time <- clock.time;
+    out property <float> progress <- clock.progress;
+    out property <ClipPose> pose <- root.sample(root.time);
+    out property <bool> markers-truncated <- clock.markers-truncated;
+    signal cue-reached(segment: int, clip: string, name: string, reverse: bool);
+    signal finished(reverse: bool);
+
+    private property <ClipSchedule> plan <- root.schedule();
+    private property <ClipSpan> no-span;
+    private property <AnimationClip> no-clip;
+    private property <ClipEvent> no-event;
+    private property <[ClipEvent]> dispatch;
+    private property <ClipPose> idle: ClipPose {
+        index: -1, clip: "", time: 0, channels: [], next-index: -1, next-clip: "", next-time: 0, next-channels: [], weight: 0,
+    };
+
+    curves := FloatTrack {}
+    clock := AnimationTimeline {
+        duration <- root.plan.duration;
+        rate <- root.rate; looping <- root.looping;
+        cues <- root.plan.cues;
+        cue-reached(name, reverse) => {
+            let cue = Model.at(root.dispatch, Strings.to-int(name, -1), root.no-event);
+            if cue.name != "" { root.cue-reached.emit(cue.segment, cue.clip, cue.name, cue.reversed != reverse); }
+        }
+        finished(reverse) => { root.finished.emit(reverse); }
+    }
+
+    private pure function error(status: ClipStatus, index: int) -> ClipSchedule {
+        ClipSchedule { status: status, row: index, duration: 0, spans: [], cues: [], events: [] }
+    }
+
+    private pure function schedule() -> ClipSchedule {
+        if Model.is-empty(root.segments) { return root.error(ClipStatus::Empty, -1); }
+        for clip[i] in root.clips {
+            if clip.name == "" || clip.duration <= 0 || !Math.is-finite(clip.duration) {
+                return root.error(ClipStatus::InvalidClip, i);
+            }
+            if Model.index-of(root.clips, "name", clip.name) != i {
+                return root.error(ClipStatus::DuplicateClip, i);
+            }
+            for channel[j] in clip.channels {
+                let end = curves.duration-of(channel.keys);
+                if channel.name == "" || end < 0 || end > clip.duration
+                    || Model.index-of(clip.channels, "name", channel.name) != j {
+                    return root.error(ClipStatus::InvalidChannel, i);
+                }
+            }
+            for cue in clip.cues {
+                if cue.name == "" || cue.time < 0 || cue.time > clip.duration || !Math.is-finite(cue.time) {
+                    return root.error(ClipStatus::InvalidCue, i);
+                }
+            }
+        }
+        let mut spans: [ClipSpan] = [];
+        let mut cues: [AnimationCue] = [];
+        let mut events: [ClipEvent] = [];
+        let mut end = 0.0;
+        let mut available = 0.0;
+        for segment[i] in root.segments {
+            let source = Model.index-of(root.clips, "name", segment.clip);
+            if source < 0 { return root.error(ClipStatus::MissingClip, i); }
+            let clip = Model.at(root.clips, source, root.no-clip);
+            let lo = Math.min(segment.from, segment.to);
+            let hi = Math.max(segment.from, segment.to);
+            if !Math.is-finite(segment.from) || !Math.is-finite(segment.to) || lo < 0 || hi > clip.duration || hi == lo {
+                return root.error(ClipStatus::InvalidTrim, i);
+            }
+            if !Math.is-finite(segment.speed) || segment.speed <= 0 {
+                return root.error(ClipStatus::InvalidSpeed, i);
+            }
+            let span = (hi - lo) / segment.speed;
+            if !Math.is-finite(span) || span <= 0 { return root.error(ClipStatus::InvalidSpeed, i); }
+            if !Math.is-finite(segment.overlap) || segment.overlap < 0 || segment.overlap >= span
+                || segment.overlap > available {
+                return root.error(ClipStatus::InvalidOverlap, i);
+            }
+            let start = end - segment.overlap;
+            let finish = start + span;
+            if !Math.is-finite(finish) || finish <= end { return root.error(ClipStatus::InvalidSpeed, i); }
+            Model.append(spans, ClipSpan { index: i, source: source, start: start, end: finish, segment: segment });
+            for cue in clip.cues {
+                if cue.time >= lo && cue.time <= hi {
+                    let at = cue.time == segment.to ? finish : start + Math.abs(cue.time - segment.from) / segment.speed;
+                    Model.append(cues, AnimationCue { name: "" + Model.count(events), time: at });
+                    Model.append(events, ClipEvent { segment: i, clip: clip.name, name: cue.name, reversed: segment.from > segment.to });
+                }
+            }
+            end = finish;
+            available = span - segment.overlap;
+        }
+        ClipSchedule { status: ClipStatus::Ready, row: -1, duration: end, spans: spans, cues: cues, events: events }
+    }
+
+    private pure function local-time(span: ClipSpan, seconds: float) -> float {
+        if seconds <= span.start { return span.segment.from; }
+        if seconds >= span.end { return span.segment.to; }
+        let elapsed = (seconds - span.start) * span.segment.speed;
+        span.segment.from < span.segment.to ? Math.min(span.segment.to, span.segment.from + elapsed)
+            : Math.max(span.segment.to, span.segment.from - elapsed)
+    }
+
+    public pure function sample(seconds: float) -> ClipPose {
+        if !root.valid || !Math.is-finite(seconds) { return root.idle; }
+        let t = Math.clamp(seconds, 0, root.duration);
+        let mut left = 0;
+        let mut right = Model.count(root.plan.spans);
+        for pass in 63 {
+            if right - left <= 1 { break; }
+            let mid = left + (right - left) / 2;
+            let probe = Model.at(root.plan.spans, mid, root.no-span);
+            if probe.start <= t { left = mid; } else { right = mid; }
+        }
+        let current = Model.at(root.plan.spans, left, root.no-span);
+        let clip = Model.at(root.clips, current.source, root.no-clip);
+        let previous = Model.at(root.plan.spans, left - 1, root.no-span);
+        if left > 0 && current.segment.overlap > 0 && t < previous.end {
+            let old = Model.at(root.clips, previous.source, root.no-clip);
+            let w = Math.clamp((t - current.start) / current.segment.overlap, 0, 1);
+            return ClipPose {
+                index: previous.index, clip: old.name, time: root.local-time(previous, t), channels: old.channels,
+                next-index: current.index, next-clip: clip.name, next-time: root.local-time(current, t),
+                next-channels: clip.channels, weight: w * w * (3 - 2 * w),
+            };
+        }
+        ClipPose { index: current.index, clip: clip.name, time: root.local-time(current, t), channels: clip.channels,
+            next-index: -1, next-clip: "", next-time: 0, next-channels: [], weight: 0 }
+    }
+
+    public function seek(seconds: float) -> bool { clock.seek(seconds) }
+    public function advance(seconds: float) -> bool {
+        // Keep cue identities stable when a handler edits the source library.
+        root.dispatch = root.plan.events;
+        let ok = clock.advance(seconds);
+        root.dispatch = [];
+        ok
+    }
+}
+
+export component ClipTrack inherits Object {
+    in property <ClipPose> pose;
+    in property <string> channel;
+    in property <float> fallback;
+    out property <bool> active <- root.pose.index >= 0 && (a.valid || b.valid);
+    out property <float> value <- a.value * (1 - root.pose.weight) + b.value * root.pose.weight;
+    private property <ClipChannel> missing;
+
+    // Search the mounted model directly. Passing the entire nested channel
+    // list into a function would take a snapshot on every lookup.
+    private property <ClipChannel> left <- Model.at(root.pose.channels,
+        Model.index-of(root.pose.channels, "name", root.channel), root.missing);
+    private property <ClipChannel> right <- Model.at(root.pose.next-channels,
+        Model.index-of(root.pose.next-channels, "name", root.channel), root.missing);
+    a := FloatTrack { keys <- root.left.keys; time <- root.pose.time; fallback <- root.fallback; }
+    b := FloatTrack { keys <- root.right.keys; time <- root.pose.next-time; fallback <- root.fallback; }
+}

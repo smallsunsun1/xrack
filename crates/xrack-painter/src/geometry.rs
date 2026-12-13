@@ -491,14 +491,6 @@ impl Rect {
         Self::new(minx, miny, 0.0f32.max(maxx - minx), 0.0f32.max(maxy - miny))
     }
 
-    pub fn contains_rect(&self, other: &Self) -> bool {
-        other.is_empty()
-            || (self.x <= other.x
-                && other.x + other.w <= self.x + self.w
-                && self.y <= other.y
-                && other.y + other.h <= self.y + self.h)
-    }
-
     pub fn intersection(&self, other: &Self) -> Option<Self> {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);

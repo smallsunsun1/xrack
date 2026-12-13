@@ -42,17 +42,17 @@ export component NavigationTerrainProbe inherits Window {
         ];
     }
 
-    callback bake() -> bool => { ground.bake() }
-    callback select(index: int) => {
+    public function bake() -> bool { ground.bake() }
+    public function select(index: int) {
         let cell = ground.cell-at(index);
         root.center = cell.center;
         root.hole = cell.hole;
     }
-    callback plan(from: int, to: int) => { root.route = ground.plan-cells(from, to); }
-    callback drop-height() => { Model.remove(root.heights, Model.count(root.heights) - 1); }
-    callback empty-terrain() => { root.heights = []; root.tiles = [1, 9]; }
-    callback split-terrain() => { root.columns = 3; root.heights = []; root.tiles = [0, 1, 0]; }
-    callback flat-grid(columns: int, rows: int) => {
+    public function plan(from: int, to: int) { root.route = ground.plan-cells(from, to); }
+    public function drop-height() { Model.remove(root.heights, Model.count(root.heights) - 1); }
+    public function empty-terrain() { root.heights = []; root.tiles = [1, 9]; }
+    public function split-terrain() { root.columns = 3; root.heights = []; root.tiles = [0, 1, 0]; }
+    public function flat-grid(columns: int, rows: int) {
         root.columns = columns;
         root.heights = [];
         root.tiles = [];

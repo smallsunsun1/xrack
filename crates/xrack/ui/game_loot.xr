@@ -29,11 +29,11 @@ component LootRoller inherits Rectangle {
 
     random := GameRandom { stream <- root.stream; }
 
-    callback reset(seed: int) => { random.reset(seed); }
-    pure function snapshot() -> int { random.snapshot() }
-    callback restore(state: int) -> bool => { random.restore(state) }
+    public function reset(seed: int) { random.reset(seed); }
+    public pure function snapshot() -> int { random.snapshot() }
+    public function restore(state: int) -> bool { random.restore(state) }
 
-    pure function valid(outcome: LootOutcome) -> bool {
+    private pure function valid(outcome: LootOutcome) -> bool {
         match outcome {
             Nothing => true,
             Item(id, minimum, maximum) => id != "" && minimum > 0 && maximum >= minimum
@@ -41,7 +41,7 @@ component LootRoller inherits Rectangle {
         }
     }
 
-    callback prepare() => {
+    private function prepare() {
         root.pool = [];
         root.weight = 0;
         root.result = LootResult::Rolled;
@@ -58,7 +58,7 @@ component LootRoller inherits Rectangle {
         if root.weight == 0 { root.result = LootResult::InvalidTable; }
     }
 
-    callback receive(id: string, count: int) => {
+    private function receive(id: string, count: int) {
         let row = Model.index-of(root.rewards, "id", id);
         let prior = Model.at(root.rewards, row, root.missing-stack);
         if count > 9223372036854775807 - prior.count {
@@ -70,7 +70,7 @@ component LootRoller inherits Rectangle {
         }
     }
 
-    callback draw(without: bool) => {
+    private function draw(without: bool) {
         root.remainder = random.index(root.weight);
         root.selected = -1;
         for entry[index] in root.pool {
@@ -94,7 +94,7 @@ component LootRoller inherits Rectangle {
         }
     }
 
-    callback roll(draws: int) -> LootRoll => {
+    public function roll(draws: int) -> LootRoll {
         let without = root.mode == LootDrawMode::WithoutReplacement;
         root.rewards = [];
         root.empty = 0;
@@ -130,10 +130,10 @@ export component GameLootTable inherits Rectangle {
 
     roller := LootRoller { entries <- root.entries; mode <- root.mode; stream <- root.stream; }
 
-    callback reset(seed: int) => { roller.reset(seed); }
-    pure function snapshot() -> int { roller.snapshot() }
-    callback restore(state: int) -> bool => { roller.restore(state) }
-    callback roll(draws: int) -> LootRoll => { roller.roll(draws) }
+    public function reset(seed: int) { roller.reset(seed); }
+    public pure function snapshot() -> int { roller.snapshot() }
+    public function restore(state: int) -> bool { roller.restore(state) }
+    public function roll(draws: int) -> LootRoll { roller.roll(draws) }
 }
 
 component LootPickupController inherits Rectangle {
@@ -150,9 +150,9 @@ component LootPickupController inherits Rectangle {
     visible: false;
 
     callback receive(rewards: [InventoryStack]) -> InventoryResult => { InventoryResult::Invalid }
-    callback claimed(ticket: int, rewards: [InventoryStack]);
+    signal claimed(ticket: int, rewards: [InventoryStack]);
 
-    callback publish(rewards: [InventoryStack]) -> int => {
+    public function publish(rewards: [InventoryStack]) -> int {
         let ready = !root.busy && !root.available && root.sequence < 9223372036854775807;
         if ready {
             root.valid = !Model.is-empty(rewards);
@@ -171,14 +171,14 @@ component LootPickupController inherits Rectangle {
         ready && root.valid ? root.ticket : 0
     }
 
-    callback complete(ticket: int) -> LootClaim => {
+    private function complete(ticket: int) -> LootClaim {
         root.busy = true;
         let payload = root.pending;
         let result = root.receive(payload);
         if result == InventoryResult::Applied {
             root.pending = [];
             root.ticket = 0;
-            root.claimed(ticket, payload);
+            root.claimed.emit(ticket, payload);
         }
         root.busy = false;
         match result {
@@ -188,12 +188,12 @@ component LootPickupController inherits Rectangle {
         }
     }
 
-    callback claim(ticket: int) -> LootClaim => {
+    public function claim(ticket: int) -> LootClaim {
         root.busy ? LootClaim::Busy : !root.available || ticket != root.ticket
             ? LootClaim::Stale : root.complete(ticket)
     }
 
-    callback clear() => {
+    public function clear() {
         if !root.busy {
             root.pending = [];
             root.ticket = 0;
@@ -210,12 +210,12 @@ export component GameLootPickup inherits Rectangle {
 
     pickup := LootPickupController {
         receive(rewards) => { root.receive(rewards) }
-        claimed(ticket, rewards) => { root.claimed(ticket, rewards); }
+        claimed(ticket, rewards) => { root.claimed.emit(ticket, rewards); }
     }
 
     callback receive(rewards: [InventoryStack]) -> InventoryResult => { InventoryResult::Invalid }
-    callback claimed(ticket: int, rewards: [InventoryStack]);
-    callback publish(rewards: [InventoryStack]) -> int => { pickup.publish(rewards) }
-    callback claim(ticket: int) -> LootClaim => { pickup.claim(ticket) }
-    callback clear() => { pickup.clear(); }
+    signal claimed(ticket: int, rewards: [InventoryStack]);
+    public function publish(rewards: [InventoryStack]) -> int { pickup.publish(rewards) }
+    public function claim(ticket: int) -> LootClaim { pickup.claim(ticket) }
+    public function clear() { pickup.clear(); }
 }

@@ -33,7 +33,7 @@ export component CheckpointProbe3D inherits Window {
         }
     }
 
-    callback setup() -> bool => {
+    public function setup() -> bool {
         root.character = Physics3D.add-character(root.world, root.bay, 0.28, 0.84);
         root.input-fields = [
             CheckpointField { key: "fuse", value: CheckpointValue::Flag(root.has-fuse) },
@@ -50,21 +50,21 @@ export component CheckpointProbe3D inherits Window {
         })
     }
 
-    callback corrupt-input-and-copy() => {
+    public function corrupt-input-and-copy() {
         Model.clear(root.input-fields);
         let copy = checkpoint.snapshot();
         root.copied-fields = copy.fields;
         Model.clear(root.copied-fields);
     }
 
-    callback leave() => {
+    public function leave() {
         root.attempts += 1;
         root.has-fuse = false;
         root.charges = 0;
         Physics3D.teleport-character(root.world, root.character, Point3D.new(4, 0.72, 3));
     }
 
-    callback capture-duplicate() -> bool => {
+    public function capture-duplicate() -> bool {
         checkpoint.capture(CheckpointSnapshot {
             id: "invalid", spawn: CheckpointSpawn::At3D(root.bay),
             fields: [
@@ -74,22 +74,22 @@ export component CheckpointProbe3D inherits Window {
         })
     }
 
-    callback capture-bad-number(value: float) -> bool => {
+    public function capture-bad-number(value: float) -> bool {
         checkpoint.capture(CheckpointSnapshot {
             id: "invalid", spawn: CheckpointSpawn::At3D(root.bay),
             fields: [CheckpointField { key: "charge", value: CheckpointValue::Number(value) }],
         })
     }
 
-    callback capture-unset() -> bool => {
+    public function capture-unset() -> bool {
         checkpoint.capture(CheckpointSnapshot {
             id: "invalid", spawn: CheckpointSpawn::Unset, fields: [],
         })
     }
 
-    callback restore() -> bool => { checkpoint.restore() }
-    callback clear() => { checkpoint.clear(); }
-    callback save-state() -> [string] => { checkpoint.save-state() }
-    callback can-load-state(state: [string]) -> bool => { checkpoint.can-load-state(state) }
-    callback load-state(state: [string]) -> bool => { checkpoint.load-state(state) }
+    public function restore() -> bool { checkpoint.restore() }
+    public function clear() { checkpoint.clear(); }
+    public function save-state() -> [string] { checkpoint.save-state() }
+    public function can-load-state(state: [string]) -> bool { checkpoint.can-load-state(state) }
+    public function load-state(state: [string]) -> bool { checkpoint.load-state(state) }
 }

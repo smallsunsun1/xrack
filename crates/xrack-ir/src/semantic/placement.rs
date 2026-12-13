@@ -304,8 +304,32 @@ pub(super) fn inherit<'a>(
                 }
                 result.members.retain(|member| !matches!(member, Member::Binding(existing) if existing.name == binding.name));
             }
-            Member::Handler(handler) if handlers.insert(&handler.name) => {
-                result.members.retain(|member| !matches!(member, Member::Handler(existing) if existing.name == handler.name));
+            Member::Handler(handler)
+                if handler.signal_source.is_none() && handlers.insert(&handler.name) =>
+            {
+                let inherited = result.members.iter().find_map(|m| match m {
+                    Member::Callback(cb) if cb.name == handler.name => Some(cb),
+                    _ => None,
+                });
+                if inherited.is_some_and(|cb| cb.method)
+                    && !component
+                        .members
+                        .iter()
+                        .any(|m| matches!(m, Member::Callback(cb) if cb.name == handler.name))
+                {
+                    return fail(
+                        handler.span,
+                        "an inherited function has a fixed implementation",
+                    );
+                }
+                // Overrides replace callback bodies. Signal listeners accumulate,
+                // including an independent listener on a same-named child event.
+                if !inherited.is_some_and(|cb| cb.signal) {
+                    result.members.retain(|member| {
+                        !matches!(member, Member::Handler(existing)
+                        if existing.signal_source.is_none() && existing.name == handler.name)
+                    });
+                }
             }
             Member::Animation(animation) => {
                 result.members.retain(|member| !matches!(member, Member::Animation(existing) if existing.property == animation.property));

@@ -51,13 +51,13 @@ export component ReactorCircuit inherits Window {
         }
     }
 
-    callback apply-effect(id: string) => {
+    public function apply-effect(id: string) {
         if vitality.alive && !root.evacuated { effects.apply(id); }
     }
 
-    callback cleanse() => { effects.remove("corrosion"); }
+    public function cleanse() { effects.remove("corrosion"); }
 
-    callback advance() => {
+    public function advance() {
         if vitality.alive && !root.evacuated {
             let speed = root.speed;
             effects.tick();
@@ -65,7 +65,7 @@ export component ReactorCircuit inherits Window {
         }
     }
 
-    callback reset() => {
+    public function reset() {
         root.automatic = false;
         effects.clear();
         vitality.respawn();

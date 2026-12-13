@@ -36,19 +36,19 @@ export component GameCameraSequence inherits Rectangle {
         tick: 0, pose: root.default-pose, curve: CameraSequenceCurve::Cut, cue: "",
     };
 
-    callback cue(name: string, tick: int);
-    callback ended(reason: CameraSequenceEnd);
+    signal cue(name: string, tick: int);
+    signal ended(reason: CameraSequenceEnd);
 
     visible: false;
 
-    pure function valid-pose(pose: CameraSequencePose) -> bool {
+    private pure function valid-pose(pose: CameraSequencePose) -> bool {
         Math.is-finite(pose.center.x / 1px) && Math.is-finite(pose.center.y / 1px)
             && Math.is-finite(pose.zoom) && pose.zoom > 0 && Math.is-finite(pose.rotation)
             && Math.is-finite(pose.position.x) && Math.is-finite(pose.position.y)
             && Math.is-finite(pose.position.z) && pose.field-of-view >= 1 && pose.field-of-view <= 179
     }
 
-    pure function blend(from: CameraSequenceKey, to: CameraSequenceKey, tick: int) -> CameraSequencePose {
+    public pure function blend(from: CameraSequenceKey, to: CameraSequenceKey, tick: int) -> CameraSequencePose {
         let phase = (1.0 * (tick - from.tick)) / (to.tick - from.tick);
         let t = to.curve == CameraSequenceCurve::Smooth ? phase * phase * (3 - 2 * phase) : phase;
         let a = from.pose;
@@ -67,8 +67,7 @@ export component GameCameraSequence inherits Rectangle {
         }
     }
 
-    callback start(keys: [CameraSequenceKey]) -> bool;
-    start(keys) => {
+    public function start(keys: [CameraSequenceKey]) -> bool {
         let count = Model.count(keys);
         let can-start = !root.active && count >= 2 && count <= 256;
         let first = Model.at(keys, 0, root.fallback);
@@ -94,28 +93,25 @@ export component GameCameraSequence inherits Rectangle {
             let run = root.generation;
             root.state = CameraSequenceState::Running;
             root.stepping = true;
-            if first.cue != "" { root.cue(first.cue, 0); }
+            if first.cue != "" { root.cue.emit(first.cue, 0); }
             if root.generation == run { root.stepping = false; }
         } else if can-start { root.staged = []; }
         accepted
     }
 
-    callback pause() -> bool;
-    pause => {
+    public function pause() -> bool {
         let accepted = root.active && !root.paused && root.tick < root.duration;
         if accepted { root.state = CameraSequenceState::Paused; }
         accepted
     }
 
-    callback resume() -> bool;
-    resume => {
+    public function resume() -> bool {
         let accepted = root.active && root.paused;
         if accepted { root.state = CameraSequenceState::Running; }
         accepted
     }
 
-    callback advance(ticks: int);
-    advance(ticks) => {
+    public function advance(ticks: int) {
         if root.active && !root.paused && !root.stepping && ticks > 0 {
             let run = root.generation;
             let target = root.tick + Math.min(ticks, root.duration - root.tick);
@@ -130,7 +126,7 @@ export component GameCameraSequence inherits Rectangle {
                         let key = Model.at(root.track, index, root.fallback);
                         if key.tick <= target {
                             root.current = CameraSequenceSample { index: index, tick: key.tick, pose: key.pose };
-                            if key.cue != "" { root.cue(key.cue, key.tick); }
+                            if key.cue != "" { root.cue.emit(key.cue, key.tick); }
                         }
                     }
                 }
@@ -140,7 +136,7 @@ export component GameCameraSequence inherits Rectangle {
                 if root.active && !root.paused {
                     if target == root.duration {
                         root.state = CameraSequenceState::Idle;
-                        root.ended(CameraSequenceEnd::Completed);
+                        root.ended.emit(CameraSequenceEnd::Completed);
                     }
                     else {
                         let left = Model.at(root.track, root.key-index, root.fallback);
@@ -152,25 +148,23 @@ export component GameCameraSequence inherits Rectangle {
         }
     }
 
-    callback skip() -> bool;
-    skip => {
+    public function skip() -> bool {
         let accepted = root.active;
         if accepted {
             let index = Model.count(root.track) - 1;
             let last = Model.at(root.track, index, root.fallback);
             root.current = CameraSequenceSample { index: index, tick: last.tick, pose: last.pose };
             root.state = CameraSequenceState::Idle;
-            root.ended(CameraSequenceEnd::Skipped);
+            root.ended.emit(CameraSequenceEnd::Skipped);
         }
         accepted
     }
 
-    callback cancel() -> bool;
-    cancel => {
+    public function cancel() -> bool {
         let accepted = root.active;
         if accepted {
             root.state = CameraSequenceState::Idle;
-            root.ended(CameraSequenceEnd::Cancelled);
+            root.ended.emit(CameraSequenceEnd::Cancelled);
         }
         accepted
     }

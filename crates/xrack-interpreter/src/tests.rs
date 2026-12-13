@@ -20,6 +20,66 @@ fn enum_inspection_hides_only_numeric_module_prefixes() {
 }
 
 #[test]
+fn reloading_keeps_committed_stack_routes_without_replaying_page_callbacks() {
+    use xrack_runtime::StackNavigation;
+    let source = r#"
+        export component App inherits Window {
+            in-out property <int> visits: 0;
+            in-out property <string> draft: "";
+            out property <string> active-page <- nav.current-page;
+            nav := StackView {
+                initial-page: "home";
+                home := StackPage {}
+                entry := StackPage {
+                    activated => { root.visits += 1; }
+                    LineEdit { text <-> root.draft; }
+                }
+            }
+        }
+    "#;
+    let program = |source: &str| load_mlir(&compile(source).to_mlir()).unwrap();
+    let ui = ReloadableInstance::new(program(source).create("App").unwrap());
+    let mut old = ui.current();
+    assert!(
+        old.navigate_stack("nav", StackNavigation::Push("entry"))
+            .unwrap()
+    );
+    old.set("draft", Value::String("unfinished".into()))
+        .unwrap();
+    let revision = old.stack_snapshot("nav").unwrap().revision();
+    ui.reload(&program(source)).unwrap();
+    let next = ui.current();
+    let stack = next.stack_snapshot("nav").unwrap();
+    assert_ne!(stack.revision(), revision);
+    assert_eq!(stack.current(), Some("entry"));
+    assert_eq!(stack.depth(), 2);
+    assert_eq!(next.get("visits").unwrap(), Value::Int(1));
+    assert_eq!(
+        next.get("draft").unwrap(),
+        Value::String("unfinished".into())
+    );
+    assert!(old.navigate_stack("nav", StackNavigation::Pop).unwrap());
+    assert_eq!(
+        next.get("active-page").unwrap(),
+        Value::String("entry".into())
+    );
+
+    // Removed pages cannot leave a dangling route. An untouched default remains a binding.
+    ui.reload(&program(&source.replace("entry :=", "another :=")))
+        .unwrap();
+    assert_eq!(
+        ui.current().stack_snapshot("nav").unwrap().current(),
+        Some("home")
+    );
+    ui.reload(&program(&source.replace("\"home\"", "\"entry\"")))
+        .unwrap();
+    assert_eq!(
+        ui.current().stack_snapshot("nav").unwrap().current(),
+        Some("entry")
+    );
+}
+
+#[test]
 fn reload_keeps_in_flight_host_state_and_does_not_restart_named_one_shot() {
     use std::time::{Duration, Instant};
     use xrack_runtime::{TimerQueue, VecModel};

@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.WindowCompat
 import dev.xrack.platform.XRackSdk
+import dev.xrack.platform.XRackStateStore
+import dev.xrack.platform.XRackStateWriteOutcome
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackVoiceCapture
 import dev.xrack.platform.XRackVoiceFrame
@@ -78,6 +80,7 @@ class MainActivity : Activity() {
                 rack = view
                 view.open(module, "Consumer")
                 view.setInt("count", state?.getLong(COUNT, 10L) ?: 10L)
+                if (intent.getBooleanExtra("xrack-test-writer", false)) checkStateWriter(view)
                 content.addView(view, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                 ))
@@ -90,6 +93,25 @@ class MainActivity : Activity() {
                 rack = null
                 status.text = failure.message ?: "Could not open the XRack UI"
             }
+        }
+    }
+
+    // Exercise both inline and worker-thread JNI callbacks after R8 shrinking.
+    private suspend fun checkStateWriter(view: XRackSurfaceView) {
+        val store = XRackStateStore(this)
+        val key = "verification/r8-counter"
+        store.writer(key, intervalMillis = 60_000).use { writer ->
+            val replaced = writer.stage(null)
+            val snapshot = view.saveState("count")
+            val saved = writer.stage(snapshot)
+            writer.requestFlush()
+            check(replaced.await() == XRackStateWriteOutcome.SUPERSEDED)
+            check(saved.await() == XRackStateWriteOutcome.APPLIED)
+            check(store.load(key)?.contentEquals(snapshot) == true)
+            val removal = writer.stage(null)
+            writer.requestFlush()
+            check(removal.await() == XRackStateWriteOutcome.APPLIED)
+            check(store.load(key) == null)
         }
     }
 

@@ -35,16 +35,16 @@ export component ShadowRelay inherits Window {
         NavigationPoint3D { position: Point3D.new(4.2, 0.52, 0) },
     ];
 
-    pure function floor-point(index: int) -> NavigationPoint3D {
+    public pure function floor-point(index: int) -> NavigationPoint3D {
         let row = Model.at(root.nodes, index, root.empty);
         NavigationPoint3D { position: Point3D.new(row.position.x, 0.03, row.position.z) }
     }
 
-    pure function link(first: int, second: int, enabled: bool) -> NavigationLink3D {
+    public pure function link(first: int, second: int, enabled: bool) -> NavigationLink3D {
         NavigationLink3D { from-node: first, to-node: second, enabled: enabled, two-way: false, penalty: 0 }
     }
 
-    callback reset() => {
+    public function reset() {
         guide.destination = -1;
         guide.place(0);
         observer.reset();
@@ -53,7 +53,7 @@ export component ShadowRelay inherits Window {
         clock.restart();
     }
 
-    callback dispatch(covered: bool) => {
+    public function dispatch(covered: bool) {
         root.reset();
         if root.cover == 0 {
             root.cover = Physics3D.add-box(root.world, root.cover-center, root.cover-size, 0, 0.4, 0);
@@ -63,7 +63,7 @@ export component ShadowRelay inherits Window {
         root.round = RelayRound::Crossing;
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.running {
             guide.step(seconds);
             observer.step(seconds);

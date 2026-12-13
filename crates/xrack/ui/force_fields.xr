@@ -28,7 +28,7 @@ export component ForceFields3D inherits Rectangle {
     in property <physicsworld3d> world;
     visible: false;
 
-    callback configure(fields: [ForceField3D]) -> bool => {
+    public function configure(fields: [ForceField3D]) -> bool {
         Physics3D.set-force-fields(root.world, fields)
     }
 }
@@ -38,7 +38,7 @@ export component ForceFields2D inherits Rectangle {
     private property <[ForceField3D]> spatial;
     visible: false;
 
-    callback configure(fields: [ForceField2D]) -> bool => {
+    public function configure(fields: [ForceField2D]) -> bool {
         let within-limit = Model.count(fields) <= 64;
         if within-limit {
             root.spatial = [];

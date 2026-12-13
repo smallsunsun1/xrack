@@ -95,7 +95,7 @@ impl WindowSession {
         typography: Option<Rc<()>>,
         mut resolve: impl FnMut(Rc<Node>, Size, Option<LayoutNode>) -> (Rc<Node>, LayoutNode),
     ) -> PreparedFrame {
-        self.prepare(scene, input, typography, |base, viewport, previous| {
+        let mut prepared = self.prepare(scene, input, typography, |base, viewport, previous| {
             let frame = resolve(base.clone(), viewport, previous);
             // A row edit can cancel a range without invalidating the base scene.
             // Retry once from that base. Structural edits need a fresh render
@@ -105,7 +105,9 @@ impl WindowSession {
                 return resolve(base, viewport, None);
             }
             frame
-        })
+        });
+        prepared.source_generation = component.source_generation();
+        prepared
     }
 
     #[expect(

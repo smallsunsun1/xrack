@@ -20,7 +20,7 @@ export component PlanarCrowdPlanner inherits Rectangle {
 
     callback clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool;
 
-    pure function valid-actor(actor: PlanarCrowdActor) -> bool {
+    public pure function valid-actor(actor: PlanarCrowdActor) -> bool {
         let position = actor.position;
         let speed = actor.preferred;
         actor.id != "" && Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
@@ -28,7 +28,7 @@ export component PlanarCrowdPlanner inherits Rectangle {
             && Math.is-finite(actor.segment-height + 2 * actor.radius)
     }
 
-    pure function turn(velocity: vector3d, angle: float) -> vector3d {
+    public pure function turn(velocity: vector3d, angle: float) -> vector3d {
         let theta = Math.to-radians(angle);
         let cosine = Math.cos(theta);
         let sine = Math.sin(theta);
@@ -36,7 +36,7 @@ export component PlanarCrowdPlanner inherits Rectangle {
             velocity.x * sine + velocity.z * cosine)
     }
 
-    pure function separated(actor: PlanarCrowdActor, velocity: vector3d, peer: PlanarCrowdActor,
+    public pure function separated(actor: PlanarCrowdActor, velocity: vector3d, peer: PlanarCrowdActor,
         peer-velocity: vector3d, seconds: float) -> bool {
         let first = actor.position;
         let second = peer.position;
@@ -54,8 +54,8 @@ export component PlanarCrowdPlanner inherits Rectangle {
             || Math.is-finite(relative-speed) && Math.hypot(x + vx * closest-time, z + vz * closest-time) >= limit * 0.999999999999
     }
 
-    callback test-course(actors: [PlanarCrowdActor], actor: PlanarCrowdActor, index: int,
-        candidate: vector3d, seconds: float, predict: bool) => {
+    public function test-course(actors: [PlanarCrowdActor], actor: PlanarCrowdActor, index: int,
+        candidate: vector3d, seconds: float, predict: bool) {
         root.clear = true;
         for peer[row] in actors {
             if root.clear && row != index {
@@ -72,7 +72,7 @@ export component PlanarCrowdPlanner inherits Rectangle {
         }
     }
 
-    callback plan(actors: [PlanarCrowdActor], seconds: float) -> [PlanarCrowdMove] => {
+    public function plan(actors: [PlanarCrowdActor], seconds: float) -> [PlanarCrowdMove] {
         root.moves = [];
         root.valid = seconds > 0 && Math.is-finite(seconds) && Model.count(actors) <= 64
             && root.margin >= 0 && Math.is-finite(root.margin) && root.lookahead >= 0 && Math.is-finite(root.lookahead);

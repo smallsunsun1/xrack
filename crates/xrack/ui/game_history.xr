@@ -23,7 +23,7 @@ export component GameStateHistory inherits Rectangle {
 
     callback apply(state: CheckpointSnapshot) -> bool => { false }
 
-    callback copy(state: CheckpointSnapshot) -> CheckpointSnapshot => {
+    public function copy(state: CheckpointSnapshot) -> CheckpointSnapshot {
         root.fields = [];
         for field in state.fields { Model.append(root.fields, field); }
         let saved = CheckpointSnapshot { fields: root.fields, ..state };
@@ -31,7 +31,7 @@ export component GameStateHistory inherits Rectangle {
         saved
     }
 
-    callback begin(state: CheckpointSnapshot, label: string) -> bool => {
+    public function begin(state: CheckpointSnapshot, label: string) -> bool {
         let ready = !root.restoring && codec.accepts(state, false);
         if ready {
             let entry = GameHistoryEntry { label: label, state: root.copy(state) };
@@ -41,7 +41,7 @@ export component GameStateHistory inherits Rectangle {
         ready
     }
 
-    callback record(state: CheckpointSnapshot, label: string) -> bool => {
+    public function record(state: CheckpointSnapshot, label: string) -> bool {
         let ready = !root.restoring && root.index >= 0 && codec.accepts(state, false);
         if ready {
             let entry = GameHistoryEntry { label: label, state: root.copy(state) };
@@ -56,7 +56,7 @@ export component GameStateHistory inherits Rectangle {
         ready
     }
 
-    callback seek(index: int) -> bool => {
+    public function seek(index: int) -> bool {
         let ready = !root.restoring && index >= 0 && index < root.count && index != root.index;
         let target = Model.at(root.entries, ready ? index : -1, root.missing);
         if ready { root.restoring = true; }
@@ -66,10 +66,10 @@ export component GameStateHistory inherits Rectangle {
         applied
     }
 
-    callback undo() -> bool => { root.seek(root.index - 1) }
-    callback redo() -> bool => { root.can-redo && root.seek(root.index + 1) }
+    public function undo() -> bool { root.seek(root.index - 1) }
+    public function redo() -> bool { root.can-redo && root.seek(root.index + 1) }
 
-    callback clear() => {
+    public function clear() {
         if !root.restoring {
             root.entries = [];
             root.index = -1;
@@ -97,7 +97,7 @@ export component GameSaveHistory inherits Rectangle {
         apply(state) => { root.apply-entry(state) }
     }
 
-    callback entry(tokens: [string]) -> CheckpointSnapshot => {
+    public function entry(tokens: [string]) -> CheckpointSnapshot {
         for token[index] in tokens {
             Model.append(root.fields, CheckpointField { key: index + "", value: CheckpointValue::Text(token) });
         }
@@ -106,7 +106,7 @@ export component GameSaveHistory inherits Rectangle {
         saved
     }
 
-    callback apply-entry(state: CheckpointSnapshot) -> bool => {
+    private function apply-entry(state: CheckpointSnapshot) -> bool {
         for field in state.fields {
             let token = match field.value {
                 Text(value) => value, Missing => "", Flag(_) => "", Count(_) => "", Number(_) => "",
@@ -119,14 +119,14 @@ export component GameSaveHistory inherits Rectangle {
         root.apply(restored)
     }
 
-    callback begin(tokens: [string], label: string) -> bool => {
+    public function begin(tokens: [string], label: string) -> bool {
         !Model.is-empty(tokens) && history.begin(root.entry(tokens), label)
     }
-    callback record(tokens: [string], label: string) -> bool => {
+    public function record(tokens: [string], label: string) -> bool {
         !Model.is-empty(tokens) && history.record(root.entry(tokens), label)
     }
-    callback seek(index: int) -> bool => { history.seek(index) }
-    callback undo() -> bool => { history.undo() }
-    callback redo() -> bool => { history.redo() }
-    callback clear() => { history.clear(); }
+    public function seek(index: int) -> bool { history.seek(index) }
+    public function undo() -> bool { history.undo() }
+    public function redo() -> bool { history.redo() }
+    public function clear() { history.clear(); }
 }

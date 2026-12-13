@@ -38,8 +38,7 @@ export component MeshCollidersDemo inherits Window {
     out property <hit3d> surface <- Scene3D.ray-hit(root.terrain-only,
         Point3D.new(root.position.x, 6, root.position.z), Vector3D.new(0, -1, 0), 10);
 
-    callback launch(mode: int);
-    launch(mode) => {
+    public function launch(mode: int) {
         Physics3D.clear(root.world);
         root.mode = mode;
         root.terrain-body = Physics3D.add-body(root.world, root.origin, root.identity, [
@@ -61,8 +60,7 @@ export component MeshCollidersDemo inherits Window {
         root.running = false;
         root.ticks = 0;
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.projectile == 0 { root.launch(0); }
         if Physics3D.step(root.world) {
             root.ticks += 1;
@@ -74,7 +72,7 @@ export component MeshCollidersDemo inherits Window {
         triggered => { root.advance(); }
     }
 
-    pure function part(id: string, mesh: string, center: point3d, size: vector3d, angles: vector3d, tint: color) -> MeshColliderVisual {
+    public pure function part(id: string, mesh: string, center: point3d, size: vector3d, angles: vector3d, tint: color) -> MeshColliderVisual {
         MeshColliderVisual {
             id: id, mesh: mesh, x: center.x, y: center.y, z: center.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z,

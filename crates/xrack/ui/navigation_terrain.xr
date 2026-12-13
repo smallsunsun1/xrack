@@ -54,11 +54,11 @@ component TerrainPlanner3D inherits Rectangle {
         traversal-costs <- root.traversal-costs;
     }
 
-    pure function valid-position(point: point3d) -> bool {
+    private pure function valid-position(point: point3d) -> bool {
         Math.abs(point.x) <= 10000 && Math.abs(point.y) <= 10000 && Math.abs(point.z) <= 10000
     }
 
-    pure function check-grid(count: int) -> NavigationTerrainIssue {
+    private pure function check-grid(count: int) -> NavigationTerrainIssue {
         count > 4096 ? NavigationTerrainIssue::TooLarge
             : root.columns <= 0 || count == 0 || count % root.columns != 0 ? NavigationTerrainIssue::InvalidGrid
             : !Math.is-finite(root.cell-size) || root.cell-size < 0.001 || !root.valid-position(root.origin)
@@ -66,7 +66,7 @@ component TerrainPlanner3D inherits Rectangle {
             : NavigationTerrainIssue::Valid
     }
 
-    callback vertex(index: int, stride: int) => {
+    private function vertex(index: int, stride: int) {
         let sample = Model.at(root.heights, index, root.flat-height);
         let height = sample.offset;
         let position = Point3D.new(root.origin.x + (index % stride) * root.cell-size, root.origin.y + height,
@@ -76,14 +76,14 @@ component TerrainPlanner3D inherits Rectangle {
         else { Model.append(root.vertices, NavigationPoint3D { position: position }); }
     }
 
-    callback triangle(a: int, b: int, c: int) => {
+    private function triangle(a: int, b: int, c: int) {
         Model.append(root.triangles, NavigationTriangle3D { a: a, b: b, c: c, enabled: true });
         Model.append(root.indices, a);
         Model.append(root.indices, b);
         Model.append(root.indices, c);
     }
 
-    callback cell(tile: int, index: int, columns: int) => {
+    private function cell(tile: int, index: int, columns: int) {
         let stride = columns + 1;
         let nw = (index / columns) * stride + index % columns;
         let ne = nw + 1;
@@ -105,7 +105,7 @@ component TerrainPlanner3D inherits Rectangle {
         }
     }
 
-    callback bake() -> bool => {
+    public function bake() -> bool {
         let count = Model.count(root.tiles);
         let columns = root.columns;
         root.issue = root.check-grid(count);
@@ -144,22 +144,22 @@ component TerrainPlanner3D inherits Rectangle {
         root.issue == NavigationTerrainIssue::Valid
     }
 
-    pure function cell-at(index: int) -> NavigationTerrainCell3D {
+    public pure function cell-at(index: int) -> NavigationTerrainCell3D {
         Model.at(root.surface.cells, index, root.missing-cell)
     }
 
-    callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { mesh.locate(point, tolerance) }
+    public function locate(point: point3d, tolerance: float) -> NavigationLocation3D { mesh.locate(point, tolerance) }
 
-    callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { mesh.plan(from, to, tolerance) }
-    callback plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D => {
+    public function plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D { mesh.plan(from, to, tolerance) }
+    public function plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D {
         mesh.plan-avoiding(from, to, tolerance, avoiding)
     }
 
-    callback plan-cells(from: int, to: int) -> NavigationRoute3D => {
+    public function plan-cells(from: int, to: int) -> NavigationRoute3D {
         root.plan-cells-avoiding(from, to, root.no-exclusions)
     }
 
-    callback plan-cells-avoiding(from: int, to: int, avoiding: [string]) -> NavigationRoute3D => {
+    public function plan-cells-avoiding(from: int, to: int, avoiding: [string]) -> NavigationRoute3D {
         let start = root.cell-at(from);
         let goal = root.cell-at(to);
         !start.hole && !goal.hole ? mesh.plan-avoiding(start.center, goal.center, 0.0000001, avoiding) : root.no-route
@@ -203,15 +203,15 @@ export component NavigationTerrain3D inherits Rectangle {
         traversal-costs <- root.traversal-costs;
     }
 
-    callback bake() -> bool => { planner.bake() }
-    pure function cell-at(index: int) -> NavigationTerrainCell3D { planner.cell-at(index) }
-    callback plan-cells(from: int, to: int) -> NavigationRoute3D => { planner.plan-cells(from, to) }
-    callback plan-cells-avoiding(from: int, to: int, avoiding: [string]) -> NavigationRoute3D => {
+    public function bake() -> bool { planner.bake() }
+    public pure function cell-at(index: int) -> NavigationTerrainCell3D { planner.cell-at(index) }
+    public function plan-cells(from: int, to: int) -> NavigationRoute3D { planner.plan-cells(from, to) }
+    public function plan-cells-avoiding(from: int, to: int, avoiding: [string]) -> NavigationRoute3D {
         planner.plan-cells-avoiding(from, to, avoiding)
     }
-    callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { planner.locate(point, tolerance) }
-    callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { planner.plan(from, to, tolerance) }
-    callback plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D => {
+    public function locate(point: point3d, tolerance: float) -> NavigationLocation3D { planner.locate(point, tolerance) }
+    public function plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D { planner.plan(from, to, tolerance) }
+    public function plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D {
         planner.plan-avoiding(from, to, tolerance, avoiding)
     }
 }

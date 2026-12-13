@@ -75,7 +75,7 @@ export component PulseRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(1); }
     }
 
-    callback reset() => {
+    public function reset() {
         root.running = false;
         planar.clear();
         Physics3D.clear(root.world);
@@ -93,18 +93,18 @@ export component PulseRelay inherits Window {
         root.body-3d = Physics3D.add-sphere(root.world, Point3D.new(-1.42, 0.4, 0), 0.12, 1, 0, 0);
     }
 
-    callback drive(speed: float) => {
+    public function drive(speed: float) {
         if root.body-2d == 0 || root.body-3d == 0 { root.reset(); }
         Physics3D.set-linear-velocity(planar.physics-world, root.body-2d, Vector3D.new(speed, 0, 0));
         Physics3D.set-linear-velocity(root.world, root.body-3d, Vector3D.new(speed, 0, 0));
         root.running = true;
     }
 
-    callback launch() => { root.reset(); root.drive(2.4); clock.restart(); }
-    callback hold() => { root.drive(0); }
-    callback reverse() => { root.drive(-2.4); }
+    public function launch() { root.reset(); root.drive(2.4); clock.restart(); }
+    public function hold() { root.drive(0); }
+    public function reverse() { root.drive(-2.4); }
 
-    callback place(inside: bool) => {
+    public function place(inside: bool) {
         if root.body-2d == 0 || root.body-3d == 0 { root.reset(); }
         let x = inside ? 0.0 : -1.42;
         let zero = Vector3D.new(0, 0, 0);
@@ -113,20 +113,20 @@ export component PulseRelay inherits Window {
         root.running = true;
     }
 
-    callback sample() -> bool => {
+    public function sample() -> bool {
         let planar-sampled = zone-2d.sample();
         let spatial-sampled = zone-3d.sample();
         planar-sampled && spatial-sampled
     }
 
-    callback skip(steps: int) => {
+    public function skip(steps: int) {
         for index in Math.clamp(steps, 0, 128) {
             planar.step();
             Physics3D.step(root.world);
         }
     }
 
-    callback advance(steps: int) => {
+    public function advance(steps: int) {
         if root.running {
             for index in Math.clamp(steps, 0, 128) {
                 root.skip(1);
@@ -226,7 +226,7 @@ export component TriggerZoneProbe inherits Window {
         }
     }
 
-    callback initialize() => {
+    public function initialize() {
         root.sensor = Physics3D.add-box-trigger(root.world, Point3D.new(0, 0, 0), Vector3D.new(2, 2, 2), root.zero);
         root.other-sensor = Physics3D.add-box-trigger(root.world, Point3D.new(0, 0, 0), Vector3D.new(2, 2, 2), root.zero);
         root.first = Physics3D.add-sphere(root.world, Point3D.new(-0.3, 0, 0), 0.1, 1, 0, 0);
@@ -234,16 +234,16 @@ export component TriggerZoneProbe inherits Window {
         root.targets = [TriggerZoneTarget { id: "first", body: root.first }, TriggerZoneTarget { id: "second", body: root.second }];
     }
 
-    callback replace(duplicate: bool) => {
+    public function replace(duplicate: bool) {
         root.targets = [
             TriggerZoneTarget { id: "first", body: root.second },
             TriggerZoneTarget { id: "second", body: duplicate ? root.second : root.first },
         ];
     }
 
-    callback switch-sensor() => { root.sensor = root.other-sensor; }
+    public function switch-sensor() { root.sensor = root.other-sensor; }
 
-    callback step() -> bool => {
+    public function step() -> bool {
         root.batch = "";
         Physics3D.step(root.world) && zone.sample()
     }

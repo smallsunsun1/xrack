@@ -1,7 +1,11 @@
-//! Literal state and event names belong to one GameStateMachine instance.
+//! Literal state and event names belong to one GameStateMachine or GameAnimationGraph.
 //! Dynamic models and computed strings are left to ordinary expression completion.
 use super::{Index, Role, Source, Token, VARIABLE, Value, imports, json, symbols};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn may_apply(text: &str) -> bool {
+    text.contains("state_machine.xr") || text.contains("animation_graph.xr")
+}
 
 struct Choices<'a> {
     literal: &'a Token<'a>,
@@ -12,7 +16,10 @@ struct Choices<'a> {
 fn aliases<'a>(tokens: &[&Token<'a>]) -> BTreeMap<&'a str, &'a str> {
     let mut names = BTreeMap::new();
     for clause in imports::named_imports(tokens) {
-        if clause.source.text.trim_matches('"').rsplit('/').next() != Some("state_machine.xr") {
+        if !matches!(
+            clause.source.text.trim_matches('"').rsplit('/').next(),
+            Some("state_machine.xr" | "animation_graph.xr")
+        ) {
             continue;
         }
         for item in clause.names.split(|token| token.text == ",") {
@@ -66,7 +73,8 @@ fn choices<'a>(tokens: &'a [Token<'a>], index: &Index<'_>, cursor: usize) -> Opt
     let (owner, usage) = match before {
         [.., field, colon] if colon.text == ":" && matches!(after, None | Some("," | "}")) => {
             match (kind(scope)?, field.text) {
-                ("GameState", "parent" | "initial") | ("GameTransition", "from" | "to") => {
+                ("GameState", "parent" | "initial")
+                | ("GameTransition" | "AnimationTransition", "from" | "to") => {
                     (index.scopes[scope].parent, field.text)
                 }
                 _ => return None,
@@ -82,22 +90,32 @@ fn choices<'a>(tokens: &'a [Token<'a>], index: &Index<'_>, cursor: usize) -> Opt
             if dot.text != "." {
                 return None;
             }
-            let usage = match (method.text, argument) {
-                ("start" | "ticks-in" | "active", 0) => "state",
-                ("send", 0) | ("send-if", 1) => "event",
-                _ => return None,
-            };
             let owner = match receiver.text {
                 "self" => index.element(scope)?,
                 name => index.named_element(scope, name)?,
+            };
+            let usage = match (kind(owner)?, method.text, argument) {
+                ("GameStateMachine", "start" | "ticks-in" | "active", 0)
+                | ("GameAnimationGraph", "start" | "named", 0) => "state",
+                ("GameStateMachine", "send", 0)
+                | ("GameStateMachine", "send-if", 1)
+                | ("GameAnimationGraph", "signal", 0) => "event",
+                _ => return None,
             };
             (owner, usage)
         }
         _ => return None,
     };
-    if kind(owner)? != "GameStateMachine" {
-        return None;
-    }
+    let (state, transition, trigger, variant) = match kind(owner)? {
+        "GameStateMachine" => ("GameState", "GameTransition", "StateTrigger", "Event"),
+        "GameAnimationGraph" => (
+            "AnimationState",
+            "AnimationTransition",
+            "AnimationTransitionOn",
+            "Signal",
+        ),
+        _ => return None,
+    };
     let direct_parent = if usage == "initial" {
         field(body(scope), "id")
     } else {
@@ -111,15 +129,15 @@ fn choices<'a>(tokens: &'a [Token<'a>], index: &Index<'_>, cursor: usize) -> Opt
         .filter(|(_, node)| node.parent == owner)
     {
         if usage == "event" {
-            if kind(id) != Some("GameTransition") {
+            if kind(id) != Some(transition) {
                 continue;
             }
             for part in body(id).windows(8) {
                 if part[0].text == "on"
                     && part[1].text == ":"
-                    && aliases.get(part[2].text) == Some(&"StateTrigger")
+                    && aliases.get(part[2].text) == Some(&trigger)
                     && part[3].text == "::"
-                    && part[4].text == "Event"
+                    && part[4].text == variant
                     && part[5].text == "("
                     && part[6].quoted()
                     && part[7].text == ")"
@@ -127,7 +145,7 @@ fn choices<'a>(tokens: &'a [Token<'a>], index: &Index<'_>, cursor: usize) -> Opt
                     declarations.push(part[6]);
                 }
             }
-        } else if kind(id) == Some("GameState") {
+        } else if kind(id) == Some(state) {
             if usage == "parent" && node.body >= index.scopes[scope].body {
                 continue;
             }
@@ -147,10 +165,11 @@ fn choices<'a>(tokens: &'a [Token<'a>], index: &Index<'_>, cursor: usize) -> Opt
     Some(Choices {
         literal,
         declarations,
-        detail: if usage == "event" {
-            "State machine event"
-        } else {
-            "Game state"
+        detail: match (state, usage) {
+            ("AnimationState", "event") => "Animation signal",
+            ("AnimationState", _) => "Animation state",
+            (_, "event") => "State machine event",
+            _ => "Game state",
         },
     })
 }
@@ -162,7 +181,7 @@ pub(super) fn complete(
     code: &[&Token<'_>],
     cursor: usize,
 ) -> Option<Vec<Value>> {
-    if !text.contains("state_machine.xr") || !tokens.iter().any(|t| t.blocks_completion(cursor)) {
+    if !may_apply(text) || !tokens.iter().any(|t| t.blocks_completion(cursor)) {
         return None;
     }
     let values = choices(tokens, &Index::new(code, text.len()), cursor)?;

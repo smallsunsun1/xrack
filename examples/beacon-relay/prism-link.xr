@@ -57,30 +57,30 @@ export component PrismLink inherits Window {
     }
     archive := GameSpawnSaveCodec {}
 
-    pure function tint(kind: string) -> color {
+    public pure function tint(kind: string) -> color {
         kind == "arc" ? #4de7d2 : kind == "sun" ? #ffbf56 : #b699ff
     }
-    pure function color-for(handle: GameSpawnHandle) -> color {
+    public pure function color-for(handle: GameSpawnHandle) -> color {
         let item = pool.get(handle);
         root.tint(item.kind)
     }
-    pure function kind-at(cell: int, stage: int) -> string {
+    public pure function kind-at(cell: int, stage: int) -> string {
         let pattern = stage == 1 ? [0, 1, 2, 1, 2, 0] : stage == 2 ? [2, 1, 2, 0, 0, 1] : [1, 0, 2, 2, 1, 0];
         let index = Model.at(pattern, cell, -1);
         index == 0 ? "arc" : index == 1 ? "sun" : index == 2 ? "nova" : ""
     }
-    pure function pose(cell: int) -> GameSpawnPose {
+    public pure function pose(cell: int) -> GameSpawnPose {
         GameSpawnPose {
             center: Point2D.new(48px + (cell % 3) * 84px, 44px + (cell / 3) * 78px),
             position: Point3D.new((cell % 3 - 1) * 2, 0, (cell / 3) * 2 - 1),
             orientation: Quaternion3D.identity(),
         }
     }
-    pure function marked(item: GameSpawnSlot) -> bool {
+    public pure function marked(item: GameSpawnSlot) -> bool {
         item.active && pool.is-queued(GameSpawnHandle { slot: item.slot, ticket: item.ticket })
     }
 
-    callback populate() => {
+    public function populate() {
         for cell in 6 {
             Model.append(root.wave, GameSpawnRequest {
                 kind: root.kind-at(cell, root.stage), pose: root.pose(cell), lifetime: 0,
@@ -90,7 +90,7 @@ export component PrismLink inherits Window {
         root.wave = [];
     }
 
-    callback reset() => {
+    public function reset() {
         pool.restore(root.blank);
         pool.reserve(6);
         root.mismatch = false;
@@ -101,9 +101,9 @@ export component PrismLink inherits Window {
         clock.restart();
     }
 
-    callback select(slot: int) => { root.select-piece(pool.handle-at(slot)); }
+    public function select(slot: int) { root.select-piece(pool.handle-at(slot)); }
 
-    callback select-piece(handle: GameSpawnHandle) => {
+    public function select-piece(handle: GameSpawnHandle) {
         let item = pool.get(handle);
         if item.active && !root.linking {
             root.mismatch = false;
@@ -118,7 +118,7 @@ export component PrismLink inherits Window {
         }
     }
 
-    callback advance() => {
+    public function advance() {
         if !root.ready { root.reset(); }
         else if root.linking {
             pool.advance(1);
@@ -137,13 +137,13 @@ export component PrismLink inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         let selected = root.queued > 0 ? root.selected.slot : -1;
         archive.encode("prism-link/1", pool.snapshot(), selected, [])
     }
 
     // Slot order depends on prior choices. Validate the board by location.
-    callback valid-board(state: GameSpawnSnapshot, selected: int) -> bool => {
+    public function valid-board(state: GameSpawnSnapshot, selected: int) -> bool {
         let count = Model.count(state.queued);
         let phase = state.tick / 36 + 1;
         let remaining = state.tick == 108 ? 0 : 6 - state.tick % 36 / 12 * 2;
@@ -180,9 +180,9 @@ export component PrismLink inherits Window {
         root.valid
     }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let saved = archive.decode("prism-link/1", tokens);
-        let ok = saved.valid && Model.is-empty(saved.worlds) && root.valid-board(saved.pool, saved.selected-slot)
+        let ok = saved.valid && Model.is-empty(saved.worlds) && Model.is-empty(saved.pool.parents) && root.valid-board(saved.pool, saved.selected-slot)
             && pool.restore(saved.pool);
         if ok {
             root.selected = pool.handle-at(saved.selected-slot);
@@ -193,7 +193,7 @@ export component PrismLink inherits Window {
         }
         ok
     }
-    callback pick-board(point: point2d) => {
+    public function pick-board(point: point2d) {
         let hit = Scene3D.plane-hit(board.screen-ray(point), Point3D.new(0, 0.46, 0), Vector3D.new(0, 1, 0));
         if hit.valid {
             for handle[index] in pool.instances {

@@ -155,10 +155,10 @@ void Document::index(Block &block, const AsmParserState &state,
     if (isa<RadioCheckedOp, NavigationActiveOp>(op))
       addUse(op, "value", owner(stringAttr(op, "value")));
 
-    if (isa<ReadOp, AssignOp, CallOp, InvokeOp>(op)) {
+    if (isa<ReadOp, AssignOp, CallOp, InvokeOp, EmitOp>(op)) {
       if (!op->getAttr("owner"))
         target = component;
-      bool callback = isa<CallOp, InvokeOp>(op);
+      bool callback = isa<CallOp, InvokeOp, EmitOp>(op);
       StringRef field = isa<ReadOp, CallOp>(op) ? "value" : "name";
       addUse(op, field,
              lookupName(callback ? callbacks : properties,

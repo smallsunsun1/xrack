@@ -560,6 +560,15 @@ static LogicalResult verifyCall(Operation *op, const Owners &owners,
   for (auto callback : target->getRegion(0).front().getOps<CallbackOp>()) {
     if (callback.getName() != name)
       continue;
+    if (callback->hasAttr("xr.signal") != isa<EmitOp>(op))
+      return op->emitOpError("signal and invocation kind disagree for ") << name;
+    if (isa<EmitOp>(op)) {
+      bool root = owner == "root" && target == op->getParentOfType<ComponentOp>().getOperation();
+      bool composed = isa<ElementOp>(target) && target->isAncestor(op) &&
+                      callback.getComposedBody().value_or("") == "true";
+      if (!root && !composed)
+        return op->emitOpError("only the declaring component can emit a signal");
+    }
     if (callback->hasAttr("xr.private") && isa<ComponentOp>(target) &&
         target != op->getParentOfType<ComponentOp>().getOperation())
       return op->emitOpError("private function called from another component: ") << name;
@@ -617,6 +626,8 @@ static Type callbackResult(CallbackOp callback) {
 static LogicalResult verifyCallbackSignature(CallbackOp callback, CallbackOp target) {
   if (!target)
     return callback.emitOpError("unknown callback target");
+  if (callback->hasAttr("xr.signal") != target->hasAttr("xr.signal"))
+    return callback.emitOpError("signals require signal handlers and cannot be aliased");
   if (callback.getPure() != target.getPure())
     return callback.emitOpError("callback purity must match its target");
   if (target->hasAttr("xr.method") || target->hasAttr("xr.private"))
@@ -757,7 +768,11 @@ LogicalResult verification::verifyReferences(ComponentOp component,
     }
     llvm::StringSet<> callbacks;
     for (auto callback : entry.getValue()->getRegion(0).front().getOps<CallbackOp>()) {
-      if (properties.count(callback.getName()) || !callbacks.insert(callback.getName()).second)
+      // An instance can subscribe more than once. The declaration itself
+      // must still be unique and every listener must match its target.
+      bool listener = isa<InstanceOp>(entry.getValue()) && callback->hasAttr("xr.signal");
+      if (properties.count(callback.getName()) ||
+          (!callbacks.insert(callback.getName()).second && !listener))
         return callback.emitOpError("duplicate or conflicting callback ") << callback.getName();
     }
   }
@@ -1553,7 +1568,9 @@ LogicalResult verification::verifyReferences(ComponentOp component,
       else
         result = verifyCall(op, owners, components, call.getOwner(),
                           call.getValue(), call.getResult().getType());
-    } else if (auto invoke = dyn_cast<InvokeOp>(op))
+    } else if (auto emit = dyn_cast<EmitOp>(op))
+      result = verifyCall(op, owners, components, emit.getOwner(), emit.getName(), {});
+    else if (auto invoke = dyn_cast<InvokeOp>(op))
       result = verifyCall(op, owners, components, invoke.getOwner(),
                           invoke.getName(), {});
     else if (auto navigation = dyn_cast<NavigateOp>(op)) {

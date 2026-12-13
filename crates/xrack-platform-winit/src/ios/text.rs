@@ -141,6 +141,11 @@ impl Mode {
         match key {
             ReturnKey::Next => return UIReturnKeyType::UIReturnKeyNext,
             ReturnKey::Done => return UIReturnKeyType::UIReturnKeyDone,
+            ReturnKey::Go => return UIReturnKeyType::UIReturnKeyGo,
+            ReturnKey::Send => return UIReturnKeyType::UIReturnKeySend,
+            ReturnKey::Search => return UIReturnKeyType::UIReturnKeySearch,
+            // UIKit has no Previous key. Expose the action on the accessory toolbar.
+            ReturnKey::Previous => return UIReturnKeyType::UIReturnKeyDefault,
             ReturnKey::Auto => {}
         }
         match self {
@@ -984,7 +989,7 @@ struct SubmitToolbar {
     previous: Retained<UIBarButtonItem>,
     following: Retained<UIBarButtonItem>,
     done: Retained<UIBarButtonItem>,
-    submit_next: Retained<UIBarButtonItem>,
+    submit: Retained<UIBarButtonItem>,
     space: Retained<UIBarButtonItem>,
     arrangement: Cell<Option<(bool, Option<ReturnKey>)>>,
 }
@@ -992,30 +997,49 @@ struct SubmitToolbar {
 impl SubmitToolbar {
     fn configure(&self, mode: Mode, keyboard: EditorKeyboard) -> bool {
         let show_navigation = keyboard.fields.is_some();
-        let submit = mode
-            .has_done_toolbar()
-            .then_some(if keyboard.return_key == ReturnKey::Next {
-                ReturnKey::Next
-            } else {
-                ReturnKey::Done
-            });
+        let submit = match keyboard.return_key {
+            ReturnKey::Previous => Some(ReturnKey::Previous),
+            ReturnKey::Auto if mode.has_done_toolbar() => Some(ReturnKey::Done),
+            key if mode.has_done_toolbar() => Some(key),
+            _ => None,
+        };
         let show = show_navigation || submit.is_some();
         let requested = show.then_some((show_navigation, submit));
         if self.arrangement.replace(requested) != requested && show {
             let mut items = Vec::new();
             if show_navigation {
-                items.push(&*self.previous);
+                if submit != Some(ReturnKey::Previous) {
+                    items.push(&*self.previous);
+                }
                 if submit != Some(ReturnKey::Next) {
                     items.push(&*self.following);
                 }
             }
             if let Some(submit) = submit {
                 items.push(&*self.space);
-                items.push(if submit == ReturnKey::Next {
-                    &*self.submit_next
+                let name = match submit {
+                    ReturnKey::Previous => Some("Previous"),
+                    ReturnKey::Next => Some("Next"),
+                    ReturnKey::Go => Some("Go"),
+                    ReturnKey::Send => Some("Send"),
+                    ReturnKey::Search => Some("Search"),
+                    ReturnKey::Done | ReturnKey::Auto => None,
+                };
+                if let Some(name) = name {
+                    // SAFETY: The bundle receives a valid key and UIKit copies the
+                    // localized title on the main thread before it is dropped.
+                    unsafe {
+                        let title = NSBundle::mainBundle().localizedStringForKey_value_table(
+                            &NSString::from_str(name),
+                            None,
+                            None,
+                        );
+                        self.submit.setTitle(Some(&title));
+                    }
+                    items.push(&*self.submit);
                 } else {
-                    &*self.done
-                });
+                    items.push(&*self.done);
+                }
             }
             // SAFETY: The toolbar and its items belong to the UIKit main thread.
             unsafe { self.view.setItems(Some(&NSArray::from_slice(&items))) };
@@ -1072,7 +1096,7 @@ fn submit_toolbar(mtm: MainThreadMarker, delegate: &TextDelegate) -> SubmitToolb
             previous: button("Previous field", sel!(previousField:)),
             following: button("Next field", sel!(nextField:)),
             done,
-            submit_next: button("Next", sel!(submitFromToolbar:)),
+            submit: button("Next", sel!(submitFromToolbar:)),
             space,
             arrangement: Cell::new(None),
         }

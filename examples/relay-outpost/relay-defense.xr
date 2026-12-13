@@ -1,5 +1,5 @@
 import { AttackPhase, AttackSpec, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
-import { EncounterActor, EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterWave, GameEncounter } from "../../crates/xrack/ui/encounter.xr";
+import { EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterWave, GameEncounter } from "../../crates/xrack/ui/encounter.xr";
 import { DamageMode, DamageOutcome, GameHealth, GameHealthPool, GameHealthState } from "../../crates/xrack/ui/health.xr";
 import { GameProjectiles, ProjectileLaunch, ProjectileTarget } from "../../crates/xrack/ui/projectiles.xr";
 import { GameTurrets, TurretPriority, TurretSpec, TurretTarget } from "../../crates/xrack/ui/turret.xr";
@@ -194,10 +194,6 @@ export component RelayDefense inherits Window {
             let row = Model.index-of(root.intruders, "id", actor.id);
             if row >= 0 { Model.remove(root.intruders, row); }
             armor.remove(actor.id);
-            if reason == EncounterRetirement::Defeated {
-                root.intercepts += 1;
-                root.credits += 1;
-            }
         }
         wave-cleared(wave, ticket) => {
             if root.running && encounter.phase == EncounterPhase::Completed { root.state = DefenseState::Won; }
@@ -210,40 +206,48 @@ export component RelayDefense inherits Window {
         }
     }
 
-    pure function route-position(progress: float) -> point3d {
+    // Retire the actor for every exit, but award credit only for a defeat.
+    on encounter.retired(actor, reason) => {
+        if reason == EncounterRetirement::Defeated {
+            root.intercepts += 1;
+            root.credits += 1;
+        }
+    }
+
+    public pure function route-position(progress: float) -> point3d {
         Scene3D.path-position(root.frozen-route, "road", progress, root.spawn)
     }
 
-    pure function radar-point(point: point3d) -> point2d {
+    public pure function radar-point(point: point3d) -> point2d {
         Point2D.new(179px + 48px * point.x, 114px + 48px * point.z)
     }
 
-    pure function radar-x(point: point3d) -> length { 179px + 48px * point.x }
-    pure function radar-y(point: point3d) -> length { 114px + 48px * point.z }
+    public pure function radar-x(point: point3d) -> length { 179px + 48px * point.x }
+    public pure function radar-y(point: point3d) -> length { 114px + 48px * point.z }
 
-    pure function route-before(index: int) -> point3d {
+    public pure function route-before(index: int) -> point3d {
         let point = Model.at(root.track, Math.max(0, index - 1), RoutePoint { position: root.spawn });
         point.position
     }
 
-    pure function enemy-color(kind: string, shield: int) -> color {
+    public pure function enemy-color(kind: string, shield: int) -> color {
         shield > 0 ? #e8bc79 : kind == "Carrier" ? #ca7461 : #d67f81
     }
 
-    pure function pad-radar(id: string) -> point2d {
+    public pure function pad-radar(id: string) -> point2d {
         let pad = Model.at(root.pads, Model.index-of(root.pads, "id", id), root.missing-pad);
         root.radar-point(Point3D.new(pad.x, 0, pad.z))
     }
 
-    pure function pad-view(id: string) -> point2d {
+    public pure function pad-view(id: string) -> point2d {
         let pad = Model.at(root.pads, Model.index-of(root.pads, "id", id), root.missing-pad);
         let projected = view.project(Point3D.new(pad.x, pad.y, pad.z));
         projected.point
     }
 
-    pure function tower-range(level: int) -> float { level == 2 ? 1.60 : 1.26 }
+    public pure function tower-range(level: int) -> float { level == 2 ? 1.60 : 1.26 }
 
-    callback build(id: string) -> bool => {
+    public function build(id: string) -> bool {
         let row = Model.index-of(root.pads, "id", id);
         let pad = Model.at(root.pads, row, root.missing-pad);
         let price = pad.level == 0 ? 3 : 2;
@@ -267,7 +271,7 @@ export component RelayDefense inherits Window {
         accepted
     }
 
-    callback damage(id: string, amount: int, mode: DamageMode, source: string) => {
+    public function damage(id: string, amount: int, mode: DamageMode, source: string) {
         let row = Model.index-of(root.intruders, "id", id);
         let enemy = Model.at(root.intruders, row, root.missing);
         if row >= 0 {
@@ -281,7 +285,7 @@ export component RelayDefense inherits Window {
         }
     }
 
-    callback reset-defense() => {
+    public function reset-defense() {
         root.credits = 8;
         root.selected-pad = "";
         defenses.clear();
@@ -290,7 +294,7 @@ export component RelayDefense inherits Window {
         }
     }
 
-    callback launch() -> bool => {
+    public function launch() -> bool {
         let scene = view.prepared-model();
         let length = Scene3D.path-length(scene, "road");
         let accepted = !root.running && length > 0 && encounter.start();
@@ -314,7 +318,7 @@ export component RelayDefense inherits Window {
         accepted
     }
 
-    callback fire(id: string) -> bool => {
+    public function fire(id: string) -> bool {
         let present = Model.index-of(root.intruders, "id", id) >= 0;
         let ticket = root.pulse-ready && present ? pulse.begin(AttackSpec {
             attacker: "relay", team: "defense", friendly-fire: false, damage: 1,
@@ -324,7 +328,7 @@ export component RelayDefense inherits Window {
         ticket > 0
     }
 
-    callback fire-radar(point: point2d) -> bool => {
+    public function fire-radar(point: point2d) -> bool {
         root.radar-hit = "";
         for pad in root.pads {
             let center = root.radar-point(Point3D.new(pad.x, 0, pad.z));
@@ -339,12 +343,12 @@ export component RelayDefense inherits Window {
         Model.index-of(root.pads, "id", root.radar-hit) >= 0 ? root.build(root.radar-hit) : root.fire(root.radar-hit)
     }
 
-    callback fire-view(point: point2d) -> bool => {
+    public function fire-view(point: point2d) -> bool {
         let hit = view.hit(point);
         hit.valid && (Model.index-of(root.pads, "id", hit.object-id) >= 0 ? root.build(hit.object-id) : root.fire(hit.object-id))
     }
 
-    callback sync-flight-markers() => {
+    public function sync-flight-markers() {
         let active = flight.projectiles;
         let previous = Model.filter(root.flight-markers, "id", "");
         for marker in previous {
@@ -364,7 +368,7 @@ export component RelayDefense inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.running && seconds >= 0 && Math.is-finite(seconds) {
             let wave = encounter.wave-index;
             root.shot-time = Math.max(0, root.shot-time - seconds);

@@ -310,6 +310,7 @@ impl DependencySources {
 
 #[derive(Default)]
 struct DependencyNode {
+    changes_only: bool,
     dirty: Cell<bool>,
     evaluating: Cell<bool>,
     sources: RefCell<DependencySources>,
@@ -429,8 +430,11 @@ impl DependencyNode {
 impl Drop for DependencyNode {
     fn drop(&mut self) {
         self.detach();
-        // Ending a temporary binding is not a write to an input used by a transaction.
-        self.invalidate_dependents();
+        // Weak property reads must notice disappearance. A copied scene input
+        // only watches for edits: releasing its temporary storage isn't an edit.
+        if !self.changes_only {
+            self.invalidate_dependents();
+        }
     }
 }
 
@@ -459,6 +463,16 @@ impl Drop for Evaluation<'_> {
 pub struct ChangeSignal(Rc<DependencyNode>);
 
 impl ChangeSignal {
+    pub(crate) fn changes_only() -> Self {
+        Self(Rc::new(DependencyNode {
+            changes_only: true,
+            dirty: Cell::new(false),
+            evaluating: Cell::new(false),
+            sources: RefCell::default(),
+            dependents: RefCell::default(),
+        }))
+    }
+
     pub(crate) fn is_tracking() -> bool {
         EVALUATING.with(|current| {
             let current = current.borrow();

@@ -10,3 +10,4 @@ pub(crate) mod observation;
 pub(crate) mod property;
 pub(crate) mod record;
 pub(crate) mod repeat;
+pub(crate) mod signal;

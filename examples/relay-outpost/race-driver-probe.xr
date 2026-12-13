@@ -30,15 +30,15 @@ export component RaceDriverProbe inherits Window {
         line-width: 2px; braking-deceleration: 3px; stop-radius: 0.15px;
     }
 
-    pure function point3(x: float, y: float, z: float) -> RaceDriverWaypoint3D {
+    public pure function point3(x: float, y: float, z: float) -> RaceDriverWaypoint3D {
         RaceDriverWaypoint3D { position: Point3D.new(x, y, z), speed: 6 }
     }
 
-    pure function point2(x: float, y: float) -> RaceDriverWaypoint2D {
+    public pure function point2(x: float, y: float) -> RaceDriverWaypoint2D {
         RaceDriverWaypoint2D { position: Point2D.new(x * 1px, y * 1px), speed: 6px }
     }
 
-    callback configure(looped: bool, broken: bool) -> bool => {
+    public function configure(looped: bool, broken: bool) -> bool {
         let middle = broken ? 0 : 10;
         let a = depth.configure([
             root.point3(0, 0, 0), root.point3(0, 2, middle),
@@ -50,9 +50,9 @@ export component RaceDriverProbe inherits Window {
         a && b
     }
 
-    callback reset(segment: int) -> bool => { depth.reset(segment) && flat.reset(segment) }
+    public function reset(segment: int) -> bool { depth.reset(segment) && flat.reset(segment) }
 
-    callback advance(x: float, z: float, fx: float, fz: float, speed: float) -> bool => {
+    public function advance(x: float, z: float, fx: float, fz: float, speed: float) -> bool {
         let a = depth.update(Point3D.new(x, 9, z), Vector3D.new(fx, 0, fz), speed);
         let b = flat.update(Point2D.new(x * 1px, z * 1px), Vector2D.new(fx * 1px, fz * 1px), speed * 1px);
         a && b

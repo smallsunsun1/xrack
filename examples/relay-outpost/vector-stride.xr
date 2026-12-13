@@ -55,7 +55,7 @@ export component VectorStride inherits Window {
     }
     pose := AnimationBlendPose3D { source <- root.rig; sample <- gait.sample; }
 
-    callback configure() -> bool => {
+    public function configure() -> bool {
         root.started = gait.configure([
             AnimationBlendPoint2D { x: 0, y: 0, clip: "Idle", cycle-seconds: 2 },
             AnimationBlendPoint2D { x: 0, y: 1, clip: "Forward", cycle-seconds: 0.8 },
@@ -70,18 +70,18 @@ export component VectorStride inherits Window {
         ]);
         root.started
     }
-    callback steer(horizontal: float, forward: float) -> bool => {
+    public function steer(horizontal: float, forward: float) -> bool {
         (root.started || root.configure()) && gait.advance(horizontal, forward, 0)
     }
-    callback advance(seconds: float) -> bool => {
+    public function advance(seconds: float) -> bool {
         (root.started || root.steer(0.25, 0.5)) && gait.advance(gait.axis-x, gait.axis-y, seconds)
     }
-    callback next-pose() => {
+    public function next-pose() {
         root.playing = false;
         if root.started || root.steer(0.25, 0.5) { root.advance(root.cycle / 8); }
     }
 
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         let empty: [string] = [];
         root.ready ? [
             "stride/1", Strings.format("{}", root.horizontal), Strings.format("{}", root.forward),
@@ -89,7 +89,7 @@ export component VectorStride inherits Window {
             root.playing ? "play" : "hold",
         ] : empty
     }
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let x = Strings.to-float(Model.at(tokens, 1, ""), 2);
         let y = Strings.to-float(Model.at(tokens, 2, ""), 2);
         let phase = Strings.to-float(Model.at(tokens, 3, ""), -1);

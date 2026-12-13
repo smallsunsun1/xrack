@@ -1,4 +1,4 @@
-import { CircuitBuild, CircuitNode, CircuitRule, CircuitSignal, GameCircuit }
+import { CircuitNode, CircuitRule, CircuitSignal, GameCircuit }
     from "../../crates/xrack/ui/game_circuit.xr";
 
 export component CircuitProbe inherits Rectangle {
@@ -25,7 +25,7 @@ export component CircuitProbe inherits Rectangle {
 
     circuit := GameCircuit {}
 
-    callback configure(mode: int) -> string => {
+    public function configure(mode: int) -> string {
         let build = if mode == 1 { circuit.configure([
             CircuitNode { id: "a", rule: CircuitRule::Not, inputs: ["b"] },
             CircuitNode { id: "b", rule: CircuitRule::Hold(3), inputs: ["a"] },
@@ -45,7 +45,7 @@ export component CircuitProbe inherits Rectangle {
             InvalidRule => "InvalidRule", InvalidLink => "InvalidLink", Cycle => "Cycle" }
     }
 
-    callback step(a: bool, b: bool, c: bool, reset: bool) -> bool => {
+    public function step(a: bool, b: bool, c: bool, reset: bool) -> bool {
         let batch = circuit.step([CircuitSignal { id: "a", active: a }, CircuitSignal { id: "b", active: b },
             CircuitSignal { id: "c", active: c }, CircuitSignal { id: "reset", active: reset }]);
         root.edges = "";
@@ -53,12 +53,12 @@ export component CircuitProbe inherits Rectangle {
         batch.accepted
     }
 
-    callback bad-input(kind: int) -> bool => {
+    public function bad-input(kind: int) -> bool {
         let batch = if kind == 0 { circuit.step([CircuitSignal { id: "latch", active: true }]) }
         else if kind == 1 { circuit.step([CircuitSignal { id: "missing", active: true }]) }
         else { circuit.step([CircuitSignal { id: "a", active: true }, CircuitSignal { id: "a", active: false }]) };
         batch.accepted
     }
 
-    callback clear-inputs() => { let empty: [CircuitSignal] = []; circuit.step(empty); }
+    public function clear-inputs() { let empty: [CircuitSignal] = []; circuit.step(empty); }
 }

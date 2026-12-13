@@ -8,6 +8,8 @@ export component AnimationGraphProbe inherits Window {
 
     out property <string> state <- graph.playback.state;
     out property <int> ticket <- graph.playback.ticket;
+    out property <int> state-index <- graph.state-index;
+    out property <int> transition-index <- graph.transition-index;
     out property <float> blend <- graph.playback.blend;
     out property <bool> completed <- graph.completed;
 
@@ -29,10 +31,10 @@ export component AnimationGraphProbe inherits Window {
         playable(state) => { state.id != "action" || !root.blocked }
     }
 
-    callback start(id: string) -> bool => { graph.start(id) }
-    callback signal(name: string) -> bool => { graph.signal(name) }
-    callback complete(ticket: int) -> bool => { graph.complete(ticket) }
-    callback stop() => { graph.stop(); }
+    public function start(id: string) -> bool { graph.start(id) }
+    public function signal(name: string) -> bool { graph.signal(name) }
+    public function complete(ticket: int) -> bool { graph.complete(ticket) }
+    public function stop() { graph.stop(); }
 }
 
 export component BlendMarkerProbe inherits Window {
@@ -59,14 +61,14 @@ export component BlendMarkerProbe inherits Window {
         }
     }
 
-    callback start() -> bool => {
+    public function start() -> bool {
         gait.configure([
             AnimationBlendPoint1D { threshold: 0, clip: "walk", cycle-seconds: 1 },
             AnimationBlendPoint1D { threshold: 1, clip: "run", cycle-seconds: 0.5 },
         ])
     }
 
-    callback advance(axis: float, seconds: float) -> bool => {
+    public function advance(axis: float, seconds: float) -> bool {
         root.delivered = "";
         root.count = 0;
         gait.advance(axis, seconds)
@@ -86,7 +88,7 @@ export component RootMotionProbe inherits Window {
         clip-name <- root.clip-name;
     }
 
-    pure callback sample(from: float, to: float) -> RootMotionSample3D => { motion.between(from, to) }
+    public pure function sample(from: float, to: float) -> RootMotionSample3D { motion.between(from, to) }
 }
 
 export component RootTurnProbe inherits Window {
@@ -95,7 +97,7 @@ export component RootTurnProbe inherits Window {
         clip-name: "Turn"; extract-yaw: true; looping: true;
     }
 
-    pure callback turn-sample(from: float, to: float) -> RootMotionSample3D => { turn.between(from, to) }
+    public pure function turn-sample(from: float, to: float) -> RootMotionSample3D { turn.between(from, to) }
 
     gait := AnimationBlendSpace1D {}
     blend := AnimationBlendRootMotion3D {
@@ -103,7 +105,7 @@ export component RootTurnProbe inherits Window {
         step <- gait.last-step; extract-yaw: true;
     }
 
-    callback one-blended-cycle() -> BlendedRootMotionSample3D => {
+    public function one-blended-cycle() -> BlendedRootMotionSample3D {
         gait.phase = 0;
         gait.configure([
             AnimationBlendPoint1D { threshold: 0, clip: "Walk", cycle-seconds: 1 },

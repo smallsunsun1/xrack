@@ -777,3 +777,110 @@ fn model_lookup_completes_with_a_literal_field_path() {
     let diagnostics = analysis::analyze(URI, source, None).diagnostics;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+#[test]
+fn signal_listeners_are_typed_and_emit_is_sender_only() {
+    let source = r#"struct Hit { amount: int }
+component Player inherits Object {
+    signal damaged(report: Hit);
+    callback adjust(value: int) -> int => { value }
+    public function hit() { root.damaged.emit(Hit { amount: 3 }); }
+}
+component Arena inherits Window {
+    out property <int> total;
+    player := Player {}
+    on player.damaged(hit) => { root.total += hit.amount; }
+}"#;
+    let result = analysis::analyze(URI, source, None);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    for (before, after, expected) in [
+        ("signal damaged(report: Hit);", "sign|", "signal"),
+        (
+            "root.damaged.emit(Hit { amount: 3 });",
+            "root.damaged.em|",
+            "emit",
+        ),
+        ("on player.damaged(hit)", "on player.dam|", "damaged"),
+        ("hit.amount;", "hit.amo|", "amount"),
+        (
+            "player := Player {}",
+            "player := Player { dam| }",
+            "damaged",
+        ),
+    ] {
+        let items = complete_at(&source.replace(before, after));
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{expected}: {items:?}"
+        );
+    }
+    let external = complete_at(&source.replace("hit.amount;", "player.damaged.|"));
+    assert!(!external.iter().any(|item| item["label"] == "emit"));
+    let hint = source.split_once("emit(").unwrap().0.to_owned() + "emit(";
+    let help = completion::signature_help(
+        &hint,
+        analysis::Source::new(&hint).coordinates(hint.len()),
+        None,
+    );
+    assert_eq!(help["signatures"][0]["label"], "damaged.emit(report: Hit)");
+    for reference in ["player.damaged(hit)", "root.damaged.emit"] {
+        let marker = source.replace(reference, &reference.replace("damaged", "dam|aged"));
+        let def = request_at("textDocument/definition", URI, &marker, None);
+        assert_eq!(def["range"]["start"]["line"], 2, "{def:?}");
+        let hover = request_at("textDocument/hover", URI, &marker, None);
+        assert!(hover.to_string().contains("signal damaged"), "{hover:?}");
+    }
+}
+
+#[test]
+fn imported_signals_use_the_open_sender_for_completion_definition_and_rename() {
+    let root = workspace_fixture("signal-refs");
+    let uri = workspace_file_uri(&root.join("game.xr"));
+    let actor = workspace_file_uri(&root.join("actor.xr"));
+    std::fs::write(
+        root.join("actor.xr"),
+        "export component Actor inherits Object {}",
+    )
+    .unwrap();
+    let module = "export component Actor inherits Object { signal moved(delta: int); public function step() { root.moved.emit(1); } }";
+    let source = r#"import { Actor as Player } from "actor.xr";
+component Demo inherits Window {
+    out property <int> count;
+    hero := Player {}
+    on hero.moved(delta) => { root.count += delta; }
+}"#;
+    let workspace =
+        completion::Workspace::new(&uri, [(actor.as_str(), module)].into_iter()).unwrap();
+    let items = complete_in(&source.replace("moved(delta)", "mov|"), Some(&workspace));
+    assert!(
+        items.iter().any(|item| item["label"] == "moved"),
+        "{items:?}"
+    );
+    let def = request_at(
+        "textDocument/definition",
+        &uri,
+        &source.replace("moved(delta)", "mo|ved(delta)"),
+        Some(&workspace),
+    );
+    assert_eq!(def["uri"], actor);
+    let open = |uri: &str, text: &str| json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}});
+    let messages = exchange(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":workspace.uri(&root).unwrap()}}),
+        open(&actor, module),
+        open(&uri, source),
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{"textDocument":{"uri":uri},"position":{"line":4,"character":14},"newName":"shifted"}}),
+    ]);
+    let response = messages.iter().find(|m| m["id"] == 2).unwrap();
+    let changes = &response["result"]["changes"];
+    assert_eq!(
+        changes[&actor].as_array().map(Vec::len),
+        Some(2),
+        "{response}"
+    );
+    assert_eq!(
+        changes[&uri].as_array().map(Vec::len),
+        Some(1),
+        "{response}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

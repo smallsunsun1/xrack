@@ -21,6 +21,7 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
     }) {
         let mut properties = BTreeMap::new();
         let mut callbacks = BTreeMap::new();
+        let mut signals = BTreeMap::new();
         for child in component.children() {
             match child.kind() {
                 OperationKind::Property if child.attribute("visibility") != Some("private") => {
@@ -39,6 +40,13 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                 }
                 OperationKind::Callback if child.attribute("xr.private") != Some("true") => {
                     let arguments = child.parameters()?;
+                    for argument in &arguments {
+                        add_type(&argument.ty, &declarations, &mut records)?;
+                    }
+                    if child.attribute("xr.signal") == Some("true") {
+                        signals.insert(child.attr("name")?, json!({"parameters": arguments}));
+                        continue;
+                    }
                     let result = child
                         .children()
                         .find(|op| op.kind() == OperationKind::Return)
@@ -48,11 +56,7 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                                 .xr_type()
                         })
                         .transpose()?;
-                    for ty in arguments
-                        .iter()
-                        .map(|parameter| &parameter.ty)
-                        .chain(&result)
-                    {
+                    if let Some(ty) = &result {
                         add_type(ty, &declarations, &mut records)?;
                     }
                     let mut signature = json!({
@@ -68,14 +72,15 @@ pub fn host_interface(module: &Module) -> Result<Value, String> {
                 _ => {}
             }
         }
-        components.insert(
-            component.attr("sym_name")?,
-            json!({
-                "global": component.attribute("global") == Some("true"),
-                "properties": properties,
-                "callbacks": callbacks,
-            }),
-        );
+        let mut entry = json!({
+            "global": component.attribute("global") == Some("true"),
+            "properties": properties,
+            "callbacks": callbacks,
+        });
+        if !signals.is_empty() {
+            entry["signals"] = json!(signals);
+        }
+        components.insert(component.attr("sym_name")?, entry);
     }
     Ok(json!({"version": 1, "components": components, "records": records}))
 }
@@ -155,7 +160,10 @@ impl HostInterface {
         if let Some(properties) = component["properties"].as_object() {
             pending.extend(properties.values().map(|field| &field["type"]));
         }
-        if let Some(callbacks) = component["callbacks"].as_object() {
+        for callbacks in ["callbacks", "signals"]
+            .into_iter()
+            .filter_map(|key| component[key].as_object())
+        {
             for callback in callbacks.values() {
                 pending.push(&callback["result"]);
                 pending.extend(

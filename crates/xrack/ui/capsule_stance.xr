@@ -26,31 +26,31 @@ export component CapsuleStance3D inherits Rectangle {
 
     visible: false;
 
-    pure function configured() -> bool {
+    public pure function configured() -> bool {
         root.radius > 0 && root.crouched-segment-height >= 0 && root.standing-segment-height >= root.crouched-segment-height
             && Math.is-finite(2 * root.radius + root.standing-segment-height) && root.layer-mask != 0
     }
 
-    pure function finite(point: point3d) -> bool {
+    public pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function segment(kind: CapsuleStanceKind3D) -> float {
+    public pure function segment(kind: CapsuleStanceKind3D) -> float {
         kind == CapsuleStanceKind3D::Crouched ? root.crouched-segment-height : root.standing-segment-height
     }
 
-    pure function clear(center: point3d, segment: float) -> bool {
+    public pure function clear(center: point3d, segment: float) -> bool {
         root.finite(center) && Model.is-empty(Scene3D.capsule-overlap(root.scene, center, root.radius, segment, root.layer-mask))
     }
 
-    callback set-shape(kind: CapsuleStanceKind3D, segment: float) => {
+    public function set-shape(kind: CapsuleStanceKind3D, segment: float) {
         root.applied-radius = root.radius;
         root.applied-segment = segment;
         root.kind = kind;
         root.initialized = true;
     }
 
-    callback place(center: point3d, kind: CapsuleStanceKind3D) -> bool => {
+    public function place(center: point3d, kind: CapsuleStanceKind3D) -> bool {
         let segment = root.segment(kind);
         let accepted = root.configured() && root.clear(center, segment);
         if accepted {
@@ -61,7 +61,7 @@ export component CapsuleStance3D inherits Rectangle {
         accepted
     }
 
-    callback apply(center: point3d, kind: CapsuleStanceKind3D, seconds: float) -> CapsuleStanceUpdate3D => {
+    public function apply(center: point3d, kind: CapsuleStanceKind3D, seconds: float) -> CapsuleStanceUpdate3D {
         let valid = root.configured() && root.finite(center) && seconds >= 0 && Math.is-finite(seconds);
         let segment = root.segment(kind);
         let delta = root.radius - root.body-radius + (segment - root.segment-height) / 2;

@@ -46,15 +46,15 @@ export component QuarryRoute inherits Window {
     terrain := NavigationTerrain3D { columns <- root.columns; tiles <- root.tiles; heights <- root.heights; }
     cart := NavigationPathFollower3D { speed: 3; }
 
-    pure function map-x(position: point3d) -> length { 42px + position.x * 54px }
-    pure function map-y(position: point3d) -> length { 30px + position.z * 50px }
+    public pure function map-x(position: point3d) -> length { 42px + position.x * 54px }
+    public pure function map-y(position: point3d) -> length { 30px + position.z * 50px }
 
-    pure function cell-index(column: int, row: int) -> int {
+    public pure function cell-index(column: int, row: int) -> int {
         column >= 0 && column < terrain.baked-columns && row >= 0 && row < terrain.baked-rows
             ? row * terrain.baked-columns + column : -1
     }
 
-    callback redraw-route() => {
+    public function redraw-route() {
         root.marks = [];
         root.route-length = 0;
         for point[index] in root.route.points {
@@ -76,7 +76,7 @@ export component QuarryRoute inherits Window {
         }
     }
 
-    callback rebuild() => {
+    public function rebuild() {
         if terrain.bake() {
             root.route = terrain.plan-cells(root.start-cell, root.goal-cell);
             if root.route.found { cart.follow-route(root.route); }
@@ -85,7 +85,7 @@ export component QuarryRoute inherits Window {
         }
     }
 
-    callback start() => {
+    public function start() {
         let input = codec.decode("# # # # #\nS . . . G\n. # . # .\n. . . . .");
         if input.issue == TileLevelIssue::Valid {
             root.automatic = false;
@@ -106,7 +106,7 @@ export component QuarryRoute inherits Window {
         }
     }
 
-    callback toggle(cell: int) => {
+    public function toggle(cell: int) {
         if root.ready && cell >= 0 && cell < Model.count(root.tiles) && cell != root.start-cell && cell != root.goal-cell {
             let before = Model.at(root.tiles, cell, 1);
             Model.set(root.tiles, cell, before == 1 ? 0 : 1);
@@ -114,7 +114,7 @@ export component QuarryRoute inherits Window {
         }
     }
 
-    callback advance(seconds: float) => { cart.advance(seconds); }
+    public function advance(seconds: float) { cart.advance(seconds); }
 
     clock := GameClock {
         steps-per-second: 20;

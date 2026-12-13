@@ -91,6 +91,138 @@ fn system_back_lazily_prepares_the_predecessor_and_resumes_from_either_edge() {
 }
 
 #[test]
+fn back_return_starts_at_the_drag_offset_and_scales_with_distance() {
+    use std::time::{Duration, Instant};
+    let routes = ["detail", "home"];
+    for (commit, sign) in [(false, 1.0), (false, -1.0), (true, 1.0), (true, -1.0)] {
+        let state = StackState::default();
+        assert!(state.navigate(
+            &routes,
+            || "home".into(),
+            None,
+            StackNavigation::Push("detail"),
+            |_| {}
+        ));
+        let render = || {
+            let mut view = node("StackView", "history");
+            view.properties
+                .insert("transition-duration", 200_i64.into());
+            state.attach(&mut view, state.snapshot(&routes, || "home".into()));
+            view.children.extend(routes.map(|id| node("StackPage", id)));
+            view.mount_swipe_pages(|index, page| page.children.push(button(routes[index])));
+            view
+        };
+        let mut input = Interaction::default();
+        assert!(input.follow_system_back(&render(), &[], 160.0 * sign));
+        let dragging = render();
+        let before = frame(&dragging);
+        assert!(input.finish_system_back(commit));
+        let current = render();
+        let after = frame(&current);
+        assert!(current.swipe_preview.is_none());
+        let mut transitions = StackTransitions::default();
+        let now = Instant::now();
+        transitions.update_with_input((&dragging, &before), (&current, &after), now, Some(&input));
+        assert!(input.sync_stack_transitions(&transitions));
+        let slide = transitions.at(&[]).unwrap();
+        assert_eq!(slide.incoming_offset(), 0.25 * sign);
+        let (outgoing, _, offset, clip) = slide.outgoing().next().unwrap();
+        assert_eq!(outgoing.id, Some("home"));
+        assert_eq!(offset, -0.75 * sign);
+        assert_eq!(clip, if sign > 0.0 { 0.0..0.25 } else { 0.75..1.0 });
+        let point = Point { x: 10.0, y: 10.0 };
+        assert!(input.target_at(&current, &after, point).is_none());
+        assert!(
+            input
+                .accessibility_target(&current, &after, &[1, 0])
+                .is_none()
+        );
+        transitions.advance(now + Duration::from_millis(25));
+        assert_eq!(
+            transitions.at(&[]).unwrap().incoming_offset(),
+            0.03125 * sign
+        );
+        transitions.advance(now + Duration::from_millis(50));
+        assert!(!transitions.is_active());
+        assert!(input.sync_stack_transitions(&transitions));
+        assert!(input.target_at(&current, &after, point).is_some());
+        transitions.update_with_input((&dragging, &before), (&current, &after), now, Some(&input));
+        assert!(
+            !transitions.is_active(),
+            "a release can be consumed only once"
+        );
+    }
+}
+
+#[test]
+fn back_return_discards_stale_targets_geometry_changes_and_disabled_motion() {
+    let routes = ["home", "detail"];
+    let build = || {
+        let state = StackState::default();
+        assert!(state.navigate(
+            &routes,
+            || "home".into(),
+            None,
+            StackNavigation::Push("detail"),
+            |_| {}
+        ));
+        state
+    };
+    let render = |state: &StackState, duration: i64| {
+        let mut view = node("StackView", "history");
+        view.properties
+            .insert("transition-duration", duration.into());
+        state.attach(&mut view, state.snapshot(&routes, || "home".into()));
+        view.children.extend(routes.map(|id| node("StackPage", id)));
+        view.mount_swipe_pages(|index, page| page.children.push(button(routes[index])));
+        view
+    };
+    let state = build();
+    let mut input = Interaction::default();
+    assert!(input.follow_system_back(&render(&state, 200), &[], -500.0));
+    let old = render(&state, 200);
+    let before = frame(&old);
+    assert!(input.finish_system_back(false));
+    let check = |node: &Node, item: &LayoutNode, input: &Interaction| {
+        let mut transitions = StackTransitions::default();
+        transitions.update_with_input(
+            (&old, &before),
+            (node, item),
+            std::time::Instant::now(),
+            Some(input),
+        );
+        assert!(!transitions.is_active());
+    };
+    let current = render(&state, 200);
+    let mut resized = frame(&current);
+    resized.bounds.width -= 1.0;
+    check(&current, &resized, &input);
+    let replaced = render(&build(), 200);
+    check(&replaced, &frame(&replaced), &input);
+    let now = std::time::Instant::now();
+    let mut returning = StackTransitions::default();
+    let layout = frame(&current);
+    returning.update_with_input((&old, &before), (&current, &layout), now, Some(&input));
+    assert!(returning.is_active());
+    returning.update((&current, &layout), (&current, &layout), now);
+    assert!(returning.is_active());
+    returning.update((&current, &layout), (&replaced, &frame(&replaced)), now);
+    assert!(!returning.is_active());
+    let mut holding = Interaction::default();
+    assert!(holding.follow_system_back(&current, &[], 80.0));
+    holding.reconcile(&replaced, &frame(&replaced));
+    assert!(!holding.has_system_back_offset());
+    let instant = render(&state, 0);
+    check(&instant, &frame(&instant), &input);
+    input.set_reduce_motion(true);
+    input.set_reduce_motion(false);
+    check(&current, &frame(&current), &input);
+    assert!(input.follow_system_back(&current, &[], 80.0));
+    assert!(input.discard_system_back());
+    check(&current, &frame(&current), &input);
+}
+
+#[test]
 fn stack_scroll_returns_to_the_same_viewport_and_drops_replaced_or_removed_pages() {
     use xrack_runtime::{ItemMounts, Orientation};
 

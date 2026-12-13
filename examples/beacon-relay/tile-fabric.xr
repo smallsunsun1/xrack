@@ -57,7 +57,7 @@ export component TileFabric inherits Window {
         tile-width <- root.tile-size; tile-height <- root.tile-size;
     }
 
-    callback sample-fog() => {
+    public function sample-fog() {
         if root.fog-enabled && root.rover > 0 {
             exploration.observe([
                 TileSightSource2D { position: lamp.center, radius: 146px },
@@ -65,15 +65,15 @@ export component TileFabric inherits Window {
             ]);
         }
     }
-    callback set-fog(enabled: bool) => {
+    public function set-fog(enabled: bool) {
         root.fog-enabled = enabled;
         if enabled { root.sample-fog(); }
         else { exploration.observe([]); }
     }
-    callback save-exploration() -> [string] => { exploration.save-state() }
-    callback load-exploration(tokens: [string]) -> bool => { exploration.load-state(tokens) }
+    public function save-exploration() -> [string] { exploration.save-state() }
+    public function load-exploration(tokens: [string]) -> bool { exploration.load-state(tokens) }
 
-    callback setup() => {
+    public function setup() {
         if root.rover == 0 {
             let doc = codec.decode(root.map-text);
             if doc.issue == TileLevelIssue::Valid && yard.apply(doc.level) == TileWorldResult::Applied {
@@ -86,7 +86,7 @@ export component TileFabric inherits Window {
         }
     }
 
-    callback edit(index: int, blocked: bool) => {
+    public function edit(index: int, blocked: bool) {
         root.status = match yard.set-wall(index, blocked) {
             Applied => blocked ? "Wall added" : "Wall removed",
             Unchanged => "Tile already set", InvalidMap => "Invalid tile",
@@ -96,7 +96,7 @@ export component TileFabric inherits Window {
         root.sample-fog();
     }
 
-    callback probe(index: int) => {
+    public function probe(index: int) {
         if root.revision > 0 {
             let place = yard.cell-center(index);
             let hit = Physics3D.ray-cast(yard.world, Point3D.new(place.x, 2, place.z),
@@ -105,7 +105,7 @@ export component TileFabric inherits Window {
         }
     }
 
-    callback move-rover() => {
+    public function move-rover() {
         if root.rover > 0 {
             Physics3D.set-linear-velocity(yard.world, root.rover, Vector3D.new(1.5, 0, 0));
             for _ in 8 { Physics3D.step(yard.world); }

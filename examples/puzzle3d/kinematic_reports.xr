@@ -32,8 +32,7 @@ export component KinematicReportsDemo inherits Window {
     out property <int> fixed-count <- Model.count(root.blue-contacts);
     out property <int> pair-count <- Model.count(root.teal-contacts);
 
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         root.fixed = Physics3D.add-box(root.world, root.fixed-wall, root.wall-size, 0, 0.4, 0);
         root.parked = Physics3D.add-kinematic-box(root.world, root.kinematic-wall, root.wall-size, root.zero, 0.4, 0);
@@ -44,14 +43,11 @@ export component KinematicReportsDemo inherits Window {
         Physics3D.set-contact-reports(root.world, root.blue, false, true);
         Physics3D.set-contact-reports(root.world, root.teal, false, true);
     }
-    callback advance();
-    advance() => { Physics3D.step(root.world); }
-    callback configure(fixed-reports: bool, pair-reports: bool);
-    configure(fixed-reports, pair-reports) => {
+    public function advance() { Physics3D.step(root.world); }
+    public function configure(fixed-reports: bool, pair-reports: bool) {
         Physics3D.set-kinematic-contact-reports(root.world, fixed-reports, pair-reports);
     }
-    callback place(touching: bool);
-    place(touching) => {
+    public function place(touching: bool) {
         if root.blue == 0 { root.reset(); }
         Physics3D.set-kinematic-target(root.world, root.blue,
             touching ? Point3D.new(-0.28, root.blue-start.y, root.blue-start.z) : root.blue-start, root.zero);
@@ -60,7 +56,7 @@ export component KinematicReportsDemo inherits Window {
         root.advance();
     }
 
-    pure function part(id: string, mesh: string, center: point3d, size: vector3d, tint: color, visible: bool) -> ReportsActor {
+    public pure function part(id: string, mesh: string, center: point3d, size: vector3d, tint: color, visible: bool) -> ReportsActor {
         ReportsActor {
             id: id, mesh: mesh, x: center.x, y: center.y, z: center.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z, yaw: 0, pitch: 0, roll: 0,

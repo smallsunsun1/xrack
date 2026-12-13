@@ -4,6 +4,8 @@ import android.animation.ValueAnimator
 import android.annotation.TargetApi
 import android.app.Activity
 import android.os.Build
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
@@ -16,11 +18,20 @@ internal class XRackSystemBack(
     private val dispatch: (Int, Float) -> Unit,
 ) : AutoCloseable {
     private val dispatcher = activity.onBackInvokedDispatcher
+    private val decor = activity.window.decorView
     private val callback = if (Build.VERSION.SDK_INT >= 34) Animation() else OnBackInvokedCallback { invoke() }
     private var registered = false
     private var mode = 0
     private var active = false
     private var direction = 0
+    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { reconcile() }
+
+    init {
+        decor.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+    }
+
+    private fun keyboardVisible() =
+        decor.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
 
     fun update(next: Int) {
         mode = next
@@ -32,7 +43,9 @@ internal class XRackSystemBack(
     }
 
     private fun reconcile() {
-        val required = active || mode != 0
+        // Let the IME receive Back first. Registering our stack callback after
+        // the input connection would let a single Back discard the form.
+        val required = active || (mode != 0 && !keyboardVisible())
         if (required == registered) return
         registered = required
         if (required) dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
@@ -57,6 +70,11 @@ internal class XRackSystemBack(
 
     private fun invoke() {
         if (!registered) return
+        if (keyboardVisible()) {
+            cancel()
+            hideXrackKeyboard(decor)
+            return
+        }
         val gesture = active
         active = false
         direction = 0
@@ -70,7 +88,11 @@ internal class XRackSystemBack(
         reconcile()
     }
 
-    override fun close() = suspendBack()
+    override fun close() {
+        val observer = decor.viewTreeObserver
+        if (observer.isAlive) observer.removeOnGlobalLayoutListener(layoutListener)
+        suspendBack()
+    }
 
     @TargetApi(34)
     private inner class Animation : OnBackAnimationCallback {

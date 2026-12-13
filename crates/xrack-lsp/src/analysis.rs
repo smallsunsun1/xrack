@@ -204,6 +204,17 @@ pub(crate) fn reanalyze(
             }
         }
     }
+    if let Some(workspace) = workspace {
+        let mut issues = workspace.retarget_diagnostics(text, &source);
+        issues.extend(workspace.clip_diagnostics(text));
+        if !issues.is_empty() {
+            analysis
+                .diagnostics
+                .entry(uri.into())
+                .or_default()
+                .extend(issues);
+        }
+    }
     analysis
 }
 

@@ -1,4 +1,4 @@
-import { DamageMode, DamageOutcome, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { DamageMode, DamageReport, GameHealth } from "../../crates/xrack/ui/health.xr";
 
 export component GameHealthProbe inherits Window {
     in property <int> starting-health: 6;
@@ -15,29 +15,36 @@ export component GameHealthProbe inherits Window {
     out property <string> last-source: "";
     out property <bool> committed-before-event: false;
 
+    signal damage-recorded(report: DamageReport);
+
     vitals := GameHealth {
         spawn-health <- root.starting-health;
         spawn-shield <- root.starting-shield;
         hit-protection <- root.protection;
-        damaged(report) => {
-            root.events += 1;
-            root.last-health-lost = report.health-lost;
-            root.last-shield-lost = report.shield-lost;
-            root.last-source = report.source;
-            root.committed-before-event = vitals.state.health == report.remaining.health
-                && vitals.state.shield == report.remaining.shield
-                && vitals.state.protection == report.remaining.protection;
-        }
     }
 
-    callback damage(amount: int, bypass: bool, source: string) -> string => {
+    on vitals.damaged(report) => {
+        root.events += 1;
+        root.last-health-lost = report.health-lost;
+        root.last-shield-lost = report.shield-lost;
+        root.last-source = report.source;
+    }
+    on vitals.damaged(report) => {
+        root.committed-before-event = vitals.state.health == report.remaining.health
+            && vitals.state.shield == report.remaining.shield
+            && vitals.state.protection == report.remaining.protection;
+    }
+
+    on vitals.damaged(report) => { root.damage-recorded.emit(report); }
+
+    public function damage(amount: int, bypass: bool, source: string) -> string {
         let report = vitals.apply-damage(amount, bypass ? DamageMode::BypassShield : DamageMode::ShieldFirst, source);
         match report.outcome {
             Invalid => "invalid", Invulnerable => "blocked", AlreadyDefeated => "dead",
             Hit => "hit", Defeated => "defeated",
         }
     }
-    callback advance(seconds: float) => { vitals.advance(seconds); }
-    callback restore(hull: int, shield: int) -> bool => { vitals.restore(hull, shield) }
-    callback respawn() => { vitals.respawn(); }
+    public function advance(seconds: float) { vitals.advance(seconds); }
+    public function restore(hull: int, shield: int) -> bool { vitals.restore(hull, shield) }
+    public function respawn() { vitals.respawn(); }
 }

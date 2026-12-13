@@ -76,21 +76,21 @@ export component AirlockRelay inherits Window {
         step(delta, elapsed, tick) => { action.advance(delta); }
     }
 
-    pure function flat-visible(position: point2d) -> bool {
+    public pure function flat-visible(position: point2d) -> bool {
         let dx = position.x - root.player-x;
         let direction = Vector2D.new(dx, 0px);
         let hit = flat.ray-cast(root.flat-eye, direction, Math.abs(dx), 4294967295, 0, false);
         hit.body == 0
     }
 
-    pure function spatial-visible(position: point3d) -> bool {
+    public pure function spatial-visible(position: point3d) -> bool {
         let dx = position.x - root.hall-x;
         let direction = Vector3D.new(dx, 0, 0);
         let hit = Physics3D.ray-cast(root.world, root.world-eye, direction, Math.abs(dx), 4294967295, 0, false);
         hit.body == 0
     }
 
-    callback move-station(offset: int) => {
+    public function move-station(offset: int) {
         let station = Math.clamp(root.station + Math.clamp(offset, -5, 5), 0, 5);
         let travel = (station - root.station) * 45px;
         if root.flat-visible(Point2D.new(root.player-x + travel, 0px)) {
@@ -99,18 +99,18 @@ export component AirlockRelay inherits Window {
         action.refresh();
     }
 
-    callback turn() => {
+    public function turn() {
         root.facing-right = !root.facing-right;
         action.refresh();
     }
 
-    callback switch-view() => {
+    public function switch-view() {
         action.release();
         root.spatial = !root.spatial;
         action.refresh();
     }
 
-    callback toggle-shutters() => {
+    public function toggle-shutters() {
         if root.shutters-closed {
             flat.remove(root.flat-near);
             flat.remove(root.flat-far);
@@ -129,9 +129,9 @@ export component AirlockRelay inherits Window {
         action.refresh();
     }
 
-    callback press-use() -> bool => { action.press() }
-    callback release-use() => { action.release(); }
-    callback advance-use(seconds: float) -> bool => { action.advance(seconds) }
+    public function press-use() -> bool { action.press() }
+    public function release-use() { action.release(); }
+    public function advance-use(seconds: float) -> bool { action.advance(seconds) }
 
     Text {
         x: 20px; y: 13px; width: 430px; height: 33px;

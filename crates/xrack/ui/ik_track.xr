@@ -1,0 +1,202 @@
+import { AnimationMarkerBatch, TimelineMarker } from "animation_timeline.xr";
+import { TwoBoneIK2D, TwoBoneIK3D, TwoBonePose2D, TwoBonePose3D, TwoBoneRotationOverride3D } from "two_bone_ik.xr";
+
+export enum IKCurve { Linear, Smooth, Hold }
+export struct IKKey2D { time: float, target: point2d, clockwise: bool, curve: IKCurve, event: string }
+export struct IKKey3D { time: float, target: point3d, bend-direction: vector3d, curve: IKCurve, event: string }
+
+struct IKTiming { time: float, curve: IKCurve, event: string, valid: bool }
+struct IKSpan { left: int, right: int, weight: float }
+
+// All tracks use seconds. A key controls the interval starting at that key.
+// Validate the table independently of the cursor, then binary search per sample.
+component IKTimeline inherits Rectangle {
+    visible: false;
+    in property <int> count;
+    in property <bool> looping;
+    pure callback key(index: int) -> IKTiming;
+    signal crossed(name: string, reverse: bool);
+    out property <float> duration <- root.measure();
+    out property <bool> valid <- root.duration >= 0;
+    out property <float> time <- Math.clamp(root.cursor, 0, Math.max(0, root.duration));
+    out property <IKSpan> span <- root.interval();
+    out property <bool> truncated;
+
+    private property <float> cursor;
+    private property <bool> delivering;
+    private property <bool> cancelled;
+    private property <IKSpan> empty;
+    cues := AnimationMarkerBatch {
+        marker-count <- root.count;
+        marker-at(index) => {
+            let key = root.key(index);
+            TimelineMarker { clip: "", name: key.event, position: key.time }
+        }
+    }
+
+    private pure function measure() -> float {
+        if root.count == 0 { return -1.0; }
+        let mut last = -1.0;
+        for index in root.count {
+            let key = root.key(index);
+            if !key.valid || !Math.is-finite(key.time) || key.time <= last
+                || (index == 0 && key.time != 0) { return -1.0; }
+            last = key.time;
+        }
+        last
+    }
+
+    private pure function interval() -> IKSpan {
+        if !root.valid { return root.empty; }
+        let mut left = 0;
+        let mut right = root.count;
+        for pass in 63 {
+            if right - left <= 1 { break; }
+            let middle = left + (right - left) / 2;
+            let probe = root.key(middle);
+            if probe.time <= root.time { left = middle; }
+            else { right = middle; }
+        }
+        if right == root.count { return IKSpan { left: left, right: left, weight: 0 }; }
+        let start = root.key(left);
+        let finish = root.key(right);
+        let t = (root.time - start.time) / (finish.time - start.time);
+        let weight = match start.curve {
+            Linear => t,
+            Smooth => t * t * (3 - 2 * t),
+            Hold => 0.0,
+        };
+        IKSpan { left: left, right: right, weight: weight }
+    }
+
+    public function seek(seconds: float) -> bool {
+        if !root.valid || !Math.is-finite(seconds) { return false; }
+        root.cancelled = true;
+        root.truncated = false;
+        root.cursor = Math.clamp(seconds, 0, root.duration);
+        true
+    }
+
+    public function advance(seconds: float) -> bool {
+        if root.delivering || !root.valid || !Math.is-finite(seconds) { return false; }
+        let from = root.time;
+        let duration = root.duration;
+        let next = cues.advance-position(from, duration, seconds, root.looping);
+        cues.begin();
+        cues.collect("", from, next, duration, seconds, root.looping);
+        root.cursor = next;
+        root.truncated = cues.overflow;
+        root.delivering = true;
+        root.cancelled = false;
+        for event in cues.take() {
+            if !root.cancelled { root.crossed.emit(event.name, seconds < 0); }
+        }
+        root.delivering = false;
+        true
+    }
+}
+
+export component IKTrack2D inherits Rectangle {
+    visible: false;
+    in property <[IKKey2D]> keys;
+    in property <bool> looping: false;
+    in property <point2d> anchor;
+    in property <length> upper-length: 1px;
+    in property <length> lower-length: 1px;
+
+    out property <bool> valid <- timeline.valid;
+    out property <float> time <- timeline.time;
+    out property <float> duration <- Math.max(0, timeline.duration);
+    out property <int> key-index <- root.valid ? timeline.span.left : -1;
+    out property <bool> markers-truncated <- timeline.truncated;
+    signal event-reached(name: string, reverse: bool);
+
+    private property <IKKey2D> missing;
+    private property <IKKey2D> a <- Model.at(root.keys, timeline.span.left, root.missing);
+    private property <IKKey2D> b <- Model.at(root.keys, timeline.span.right, root.missing);
+    private property <float> t <- timeline.span.weight;
+    out property <point2d> target <- Point2D.new(root.a.target.x * (1 - root.t) + root.b.target.x * root.t,
+        root.a.target.y * (1 - root.t) + root.b.target.y * root.t);
+    out property <bool> clockwise <- root.a.clockwise;
+    out property <TwoBonePose2D> pose <- chain.pose;
+
+    timeline := IKTimeline {
+        count <- Model.count(root.keys);
+        looping <- root.looping;
+        key(index) => {
+            let item = Model.at(root.keys, index, root.missing);
+            IKTiming {
+                time: item.time, curve: item.curve, event: item.event,
+                valid: Math.is-finite(item.target.x / 1px)
+                    && Math.is-finite(item.target.y / 1px),
+            }
+        }
+        crossed(name, reverse) => { root.event-reached.emit(name, reverse); }
+    }
+    chain := TwoBoneIK2D {
+        anchor <- root.anchor; target <- root.target;
+        upper-length <- root.valid ? root.upper-length : 0px;
+        lower-length <- root.lower-length;
+        clockwise <- root.clockwise;
+    }
+    public function seek(seconds: float) -> bool { timeline.seek(seconds) }
+    public function advance(seconds: float) -> bool { timeline.advance(seconds) }
+}
+
+export component IKTrack3D inherits Rectangle {
+    visible: false;
+    in property <[IKKey3D]> keys;
+    in property <bool> looping: false;
+    in property <point3d> anchor;
+    in property <float> upper-length: 1;
+    in property <float> lower-length: 1;
+    in property <string> upper-node;
+    in property <string> lower-node;
+
+    out property <bool> valid <- timeline.valid;
+    out property <float> time <- timeline.time;
+    out property <float> duration <- Math.max(0, timeline.duration);
+    out property <int> key-index <- root.valid ? timeline.span.left : -1;
+    out property <bool> markers-truncated <- timeline.truncated;
+    signal event-reached(name: string, reverse: bool);
+
+    private property <IKKey3D> missing;
+    private property <IKKey3D> a <- Model.at(root.keys, timeline.span.left, root.missing);
+    private property <IKKey3D> b <- Model.at(root.keys, timeline.span.right, root.missing);
+    private property <float> t <- timeline.span.weight;
+    out property <point3d> target <- Point3D.new(root.a.target.x * (1 - root.t) + root.b.target.x * root.t,
+        root.a.target.y * (1 - root.t) + root.b.target.y * root.t,
+        root.a.target.z * (1 - root.t) + root.b.target.z * root.t);
+    out property <vector3d> bend-direction <- Vector3D.new(root.a.bend-direction.x * (1 - root.t) + root.b.bend-direction.x * root.t,
+        root.a.bend-direction.y * (1 - root.t) + root.b.bend-direction.y * root.t,
+        root.a.bend-direction.z * (1 - root.t) + root.b.bend-direction.z * root.t);
+    out property <TwoBonePose3D> pose <- chain.pose;
+    out property <[TwoBoneRotationOverride3D]> overrides <- chain.overrides;
+
+    timeline := IKTimeline {
+        count <- Model.count(root.keys);
+        looping <- root.looping;
+        key(index) => {
+            let item = Model.at(root.keys, index, root.missing);
+            IKTiming {
+                time: item.time, curve: item.curve, event: item.event,
+                valid: Math.is-finite(item.target.x)
+                    && Math.is-finite(item.target.y)
+                    && Math.is-finite(item.target.z)
+                    && Math.is-finite(item.bend-direction.x)
+                    && Math.is-finite(item.bend-direction.y)
+                    && Math.is-finite(item.bend-direction.z),
+            }
+        }
+        crossed(name, reverse) => { root.event-reached.emit(name, reverse); }
+    }
+    chain := TwoBoneIK3D {
+        anchor <- root.anchor; target <- root.target;
+        upper-length <- root.valid ? root.upper-length : 0;
+        lower-length <- root.lower-length;
+        bend-direction <- root.bend-direction;
+        upper-node <- root.upper-node; lower-node <- root.lower-node;
+    }
+    public function seek(seconds: float) -> bool { timeline.seek(seconds) }
+    public function advance(seconds: float) -> bool { timeline.advance(seconds) }
+}

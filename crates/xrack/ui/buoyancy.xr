@@ -24,7 +24,7 @@ export component Buoyancy3D inherits Rectangle {
 
     visible: false;
 
-    callback prepare() -> bool => {
+    public function prepare() -> bool {
         let frame = Physics3D.step-count(root.world);
         let already = root.sampled-world == root.world && root.sampled-body == root.body
             && root.sampled-step == frame && root.last-fraction >= 0;
@@ -74,7 +74,7 @@ export component Buoyancy2D inherits Rectangle {
         enabled <- root.enabled;
     }
 
-    callback configure(samples: [BuoyancySample2D]) -> bool => {
+    public function configure(samples: [BuoyancySample2D]) -> bool {
         let count = Model.count(samples);
         root.accepted = count >= 1 && count <= 64;
         root.staging = [];
@@ -98,5 +98,5 @@ export component Buoyancy2D inherits Rectangle {
         root.accepted
     }
 
-    callback prepare() -> bool => { fluid.prepare() }
+    public function prepare() -> bool { fluid.prepare() }
 }

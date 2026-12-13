@@ -155,7 +155,7 @@
         },
         {
           "name": "meta.callback.xrack",
-          "begin": "(?<![A-Za-z_0-9-])(callback)\\s+([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?=\\s*\\()",
+          "begin": "(?<![A-Za-z_0-9-])(callback|signal)\\s+([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?=\\s*\\()",
           "end": "(?=;|[{}])",
           "beginCaptures": {
             "1": {
@@ -231,7 +231,7 @@
           }
         },
         {
-          "match": "(?<![A-Za-z_0-9-])(callback)\\s+([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?![A-Za-z_0-9-])",
+          "match": "(?<![A-Za-z_0-9-])(callback|signal)\\s+([A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z_0-9]+)*)(?![A-Za-z_0-9-])",
           "captures": {
             "1": {
               "name": "storage.type.xrack"
@@ -358,7 +358,7 @@
           }
         },
         {
-          "match": "(?<![A-Za-z_0-9-])(return-key)\\s*(:)\\s*(auto|next|done)(?=\\s*(?:;|\\}|$))",
+          "match": "(?<![A-Za-z_0-9-])(return-key)\\s*(:|<-)\\s*(auto|next|done|go|send|search|previous)(?=\\s*(?:;|\\}|$))",
           "captures": {
             "1": {
               "name": "variable.other.property.xrack"
@@ -535,7 +535,7 @@
       "patterns": [
         {
           "name": "keyword.control.xrack",
-          "match": "(?<![A-Za-z_0-9-])(?:export|import|translations|from|as|inherits|if|else|for|let|mut|return|public|changed|break|continue|match|slot|in-out|in|out|private|pure|animate|states|when)(?![A-Za-z_0-9-])"
+          "match": "(?<![A-Za-z_0-9-])(?:export|import|translations|from|as|inherits|if|else|for|let|mut|return|public|changed|on|break|continue|match|slot|in-out|in|out|private|pure|animate|states|when)(?![A-Za-z_0-9-])"
         },
         {
           "name": "support.type.xrack",
@@ -543,7 +543,7 @@
         },
         {
           "name": "storage.type.xrack",
-          "match": "(?<![A-Za-z_0-9-])(?:component|global|struct|enum|property|callback|function|type)(?![A-Za-z_0-9-])"
+          "match": "(?<![A-Za-z_0-9-])(?:component|global|struct|enum|property|callback|signal|function|type)(?![A-Za-z_0-9-])"
         },
         {
           "name": "variable.language.xrack",

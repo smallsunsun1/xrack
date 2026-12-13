@@ -126,6 +126,10 @@ export component StoredSettingsConsumer inherits Window {
         }
         save := Button { text <- "Save preferences"; clicked => { root.save-preferences(); } }
         forget := Button { text <- "Forget preferences"; clicked => { root.clear-preferences(); } }
+        save-then-forget := Button {
+            text <- "Save then forget";
+            clicked => { root.save-preferences(); root.clear-preferences(); }
+        }
     }
 }
 
@@ -183,6 +187,62 @@ export component KeyboardScrollConsumer inherits Window {
                 }
             }
         }
+    }
+}
+
+// Shared by the standalone keyboard demo and the native SDK regression tests.
+export component KeyboardActionsConsumer inherits Window {
+    width <- 360px;
+    height <- 400px;
+    color-scheme <- system;
+    in-out property <bool> first-is-previous: false;
+    in-out property <bool> send-as-search: false;
+    out property <int> sent: 0;
+    out property <string> status: "Ready";
+    private property <string> message: "";
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { height <- 28px; text <- root.status; accessible-live <- polite; }
+        query := LineEdit {
+            height <- 44px;
+            accessible-name <- "Find a conversation";
+            placeholder-text <- "Find a conversation";
+            return-key <- root.first-is-previous ? ReturnKey.previous : ReturnKey.search;
+            accepted => { root.status = "Search submitted"; }
+        }
+        address := LineEdit {
+            height <- 44px;
+            accessible-name <- "Conversation link";
+            placeholder-text <- "Conversation link";
+            input-type <- url;
+            return-key <- go;
+            accepted => { root.status = "Link submitted"; }
+        }
+        code := LineEdit {
+            height <- 44px;
+            accessible-name <- "Room number";
+            placeholder-text <- "Room number";
+            input-type <- number;
+            return-key <- previous;
+            keyboard-navigation <- false;
+            accepted => { root.status = "Room confirmed"; }
+        }
+        composer := LineEdit {
+            height <- 44px;
+            accessible-name <- "Message";
+            placeholder-text <- "Message (at least two characters)";
+            text <-> root.message;
+            minimum-length <- 2;
+            return-key <- root.send-as-search ? ReturnKey.search : ReturnKey.send;
+            accepted => {
+                root.sent += 1;
+                root.status = "Sent " + root.sent + " / " + root.message;
+                root.message = "";
+            }
+        }
+        Rectangle { vertical-stretch <- 1; }
     }
 }
 
@@ -643,6 +703,7 @@ export component MultilineSelectionConsumer inherits Window {
 export component BackConsumer inherits Window {
     width <- 360px;
     height <- 300px;
+    in property <int> page-transition: 0;
     in-out property <bool> allow-leave: false;
     in-out property <bool> notice-open: false;
     in-out property <bool> protect-notice: false;
@@ -661,6 +722,7 @@ export component BackConsumer inherits Window {
 
     navigation := StackView {
         x <- 16px; y <- 104px; width <- 300px; height <- 170px;
+        transition-duration <- root.page-transition;
         initial-page: "home";
         home := StackPage {
             Rectangle { width: 100%; height: 100%; background: #dbecff; }

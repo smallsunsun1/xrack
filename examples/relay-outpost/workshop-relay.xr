@@ -1,4 +1,4 @@
-import { CraftQuote, CraftRecipe, CraftResult, GameCrafting } from "../../crates/xrack/ui/crafting.xr";
+import { CraftQuote, CraftRecipe, GameCrafting } from "../../crates/xrack/ui/crafting.xr";
 import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
 
 export component WorkshopRelay inherits Window {
@@ -44,7 +44,7 @@ export component WorkshopRelay inherits Window {
         crafted(receipt) => { root.crafted += receipt.batches; }
     }
 
-    callback reset() => {
+    public function reset() {
         root.unlocked = false;
         root.crafted = 0;
         root.ready = inventory.restore([
@@ -56,12 +56,12 @@ export component WorkshopRelay inherits Window {
         root.state = "Blueprint locked";
     }
 
-    callback unlock() => { if root.ready { root.unlocked = true; root.state = "Blueprint ready"; } }
-    callback trim-ore() => {
+    public function unlock() { if root.ready { root.unlocked = true; root.state = "Blueprint ready"; } }
+    public function trim-ore() {
         if root.ready && inventory.take("ore", 1) == InventoryResult::Applied { root.state = "Ore removed"; }
     }
 
-    callback inspect(apply: bool) => {
+    public function inspect(apply: bool) {
         root.last = apply ? press.craft("signal-core", 1) : press.quote("signal-core", 1);
         root.state = match root.last.result {
             Ready => "Ready to craft", Crafted => "Core assembled", Locked => "Blueprint locked",

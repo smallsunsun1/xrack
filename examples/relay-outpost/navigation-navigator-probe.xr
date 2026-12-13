@@ -35,7 +35,7 @@ export component NavigationNavigatorProbe inherits Window {
         }
     }
 
-    callback start() -> bool => {
+    public function start() -> bool {
         pilot.cancel();
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.10, 0), Vector3D.new(7, 0.2, 5), 0, 0.5, 0);
@@ -46,17 +46,17 @@ export component NavigationNavigatorProbe inherits Window {
         pilot.navigate(Point3D.new(2, 0, 0))
     }
 
-    callback open-detour() => { root.detour = true; root.revision += 1; }
+    public function open-detour() { root.detour = true; root.revision += 1; }
 
-    callback prepare-steering(crowd: bool) => {
+    public function prepare-steering(crowd: bool) {
         if crowd { pilot.drive-prepare-crowd(); }
         else { pilot.drive-prepare(); }
     }
-    callback apply-steering(velocity: vector3d) -> bool => { pilot.apply-ground-motion(velocity) }
-    callback physics-step() => { if Physics3D.step(root.world) { pilot.drive-observe(); } }
-    callback cancel() => { pilot.cancel(); }
+    public function apply-steering(velocity: vector3d) -> bool { pilot.apply-ground-motion(velocity) }
+    public function physics-step() { if Physics3D.step(root.world) { pilot.drive-observe(); } }
+    public function cancel() { pilot.cancel(); }
 
-    callback step() => {
+    public function step() {
         pilot.drive-prepare();
         root.physics-step();
     }

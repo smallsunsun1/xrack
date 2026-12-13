@@ -10,7 +10,7 @@ export component GridTargeting inherits Rectangle {
 
     visible: false;
 
-    pure function aim(from: int, to: int) -> GridAim {
+    public pure function aim(from: int, to: int) -> GridAim {
         let columns = root.columns;
         let valid = columns > 0 && root.min-range >= 0 && root.max-range >= root.min-range
             && Model.at(root.tiles, from, -1) >= 0 && Model.at(root.tiles, to, -1) >= 0;

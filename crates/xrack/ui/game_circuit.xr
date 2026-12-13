@@ -35,7 +35,7 @@ export component GameCircuit inherits Rectangle {
 
     visible: false;
 
-    pure function valid-rule(rule: CircuitRule, count: int) -> bool {
+    public pure function valid-rule(rule: CircuitRule, count: int) -> bool {
         match rule {
             Input => count == 0, All => count > 0, Any => count > 0, Not => count == 1,
             AtLeast(minimum) => minimum > 0 && minimum <= count,
@@ -44,21 +44,21 @@ export component GameCircuit inherits Rectangle {
         }
     }
 
-    pure function signal(index: int) -> bool {
+    public pure function signal(index: int) -> bool {
         let item = Model.at(root.outputs, index, root.missing-signal);
         item.active
     }
 
-    pure function link-on(plan: CircuitPlan, slot: int) -> bool {
+    public pure function link-on(plan: CircuitPlan, slot: int) -> bool {
         let link = Model.at(plan.inputs, slot, root.missing-link);
         root.signal(link.index)
     }
 
-    pure function active(id: string) -> bool {
+    public pure function active(id: string) -> bool {
         root.signal(Model.index-of(root.plans, "id", id))
     }
 
-    callback configure(nodes: [CircuitNode]) -> CircuitBuild => {
+    public function configure(nodes: [CircuitNode]) -> CircuitBuild {
         let count = Model.count(nodes);
         root.build = count < 1 || count > 256 ? CircuitBuild::Size : CircuitBuild::Applied;
         root.edge-count = 0;
@@ -145,7 +145,7 @@ export component GameCircuit inherits Rectangle {
         root.build
     }
 
-    callback step(inputs: [CircuitSignal]) -> CircuitStep => {
+    public function step(inputs: [CircuitSignal]) -> CircuitStep {
         root.accepted = root.ready && Model.count(inputs) <= Model.count(root.plans);
         if root.accepted {
             for _ in root.plans { Model.append(root.readings, -1); }
@@ -214,7 +214,7 @@ export component PhysicsPressurePlate inherits Rectangle {
 
     visible: false;
 
-    callback sample() -> bool => {
+    public function sample() -> bool {
         let valid = root.sensor > 0 && Math.is-finite(root.press-at) && Math.is-finite(root.release-at)
             && root.press-at > root.release-at && root.release-at >= 0;
         root.sum = 0;

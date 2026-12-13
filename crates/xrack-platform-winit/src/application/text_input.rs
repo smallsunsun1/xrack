@@ -129,8 +129,10 @@ impl<C: Component> Application<C> {
 
     #[cfg(target_os = "android")]
     fn apply_android_text(&mut self, target: &Target, mut edit: android::text::Edit) {
-        if edit.kind == 2 {
-            self.submit_editor_action(target);
+        if matches!(edit.kind, 2..=4) {
+            // Android publishes submit, previous field and next field in this order.
+            let navigation = (edit.kind != 2).then_some(edit.kind == 3);
+            self.submit_editor_action_with_navigation(target, navigation);
             return;
         }
         let Some(node) = self.frame.scene().at_path(&target.path) else {
@@ -305,19 +307,7 @@ impl<C: Component> Application<C> {
     }
 
     fn submit_editor_action_with_navigation(&mut self, target: &Target, navigation: Option<bool>) {
-        let Some(node) = target
-            .node_in(self.frame.scene())
-            .filter(|_| self.input.focused.as_ref() == Some(target))
-        else {
-            return;
-        };
-        if node.text_read_only()
-            || self
-                .input
-                .editor
-                .as_ref()
-                .is_some_and(|editor| !editor.preedit.is_empty())
-        {
+        if self.input.focused.as_ref() != Some(target) {
             return;
         }
         if self.input.table_cell_editing(&target.path) {
@@ -326,78 +316,26 @@ impl<C: Component> Application<C> {
             }
             return;
         }
-        let search = node.kind == ItemKind::SearchField
-            || node.input_type() == xrack_runtime::InputType::Search;
-        let return_key = node.return_key();
-        if let Some(reverse) = navigation {
-            if !node.keyboard_navigation()
-                || self.frame.layout().is_none_or(|layout| {
-                    let [previous, next] =
-                        self.input.adjacent_text_fields(self.frame.scene(), layout);
-                    (if reverse { previous } else { next }).is_none()
-                })
-            {
-                return;
-            }
-        }
-        let dismiss_after_submit = spin_editable(node)
-            || search
-            || matches!(
-                node.input_type(),
-                xrack_runtime::InputType::Number
-                    | xrack_runtime::InputType::Decimal
-                    | xrack_runtime::InputType::Tel
-            );
-        if matches!(
-            node.kind,
-            ItemKind::TextInput | ItemKind::LineEdit | ItemKind::TextEdit | ItemKind::TextArea
-        ) && !self.component.control_at(
-            self.frame.scene(),
-            &target.path,
-            ControlAction::ValidateTextSubmission,
-        ) {
+        let Some(layout) = self.frame.layout() else {
             return;
-        }
-        let submitted = if spin_editable(node) {
-            self.commit_spin();
-            true
-        } else if node.kind == ItemKind::SearchField || combo_editable(node) {
-            let Some(action) = self.frame.layout().and_then(|layout| {
-                self.input
-                    .choice_key(self.frame.scene(), layout, ChoiceKey::Accept)
-            }) else {
-                return;
-            };
-            if action.action == ControlAction::AcceptComboText && !node.accepts_text_submission() {
-                return;
-            }
-            self.apply_control(action);
-            true
-        } else {
-            self.submit_text(
-                target,
-                navigation.is_none() && return_key == ReturnKey::Auto,
-            )
         };
-        if !submitted || self.input.focused.as_ref() != Some(target) {
+        let Some((submission, control)) =
+            self.input
+                .submit_editor(&mut self.component, self.frame.scene(), layout, navigation)
+        else {
             return;
+        };
+        if let Some(control) = control {
+            self.apply_control(control);
+        } else {
+            self.refresh_scene();
         }
-        if let Some(reverse) =
-            navigation.or_else(|| (return_key == ReturnKey::Next).then_some(false))
-            && let Some(revealed) = self.frame.layout().and_then(|layout| {
-                self.input
-                    .focus_adjacent_text_field(self.frame.scene(), layout, reverse)
-            })
-        {
-            if revealed {
-                self.relayout();
-            } else {
-                self.update_editor();
-            }
-            return;
-        }
-        if navigation.is_none() && (dismiss_after_submit || return_key != ReturnKey::Auto) {
-            self.input.clear_focus();
+        if self.frame.layout().is_some_and(|layout| {
+            self.input
+                .finish_editor_submission(self.frame.scene(), layout, submission)
+        }) {
+            self.relayout();
+        } else {
             self.update_editor();
         }
     }

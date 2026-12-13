@@ -208,9 +208,13 @@ impl<C: Component> Application<C> {
                             _ => false,
                         }
                     }
-                    ios::back::Gesture::Move { .. } => self.input.finish_system_back(false),
+                    ios::back::Gesture::Move { .. } => self.input.discard_system_back(),
                     ios::back::Gesture::End(request) => {
-                        let changed = self.input.finish_system_back(request.is_some());
+                        let changed = if self.ios_application_active {
+                            self.input.finish_system_back(request.is_some())
+                        } else {
+                            self.input.discard_system_back()
+                        };
                         if self.ios_application_active
                             && let Some(request) = request
                         {
@@ -733,7 +737,7 @@ impl<C: Component> Application<C> {
                 }
                 match phase {
                     0 => {
-                        self.finish_android_back_gesture(false);
+                        self.discard_android_back_gesture();
                         self.android_back_gesture =
                             self.android_back_target().map(|target| AndroidBackGesture {
                                 target,

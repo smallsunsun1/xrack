@@ -91,23 +91,23 @@ export component GridDefense inherits Window {
 
     callback store-checkpoint(text: string) -> bool;
     store-checkpoint(text) => { root.slot-document = text; true }
-    callback checkpoint-restored(tick: int);
+    signal checkpoint-restored(tick: int);
     callback read-checkpoint() -> string;
     read-checkpoint() => { root.slot-document }
 
-    pure function cell-in-map(column: int, row: int) -> int {
+    public pure function cell-in-map(column: int, row: int) -> int {
         column >= 0 && column < root.map.level.columns && row >= 0 && row < 5 ? row * root.map.level.columns + column : -1
     }
 
-    pure function radar-x(point: point3d) -> length { (point.x + 4) * 40px }
-    pure function radar-y(point: point3d) -> length { (point.z + 2.5) * 40px }
+    public pure function radar-x(point: point3d) -> length { (point.x + 4) * 40px }
+    public pure function radar-y(point: point3d) -> length { (point.z + 2.5) * 40px }
 
-    pure function view-point(cell: int) -> point2d {
+    public pure function view-point(cell: int) -> point2d {
         let pixel = view.project(battle.world(cell, 0));
         pixel.point
     }
 
-    callback refresh-walls() => {
+    public function refresh-walls() {
         root.wall-meshes = [];
         for tile[cell] in root.map.level.cells {
             if tile != 0 {
@@ -126,11 +126,11 @@ export component GridDefense inherits Window {
         }
     }
 
-    pure function map-shape(level: TileLevel) -> bool {
+    public pure function map-shape(level: TileLevel) -> bool {
         level.columns == 8 && Model.count(level.cells) == 40
     }
 
-    pure function map-message(document: TileLevelDocument) -> string {
+    public pure function map-message(document: TileLevelDocument) -> string {
         match document.issue {
             Valid => root.map-shape(document.level) ? "" : "Use an 8 × 5 grid for Grid Defense.",
             Empty => "Enter a map first.",
@@ -143,9 +143,9 @@ export component GridDefense inherits Window {
         }
     }
 
-    callback current-map() -> string => { map-codec.encode(root.map.level) }
+    public function current-map() -> string { map-codec.encode(root.map.level) }
 
-    callback read-map-draft(text: string) => {
+    public function read-map-draft(text: string) {
         let document = draft-codec.decode(text);
         root.draft-level = document.level;
         root.draft-cells = document.level.cells;
@@ -153,7 +153,7 @@ export component GridDefense inherits Window {
             ? root.map-message(map-codec.decode(text)) : root.map-message(document);
     }
 
-    callback toggle-map-wall(cell: int) => {
+    public function toggle-map-wall(cell: int) {
         if root.map-shape(root.draft-level) && cell >= 0 && cell < Model.count(root.draft-cells)
             && cell != root.draft-level.entrance && cell != root.draft-level.exit {
             Model.set(root.draft-cells, cell, Model.at(root.draft-cells, cell, 1) == 0 ? 1 : 0);
@@ -162,7 +162,7 @@ export component GridDefense inherits Window {
         }
     }
 
-    callback map-definition(level: TileLevel) -> DefenseMap => {
+    public function map-definition(level: TileLevel) -> DefenseMap {
         let canonical = map-codec.encode(level);
         let classic = map-codec.encode(root.classic-level);
         canonical == "" ? root.empty-map : DefenseMap {
@@ -171,7 +171,7 @@ export component GridDefense inherits Window {
         }
     }
 
-    callback map-from-rules(key: string) -> DefenseMap => {
+    public function map-from-rules(key: string) -> DefenseMap {
         let parts = Strings.split(key, ":");
         if key == root.classic-key { root.classic-map }
         else if Model.count(parts) == 2 && Model.at(parts, 0, "") == root.classic-key {
@@ -179,23 +179,23 @@ export component GridDefense inherits Window {
         } else { root.empty-map }
     }
 
-    callback authored-map(text: string) -> DefenseMap => {
+    public function authored-map(text: string) -> DefenseMap {
         let document = map-codec.decode(text);
         document.issue == TileLevelIssue::Valid && root.map-shape(document.level)
             ? root.map-definition(document.level) : root.empty-map
     }
 
-    callback configure-reserve(map: DefenseMap) => {
+    public function configure-reserve(map: DefenseMap) {
         if root.use-reserve { root.main-map = map; }
         else { root.reserve-map = map; }
     }
 
-    callback show-reserve() => {
+    public function show-reserve() {
         root.use-reserve = !root.use-reserve;
         root.refresh-walls();
     }
 
-    callback apply-map(text: string) -> bool => {
+    public function apply-map(text: string) -> bool {
         let document = map-codec.decode(text);
         root.map-error = root.map-message(document);
         let valid = !root.restoring && root.map-error == "";
@@ -210,23 +210,23 @@ export component GridDefense inherits Window {
         prepared
     }
 
-    callback build-radar(point: point2d) -> bool => {
+    public function build-radar(point: point2d) -> bool {
         root.build(root.cell-in-map(Math.floor(point.x / 40px), Math.floor(point.y / 40px)))
     }
 
-    callback build-view(point: point2d) -> bool => {
+    public function build-view(point: point2d) -> bool {
         let ground = Scene3D.plane-hit(view.input-ray(point), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
         let position = ground.position;
         ground.valid && root.build(root.cell-in-map(Math.floor(position.x + 4), Math.floor(position.z + 2.5)))
     }
 
-    callback build(cell: int) -> bool => {
+    public function build(cell: int) -> bool {
         let allowed = !root.restoring && !root.replay-owned;
         if allowed { root.session-status = ""; }
         allowed && (root.use-reserve ? reserve.build(cell) : battle.build(cell))
     }
 
-    callback launch() => {
+    public function launch() {
         if !root.restoring && !root.replay-owned && !root.running {
             root.session-status = "";
             if root.use-reserve { reserve.launch(root.seed); }
@@ -234,24 +234,24 @@ export component GridDefense inherits Window {
         }
     }
 
-    callback live-tick() => {
+    public function live-tick() {
         if !root.restoring {
             if root.use-reserve { reserve.live-tick(); }
             else { battle.live-tick(); }
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if !root.restoring && !root.replay-owned && seconds > 0 && Math.is-finite(seconds) {
             for _ in Math.round(Math.min(seconds, 4) * 60) { root.live-tick(); }
         }
     }
 
-    callback current-snapshot() -> GameCommandTape => {
+    public function current-snapshot() -> GameCommandTape {
         root.use-reserve ? reserve.snapshot() : battle.snapshot()
     }
 
-    callback record-session() => {
+    public function record-session() {
         if !root.restoring {
             if root.recording {
                 root.shared-replay = root.current-snapshot();
@@ -263,14 +263,14 @@ export component GridDefense inherits Window {
         }
     }
 
-    callback prepare-reserve(snapshot: GameCommandTape) -> bool => {
+    public function prepare-reserve(snapshot: GameCommandTape) -> bool {
         let map = root.map-from-rules(snapshot.context);
         let valid = !root.restoring && map.ruleset != "" && map.ruleset == snapshot.context;
         if valid { root.configure-reserve(map); }
         valid && (root.use-reserve ? battle.load-replay(snapshot) : reserve.load-replay(snapshot))
     }
 
-    callback load-replay(snapshot: GameCommandTape) -> bool => {
+    public function load-replay(snapshot: GameCommandTape) -> bool {
         let loaded = root.prepare-reserve(snapshot);
         if loaded {
             root.show-reserve();
@@ -280,49 +280,49 @@ export component GridDefense inherits Window {
         loaded
     }
 
-    callback replay-session() => {
+    public function replay-session() {
         if !root.recording {
             root.load-replay(root.has-shared-replay ? root.shared-replay : root.current-snapshot());
         }
     }
 
-    callback live-session() => {
+    public function live-session() {
         if !root.restoring {
             if root.use-reserve { reserve.return-live(); }
             else { battle.return-live(); }
         }
     }
 
-    callback export-replay() -> string => {
+    public function export-replay() -> string {
         !root.restoring && !root.recording && (root.has-shared-replay || root.has-tape)
             ? codec.encode(root.has-shared-replay ? root.shared-replay : root.current-snapshot()) : ""
     }
 
-    callback import-replay(text: string) -> bool => {
+    public function import-replay(text: string) -> bool {
         let document = codec.decode(text);
         document.valid && root.load-replay(document.tape)
     }
 
-    callback save-session() -> string => {
+    public function save-session() -> string {
         !root.restoring && root.has-tape && root.mode == CommandReplayMode::Recording
             ? codec.encode(root.current-snapshot()) : ""
     }
 
-    callback save-slot() -> bool => {
+    public function save-slot() -> bool {
         let text = root.save-session();
         let saved = text != "" && root.store-checkpoint(text);
         root.session-status = saved ? "Checkpoint saved" : "Could not save this match";
         saved
     }
 
-    callback continue-slot() -> bool => {
+    public function continue-slot() -> bool {
         let text = root.read-checkpoint();
         let accepted = text != "" && root.restore-session(text);
         if !accepted { root.session-status = "No compatible checkpoint"; }
         accepted
     }
 
-    callback restore-session(text: string) -> bool => {
+    public function restore-session(text: string) -> bool {
         let document = codec.decode(text);
         let loaded = document.valid && root.prepare-reserve(document.tape);
         if loaded {
@@ -332,14 +332,14 @@ export component GridDefense inherits Window {
         loaded
     }
 
-    callback cancel-restore() => {
+    public function cancel-restore() {
         if root.restoring {
             root.restoring = false;
             root.session-status = "Restore canceled";
         }
     }
 
-    callback advance-restore() => {
+    public function advance-restore() {
         if root.restoring {
             if root.use-reserve { battle.step-replay(); }
             else { reserve.step-replay(); }
@@ -359,7 +359,7 @@ export component GridDefense inherits Window {
                 }
                 root.restoring = false;
                 root.session-status = resumed ? "Checkpoint restored · Clock: Manual" : "Could not resume the match";
-                if resumed { root.checkpoint-restored(root.recorded-ticks); }
+                if resumed { root.checkpoint-restored.emit(root.recorded-ticks); }
             }
         }
     }
@@ -371,14 +371,14 @@ export component GridDefense inherits Window {
         triggered => { for _ in 32 { root.advance-restore(); } }
     }
 
-    callback step-replay() => {
+    public function step-replay() {
         if !root.restoring {
             if root.use-reserve { reserve.step-replay(); }
             else { battle.step-replay(); }
         }
     }
 
-    callback toggle-replay() => {
+    public function toggle-replay() {
         if !root.restoring {
             if root.use-reserve {
                 if root.mode == CommandReplayMode::Playing { reserve.pause(); } else { reserve.resume(); }

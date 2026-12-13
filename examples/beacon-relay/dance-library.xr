@@ -1,0 +1,49 @@
+import { AnimationClip, ClipChannel } from "../../crates/xrack/ui/animation_clips.xr";
+import { CurveKey, TrackCurve, AnimationCue } from "../../crates/xrack/ui/property_animation.xr";
+
+// One resource, no clock or player state. Instances can sample it independently.
+export component DanceLibrary inherits Object {
+    out property <[AnimationClip]> clips: [
+        AnimationClip {
+            name: "Vault", duration: 2,
+            channels: [
+                ClipChannel { name: "lift", keys: [
+                    CurveKey { time: 0, value: 0, curve: TrackCurve::Cubic, incoming: 0, outgoing: 1.6 },
+                    CurveKey { time: 1, value: 1.2, curve: TrackCurve::Cubic, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 2, value: 0, curve: TrackCurve::Linear, incoming: -1.6, outgoing: 0 },
+                ] },
+                ClipChannel { name: "turn", keys: [
+                    CurveKey { time: 0, value: 0, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 1, value: 55, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 2, value: 0, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+                ] },
+            ],
+            cues: [AnimationCue { time: 1, name: "jump" }],
+        },
+        AnimationClip {
+            name: "Spin", duration: 2,
+            channels: [
+                ClipChannel { name: "lift", keys: [
+                    CurveKey { time: 0, value: 0.1, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 1, value: 0.32, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 2, value: 0.1, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+                ] },
+                ClipChannel { name: "turn", keys: [
+                    CurveKey { time: 0.25, value: 0, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 1, value: -210, curve: TrackCurve::Smooth, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 1.75, value: 0, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+                ] },
+                ClipChannel { name: "glow", keys: [
+                    CurveKey { time: 0, value: 0.6, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 1, value: 1, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+                    CurveKey { time: 2, value: 0.6, curve: TrackCurve::Linear, incoming: 0, outgoing: 0 },
+                ] },
+            ],
+            cues: [
+                AnimationCue { time: 0.1, name: "prepare" },
+                AnimationCue { time: 1, name: "turn" },
+                AnimationCue { time: 1.9, name: "settle" },
+            ],
+        },
+    ];
+}

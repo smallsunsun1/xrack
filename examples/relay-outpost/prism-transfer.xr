@@ -60,7 +60,7 @@ export component PrismTransfer inherits Window {
         }
     }
 
-    callback attempt(id: string, target: AbilityTarget) => {
+    public function attempt(id: string, target: AbilityTarget) {
         if root.delivered < 4 {
             let message = match skills.use(id, target) {
                 Unconfigured => "Start the transfer", Unknown => "Unknown ability",
@@ -73,13 +73,13 @@ export component PrismTransfer inherits Window {
         }
     }
 
-    callback link-flat() => { root.attempt("link", AbilityTarget::At2D(Point2D.new(254px, 87px))); }
-    callback link-depth() => { root.attempt("link", AbilityTarget::At3D(Point3D.new(1.3, 0.48, 0))); }
-    callback prime() => { root.attempt("prime", AbilityTarget::Caster); }
-    callback interrupt() => { skills.interrupt(root.ticket); }
-    callback toggle-shield() => { root.blocked = !root.blocked; }
+    public function link-flat() { root.attempt("link", AbilityTarget::At2D(Point2D.new(254px, 87px))); }
+    public function link-depth() { root.attempt("link", AbilityTarget::At3D(Point3D.new(1.3, 0.48, 0))); }
+    public function prime() { root.attempt("prime", AbilityTarget::Caster); }
+    public function interrupt() { skills.interrupt(root.ticket); }
+    public function toggle-shield() { root.blocked = !root.blocked; }
 
-    callback reset() => {
+    public function reset() {
         skills.interrupt(root.ticket);
         skills.configure();
         boost.clear();
@@ -91,7 +91,7 @@ export component PrismTransfer inherits Window {
         root.last-target = "";
     }
 
-    callback advance() => {
+    public function advance() {
         if root.ready && root.delivered < 4 {
             boost.tick();
             skills.tick();

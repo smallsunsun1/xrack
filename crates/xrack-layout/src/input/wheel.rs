@@ -172,7 +172,7 @@ impl Interaction {
     pub fn set_reduce_motion(&mut self, reduced: bool) {
         self.reduce_motion = reduced;
         if reduced {
-            self.finish_system_back(false);
+            self.discard_system_back();
         }
         if reduced
             && self
@@ -214,6 +214,7 @@ impl Interaction {
     /// End scrolling and any retained page preview before hiding the surface.
     #[doc(hidden)]
     pub fn suspend_scroll_motion(&mut self) {
+        self.discard_system_back();
         self.cancel_scroll_gesture();
         self.swipe_page_motion = None;
         self.swipe_commit = None;

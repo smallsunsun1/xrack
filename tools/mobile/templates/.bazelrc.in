@@ -20,19 +20,35 @@ common --repo_env=ACCEPTED_ANDROID_SDK_LICENSE_VERSION=36
 common --repo_env=ACCEPTED_ANDROID_NDK_LICENSE_VERSION=r28c
 common --downloader_config=android_downloads.cfg
 
+build:android-tools --extra_toolchains=@androidndk//:all,@androidsdk//:all
+build:android-tools --@xrack//crates/xrack-media:mobile_audio_source=@xrack_mobile_audio//:audio_bindings.rs
+build:android-tools --@xrack//mlir:mobile_bindings_source=@xrack_mobile_mlir//:c_bindings.rs
+build:android-tools --java_language_version=17
+build:android-tools --tool_java_language_version=17
+
+build:android --config=android-tools
 build:android --platforms=//:arm64-v8a
 build:android --android_platforms=@@//:arm64-v8a
-build:android --extra_toolchains=@androidndk//:all,@androidsdk//:all
-build:android --java_language_version=17
-build:android --tool_java_language_version=17
 
-build:android-x86_64 --config=android
+build:android-x86_64 --config=android-tools
 build:android-x86_64 --platforms=//:x86_64
 build:android-x86_64 --android_platforms=@@//:x86_64
 
+build:android-universal --config=android-tools
+build:android-universal --platforms=//:arm64-v8a
+build:android-universal --android_platforms=@@//:arm64-v8a,@@//:x86_64
+
 build:ios-sim --ios_multi_cpus=sim_arm64
+build:ios-sim --@xrack//crates/xrack-media:mobile_audio_source=@xrack_mobile_audio//:audio_bindings.rs
+build:ios-sim --@xrack//mlir:mobile_bindings_source=@xrack_mobile_mlir//:c_bindings.rs
 run:ios-sim --run_env=BAZEL_APPLE_PREFER_PERSISTENT_SIMS=1
 build:ios-device --ios_multi_cpus=arm64
+build:ios-device --@xrack//crates/xrack-media:mobile_audio_source=@xrack_mobile_audio//:audio_bindings.rs
+build:ios-device-check --config=ios-device
+build:ios-device-check --platforms=@apple_support//platforms:ios_arm64
+build:ios-device-check --apple_platform_type=ios
+build:ios-device-check --cpu=ios_arm64
+build:ios-device-check --ios_minimum_os=18.2
 
 import %workspace%/bazel/media.bazelrc
 build:media --@xrack//crates/xrack-media:enabled

@@ -443,6 +443,7 @@ where
     ) {
         let names: Vec<_> = parameters.iter().map(|p| p.name.clone()).collect();
         self.forwarded.push(Member::Handler(Handler {
+            signal_source: None,
             name: name.into(),
             parameter_spans: vec![span; names.len()],
             parameters: names,
@@ -451,6 +452,7 @@ where
             result,
         }));
         self.declarations.push(Member::Callback(Callback {
+            signal: false,
             method: false,
             observation: None,
             private: false,

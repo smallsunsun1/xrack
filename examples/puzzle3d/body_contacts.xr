@@ -31,22 +31,19 @@ export component BodyContactsDemo inherits Window {
     out property <[physicscontact3d]> step-contacts <- Physics3D.contacts(root.world, root.ball);
     out property <point3d> position <- root.ball > 0 ? Physics3D.position(root.world, root.ball) : root.ball-start;
 
-    callback enable-reports(enabled: bool);
-    enable-reports(enabled) => {
+    public function enable-reports(enabled: bool) {
         root.reporting = enabled;
         if root.wall > 0 {
             Physics3D.set-contact-reports(root.world, root.wall, enabled, false);
         }
     }
-    callback enable-events(enabled: bool);
-    enable-events(enabled) => {
+    public function enable-events(enabled: bool) {
         root.events-enabled = enabled;
         if root.ball > 0 {
             Physics3D.set-contact-events(root.world, root.ball, enabled);
         }
     }
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         root.wall = Physics3D.add-box(root.world, root.wall-center, root.wall-size, 0, 0.1, 0.6);
         root.ball = Physics3D.add-sphere(root.world, root.ball-start, 0.31, 1, 0.1, 0.6);
@@ -60,13 +57,11 @@ export component BodyContactsDemo inherits Window {
         root.impact = root.no-contact;
         root.running = false;
     }
-    callback launch();
-    launch() => {
+    public function launch() {
         root.reset();
         Physics3D.apply-impulse(root.world, root.ball, Vector3D.new(10, 0, 0));
     }
-    callback collect(steps: int);
-    collect(steps) => {
+    public function collect(steps: int) {
         if steps > 0 {
             root.ticks += steps;
             root.entered += Model.count(root.step-entered);
@@ -78,13 +73,11 @@ export component BodyContactsDemo inherits Window {
             if root.position.x < -3.1 || root.ticks >= 56 { root.running = false; }
         }
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.ball == 0 { root.reset(); }
         if Physics3D.step(root.world) { root.collect(1); }
     }
-    callback advance-batch(elapsed: float, limit: int);
-    advance-batch(elapsed, limit) => {
+    public function advance-batch(elapsed: float, limit: int) {
         if root.ball == 0 { root.reset(); }
         root.collect(Physics3D.advance(root.world, elapsed, limit));
     }
@@ -93,7 +86,7 @@ export component BodyContactsDemo inherits Window {
         triggered => { root.advance(); }
     }
 
-    pure function actor(id: string, mesh: string, position: point3d, scale: vector3d, tint: color, visible: bool) -> ContactActor {
+    public pure function actor(id: string, mesh: string, position: point3d, scale: vector3d, tint: color, visible: bool) -> ContactActor {
         ContactActor {
             id: id, mesh: mesh, x: position.x, y: position.y, z: position.z,
             scale-x: scale.x, scale-y: scale.y, scale-z: scale.z,

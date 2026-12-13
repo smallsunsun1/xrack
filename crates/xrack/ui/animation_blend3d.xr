@@ -42,12 +42,12 @@ export component AnimationBlendRootMotion3D inherits Rectangle {
         clip-name <- root.step.sample.to-clip; horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
     }
 
-    pure function mix(from: vector3d, to: vector3d, weight: float) -> vector3d {
+    public pure function mix(from: vector3d, to: vector3d, weight: float) -> vector3d {
         let inverse = 1 - weight;
         Vector3D.new(from.x * inverse + to.x * weight, from.y * inverse + to.y * weight, from.z * inverse + to.z * weight)
     }
 
-    pure function extract() -> BlendedRootMotionSample3D {
+    public pure function extract() -> BlendedRootMotionSample3D {
         let step = root.step;
         let blend = step.sample;
         let usable = step.valid && blend.weight >= 0 && blend.weight <= 1;
@@ -94,12 +94,12 @@ export component AnimationBlendPose3D inherits Rectangle {
 
     visible: false;
 
-    pure function duration(clip: string, weight: float) -> float {
+    public pure function duration(clip: string, weight: float) -> float {
         weight == 0 ? 1 : clip == "" ? 0 : root.source != ""
             ? Scene3D.mesh-animation-duration(root.source, clip) : Scene3D.mesh-animation-duration(root.asset, clip)
     }
 
-    pure function layer(clip: string, seconds: float, weight: float) -> AnimationPoseLayer3D {
+    public pure function layer(clip: string, seconds: float, weight: float) -> AnimationPoseLayer3D {
         AnimationPoseLayer3D { clip: clip, time: root.sample.phase * seconds, weight: weight, mode: "blend" }
     }
 }
@@ -156,7 +156,7 @@ export component AnimationBlendSpaceMotion3D inherits Rectangle {
         horizontal-only <- root.horizontal-only; extract-yaw <- root.extract-yaw;
     }
 
-    pure function mix(a: vector3d, b: vector3d, c: vector3d) -> vector3d {
+    public pure function mix(a: vector3d, b: vector3d, c: vector3d) -> vector3d {
         let w = root.step.sample;
         Vector3D.new(a.x * w.weight-a + b.x * w.weight-b + c.x * w.weight-c,
             a.y * w.weight-a + b.y * w.weight-b + c.y * w.weight-c,
@@ -164,14 +164,14 @@ export component AnimationBlendSpaceMotion3D inherits Rectangle {
     }
 
     // Match the ordered interpolation of the three full-pose layers.
-    pure function orient(a: quaternion3d, b: quaternion3d, c: quaternion3d) -> quaternion3d {
+    public pure function orient(a: quaternion3d, b: quaternion3d, c: quaternion3d) -> quaternion3d {
         let w = root.step.sample;
         let ab = w.weight-a + w.weight-b;
         let pair = w.weight-b == 0 ? a : w.weight-a == 0 ? b : Quaternion3D.slerp(a, b, w.weight-b / ab);
         ab == 0 ? c : w.weight-c == 0 ? pair : Quaternion3D.slerp(pair, c, w.weight-c)
     }
 
-    pure function extract() -> BlendSpaceMotionSample3D {
+    public pure function extract() -> BlendSpaceMotionSample3D {
         let start = root.step.start-phase;
         let travel = root.step.phase-travel;
         let w = root.step.sample;
@@ -191,14 +191,14 @@ export component AnimationBlendSpaceMotion3D inherits Rectangle {
             } : root.invalid
     }
 
-    pure function world-delta(facing: quaternion3d, scale: float) -> vector3d {
+    public pure function world-delta(facing: quaternion3d, scale: float) -> vector3d {
         let d = root.sample.displacement;
         root.sample.valid && Math.is-finite(scale)
             ? Quaternion3D.rotate(facing, Vector3D.new(d.x * scale, d.y * scale, d.z * scale))
             : Vector3D.new(0, 0, 0)
     }
 
-    pure function map-delta(facing: quaternion3d, units: length) -> vector2d {
+    public pure function map-delta(facing: quaternion3d, units: length) -> vector2d {
         let d = root.world-delta(facing, 1);
         Vector2D.new(d.x * units, d.z * units)
     }

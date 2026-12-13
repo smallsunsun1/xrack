@@ -23,14 +23,10 @@ export component Particles2DProbe inherits Window {
         speed-min: 15px, speed-max: 65px, tint: #7cd7f9, ..root.long
     };
 
-    callback fire(point2d, bool);
-    fire(at, brief) => { emitter.burst(at, brief ? root.short : root.long); }
-    callback spray();
-    spray() => { emitter.burst(Point2D.new(80px, 48px), root.sparks); }
-    callback advance(float);
-    advance(seconds) => { emitter.advance(seconds); }
-    callback reset();
-    reset() => { emitter.reset(); }
+    public function fire(at: point2d, brief: bool) { emitter.burst(at, brief ? root.short : root.long); }
+    public function spray() { emitter.burst(Point2D.new(80px, 48px), root.sparks); }
+    public function advance(seconds: float) { emitter.advance(seconds); }
+    public function reset() { emitter.reset(); }
 
     emitter := ParticleEmitter2D {
         width: 160px; height: 112px;

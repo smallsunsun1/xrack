@@ -42,7 +42,7 @@ static bool writesPhysics(llvm::StringRef operation) {
                      "set-gravity", "use-character-world-gravity",
                      "apply-force", "apply-force-at", "apply-buoyancy", "set-force-fields", "apply-torque", "set-continuous-load",
                      "clear-forces", "apply-impulse-at", "apply-torque-impulse",
-                     "set-linear-velocity", "set-angular-velocity", "reset-body", "restore-motion",
+                     "set-linear-velocity", "set-angular-velocity", "reset-body", "drive-bodies", "restore-motion",
                      "restore-group-motion", "warp-body",
                      "set-gravity-scale", "set-damping", "set-axis-locks", "set-material",
                      "set-mass", "set-density", "use-default-density", "set-default-density",
@@ -63,7 +63,8 @@ void PhysicsFunctionOp::getEffects(
   else if (writesPhysics(getValue())) {
     if (physicsUsesShapeList(getValue()) || physicsSyncsBodies(getValue()) ||
         getValue() == "apply-buoyancy" ||
-        getValue() == "set-force-fields" || getValue() == "restore-motion" ||
+        getValue() == "set-force-fields" || getValue() == "drive-bodies" ||
+        getValue() == "restore-motion" ||
         getValue() == "restore-group-motion" || getValue() == "warp-body")
       effects.emplace_back(MemoryEffects::Read::get());
     effects.emplace_back(MemoryEffects::Write::get());
@@ -106,6 +107,10 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, getInputs()[1].getType()};
     if (operation == "sync-owned-bodies" || getInputs().size() == 3)
       expected.push_back(StringType::get(getContext()));
+  } else if (operation == "drive-bodies") {
+    if (getInputs().size() != 2 || !isa<RecordListType>(getInputs()[1].getType()))
+      return emitOpError("expected a rigid body drive record list");
+    expected = {world, getInputs()[1].getType()};
   } else if (operation == "restore-motion") {
     if (getInputs().size() != 2 || !isa<RecordListType>(getInputs()[1].getType()))
       return emitOpError("expected a rigid body motion record list");
@@ -297,7 +302,7 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "rotation" || operation == "velocity" ||
              operation == "angular-velocity" || operation == "remove" ||
              operation == "clear-forces" || operation == "is-sleeping" || operation == "is-kinematic" ||
-             operation == "is-dynamic" ||
+             operation == "is-dynamic" || operation == "is-character" ||
              operation == "character-climbing" || operation == "character-grounded" || operation == "character-hit-wall" ||
              operation == "character-hit-ceiling" || operation == "character-collisions" ||
              operation == "character-support" || operation == "character-carried-motion" ||

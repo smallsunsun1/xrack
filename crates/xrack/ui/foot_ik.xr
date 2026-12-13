@@ -1,0 +1,204 @@
+import { FootContact2D, FootContact3D, FootPlantState } from "foot_plant.xr";
+import { Joint2D, JointRotation2D } from "skeleton2d.xr";
+import { TwoBoneIK2D, TwoBoneIK3D } from "two_bone_ik.xr";
+
+// Resolve against the animated pose before constraints. The targets below
+// are absolute joint angles, so the rig can use any local bone direction.
+export component FootIK2D inherits Rectangle {
+    visible: false;
+    in property <[Joint2D]> animated;
+    in property <string> upper-bone;
+    in property <string> lower-bone;
+    in property <string> foot-bone;
+    in property <FootContact2D> contact;
+    in property <bool> clockwise: false;
+    in property <float> influence: 1;
+    in property <[JointRotation2D]> previous;
+
+    private property <Joint2D> missing;
+    private property <int> upper-index <- root.index(root.upper-bone);
+    private property <int> lower-index <- root.index(root.lower-bone);
+    private property <int> foot-index <- root.index(root.foot-bone);
+    private property <Joint2D> upper <- Model.at(root.animated,root.upper-index,root.missing);
+    private property <Joint2D> lower <- Model.at(root.animated,root.lower-index,root.missing);
+    private property <Joint2D> foot <- Model.at(root.animated,root.foot-index,root.missing);
+    private property <float> normal-size <- Math.hypot(root.contact.normal.x / 1px, root.contact.normal.y / 1px);
+
+    out property <bool> valid <- root.upper.valid && root.lower.valid && root.foot.valid
+        && root.lower.parent == root.upper-index && root.foot.parent == root.lower-index
+        && root.upper-index != root.foot-index && root.upper-index != root.lower-index
+        && root.lower-index != root.foot-index && root.long(root.upper,root.lower) > 0px
+        && root.long(root.lower,root.foot) > 0px;
+    out property <bool> applied <- root.valid && root.contact.state == FootPlantState::Planted
+        && root.influence > 0 && root.influence <= 1 && root.normal-size > 0
+        && Math.is-finite(root.normal-size) && leg.pose.valid;
+    out property <bool> reached <- root.applied && leg.pose.reached;
+    out property <[JointRotation2D]> rotations <- root.applied ? root.write() : root.previous;
+
+    leg := TwoBoneIK2D {
+        anchor <- root.upper.position; target <- root.contact.position;
+        upper-length <- root.long(root.upper,root.lower);
+        lower-length <- root.long(root.lower,root.foot);
+        clockwise <- root.clockwise;
+    }
+
+    private pure function index(name: string) -> int {
+        let mut match-index = -1;
+        for joint[i] in root.animated {
+            if joint.name == name && name != "" {
+                if match-index >= 0 { return -1; }
+                match-index = i;
+            }
+        }
+        match-index
+    }
+
+    private pure function long(a: Joint2D, b: Joint2D) -> length {
+        Math.hypot((b.position.x - a.position.x) / 1px,(b.position.y - a.position.y) / 1px) * 1px
+    }
+
+    private pure function angle(matrix: transform2d) -> float {
+        let axis = Transform2D.map-vector(matrix, Vector2D.new(1px,0px));
+        Math.to-degrees(Math.atan2(axis.y / 1px,axis.x / 1px))
+    }
+
+    private pure function aim(a: Joint2D, b: Joint2D, target: float) -> JointRotation2D {
+        let current = Math.to-degrees(Math.atan2((b.position.y - a.position.y) / 1px,
+            (b.position.x - a.position.x) / 1px));
+        JointRotation2D { bone: a.name, angle: root.angle(a.transform) + target - current, weight: root.influence }
+    }
+
+    private pure function write() -> [JointRotation2D] {
+        let mut result = root.previous;
+        Model.append(result,root.aim(root.upper,root.lower,leg.pose.upper-angle));
+        Model.append(result,root.aim(root.lower,root.foot,leg.pose.lower-angle));
+        let slope = Math.to-degrees(Math.atan2(root.contact.normal.x / 1px,-root.contact.normal.y / 1px));
+        Model.append(result, JointRotation2D { bone: root.foot.name, weight: root.influence,
+            angle: root.angle(root.foot.transform) - root.angle(root.foot.skin) + slope });
+        result
+    }
+}
+
+export struct JointRotation3D { node: string, rotation: quaternion3d, weight: float }
+
+// Rest frames come from the selected glTF. A moving or animated parent can
+// supply its pre-IK world frame. Otherwise the model transform places the rig.
+export component FootIK3D inherits Rectangle {
+    visible: false;
+    in property <string> source;
+    in property <meshasset3d> asset;
+    in property <string> upper-node;
+    in property <string> lower-node;
+    in property <string> foot-node;
+    in property <point3d> model-position;
+    in property <quaternion3d> model-rotation;
+    in property <float> model-scale: 1;
+    in property <meshnode3d> parent-frame;
+    in property <FootContact3D> contact;
+    in property <vector3d> bend-direction: Vector3D.new(1,0,0);
+    in property <float> influence: 1;
+    in property <[JointRotation3D]> previous;
+
+    private property <meshnode3d> upper <- root.find(root.upper-node);
+    private property <meshnode3d> lower <- root.find(root.lower-node);
+    private property <meshnode3d> foot <- root.find(root.foot-node);
+    private property <meshnode3d> parent <- root.source != ""
+        ? Scene3D.mesh-node(root.source,root.upper.parent-index)
+        : Scene3D.mesh-node(root.asset,root.upper.parent-index);
+    private property <vector3d> thigh <- root.delta(root.upper.origin,root.lower.origin);
+    private property <vector3d> shin <- root.delta(root.lower.origin,root.foot.origin);
+    private property <quaternion3d> bind-parent <- root.parent.valid ? root.basis(root.parent) : Quaternion3D.identity();
+    private property <quaternion3d> frame <- root.parent-frame.valid
+        ? Quaternion3D.compose(Quaternion3D.inverse(root.bind-parent),root.basis(root.parent-frame))
+        : root.model-rotation;
+    private property <float> units <- root.parent-frame.valid && root.parent.valid && root.size(root.parent.axis-x) > 0
+        ? root.size(root.parent-frame.axis-x) / root.size(root.parent.axis-x) : root.model-scale;
+    private property <quaternion3d> parent-world <- Quaternion3D.compose(root.bind-parent,root.frame);
+    out property <point3d> anchor <- root.hip();
+    out property <bool> valid <- root.units > 0 && Math.is-finite(root.units)
+        && root.rigid(root.upper) && root.rigid(root.lower) && root.rigid(root.foot)
+        && (root.upper.parent-index < 0 || root.rigid(root.parent))
+        && (!root.parent-frame.valid || root.parent.valid && root.parent.source-index == root.parent-frame.source-index
+            && root.rigid(root.parent-frame))
+        && root.upper.source-index == root.lower.parent-index && root.lower.source-index == root.foot.parent-index
+        && root.size(root.thigh) > 0 && root.size(root.shin) > 0;
+    out property <bool> applied <- root.valid && root.contact.state == FootPlantState::Planted
+        && root.influence > 0 && root.influence <= 1 && root.size(root.contact.normal) > 0
+        && Math.is-finite(root.size(root.contact.normal)) && leg.pose.valid;
+    out property <bool> reached <- root.applied && leg.pose.reached;
+    out property <[JointRotation3D]> rotations <- root.applied ? root.write() : root.previous;
+
+    leg := TwoBoneIK3D {
+        anchor <- root.anchor; target <- root.contact.position;
+        upper-length <- root.size(root.thigh) * root.units;
+        lower-length <- root.size(root.shin) * root.units;
+        bend-direction <- root.bend-direction;
+    }
+
+    private pure function find(name: string) -> meshnode3d {
+        root.source != "" ? Scene3D.mesh-node(root.source,name) : Scene3D.mesh-node(root.asset,name)
+    }
+
+    private pure function delta(a: point3d,b: point3d) -> vector3d {
+        Vector3D.new(b.x - a.x,b.y - a.y,b.z - a.z)
+    }
+
+    private pure function size(v: vector3d) -> float {
+        Math.hypot(Math.hypot(v.x,v.y),v.z)
+    }
+
+    // Rotation-only constraints cannot undo shear or a mirrored parent.
+    private pure function rigid(node: meshnode3d) -> bool {
+        let s = root.size(node.axis-x);
+        if !node.valid || s <= 0 || !Math.is-finite(s) { return false; }
+        let volume = Vector3D.dot(Vector3D.cross(node.axis-x,node.axis-y),node.axis-z);
+        Math.abs(root.size(node.axis-y) / s - 1) < 0.00001
+            && Math.abs(root.size(node.axis-z) / s - 1) < 0.00001
+            && Math.abs(volume / (s * s * s) - 1) < 0.00003
+    }
+
+    private pure function basis(node: meshnode3d) -> quaternion3d {
+        Quaternion3D.look-rotation(Vector3D.new(-node.axis-z.x,-node.axis-z.y,-node.axis-z.z),node.axis-y)
+    }
+
+    private pure function hip() -> point3d {
+        let base = root.parent-frame.valid ? root.parent-frame.origin : root.model-position;
+        let offset = root.parent-frame.valid ? root.delta(root.parent.origin,root.upper.origin)
+            : root.delta(Point3D.new(0,0,0),root.upper.origin);
+        let v = Quaternion3D.rotate(root.frame,offset);
+        Point3D.new(base.x + v.x * root.units,base.y + v.y * root.units,base.z + v.z * root.units)
+    }
+
+    private pure function unit(v: vector3d) -> vector3d {
+        let length = root.size(v);
+        length > 0 ? Vector3D.new(v.x / length,v.y / length,v.z / length) : Vector3D.new(0,1,0)
+    }
+
+    // Rotate the actual bind segment into the solved direction. This also
+    // works when a skeleton uses a different bone axis on each link.
+    private pure function aim(node: meshnode3d, rest: vector3d, target: vector3d) -> quaternion3d {
+        let a = root.unit(Quaternion3D.rotate(root.frame,rest));
+        let b = root.unit(target);
+        let axis = Vector3D.cross(a,b);
+        let dot = Vector3D.dot(a,b);
+        let fallback = Math.abs(a.x) < 0.8 ? Vector3D.new(1,0,0) : Vector3D.new(0,1,0);
+        let change = dot < -0.9999999999 ? Quaternion3D.from-axis-angle(Vector3D.cross(a,fallback),180)
+            : Quaternion3D.new(axis.x,axis.y,axis.z,1 + dot);
+        Quaternion3D.compose(Quaternion3D.compose(root.basis(node),root.frame),change)
+    }
+
+    private pure function local(name: string, world: quaternion3d, parent: quaternion3d) -> JointRotation3D {
+        JointRotation3D { node: name, rotation: Quaternion3D.compose(world,Quaternion3D.inverse(parent)), weight: root.influence }
+    }
+
+    private pure function write() -> [JointRotation3D] {
+        let a = root.aim(root.upper,root.thigh,root.delta(root.anchor,leg.pose.joint));
+        let b = root.aim(root.lower,root.shin,root.delta(leg.pose.joint,leg.pose.end));
+        let c = root.aim(root.foot,Vector3D.new(0,1,0),root.contact.normal);
+        let mut result = root.previous;
+        Model.append(result,root.local(root.upper-node,a,root.parent-world));
+        Model.append(result,root.local(root.lower-node,b,a));
+        Model.append(result,root.local(root.foot-node,c,b));
+        result
+    }
+}

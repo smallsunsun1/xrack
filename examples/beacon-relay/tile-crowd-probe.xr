@@ -15,7 +15,7 @@ export component TileCrowdProbe inherits Window {
 
     steering := TileCrowdSteering2D { tiles <- root.tiles; map-columns <- root.columns; tile-width: 40px; tile-height: 40px; }
 
-    callback solve(tangent: bool) => {
+    public function solve(tangent: bool) {
         root.moves = steering.plan([
             TileCrowdActor2D { id: "cart", radius: 8px, position: Point2D.new(20px, tangent ? 32px : 20px),
                 preferred: Vector2D.new(80px, tangent ? 0px : 80px) },

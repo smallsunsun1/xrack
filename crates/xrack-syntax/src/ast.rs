@@ -750,7 +750,7 @@ impl Type {
                 "address-sublocality",
             ],
             Self::KeyboardCapitalization => &["auto", "none", "words", "sentences", "characters"],
-            Self::ReturnKey => &["auto", "next", "done"],
+            Self::ReturnKey => &["auto", "next", "done", "go", "send", "search", "previous"],
             Self::AccessibleLive => &["off", "polite", "assertive"],
             Self::CursorShape => &[
                 "auto",
@@ -959,6 +959,8 @@ pub struct Property {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Callback {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub method: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<String>,
@@ -1000,6 +1002,8 @@ pub struct Binding {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Handler {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_source: Option<String>,
     pub name: String,
     pub parameters: Vec<String>,
     #[serde(skip)]

@@ -30,16 +30,16 @@ export struct PlatformInput2D { horizontal: float, vertical: float, jump: bool, 
 export enum PlatformPlanState2D { Idle, Planning, Ready, Unreachable, Cancelled, Invalidated }
 
 export global PlatformRouteMotion2D {
-    pure function horizontal(position: point2d, target: length, speed: length, seconds: float) -> float {
+    public pure function horizontal(position: point2d, target: length, speed: length, seconds: float) -> float {
         seconds > 0 && speed > 0px ? Math.clamp((target - position.x) / (speed * seconds), -1, 1) : 0
     }
 
-    pure function input(position: point2d, destination: point2d, kind: PlatformLegKind2D,
+    public pure function input(position: point2d, destination: point2d, kind: PlatformLegKind2D,
                         profile: PlatformMotionProfile2D, seconds: float, first: bool) -> PlatformInput2D {
         root.input-at(position, destination, kind, profile, seconds, first ? 0 : -1)
     }
 
-    pure function input-at(position: point2d, destination: point2d, kind: PlatformLegKind2D,
+    public pure function input-at(position: point2d, destination: point2d, kind: PlatformLegKind2D,
                            profile: PlatformMotionProfile2D, seconds: float, tick: int) -> PlatformInput2D {
         let climb = kind == PlatformLegKind2D::Climb;
         let portal = match kind {
@@ -56,7 +56,7 @@ export global PlatformRouteMotion2D {
             jump: jump, drop: tick == 0 && kind == PlatformLegKind2D::Drop }
     }
 
-    pure function double-jump(kind: PlatformLegKind2D) -> PlatformDoubleJump2D {
+    public pure function double-jump(kind: PlatformLegKind2D) -> PlatformDoubleJump2D {
         let absent = PlatformDoubleJump2D { second-tick: -1, speed: 0px };
         match kind {
             DoubleJump(arc) => arc,
@@ -64,16 +64,16 @@ export global PlatformRouteMotion2D {
         }
     }
 
-    pure function at(position: point2d, destination: point2d) -> bool {
+    public pure function at(position: point2d, destination: point2d) -> bool {
         Math.abs(position.x - destination.x) <= 0.000001px && Math.abs(position.y - destination.y) <= 0.000001px
     }
 
-    pure function platform-at(from: point2d, to: point2d, tick: int, travel-ticks: int) -> point2d {
+    public pure function platform-at(from: point2d, to: point2d, tick: int, travel-ticks: int) -> point2d {
         let progress = Math.clamp(tick * 1.0 / Math.max(1, travel-ticks), 0, 1);
         Point2D.new(from.x + (to.x - from.x) * progress, from.y + (to.y - from.y) * progress)
     }
 
-    pure function lift-frame(trip: PlatformLiftTrip2D, destination: point2d, position: point2d,
+    public pure function lift-frame(trip: PlatformLiftTrip2D, destination: point2d, position: point2d,
                              tick: int, profile: PlatformMotionProfile2D, seconds: float) -> PlatformLiftFrame2D {
         let travel = tick - trip.board-ticks;
         let riding = travel >= 0 && travel < trip.travel-ticks;
@@ -83,7 +83,7 @@ export global PlatformRouteMotion2D {
             riding: riding }
     }
 
-    pure function passenger(platform: point2d, width: length, body-height: length) -> point2d {
+    public pure function passenger(platform: point2d, width: length, body-height: length) -> point2d {
         Point2D.new(platform.x + width / 2, platform.y - body-height / 2)
     }
 }
@@ -116,16 +116,16 @@ export component PlatformPortalMotion2D inherits Rectangle {
         transfer(passage) => { root.transfer(passage) }
     }
 
-    pure function normal(angle: float) -> vector2d {
+    public pure function normal(angle: float) -> vector2d {
         Transform2D.map-vector(Transform2D.rotation(angle), Vector2D.new(1px, 0px))
     }
 
-    callback stop() => {
+    public function stop() {
         root.state = PlatformPortalState2D::Idle;
         root.ticks = 0;
     }
 
-    callback begin(trip: PlatformPortalTrip2D) -> bool => {
+    public function begin(trip: PlatformPortalTrip2D) -> bool {
         root.stop();
         root.trip = trip;
         let entry-normal = root.normal(gate.entrance.angle);
@@ -146,7 +146,7 @@ export component PlatformPortalMotion2D inherits Rectangle {
         armed
     }
 
-    callback advance() -> PlatformPortalState2D => {
+    public function advance() -> PlatformPortalState2D {
         if root.active {
             let crossing = root.state == PlatformPortalState2D::Crossing;
             let before = root.position;
@@ -294,9 +294,9 @@ export component PlatformNavigator2D inherits Rectangle {
         transfer(passage) => { probe.try-teleport(passage.arrival, passage.destination, Vector2D.new(0px, 0px)) }
     }
 
-    pure function positive(value: length) -> bool { value > 0px && Math.is-finite(value / 1px) }
+    public pure function positive(value: length) -> bool { value > 0px && Math.is-finite(value / 1px) }
 
-    pure function configured() -> bool {
+    public pure function configured() -> bool {
         let rows = Model.count(root.tiles) / Math.max(1, root.map-columns);
         root.map-columns > 0 && rows > 0 && root.map-columns * rows == Model.count(root.tiles)
             && Model.count(root.tiles) <= 4096 && Model.count(root.ladders) <= 32 && Model.count(root.lift-links) <= 32
@@ -313,19 +313,19 @@ export component PlatformNavigator2D inherits Rectangle {
             && root.max-leg-ticks >= 1 && root.max-leg-ticks <= 240
     }
 
-    callback contains(tiles: [int], value: int) -> bool => {
+    public function contains(tiles: [int], value: int) -> bool {
         root.found-tile = false;
         for tile in tiles { if tile == value { root.found-tile = true; } }
         root.found-tile
     }
 
-    pure function floor(at: point2d) -> int {
+    public pure function floor(at: point2d) -> int {
         Tiles2D.contact-cell(root.frozen-tiles, root.snapshot.map-columns, root.snapshot.tile-width, root.snapshot.tile-height,
             at, root.half, Vector2D.new(0px, 1px), root.frozen-blocking, root.frozen-one-way, -1,
             root.frozen-rise-right, root.frozen-rise-left)
     }
 
-    callback fits(at: point2d) -> bool => {
+    public function fits(at: point2d) -> bool {
         let left = at.x - root.half.x;
         let right = at.x + root.half.x;
         let top = at.y - root.half.y;
@@ -337,12 +337,12 @@ export component PlatformNavigator2D inherits Rectangle {
                 root.frozen-blocking, root.frozen-rise-right, root.frozen-rise-left)
     }
 
-    pure function at-node(index: int) -> point2d {
+    public pure function at-node(index: int) -> point2d {
         let node = Model.at(root.points, index, root.missing-point);
         Point2D.new(node.position.x * 1px, node.position.y * 1px)
     }
 
-    callback find-stop(at: point2d) -> int => {
+    public function find-stop(at: point2d) -> int {
         root.stop-index = -1;
         for point[index] in root.points {
             if PlatformRouteMotion2D.at(root.at-node(index), at) { root.stop-index = index; }
@@ -350,7 +350,7 @@ export component PlatformNavigator2D inherits Rectangle {
         root.stop-index
     }
 
-    callback add-stop(at: point2d) -> int => {
+    public function add-stop(at: point2d) -> int {
         root.stop-index = -1;
         let count = Model.count(root.points);
         if count <= 256 && root.fits(at) {
@@ -362,12 +362,12 @@ export component PlatformNavigator2D inherits Rectangle {
         root.stop-index
     }
 
-    pure function sample-count() -> int {
+    public pure function sample-count() -> int {
         Model.count(root.frozen-tiles) + root.rows * Model.count(root.frozen-ladders) + Model.count(root.frozen-lifts)
             + Model.count(root.frozen-portals)
     }
 
-    callback sample-stop(index: int) => {
+    public function sample-stop(index: int) {
         let tile-count = Model.count(root.frozen-tiles);
         let ladder-count = root.rows * Model.count(root.frozen-ladders);
         if index < tile-count {
@@ -403,7 +403,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback simulate(from: point2d, to: point2d, kind: PlatformLegKind2D) -> int => {
+    public function simulate(from: point2d, to: point2d, kind: PlatformLegKind2D) -> int {
         let arc = PlatformRouteMotion2D.double-jump(kind);
         let second = arc.second-tick;
         root.probe-double = second > 0;
@@ -448,7 +448,7 @@ export component PlatformNavigator2D inherits Rectangle {
         root.arrival-tick
     }
 
-    callback connect(i: int, j: int, from: point2d, to: point2d, kind: PlatformLegKind2D) -> bool => {
+    public function connect(i: int, j: int, from: point2d, to: point2d, kind: PlatformLegKind2D) -> bool {
         let ticks = root.simulate(from, to, kind);
         if ticks > 0 {
             root.record-leg(i, j, from, PlatformLeg2D { kind: kind, destination: to, ticks: ticks });
@@ -456,7 +456,7 @@ export component PlatformNavigator2D inherits Rectangle {
         ticks > 0
     }
 
-    callback record-leg(i: int, j: int, from: point2d, leg: PlatformLeg2D) => {
+    public function record-leg(i: int, j: int, from: point2d, leg: PlatformLeg2D) {
         let key = Strings.format("{}:{}", i, j);
         let existing = Model.index-of(root.edges, "key", key);
         let previous = Model.at(root.edges, existing, root.missing-edge);
@@ -479,7 +479,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback excluded(id: string, ids: [string]) -> bool => {
+    public function excluded(id: string, ids: [string]) -> bool {
         root.excluded-link = false;
         for candidate in ids {
             if candidate == id { root.excluded-link = true; }
@@ -487,7 +487,7 @@ export component PlatformNavigator2D inherits Rectangle {
         root.excluded-link
     }
 
-    callback valid-lift(link: PlatformLiftLink2D) -> bool => {
+    public function valid-lift(link: PlatformLiftLink2D) -> bool {
         link.enabled && link.id != "" && root.positive(link.width)
             && link.travel-ticks > 0 && link.travel-ticks <= root.snapshot.max-leg-ticks
             && Math.is-finite(link.from-platform.x / 1px) && Math.is-finite(link.to-platform.x / 1px)
@@ -496,7 +496,7 @@ export component PlatformNavigator2D inherits Rectangle {
             && !root.excluded(link.id, root.excluded-lifts)
     }
 
-    callback approach-lift(to: point2d, support: string) -> int => {
+    public function approach-lift(to: point2d, support: string) -> int {
         root.arrival-tick = 0;
         root.probe-running = true;
         for tick in root.snapshot.max-leg-ticks {
@@ -515,7 +515,7 @@ export component PlatformNavigator2D inherits Rectangle {
         root.arrival-tick
     }
 
-    callback connect-lift(i: int, j: int, link: PlatformLiftLink2D, reverse: bool) => {
+    public function connect-lift(i: int, j: int, link: PlatformLiftLink2D, reverse: bool) {
         let from = reverse ? link.to : link.from;
         let to = reverse ? link.from : link.to;
         let departure = reverse ? link.to-platform : link.from-platform;
@@ -546,7 +546,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback link-lift(index: int) => {
+    public function link-lift(index: int) {
         let lift = Model.at(root.frozen-lifts, index, root.no-lift);
         if root.valid-lift(lift) {
             let from = root.find-stop(lift.from);
@@ -558,12 +558,12 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback valid-portal(link: PlatformPortalLink2D) -> bool => {
+    public function valid-portal(link: PlatformPortalLink2D) -> bool {
         link.enabled && link.id != "" && Model.count(Model.lookup(root.frozen-portals, "id", link.id)) == 1
             && !root.excluded(link.id, root.excluded-portals)
     }
 
-    callback connect-portal(i: int, j: int, trip: PlatformPortalTrip2D) => {
+    public function connect-portal(i: int, j: int, trip: PlatformPortalTrip2D) {
         let from = root.at-node(i);
         let to = root.at-node(j);
         probe.teleport(from);
@@ -579,7 +579,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback link-portal(index: int) => {
+    public function link-portal(index: int) {
         let link = Model.at(root.frozen-portals, index, root.no-portal);
         if root.valid-portal(link) {
             let from = root.find-stop(link.from);
@@ -593,7 +593,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback path() -> [int] => {
+    public function path() -> [int] {
         if root.has-portal-edge {
             // Co-located graph nodes turn distance-plus-penalty into a pure tick cost.
             root.cost-nodes = [];
@@ -612,7 +612,7 @@ export component PlatformNavigator2D inherits Rectangle {
         result
     }
 
-    callback link-stops(i: int, j: int) => {
+    public function link-stops(i: int, j: int) {
         let from = root.at-node(i);
         let to = root.at-node(j);
         let dx = Math.abs(to.x - from.x);
@@ -644,11 +644,11 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    pure function jump-lift(speed: length) -> length {
+    public pure function jump-lift(speed: length) -> length {
         speed * (speed / root.snapshot.profile.gravity / 2 + root.snapshot.step-seconds)
     }
 
-    callback try-double-jump(pair: PlatformAirPair2D) => {
+    public function try-double-jump(pair: PlatformAirPair2D) {
         let from = root.at-node(pair.from);
         let to = root.at-node(pair.to);
         let speed = root.snapshot.air-jump-speed;
@@ -677,16 +677,16 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    pure function is-reachable(node: int) -> bool { Model.at(root.reachable, node, 0) == 1 }
+    public pure function is-reachable(node: int) -> bool { Model.at(root.reachable, node, 0) == 1 }
 
-    callback mark-reachable(node: int) => {
+    public function mark-reachable(node: int) {
         if !root.is-reachable(node) {
             Model.set(root.reachable, node, 1);
             Model.append(root.reach-queue, node);
         }
     }
 
-    callback explore-reachable() => {
+    public function explore-reachable() {
         if root.is-reachable(root.goal) { root.finish-plan(); }
         else if root.reach-cursor < Model.count(root.reach-queue) {
             let current = Model.at(root.reach-queue, root.reach-cursor, -1);
@@ -700,7 +700,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback work-air-link() => {
+    public function work-air-link() {
         if root.cursor >= Model.count(root.air-pairs) { root.finish-plan(); }
         else {
             let pair = Model.at(root.air-pairs, root.cursor, root.no-air-pair);
@@ -713,7 +713,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback capture-settings(avoiding: PlatformRouteExclusions2D) => {
+    public function capture-settings(avoiding: PlatformRouteExclusions2D) {
         root.snapshot = root.settings;
         root.source-revision = root.world-revision;
         root.frozen-tiles = [];
@@ -738,22 +738,22 @@ export component PlatformNavigator2D inherits Rectangle {
         for id in avoiding.portals { Model.append(root.excluded-portals, id); }
     }
 
-    pure function current-settings() -> bool {
+    public pure function current-settings() -> bool {
         root.source-revision == root.world-revision && root.settings == root.snapshot
     }
 
-    pure function current-map() -> bool {
+    public pure function current-map() -> bool {
         root.current-settings() && root.tiles == root.frozen-tiles && root.blocking == root.frozen-blocking
             && root.one-way == root.frozen-one-way && root.ladders == root.frozen-ladders
             && root.rise-right == root.frozen-rise-right && root.rise-left == root.frozen-rise-left
             && root.lift-links == root.frozen-lifts && root.portal-links == root.frozen-portals
     }
 
-    callback begin-plan(from: point2d, destination: point2d) -> int => {
+    public function begin-plan(from: point2d, destination: point2d) -> int {
         root.begin-plan-avoiding(from, destination, root.no-exclusions)
     }
 
-    callback begin-plan-avoiding(from: point2d, destination: point2d, avoiding: PlatformRouteExclusions2D) -> int => {
+    public function begin-plan-avoiding(from: point2d, destination: point2d, avoiding: PlatformRouteExclusions2D) -> int {
         root.points = [];
         root.links = [];
         root.edges = [];
@@ -780,7 +780,7 @@ export component PlatformNavigator2D inherits Rectangle {
         root.ticket
     }
 
-    callback publish-route(path: [int]) => {
+    public function publish-route(path: [int]) {
         if root.current-map() {
             for from-index[index] in path {
                 if index + 1 < Model.count(path) {
@@ -793,11 +793,11 @@ export component PlatformNavigator2D inherits Rectangle {
         } else { root.plan-state = PlatformPlanState2D::Invalidated; }
     }
 
-    callback finish-plan() => {
+    public function finish-plan() {
         root.publish-route(root.path());
     }
 
-    callback finish-ordinary-links() => {
+    public function finish-ordinary-links() {
         let path = root.path();
         if !Model.is-empty(path) || Model.is-empty(root.air-pairs) || !root.current-map() {
             root.publish-route(path);
@@ -814,7 +814,7 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    callback work-unit() => {
+    public function work-unit() {
         let count = Model.count(root.points);
         let index = root.cursor;
         if root.phase == PlatformPlanPhase2D::Sampling {
@@ -855,7 +855,7 @@ export component PlatformNavigator2D inherits Rectangle {
         else { root.work-air-link(); }
     }
 
-    callback advance-plan(ticket: int, budget: int) -> bool => {
+    public function advance-plan(ticket: int, budget: int) -> bool {
         let accepted = ticket > 0 && ticket == root.ticket && root.planning && budget > 0;
         if accepted {
             if root.current-settings() {
@@ -865,7 +865,7 @@ export component PlatformNavigator2D inherits Rectangle {
         accepted
     }
 
-    callback cancel-plan(ticket: int) -> bool => {
+    public function cancel-plan(ticket: int) -> bool {
         let accepted = ticket > 0 && ticket == root.ticket
             && (root.planning || root.plan-state == PlatformPlanState2D::Ready);
         if accepted {
@@ -875,7 +875,7 @@ export component PlatformNavigator2D inherits Rectangle {
         accepted
     }
 
-    callback result(ticket: int) -> PlatformRoute2D => {
+    public function result(ticket: int) -> PlatformRoute2D {
         let same = ticket > 0 && ticket == root.ticket;
         if same && root.plan-state == PlatformPlanState2D::Ready && !root.current-map() {
             root.plan-state = PlatformPlanState2D::Invalidated;
@@ -885,11 +885,11 @@ export component PlatformNavigator2D inherits Rectangle {
             legs: ready ? root.route : root.no-legs }
     }
 
-    callback plan(from: point2d, destination: point2d) -> PlatformRoute2D => {
+    public function plan(from: point2d, destination: point2d) -> PlatformRoute2D {
         root.plan-avoiding(from, destination, root.no-exclusions)
     }
 
-    callback plan-avoiding(from: point2d, destination: point2d, avoiding: PlatformRouteExclusions2D) -> PlatformRoute2D => {
+    public function plan-avoiding(from: point2d, destination: point2d, avoiding: PlatformRouteExclusions2D) -> PlatformRoute2D {
         let ticket = root.begin-plan-avoiding(from, destination, avoiding);
         let samples = root.sample-count();
         let lifts = Model.count(root.frozen-lifts);

@@ -26,9 +26,9 @@ export component OrbCourier inherits Window {
     private property <OrbSurface> unlit: OrbSurface { unlit: true };
     private property <int> target-body: 0;
 
-    callback switch-path() => { if !root.in-flight { root.arc = !root.arc; } }
+    public function switch-path() { if !root.in-flight { root.arc = !root.arc; } }
 
-    callback launch() => {
+    public function launch() {
         if !root.in-flight && !root.delivered {
             if root.target-body == 0 {
                 Physics3D.add-box(root.world, root.barrier, root.barrier-size, 0, 0.4, 0);
@@ -41,9 +41,9 @@ export component OrbCourier inherits Window {
         }
     }
 
-    callback advance(delta: float) => { orb.step(delta); }
+    public function advance(delta: float) { orb.step(delta); }
 
-    callback reset() => {
+    public function reset() {
         orb.reset();
         receiver-health.respawn();
         root.stopped = false;

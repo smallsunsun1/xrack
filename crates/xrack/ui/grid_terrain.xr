@@ -17,7 +17,7 @@ export component GridTerrain inherits Rectangle {
 
     pure callback can-change(change: GridTerrainChange, current: int) -> bool => { true }
 
-    callback apply(changes: [GridTerrainChange]) -> GridTerrainEdit => {
+    public function apply(changes: [GridTerrainChange]) -> GridTerrainEdit {
         let map-size = Model.count(root.tiles);
         root.status = GridTerrainEdit::Unchanged;
         root.changed = false;
@@ -55,7 +55,7 @@ export component GridTerrain inherits Rectangle {
         root.status
     }
 
-    callback reset() => {
+    public function reset() {
         if root.modified {
             root.modified = false;
             root.edited = [];

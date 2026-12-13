@@ -25,27 +25,23 @@ export component BodyDynamicsDemo inherits Window {
     out property <vector3d> spin <- Physics3D.angular-velocity(root.world, root.body);
     out property <bool> sleeping <- Physics3D.is-sleeping(root.world, root.body);
 
-    callback drive(enabled: bool);
-    drive(enabled) => {
+    public function drive(enabled: bool) {
         if root.body == 0 { root.reset(); }
         Physics3D.set-continuous-load(root.world, root.body,
             enabled ? Vector3D.new(3, 0, 0) : root.zero, root.zero);
         root.driving = enabled;
     }
-    callback lock(enabled: bool);
-    lock(enabled) => {
+    public function lock(enabled: bool) {
         if root.body == 0 { root.reset(); }
         Physics3D.set-axis-locks(root.world, root.body, 4, enabled ? 7 : 0);
         root.locked = enabled;
     }
-    callback enable-gravity(enabled: bool);
-    enable-gravity(enabled) => {
+    public function enable-gravity(enabled: bool) {
         if root.body == 0 { root.reset(); }
         Physics3D.set-gravity-scale(root.world, root.body, enabled ? 1 : 0);
         root.gravity = enabled;
     }
-    callback reset();
-    reset() => {
+    public function reset() {
         if root.body == 0 {
             Physics3D.add-box(root.world, Point3D.new(0, -0.12, 0), Vector3D.new(8, 0.24, 4), 0, 0.35, 0);
             root.body = Physics3D.add-box(root.world, root.start, root.box-size, 1, 0.3, 0);
@@ -60,19 +56,16 @@ export component BodyDynamicsDemo inherits Window {
         root.gravity = false;
         root.running = false;
     }
-    callback push-once();
-    push-once() => {
+    public function push-once() {
         if root.body == 0 { root.reset(); }
         Physics3D.apply-force(root.world, root.body, Vector3D.new(6, 0, 0));
     }
-    callback kick();
-    kick() => {
+    public function kick() {
         if root.body == 0 { root.reset(); }
         Physics3D.apply-impulse-at(root.world, root.body, Vector3D.new(2, 0, 0),
             Point3D.new(root.position.x, root.position.y + 0.3, root.position.z));
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.body == 0 { root.reset(); }
         if Physics3D.step(root.world) {
             root.ticks += 1;
@@ -84,7 +77,7 @@ export component BodyDynamicsDemo inherits Window {
         triggered => { root.advance(); }
     }
 
-    pure function box(id: string, center: point3d, scale: vector3d, rotation: vector3d, tint: color) -> DynamicsModel {
+    public pure function box(id: string, center: point3d, scale: vector3d, rotation: vector3d, tint: color) -> DynamicsModel {
         DynamicsModel {
             id: id, mesh: "primitive:box", x: center.x, y: center.y, z: center.z,
             scale-x: scale.x, scale-y: scale.y, scale-z: scale.z,

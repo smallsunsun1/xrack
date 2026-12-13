@@ -50,7 +50,7 @@ export component ControlDeck inherits Window {
         pad.submit-gamepad(device, connected, left-stick, right-stick, buttons);
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         let press = scope.action-press-count("pulse");
         let release = scope.action-release-count("pulse");
         pad.submit(GameInputSource {
@@ -67,13 +67,13 @@ export component ControlDeck inherits Window {
         root.vehicle-x = Math.clamp(root.vehicle-x + sample.movement.x * seconds * 1.8, -2.2, 2.2);
     }
 
-    callback begin-key(action: string) -> bool => {
+    public function begin-key(action: string) -> bool {
         let accepted = keymap.begin-rebind(action);
         if accepted { root.status = "Waiting for a keyboard key"; }
         accepted
     }
 
-    callback capture-key(event: keyevent) -> EventResult => {
+    public function capture-key(event: keyevent) -> EventResult {
         let waiting = root.awaiting;
         let result = keymap.capture(event);
         if waiting != "" && event.key == "Escape" && root.awaiting == "" { root.status = "Binding canceled"; }
@@ -81,21 +81,21 @@ export component ControlDeck inherits Window {
         result
     }
 
-    callback begin-pad() -> bool => {
+    public function begin-pad() -> bool {
         let accepted = pad.begin-rebind(1);
         if accepted { root.status = "Waiting for a gamepad button"; }
         accepted
     }
 
-    callback simulate-gamepad(button: int) => {
+    public function simulate-gamepad(button: int) {
         pad.submit-gamepad(17, true, root.zero, root.zero, 0);
         pad.submit-gamepad(17, true, root.zero, root.zero, button);
         pad.submit-gamepad(17, true, root.zero, root.zero, 0);
     }
 
-    callback export-profile() -> [string] => { profiles.encode(keymap.save-profile(), pad.save-profile()) }
+    public function export-profile() -> [string] { profiles.encode(keymap.save-profile(), pad.save-profile()) }
 
-    callback import-profile(tokens: [string]) -> bool => {
+    public function import-profile(tokens: [string]) -> bool {
         let decoded = profiles.decode(tokens);
         let accepted = decoded.valid && keymap.can-load-profile(decoded.keyboard) && pad.can-load-profile(decoded.gamepad);
         if accepted {
@@ -112,7 +112,7 @@ export component ControlDeck inherits Window {
     callback store-profile(tokens: [string]) -> bool => { true }
     callback read-profile() -> [string] => { root.local-profile }
 
-    callback save-profile() -> bool => {
+    public function save-profile() -> bool {
         let tokens = root.export-profile();
         let accepted = !Model.is-empty(tokens) && root.store-profile(tokens);
         if accepted { root.local-profile = tokens; }
@@ -120,7 +120,7 @@ export component ControlDeck inherits Window {
         accepted
     }
 
-    callback load-profile() -> bool => { root.import-profile(root.read-profile()) }
+    public function load-profile() -> bool { root.import-profile(root.read-profile()) }
 
     scope := FocusScope {
         anchor-fill: parent;

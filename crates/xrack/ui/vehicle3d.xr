@@ -46,34 +46,34 @@ export component RaycastVehicle3D inherits Rectangle {
 
     visible: false;
 
-    pure function add(left: vector3d, right: vector3d) -> vector3d {
+    public pure function add(left: vector3d, right: vector3d) -> vector3d {
         Vector3D.new(left.x + right.x, left.y + right.y, left.z + right.z)
     }
 
-    pure function scale(value: vector3d, factor: float) -> vector3d {
+    public pure function scale(value: vector3d, factor: float) -> vector3d {
         Vector3D.new(value.x * factor, value.y * factor, value.z * factor)
     }
 
-    pure function delta(from: point3d, to: point3d) -> vector3d {
+    public pure function delta(from: point3d, to: point3d) -> vector3d {
         Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
     }
 
-    pure function shift(point: point3d, direction: vector3d, distance: float) -> point3d {
+    public pure function shift(point: point3d, direction: vector3d, distance: float) -> point3d {
         Point3D.new(point.x + direction.x * distance, point.y + direction.y * distance,
             point.z + direction.z * distance)
     }
 
-    pure function point-velocity(body: int, point: point3d) -> vector3d {
+    public pure function point-velocity(body: int, point: point3d) -> vector3d {
         root.add(Physics3D.velocity(root.world, body), Vector3D.cross(
             Physics3D.angular-velocity(root.world, body),
             root.delta(Physics3D.center-of-mass(root.world, body), point)))
     }
 
-    pure function finite-vector(value: vector3d) -> bool {
+    public pure function finite-vector(value: vector3d) -> bool {
         Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
     }
 
-    pure function wheel-valid(wheel: VehicleWheel3D) -> bool {
+    public pure function wheel-valid(wheel: VehicleWheel3D) -> bool {
         Math.is-finite(wheel.mount.x) && Math.is-finite(wheel.mount.y) && Math.is-finite(wheel.mount.z)
             && Math.is-finite(wheel.radius) && wheel.radius > 0
             && Math.is-finite(wheel.rest-length) && wheel.rest-length > 0
@@ -84,7 +84,7 @@ export component RaycastVehicle3D inherits Rectangle {
             && Math.is-finite(wheel.steering-angle) && Math.abs(wheel.steering-angle) < 90
     }
 
-    pure function traction(relative: vector3d, forward: vector3d, side: vector3d,
+    public pure function traction(relative: vector3d, forward: vector3d, side: vector3d,
                             wheel: VehicleWheel3D, throttle: float, brake: float, load: float) -> vector3d {
         let speed = Vector3D.dot(relative, forward);
         let drive = wheel.driven ? throttle : 0;
@@ -98,7 +98,7 @@ export component RaycastVehicle3D inherits Rectangle {
         root.add(root.scale(forward, longitudinal * ratio), root.scale(side, lateral * ratio))
     }
 
-    pure function sample(wheel: VehicleWheel3D, position: point3d, orientation: quaternion3d,
+    public pure function sample(wheel: VehicleWheel3D, position: point3d, orientation: quaternion3d,
                          throttle: float, steering: float, brake: float) -> VehicleWheelLoad3D {
         let local = Vector3D.new(wheel.mount.x, wheel.mount.y, wheel.mount.z);
         let mount = root.shift(position, Quaternion3D.rotate(orientation, local), 1);
@@ -116,7 +116,7 @@ export component RaycastVehicle3D inherits Rectangle {
             : VehicleWheelLoad3D { contact: free, force: Vector3D.new(0, 0, 0) }
     }
 
-    pure function loaded(wheel: VehicleWheel3D, hit: physicshit3d, sample: VehicleWheelContact3D,
+    public pure function loaded(wheel: VehicleWheel3D, hit: physicshit3d, sample: VehicleWheelContact3D,
                          heading: vector3d, compression: float, throttle: float, brake: float) -> VehicleWheelLoad3D {
         let forward = Vector3D.normalized(root.add(heading,
             root.scale(hit.normal, -Vector3D.dot(heading, hit.normal))));
@@ -136,7 +136,7 @@ export component RaycastVehicle3D inherits Rectangle {
     }
 
     // Prepare exactly once before each Physics3D.step. Read all wheels before applying any loads.
-    callback prepare(throttle: float, steering: float, brake: float) -> VehicleStep3D => {
+    public function prepare(throttle: float, steering: float, brake: float) -> VehicleStep3D {
         let step = Physics3D.step-count(root.world);
         let attached = root.chassis > 0 && Physics3D.is-dynamic(root.world, root.chassis);
         let duplicate = attached && root.prepared-world == root.world && root.prepared-body == root.chassis

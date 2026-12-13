@@ -165,6 +165,61 @@ impl StackTransitions {
     ) {
         let mut prior = std::mem::take(&mut self.slides);
         self.collect(previous, next, (now, input), &mut Vec::new(), &mut prior);
+        // Only a still-current target can return. A successful pop has a new
+        // revision and was already handled by collect, as was a replacement.
+        if let Some((path, displacement)) =
+            input.and_then(|input| input.system_back_return(next.0, next.1))
+            && !self.active_paths().any(|active| path.starts_with(active))
+            && let Some(slide) = Self::return_slide(previous, next, path, displacement, now)
+        {
+            self.slides.insert(path.to_vec(), slide);
+        }
+    }
+
+    fn return_slide(
+        previous: (&Node, &LayoutNode),
+        next: (&Node, &LayoutNode),
+        path: &[usize],
+        displacement: f32,
+        now: Instant,
+    ) -> Option<StackSlide> {
+        let old = previous.0.interactive_at_path(path)?;
+        let new = next.0.interactive_at_path(path)?;
+        let before = previous.1.at_path(path)?;
+        let after = next.1.at_path(path)?;
+        let width = after.bounds.width;
+        let millis = new.int("transition-duration")?;
+        if millis <= 0
+            || width <= 0.0
+            || before.bounds != after.bounds
+            || before.clip != after.clip
+            || before.layout_direction != after.layout_direction
+            || old.swipe_preview_handle() != new.swipe_preview_handle()
+            || old.stack.as_ref()?.revision() != new.stack.as_ref()?.revision()
+        {
+            return None;
+        }
+        let (_, page) = old.swipe_preview.as_ref()?.page.as_ref()?;
+        let item = before
+            .swipe_preview
+            .as_deref()
+            .filter(|item| item.visible)?;
+        let distance = (displacement.abs() / width).min(1.0);
+        let duration = Duration::from_millis(millis as u64).mul_f32(distance);
+        if duration.is_zero() {
+            return None;
+        }
+        // Replay the same two layers as the drag. The current page is the
+        // incoming layer and keeps its live editor, focus and accessibility.
+        Some(StackSlide {
+            start: now,
+            duration,
+            direction: displacement.signum(),
+            orientation: Orientation::Horizontal,
+            initial_progress: 1.0 - distance,
+            progress: 1.0 - distance,
+            previous: vec![PageLayer::capture(page, item, 0.0, false)?],
+        })
     }
 
     fn collect(
@@ -232,7 +287,16 @@ impl StackTransitions {
                 }
                 return;
             }
-            if can_slide && let Some(slide) = existing {
+            // The same path and route name can be reused by a newly mounted
+            // component. Never carry its predecessor across that boundary.
+            if can_slide
+                && let Some(slide) = existing
+                && (new.kind != ItemKind::StackView
+                    || (old_layout.layout_direction == new_layout.layout_direction
+                        && old.swipe_preview_handle() == new.swipe_preview_handle()
+                        && old.stack.as_ref().map(|s| s.revision())
+                            == new.stack.as_ref().map(|s| s.revision())))
+            {
                 self.slides.insert(path.clone(), slide);
             }
         }

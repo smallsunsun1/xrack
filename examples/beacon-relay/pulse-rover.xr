@@ -37,7 +37,7 @@ export component PulseRover inherits Window {
         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ];
 
-    callback reset() => {
+    public function reset() {
         stick.reset();
         boost.reset();
         root.position = Point2D.new(63px, 147px);
@@ -45,7 +45,7 @@ export component PulseRover inherits Window {
         clock.restart();
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.enabled && Math.is-finite(seconds) && seconds > 0 {
             let speed = root.boosting ? 220px : 108px;
             root.position = Tiles2D.move-box(root.map, 12, 42px, 42px, root.position,

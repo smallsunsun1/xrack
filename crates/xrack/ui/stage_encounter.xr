@@ -1,4 +1,4 @@
-import { EncounterActor, EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterSpawnPlan, EncounterWave, GameEncounter } from "encounter.xr";
+import { EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterSpawnPlan, EncounterWave, GameEncounter } from "encounter.xr";
 import { TileMarkerKind, TileStagePlacement } from "tile_stage.xr";
 
 export struct StageSpawn { marker: string, kind: string, time: float }
@@ -35,12 +35,12 @@ export component GameStageEncounter inherits Rectangle {
     pure callback placement(id: string) -> TileStagePlacement => { root.absent-placement }
     pure callback can-spawn(kind: string, spawn: TileStagePlacement) -> bool => { true }
 
-    callback spawned(actor: StageEncounterActor);
-    callback retired(actor: StageEncounterActor, reason: EncounterRetirement);
-    callback wave-cleared(wave: string, ticket: int);
-    callback stopped(ticket: int, actors: [StageEncounterActor]);
+    signal spawned(actor: StageEncounterActor);
+    signal retired(actor: StageEncounterActor, reason: EncounterRetirement);
+    signal wave-cleared(wave: string, ticket: int);
+    signal stopped(ticket: int, actors: [StageEncounterActor]);
 
-    pure function valid-site(id: string, site: TileStagePlacement) -> bool {
+    private pure function valid-site(id: string, site: TileStagePlacement) -> bool {
         id != "" && site.found && site.marker.id == id && site.marker.kind == TileMarkerKind::Spawn
             && site.marker.cell >= 0 && Math.is-finite(site.map.x / 1px) && Math.is-finite(site.map.y / 1px)
             && Math.is-finite(site.world.x) && Math.is-finite(site.world.y) && Math.is-finite(site.world.z)
@@ -63,27 +63,27 @@ export component GameStageEncounter inherits Rectangle {
             let placed = StageEncounterActor { id: actor.id, ticket: actor.ticket, wave: actor.wave, kind: actor.kind,
                 marker: marker, cell: site.marker.cell, map: site.map, world: site.world };
             Model.append(root.live, placed);
-            root.spawned(placed);
+            root.spawned.emit(placed);
         }
         retired(actor, reason) => {
             let row = Model.index-of(root.live, "id", actor.id);
             let placed = Model.at(root.live, row, root.absent-actor);
             if row >= 0 {
                 Model.remove(root.live, row);
-                root.retired(placed, reason);
+                root.retired.emit(placed, reason);
             }
         }
-        wave-cleared(wave, ticket) => { root.wave-cleared(wave, ticket); }
+        wave-cleared(wave, ticket) => { root.wave-cleared.emit(wave, ticket); }
         stopped(ticket, actors) => {
             let retired = root.actors;
             root.live = [];
             root.sites = [];
             root.schedule = [];
-            root.stopped(ticket, retired);
+            root.stopped.emit(ticket, retired);
         }
     }
 
-    callback start() -> bool => {
+    public function start() -> bool {
         let ready = root.phase == EncounterPhase::Idle || root.phase == EncounterPhase::Completed;
         if ready {
             root.valid = true;
@@ -122,7 +122,7 @@ export component GameStageEncounter inherits Rectangle {
         ready && root.valid
     }
 
-    callback advance(seconds: float) => { director.advance(seconds); }
-    callback retire(ticket: int, id: string, reason: EncounterRetirement) -> bool => { director.retire(ticket, id, reason) }
-    callback cancel(ticket: int) -> bool => { director.cancel(ticket) }
+    public function advance(seconds: float) { director.advance(seconds); }
+    public function retire(ticket: int, id: string, reason: EncounterRetirement) -> bool { director.retire(ticket, id, reason) }
+    public function cancel(ticket: int) -> bool { director.cancel(ticket) }
 }

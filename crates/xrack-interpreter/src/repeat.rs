@@ -737,6 +737,19 @@ impl Instance {
         })
     }
 
+    // Rows share a definition with the enclosing component. Storage for an
+    // overridable callback is not a reliable indicator of lexical ownership.
+    pub(crate) fn owns_element(&self, target: &str) -> bool {
+        self.row_template().is_none_or(|row| {
+            target != "root"
+                && self
+                    .definition()
+                    .root
+                    .find_key(row)
+                    .is_some_and(|template| template.scope_contains(target))
+        })
+    }
+
     pub(crate) fn element_owner(&self, target: &str) -> Result<(Self, &Element)> {
         let definition = self.definition();
         let view = definition
@@ -744,14 +757,7 @@ impl Instance {
             .find_key(target)
             .ok_or_else(|| Error::Invalid(format!("unknown element {target}")))?;
         let mut owner = self.clone();
-        while let Some(row) = owner.row_template() {
-            if definition
-                .root
-                .find_key(row)
-                .is_some_and(|template| template.scope_contains(target))
-            {
-                break;
-            }
+        while !owner.owns_element(target) {
             owner = owner
                 .row_owner()
                 .ok_or_else(|| Error::Invalid("element owner was released".into()))?;

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "source": "main.xr",
+  "component": "PermissionsDemo",
+  "viewport": [390, 844],
+  "steps": [
+    { "type": "set_application_state", "state": "active" },
+    { "type": "set_viewport", "width": 390, "height": 844, "safe_area": [0, 59, 0, 34] },
+    { "type": "expect_node", "id": "camera-value", "name": "text", "value": "Camera: Unchecked" },
+    { "type": "expect_node", "id": "microphone-value", "name": "text", "value": "Microphone: Unchecked" },
+    { "type": "expect_in_view", "id": "camera", "min_height": 44 },
+    { "type": "expect_in_view", "id": "microphone", "min_height": 44 },
+    { "type": "expect_in_view", "id": "settings", "min_height": 44 },
+    { "type": "click", "id": "camera" },
+    { "type": "click", "id": "microphone" },
+    { "type": "click", "id": "settings" },
+    { "type": "set_application_state", "state": "background" },
+    { "type": "set_application_state", "state": "active" },
+    { "type": "click", "id": "refresh" },
+    { "type": "expect_property", "name": "busy", "value": false }
+  ]
+}

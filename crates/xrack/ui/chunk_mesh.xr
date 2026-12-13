@@ -1,4 +1,4 @@
-import { ChunkCoordinate, ChunkTicket } from "chunk_stream.xr";
+import { ChunkTicket } from "chunk_stream.xr";
 
 export enum ChunkMeshResult { Waiting, Ready(ChunkTicket, meshasset3d), Failed(ChunkTicket, string) }
 
@@ -18,7 +18,7 @@ export component ChunkMeshSlot3D inherits Rectangle {
 
     visible: false;
 
-    callback start(request: ChunkTicket, source: string) -> bool => {
+    public function start(request: ChunkTicket, source: string) -> bool {
         let accepted = !root.busy && request.ticket > 0 && request.key != "" && source != ""
             && root.revision < 9223372036854775807;
         if accepted {
@@ -29,7 +29,7 @@ export component ChunkMeshSlot3D inherits Rectangle {
         accepted
     }
 
-    callback cancel(ticket: int) -> bool => {
+    public function cancel(ticket: int) -> bool {
         let accepted = ticket > 0 && ticket == root.current.ticket;
         if accepted {
             root.current = root.idle;
@@ -38,7 +38,7 @@ export component ChunkMeshSlot3D inherits Rectangle {
         accepted
     }
 
-    callback take() -> ChunkMeshResult => {
+    public function take() -> ChunkMeshResult {
         let request = root.current;
         let configured = root.busy && root.loader-revision == root.revision;
         let result = !configured ? ChunkMeshResult::Waiting

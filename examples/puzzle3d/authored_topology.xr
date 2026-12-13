@@ -25,8 +25,7 @@ export component AuthoredTopologyDemo inherits Window {
         DrawVertex { position: Point3D.new(1.0, 0.72, 0) },
     ];
     in-out property <[int]> indices: [0, 1, 2, 3, 4, 5];
-    callback change-index(int);
-    change-index(index) => { Model.set(root.indices, 2, index); }
+    public function change-index(index: int) { Model.set(root.indices, 2, index); }
 
     property <[DrawSubset]> no-subsets: [];
     property <DrawMesh> mesh <- DrawMesh {

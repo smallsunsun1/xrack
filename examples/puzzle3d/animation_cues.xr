@@ -22,15 +22,15 @@ export component AnimationCueDemo inherits Window {
     private property <string> panel-mesh: @mesh-url("models/animated-panel.glb");
     private property <CueMaterial> luminous: CueMaterial { unlit: true };
 
-    callback play(clip: string) -> bool => { player.play(clip) }
-    callback transition(clip: string, duration: float) -> bool => { player.transition-to(clip, duration) }
-    callback advance(delta: float) => { player.advance(delta); }
-    callback seek(time: float) => { player.seek(time); }
-    callback pause() => { player.pause(); }
-    callback resume() => { player.resume(); }
-    callback clear-log() => { root.events = []; }
+    public function play(clip: string) -> bool { player.play(clip) }
+    public function transition(clip: string, duration: float) -> bool { player.transition-to(clip, duration) }
+    public function advance(delta: float) { player.advance(delta); }
+    public function seek(time: float) { player.seek(time); }
+    public function pause() { player.pause(); }
+    public function resume() { player.resume(); }
+    public function clear-log() { root.events = []; }
 
-    callback begin-sweep() => {
+    public function begin-sweep() {
         root.clear-log();
         root.delivered = root.rate < 0;
         root.gate-open = root.rate < 0;

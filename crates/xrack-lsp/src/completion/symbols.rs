@@ -94,6 +94,7 @@ impl Symbol {
 
     fn member(member: &Member, parameter: bool) -> Self {
         let kind = match member.kind {
+            FUNCTION if member.is_signal => Kind::Event,
             FUNCTION => Kind::Function,
             VARIABLE if parameter => Kind::Parameter,
             VARIABLE => Kind::Variable,
@@ -167,16 +168,29 @@ pub(crate) fn signature_help(
     ) {
         let open = callee + 1;
         // Parentheses in declarations and handler heads are not calls.
-        if symbols.text(callee.saturating_sub(1)) == "callback"
-            || symbols
-                .index
-                .scopes
-                .iter()
-                .any(|scope| matches!(scope.role, Role::Handler) && scope.header.contains(&open))
+        if matches!(
+            symbols.text(callee.saturating_sub(1)),
+            "callback" | "signal"
+        ) || symbols
+            .index
+            .scopes
+            .iter()
+            .any(|scope| matches!(scope.role, Role::Handler) && scope.header.contains(&open))
         {
             return Value::Null;
         }
         let name = symbols.text(callee);
+        if let Some(signal) = symbols.emission(callee) {
+            return json!({
+                "signatures": [{
+                    "label": signal.signature(&format!("{}.emit",signal.name)),
+                    "documentation": "Notify all listeners synchronously in registration order.",
+                    "parameters": signal.parameter_labels.iter().map(|s| json!({"label":s})).collect::<Vec<_>>()
+                }],
+                "activeSignature": 0,
+                "activeParameter": active.min(signal.parameters.len().saturating_sub(1)),
+            });
+        }
         if let Some((signature, parameters, documentation)) = symbols.builtin_signature(callee) {
             return json!({
                 "signatures": [{
@@ -255,7 +269,7 @@ pub(crate) fn query(
         return Value::Null;
     };
     if method == "textDocument/definition"
-        && text.contains("state_machine.xr")
+        && super::state_machine::may_apply(text)
         && let Some(site) =
             super::state_machine::definition(&source, &tokens, &symbols.index, cursor, uri)
     {
@@ -264,7 +278,15 @@ pub(crate) fn query(
     if method == "textDocument/definition"
         && let Some(target) = workspace
             .and_then(|workspace| {
-                super::imports::capture_constant_definition(&tokens, cursor, workspace)
+                super::imports::resource_definition(text, &tokens, cursor, workspace)
+                    .or_else(|| {
+                        super::imports::bone_definition(
+                            text, &source, &tokens, cursor, workspace, uri,
+                        )
+                    })
+                    .or_else(|| {
+                        super::imports::capture_constant_definition(&tokens, cursor, workspace)
+                    })
             })
             .or_else(|| super::imports::scene_light_scope_definition(&source, &tokens, cursor, uri))
             .or_else(|| super::imports::capture_model_definition(&source, &tokens, cursor, uri))
@@ -341,7 +363,36 @@ pub(crate) fn query(
             let i = symbols
                 .code
                 .partition_point(|other| other.range.start < token.range.start);
-            let description = if token.text == "@children" {
+            let description = if let Some(member) = symbols.emission(i) {
+                Some(format!(
+                    "\u{60}{}\u{60} sends this signal to every connected listener.",
+                    member.signature("emit")
+                ))
+            } else if matches!(symbol.kind, Kind::Event)
+                && symbol.site.is_some()
+                && let Some(signal) = symbols
+                    .callback_declaration(symbol.site.as_ref())
+                    .filter(|m| m.is_signal)
+            {
+                Some(format!(
+                    "\x60\x60\x60xrack\nsignal {};\n\x60\x60\x60",
+                    signal.signature(&signal.name)
+                ))
+            } else if matches!(symbol.kind, Kind::Function)
+                && let Some(method) = symbols.callback_declaration(symbol.site.as_ref())
+                && !method.is_callback
+            {
+                let pure = if method.pure { "pure " } else { "" };
+                let visibility = if method.visibility == "private" {
+                    "private "
+                } else {
+                    ""
+                };
+                Some(format!(
+                    "```xrack\n{visibility}{pure}function {}\n```",
+                    method.signature(token.text)
+                ))
+            } else if token.text == "@children" {
                 Some(catalog::CHILDREN_DOC.to_owned())
             } else if matches!(symbol.kind, Kind::Event)
                 && symbol.site.is_none()
@@ -1197,12 +1248,32 @@ impl<'a, 'w> Symbols<'a, 'w> {
         builtins::constant(self.builtin_namespace(i)?, self.text(i))
     }
 
+    fn emission(&self, i: usize) -> Option<Member> {
+        if i < 4
+            || self.text(i) != "emit"
+            || self.text(i - 1) != "."
+            || self.text(i - 3) != "."
+            || self.text(i - 4) != "root"
+        {
+            return None;
+        }
+        let scope = self.index.scope_at(self.code[i].range.start);
+        self.index
+            .members(self.index.component(scope)?, false)
+            .into_iter()
+            .find(|m| m.is_signal && m.name == self.text(i - 2))
+            .cloned()
+    }
+
     fn at(&self, i: usize) -> Option<Symbol> {
         let token = self.code[i];
         if let Some(symbol) = self.known.get(&token.range.start) {
             return Some(symbol.clone());
         }
         let word = token.text;
+        if self.emission(i).is_some() {
+            return Some(Symbol::builtin(Kind::Function, None));
+        }
         if !name(word) {
             if word == "@children" {
                 return Some(Symbol::builtin(Kind::Function, None));

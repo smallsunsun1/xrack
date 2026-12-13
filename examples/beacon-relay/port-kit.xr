@@ -1,0 +1,27 @@
+import { GamePrefab, PrefabPart } from "../../crates/xrack/ui/game_world.xr";
+import { GameSpawnPose } from "../../crates/xrack/ui/spawn_pool.xr";
+
+// The same parts define plan-view pixels and local 3D transforms.
+export component PortKit inherits Object {
+    private property <GameSpawnPose> zero: GameSpawnPose {
+        center: Point2D.new(0px,0px), position: Point3D.new(0,0,0), orientation: Quaternion3D.identity(),
+    };
+    out property <[GamePrefab]> assets: [
+        GamePrefab { id: "Courier", parts: [
+            PrefabPart { id: "body", parent: "", kind: "runner", offset: root.zero, value: 0 },
+        ] },
+        GamePrefab { id: "Battery", parts: [
+            PrefabPart { id: "case", parent: "", kind: "crate", offset: root.zero, value: 0 },
+            PrefabPart { id: "cell", parent: "case", kind: "lamp", value: 0,
+                offset: GameSpawnPose { center: Point2D.new(0px,-14px), position: Point3D.new(0,0.51,0), orientation: Quaternion3D.identity() } },
+        ] },
+        GamePrefab { id: "Beacon", parts: [
+            PrefabPart { id: "base", parent: "", kind: "post", offset: root.zero, value: 0 },
+            PrefabPart { id: "bulb", parent: "base", kind: "light", value: 0,
+                offset: GameSpawnPose { center: Point2D.new(0px,-25px), position: Point3D.new(0,0.82,0), orientation: Quaternion3D.identity() } },
+        ] },
+        GamePrefab { id: "Spark", parts: [
+            PrefabPart { id: "chip", parent: "", kind: "spark", offset: root.zero, value: 1 },
+        ] },
+    ];
+}

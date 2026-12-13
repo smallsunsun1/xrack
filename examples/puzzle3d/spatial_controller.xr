@@ -3,8 +3,8 @@ struct CoverMaterial { unlit: bool }
 component ControllerSurface inherits SceneView3D {
     in property <bool> accepts-controller: true;
     in property <bool> accepts-picking: true;
-    callback activated();
-    callback contact(string);
+    signal activated();
+    signal contact(phase: string);
     panel := Item2D {
         width: 80px; height: 48px; units-per-pixel: 0.025; layers: 2;
         controller-input <- root.accepts-controller;
@@ -14,14 +14,14 @@ component ControllerSurface inherits SceneView3D {
             contact-pad := TouchArea {
                 width: 9px; height: 48px;
                 pointer-event(event) => {
-                    if event.kind == PointerEventKind.down { root.contact("down"); }
-                    if event.kind == PointerEventKind.up { root.contact("up"); }
-                    if event.kind == PointerEventKind.cancel { root.contact("cancel"); }
+                    if event.kind == PointerEventKind.down { root.contact.emit("down"); }
+                    if event.kind == PointerEventKind.up { root.contact.emit("up"); }
+                    if event.kind == PointerEventKind.cancel { root.contact.emit("cancel"); }
                 }
             }
             button := Button {
                 x: 10px; y: 12px; width: 56px; height: 28px; text: "Activate";
-                clicked => { root.activated(); }
+                clicked => { root.activated.emit(); }
             }
         }
     }

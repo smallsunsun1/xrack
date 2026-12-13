@@ -11,12 +11,9 @@ export component FollowCameraProbe inherits Window {
     out property <point2d> screen-center <- camera.screen-center;
     out property <point2d> marker-point <- camera.map-from-world(Point2D.new(160px, 68px));
 
-    callback advance(float);
-    advance(seconds) => { rig.advance(seconds); }
-    callback snap();
-    snap() => { rig.snap(); }
-    callback shake(length, float);
-    shake(magnitude, seconds) => { rig.shake(magnitude, seconds); }
+    public function advance(seconds: float) { rig.advance(seconds); }
+    public function snap() { rig.snap(); }
+    public function shake(magnitude: length, seconds: float) { rig.shake(magnitude, seconds); }
 
     rig := FollowCamera2D {
         target <- root.target; velocity <- root.velocity;

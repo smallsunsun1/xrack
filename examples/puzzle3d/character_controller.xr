@@ -11,7 +11,7 @@ component Walkway inherits SceneView3D {
     in property <bool> show-controller: true;
     in property <bool> report-hits: true;
     in property <bool> platform-inertia: false;
-    callback reported(hit: RiderHit);
+    signal reported(hit: RiderHit);
 
     platform := RigidBody3D {
         body-kind: "kinematic";
@@ -35,7 +35,7 @@ component Walkway inherits SceneView3D {
         snap-distance: 0.08;
         report-hits <- root.report-hits;
         shape-hit(body, position, impulse, normal) => {
-            root.reported(RiderHit {
+            root.reported.emit(RiderHit {
                 body: body, position: position, impulse: impulse, normal: normal,
                 rider: rider.body-handle, collisions: rider.collisions,
                 grounded: rider.grounded, support: rider.support-body,

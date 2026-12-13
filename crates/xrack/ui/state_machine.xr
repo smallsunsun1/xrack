@@ -40,32 +40,32 @@ component StateGraph inherits Rectangle {
 
     visible: false;
     pure callback allows(key: string) -> bool;
-    callback entered(id: string);
-    callback exited(id: string);
-    callback changed(previous: string, current: string, ticket: int);
-    callback restored(current: string, ticket: int);
+    signal entered(id: string);
+    signal exited(id: string);
+    signal changed(previous: string, current: string, ticket: int);
+    signal restored(current: string, ticket: int);
 
-    pure function lookup(nodes: [GameState], id: string) -> GameState {
+    private pure function lookup(nodes: [GameState], id: string) -> GameState {
         Model.at(nodes, Model.index-of(nodes, "id", id), root.no-state)
     }
 
-    pure function ticks-in(id: string) -> int {
+    public pure function ticks-in(id: string) -> int {
         let visit = Model.at(root.path, Model.index-of(root.path, "id", id), root.missing);
         visit.id == "" ? -1 : root.tick - visit.since
     }
 
-    pure function delay(trigger: StateTrigger) -> int {
+    private pure function delay(trigger: StateTrigger) -> int {
         match trigger { After(ticks) => ticks, Event(_) => 0 }
     }
 
-    pure function valid(edge: GameTransition) -> bool {
+    private pure function valid(edge: GameTransition) -> bool {
         match edge.on {
             Event(name) => name != "",
             After(ticks) => edge.from != "" && ticks > 0,
         }
     }
 
-    callback validate(initial: string) => {
+    private function validate(initial: string) {
         root.validation = initial == "" || Model.index-of(root.states, "id", initial) < 0
             ? StateGraphIssue::UnknownStart : StateGraphIssue::Valid;
         for node[index] in root.states {
@@ -95,7 +95,7 @@ component StateGraph inherits Rectangle {
 
     // Compute the earliest outstanding timer once per transition or due tick.
     // Most fixed ticks only update the counter, independent of the graph size.
-    callback schedule() => {
+    private function schedule() {
         root.next-due = 0;
         for edge in root.timers {
             let elapsed = root.ticks-in(edge.from);
@@ -107,7 +107,7 @@ component StateGraph inherits Rectangle {
         }
     }
 
-    callback prepare(target: string, restart: bool) => {
+    private function prepare(target: string, restart: bool) {
         root.next = [];
         root.cursor = root.lookup(root.nodes, target);
         let now = restart ? 0 : root.tick;
@@ -136,13 +136,13 @@ component StateGraph inherits Rectangle {
         }
     }
 
-    callback publish(target: string, restart: bool) => {
+    private function publish(target: string, restart: bool) {
         let previous = root.current;
         root.prepare(target, restart);
         let depth = Model.count(root.path);
         for offset in depth - root.shared {
             let leaving = Model.at(root.path, depth - 1 - offset, root.missing);
-            root.exited(leaving.id);
+            root.exited.emit(leaving.id);
         }
         root.path = root.next;
         if restart { root.tick = 0; }
@@ -152,12 +152,12 @@ component StateGraph inherits Rectangle {
         root.ticket = target == "" ? 0 : root.sequence;
         root.schedule();
         for visit[index] in root.path {
-            if index >= root.shared { root.entered(visit.id); }
+            if index >= root.shared { root.entered.emit(visit.id); }
         }
-        root.changed(previous, root.current, root.ticket);
+        root.changed.emit(previous, root.current, root.ticket);
     }
 
-    callback install() => {
+    private function install() {
         // Snapshot the model rows. Editing a caller's list cannot invalidate a live path.
         root.nodes = [];
         root.events = [];
@@ -169,18 +169,18 @@ component StateGraph inherits Rectangle {
         }
     }
 
-    callback copy-path(source: [StateVisit]) -> [StateVisit] => {
+    private function copy-path(source: [StateVisit]) -> [StateVisit] {
         for visit in source { Model.append(root.copied, visit); }
         let copy = root.copied;
         root.copied = [];
         copy
     }
 
-    callback snapshot() -> StateMachineSnapshot => {
+    public function snapshot() -> StateMachineSnapshot {
         StateMachineSnapshot { tick: root.tick, ticket: root.ticket, path: root.copy-path(root.path) }
     }
 
-    callback can-restore(state: StateMachineSnapshot) -> bool => {
+    public function can-restore(state: StateMachineSnapshot) -> bool {
         let depth = Model.count(state.path);
         let running = root.ticket > 0;
         let nodes = running ? root.nodes : root.states;
@@ -206,7 +206,7 @@ component StateGraph inherits Rectangle {
         root.compatible
     }
 
-    callback restore(state: StateMachineSnapshot) -> bool => {
+    public function restore(state: StateMachineSnapshot) -> bool {
         let accept = root.can-restore(state);
         if accept {
             root.busy = true;
@@ -220,13 +220,13 @@ component StateGraph inherits Rectangle {
             root.issue = StateGraphIssue::Valid;
             root.schedule();
             // Gameplay effects in entered/exited/changed belong to the original run.
-            root.restored(root.current, root.ticket);
+            root.restored.emit(root.current, root.ticket);
             root.busy = false;
         }
         accept
     }
 
-    callback start(initial: string) -> bool => {
+    public function start(initial: string) -> bool {
         let allowed = !root.busy && root.sequence < 9223372036854775807;
         if allowed {
             root.busy = true;
@@ -241,14 +241,14 @@ component StateGraph inherits Rectangle {
         allowed && root.issue == StateGraphIssue::Valid
     }
 
-    pure function matches(edge: GameTransition, event: string) -> bool {
+    private pure function matches(edge: GameTransition, event: string) -> bool {
         match edge.on {
             Event(name) => name == event,
             After(ticks) => root.ticks-in(edge.from) == ticks,
         }
     }
 
-    callback resolve(edges: [GameTransition], event: string) -> bool => {
+    private function resolve(edges: [GameTransition], event: string) -> bool {
         root.winner = root.no-edge;
         root.best-depth = -1;
         for edge in edges {
@@ -266,7 +266,7 @@ component StateGraph inherits Rectangle {
         chosen != ""
     }
 
-    callback send-if(ticket: int, event: string) -> bool => {
+    public function send-if(ticket: int, event: string) -> bool {
         let accept = !root.busy && event != "" && ticket > 0 && ticket == root.ticket
             && root.sequence < 9223372036854775807;
         if accept { root.busy = true; }
@@ -275,7 +275,7 @@ component StateGraph inherits Rectangle {
         taken
     }
 
-    callback step() -> bool => {
+    public function step() -> bool {
         let accept = !root.busy && root.ticket > 0 && root.tick < 9223372036854775807
             && root.sequence < 9223372036854775807;
         if accept {
@@ -287,7 +287,7 @@ component StateGraph inherits Rectangle {
         accept
     }
 
-    callback stop() -> bool => {
+    public function stop() -> bool {
         let accept = !root.busy && root.ticket > 0;
         if accept {
             root.busy = true;
@@ -310,31 +310,31 @@ export component GameStateMachine inherits Rectangle {
 
     visible: false;
     pure callback allows(key: string) -> bool => { false }
-    callback entered(id: string);
-    callback exited(id: string);
-    callback changed(previous: string, current: string, ticket: int);
-    callback restored(current: string, ticket: int);
+    signal entered(id: string);
+    signal exited(id: string);
+    signal changed(previous: string, current: string, ticket: int);
+    signal restored(current: string, ticket: int);
 
     graph := StateGraph {
         states <- root.states;
         transitions <- root.transitions;
         allows(key) => { root.allows(key) }
-        entered(id) => { root.entered(id); }
-        exited(id) => { root.exited(id); }
-        changed(previous, current, ticket) => { root.changed(previous, current, ticket); }
-        restored(current, ticket) => { root.restored(current, ticket); }
+        entered(id) => { root.entered.emit(id); }
+        exited(id) => { root.exited.emit(id); }
+        changed(previous, current, ticket) => { root.changed.emit(previous, current, ticket); }
+        restored(current, ticket) => { root.restored.emit(current, ticket); }
     }
 
-    pure function active(id: string) -> bool { graph.ticks-in(id) >= 0 }
-    pure function ticks-in(id: string) -> int { graph.ticks-in(id) }
-    callback snapshot() -> StateMachineSnapshot => { graph.snapshot() }
-    callback can-restore(state: StateMachineSnapshot) -> bool => { graph.can-restore(state) }
-    callback restore(state: StateMachineSnapshot) -> bool => { graph.restore(state) }
-    callback start(initial: string) -> bool => { graph.start(initial) }
-    callback send(event: string) -> bool => { graph.send-if(graph.ticket, event) }
-    callback send-if(ticket: int, event: string) -> bool => { graph.send-if(ticket, event) }
-    callback step() -> bool => { graph.step() }
-    callback stop() -> bool => { graph.stop() }
+    public pure function active(id: string) -> bool { graph.ticks-in(id) >= 0 }
+    public pure function ticks-in(id: string) -> int { graph.ticks-in(id) }
+    public function snapshot() -> StateMachineSnapshot { graph.snapshot() }
+    public function can-restore(state: StateMachineSnapshot) -> bool { graph.can-restore(state) }
+    public function restore(state: StateMachineSnapshot) -> bool { graph.restore(state) }
+    public function start(initial: string) -> bool { graph.start(initial) }
+    public function send(event: string) -> bool { graph.send-if(graph.ticket, event) }
+    public function send-if(ticket: int, event: string) -> bool { graph.send-if(ticket, event) }
+    public function step() -> bool { graph.step() }
+    public function stop() -> bool { graph.stop() }
 }
 
 // A flat, versioned payload suitable for one GameSaveSection. The application
@@ -348,11 +348,11 @@ export component StateMachineCodec inherits Rectangle {
     private property <int> since;
     visible: false;
 
-    pure function valid-header(key: string, tick: int, ticket: int) -> bool {
+    public pure function valid-header(key: string, tick: int, ticket: int) -> bool {
         key != "" && tick >= 0 && tick < 9223372036854775807 && ticket > 0 && ticket < 9223372036854775806
     }
 
-    callback encode(key: string, state: StateMachineSnapshot) -> [string] => {
+    public function encode(key: string, state: StateMachineSnapshot) -> [string] {
         root.valid = root.valid-header(key, state.tick, state.ticket) && !Model.is-empty(state.path);
         if root.valid {
             root.tokens = [root.version, key, Strings.format("{}", state.tick), Strings.format("{}", state.ticket)];
@@ -372,7 +372,7 @@ export component StateMachineCodec inherits Rectangle {
         tokens
     }
 
-    callback decode(key: string, tokens: [string]) -> StateMachineSnapshot => {
+    public function decode(key: string, tokens: [string]) -> StateMachineSnapshot {
         let count = Model.count(tokens);
         let tick = Strings.to-int(Model.at(tokens, 2, ""), -1);
         let ticket = Strings.to-int(Model.at(tokens, 3, ""), -1);

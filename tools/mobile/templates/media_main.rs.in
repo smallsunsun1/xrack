@@ -5,10 +5,15 @@ use xrack_platform_winit::Desktop;
 xrack_platform_winit::mobile_main!(setup);
 
 fn setup(desktop: &Desktop) -> Result<(), String> {
+    #[cfg(feature = "xrack-mobile-live")]
+    xrack_preview::initialize(desktop.application_cache_dir()?)?;
     let cache = desktop.application_cache_dir()?;
     fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
     let video = cache.join("sample.mp4");
     fs::write(&video, include_bytes!("sample.mp4")).map_err(|error| error.to_string())?;
+    #[cfg(feature = "xrack-mobile-live")]
+    let mut ui = MobileVideo::try_new()?;
+    #[cfg(not(feature = "xrack-mobile-live"))]
     let mut ui = MobileVideo::new();
     ui.set_source(video.to_str().ok_or("The video path must be UTF-8")?.into());
     desktop.open(ui)?;

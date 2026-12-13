@@ -57,9 +57,9 @@ export component TileWorld3D inherits Rectangle {
 
     visible: false;
 
-    callback changed(revision: int);
+    signal changed(revision: int);
 
-    pure function cell-center(index: int) -> point3d {
+    public pure function cell-center(index: int) -> point3d {
         let grid = root.committed.geometry;
         let columns = root.level.columns;
         if index < 0 || index >= Model.count(root.level.cells) || columns <= 0 { grid.origin }
@@ -69,7 +69,7 @@ export component TileWorld3D inherits Rectangle {
         }
     }
 
-    pure function cell-index(point: point3d) -> int {
+    public pure function cell-index(point: point3d) -> int {
         let grid = root.committed.geometry;
         let columns = Math.max(1, root.level.columns);
         let rows = Model.count(root.level.cells) / columns;
@@ -79,7 +79,7 @@ export component TileWorld3D inherits Rectangle {
         x >= 0 && z >= 0 && x < columns && z < rows ? Math.floor(z) * columns + Math.floor(x) : -1
     }
 
-    pure function map-position(point: point3d, tile-width: length, tile-height: length) -> point2d {
+    public pure function map-position(point: point3d, tile-width: length, tile-height: length) -> point2d {
         let grid = root.committed.geometry;
         root.revision > 0 ? Point2D.new(
             (point.x - grid.origin.x) / grid.cell-size * tile-width,
@@ -87,9 +87,9 @@ export component TileWorld3D inherits Rectangle {
         ) : Point2D.new(0px, 0px)
     }
 
-    pure function body-at(index: int) -> int { Model.at(root.committed.cell-bodies, index, 0) }
+    public pure function body-at(index: int) -> int { Model.at(root.committed.cell-bodies, index, 0) }
 
-    pure function valid-geometry(grid: TileWorldGeometry, columns: int, rows: int) -> bool {
+    public pure function valid-geometry(grid: TileWorldGeometry, columns: int, rows: int) -> bool {
         grid.cell-size >= 0.001 && grid.wall-height >= 0.001 && grid.floor-depth >= 0.001
             && Math.abs(grid.origin.x) <= 10000 && Math.abs(grid.origin.y) <= 10000 && Math.abs(grid.origin.z) <= 10000
             && Math.abs(grid.origin.x + columns * grid.cell-size) <= 10000
@@ -98,14 +98,14 @@ export component TileWorld3D inherits Rectangle {
             && Math.abs(grid.origin.y - grid.floor-depth) <= 10000
     }
 
-    pure function valid-enclosure(level: TileLevel) -> bool {
+    public pure function valid-enclosure(level: TileLevel) -> bool {
         let count = Model.count(level.cells);
         count > 0 && count <= 4096 && level.columns > 0 && count % level.columns == 0
             && level.entrance != level.exit && Model.at(level.cells, level.entrance, -1) == 0
             && Model.at(level.cells, level.exit, -1) == 0
     }
 
-    pure function occupied(grid: TileWorldGeometry, columns: int, index: int) -> bool {
+    public pure function occupied(grid: TileWorldGeometry, columns: int, index: int) -> bool {
         let center = Point3D.new(grid.origin.x + (index % columns + 0.5) * grid.cell-size,
             grid.origin.y + grid.wall-height / 2, grid.origin.z + (index / columns + 0.5) * grid.cell-size);
         root.occupant-groups != 0 && !Model.is-empty(Physics3D.shape-overlap(root.physics, center,
@@ -115,7 +115,7 @@ export component TileWorld3D inherits Rectangle {
             ], root.occupant-groups, 0, false))
     }
 
-    pure function solid(id: string, position: point3d, size: vector3d, color: color, first: int, count: int) -> TileWorldSolid3D {
+    public pure function solid(id: string, position: point3d, size: vector3d, color: color, first: int, count: int) -> TileWorldSolid3D {
         TileWorldSolid3D {
             id: id, mesh: "primitive:box", x: position.x, y: position.y, z: position.z, yaw: 0, pitch: 0, roll: 0,
             scale-x: size.x, scale-y: size.y, scale-z: size.z, color: color,
@@ -123,7 +123,7 @@ export component TileWorld3D inherits Rectangle {
         }
     }
 
-    callback stage(solid: TileWorldSolid3D) => {
+    public function stage(solid: TileWorldSolid3D) {
         if root.result == TileWorldResult::Applied {
             let prior = Model.at(root.solids, Model.index-of(root.solids, "id", solid.id), root.no-solid);
             let reused = prior.body > 0 && prior.x == solid.x && prior.y == solid.y && prior.z == solid.z
@@ -139,7 +139,7 @@ export component TileWorld3D inherits Rectangle {
         }
     }
 
-    callback wall(grid: TileWorldGeometry, columns: int) => {
+    public function wall(grid: TileWorldGeometry, columns: int) {
         if root.run-width > 0 {
             let row = root.run-start / columns;
             let column = root.run-start % columns;
@@ -153,7 +153,7 @@ export component TileWorld3D inherits Rectangle {
         }
     }
 
-    callback stage-solids(level: TileLevel, grid: TileWorldGeometry, rows: int) => {
+    private function stage-solids(level: TileLevel, grid: TileWorldGeometry, rows: int) {
         root.next-solids = [];
         root.next-bodies = [];
         root.created = [];
@@ -174,7 +174,7 @@ export component TileWorld3D inherits Rectangle {
         root.wall(grid, level.columns);
     }
 
-    callback copy-links(links: [int], level: TileLevel) -> bool => {
+    public function copy-links(links: [int], level: TileLevel) -> bool {
         root.next-links = [];
         let count = Model.count(links);
         if count == Model.count(level.cells) {
@@ -188,7 +188,7 @@ export component TileWorld3D inherits Rectangle {
         Model.count(root.next-links) == count
     }
 
-    callback rebuild(level: TileLevel, grid: TileWorldGeometry, links: [int]) -> TileWorldResult => {
+    public function rebuild(level: TileLevel, grid: TileWorldGeometry, links: [int]) -> TileWorldResult {
         let ready = !root.busy;
         if ready {
             root.busy = true;
@@ -242,34 +242,34 @@ export component TileWorld3D inherits Rectangle {
             root.next-cells = [];
             root.next-links = [];
             let result = root.result;
-            if result == TileWorldResult::Applied { root.changed(root.revision); }
+            if result == TileWorldResult::Applied { root.changed.emit(root.revision); }
             root.busy = false;
         }
         ready ? root.result : TileWorldResult::Busy
     }
 
-    callback apply(level: TileLevel) -> TileWorldResult => {
+    public function apply(level: TileLevel) -> TileWorldResult {
         root.apply-linked(level, [])
     }
 
-    callback apply-linked(level: TileLevel, links: [int]) -> TileWorldResult => {
+    public function apply-linked(level: TileLevel, links: [int]) -> TileWorldResult {
         root.rebuild(level, TileWorldGeometry {
             origin: root.origin, cell-size: root.cell-size, wall-height: root.wall-height,
             floor-depth: root.floor-depth, wall-color: root.wall-color, floor-color: root.floor-color,
         }, links)
     }
 
-    callback replace-tiles(tiles: [int]) -> TileWorldResult => {
+    public function replace-tiles(tiles: [int]) -> TileWorldResult {
         root.replace-linked-tiles(tiles, root.portal-links)
     }
 
-    callback replace-linked-tiles(tiles: [int], links: [int]) -> TileWorldResult => {
+    public function replace-linked-tiles(tiles: [int], links: [int]) -> TileWorldResult {
         root.busy ? TileWorldResult::Busy
             : Model.count(tiles) != Model.count(root.level.cells) ? TileWorldResult::InvalidMap
             : root.rebuild(TileLevel { cells: tiles, ..root.level }, root.committed.geometry, links)
     }
 
-    callback with-wall(index: int, tile: int) -> TileLevel => {
+    public function with-wall(index: int, tile: int) -> TileLevel {
         root.patch-cells = [];
         for value[cell] in root.level.cells {
             Model.append(root.patch-cells, cell == index ? tile : value);
@@ -279,7 +279,7 @@ export component TileWorld3D inherits Rectangle {
         result
     }
 
-    callback set-wall(index: int, blocked: bool) -> TileWorldResult => {
+    public function set-wall(index: int, blocked: bool) -> TileWorldResult {
         let current = Model.at(root.level.cells, index, -1);
         let tile = blocked ? 1 : 0;
         root.busy ? TileWorldResult::Busy

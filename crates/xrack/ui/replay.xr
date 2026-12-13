@@ -8,7 +8,7 @@ export struct GameReplayRun { ticks: int, input: GameInputFrame }
 export struct GameReplaySample { available: bool, input: GameInputFrame }
 
 export global GameInput {
-    pure function has(mask: int, flag: int) -> bool {
+    public pure function has(mask: int, flag: int) -> bool {
         mask >= 0 && flag > 0 && (mask / flag) % 2 == 1
     }
 }
@@ -38,7 +38,7 @@ export global GamepadButtons {
         "Left trigger", "Right trigger",
     ];
 
-    pure function label(button: int) -> string {
+    public pure function label(button: int) -> string {
         let bit = Math.floor(Math.ln(Math.max(1, button)) / Math.ln(2) + 0.5);
         button > 0 && button <= root.right-trigger && button == Math.floor(Math.pow(2, bit))
             ? Model.at(root.labels, bit, "") : ""
@@ -68,15 +68,15 @@ export component GameInputMixer inherits Rectangle {
 
     visible: false;
 
-    pure function strength(axis: vector3d) -> float { Math.hypot(Math.hypot(axis.x, axis.y), axis.z) }
+    public pure function strength(axis: vector3d) -> float { Math.hypot(Math.hypot(axis.x, axis.y), axis.z) }
 
-    pure function normalize(axis: vector3d, dead-zone: float) -> vector3d {
+    public pure function normalize(axis: vector3d, dead-zone: float) -> vector3d {
         let magnitude = root.strength(axis);
         let scale = magnitude > dead-zone ? (Math.min(1, magnitude) - dead-zone) / ((1 - dead-zone) * magnitude) : 0;
         Vector3D.new(axis.x * scale, axis.y * scale, axis.z * scale)
     }
 
-    callback merge-buttons(id: string, input: GameInputFrame) => {
+    public function merge-buttons(id: string, input: GameInputFrame) {
         let highest = Math.max(Math.max(root.held, input.held), Math.max(input.pressed, input.released));
         let bits = highest > 0 ? Math.min(63, 1 + Math.ceil(Math.ln(highest) / Math.ln(2))) : 0;
         root.flag = 1;
@@ -106,7 +106,7 @@ export component GameInputMixer inherits Rectangle {
         root.held = root.next-held;
     }
 
-    callback refresh-axes() => {
+    public function refresh-axes() {
         root.movement-candidate = root.empty-device;
         root.look-candidate = root.empty-device;
         for device in root.devices {
@@ -119,7 +119,7 @@ export component GameInputMixer inherits Rectangle {
         root.look-source = root.look-candidate.id;
     }
 
-    callback submit(source: GameInputSource) -> bool => {
+    public function submit(source: GameInputSource) -> bool {
         let row = Model.index-of(root.devices, "id", source.id);
         let frame = source.input;
         let dead-zone = source.dead-zone;
@@ -141,7 +141,7 @@ export component GameInputMixer inherits Rectangle {
         accepted
     }
 
-    callback disconnect(id: string) -> bool => {
+    public function disconnect(id: string) -> bool {
         let row = Model.index-of(root.devices, "id", id);
         if row >= 0 {
             Model.remove(root.devices, row);
@@ -151,7 +151,7 @@ export component GameInputMixer inherits Rectangle {
         row >= 0
     }
 
-    callback release-actions(id: string) => {
+    public function release-actions(id: string) {
         let row = Model.index-of(root.devices, "id", id);
         let device = Model.at(root.devices, row, root.empty-device);
         if row >= 0 && device.held != 0 {
@@ -160,7 +160,7 @@ export component GameInputMixer inherits Rectangle {
         }
     }
 
-    callback consume() -> GameInputFrame => {
+    public function consume() -> GameInputFrame {
         let frame = GameInputFrame { movement: root.movement, look: root.look, held: root.held,
             pressed: root.pressed, released: root.released,
         };
@@ -169,7 +169,7 @@ export component GameInputMixer inherits Rectangle {
         frame
     }
 
-    callback reset() => {
+    public function reset() {
         Model.clear(root.devices);
         root.held = 0;
         root.pressed = 0;
@@ -192,7 +192,7 @@ component GamepadButtonMasks inherits Rectangle {
     private property <int> common: 0;
     visible: false;
 
-    callback intersection(first: int, second: int) -> int => {
+    public function intersection(first: int, second: int) -> int {
         root.common = 0;
         if first != 0 && second != 0 {
             for bit in 16 {
@@ -216,7 +216,7 @@ export component GamepadInputMapper inherits GameInputMixer {
     };
     out property <int> rebind-action: 0;
     out property <int> conflicting-button: 0;
-    callback button-rebound(device: int, button: int, action: int);
+    signal button-rebound(device: int, button: int, action: int);
 
     private property <bool> customized: false;
     private property <[GamepadButtonBinding]> custom-bindings;
@@ -242,19 +242,19 @@ export component GamepadInputMapper inherits GameInputMixer {
     private property <int> candidate-button: 0;
     button-masks := GamepadButtonMasks {}
 
-    pure function single-bit(flag: int) -> bool {
+    public pure function single-bit(flag: int) -> bool {
         flag > 0 && flag <= 4611686018427387904
             && flag == Math.floor(Math.pow(2, Math.floor(Math.ln(flag) / Math.ln(2) + 0.5)))
     }
 
-    pure function valid-binding(binding: GamepadButtonBinding) -> bool {
+    public pure function valid-binding(binding: GamepadButtonBinding) -> bool {
         binding.button <= GamepadButtons.right-trigger && root.single-bit(binding.button)
             && root.single-bit(binding.action)
     }
 
-    pure function source-id(device: int) -> string { Strings.format("gamepad {}", device) }
+    public pure function source-id(device: int) -> string { Strings.format("gamepad {}", device) }
 
-    pure function movement-axis(left-stick: vector3d, buttons: int) -> vector3d {
+    public pure function movement-axis(left-stick: vector3d, buttons: int) -> vector3d {
         let horizontal = root.effective-movement == GamepadMovement::Horizontal;
         let x = (GameInput.has(buttons, GamepadButtons.right) ? 1 : 0)
             - (GameInput.has(buttons, GamepadButtons.left) ? 1 : 0);
@@ -272,7 +272,7 @@ export component GamepadInputMapper inherits GameInputMixer {
         }
     }
 
-    callback map-buttons(buttons: int, muted: int) -> int => {
+    public function map-buttons(buttons: int, muted: int) -> int {
         root.mapped = 0;
         for binding in root.button-bindings {
             if GameInput.has(buttons, binding.button) && !GameInput.has(muted, binding.button)
@@ -283,7 +283,7 @@ export component GamepadInputMapper inherits GameInputMixer {
         root.mapped
     }
 
-    callback submit-mapped(pad: MappedGamepad) -> bool => {
+    public function submit-mapped(pad: MappedGamepad) -> bool {
         let held = root.map-buttons(pad.buttons, pad.muted);
         root.submit(GameInputSource { id: pad.id, dead-zone: root.effective-dead-zone,
             input: GameInputFrame { movement: root.movement-axis(pad.left-stick, pad.buttons), look: pad.right-stick,
@@ -292,11 +292,11 @@ export component GamepadInputMapper inherits GameInputMixer {
         })
     }
 
-    callback submit-neutral(id: string) -> bool => {
+    public function submit-neutral(id: string) -> bool {
         root.submit(GameInputSource { id: id, dead-zone: 0, input: root.neutral-frame })
     }
 
-    callback begin-rebind(action: int) -> bool => {
+    public function begin-rebind(action: int) -> bool {
         let valid = root.single-bit(action);
         if valid {
             root.rebind-action = action;
@@ -310,7 +310,7 @@ export component GamepadInputMapper inherits GameInputMixer {
         valid
     }
 
-    callback cancel-rebind() => {
+    public function cancel-rebind() {
         if root.rebind-action != 0 {
             root.rebind-action = 0;
             root.conflicting-button = 0;
@@ -318,7 +318,7 @@ export component GamepadInputMapper inherits GameInputMixer {
         }
     }
 
-    callback capture-button(device: int, previous: int, buttons: int) => {
+    public function capture-button(device: int, previous: int, buttons: int) {
         root.candidate-button = 0;
         for bit in 16 {
             let flag = Math.floor(Math.pow(2, bit));
@@ -341,14 +341,14 @@ export component GamepadInputMapper inherits GameInputMixer {
                 Model.append(root.rebound-bindings, GamepadButtonBinding { button: button, action: action });
                 if root.configure-buttons(root.rebound-bindings) {
                     root.cancel-rebind();
-                    root.button-rebound(device, button, action);
+                    root.button-rebound.emit(device, button, action);
                 }
             }
             root.rebound-bindings = [];
         }
     }
 
-    callback submit-gamepad(device: int, connected: bool, left-stick: vector3d, right-stick: vector3d, buttons: int) -> bool => {
+    public function submit-gamepad(device: int, connected: bool, left-stick: vector3d, right-stick: vector3d, buttons: int) -> bool {
         let id = root.source-id(device);
         let row = Model.index-of(root.gamepads, "id", id);
         root.accepted = false;
@@ -378,7 +378,7 @@ export component GamepadInputMapper inherits GameInputMixer {
     }
 
     // Rebinding releases every affected pad without turning currently held buttons into new presses.
-    callback configure-buttons(bindings: [GamepadButtonBinding]) -> bool => {
+    public function configure-buttons(bindings: [GamepadButtonBinding]) -> bool {
         root.valid-bindings = true;
         root.bindings-changed = Model.count(bindings) != Model.count(root.button-bindings);
         for binding[index] in bindings {
@@ -400,7 +400,7 @@ export component GamepadInputMapper inherits GameInputMixer {
         root.valid-bindings
     }
 
-    callback configure-profile(profile: GamepadProfile) -> bool => {
+    public function configure-profile(profile: GamepadProfile) -> bool {
         root.profile-accepted = false;
         if profile.dead-zone >= 0 && profile.dead-zone < 1 {
             let axes-changed = root.effective-movement != profile.movement-mode
@@ -417,11 +417,11 @@ export component GamepadInputMapper inherits GameInputMixer {
         root.profile-accepted
     }
 
-    pure function movement-token(mode: GamepadMovement) -> string {
+    public pure function movement-token(mode: GamepadMovement) -> string {
         match mode { Horizontal => "horizontal", XY => "xy", XZ => "xz", Disabled => "disabled" }
     }
 
-    callback save-profile() -> [string] => {
+    public function save-profile() -> [string] {
         let profile = root.active-profile;
         root.profile-tokens = [
             "gamepad-profile-1", root.movement-token(profile.movement-mode),
@@ -440,7 +440,7 @@ export component GamepadInputMapper inherits GameInputMixer {
         root.valid-bindings ? tokens : []
     }
 
-    callback decode-profile(tokens: [string]) -> GamepadProfileDocument => {
+    public function decode-profile(tokens: [string]) -> GamepadProfileDocument {
         let movement = Model.at(tokens, 1, "");
         let dead-zone = Strings.to-float(Model.at(tokens, 2, ""), -1.0);
         let dpad = Model.at(tokens, 3, "");
@@ -469,12 +469,12 @@ export component GamepadInputMapper inherits GameInputMixer {
         GamepadProfileDocument { valid: root.valid-bindings, profile: profile }
     }
 
-    callback can-load-profile(tokens: [string]) -> bool => {
+    public function can-load-profile(tokens: [string]) -> bool {
         let decoded = root.decode-profile(tokens);
         decoded.valid
     }
 
-    callback load-profile(tokens: [string]) -> bool => {
+    public function load-profile(tokens: [string]) -> bool {
         let decoded = root.decode-profile(tokens);
         decoded.valid && root.configure-profile(decoded.profile)
     }
@@ -490,7 +490,7 @@ struct RoutedGamepad { id: string, device: int, slot: string, player: int, butto
 export component GamepadPlayerRouter inherits Rectangle {
     in property <int> player-count: 2;
     in property <int> join-button: GamepadButtons.menu;
-    callback player-input(player: int, snapshot: GamepadSnapshot);
+    signal player-input(player: int, snapshot: GamepadSnapshot);
 
     private property <[RoutedGamepad]> devices;
     private property <RoutedGamepad> missing;
@@ -500,27 +500,27 @@ export component GamepadPlayerRouter inherits Rectangle {
     visible: false;
     button-masks := GamepadButtonMasks {}
 
-    pure function key(number: int) -> string { Strings.format("{}", number) }
+    public pure function key(number: int) -> string { Strings.format("{}", number) }
 
-    pure function device-for(player: int) -> int {
+    public pure function device-for(player: int) -> int {
         let row = Model.index-of(root.devices, "slot", root.key(player));
         let pad = Model.at(root.devices, row, root.missing);
         pad.device
     }
 
-    pure function player-for(device: int) -> int {
+    public pure function player-for(device: int) -> int {
         let row = Model.index-of(root.devices, "id", root.key(device));
         let pad = Model.at(root.devices, row, root.missing);
         pad.player
     }
 
-    callback emit-neutral(player: int, device: int, connected: bool) => {
-        root.player-input(player, GamepadSnapshot { device: device, connected: connected,
+    private function emit-neutral(player: int, device: int, connected: bool) {
+        root.player-input.emit(player, GamepadSnapshot { device: device, connected: connected,
             left-stick: root.zero, right-stick: root.zero, buttons: 0, left-trigger: 0, right-trigger: 0,
         });
     }
 
-    callback assign(device: int, player: int) -> bool => {
+    public function assign(device: int, player: int) -> bool {
         let row = Model.index-of(root.devices, "id", root.key(device));
         let occupant = root.device-for(player);
         let available = row >= 0 && player > 0 && player <= root.player-count && (occupant == 0 || occupant == device);
@@ -533,7 +533,7 @@ export component GamepadPlayerRouter inherits Rectangle {
         available
     }
 
-    callback release(player: int) -> bool => {
+    public function release(player: int) -> bool {
         let row = Model.index-of(root.devices, "slot", root.key(player));
         if row >= 0 {
             let previous = Model.at(root.devices, row, root.missing);
@@ -543,7 +543,7 @@ export component GamepadPlayerRouter inherits Rectangle {
         row >= 0
     }
 
-    callback first-vacant-player() -> int => {
+    public function first-vacant-player() -> int {
         root.vacant = 0;
         // At most one more candidate than the number of known devices is needed.
         for index in Math.max(0, Math.min(root.player-count, Model.count(root.devices) + 1)) {
@@ -552,7 +552,7 @@ export component GamepadPlayerRouter inherits Rectangle {
         root.vacant
     }
 
-    callback submit-gamepad(snapshot: GamepadSnapshot) -> bool => {
+    public function submit-gamepad(snapshot: GamepadSnapshot) -> bool {
         let id = root.key(snapshot.device);
         let row = Model.index-of(root.devices, "id", id);
         let accepted = snapshot.connected ? snapshot.device > 0 && snapshot.buttons >= 0 && snapshot.buttons <= 65535
@@ -576,7 +576,7 @@ export component GamepadPlayerRouter inherits Rectangle {
                     Model.set(root.devices, row, RoutedGamepad { buttons: snapshot.buttons, muted: muted, ..previous });
                 }
                 if previous.player != 0 {
-                    root.player-input(previous.player, GamepadSnapshot { buttons: snapshot.buttons - muted, ..snapshot });
+                    root.player-input.emit(previous.player, GamepadSnapshot { buttons: snapshot.buttons - muted, ..snapshot });
                 } else if GamepadButtons.label(root.join-button) != "" && GameInput.has(snapshot.buttons, root.join-button)
                     && !GameInput.has(previous.buttons, root.join-button) {
                     let player = root.first-vacant-player();
@@ -613,18 +613,18 @@ export component GameReplay inherits Rectangle {
 
     visible: false;
 
-    pure function valid-frame(input: GameInputFrame) -> bool {
+    public pure function valid-frame(input: GameInputFrame) -> bool {
         Math.is-finite(input.movement.x) && Math.is-finite(input.movement.y) && Math.is-finite(input.movement.z)
             && Math.is-finite(input.look.x) && Math.is-finite(input.look.y) && Math.is-finite(input.look.z)
             && input.held >= 0 && input.pressed >= 0 && input.released >= 0
     }
 
-    pure function same-frame(a: GameInputFrame, b: GameInputFrame) -> bool {
+    public pure function same-frame(a: GameInputFrame, b: GameInputFrame) -> bool {
         a.movement == b.movement && a.look == b.look && a.held == b.held
             && a.pressed == b.pressed && a.released == b.released
     }
 
-    callback record() => {
+    public function record() {
         root.stop();
         Model.clear(root.runs);
         root.total-ticks = 0;
@@ -632,14 +632,14 @@ export component GameReplay inherits Rectangle {
         root.mode = GameReplayMode::Recording;
     }
 
-    callback stop() => {
+    public function stop() {
         root.mode = GameReplayMode::Live;
         root.cursor = 0;
         root.run-index = 0;
         root.in-run = 0;
     }
 
-    callback play() -> bool => {
+    public function play() -> bool {
         let valid = root.can-play;
         if valid {
             root.stop();
@@ -648,19 +648,19 @@ export component GameReplay inherits Rectangle {
         valid
     }
 
-    callback pause() -> bool => {
+    public function pause() -> bool {
         let was-playing = root.mode == GameReplayMode::Playback;
         if was-playing { root.mode = GameReplayMode::Paused; }
         was-playing
     }
 
-    callback resume() -> bool => {
+    public function resume() -> bool {
         let valid = root.mode == GameReplayMode::Paused && root.can-play;
         if valid { root.mode = GameReplayMode::Playback; }
         valid
     }
 
-    callback snapshot() -> [GameReplayRun] => {
+    public function snapshot() -> [GameReplayRun] {
         root.copy = [];
         for run in root.runs { Model.append(root.copy, run); }
         let captured = root.copy;
@@ -668,7 +668,7 @@ export component GameReplay inherits Rectangle {
         captured
     }
 
-    callback load(tape: [GameReplayRun], rate: int) -> bool => {
+    public function load(tape: [GameReplayRun], rate: int) -> bool {
         root.copy = [];
         root.load-size = 0;
         root.load-valid = rate >= 1 && rate <= 1000 && Model.count(tape) > 0 && Model.count(tape) <= root.limit;
@@ -691,7 +691,7 @@ export component GameReplay inherits Rectangle {
         valid
     }
 
-    callback playback-sample() -> GameReplaySample => {
+    public function playback-sample() -> GameReplaySample {
         let playing = root.mode == GameReplayMode::Playback || root.mode == GameReplayMode::Paused;
         let recorded = Model.at(root.runs, root.run-index, root.missing);
         let valid = playing && root.can-play && root.cursor < root.total-ticks && recorded.ticks > 0;
@@ -709,11 +709,11 @@ export component GameReplay inherits Rectangle {
         valid ? GameReplaySample { available: true, input: recorded.input } : root.empty-sample
     }
 
-    callback step() -> GameReplaySample => {
+    public function step() -> GameReplaySample {
         root.mode == GameReplayMode::Paused && root.can-play ? root.playback-sample() : root.empty-sample
     }
 
-    callback advance(live: GameInputFrame) -> GameReplaySample => {
+    public function advance(live: GameInputFrame) -> GameReplaySample {
         let playing = root.mode == GameReplayMode::Playback;
         let accepting-live = root.mode == GameReplayMode::Live || root.mode == GameReplayMode::Recording;
         let fresh = root.valid-frame(live) ? live : root.neutral;

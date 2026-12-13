@@ -57,12 +57,12 @@ export component ObstacleRelay inherits Window {
         }
     }
 
-    callback full-plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationPlan3D => {
+    public function full-plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationPlan3D {
         let route = nav.plan-avoiding(from, to, 0.16, avoiding);
         NavigationPlan3D { route: route, complete: route.found }
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         pilot.cancel();
         Physics3D.clear(root.world);
         root.blocker = 0;
@@ -89,12 +89,12 @@ export component ObstacleRelay inherits Window {
         ready
     }
 
-    callback go() -> bool => {
+    public function go() -> bool {
         if root.body == 0 { root.reset(); }
         pilot.navigate(root.goal)
     }
 
-    callback set-gate(mode: int) -> bool => {
+    public function set-gate(mode: int) -> bool {
         if root.body == 0 { root.reset(); }
         let the-width = mode == 2 ? 4.8 : 0.82;
         let occupied = Math.abs(root.feet.x) < root.gate-size.x / 2 + 0.26
@@ -109,7 +109,7 @@ export component ObstacleRelay inherits Window {
         allowed
     }
 
-    callback advance() => {
+    public function advance() {
         pilot.drive-prepare();
         if Physics3D.step(root.world) { pilot.drive-observe(); }
     }
@@ -198,16 +198,16 @@ export component NavigationObstacleProbe inherits Window {
         }];
     }
 
-    callback bake() -> bool => { nav.bake() }
-    callback refresh() -> bool => { nav.refresh-obstacles() }
-    callback paths() => {
+    public function bake() -> bool { nav.bake() }
+    public function refresh() -> bool { nav.refresh-obstacles() }
+    public function paths() {
         let low = nav.plan(Point3D.new(0.3, 0, 0.3), Point3D.new(1.1, 0, 0.5), 0.05);
         let high = nav.plan(Point3D.new(0.3, 3, 0.3), Point3D.new(1.1, 3, 0.5), 0.05);
         root.lower = low.found;
         root.upper = high.found;
     }
 
-    callback partial(reverse: bool, skip: bool) => {
+    public function partial(reverse: bool, skip: bool) {
         let from = reverse ? Point3D.new(0.3, 3, 0.3) : Point3D.new(0.3, 0, 0.3);
         let goal = reverse ? Point3D.new(1.1, 0, 0.5) : Point3D.new(1.1, 3, 0.5);
         let plan = nav.plan-partial(from, goal, 0.05, skip ? ["lift"] : []);
@@ -249,14 +249,14 @@ export component NavigationGroundProbe inherits Rectangle {
             enabled: root.close-ramp }];
     }
 
-    callback bake() -> bool => { mesh.bake() }
-    callback refresh() -> bool => { mesh.refresh-obstacles() }
-    callback anchor(point: point3d, tolerance: float) -> bool => {
+    public function bake() -> bool { mesh.bake() }
+    public function refresh() -> bool { mesh.refresh-obstacles() }
+    public function anchor(point: point3d, tolerance: float) -> bool {
         root.origin = mesh.ground-location(point, tolerance);
         root.origin.valid
     }
-    callback permits(delta: vector3d) -> bool => { mesh.allows-ground-step(root.origin, delta) }
-    callback route-over-gap() -> bool => {
+    public function permits(delta: vector3d) -> bool { mesh.allows-ground-step(root.origin, delta) }
+    public function route-over-gap() -> bool {
         let route = mesh.plan(Point3D.new(0.5, 3, 0.5), Point3D.new(6, 4, 0.5), 0.08);
         route.found && Model.count(route.transfers) == 1
     }

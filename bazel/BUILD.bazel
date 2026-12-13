@@ -1,6 +1,9 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load(":mobile_capabilities_test.bzl", "mobile_capabilities_tests")
+
+mobile_capabilities_tests(name = "mobile_capabilities_test")
 
 rust_binary(
     name = "mobile_icon",
@@ -53,6 +56,75 @@ py_binary(
     main = "android_adb.py",
     python_version = "3.11",
     tags = ["manual"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_binary(
+    name = "mobile_live_bundle",
+    srcs = ["mobile/live_bundle.py"],
+    main = "mobile/live_bundle.py",
+    python_version = "3.11",
+    visibility = ["//visibility:public"],
+)
+
+_RUNNER = [
+    "mobile/build_loop.py",
+    "mobile/live_device.py",
+    "mobile/run_app.py",
+]
+
+py_library(
+    name = "mobile_driver",
+    testonly = True,
+    srcs = _RUNNER + ["mobile/live_bundle.py"],
+    imports = ["mobile"],
+    visibility = [
+        "//examples/mobile-permissions:__pkg__",
+        "//tools:__pkg__",
+    ],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_binary(
+    name = "run_android",
+    srcs = _RUNNER,
+    args = [
+        "android",
+        "--adb=$(rlocationpath @androidsdk//:platform-tools/adb)",
+        "--aapt2=$(rlocationpath @androidsdk//:aapt2)",
+    ],
+    data = [
+        "@androidsdk//:aapt2",
+        "@androidsdk//:platform-tools/adb",
+    ],
+    imports = ["mobile"],
+    main = "mobile/run_app.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_binary(
+    name = "run_ios",
+    srcs = _RUNNER,
+    args = ["ios"],
+    imports = ["mobile"],
+    main = "mobile/run_app.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:public"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_test(
+    name = "mobile_runner_test",
+    size = "small",
+    srcs = _RUNNER + ["mobile/run_app_test.py"],
+    imports = ["mobile"],
+    main = "mobile/run_app_test.py",
+    python_version = "3.11",
     deps = ["@rules_python//python/runfiles"],
 )
 

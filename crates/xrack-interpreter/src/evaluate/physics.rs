@@ -546,6 +546,36 @@ pub(super) fn physics_function(
                 Value::Vector3D(rotation),
             ],
         ) => world.reset_body(*body, *center, *rotation).into(),
+        (DriveBodies, [Value::PhysicsWorld3D(world), Value::RecordList(bodies)]) => {
+            let targets = bodies
+                .model()
+                .snapshot()
+                .into_iter()
+                .map(|row| {
+                    let (
+                        Some(Value::Int(body)),
+                        Some(Value::Bool(kinematic)),
+                        Some(Value::Point3D(position)),
+                        Some(Value::Quaternion3D(orientation)),
+                    ) = (
+                        row.field("body"),
+                        row.field("kinematic"),
+                        row.field("position"),
+                        row.field("orientation"),
+                    )
+                    else {
+                        return Err(evaluation("invalid rigid body drive record"));
+                    };
+                    Ok(xrack_runtime::PhysicsBodyDrive3D {
+                        body: *body,
+                        kinematic: *kinematic,
+                        position: *position,
+                        orientation: *orientation,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            world.drive_bodies(&targets).into()
+        }
         (RestoreMotion, [Value::PhysicsWorld3D(world), Value::RecordList(bodies)]) => {
             let motions = bodies
                 .model()
@@ -895,6 +925,9 @@ pub(super) fn physics_function(
                 Value::Point3D(center),
             ],
         ) => world.teleport_character(*body, *center).into(),
+        (IsCharacter, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.is_character(*body).into()
+        }
         (CharacterGrounded, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.character_grounded(*body).into()
         }

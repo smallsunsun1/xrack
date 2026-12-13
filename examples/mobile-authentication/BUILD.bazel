@@ -13,10 +13,11 @@ xr_mobile_application(
     name = "app",
     src = "app.rs",
     android_application_id = "dev.xrack.device_authentication",
-    android_permissions = ["android.permission.USE_BIOMETRIC"],
+    capabilities = {
+        "device-authentication": "Verify your identity before opening the sample private note.",
+    },
     display_name = "XRack Device Lock",
     ios_bundle_id = "dev.xrack.device-authentication",
-    ios_infoplists = ["Info.plist"],
     deps = [":authentication_ui"],
 )
 

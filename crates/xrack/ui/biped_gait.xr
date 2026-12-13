@@ -27,7 +27,7 @@ component GaitFoot3D inherits Rectangle {
         ignore-body <- root.gait.ignore-body;
     }
 
-    pure function landing(lead: float) -> point3d {
+    private pure function landing(lead: float) -> point3d {
         let gait = root.gait;
         let along = gait.stride * lead;
         let across = gait.width * root.side / 2;
@@ -38,7 +38,7 @@ component GaitFoot3D inherits Rectangle {
         )
     }
 
-    pure function ankle(at: point3d) -> point3d {
+    private pure function ankle(at: point3d) -> point3d {
         let hit = foot.surface(at);
         let normal = hit.normal;
         let sole = root.gait.sole-offset;
@@ -46,7 +46,7 @@ component GaitFoot3D inherits Rectangle {
             hit.position.y + normal.y * sole, hit.position.z + normal.z * sole) : at
     }
 
-    pure function swing(phase: float) -> point3d {
+    private pure function swing(phase: float) -> point3d {
         let gait = root.gait;
         let progress = (phase - gait.stance-fraction) / (1 - gait.stance-fraction);
         let blend = progress * progress * (3 - 2 * progress);
@@ -60,7 +60,7 @@ component GaitFoot3D inherits Rectangle {
         )
     }
 
-    callback advance(phase: float, wrapped: bool) => {
+    public function advance(phase: float, wrapped: bool) {
         if phase < root.gait.stance-fraction {
             if wrapped { foot.step(false); }
             root.target = root.landing(root.gait.stance-fraction / 2 - phase);
@@ -72,15 +72,15 @@ component GaitFoot3D inherits Rectangle {
         }
     }
 
-    callback refresh() => { foot.step(foot.contact.state != FootPlantState::Swing); }
+    public function refresh() { foot.step(foot.contact.state != FootPlantState::Swing); }
 
-    callback release() => {
+    public function release() {
         root.target = root.landing(0);
         foot.step(false);
         root.lift-off = foot.contact.position;
     }
 
-    callback settle(reset: bool) => {
+    public function settle(reset: bool) {
         root.target = root.landing(0);
         if reset || foot.contact.state == FootPlantState::Lost { foot.step(false); }
         foot.step(true);
@@ -132,42 +132,42 @@ export component BipedGait3D inherits Rectangle {
     left-foot := GaitFoot3D { gait <- root.frame; side: -1; }
     right-foot := GaitFoot3D { gait <- root.frame; side: 1; }
 
-    pure function magnitude(axis: vector3d) -> float {
+    public pure function magnitude(axis: vector3d) -> float {
         Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
     }
 
-    pure function unit(axis: vector3d, length: float, fallback: vector3d) -> vector3d {
+    public pure function unit(axis: vector3d, length: float, fallback: vector3d) -> vector3d {
         length > 0 && Math.is-finite(length) ? Vector3D.new(axis.x / length, axis.y / length, axis.z / length)
             : fallback
     }
 
-    pure function off-axis(axis: vector3d, normal: vector3d) -> vector3d {
+    public pure function off-axis(axis: vector3d, normal: vector3d) -> vector3d {
         let along = Vector3D.dot(axis, normal);
         Vector3D.new(axis.x - normal.x * along, axis.y - normal.y * along, axis.z - normal.z * along)
     }
 
-    callback place(reset: bool) => {
+    public function place(reset: bool) {
         left-foot.settle(reset);
         right-foot.settle(reset);
         root.phase = 0;
         root.initialized = true;
     }
 
-    callback reset() => { if root.usable { root.place(true); } }
-    callback settle() => { if root.usable { root.place(!root.initialized); } }
+    public function reset() { if root.usable { root.place(true); } }
+    public function settle() { if root.usable { root.place(!root.initialized); } }
 
-    callback release() => {
+    public function release() {
         left-foot.release();
         right-foot.release();
         root.phase = 0;
         root.initialized = false;
     }
 
-    pure function travel(delta: vector3d) -> float {
+    public pure function travel(delta: vector3d) -> float {
         root.usable ? Vector3D.dot(delta, root.basis-forward) : 0
     }
 
-    callback advance(cycles: float) -> bool => {
+    public function advance(cycles: float) -> bool {
         let valid = root.usable && Math.is-finite(cycles) && cycles >= 0;
         if valid {
             if !root.initialized { root.place(true); }
@@ -223,16 +223,16 @@ export component BipedGait2D inherits Rectangle {
         ignore-body <- root.ignore-body;
     }
 
-    pure function project(contact: FootContact3D) -> FootContact2D {
+    public pure function project(contact: FootContact3D) -> FootContact2D {
         FootContact2D {
             state: contact.state, position: Point2D.new(contact.position.x * 100px, contact.position.y * 100px),
             normal: Vector2D.new(contact.normal.x * 1px, contact.normal.y * 1px), support: contact.support,
         }
     }
 
-    callback reset() => { gait.reset(); }
-    callback settle() => { gait.settle(); }
-    callback advance(cycles: float) -> bool => { gait.advance(cycles) }
+    public function reset() { gait.reset(); }
+    public function settle() { gait.settle(); }
+    public function advance(cycles: float) -> bool { gait.advance(cycles) }
 }
 
 export component CharacterGait3D inherits Rectangle {
@@ -273,7 +273,7 @@ export component CharacterGait3D inherits Rectangle {
         ignore-body <- root.ignore-body;
     }
 
-    callback reset(grounded: bool) => {
+    public function reset(grounded: bool) {
         root.previous = root.anchor;
         root.grounded-before = grounded;
         root.walking = false;
@@ -282,7 +282,7 @@ export component CharacterGait3D inherits Rectangle {
         else { gait.release(); }
     }
 
-    callback observe(grounded: bool, carried: vector3d) => {
+    public function observe(grounded: bool, carried: vector3d) {
         let anchor = root.anchor;
         let delta = Vector3D.new(anchor.x - root.previous.x - carried.x,
             anchor.y - root.previous.y - carried.y, anchor.z - root.previous.z - carried.z);
@@ -339,15 +339,15 @@ export component CharacterGait2D inherits Rectangle {
         ignore-body <- root.ignore-body;
     }
 
-    pure function project(contact: FootContact3D) -> FootContact2D {
+    public pure function project(contact: FootContact3D) -> FootContact2D {
         FootContact2D {
             state: contact.state, position: Point2D.new(contact.position.x * 100px, contact.position.y * 100px),
             normal: Vector2D.new(contact.normal.x * 1px, contact.normal.y * 1px), support: contact.support,
         }
     }
 
-    callback reset(grounded: bool) => { gait.reset(grounded); }
-    callback observe(grounded: bool, carried: vector2d) => {
+    public function reset(grounded: bool) { gait.reset(grounded); }
+    public function observe(grounded: bool, carried: vector2d) {
         gait.observe(grounded, Vector3D.new(carried.x / 100px, carried.y / 100px, 0));
     }
 }

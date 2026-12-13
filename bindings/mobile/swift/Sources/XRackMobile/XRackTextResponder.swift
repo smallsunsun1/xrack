@@ -62,11 +62,26 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
             switch returnKey {
                 case 1: .next
                 case 2: .done
+                case 3: .go
+                case 4: .send
+                case 5: .search
+                case 6: .default
                 default: keyboard == 4 ? .search : .default
             }
         }
 
-        var needsSubmitButton: Bool { keyboard == 2 || keyboard == 3 || keyboard == 7 }
+        // UIKit has no Previous return key. Number and phone pads have no return key at all.
+        var submitTitle: String? {
+            if returnKey == 6 { return "Previous" }
+            guard keyboard == 2 || keyboard == 3 || keyboard == 7 else { return nil }
+            switch keyType {
+                case .next: return "Next"
+                case .go: return "Go"
+                case .send: return "Send"
+                case .search: return "Search"
+                default: return "Done"
+            }
+        }
 
         var capitalization: UITextAutocapitalizationType {
             switch assistance & 3 {
@@ -138,14 +153,12 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
     private var inputDepth = 0
     private var pendingNativeEdit: DispatchWorkItem?
     private var engineSelectionSession: UInt64?
-    private var installedReturnKey: UIReturnKeyType?
+    private var installedReturnKey: UInt8?
     private var installedNavigation: UInt8?
     private var scrollDismissedSession: UInt64?
     private lazy var keyboardToolbar = UIToolbar()
     private lazy var previousField = editorButton("Previous field", action: .previousField)
     private lazy var nextField = editorButton("Next field", action: .nextField)
-    private lazy var submitNext = editorButton("Next", action: .submit)
-    private lazy var submitDone = editorButton("Done", action: .submit)
     private struct MarkedInput {
         let value: String
         let selection: NSRange
@@ -256,7 +269,7 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
             autocorrectionType = next.correction
             spellCheckingType = next.spelling
         }
-        let traitsChanged = installedReturnKey != next.keyType || installedNavigation != next.fieldNavigation
+        let traitsChanged = installedReturnKey != next.returnKey || installedNavigation != next.fieldNavigation
         if changed || traitsChanged { applyKeyboardActions(next) }
         if text != next.text { text = next.text }
         let selection = nativeSelection(next.selection)
@@ -278,11 +291,11 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
     }
 
     private func applyKeyboardActions(_ state: State) {
-        installedReturnKey = state.keyType
+        installedReturnKey = state.returnKey
         installedNavigation = state.fieldNavigation
         returnKeyType = state.keyType
         let showNavigation = state.fieldNavigation & 4 != 0
-        guard showNavigation || state.needsSubmitButton else {
+        guard showNavigation || state.submitTitle != nil else {
             inputAccessoryView = nil
             return
         }
@@ -290,12 +303,12 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
         if showNavigation {
             previousField.isEnabled = state.fieldNavigation & 1 != 0
             nextField.isEnabled = state.fieldNavigation & 2 != 0
-            items.append(previousField)
-            if !state.needsSubmitButton || state.keyType != .next { items.append(nextField) }
+            if state.returnKey != 6 { items.append(previousField) }
+            if state.submitTitle == nil || state.keyType != .next { items.append(nextField) }
         }
-        if state.needsSubmitButton {
+        if let title = state.submitTitle {
             items.append(.flexibleSpace())
-            items.append(state.keyType == .next ? submitNext : submitDone)
+            items.append(editorButton(title, action: .submit))
         }
         keyboardToolbar.items = items
         keyboardToolbar.sizeToFit()

@@ -58,7 +58,13 @@ impl<'a> Generator<'a> {
         if matches!(op.kind(), OperationKind::Local | OperationKind::Variable) {
             let name = parameter_ident(op.attr("name")?);
             if op.kind() == OperationKind::Variable && value_type(op)?.list_item().is_some() {
-                return Ok(from_host(quote!(#name.snapshot()), &value_type(op)?));
+                // Variable initialization and reassignment have already read the
+                // source into an owned copy. Tracking the scratch list itself
+                // dirties this binding on every local edit or drop.
+                return Ok(from_host(
+                    quote!(#name.snapshot_untracked()),
+                    &value_type(op)?,
+                ));
             }
             return Ok(quote!(#name.clone()));
         }

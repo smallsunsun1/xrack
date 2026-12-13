@@ -28,14 +28,14 @@ export component Projectile3D inherits Rectangle {
 
     visible: false;
 
-    callback impacted(hit: physicshit3d);
-    callback expired(position: point3d);
+    signal impacted(hit: physicshit3d);
+    signal expired(position: point3d);
 
-    pure function finite-vector(value: vector3d) -> bool {
+    public pure function finite-vector(value: vector3d) -> bool {
         Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
     }
 
-    callback reset() => {
+    public function reset() {
         root.state = ProjectileState3D::Ready;
         root.age = 0;
         root.position = Point3D.new(0, 0, 0);
@@ -43,7 +43,7 @@ export component Projectile3D inherits Rectangle {
         root.hit = root.miss;
     }
 
-    callback launch(origin: point3d, initial-velocity: vector3d) -> bool => {
+    public function launch(origin: point3d, initial-velocity: vector3d) -> bool {
         let size = 2 * root.radius;
         let accepted = root.state != ProjectileState3D::Flying && size > 0 && Math.is-finite(size)
             && root.lifetime > 0 && Math.is-finite(root.lifetime) && root.finite-vector(initial-velocity)
@@ -61,7 +61,7 @@ export component Projectile3D inherits Rectangle {
         accepted
     }
 
-    callback step(seconds: float) => {
+    public function step(seconds: float) {
         if root.state == ProjectileState3D::Flying && seconds > 0 && Math.is-finite(seconds)
             && root.finite-vector(root.gravity) {
             let remaining = root.flight-duration - root.age;
@@ -89,10 +89,10 @@ export component Projectile3D inherits Rectangle {
                 if contact.body > 0 {
                     root.hit = contact;
                     root.state = ProjectileState3D::Impacted;
-                    root.impacted(contact);
+                    root.impacted.emit(contact);
                 } else if duration >= remaining {
                     root.state = ProjectileState3D::Expired;
-                    root.expired(root.position);
+                    root.expired.emit(root.position);
                 }
             }
         }
@@ -156,22 +156,22 @@ export component SightSensor3D inherits Rectangle {
         ? (root.sample-visible ? SightState3D::Tracking : SightState3D::Remembering)
         : (root.sample-visible ? SightState3D::Acquiring : SightState3D::Hidden);
 
-    pure function magnitude(value: vector3d) -> float {
+    public pure function magnitude(value: vector3d) -> float {
         Math.hypot(Math.hypot(value.x, value.y), value.z)
     }
 
-    pure function unit(value: vector3d, magnitude: float) -> vector3d {
+    public pure function unit(value: vector3d, magnitude: float) -> vector3d {
         Vector3D.new(value.x / magnitude, value.y / magnitude, value.z / magnitude)
     }
 
-    pure function delay(value: float) -> float {
+    public pure function delay(value: float) -> float {
         Math.is-finite(value) ? Math.max(0, value) : 0
     }
 
-    callback acquired(position: point3d);
-    callback lost(last-position: point3d);
+    signal acquired(position: point3d);
+    signal lost(last-position: point3d);
 
-    callback reset() => {
+    public function reset() {
         root.seen-for = 0;
         root.unseen-for = 0;
         root.sample-visible = false;
@@ -181,7 +181,7 @@ export component SightSensor3D inherits Rectangle {
         root.last-seen = Point3D.new(0, 0, 0);
     }
 
-    callback step(seconds: float) => {
+    public function step(seconds: float) {
         if !root.enabled || root.sampled-body != root.target-body { root.reset(); }
         if root.enabled && seconds > 0 && Math.is-finite(seconds) {
             root.sample-visible = root.sees-target;
@@ -194,7 +194,7 @@ export component SightSensor3D inherits Rectangle {
                     root.seen-for = Math.min(limit, root.seen-for + seconds);
                     if root.seen-for >= limit {
                         root.tracking = true;
-                        root.acquired(root.last-seen);
+                        root.acquired.emit(root.last-seen);
                     }
                 }
             } else {
@@ -204,7 +204,7 @@ export component SightSensor3D inherits Rectangle {
                     root.unseen-for = Math.min(limit, root.unseen-for + seconds);
                     if root.unseen-for >= limit {
                         root.tracking = false;
-                        root.lost(root.last-seen);
+                        root.lost.emit(root.last-seen);
                     }
                 }
             }
@@ -281,7 +281,7 @@ export component SpringArm3D inherits Rectangle {
     out property <quaternion3d> eye-orientation <- Quaternion3D.look-rotation(
         Vector3D.new(-root.offset.x, -root.offset.y, -root.offset.z), root.up);
 
-    pure function point-at(fraction: float) -> point3d {
+    public pure function point-at(fraction: float) -> point3d {
         Point3D.new(root.pivot.x + root.offset.x * fraction, root.pivot.y + root.offset.y * fraction,
             root.pivot.z + root.offset.z * fraction)
     }
@@ -362,20 +362,20 @@ export component FollowCamera3D inherits Rectangle {
         ignore-body <- root.ignore-body; enabled <- root.avoidance;
     }
 
-    pure function finite-point(point: point3d) -> bool {
+    public pure function finite-point(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function wrap(angle: float) -> float {
+    public pure function wrap(angle: float) -> float {
         let remainder = Math.mod(angle, 360.0);
         remainder < 0 ? remainder + 360 : remainder
     }
 
-    pure function blend(seconds: float, half-life: float) -> float {
+    public pure function blend(seconds: float, half-life: float) -> float {
         half-life > 0 && Math.is-finite(half-life) ? 1 - Math.pow(0.5, seconds / half-life) : 1
     }
 
-    pure function lagged(position: point3d, target: point3d, weight: float) -> point3d {
+    public pure function lagged(position: point3d, target: point3d, weight: float) -> point3d {
         let dx = position.x - target.x;
         let dy = position.y - target.y;
         let dz = position.z - target.z;
@@ -385,7 +385,7 @@ export component FollowCamera3D inherits Rectangle {
         Math.is-finite(error) ? Point3D.new(target.x + dx * fraction, target.y + dy * fraction, target.z + dz * fraction) : target
     }
 
-    callback snap() => {
+    public function snap() {
         root.pivot-state = root.target-pivot;
         root.yaw-state = root.target-yaw;
         root.pitch-state = root.target-pitch;
@@ -394,7 +394,7 @@ export component FollowCamera3D inherits Rectangle {
         root.length-state = boom.arm-length;
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if seconds > 0 && Math.is-finite(seconds) {
             if !root.initialized { root.snap(); }
             else {
@@ -458,9 +458,9 @@ export component NavigationGrid3D inherits Rectangle {
 
     visible: false;
 
-    pure function valid-mask(mask: int) -> bool { mask >= 0 && mask <= 4294967295 }
+    public pure function valid-mask(mask: int) -> bool { mask >= 0 && mask <= 4294967295 }
 
-    pure function configured() -> bool {
+    public pure function configured() -> bool {
         root.columns >= 1 && root.columns <= 64 && root.rows >= 1 && root.rows <= 64
             && root.cell-size > 0 && Math.is-finite(root.cell-size)
             && root.probe-depth > 0 && Math.is-finite(root.probe-depth)
@@ -474,7 +474,7 @@ export component NavigationGrid3D inherits Rectangle {
             && root.valid-mask(root.ground-mask) && root.valid-mask(root.obstacle-mask) && root.ignore-body >= 0
     }
 
-    pure function sample(x: float, z: float) -> NavigationSample3D {
+    public pure function sample(x: float, z: float) -> NavigationSample3D {
         let ray = Physics3D.ray-cast(root.world, Point3D.new(x, root.origin.y, z), Vector3D.new(0, -1, 0),
             root.probe-depth, root.ground-mask, root.ignore-body, false);
         let supported = ray.body > 0 && ray.normal.y >= root.min-normal-y;
@@ -485,7 +485,7 @@ export component NavigationGrid3D inherits Rectangle {
         NavigationSample3D { valid: valid, position: center }
     }
 
-    pure function clear-leg(from: point3d, to: point3d) -> bool {
+    public pure function clear-leg(from: point3d, to: point3d) -> bool {
         let offset = Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z);
         let distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
         let hit = Physics3D.shape-cast(root.world, from, root.zero, root.capsule, offset, distance,
@@ -493,7 +493,7 @@ export component NavigationGrid3D inherits Rectangle {
         hit.body == 0
     }
 
-    callback connect(from: int, to: int) => {
+    public function connect(from: int, to: int) {
         if from >= 0 && to >= 0 {
             let first = Model.at(root.staged-points, from, root.missing);
             let last = Model.at(root.staged-points, to, root.missing);
@@ -512,7 +512,7 @@ export component NavigationGrid3D inherits Rectangle {
         }
     }
 
-    callback bake() -> bool => {
+    public function bake() -> bool {
         let accepted = root.configured();
         if accepted {
             let count = root.columns * root.rows;
@@ -542,7 +542,7 @@ export component NavigationGrid3D inherits Rectangle {
         accepted
     }
 
-    pure function node-at(x: float, z: float) -> int {
+    public pure function node-at(x: float, z: float) -> int {
         let grid = root.snapshot;
         let column = (x - grid.origin.x) / grid.cell-size;
         let row = (z - grid.origin.z) / grid.cell-size;
@@ -559,14 +559,14 @@ export component NavigationGrid3D inherits Rectangle {
     private property <point3d> pending;
     private property <[NavigationPoint3D]> turns;
 
-    pure function supported-at(a: point3d, b: point3d, t: float) -> bool {
+    public pure function supported-at(a: point3d, b: point3d, t: float) -> bool {
         let floor = root.sample(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t);
         floor.valid && Math.abs(floor.position.y - (a.y + (b.y - a.y) * t)) <= root.max-rise
     }
 
     // Uneven endpoints shift the uniform probes away from the grid seams.
     // Check every crossed boundary explicitly, in either direction.
-    callback check-crossings(a: point3d, b: point3d, start: float, finish: float) => {
+    public function check-crossings(a: point3d, b: point3d, start: float, finish: float) {
         if root.supported && start != finish && Math.min(start, finish) >= 0 && Math.max(start, finish) <= 64 {
             let low = Math.floor(Math.min(start, finish));
             let high = Math.floor(Math.max(start, finish));
@@ -577,7 +577,7 @@ export component NavigationGrid3D inherits Rectangle {
         }
     }
 
-    callback traversable(a: point3d, b: point3d) -> bool => {
+    public function traversable(a: point3d, b: point3d) -> bool {
         let dx = b.x - a.x;
         let dz = b.z - a.z;
         let length = Math.hypot(dx, dz);
@@ -597,7 +597,7 @@ export component NavigationGrid3D inherits Rectangle {
 
     // Extend the last segment while it is safe. When a shortcut fails, keep
     // the last visible node and check the next edge against the live world.
-    callback extend-path(point: point3d) => {
+    public function extend-path(point: point3d) {
         if root.connected {
             if !root.traversable(root.anchor, point) {
                 root.connected = root.traversable(root.pending, point);
@@ -610,7 +610,7 @@ export component NavigationGrid3D inherits Rectangle {
         }
     }
 
-    callback plan(from: point3d, to: point3d) -> [NavigationPoint3D] => {
+    public function plan(from: point3d, to: point3d) -> [NavigationPoint3D] {
         let grid = root.snapshot;
         root.turns = [];
         if root.configured() && grid.cell-size == root.cell-size && grid.rows == root.rows
@@ -698,31 +698,31 @@ export component NavigationAgent3D inherits Rectangle {
 
     visible: false;
 
-    pure function read-point(index: int) -> point3d {
+    public pure function read-point(index: int) -> point3d {
         let row = Model.at(root.points, index, root.missing);
         row.position
     }
 
-    pure function finite-point(point: point3d) -> bool {
+    public pure function finite-point(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function near-on-ground(actual: point3d, waypoint: point3d) -> bool {
+    public pure function near-on-ground(actual: point3d, waypoint: point3d) -> bool {
         let radius = Math.is-finite(root.reach-radius) ? Math.max(0, root.reach-radius) : 0.08;
         let height = Math.is-finite(root.reach-height) ? Math.max(0, root.reach-height) : 0.18;
         Math.hypot(actual.x - waypoint.x, actual.z - waypoint.z) <= radius
             && Math.abs(actual.y - waypoint.y) <= height
     }
 
-    callback reached(node: int);
+    signal reached(node: int);
 
-    callback finish-leg(node: int, backtracking: bool) => {
+    public function finish-leg(node: int, backtracking: bool) {
         root.leg = -1;
         if !backtracking { root.anchor = node; }
-        if node == root.destination && root.arrived { root.reached(node); }
+        if node == root.destination && root.arrived { root.reached.emit(node); }
     }
 
-    callback place(node: int) -> bool => {
+    public function place(node: int) -> bool {
         let point = root.read-point(node);
         let valid = node >= 0 && node < Model.count(root.points) && root.finite-point(point);
         if valid {
@@ -735,7 +735,7 @@ export component NavigationAgent3D inherits Rectangle {
         valid
     }
 
-    callback step(seconds: float) => {
+    public function step(seconds: float) {
         if root.next-node >= 0 && root.next-node < Model.count(root.points)
             && seconds > 0 && Math.is-finite(seconds) && root.speed > 0 && Math.is-finite(root.speed) {
             root.observed-target = -1;
@@ -761,7 +761,7 @@ export component NavigationAgent3D inherits Rectangle {
         }
     }
 
-    callback observe-ground(actual: point3d) => {
+    public function observe-ground(actual: point3d) {
         if root.finite-point(actual) {
             root.grounding = true;
             root.position = actual;
@@ -775,7 +775,7 @@ export component NavigationAgent3D inherits Rectangle {
         }
     }
 
-    callback ground-steer(actual: point3d, seconds: float) -> vector3d => {
+    public function ground-steer(actual: point3d, seconds: float) -> vector3d {
         if root.finite-point(actual) { root.observe-ground(actual); }
         let toward = root.next-node;
         let waypoint = root.next-position;
@@ -827,7 +827,7 @@ export component CrowdSteering3D inherits Rectangle {
         }
     }
 
-    pure function clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool {
+    public pure function clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool {
         let speed = Math.hypot(velocity.x, velocity.z);
         let distance = speed * seconds;
         let position = actor.position;
@@ -841,7 +841,7 @@ export component CrowdSteering3D inherits Rectangle {
         finite && hit.body == 0
     }
 
-    callback plan(actors: [CrowdActor3D], seconds: float) -> [CrowdMove3D] => {
+    public function plan(actors: [CrowdActor3D], seconds: float) -> [CrowdMove3D] {
         root.staged = [];
         root.moves = [];
         if Model.count(actors) <= 64 && root.obstacle-mask >= 0 && root.obstacle-mask <= 4294967295 {
@@ -905,20 +905,20 @@ export component PatrolAgent3D inherits Rectangle {
         speed <- root.state == PatrolState3D::Patrolling ? root.patrol-speed : root.investigation-speed;
     }
 
-    pure function duration(value: float) -> float {
+    public pure function duration(value: float) -> float {
         Math.is-finite(value) ? Math.max(0, value) : 0
     }
 
-    callback state-changed(state: PatrolState3D);
+    signal state-changed(state: PatrolState3D);
 
-    callback change-state(next: PatrolState3D) => {
+    public function change-state(next: PatrolState3D) {
         if root.state != next {
             root.state = next;
-            root.state-changed(next);
+            root.state-changed.emit(next);
         }
     }
 
-    callback resume-patrol() => {
+    public function resume-patrol() {
         let count = Model.count(root.stations);
         if count > 0 {
             root.station-index = root.station-index % count;
@@ -928,7 +928,7 @@ export component PatrolAgent3D inherits Rectangle {
         }
     }
 
-    callback start(node: int) -> bool => {
+    public function start(node: int) -> bool {
         let valid = guide.place(node);
         if valid {
             root.active = true;
@@ -942,13 +942,13 @@ export component PatrolAgent3D inherits Rectangle {
         valid
     }
 
-    callback stop() => {
+    public function stop() {
         root.active = false;
         root.remaining = 0;
         root.change-state(PatrolState3D::Idle);
     }
 
-    callback investigate(position: point3d) -> bool => {
+    public function investigate(position: point3d) -> bool {
         let accepted = root.active && root.sight-state != SightState3D::Tracking
             && Navigation3D.nearest-reachable(root.points, root.links, guide.anchor,
                 position, root.projection-radius) >= 0;
@@ -961,7 +961,7 @@ export component PatrolAgent3D inherits Rectangle {
         accepted
     }
 
-    callback walk(seconds: float) => {
+    public function walk(seconds: float) {
         let before = guide.position;
         guide.step(seconds);
         let after = guide.position;
@@ -971,7 +971,7 @@ export component PatrolAgent3D inherits Rectangle {
         }
     }
 
-    callback step(seconds: float) => {
+    public function step(seconds: float) {
         if root.active && seconds > 0 && Math.is-finite(seconds) {
             if root.sight-state == SightState3D::Tracking && root.has-last-seen {
                 root.investigation-point = root.last-seen;

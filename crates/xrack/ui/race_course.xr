@@ -55,26 +55,26 @@ export component RaceCourse3D inherits Rectangle {
 
     visible: false;
 
-    callback crossed(split: RaceSplit);
+    signal crossed(split: RaceSplit);
 
-    pure function at(index: int) -> RaceGateFrame { Model.at(root.course, index, root.missing-gate) }
+    public pure function at(index: int) -> RaceGateFrame { Model.at(root.course, index, root.missing-gate) }
 
-    pure function finite(point: point3d) -> bool {
+    public pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function unit(axis: vector3d) -> vector3d {
+    public pure function unit(axis: vector3d) -> vector3d {
         let size = Math.hypot(Math.hypot(axis.x, axis.y), axis.z);
         Math.is-finite(size) && size > 0 ? Vector3D.new(axis.x / size, axis.y / size, axis.z / size)
             : Vector3D.new(0, 0, 0)
     }
 
-    pure function offset(from: point3d, to: point3d) -> vector3d {
+    public pure function offset(from: point3d, to: point3d) -> vector3d {
         Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
     }
 
     // Positive fractions are forward crossings. Negative fractions are backward crossings.
-    pure function intersection(gate: RaceGateFrame, from: point3d, to: point3d) -> float {
+    public pure function intersection(gate: RaceGateFrame, from: point3d, to: point3d) -> float {
         let a = root.offset(gate.center, from);
         let b = root.offset(gate.center, to);
         let first = Vector3D.dot(a, gate.forward);
@@ -90,7 +90,7 @@ export component RaceCourse3D inherits Rectangle {
             ? (forward ? t : -t) : 0
     }
 
-    callback configure(gates: [RaceGate3D], laps: int) -> bool => {
+    public function configure(gates: [RaceGate3D], laps: int) -> bool {
         let configurable = !root.busy && laps > 0 && !Model.is-empty(gates);
         if configurable {
             root.valid = true;
@@ -130,7 +130,7 @@ export component RaceCourse3D inherits Rectangle {
         configurable && root.valid
     }
 
-    callback start(position: point3d, time: float) -> bool => {
+    public function start(position: point3d, time: float) -> bool {
         let accepted = !root.busy && root.gate-count > 0 && root.finite(position) && Math.is-finite(time) && time >= 0;
         if accepted {
             root.previous = position;
@@ -148,7 +148,7 @@ export component RaceCourse3D inherits Rectangle {
         accepted
     }
 
-    callback relocate(position: point3d, time: float) -> bool => {
+    public function relocate(position: point3d, time: float) -> bool {
         let accepted = !root.busy && root.running && root.finite(position) && Math.is-finite(time) && time >= root.now;
         if accepted {
             root.previous = position;
@@ -158,7 +158,7 @@ export component RaceCourse3D inherits Rectangle {
         accepted
     }
 
-    callback sample(position: point3d, time: float) -> bool => {
+    public function sample(position: point3d, time: float) -> bool {
         let accepted = !root.busy && root.running && root.finite(position) && Math.is-finite(time) && time > root.now;
         if accepted {
             root.busy = true;
@@ -203,7 +203,7 @@ export component RaceCourse3D inherits Rectangle {
                 }
             }
             root.previous = position;
-            for split in root.notifications { root.crossed(split); }
+            for split in root.notifications { root.crossed.emit(split); }
             root.notifications = [];
             root.busy = false;
         }
@@ -228,15 +228,15 @@ export component RaceCourse2D inherits Rectangle {
 
     visible: false;
 
-    callback crossed(split: RaceSplit);
+    signal crossed(split: RaceSplit);
 
-    course := RaceCourse3D { crossed(split) => { root.crossed(split); } }
+    course := RaceCourse3D { crossed(split) => { root.crossed.emit(split); } }
 
-    pure function point(position: point2d) -> point3d {
+    public pure function point(position: point2d) -> point3d {
         Point3D.new(position.x / 1px, 0, position.y / 1px)
     }
 
-    callback configure(gates: [RaceGate2D], laps: int) -> bool => {
+    public function configure(gates: [RaceGate2D], laps: int) -> bool {
         for gate in gates {
             Model.append(root.staging, RaceGate3D {
                 id: gate.id, center: root.point(gate.center),
@@ -249,9 +249,9 @@ export component RaceCourse2D inherits Rectangle {
         accepted
     }
 
-    callback start(position: point2d, time: float) -> bool => { course.start(root.point(position), time) }
+    public function start(position: point2d, time: float) -> bool { course.start(root.point(position), time) }
 
-    callback relocate(position: point2d, time: float) -> bool => { course.relocate(root.point(position), time) }
+    public function relocate(position: point2d, time: float) -> bool { course.relocate(root.point(position), time) }
 
-    callback sample(position: point2d, time: float) -> bool => { course.sample(root.point(position), time) }
+    public function sample(position: point2d, time: float) -> bool { course.sample(root.point(position), time) }
 }

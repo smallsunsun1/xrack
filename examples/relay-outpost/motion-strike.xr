@@ -73,19 +73,19 @@ export component MotionStrike inherits Window {
         finished(clip) => { depth-attack.animation-finished(root.depth-ticket, clip); }
     }
 
-    pure function sprite-socket(frame: float) -> point2d {
+    public pure function sprite-socket(frame: float) -> point2d {
         Point2D.new(62px + (Math.clamp(frame, 1, 3) - 1) * 119px, 110px)
     }
 
-    pure function socket-world(node: meshnode3d) -> point3d {
+    public pure function socket-world(node: meshnode3d) -> point3d {
         Point3D.new(node.origin.x - 1, node.origin.y + 0.55, node.origin.z)
     }
 
-    pure function attachment(clip: string, time: float, selector: string) -> meshnode3d {
+    public pure function attachment(clip: string, time: float, selector: string) -> meshnode3d {
         Scene3D.mesh-animation-node(root.panel, clip, time, selector)
     }
 
-    callback sample-flat(ticket: int, frame: float) => {
+    public function sample-flat(ticket: int, frame: float) {
         let previous = root.flat-sample;
         let point = root.sprite-socket(frame);
         root.flat-sample = point;
@@ -97,7 +97,7 @@ export component MotionStrike inherits Window {
         }
     }
 
-    callback sample-depth(ticket: int, seconds: float) => {
+    public function sample-depth(ticket: int, seconds: float) {
         let node = root.attachment("Slide", seconds, "#0");
         if node.valid {
             let point = root.socket-world(node);
@@ -114,7 +114,7 @@ export component MotionStrike inherits Window {
         } else { root.previous-depth = false; }
     }
 
-    callback start() => {
+    public function start() {
         if !root.running {
             if root.planar-target == 0 {
                 root.planar-target = planar.add-box-sensor(Point2D.new(181px, 110px), Vector2D.new(8px, 52px), 0);
@@ -147,7 +147,7 @@ export component MotionStrike inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.running && seconds > 0 && Math.is-finite(seconds) {
             let flat-was-open = flat-attack.phase == AttackPhase::Active;
             let depth-was-open = depth-attack.phase == AttackPhase::Active;

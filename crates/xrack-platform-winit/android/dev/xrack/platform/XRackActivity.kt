@@ -319,6 +319,17 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
+    // Called once by the renderer. Only an explicit development launch requests
+    // an acknowledgement. Never log arbitrary intent contents.
+    private fun xrackFrameSubmitted() {
+        runOnUiThread {
+            val token = intent?.getStringExtra("dev.xrack.launchToken") ?: return@runOnUiThread
+            if (token.length == 32 && token.all { it in 'a'..'f' || it in '0'..'9' }) {
+                android.util.Log.i("XRackFrame", token)
+            }
+        }
+    }
+
     private fun setXrackScreenOrientation(value: Int) {
         val orientation = XRackScreenOrientation.entries.getOrNull(value) ?: return
         runOnUiThread {

@@ -280,8 +280,36 @@ genrule(
     tools = [":c_bindings.rs"],
 )
 
+filegroup(
+    name = "mobile_binding_inputs",
+    srcs = ["c_api.h", "BUILD.bazel"],
+    visibility = ["//tools:__pkg__"],
+)
+
+filegroup(
+    name = "generated_host_bindings",
+    srcs = [":c_bindings.rs"],
+    visibility = ["//tools:__pkg__"],
+)
+
+alias(
+    name = "generated_mobile_bindings",
+    actual = select({
+        "@platforms//os:ios": ":c_bindings_host.rs",
+        "//conditions:default": ":c_bindings.rs",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+label_flag(
+    name = "mobile_bindings_source",
+    build_setting_default = ":generated_mobile_bindings",
+    visibility = ["//visibility:public"],
+)
+
 _BINDINGS_SRC = select({
-    "@platforms//os:ios": ":c_bindings_host.rs",
+    "@platforms//os:ios": ":mobile_bindings_source",
+    "@platforms//os:android": ":mobile_bindings_source",
     "//conditions:default": ":c_bindings.rs",
 })
 
@@ -298,6 +326,7 @@ rust_library(
     edition = "2024",
     link_deps = select({
         "@platforms//os:ios": [":xrack_c_api"],
+        "@platforms//os:android": [":xrack_c_api"],
         "//conditions:default": [":c_bindings"],
     }),
     rustc_flags = ["--allow=nonstandard_style"],

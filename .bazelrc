@@ -90,13 +90,20 @@ build:ios-device-check --apple_platform_type=ios
 build:ios-device-check --cpu=ios_arm64
 build:ios-device-check --ios_minimum_os=18.2
 
-# Android arm64 APK. The NDK supplies the target linker and sysroot.
+# Select the toolchains once, then set the ABI list for each package.
+build:android-tools --extra_toolchains=@androidndk//:all,@androidsdk//:all
+build:android-tools --java_language_version=17
+build:android-tools --tool_java_language_version=17
+
+build:android --config=android-tools
 build:android --platforms=//bazel:arm64-v8a
 build:android --android_platforms=@@//bazel:arm64-v8a
-build:android --extra_toolchains=@androidndk//:all,@androidsdk//:all
-build:android --java_language_version=17
-build:android --tool_java_language_version=17
 
-build:android-x86_64 --config=android
+build:android-x86_64 --config=android-tools
 build:android-x86_64 --platforms=//bazel:x86_64
 build:android-x86_64 --android_platforms=@@//bazel:x86_64
+
+# Build both native libraries in one APK or App Bundle.
+build:android-universal --config=android-tools
+build:android-universal --platforms=//bazel:arm64-v8a
+build:android-universal --android_platforms=@@//bazel:arm64-v8a,@@//bazel:x86_64

@@ -1272,12 +1272,22 @@ fn declaration_range(
             code.next()?;
             code.next()?
         }
-        "component" | "struct" | "callback" => code.next()?,
-        "pure" => {
-            code.next()?;
-            code.next()?
+        "component" | "struct" | "callback" | "signal" | "function" => code.next()?,
+        "pure" | "public" | "private" => {
+            let mut kind = code.next()?;
+            if kind.text == "pure" {
+                kind = code.next()?;
+            }
+            match kind.text {
+                "callback" | "function" => code.next()?,
+                "property" => {
+                    code.by_ref().find(|token| token.text == ">")?;
+                    code.next()?
+                }
+                _ => return None,
+            }
         }
-        "property" | "in" | "out" | "in-out" | "private" => {
+        "property" | "in" | "out" | "in-out" => {
             code.by_ref().find(|token| token.text == ">")?;
             code.next()?
         }

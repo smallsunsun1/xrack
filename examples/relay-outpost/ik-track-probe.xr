@@ -1,0 +1,30 @@
+import { IKTrack2D, IKKey2D, IKCurve } from "../../crates/xrack/ui/ik_track.xr";
+
+export component IKTrackProbe inherits Window {
+    in-out property <float> second: 1;
+    in-out property <float> coordinate: 5;
+    in-out property <bool> redirect;
+    out property <bool> valid <- track.valid;
+    out property <bool> solved <- track.pose.valid;
+    out property <float> time <- track.time;
+    out property <int> key-index <- track.key-index;
+    out property <string> order;
+
+    track := IKTrack2D {
+        anchor: Point2D.new(0px, 0px);
+        upper-length: 5px; lower-length: 5px;
+        keys <- [
+            IKKey2D { time: 0, target: Point2D.new(0px, 4px), clockwise: true, curve: IKCurve::Linear, event: "" },
+            IKKey2D { time: root.second, target: Point2D.new(root.coordinate * 1px, 0px), clockwise: false, curve: IKCurve::Hold, event: "open" },
+            IKKey2D { time: 2, target: Point2D.new(6px, 0px), clockwise: true, curve: IKCurve::Smooth, event: "close" },
+        ];
+        event-reached(name, reverse) => {
+            root.order = root.order + name;
+            if root.redirect {
+                track.seek(0.25);
+            }
+        }
+    }
+
+    public function step() -> bool { track.advance(2) }
+}

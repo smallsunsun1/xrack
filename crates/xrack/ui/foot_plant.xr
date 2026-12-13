@@ -43,37 +43,37 @@ export component FootPlant3D inherits Rectangle {
 
     visible: false;
 
-    pure function offset(point: point3d, axis: vector3d, distance: float) -> point3d {
+    public pure function offset(point: point3d, axis: vector3d, distance: float) -> point3d {
         Point3D.new(point.x + axis.x * distance, point.y + axis.y * distance, point.z + axis.z * distance)
     }
 
-    pure function unplanted(state: FootPlantState) -> FootContact3D {
+    public pure function unplanted(state: FootPlantState) -> FootContact3D {
         FootContact3D { state: state, position: root.target, normal: root.unit-up, support: 0 }
     }
 
-    pure function ground(hit: physicshit3d) -> bool {
+    public pure function ground(hit: physicshit3d) -> bool {
         root.usable && hit.body > 0 && Vector3D.dot(hit.normal, root.unit-up) >= root.min-ground-dot
     }
 
-    pure function planted(point: point3d, normal: vector3d, body: int) -> FootContact3D {
+    public pure function planted(point: point3d, normal: vector3d, body: int) -> FootContact3D {
         FootContact3D {
             state: FootPlantState::Planted, position: root.offset(point, normal, root.sole-offset),
             normal: normal, support: body,
         }
     }
 
-    pure function probe(point: point3d, axis: vector3d, above: float, length: float) -> physicshit3d {
+    public pure function probe(point: point3d, axis: vector3d, above: float, length: float) -> physicshit3d {
         root.usable ? Physics3D.ray-cast(root.world, root.offset(point, axis, above),
             Vector3D.new(-axis.x, -axis.y, -axis.z), length, root.ground-mask, root.ignore-body, false)
             : root.miss
     }
 
-    pure function surface(at: point3d) -> physicshit3d {
+    public pure function surface(at: point3d) -> physicshit3d {
         let hit = root.probe(at, root.unit-up, root.probe-above, root.probe-above + root.probe-below);
         root.ground(hit) ? hit : root.miss
     }
 
-    callback acquire() -> FootContact3D => {
+    public function acquire() -> FootContact3D {
         let hit = root.surface(root.target);
         let valid = root.ground(hit);
         if valid {
@@ -88,7 +88,7 @@ export component FootPlant3D inherits Rectangle {
         valid ? root.planted(hit.position, hit.normal, hit.body) : root.unplanted(FootPlantState::Seeking)
     }
 
-    pure function follow(attachment: FootAttachment3D) -> FootContact3D {
+    public pure function follow(attachment: FootAttachment3D) -> FootContact3D {
         let can-follow = root.usable && attachment.body > 0 && attachment.world == root.world;
         let orientation = Physics3D.orientation(root.world, attachment.body);
         let normal = Quaternion3D.rotate(orientation, attachment.normal);
@@ -100,7 +100,7 @@ export component FootPlant3D inherits Rectangle {
             : root.unplanted(FootPlantState::Lost)
     }
 
-    callback step(stance: bool) -> bool => {
+    public function step(stance: bool) -> bool {
         let state = root.contact.state;
         root.contact = !stance ? root.unplanted(FootPlantState::Swing)
             : state == FootPlantState::Lost ? root.unplanted(FootPlantState::Lost)
@@ -138,12 +138,12 @@ export component FootPlant2D inherits Rectangle {
         ignore-body <- root.ignore-body;
     }
 
-    pure function project(contact: FootContact3D) -> FootContact2D {
+    public pure function project(contact: FootContact3D) -> FootContact2D {
         FootContact2D {
             state: contact.state, position: Point2D.new(contact.position.x * 100px, contact.position.y * 100px),
             normal: Vector2D.new(contact.normal.x * 1px, contact.normal.y * 1px), support: contact.support,
         }
     }
 
-    callback step(stance: bool) -> bool => { receiver.step(stance) }
+    public function step(stance: bool) -> bool { receiver.step(stance) }
 }

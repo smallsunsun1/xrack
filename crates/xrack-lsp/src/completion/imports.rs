@@ -15,22 +15,32 @@ pub(super) use xrack_ir::modules::normalize_source_path as normalize;
 use xrack_parser::builtins;
 
 mod animation;
+mod animation_graph;
 mod assets;
 mod cameras;
 mod captures;
+mod clips;
 mod context;
+mod curves;
+mod edit_records;
 mod hover;
+mod ik;
 mod instances;
+mod joint_map;
 mod materials;
 mod meshes;
 mod metadata;
 mod options;
 mod references;
+mod retarget;
 mod rows;
 mod sources;
 mod targets;
 mod textures;
-pub(super) use animation::{animation_player_clip_values, blend_point_clip_values};
+mod world;
+pub(super) use animation::{
+    animation_player_clip_values, blend_point_clip_values, bone_definition,
+};
 use assets::scene_asset_extensions;
 pub(super) use assets::{scene_asset_paths, scene_asset_selector_values};
 pub(super) use cameras::{
@@ -40,6 +50,7 @@ pub(super) use captures::{
     capture_constant_definition, capture_constant_values, capture_output_definition,
     input_capture_definition, published_capture_output_definition,
 };
+pub(super) use clips::{resource_definition, resource_values};
 pub(super) use hover::mesh_asset_hover;
 pub(super) use instances::{
     scene_instance_reference_values, spatial_instance_reference_definition,

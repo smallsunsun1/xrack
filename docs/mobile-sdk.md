@@ -261,6 +261,41 @@ Creates `XRackApplicationLifecycle(scene:)` with the current window `UIWindowSce
 
 Both ends share the same.xr example. Android validates the dialogue box through `embedded_android_ui_test --test_arg=--application-lifecycle`, returns to the desktop and reactivates. iOS `make_ios_consumer.py --application-lifecycle` Generate projects and run `ApplicationLifecycleUITests`. [Example of shared life cycle](../bindings/mobile/consumer/application_lifecycle.xr)
 
+### Run work only while active
+
+Use `repeatWhileActive` for polling, sensor subscriptions and other work tied to an interactive screen. Each registration starts once when active, including late registration. Losing activity cancels the current run. Reactivation waits for cleanup to finish and starts a fresh run. An operation that returns normally waits for the next activation. Multiple registrations can coexist with the regular lifecycle events.
+
+In Kotlin, launch the suspending call in a scope owned by the screen. Cancel the returned job to stop one subscription, or close the lifecycle when the activity is destroyed.
+
+```kotlin
+val watch = scope.launch {
+    lifecycle.repeatWhileActive {
+        XRackPowerMonitor(activity).use { monitor ->
+            monitor.status.collect { status -> updatePowerPolicy(status) }
+        }
+    }
+}
+// When the user opts out:
+watch.cancel()
+```
+
+In Swift, call the method on the main actor. The observer keeps the registration until you cancel it or the scene disconnects.
+
+```swift
+let watch = lifecycle.repeatWhileActive { [weak self] in
+    let monitor = XRackPowerMonitor()
+    defer { monitor.cancel() }
+    for await status in monitor.updates {
+        guard !Task.isCancelled else { return }
+        self?.updatePowerPolicy(status)
+    }
+}
+// When the user opts out:
+watch.cancel()
+```
+
+Keep operations cancellation-aware. A blocking call or an independently spawned task can outlive deactivation. Check for cancellation after noninterruptible work before updating the UI. For standalone Rust apps use [DesktopWindow::repeat_while_active](../examples/mobile-lifecycle/README.md#run-work-only-while-active).
+
 ### Certificate Storage
 
 `XRackCredentialStore` is suitable for saving binary data such as refreshing tokens. Read and write are done in the line of work. Writes the same name entry overwhelms the original value and removes the missing entry successfully. Reads the return `null` or `nil` to indicate that the entry is missing, and empty bytes remain saved data. The host can write the login status to the.xr component, leaving the token itself in the business code.
@@ -359,7 +394,7 @@ XRackLocalNotifications.schedule(activity, XRackLocalNotifications.Request(
 // Call XRackLocalNotifications.cancel(activity, "field-trip") to withdraw the reminder.
 ```
 
-The notification opens the action to schedule the alarm. Call `XRackLocalNotifications.activation(intent)` in `onCreate` and `onNewIntent`, remove `id` and `route`. The general navigation rules applied for route-by-routing treatment. Reactivate the alarm when the device is restarted, with the example of the host Manifest declaration `RECEIVE_BOOT_COMPLETED` and add `BOOT_COMPLETED` filters to the private receiver of SDK. [Example](../examples/mobile-notifications/AndroidManifest.xml)
+Call `XRackLocalNotifications.activation(intent)` in `onCreate` and `onNewIntent` to read the selected notification's ID and route. Validate the route before navigating. For restoration after reboot, declare `android.permission.RECEIVE_BOOT_COMPLETED` and add an `android.intent.action.BOOT_COMPLETED` filter to the SDK's non-exported `dev.xrack.platform.XRackNotifications` receiver in your host manifest. [Standalone Bazel equivalent](../examples/mobile-notifications/BUILD.bazel)
 
 For an Android document task, pass the task's original `Intent.data` to `schedule(activity, request, documentUri)`. Use a stable absolute URI for each document and a document root Activity declared with `android:documentLaunchMode="intoExisting"`. XRack preserves the URI with the scheduled reminder. Android matches the Activity and URI, clears any activities above the matching document root, or creates the document task if it is gone. Handle a fresh launch Intent in `onCreate` and subsequent taps in `onNewIntent`. The SDK consumer test `--test_arg=--local-notification-documents` opens two tasks rooted at the same Activity and verifies that delayed reminders return to the correct task, including after process death. [Android document tasks](https://developer.android.com/guide/components/activities/recents)
 
@@ -754,6 +789,47 @@ try await store.save(snapshot, for: key)
 
 Rust mobile hosts use `Desktop::application_state_store()` with their own snapshot bytes. The SDK fixture is `StoredSettingsConsumer`. Its Android `--state-store` test and iOS `testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences` verify replacement, cold launch, and removal.
 
+### Batch frequent edits
+
+Create one writer per key and reuse it across edits. Capture the component on the UI thread and call `stage` directly in the callback. It copies the bytes before returning. Start the coroutine or task **after** staging so scheduling cannot reorder the writes.
+
+```kotlin
+val writer = store.writer(key, intervalMillis = 300)
+// In the edit callback, with a scope owned by the screen.
+val receipt = writer.stage(view.saveState("theme-choice", "font-size"))
+scope.launch {
+    try {
+        if (receipt.await() == XRackStateWriteOutcome.APPLIED) {
+            // This snapshot reached storage.
+        }
+    } catch (failure: java.io.IOException) {
+        // Keep the draft available for retry.
+    }
+}
+```
+
+```swift
+// Create and use the writer on the main actor.
+let writer = try store.writer(key, intervalMillis: 300)
+// In the edit callback.
+let receipt = try writer.stage(component.saveState(["theme-choice", "font-size"]))
+Task {
+    do {
+        if try await receipt.value == .applied {
+            // This snapshot reached storage.
+        }
+    } catch {
+        // Keep the draft available for retry.
+    }
+}
+```
+
+The default interval is 300 ms from the first pending change. While a write is in progress, the queue retains only the latest pending change. A replaced receipt resolves to `SUPERSEDED` or `.superseded`. An in-flight write can still succeed after a newer edit arrives. Cancel the previous observer or compare revisions before updating a shared status label. Cancelling observation leaves the write queued.
+
+Call `writer.stage(null)` in Kotlin or `try writer.stage(nil)` in Swift to queue deletion. Empty bytes save an empty file. Direct store calls and separate writers on the same key are outside this ordering. During `onPause` or `sceneWillResignActive`, call `writer.requestFlush()` (with `try` in Swift). Call `writer.close()` at teardown. Both return immediately. A process terminated before confirmation may lose pending work.
+
+The [Kotlin host](../bindings/mobile/consumer/EmbeddedActivity.kt) and [Swift host](../bindings/mobile/verification/ios/ConsumerApp.swift) use **Save then forget** to exercise a write followed by deletion in the same UI callback. The next cold launch shows the defaults. [Rust background writer](desktop.md#recovering-edits-across-cold-launches)
+
 <a name="屏幕方向"></a>
 
 ## Screen orientation
@@ -808,6 +884,8 @@ For a SwiftUI page that mixes XRack and native views, use `XRackScrollContainer`
 ## Input methods in embedded views
 
 When a `LineEdit` or `TextEdit` gains focus, `XRackSurfaceView` and `XRackView` connect it to the system keyboard. The keyboard type follows `input-type`. The editor displays the IME's marked text during composition. When a tap or accessibility activation moves input focus away from the editor, XRack commits the displayed composition through the editor's validation and `edited` callback before dispatching the action. A button with `focus-on-click: false` can be used while composition continues.
+
+Use [`return-key`](controls.md#mobile-keyboard-actions) to select Go, Search, Send, Previous, Next or Done in a single-line editor. Both SDKs use the same focus and validation rules as standalone apps. Run the [keyboard actions fixture](../examples/mobile-autofill/README.md#keyboard-actions) with `--ez xrack-keyboard-actions true` in the Android consumer or `--keyboard-actions` in the Swift consumer.
 
 The Android and iOS SDK fixtures cover UTF-16 selection, marked text, and callback order. For the accessibility and IME regression on Android, run `//bindings/mobile/consumer:embedded_android_ui_test` with `--test_arg=--accessibility-ime`, the consumer APK, the probe APK from `//examples/android:accessibility_probe`, and the emulator serial. On iOS, run `ConsumerUITests.testEmbeddedAccessibilityActivationCommitsMarkedTextBeforeClick` in the generated consumer project.
 
@@ -997,7 +1075,7 @@ bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
   --test_arg=--gradle-consumer --test_arg=--voice-pcm
 ```
 
-The test checks both native ABIs and bundled resources, updates a counter from XRack, reads it from Kotlin and sends silent PCM frames to the audio output without requesting microphone permission. For [the Compose sample](../bindings/mobile/verification/android-compose), use its own `src/main/xr` and replace the final two flags with `--test_arg=--compose-list`. That test checks remeasurement, nested drags and flings.
+The test checks both native ABIs and bundled resources. It queues, reads back and removes a counter snapshot through the minified Kotlin SDK, updates the counter from XRack, reads it from Kotlin and sends silent PCM frames to the audio output without requesting microphone permission. For [the Compose sample](../bindings/mobile/verification/android-compose), use its own `src/main/xr` and replace the final two flags with `--test_arg=--compose-list`. That test checks remeasurement, nested drags and flings.
 
 #### iOS
 

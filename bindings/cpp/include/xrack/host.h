@@ -14,6 +14,7 @@ extern "C" {
    xrack_post can run from another thread. Returned handles are owned by the caller. */
 typedef struct xrack_component xrack_component;
 typedef struct xrack_state_data xrack_state_data;
+typedef struct xrack_state_writer xrack_state_writer;
 typedef struct xrack_value xrack_value;
 typedef struct xrack_view xrack_view;
 typedef struct xrack_bitmap xrack_bitmap;
@@ -58,6 +59,20 @@ int xrack_state_store_load(xrack_bytes directory, xrack_bytes key, xrack_state_d
 int xrack_state_store_save(xrack_bytes directory, xrack_bytes key, xrack_bytes state);
 /* Remove returns 1 when removed, 0 when absent, or -1 on error. */
 int xrack_state_store_remove(xrack_bytes directory, xrack_bytes key);
+/* Stage on the creating thread. Snapshot bytes are copied before returning.
+ * A NULL snapshot requests deletion. A non-NULL empty snapshot saves zero bytes.
+ * Stage returns 0 on acceptance and -1 on failure. Only accepted requests call
+ * completion, exactly once, on a worker or a later producer's thread. The
+ * callback receives 1 for applied, 0 for superseded or -1 with a borrowed
+ * error message. Keep context alive until the callback, even after drop. */
+typedef void (*xrack_state_write_fn)(void *context, int outcome, xrack_bytes error);
+xrack_state_writer *xrack_state_writer_new(xrack_bytes directory, xrack_bytes key,
+                                          uint64_t interval_ms);
+int xrack_state_writer_stage(const xrack_state_writer *writer, const xrack_bytes *snapshot,
+                             xrack_state_write_fn completion, void *context);
+/* Both operations request a flush without waiting for the disk. */
+int xrack_state_writer_request_flush(const xrack_state_writer *writer);
+void xrack_state_writer_drop(xrack_state_writer *writer);
 /* Bytes are borrowed until the result is dropped. Read on the thread that loaded the state. */
 int xrack_state_data_bytes(const xrack_state_data *state, xrack_bytes *out);
 void xrack_state_data_drop(xrack_state_data *state);
@@ -281,7 +296,8 @@ int xrack_view_ime_area(xrack_view *view, float *x, float *y, float *width, floa
 int xrack_view_composition(xrack_view *view, uint32_t phase, uint64_t id, xrack_bytes text);
 /* Editor positions are UTF-16 code units. The caller drops the returned text.
    Keyboard kinds are text, password, number, decimal, search, email, URL, and telephone.
-   Return keys are auto, next, and done. Field navigation bits 0 and 1 report the
+   Return keys 0 through 6 are auto, next, done, go, send, search, and previous.
+   Field navigation bits 0 and 1 report the
    available adjacent editors. Bit 2 indicates the field offers navigation.
    Input purposes 0 through 18 are auto, username, current password, new password,
    one-time code, email, telephone, name, given name, middle name, family name,

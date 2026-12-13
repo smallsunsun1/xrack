@@ -14,7 +14,7 @@ export component ChunkWorldSaveCodec inherits Rectangle {
     bundle := GameSaveCodec {}
     snapshot := CheckpointCodec {}
 
-    callback encode(world: string, spawn: CheckpointSpawn, checkpoints: [CheckpointSnapshot]) -> [string] => {
+    public function encode(world: string, spawn: CheckpointSpawn, checkpoints: [CheckpointSnapshot]) -> [string] {
         let header = snapshot.encode(CheckpointSnapshot { id: world, spawn: spawn, fields: [] });
         root.valid = spawn != CheckpointSpawn::Unset && !Model.is-empty(header);
         if root.valid {
@@ -32,7 +32,7 @@ export component ChunkWorldSaveCodec inherits Rectangle {
         tokens
     }
 
-    callback decode(world: string, tokens: [string]) -> ChunkWorldSave => {
+    public function decode(world: string, tokens: [string]) -> ChunkWorldSave {
         let parts = bundle.decode(tokens);
         let header = bundle.section(parts, root.heading);
         let entry = snapshot.decode(header.tokens);

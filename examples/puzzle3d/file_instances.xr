@@ -38,15 +38,13 @@ export component FileInstancesDemo inherits Window {
         : (root.binary ? @instance-table-url("models/file-instances.bin")
             : @instance-table-url("models/file-instances.xml"));
     out property <instance3d> source-instance <- Scene3D.table-instance(root.table, root.inspect-index);
-    callback move-third(y: float, scale-x: float);
-    move-third(y, scale-x) => {
+    public function move-third(y: float, scale-x: float) {
         Model.set(root.data-rows, 2, InstanceRow {
             position: Point3D.new(2, y, 0), scale: Vector3D.new(scale-x, 0.45, 0.45),
             color: #0000ff, data-w: y, ..root.placement
         });
     }
-    callback clear-rows();
-    clear-rows => { Model.clear(root.data-rows); }
+    public function clear-rows() { Model.clear(root.data-rows); }
 
     property <FileActor> base <- FileActor {
         id: "", mesh: "", parent: "", x: 0, y: 0, z: 0,

@@ -148,6 +148,10 @@ def check_aar(path: Path) -> None:
                 "XRackSdk",
                 "XRackShareSheet",
                 "XRackShareSheetReceiver",
+                "XRackStateStore",
+                "XRackStateWriter",
+                "XRackStateWriter$Completion",
+                "XRackStateWriteOutcome",
                 "XRackSurfaceView",
                 "XRackRowKey",
                 "XRackReadOnlyRecordModel",
@@ -608,6 +612,25 @@ def check_gradle_consumer_dex(xml: bytes) -> None:
     )
     require("XRackVoiceNative", "playedSamples", "long", "long", native=True)
     require("XRackVoiceNative", "closePlayback", "void", "long", native=True)
+    for name, result, args in (
+        ("nativeOpen", "long", ("java.lang.String", "java.lang.String", "long")),
+        (
+            "nativeStage",
+            "void",
+            ("long", "byte[]", "dev.xrack.platform.XRackStateWriter$Completion"),
+        ),
+        ("nativeFlush", "void", ("long",)),
+        ("nativeClose", "void", ("long",)),
+    ):
+        require("XRackStateWriter", name, result, *args, static=False, native=True)
+    require(
+        "XRackStateWriter$Completion",
+        "finish",
+        "void",
+        "int",
+        "java.lang.String",
+        static=False,
+    )
     require(
         "XRackSurfaceView",
         "nativeContact",

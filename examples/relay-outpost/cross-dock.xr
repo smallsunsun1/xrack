@@ -68,7 +68,7 @@ export component CrossDock inherits Window {
         request-route(from, to, avoiding) => { mesh.plan-avoiding(from, to, 0.14, avoiding) }
     }
 
-    callback reset() => {
+    public function reset() {
         root.moving = false;
         red-pilot.cancel(); blue-pilot.cancel();
         Physics3D.clear(root.world);
@@ -80,9 +80,9 @@ export component CrossDock inherits Window {
         root.message = "Dispatch both rovers through the crossing.";
     }
 
-    callback switch-routes() => { if !root.moving && !root.narrow-deck { root.head-on = !root.head-on; root.reset(); } }
+    public function switch-routes() { if !root.moving && !root.narrow-deck { root.head-on = !root.head-on; root.reset(); } }
 
-    callback switch-deck() => {
+    public function switch-deck() {
         if !root.moving {
             root.narrow-deck = !root.narrow-deck;
             if root.narrow-deck { root.head-on = true; }
@@ -90,7 +90,7 @@ export component CrossDock inherits Window {
         }
     }
 
-    callback dispatch() => {
+    public function dispatch() {
         root.reset();
         Physics3D.add-box(root.world, Point3D.new(0, root.deck-height - 0.17, 0), Vector3D.new(7.8, 0.34, root.deck-depth), 0, 0.5, 0);
         let west = Physics3D.add-box(root.world, Point3D.new(-3.8, root.deck-height + 0.37, 0), Vector3D.new(0.16, 0.74, root.deck-depth), 0, 0.4, 0);
@@ -109,7 +109,7 @@ export component CrossDock inherits Window {
         root.message = root.moving ? "Rovers en route" : "Could not plan the routes";
     }
 
-    callback advance(delta: float) => {
+    public function advance(delta: float) {
         if root.moving && delta > 0 && Math.is-finite(delta) {
             red-pilot.drive-prepare-crowd(); blue-pilot.drive-prepare-crowd();
             root.red-ground = mesh.ground-location(red-pilot.feet, 0.14);

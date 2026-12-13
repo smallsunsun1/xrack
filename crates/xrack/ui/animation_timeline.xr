@@ -15,11 +15,11 @@ export component AnimationMarkerBatch inherits Rectangle {
 
     visible: false;
 
-    pure function sample(time: float, duration: float, looping: bool) -> float {
+    public pure function sample(time: float, duration: float, looping: bool) -> float {
         looping && time == duration ? 0 : time
     }
 
-    pure function advance-position(current: float, duration: float, travel: float, looping: bool) -> float {
+    public pure function advance-position(current: float, duration: float, travel: float, looping: bool) -> float {
         let base = current == duration ? 0 : current;
         if looping && duration > 0 {
             if travel < 0 { Math.mod(base - Math.mod(-travel, duration), duration) }
@@ -27,17 +27,17 @@ export component AnimationMarkerBatch inherits Rectangle {
         } else { Math.clamp(current + travel, 0, duration) }
     }
 
-    pure function valid(marker: TimelineMarker, clip: string, duration: float) -> bool {
+    public pure function valid(marker: TimelineMarker, clip: string, duration: float) -> bool {
         marker.clip == clip && marker.name != "" && Math.is-finite(marker.position)
             && marker.position >= 0 && marker.position <= duration
     }
 
-    callback begin() => {
+    public function begin() {
         root.pending = [];
         root.overflow = false;
     }
 
-    callback collect(clip: string, start: float, end: float, duration: float, travel: float, looping: bool) => {
+    public function collect(clip: string, start: float, end: float, duration: float, travel: float, looping: bool) {
         let count = root.marker-count;
         if count > 0 && duration > 0 && travel != 0 && !root.overflow {
             let forward = travel > 0;
@@ -87,7 +87,7 @@ export component AnimationMarkerBatch inherits Rectangle {
         }
     }
 
-    callback take() -> [TimelineMarker] => {
+    public function take() -> [TimelineMarker] {
         let batch = root.pending;
         root.pending = [];
         batch

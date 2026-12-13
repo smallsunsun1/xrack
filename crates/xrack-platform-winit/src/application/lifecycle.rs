@@ -238,9 +238,9 @@ impl<C: Component> HostedWindow for Application<C> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.file_drags.suspend();
         #[cfg(target_os = "ios")]
-        self.input.finish_system_back(false);
+        self.input.discard_system_back();
         #[cfg(target_os = "android")]
-        self.finish_android_back_gesture(false);
+        self.discard_android_back_gesture();
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             self.gamepad_occluded = false;

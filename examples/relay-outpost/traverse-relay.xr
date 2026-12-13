@@ -1,6 +1,6 @@
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
 import { LadderRegion3D } from "../../crates/xrack/ui/ladder_motion.xr";
-import { NavigationCharacterAction3D, NavigationCharacterIssue3D, NavigationCharacterLink3D, NavigationCharacterPortal3D, NavigationCharacterState3D } from "../../crates/xrack/ui/navigation_character.xr";
+import { NavigationCharacterAction3D, NavigationCharacterLink3D, NavigationCharacterPortal3D, NavigationCharacterState3D } from "../../crates/xrack/ui/navigation_character.xr";
 import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
 import { NavigationMesh3D, NavigationMeshLink3D, NavigationMeshLinkCost3D, NavigationRoute3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
 import { PortalMouth3D } from "../../crates/xrack/ui/physics_portal.xr";
@@ -162,7 +162,7 @@ export component TraverseRelay inherits Window {
         route-failed(reason) => { root.failures += 1; }
     }
 
-    callback plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationRoute3D => {
+    public function plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationRoute3D {
         let settings = TraverseMeshSettings { gap: root.gap-enabled, gate: root.portal-enabled, slow: root.slow-gate };
         let current = root.mesh-bakes > 0 && settings == root.baked-settings;
         let ready = current || nav.bake();
@@ -179,7 +179,7 @@ export component TraverseRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    callback reset() => {
+    public function reset() {
         pilot.cancel();
         Physics3D.clear(root.world);
         root.floor = Physics3D.add-box(root.world, root.base-center, root.base-size, 0, 0.5, 0);
@@ -204,7 +204,7 @@ export component TraverseRelay inherits Window {
         clock.restart();
     }
 
-    callback send(back: bool) -> bool => {
+    public function send(back: bool) -> bool {
         if root.body == 0 { root.reset(); }
         let ready = !root.active;
         let accepted = ready && pilot.navigate(back ? root.start : root.north);
@@ -212,36 +212,36 @@ export component TraverseRelay inherits Window {
         accepted
     }
 
-    callback follow-beacon() -> bool => {
+    public function follow-beacon() -> bool {
         if root.body == 0 { root.reset(); }
         pilot.track-target()
     }
 
-    callback move-beacon() => {
+    public function move-beacon() {
         root.north = root.north.x > 6 ? Point3D.new(5.72, 2.48, 0.36) : Point3D.new(6.55, 2.48, 0);
     }
 
-    callback revise-navigation() => { root.nav-revision += 1; }
+    public function revise-navigation() { root.nav-revision += 1; }
 
-    callback stop() => {
+    public function stop() {
         pilot.cancel();
         root.hint = "Route cancelled";
     }
 
-    callback toggle-shutter() => {
+    public function toggle-shutter() {
         if root.body == 0 { root.reset(); }
         if root.shutter > 0 { Physics3D.remove(root.world, root.shutter); root.shutter = 0; }
         else { root.shutter = Physics3D.add-box(root.world, root.shutter-center, root.shutter-size, 0, 0.5, 0); }
     }
 
-    callback toggle-portal() => {
+    public function toggle-portal() {
         if root.body == 0 { root.reset(); }
         root.portal-enabled = !root.portal-enabled;
         root.revise-navigation();
         if !root.active { root.hint = root.portal-enabled ? "Phase gate ready" : "Phase gate disabled"; }
     }
 
-    callback toggle-portal-shutter() => {
+    public function toggle-portal-shutter() {
         if root.portal-shutter > 0 {
             Physics3D.remove(root.world, root.portal-shutter);
             root.portal-shutter = 0;
@@ -251,7 +251,7 @@ export component TraverseRelay inherits Window {
         }
     }
 
-    callback advance() => {
+    public function advance() {
         if root.body > 0 {
             pilot.drive-prepare();
             if Physics3D.step(root.world) { pilot.drive-observe(); }

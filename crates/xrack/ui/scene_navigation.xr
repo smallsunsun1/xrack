@@ -52,11 +52,11 @@ export component SceneNavigationGrid3D inherits Rectangle {
 
     visible: false;
 
-    pure function finite(point: point3d) -> bool {
+    public pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function configured() -> bool {
+    public pure function configured() -> bool {
         root.columns >= 1 && root.columns <= 64 && root.rows >= 1 && root.rows <= 64
             && root.spacing > 0 && Math.is-finite(root.spacing * Math.max(root.columns, root.rows))
             && root.finite(root.origin)
@@ -70,17 +70,17 @@ export component SceneNavigationGrid3D inherits Rectangle {
             && root.max-floors >= 1 && root.max-floors <= 16
     }
 
-    pure function supports(x: float, z: float) -> [hit3d] {
+    public pure function supports(x: float, z: float) -> [hit3d] {
         Scene3D.capsule-supports(root.baked-scene, Point3D.new(x, root.baked-origin.y, z),
             root.baked-probe-depth, root.baked-radius, root.baked-segment, root.baked-slope,
             root.baked-floors, root.baked-mask)
     }
 
-    pure function center(x: float, z: float, distance: float) -> point3d {
+    public pure function center(x: float, z: float, distance: float) -> point3d {
         Point3D.new(x, root.baked-origin.y - distance, z)
     }
 
-    callback reaches(from: point3d, to: point3d) -> bool => {
+    public function reaches(from: point3d, to: point3d) -> bool {
         let rise = to.y - from.y;
         let distance = Math.hypot(to.x - from.x, to.z - from.z);
         let slope-rise = distance * Math.tan(Math.to-radians(root.baked-slope));
@@ -101,7 +101,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
             && Math.abs(root.leg-position.y - to.y) < 0.025
     }
 
-    callback approach(to: point3d) => {
+    public function approach(to: point3d) {
         let p = root.leg-position;
         let offset = Vector3D.new(to.x - p.x, 0, to.z - p.z);
         let move = Scene3D.capsule-walk-result(root.baked-scene, p, offset, root.baked-radius,
@@ -113,7 +113,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
             && remaining < Math.hypot(offset.x, offset.z) - 0.0001;
     }
 
-    callback connect(a: NavigationColumn3D, b: NavigationColumn3D) => {
+    public function connect(a: NavigationColumn3D, b: NavigationColumn3D) {
         for i in a.count {
             for j in b.count {
                 let from = a.first + i;
@@ -130,7 +130,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
         }
     }
 
-    callback bake() -> bool => {
+    public function bake() -> bool {
         let valid = root.configured();
         root.baked = valid;
         root.points = [];
@@ -172,7 +172,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
         valid
     }
 
-    callback choose-goal(point: point3d) -> CapsuleSample3D => {
+    public function choose-goal(point: point3d) -> CapsuleSample3D {
         root.goal-sample = root.missing-sample;
         for hit in root.supports(point.x, point.z) {
             let center = root.center(point.x, point.z, hit.distance);
@@ -183,7 +183,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
         root.goal-sample
     }
 
-    callback attach(endpoint: point3d, index: int, start: bool) => {
+    public function attach(endpoint: point3d, index: int, start: bool) {
         for node[id] in root.points {
             if Math.hypot(node.position.x - endpoint.x, node.position.z - endpoint.z) <= root.baked-spacing * 1.45 {
                 let a = start ? endpoint : node.position;
@@ -196,7 +196,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
         }
     }
 
-    callback query(from: point3d, to: point3d, allow-partial: bool) -> SceneRoute3D => {
+    public function query(from: point3d, to: point3d, allow-partial: bool) -> SceneRoute3D {
         let x = (to.x - root.baked-origin.x) / root.baked-spacing;
         let z = (to.z - root.baked-origin.z) / root.baked-spacing;
         let inside = x >= 0 && x < root.baked-columns && z >= 0 && z < root.baked-rows;
@@ -230,7 +230,7 @@ export component SceneNavigationGrid3D inherits Rectangle {
         result
     }
 
-    callback plan(from: point3d, to: point3d, allow-partial: bool) -> SceneRoute3D => {
+    public function plan(from: point3d, to: point3d, allow-partial: bool) -> SceneRoute3D {
         root.baked && root.finite(from) && root.finite(to) ? root.query(from, to, allow-partial) : root.no-route
     }
 }

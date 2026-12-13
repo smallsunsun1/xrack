@@ -51,28 +51,27 @@ export component DepotPatrol inherits Window {
         NavigationPoint3D { position: Point3D.new(1.82, 0.706, -1.48) },
     ];
 
-    pure function point(index: int) -> point3d {
+    public pure function point(index: int) -> point3d {
         let point = Model.at(root.points, index, root.missing);
         point.position
     }
-    pure function waypoint-on-floor(index: int) -> NavigationPoint3D {
+    public pure function waypoint-on-floor(index: int) -> NavigationPoint3D {
         let point = root.point(index);
         NavigationPoint3D { position: Point3D.new(point.x, 0.03, point.z) }
     }
-    pure function segment(start: int, end: int) -> [NavigationPoint3D] {
+    public pure function segment(start: int, end: int) -> [NavigationPoint3D] {
         [root.waypoint-on-floor(start), root.waypoint-on-floor(end)]
     }
-    pure function link(start: int, end: int, open: bool) -> NavigationLink3D {
+    public pure function link(start: int, end: int, open: bool) -> NavigationLink3D {
         NavigationLink3D { from-node: start, to-node: end, enabled: open, two-way: true, penalty: 0 }
     }
 
-    callback reset();
-    reset() => {
+    public function reset() {
         replay.stop();
         root.reset-world();
     }
 
-    callback reset-world() => {
+    public function reset-world() {
         navigator.destination = -1;
         navigator.place(0);
         root.gate-open = true;
@@ -90,8 +89,7 @@ export component DepotPatrol inherits Window {
         root.worker = Physics3D.add-character(root.world, root.point(0), 0.28, 0.84);
     }
 
-    callback dispatch();
-    dispatch() => {
+    public function dispatch() {
         if root.worker == 0 { root.reset-world(); }
         Physics3D.set-character-movement(root.world, root.worker, root.zero);
         Physics3D.teleport-character(root.world, root.worker, root.point(0));
@@ -99,22 +97,19 @@ export component DepotPatrol inherits Window {
         navigator.destination = 3;
     }
 
-    callback set-gate(bool);
-    set-gate(open) => {
+    public function set-gate(open: bool) {
         if root.worker == 0 { root.reset-world(); }
         root.gate-open = open;
         if Physics3D.set-kinematic-target(root.world, root.gate, root.gate-target, root.zero) { root.pending = true; }
     }
 
-    callback set-crate(bool);
-    set-crate(in-lane) => {
+    public function set-crate(in-lane: bool) {
         if root.worker == 0 { root.reset-world(); }
         root.crate-in-lane = in-lane;
         if Physics3D.set-kinematic-target(root.world, root.crate-body, root.crate-target, root.zero) { root.pending = true; }
     }
 
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.worker > 0 {
             let velocity = navigator.ground-steer(root.position, root.step-time);
             Physics3D.set-character-movement(root.world, root.worker, velocity);
@@ -127,11 +122,11 @@ export component DepotPatrol inherits Window {
 
     replay := GameReplay { steps-per-second <- root.clock-rate; }
 
-    callback queue-dispatch() => { if root.live-controls { root.dispatch-queued = true; } }
-    callback queue-gate() => { if root.live-controls { root.gate-queued = !root.gate-queued; } }
-    callback queue-crate() => { if root.live-controls { root.crate-queued = !root.crate-queued; } }
+    public function queue-dispatch() { if root.live-controls { root.dispatch-queued = true; } }
+    public function queue-gate() { if root.live-controls { root.gate-queued = !root.gate-queued; } }
+    public function queue-crate() { if root.live-controls { root.crate-queued = !root.crate-queued; } }
 
-    callback apply-input(input: GameInputFrame) => {
+    public function apply-input(input: GameInputFrame) {
         if GameInput.has(input.pressed, 1) { root.dispatch(); }
         if GameInput.has(input.pressed, 2) { root.set-gate(!root.gate-open); }
         if GameInput.has(input.pressed, 4) { root.set-crate(!root.crate-in-lane); }
@@ -139,7 +134,7 @@ export component DepotPatrol inherits Window {
         if root.arrived && replay.mode == GameReplayMode::Recording { replay.stop(); }
     }
 
-    callback sample-step() => {
+    public function sample-step() {
         let pressed = (root.dispatch-queued ? 1 : 0) + (root.gate-queued ? 2 : 0) + (root.crate-queued ? 4 : 0);
         root.dispatch-queued = false;
         root.gate-queued = false;
@@ -148,7 +143,7 @@ export component DepotPatrol inherits Window {
         if sample.available { root.apply-input(sample.input); }
     }
 
-    callback toggle-recording() => {
+    public function toggle-recording() {
         if replay.mode == GameReplayMode::Recording { replay.stop(); }
         else {
             replay.record();
@@ -157,19 +152,19 @@ export component DepotPatrol inherits Window {
         }
     }
 
-    callback start-replay() => {
+    public function start-replay() {
         if replay.play() {
             root.reset-world();
             simulation.restart();
         }
     }
 
-    callback toggle-pause() => {
+    public function toggle-pause() {
         if replay.mode == GameReplayMode::Paused { replay.resume(); }
         else { replay.pause(); }
     }
 
-    callback single-step() => {
+    public function single-step() {
         let sample = replay.step();
         if sample.available { root.apply-input(sample.input); }
     }

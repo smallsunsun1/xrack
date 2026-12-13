@@ -33,7 +33,7 @@ export component ServoLock inherits Window {
 
     flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); steps-per-second: 120; }
 
-    callback drive(request-open: bool) -> bool => {
+    public function drive(request-open: bool) -> bool {
         let linear = request-open ? 90px : 0px;
         let degrees = request-open ? 62 : 0;
         let accepted = root.ready && flat.drive-slider-to(root.slide, linear, 100, 18, 25)
@@ -43,7 +43,7 @@ export component ServoLock inherits Window {
         accepted
     }
 
-    callback start() => {
+    public function start() {
         flat.clear();
         Physics3D.clear(root.world);
         root.barrier = 0;
@@ -63,7 +63,7 @@ export component ServoLock inherits Window {
         root.drive(false);
     }
 
-    callback toggle-blocker() => {
+    public function toggle-blocker() {
         if root.ready {
             if root.barrier > 0 {
                 if flat.remove(root.barrier) { root.barrier = 0; }
@@ -73,7 +73,7 @@ export component ServoLock inherits Window {
         }
     }
 
-    callback step(count: int) => {
+    public function step(count: int) {
         if root.ready {
             for _ in Math.clamp(count, 0, 480) {
                 if flat.step() && Physics3D.step(root.world) { root.ticks += 1; }

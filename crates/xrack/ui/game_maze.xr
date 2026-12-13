@@ -16,7 +16,7 @@ export component GameMaze inherits Rectangle {
     rng := GameRandom { stream: 31; }
     visible: false;
 
-    pure function neighbor(room: int, direction: int, width: int, height: int) -> int {
+    public pure function neighbor(room: int, direction: int, width: int, height: int) -> int {
         let x = room % width;
         let y = room / width;
         if direction == 0 { x + 1 < width ? room + 1 : -1 }
@@ -25,15 +25,15 @@ export component GameMaze inherits Rectangle {
         else { y > 0 ? room - width : -1 }
     }
 
-    pure function cell(room: int, width: int) -> int {
+    public pure function cell(room: int, width: int) -> int {
         (2 * (room / width) + 1) * (2 * width + 1) + 2 * (room % width) + 1
     }
 
-    pure function wall(room: int, next: int, width: int) -> int {
+    public pure function wall(room: int, next: int, width: int) -> int {
         (root.cell(room, width) + root.cell(next, width)) / 2
     }
 
-    callback generate(options: MazeOptions) -> MazeResult => {
+    public function generate(options: MazeOptions) -> MazeResult {
         let width = options.rooms-wide;
         let height = options.rooms-high;
         let dimensions = width >= 2 && width <= 24 && height >= 2 && height <= 24;

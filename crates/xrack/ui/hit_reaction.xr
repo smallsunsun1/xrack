@@ -22,11 +22,11 @@ export component GameHitReaction3D inherits Rectangle {
 
     visible: false;
 
-    pure function valid-impulse(value: vector3d) -> bool {
+    public pure function valid-impulse(value: vector3d) -> bool {
         Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
     }
 
-    pure function bound(value: vector3d, limit: float) -> vector3d {
+    public pure function bound(value: vector3d, limit: float) -> vector3d {
         let peak = Math.max(Math.abs(value.x), Math.max(Math.abs(value.y), Math.abs(value.z)));
         let scale = peak > 0 ? peak : 1;
         let x = value.x / scale;
@@ -37,7 +37,7 @@ export component GameHitReaction3D inherits Rectangle {
         Vector3D.new(x * size, y * size, z * size)
     }
 
-    pure function add-impulse(previous: vector3d, impact: vector3d, limit: float) -> vector3d {
+    public pure function add-impulse(previous: vector3d, impact: vector3d, limit: float) -> vector3d {
         let a = root.bound(previous, limit);
         let b = root.bound(impact, limit);
         let divisor = limit > 0 ? limit : 1;
@@ -46,7 +46,7 @@ export component GameHitReaction3D inherits Rectangle {
         Vector3D.new(unit.x * limit, unit.y * limit, unit.z * limit)
     }
 
-    callback hit(report: DamageReport, spec: HitReactionSpec, impulse: vector3d) -> HitReactionResult => {
+    public function hit(report: DamageReport, spec: HitReactionSpec, impulse: vector3d) -> HitReactionResult {
         let damaged = !root.defeated && (report.outcome == DamageOutcome::Hit || report.outcome == DamageOutcome::Defeated);
         let valid = root.max-poise > 0 && root.recovery-ticks >= 0
             && Math.is-finite(root.max-impulse) && root.max-impulse >= 0
@@ -79,13 +79,13 @@ export component GameHitReaction3D inherits Rectangle {
             interrupted: defeated || staggered, stop-ticks: applied ? spec.stop-ticks : 0 }
     }
 
-    callback take-impulse() -> vector3d => {
+    public function take-impulse() -> vector3d {
         let impulse = root.queued-impulse;
         root.queued-impulse = root.zero;
         impulse
     }
 
-    callback advance(ticks: int) -> bool => {
+    public function advance(ticks: int) -> bool {
         let accepted = ticks > 0 && !root.defeated && root.max-poise > 0;
         if accepted {
             let stagger = Math.min(ticks, root.stagger-left);
@@ -96,7 +96,7 @@ export component GameHitReaction3D inherits Rectangle {
         accepted
     }
 
-    callback reset() => {
+    public function reset() {
         root.poise = Math.max(0, root.max-poise);
         root.stagger-left = 0;
         root.recovery-left = 0;
@@ -125,17 +125,17 @@ export component GameHitReaction2D inherits Rectangle {
         max-impulse <- root.max-impulse / 1px;
     }
 
-    pure function planar(value: vector3d) -> vector2d {
+    public pure function planar(value: vector3d) -> vector2d {
         Vector2D.new(value.x * 1px, value.y * 1px)
     }
 
-    callback hit(report: DamageReport, spec: HitReactionSpec, impulse: vector2d) -> HitReactionResult => {
+    public function hit(report: DamageReport, spec: HitReactionSpec, impulse: vector2d) -> HitReactionResult {
         reaction.hit(report, spec, Vector3D.new(impulse.x / 1px, impulse.y / 1px, 0))
     }
 
-    callback take-impulse() -> vector2d => { root.planar(reaction.take-impulse()) }
+    public function take-impulse() -> vector2d { root.planar(reaction.take-impulse()) }
 
-    callback advance(ticks: int) -> bool => { reaction.advance(ticks) }
+    public function advance(ticks: int) -> bool { reaction.advance(ticks) }
 
-    callback reset() => { reaction.reset(); }
+    public function reset() { reaction.reset(); }
 }

@@ -5,6 +5,13 @@ export component UiTestCase inherits Rectangle {
     in property <length> viewport-width: 640px;
     in property <length> viewport-height: 480px;
 
+    callback set-viewport(width: length, height: length, left: length, top: length, right: length, bottom: length);
+    callback show-keyboard(x: length, y: length, width: length, height: length);
+    callback hide-keyboard();
+    callback submit-editor(accepted: bool);
+    callback set-application-state(state: ApplicationState);
+    callback system-back(handled: bool);
+    callback expect-in-view(id: string, min-width: length, min-height: length);
     callback click(id: string);
     callback fill(id: string, text: string);
     callback tab(reverse: bool);

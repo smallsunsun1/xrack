@@ -466,8 +466,7 @@ export component ParticleImpactDemo inherits Window {
             },
         ];
     }
-    callback burst-at(point: point2d);
-    burst-at(point) => {
+    public function burst-at(point: point2d) {
         let hit = view.hit(point);
         if hit.valid {
             if Model.count(root.impacts) >= 128 { Model.remove(root.impacts, 0); }

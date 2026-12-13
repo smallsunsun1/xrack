@@ -29,22 +29,22 @@ export component LadderMotion3D inherits Rectangle {
 
     visible: false;
 
-    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
-    pure function horizontal(from: point3d, to: point3d) -> float { Math.hypot(from.x - to.x, from.z - to.z) }
+    public pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+    public pure function horizontal(from: point3d, to: point3d) -> float { Math.hypot(from.x - to.x, from.z - to.z) }
 
-    pure function feet() -> point3d {
+    public pure function feet() -> point3d {
         let pose = Physics3D.position(root.world, root.character);
         Point3D.new(pose.x, pose.y - root.body-height / 2, pose.z)
     }
 
-    pure function valid-region(region: LadderRegion3D) -> bool {
+    public pure function valid-region(region: LadderRegion3D) -> bool {
         region.id != "" && root.positive(region.height) && root.positive(region.grab-radius)
             && Math.is-finite(region.origin.x) && Math.is-finite(region.origin.z)
             && Math.is-finite(region.origin.y + region.height) && Math.is-finite(region.top-exit.x)
             && Math.is-finite(region.top-exit.z)
     }
 
-    callback choose(at: point3d, axis: float) -> LadderRegion3D => {
+    public function choose(at: point3d, axis: float) -> LadderRegion3D {
         root.closest = root.empty;
         for region in root.ladders {
             let distance = root.horizontal(at, region.origin);
@@ -60,7 +60,7 @@ export component LadderMotion3D inherits Rectangle {
         root.closest
     }
 
-    callback release() => {
+    public function release() {
         if root.active {
             if Physics3D.character-climbing(root.engaged-world, root.engaged-character) {
                 Physics3D.set-character-climbing(root.engaged-world, root.engaged-character, false);
@@ -72,14 +72,14 @@ export component LadderMotion3D inherits Rectangle {
         }
     }
 
-    callback steer(at: point3d, to: point3d, speed: float, seconds: float) -> bool => {
+    public function steer(at: point3d, to: point3d, speed: float, seconds: float) -> bool {
         let distance = root.horizontal(at, to);
         let scale = distance > 0 ? Math.min(speed, distance / seconds) / distance : 0;
         Physics3D.set-character-movement(root.world, root.character,
             Vector3D.new((to.x - at.x) * scale, 0, (to.z - at.z) * scale))
     }
 
-    callback climb(at: point3d, axis: float, seconds: float) => {
+    public function climb(at: point3d, axis: float, seconds: float) {
         let bottom = root.selected.origin.y;
         let top = bottom + root.selected.height;
         if axis > 0 && at.y >= top - 0.003 {
@@ -94,7 +94,7 @@ export component LadderMotion3D inherits Rectangle {
         }
     }
 
-    callback move-on-ladder(at: point3d, axis: float, seconds: float) => {
+    public function move-on-ladder(at: point3d, axis: float, seconds: float) {
         if root.state == LadderState3D::Leaving && axis < 0 { root.state = LadderState3D::Aligning; }
         if root.state == LadderState3D::Aligning {
             if root.horizontal(at, root.selected.origin) <= 0.020 { root.state = LadderState3D::Climbing; }
@@ -107,7 +107,7 @@ export component LadderMotion3D inherits Rectangle {
         }
     }
 
-    callback prepare(axis: float, seconds: float) -> bool => {
+    public function prepare(axis: float, seconds: float) -> bool {
         if root.active {
             let index = Model.index-of(root.ladders, "id", root.selected.id);
             let current = Model.at(root.ladders, index, root.empty);

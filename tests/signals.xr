@@ -1,0 +1,109 @@
+export enum HitKind { Normal, Critical(int), Blocked { reason: string } }
+export struct HitState { hp: int, tags: [string] }
+export struct HitReport { source: string, kind: HitKind, remaining: HitState }
+
+export component Vitals inherits Object {
+    out property <int> hp: 10;
+    signal damaged(report: HitReport);
+    signal retired();
+    signal score(player: string, points: int);
+    signal history(rows: [HitReport]);
+    callback allowed(amount: int) -> bool => { amount > 0 }
+    private function report(amount: int) -> HitReport {
+        HitReport {
+            source: "player", kind: HitKind::Critical(amount),
+            remaining: HitState { hp: root.hp, tags: ["damage", "hit"] }
+        }
+    }
+    public function hit(amount: int) {
+        if root.allowed(amount) {
+            root.hp -= amount;
+            let event = root.report(amount);
+            root.damaged.emit(event);
+            root.score.emit("player", amount);
+            root.history.emit([event]);
+            if root.hp <= 0 { root.retired.emit(); }
+        }
+    }
+    public function publish(report: HitReport) -> HitReport {
+        root.damaged.emit(report);
+        report
+    }
+}
+
+export component Arena inherits Rectangle {
+    out property <string> log;
+    signal scored(player: string, points: int);
+    on vitals.damaged(report) => {
+        root.log += "A" + report.remaining.hp;
+        return;
+    }
+    vitals := Vitals {
+        damaged(info) => { root.log += "B" + vitals.hp; }
+        score(who, value) => { root.scored.emit(who, value); }
+        retired => { root.log += "!"; }
+    }
+    on vitals.damaged(hit) => { root.log += "C" + hit.source; }
+    on root.scored(name, value) => { root.log += "D" + value; }
+    on root.scored(who, amount) => { root.log += "E" + amount; }
+    public function attack(amount: int) {
+        vitals.hit(amount);
+        root.log += ".";
+    }
+}
+
+component SignalRow inherits Rectangle {
+    in property <int> id-value;
+    signal picked(id: int);
+    hit := TouchArea {
+        width: 100%; height: 100%;
+        clicked => { root.picked.emit(root.id-value); }
+    }
+}
+
+export component RowSignals inherits Window {
+    in-out property <[int]> items: [4];
+    out property <int> total;
+    out property <string> trace;
+    for row[index] in root.items {
+        SignalRow {
+            width: 60px; height: 40px;
+            id-value <- row;
+            picked(id) => { root.total += id; }
+            picked(value) => { root.trace += Strings.format("{}:{};", index, value); }
+        }
+    }
+}
+
+component SlotEmitter inherits Rectangle {
+    signal moved(amount: int);
+    out property <int> observed;
+    on root.moved(value) => { root.observed += value; }
+    private function publish(amount: int) { root.moved.emit(amount); }
+    public function move-by(amount: int) { root.publish(amount); }
+    @children
+}
+
+component DerivedEmitter inherits SlotEmitter {
+    on root.moved(value) => { root.observed += 2 * value; }
+}
+
+export component SlottedSignals inherits Window {
+    out property <int> observed;
+    out property <int> total <- first.observed + second.observed;
+    signal moved(amount: int);
+    on root.moved(value) => { root.observed += value; }
+    first := DerivedEmitter {
+        moved(value) => { root.moved.emit(value); }
+        Rectangle {}
+    }
+    on first.moved(value) => { root.observed += value * 10; }
+    second := SlotEmitter {
+        moved(value) => { root.observed += value * 100; }
+        Rectangle {}
+    }
+    public function run() {
+        first.move-by(2);
+        second.move-by(3);
+    }
+}

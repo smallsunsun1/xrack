@@ -120,6 +120,32 @@ enum Request {
         breakpoints: Breakpoints,
     },
     Frame,
+    AnimationGraph {
+        id: String,
+    },
+    WorldSnapshot {
+        #[serde(default)]
+        id: String,
+        since: Option<String>,
+    },
+    CurveFrame {
+        time: f64,
+        slot: i64,
+        values: [f64; 4],
+    },
+    IkFrame {
+        time: f64,
+        slot: i64,
+        point: [f64; 3],
+    },
+    JointFrame {
+        clip: String,
+        time: f64,
+        yaw: f64,
+        pitch: f64,
+        strength: f64,
+        joints: [Vec<i64>; 2],
+    },
     PauseSimulation {
         paused: bool,
     },
@@ -338,6 +364,18 @@ struct Reply {
     error: Option<String>,
     unsupported: bool,
     image_length: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joint_frame: Option<JointFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ik_frame: Option<IkPose>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curve_frame: Option<BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    animation_graph: Option<AnimationGraphSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world_snapshot: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<[u32; 2]>,
     next_frame_ms: Option<u64>,
@@ -691,6 +729,100 @@ impl From<Error> for PreviewError {
     }
 }
 
+// The inspector's isolated scene supplies a typed projection. Never expose
+// per-entity payload tokens or arbitrary properties in the webview protocol.
+fn world_snapshot(instance: &Instance) -> Result<serde_json::Value, PreviewError> {
+    let Some(Value::Record(snapshot)) = instance.invoke("xrack-world-snapshot", &[])? else {
+        return Err(failure("Expected a world snapshot"));
+    };
+    let (Some(Value::String(room)), Some(Value::Int(visit)), Some(Value::RecordList(rows))) = (
+        snapshot.field("room"),
+        snapshot.field("visit"),
+        snapshot.field("rows"),
+    ) else {
+        return Err(failure("Missing world snapshot fields"));
+    };
+    let count = rows.model().len();
+    if count > 2048 {
+        return Err(failure("The world inspector supports up to 2048 parts."));
+    }
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let item = rows
+            .model()
+            .row(index)
+            .ok_or_else(|| failure("Missing world row"))?;
+        let mut fields = serde_json::Map::new();
+        for name in ["id", "part", "prefab", "kind", "scope", "home"] {
+            let Some(Value::String(text)) = item.field(name) else {
+                return Err(failure("Invalid world identity"));
+            };
+            fields.insert(name.into(), serde_json::json!(text));
+        }
+        for name in ["parent", "slot", "ticket", "value"] {
+            let Some(Value::Int(n)) = item.field(name) else {
+                return Err(failure("Invalid world generation"));
+            };
+            fields.insert(
+                name.into(),
+                if matches!(name, "value" | "ticket") {
+                    serde_json::json!(n.to_string())
+                } else {
+                    serde_json::json!(n)
+                },
+            );
+        }
+        let (
+            Some(Value::Bool(removed)),
+            Some(Value::Point2D(center)),
+            Some(Value::Point3D(position)),
+        ) = (
+            item.field("removed"),
+            item.field("center"),
+            item.field("position"),
+        )
+        else {
+            return Err(failure("Invalid world pose"));
+        };
+        fields.insert("removed".into(), serde_json::json!(removed));
+        fields.insert("center".into(), serde_json::json!([center.x.0, center.y.0]));
+        fields.insert(
+            "position".into(),
+            serde_json::json!([position.x, position.y, position.z]),
+        );
+        items.push(fields);
+    }
+    Ok(serde_json::json!({"room":room,"visit":visit.to_string(),"rows":items}))
+}
+
+#[derive(Debug, Serialize)]
+struct AnimationGraphSnapshot {
+    state: i64,
+    transition: i64,
+    ticket: String,
+}
+
+#[derive(Debug, Serialize)]
+struct IkPose {
+    anchor: [f64; 3],
+    target: [f64; 3],
+    pole: [f64; 3],
+    joint: [f64; 3],
+    tip: [f64; 3],
+    upper: f64,
+    lower: f64,
+    valid: bool,
+    reached: bool,
+    clockwise: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct JointFrame {
+    duration: f64,
+    valid: bool,
+    points: [Vec<Option<[f64; 3]>>; 2],
+}
+
 struct Preview {
     filename: String,
     component: String,
@@ -717,6 +849,7 @@ struct Host {
     scale: Option<f32>,
     check: bool,
     scope: u64,
+    activation: u64,
 }
 
 impl Host {
@@ -1055,6 +1188,181 @@ impl Host {
         ))
     }
 
+    // The joint editor owns a separate preview process. Sample after rendering
+    // so hit targets use the exact fitted cameras that produced this PNG.
+    // Lanes and layer weights are editable only in the instrumented copy.
+    // Read all values before returning the matching image from this instance.
+    fn curve_frame(
+        &mut self,
+        time: f64,
+        slot: i64,
+        values: [f64; 4],
+    ) -> Result<(Reply, Vec<u8>), PreviewError> {
+        if !time.is_finite()
+            || time < 0.0
+            || !(-1..64 * 512).contains(&slot)
+            || !values.into_iter().all(f64::is_finite)
+        {
+            return Err(failure("Invalid curve sample"));
+        }
+        let active = self
+            .active
+            .as_mut()
+            .ok_or_else(|| failure("No curve scene is loaded"))?;
+        active.windows.set_paused(true);
+        let [at, value, incoming, outgoing] = values.map(Value::Float);
+        let Some(Value::Record(sample)) = active.instance.invoke(
+            "xrack-curve-sample",
+            &[
+                Value::Float(time),
+                Value::Int(slot),
+                at,
+                value,
+                incoming,
+                outgoing,
+            ],
+        )?
+        else {
+            return Err(failure("Expected curve values"));
+        };
+        let mut fields = BTreeMap::new();
+        for (name, value) in sample.fields() {
+            let Value::Float(n) = value else {
+                return Err(failure("Expected a numeric track"));
+            };
+            if !n.is_finite() || fields.len() >= 66 {
+                return Err(failure("Invalid curve response"));
+            }
+            fields.insert(name.to_owned(), *n);
+        }
+        let (mut reply, png) = self.render_active(true)?;
+        reply.curve_frame = Some(fields);
+        Ok((reply, png))
+    }
+
+    // The IK editor compiles an in-memory copy of the scene with a typed
+    // sampler. Seek and draw the very same instance with game clocks paused.
+    fn ik_frame(
+        &mut self,
+        time: f64,
+        slot: i64,
+        point: [f64; 3],
+    ) -> Result<(Reply, Vec<u8>), PreviewError> {
+        if !time.is_finite()
+            || time < 0.
+            || !(-1..1024).contains(&slot)
+            || !point.into_iter().all(f64::is_finite)
+        {
+            return Err(failure("Invalid IK sample"));
+        }
+        let active = self
+            .active
+            .as_mut()
+            .ok_or_else(|| failure("No IK scene is loaded"))?;
+        active.windows.set_paused(true);
+        let pos = xrack_runtime::Point3D::new(point[0], point[1], point[2]);
+        let Some(Value::Record(data)) = active.instance.invoke(
+            "xrack-ik-sample",
+            &[Value::Float(time), Value::Int(slot), Value::Point3D(pos)],
+        )?
+        else {
+            return Err(failure("Expected an IK sample record"));
+        };
+        let xyz = |field| match data.field(field) {
+            Some(Value::Point3D(p)) if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() => {
+                Ok([p.x, p.y, p.z])
+            }
+            _ => Err(failure("Missing or non-finite IK coordinate")),
+        };
+        let scalar = |field| match data.field(field) {
+            Some(Value::Float(n)) if n.is_finite() => Ok(*n),
+            _ => Err(failure("Missing or non-finite IK length")),
+        };
+        let flag = |field| match data.field(field) {
+            Some(Value::Bool(b)) => Ok(*b),
+            _ => Err(failure("Missing IK flag")),
+        };
+        let pose = IkPose {
+            anchor: xyz("anchor")?,
+            target: xyz("target")?,
+            pole: xyz("pole")?,
+            joint: xyz("joint")?,
+            tip: xyz("tip")?,
+            upper: scalar("upper")?,
+            lower: scalar("lower")?,
+            valid: flag("valid")?,
+            reached: flag("reached")?,
+            clockwise: flag("clockwise")?,
+        };
+        let (mut reply, png) = self.render_active(true)?;
+        reply.ik_frame = Some(pose);
+        Ok((reply, png))
+    }
+
+    fn joint_frame(
+        &mut self,
+        clip: String,
+        time: f64,
+        yaw: f64,
+        pitch: f64,
+        strength: f64,
+        joints: [Vec<i64>; 2],
+    ) -> Result<(Reply, Vec<u8>), PreviewError> {
+        if joints
+            .iter()
+            .any(|side| side.len() > 512 || side.iter().any(|id| *id < 0))
+            || !time.is_finite()
+            || time < 0.0
+            || !yaw.is_finite()
+            || !(-89.0..=89.0).contains(&pitch)
+            || !(0.0..=1.0).contains(&strength)
+        {
+            return Err(failure("Invalid joint preview parameters"));
+        }
+        let view = self
+            .active
+            .as_ref()
+            .filter(|p| p.component == "XrackJointPreview")
+            .ok_or_else(|| failure("Open a joint preview before sampling"))?;
+        let instance = view.instance.clone();
+        for (name, value) in [
+            ("clip-name", Value::String(clip)),
+            ("time", Value::Float(time)),
+            ("yaw", Value::Float(yaw)),
+            ("pitch", Value::Float(pitch)),
+            ("strength", Value::Float(strength)),
+        ] {
+            instance.set(name, value)?;
+        }
+        let (mut reply, png) = self.render_active(true)?;
+        let mut points = [Vec::new(), Vec::new()];
+        for (side, indices) in joints.into_iter().enumerate() {
+            for id in indices {
+                let Some(Value::ProjectedPoint3D(p)) =
+                    instance.invoke("joint-at", &[Value::Bool(side == 1), Value::Int(id)])?
+                else {
+                    return Err(failure("Expected a projected joint"));
+                };
+                points[side].push((p.valid && p.inside).then_some([
+                    p.point.x.0,
+                    p.point.y.0,
+                    p.depth,
+                ]));
+            }
+        }
+        let (Value::Float(duration), Value::Bool(valid)) =
+            (instance.get("duration")?, instance.get("valid")?)
+        else {
+            return Err(failure("Invalid retarget preview state"));
+        };
+        reply.joint_frame = Some(JointFrame {
+            duration,
+            valid,
+            points,
+        });
+        Ok((reply, png))
+    }
+
     fn game_file_instance(&self) -> Result<&Instance, PreviewError> {
         let active = self
             .active
@@ -1112,6 +1420,11 @@ impl Host {
         let sample = !matches!(
             request,
             Request::Frame
+                | Request::AnimationGraph { .. }
+                | Request::WorldSnapshot { .. }
+                | Request::CurveFrame { .. }
+                | Request::IkFrame { .. }
+                | Request::JointFrame { .. }
                 | Request::Scale { .. }
                 | Request::SeekSimulation { .. }
                 | Request::ViewportStatistics { .. }
@@ -1245,10 +1558,72 @@ impl Host {
                     scene_measurement: preview.windows.measurement(),
                     ..Reply::default()
                 };
+                self.activation = self.activation.wrapping_add(1);
                 self.active = Some(preview);
                 Ok((reply, Vec::new()))
             }
             Request::Frame => self.render_active(true),
+            Request::WorldSnapshot { id, since } => {
+                let preview = self
+                    .active
+                    .as_ref()
+                    .ok_or_else(|| failure("No world scene is running."))?;
+                // Reloading the same component preserves its selection scope.
+                // A newly activated instance can reuse the old revision, so
+                // only cache within one activation. A missing revision forces
+                // a full report.
+                let world_revision = preview
+                    .instance
+                    .cached_preview_child_integer(&id, "revision", None)
+                    .map(|revision| format!("{}:{id}:{revision}", self.activation));
+                let report = if world_revision.is_some() && since == world_revision {
+                    None
+                } else {
+                    Some(world_snapshot(&preview.instance)?)
+                };
+                Ok((
+                    Reply {
+                        world_snapshot: report,
+                        world_revision,
+                        ..Reply::default()
+                    },
+                    Vec::new(),
+                ))
+            }
+            Request::AnimationGraph { id } => {
+                let active = self
+                    .active
+                    .as_ref()
+                    .ok_or_else(|| failure("No scene is running."))?;
+                let read = |name, field| {
+                    active
+                        .instance
+                        .cached_preview_child_integer(&id, name, field)
+                };
+                let animation_graph =
+                    read("playback", Some("ticket")).map(|ticket| AnimationGraphSnapshot {
+                        state: read("state-index", None).unwrap_or(-1),
+                        transition: read("transition-index", None).unwrap_or(-1),
+                        ticket: ticket.to_string(),
+                    });
+                Ok((
+                    Reply {
+                        animation_graph,
+                        ..Reply::default()
+                    },
+                    Vec::new(),
+                ))
+            }
+            Request::CurveFrame { time, slot, values } => self.curve_frame(time, slot, values),
+            Request::IkFrame { time, slot, point } => self.ik_frame(time, slot, point),
+            Request::JointFrame {
+                clip,
+                time,
+                yaw,
+                pitch,
+                strength,
+                joints,
+            } => self.joint_frame(clip, time, yaw, pitch, strength, joints),
             Request::PauseSimulation { paused } => {
                 if self.debugger.is_some() {
                     return Err(failure("Clock controls require a live preview"));
@@ -1888,6 +2263,261 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_snapshot_keeps_tickets_exact_and_omits_custom_payloads() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let query = |since| Request::WorldSnapshot {
+            id: "world".into(),
+            since,
+        };
+        assert!(host.request(query(None)).is_err());
+        let text = r#"struct Item { id:string, part:string, prefab:string, kind:string, scope:string, home:string,
+            parent:int, slot:int, ticket:int, value:int, removed:bool, center:point2d, position:point3d, data:string }
+            struct Report { room:string,visit:int,rows:[Item] }
+            component Store inherits Rectangle {
+                out property <int> revision;
+                public function touch() { root.revision += 1; }
+                public function reset() { root.revision = 2; }
+            }
+            export component Demo inherits Window {
+                world := Store {}
+                public function reset() { world.reset(); }
+                out property <int> reads;
+                public function touch() { world.touch(); }
+                public function xrack-world-snapshot() -> Report {
+                    root.reads += 1;
+                    Report {room:"hall",visit:2,rows:[Item { id:"player",part:"arm",prefab:"Rig",kind:"rod",
+                        scope:"world",home:"",parent:-1,slot:4,ticket:9007199254740993,value:6,removed:false,
+                        center:Point2D.new(12px,32px),position:Point3D.new(1,2,3),data:"private" }]}
+                }
+            }"#;
+        host.load("world.xr", text, Default::default(), None)
+            .unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        let app = host.active.as_ref().unwrap().instance.clone();
+        app.invoke("touch", &[]).unwrap();
+        let (reply, bytes) = host.request(query(None)).unwrap();
+        let revision = reply.world_revision.unwrap();
+        let cached = host.request(query(Some(revision.clone()))).unwrap().0;
+        assert!(cached.world_snapshot.is_none());
+        assert_eq!(cached.world_revision.as_deref(), Some(revision.as_str()));
+        assert_eq!(app.get("reads").unwrap(), Value::Int(1));
+        app.invoke("touch", &[]).unwrap();
+        let changed = host.request(query(Some(revision.clone()))).unwrap().0;
+        assert!(changed.world_snapshot.is_some());
+        assert_ne!(changed.world_revision, Some(revision));
+        assert_eq!(app.get("reads").unwrap(), Value::Int(2));
+        assert!(bytes.is_empty());
+        let data = reply.world_snapshot.unwrap();
+        assert_eq!(data["rows"][0]["ticket"], "9007199254740993");
+        assert_eq!(data["rows"][0]["center"], serde_json::json!([12., 32.]));
+        assert!(!data.to_string().contains("private"));
+
+        let old = changed.world_revision.unwrap();
+        host.load(
+            "world.xr",
+            &text.replace("hall", "dock"),
+            Default::default(),
+            None,
+        )
+        .unwrap();
+        // Staging a new candidate must not invalidate the active game.
+        let pending = host.request(query(Some(old.clone()))).unwrap().0;
+        assert!(pending.world_snapshot.is_none());
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        let next = &host.active.as_ref().unwrap().instance;
+        next.invoke("reset", &[]).unwrap();
+        assert_eq!(
+            next.cached_preview_child_integer("world", "revision", None),
+            Some(2)
+        );
+        let reloaded = host.request(query(Some(old.clone()))).unwrap().0;
+        assert_ne!(reloaded.world_revision, Some(old));
+        assert_eq!(reloaded.world_snapshot.unwrap()["room"], "dock");
+    }
+
+    #[test]
+    fn graph_observation_reads_only_cached_public_members_and_preserves_ticket_precision() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let query = |id: &str| Request::AnimationGraph { id: id.to_owned() };
+        assert!(host.request(query("graph")).is_err());
+        let text = r#"struct Playback {ticket: int}
+            component Graph inherits Rectangle {
+                out property <int> state-index: -1;
+                private property <int> transition-index: 8;
+                out property <Playback> playback;
+                callback go() => {
+                    root.state-index = 2;
+                    root.playback = Playback { ticket: 9007199254740993 };
+                }
+            }
+            export component Stage inherits Window {
+                graph := Graph {}
+                callback go() => { graph.go(); }
+            }"#;
+        host.load("graph.xr", text, Default::default(), None)
+            .unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        host.active
+            .as_ref()
+            .unwrap()
+            .instance
+            .invoke("go", &[])
+            .unwrap();
+        assert!(
+            host.request(query("missing"))
+                .unwrap()
+                .0
+                .animation_graph
+                .is_none()
+        );
+        let (reply, bytes) = host.request(query("graph")).unwrap();
+        assert!(bytes.is_empty());
+        let graph = reply.animation_graph.unwrap();
+        assert_eq!(graph.state, 2);
+        assert_eq!(graph.transition, -1);
+        assert_eq!(graph.ticket, "9007199254740993");
+    }
+
+    #[test]
+    fn curve_samples_validate_overrides_and_read_the_paused_scene() {
+        let query = |time, slot, slope| Request::CurveFrame {
+            time,
+            slot,
+            values: [0.25, 2.0, slope, 1.],
+        };
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        assert!(host.request(query(0., 0, 0.)).is_err());
+        let text = r#"struct Values { time:float, t0:float, m0:float }
+            export component App inherits Window {
+                out property <float> current;
+                callback xrack-curve-sample(time:float,slot:int,at:float,v:float,left:float,right:float) -> Values => {
+                    root.current=time;
+                    Values {time:time,t0:v,m0:slot==2 ? v+left+right : at}
+                }
+            }"#;
+        host.load("curves.xr", text, Default::default(), None)
+            .unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        assert!(host.request(query(-1., 0, 0.)).is_err());
+        assert!(host.request(query(0., 32768, 0.)).is_err());
+        assert!(host.request(query(0., 0, f64::NAN)).is_err());
+        let values = host
+            .request(query(1.25, 2, -0.5))
+            .unwrap()
+            .0
+            .curve_frame
+            .unwrap();
+        assert_eq!(values["t0"], 2.);
+        assert_eq!(values["m0"], 2.5);
+        let active = host.active.as_ref().unwrap();
+        assert!(active.windows.paused());
+        assert_eq!(active.instance.get("current").unwrap(), Value::Float(1.25));
+    }
+
+    #[test]
+    fn ik_editor_seeks_and_renders_one_paused_instance() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let sample = |time, slot| Request::IkFrame {
+            time,
+            slot,
+            point: [3., 4., 5.],
+        };
+        assert!(host.request(sample(0., -1)).is_err());
+        let text = r#"struct TestPose { anchor: point3d, joint: point3d, tip: point3d,
+            target: point3d, pole: point3d, valid: bool, reached: bool, clockwise: bool, upper: float, lower: float }
+            export component Arm inherits Window {
+                out property <float> cursor;
+                callback xrack-ik-sample(seconds:float, slot:int, p:point3d) -> TestPose => {
+                    root.cursor=seconds;
+                    TestPose {anchor:p,joint:p,tip:p,target:p,pole:p,valid:true,reached:slot==0,clockwise:false,upper:1,lower:2}
+                }
+            }"#;
+        host.load("arm.xr", text, Default::default(), None).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        assert!(host.request(sample(f64::NAN, 0)).is_err());
+        assert!(host.request(sample(0., 1024)).is_err());
+        let (reply, _) = host.request(sample(0.45, 0)).unwrap();
+        let pose = reply.ik_frame.unwrap();
+        assert_eq!(pose.tip, [3., 4., 5.]);
+        assert!(pose.reached);
+        let active = host.active.as_ref().unwrap();
+        assert!(active.windows.paused());
+        assert_eq!(active.instance.get("cursor").unwrap(), Value::Float(0.45));
+    }
+
+    #[test]
+    fn joint_sampling_reports_projected_slots_and_rejects_invalid_requests() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let query = |weight, count| Request::JointFrame {
+            clip: "Walk".into(),
+            time: 0.25,
+            yaw: 15.,
+            pitch: 5.,
+            strength: weight,
+            joints: [vec![1; count], vec![2, 3]],
+        };
+        assert!(host.request(query(1., 1)).is_err());
+        let text = r#"export component XrackJointPreview inherits Window {
+            in-out property <string> clip-name;
+            in-out property <float> time;
+            in-out property <float> yaw;
+            in-out property <float> pitch;
+            in-out property <float> strength;
+            out property <float> duration: 2.0;
+            out property <bool> valid <- root.clip-name == "Walk" && root.time == 0.25 && root.strength == 0.5;
+            callback joint-at(target: bool, index: int) -> projectedpoint3d => {
+                Scene3D.project(root.yaw,root.pitch,4,Point2D.new(300px,240px),
+                    Point3D.new(index == 3 ? 100 : 0,target ? 0.2 : 0,0))
+            }
+        }"#;
+        host.load("joints.xr", text, Default::default(), None)
+            .unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        assert!(host.request(query(1.1, 1)).is_err());
+        assert!(host.request(query(1., 513)).is_err());
+        let (reply, _) = host.request(query(0.5, 1)).unwrap();
+        let frame = reply.joint_frame.unwrap();
+        assert!(frame.valid);
+        assert_eq!(frame.duration, 2.);
+        assert!(frame.points[0][0].is_some());
+        assert!(frame.points[1][0].is_some());
+        assert!(frame.points[1][1].is_none());
+    }
 
     #[test]
     fn replay_files_use_only_the_active_components_typed_callbacks() {

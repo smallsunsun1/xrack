@@ -21,40 +21,31 @@ export component GameReplayProbe inherits Window {
 
     tape := GameReplay { steps-per-second <- root.rate; capacity <- root.limit; }
 
-    callback record();
-    record() => { tape.record(); }
-    callback play();
-    play() => { root.accepted = tape.play(); }
-    callback stop();
-    stop() => { tape.stop(); }
-    callback pause();
-    pause() => { root.accepted = tape.pause(); }
-    callback resume();
-    resume() => { root.accepted = tape.resume(); }
-    callback single-step();
-    single-step() => { root.use-sample(tape.step()); }
+    public function record() { tape.record(); }
+    public function play() { root.accepted = tape.play(); }
+    public function stop() { tape.stop(); }
+    public function pause() { root.accepted = tape.pause(); }
+    public function resume() { root.accepted = tape.resume(); }
+    public function single-step() { root.use-sample(tape.step()); }
 
-    callback feed(float, int);
-    feed(x, bits) => {
+    public function feed(x: float, bits: int) {
         root.use-sample(tape.advance(GameInputFrame {
             movement: Vector3D.new(x, 0, 0), look: Vector3D.new(0, 0, 0), held: 0, pressed: bits, released: 0,
         }));
     }
 
-    callback use-sample(sample: GameReplaySample) => {
+    public function use-sample(sample: GameReplaySample) {
         root.available = sample.available;
         root.movement = sample.input.movement.x;
         root.pressed = sample.input.pressed;
     }
 
-    callback change-snapshot();
-    change-snapshot() => {
+    public function change-snapshot() {
         root.captured = tape.snapshot();
         Model.set(root.captured, 0, GameReplayRun { ticks: 1, input: root.neutral });
     }
 
-    callback load-plan(int, int);
-    load-plan(run-ticks, hz) => {
+    public function load-plan(run-ticks: int, hz: int) {
         root.captured = [GameReplayRun { ticks: run-ticks, input: GameInputFrame {
             movement: Vector3D.new(0.5, 0, 0), pressed: 2, ..root.neutral
         } }];

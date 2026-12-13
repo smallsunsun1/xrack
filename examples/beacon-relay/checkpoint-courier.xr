@@ -52,7 +52,7 @@ export component CheckpointCourier inherits Window {
         }
     }
 
-    callback set-charge(value: bool) => {
+    public function set-charge(value: bool) {
         root.charged = value;
         Model.set(root.map, 33, value ? 0 : 1);
     }
@@ -64,24 +64,24 @@ export component CheckpointCourier inherits Window {
 
     callback read-save() -> [string] => { root.memory-save }
 
-    callback save-game() -> bool => {
+    public function save-game() -> bool {
         let accepted = checkpoint.available && root.store-save(checkpoint.save-state());
         root.save-status = accepted ? "Checkpoint saved" : "Save unavailable";
         accepted
     }
 
-    callback continue-game() -> bool => {
+    public function continue-game() -> bool {
         let accepted = checkpoint.load-state(root.read-save()) && checkpoint.restore();
         root.save-status = accepted ? "Save loaded" : "Save unavailable";
         accepted
     }
 
-    callback steer(horizontal: int, vertical: int) => {
+    public function steer(horizontal: int, vertical: int) {
         root.drive-x = Math.clamp(horizontal, -1, 1);
         root.drive-y = Math.clamp(vertical, -1, 1);
     }
 
-    callback reset() => {
+    public function reset() {
         checkpoint.clear();
         root.position = root.home;
         root.has-key = false;
@@ -92,11 +92,11 @@ export component CheckpointCourier inherits Window {
         root.save-status = "";
     }
 
-    callback respawn() => {
+    public function respawn() {
         if !checkpoint.restore() { root.reset(); }
     }
 
-    callback enter-cell(cell: int) => {
+    public function enter-cell(cell: int) {
         if cell == 26 { root.has-key = true; }
         else if cell == 28 {
             checkpoint.capture(CheckpointSnapshot {
@@ -118,7 +118,7 @@ export component CheckpointCourier inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         vitals.advance(seconds);
         if !root.delivered && Math.is-finite(seconds) && seconds > 0 && (root.move-x != 0 || root.move-y != 0) {
             let before = root.cell;

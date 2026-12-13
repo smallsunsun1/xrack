@@ -211,11 +211,7 @@ impl EmbeddedEditor {
 
     #[doc(hidden)]
     pub fn return_key_code(&self) -> u8 {
-        match self.return_key {
-            ReturnKey::Auto => 0,
-            ReturnKey::Next => 1,
-            ReturnKey::Done => 2,
-        }
+        self.return_key as u8
     }
 
     #[doc(hidden)]

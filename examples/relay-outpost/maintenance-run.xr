@@ -31,7 +31,7 @@ export component MaintenanceRun inherits Window {
     private property <int> crouch-presses: 0;
     private property <int> jump-presses: 0;
 
-    callback reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         root.roof-raised = false;
         Physics3D.add-box(root.world, root.base, root.base-size, 0, 0.5, 0);
@@ -47,9 +47,9 @@ export component MaintenanceRun inherits Window {
         root.jump-presses = keys.action-press-count("jump");
     }
 
-    callback toggle() => { if !root.won { root.wants-crouch = !root.wants-crouch; } }
+    public function toggle() { if !root.won { root.wants-crouch = !root.wants-crouch; } }
 
-    callback raise-roof() => {
+    public function raise-roof() {
         if root.roof > 0 && !root.roof-raised {
             root.roof-raised = true;
             Physics3D.remove(root.world, root.roof);
@@ -57,7 +57,7 @@ export component MaintenanceRun inherits Window {
         }
     }
 
-    callback change-stance() => {
+    public function change-stance() {
         if root.wants-crouch != root.crouched {
             let changed = Physics3D.set-character-shape(root.world, root.character, root.radius,
                 root.wants-crouch ? 0.18 : 0.84);
@@ -66,7 +66,7 @@ export component MaintenanceRun inherits Window {
         } else { root.stand-blocked = false; }
     }
 
-    callback advance(horizontal: float, jump: bool) => {
+    public function advance(horizontal: float, jump: bool) {
         if !root.won && Math.is-finite(horizontal) {
             if root.character == 0 || root.center.y < -2 { root.reset(); }
             root.change-stance();

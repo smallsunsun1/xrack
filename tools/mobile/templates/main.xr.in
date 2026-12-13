@@ -1,16 +1,55 @@
 export component App inherits Window {
     title <- @APP_NAME@;
     in-out property <int> count: 0;
+    private property <bool> dark <- System.color-scheme() == ColorScheme.dark;
+    private property <bool> compact <- root.content-height < 320px;
+    color-scheme: system;
+    background <- root.dark ? #101724 : #edf2f9;
 
-    VerticalLayout {
-        padding <- 24px;
-        spacing <- 12px;
-        Label { text <- @APP_NAME@; font-size <- 24px; }
-        Label { text <- Strings.format("Taps: {}", root.count); }
-        add := Button {
-            text <- "Add tap";
-            min-height <- 44px;
-            clicked => { root.count += 1; }
+    card := Rectangle {
+        anchor-center-in: parent;
+        width <- Math.min(420px, Math.max(0px, root.content-width - 32px));
+        height <- root.compact ? 196px : 248px;
+        background <- root.dark ? #1c293e : #ffffff;
+        border-radius: 24px;
+
+        VerticalLayout {
+            anchor-fill: parent;
+            padding <- root.compact ? 16px : 24px;
+            spacing: 12px;
+            Label {
+                text <- @APP_NAME@;
+                font-size: 18px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                color <- root.dark ? #bac9e1 : #536784;
+            }
+            total := Label {
+                text <- Strings.format("Taps: {}", root.count);
+                font-size <- root.compact ? 32px : 42px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                vertical-stretch: 1;
+                color <- root.dark ? #f3f7ff : #132847;
+            }
+            HorizontalLayout {
+                height: 52px;
+                spacing: 12px;
+                reset := Button {
+                    text: "Reset";
+                    primary: false;
+                    enabled <- root.count > 0;
+                    horizontal-stretch: 1;
+                    clicked => { root.count = 0; }
+                }
+                add := Button {
+                    text: "Add tap";
+                    primary: true;
+                    horizontal-stretch: 2;
+                    clicked => { root.count += 1; }
+                }
+            }
         }
     }
 }

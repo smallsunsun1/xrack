@@ -52,19 +52,19 @@ export component GameEncounter inherits Rectangle {
     pure callback prepare-spawn(spawn: EncounterSpawn, index: int) -> EncounterSpawnPlan => {
         EncounterSpawnPlan { ready: true, position: spawn.position }
     }
-    callback spawned(actor: EncounterActor);
-    callback retired(actor: EncounterActor, reason: EncounterRetirement);
-    callback wave-cleared(wave: string, ticket: int);
-    callback stopped(ticket: int, actors: [EncounterActor]);
+    signal spawned(actor: EncounterActor);
+    signal retired(actor: EncounterActor, reason: EncounterRetirement);
+    signal wave-cleared(wave: string, ticket: int);
+    signal stopped(ticket: int, actors: [EncounterActor]);
 
-    pure function valid-position(position: EncounterPosition) -> bool {
+    private pure function valid-position(position: EncounterPosition) -> bool {
         match position {
             At2D(point) => Math.is-finite(point.x / 1px) && Math.is-finite(point.y / 1px),
             At3D(point) => Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z),
         }
     }
 
-    callback start() -> bool => {
+    public function start() -> bool {
         root.staging-valid = (root.phase == EncounterPhase::Idle || root.phase == EncounterPhase::Completed)
             && root.sequence < 9223372036854775807 && Model.count(root.waves) > 0;
         if root.staging-valid {
@@ -110,7 +110,7 @@ export component GameEncounter inherits Rectangle {
         root.staging-valid
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if (root.phase == EncounterPhase::Intermission || root.phase == EncounterPhase::Spawning)
             && seconds >= 0 && Math.is-finite(seconds) {
             let ticket = root.ticket;
@@ -134,7 +134,7 @@ export component GameEncounter inherits Rectangle {
                                 };
                                 Model.append(root.live-actors, actor);
                                 root.next += 1;
-                                root.spawned(actor);
+                                root.spawned.emit(actor);
                             } else { root.spawn-blocked = true; }
                         }
                     }
@@ -143,7 +143,7 @@ export component GameEncounter inherits Rectangle {
         }
     }
 
-    callback retire(ticket: int, id: string, reason: EncounterRetirement) -> bool => {
+    public function retire(ticket: int, id: string, reason: EncounterRetirement) -> bool {
         let row = ticket > 0 && ticket == root.ticket ? Model.index-of(root.live-actors, "id", id) : -1;
         if row >= 0 {
             let actor = Model.at(root.live-actors, row, root.missing-actor);
@@ -154,13 +154,13 @@ export component GameEncounter inherits Rectangle {
                 root.next = root.round.first;
                 root.elapsed = -root.round.delay;
             }
-            root.retired(actor, reason);
-            if cleared && root.ticket == ticket { root.wave-cleared(actor.wave, ticket); }
+            root.retired.emit(actor, reason);
+            if cleared && root.ticket == ticket { root.wave-cleared.emit(actor.wave, ticket); }
         }
         row >= 0
     }
 
-    callback cancel(ticket: int) -> bool => {
+    public function cancel(ticket: int) -> bool {
         let accepted = ticket > 0 && ticket == root.ticket;
         if accepted {
             let actors = root.actors;
@@ -172,7 +172,7 @@ export component GameEncounter inherits Rectangle {
             root.next = 0;
             root.elapsed = 0;
             root.spawn-blocked = false;
-            root.stopped(ticket, actors);
+            root.stopped.emit(ticket, actors);
         }
         accepted
     }

@@ -16,15 +16,15 @@ export component HealthPoolProbe inherits Window {
         }
     }
 
-    callback add(id: string, health: int, shield: int) -> bool => { pool.register(id, health, shield) }
-    callback attack(id: string, damage: int, bypass: bool) -> string => {
+    public function add(id: string, health: int, shield: int) -> bool { pool.register(id, health, shield) }
+    public function attack(id: string, damage: int, bypass: bool) -> string {
         let report = pool.apply-damage(id, damage, bypass ? DamageMode::BypassShield : DamageMode::ShieldFirst, "probe");
         match report.outcome {
             Invalid => "invalid", Invulnerable => "protected", AlreadyDefeated => "dead", Hit => "hit", Defeated => "defeated",
         }
     }
-    callback advance(seconds: float) => { pool.advance(seconds); }
-    callback restore(id: string, health: int, shield: int) -> bool => { pool.restore(id, health, shield) }
-    callback remove(id: string) -> bool => { pool.remove(id) }
-    callback clear() => { pool.clear(); }
+    public function advance(seconds: float) { pool.advance(seconds); }
+    public function restore(id: string, health: int, shield: int) -> bool { pool.restore(id, health, shield) }
+    public function remove(id: string) -> bool { pool.remove(id) }
+    public function clear() { pool.clear(); }
 }

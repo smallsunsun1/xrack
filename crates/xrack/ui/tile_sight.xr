@@ -59,7 +59,7 @@ export component TileSightSensor2D inherits Rectangle {
 
     visible: false;
 
-    pure function draw-cone() -> string {
+    public pure function draw-cone() -> string {
         let direction = Math.to-degrees(Math.atan2(root.fy, root.fx));
         let half = root.field-of-view / 2;
         if root.field-of-view == 360 {
@@ -70,14 +70,14 @@ export component TileSightSensor2D inherits Rectangle {
         }
     }
 
-    pure function delay(value: float) -> float {
+    public pure function delay(value: float) -> float {
         Math.is-finite(value) ? Math.max(0, value) : 0
     }
 
-    callback acquired(position: point2d);
-    callback lost(last-position: point2d);
+    signal acquired(position: point2d);
+    signal lost(last-position: point2d);
 
-    callback reset() => {
+    public function reset() {
         root.sampled-key = root.target-key;
         root.sample-visible = false;
         root.tracked = false;
@@ -87,7 +87,7 @@ export component TileSightSensor2D inherits Rectangle {
         root.unseen-for = 0;
     }
 
-    callback step(seconds: float) => {
+    public function step(seconds: float) {
         if !root.current { root.reset(); }
         if root.current && seconds > 0 && Math.is-finite(seconds) {
             root.sample-visible = root.sees-target;
@@ -100,7 +100,7 @@ export component TileSightSensor2D inherits Rectangle {
                     root.seen-for = Math.min(limit, root.seen-for + seconds);
                     if root.seen-for >= limit {
                         root.tracked = true;
-                        root.acquired(root.memory);
+                        root.acquired.emit(root.memory);
                     }
                 }
             } else {
@@ -110,7 +110,7 @@ export component TileSightSensor2D inherits Rectangle {
                     root.unseen-for = Math.min(limit, root.unseen-for + seconds);
                     if root.unseen-for >= limit {
                         root.tracked = false;
-                        root.lost(root.memory);
+                        root.lost.emit(root.memory);
                     }
                 }
             }

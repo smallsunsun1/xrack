@@ -105,12 +105,12 @@ export component LaneShift inherits Window {
         allows-motion(actor, velocity, seconds) => { grid.allows-step(actor.position, velocity, seconds) }
     }
 
-    callback barrier(center: point3d, size: vector3d) -> int => {
+    public function barrier(center: point3d, size: vector3d) -> int {
         let handle = Physics3D.add-box(root.world, center, size, 0, 0.5, 0);
         Physics3D.set-collision-filter(root.world, handle, 1, 0);
         handle
     }
-    callback reset() -> bool => {
+    public function reset() -> bool {
         blue.cancel(); gold.cancel();
         root.launched = false; root.paused = false; root.occupied = false;
         root.express = 0; root.bypass = 0;
@@ -127,7 +127,7 @@ export component LaneShift inherits Window {
         Physics3D.set-collision-filter(root.world, root.amber, 2, 0);
         root.azure > 0 && root.amber > 0 && Physics3D.step(root.world) && grid.sync()
     }
-    callback launch() -> bool => {
+    public function launch() -> bool {
         let accepted = !root.launched && (root.ready || root.reset());
         if accepted {
             root.launched = true;
@@ -136,7 +136,7 @@ export component LaneShift inherits Window {
         }
         accepted
     }
-    callback toggle(index: int) -> bool => {
+    public function toggle(index: int) -> bool {
         let door = Model.at(root.doors, index, root.no-door);
         let valid = root.ready && !root.complete && index >= 0 && index < 2;
         if valid {
@@ -157,7 +157,7 @@ export component LaneShift inherits Window {
         valid && !root.occupied
     }
 
-    callback advance() -> bool => {
+    public function advance() -> bool {
         let active = root.launched && !root.paused && !root.complete && grid.sync();
         if active {
             blue.drive-prepare-crowd();
@@ -189,7 +189,7 @@ export component LaneShift inherits Window {
     }
     // Preserve the two poses and switches. Derive routes again from the current
     // deck on restore, so an edit cannot reinstate a stale turn through a gate.
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         let empty: [string] = [];
         root.ready ? [
             "lane-shift/1", root.launched ? (root.paused ? "paused" : "playing") : "ready",
@@ -200,19 +200,19 @@ export component LaneShift inherits Window {
             Strings.format("{}", root.closest), Strings.format("{}", root.replans),
         ] : empty
     }
-    pure function clears-box(p: point3d, center: float, half-width: float, half-depth: float) -> bool {
+    public pure function clears-box(p: point3d, center: float, half-width: float, half-depth: float) -> bool {
         let x = Math.max(0, Math.abs(p.x - 6) - half-width);
         let z = Math.max(0, Math.abs(p.z - center) - half-depth);
         Math.hypot(x, z) >= root.radius - 0.0001
     }
-    pure function on-deck(p: point3d, upper: bool, lower: bool) -> bool {
+    public pure function on-deck(p: point3d, upper: bool, lower: bool) -> bool {
         p.x >= 0 && p.x < 12 && p.z >= 0 && p.z < 7
             && root.clears-box(p, 0.15, 0.225, 0.15) && root.clears-box(p, 2.8, 0.225, 0.4)
             && root.clears-box(p, 6.6, 0.225, 0.4)
             && (!upper || root.clears-box(p, 1.35, 0.13, 1.05))
             && (!lower || root.clears-box(p, 4.7, 0.13, 1.5))
     }
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let state = Model.at(tokens, 1, "");
         let upper = Model.at(tokens, 2, "");
         let lower = Model.at(tokens, 3, "");
@@ -256,17 +256,17 @@ export component LaneShift inherits Window {
         }
     }
 
-    pure function start-of(points: [NavigationPoint3D], current: int, index: int, actual: point3d) -> point3d {
+    public pure function start-of(points: [NavigationPoint3D], current: int, index: int, actual: point3d) -> point3d {
         let prev = Model.at(points, index - 1, root.no-point);
         index == current ? actual : prev.position
     }
-    callback deck-tap(point: point2d) => {
+    public function deck-tap(point: point2d) {
         let hit = Scene3D.plane-hit(deck.screen-ray(point), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
         if hit.valid && Math.abs(hit.position.x - 6) <= 1.15 && hit.position.z >= -0.65 && hit.position.z < 6.3 {
             root.toggle(hit.position.z < 2.65 ? 0 : 1);
         }
     }
-    callback play() => {
+    public function play() {
         if root.complete { root.reset(); }
         if !root.launched { root.launch(); }
         else { root.paused = !root.paused; }

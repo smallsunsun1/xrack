@@ -43,8 +43,7 @@ export component RigidBodiesDemo inherits Window {
     out property <bool> sensor-active <- Physics3D.trigger-overlaps(root.world, root.lift-trigger, root.crate-body);
     out property <int> sensor-count <- Physics3D.trigger-count(root.world, root.lift-trigger);
 
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(10, 0.2, 6), 0, 0.25, 0.05);
         root.first = Physics3D.add-sphere(root.world, root.first-start, root.radius, 1, 0.2, 0.45);
@@ -59,14 +58,12 @@ export component RigidBodiesDemo inherits Window {
         root.sensor-exits = 0;
         root.lift-raised = false;
     }
-    callback enable-sensor(enabled: bool);
-    enable-sensor(enabled) => {
+    public function enable-sensor(enabled: bool) {
         // Ignore group 0 (the floor, lift and balls), and optionally group 1 (the crate).
         Physics3D.set-collision-filter(root.world, root.lift-trigger, 2, enabled ? 1 : 3);
         root.sensor-enabled = enabled;
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.first == 0 { root.reset(); }
         let wanted-y = root.lift-raised ? 1.35 : root.lift-start.y;
         let height = root.lift-position.y;
@@ -84,8 +81,7 @@ export component RigidBodiesDemo inherits Window {
             }
         }
     }
-    callback launch();
-    launch() => {
+    public function launch() {
         if root.first == 0 { root.reset(); }
         Physics3D.apply-impulse(root.world, root.first, Vector3D.new(6, 0, 0));
     }

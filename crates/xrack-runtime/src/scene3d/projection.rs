@@ -696,7 +696,7 @@ impl SceneProjectionCache {
             crate::update_profile::scene_projection(false);
             // Its dependency signals would be dropped with the evaluated
             // argument, immediately invalidating the prepared scene.
-            let scene = build(&SceneMeshInputs::default(), false);
+            let scene = build(&SceneMeshInputs::transient(), false);
             if renderables {
                 self.share_particle_surface_tables(&scene);
             }
@@ -775,4 +775,41 @@ fn bake_particle_meshes(
         .enumerate()
         .map(|(index, object)| reuse(index, object).or_else(|| object.particle_prototype()))
         .collect()
+}
+
+#[cfg(test)]
+mod temporary_inputs {
+    use super::*;
+    use crate::Property;
+
+    #[test]
+    fn inline_scene_observes_nested_edits_but_not_temporary_list_destruction() {
+        let cache = SceneProjectionCache::default();
+        let binding = Property::default();
+        let nested = VecModel::from(vec![1_i64]);
+        let read = || {
+            binding.get(|| {
+                let sum = Cell::new(0);
+                cache.model_mountable(
+                    VecModel::from(vec![nested.clone(), VecModel::<i64>::default()]),
+                    "Inline",
+                    |values, inputs| {
+                        inputs.remember(&values);
+                        sum.set(sum.get() + values.snapshot_untracked().iter().sum::<i64>());
+                        None
+                    },
+                );
+                sum.get()
+            })
+        };
+        assert_eq!(read(), 1);
+        assert!(!binding.is_dirty());
+        assert_eq!(binding.get(|| panic!("rebuilding a clean scene")), 1);
+        nested.push(3);
+        assert!(binding.is_dirty());
+        assert_eq!(read(), 4);
+        assert!(nested.set_row(0, 5));
+        assert_eq!(read(), 8);
+        assert!(!binding.is_dirty());
+    }
 }

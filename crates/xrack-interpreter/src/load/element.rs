@@ -185,7 +185,10 @@ impl<'m> Loader<'m> {
             if callback.attribute("alias_owner").is_some() {
                 return Err(unsupported(callback, "instance callback aliases"));
             }
-            instance_handlers.insert(Member::path(handler.endpoint), self.function(callback)?);
+            instance_handlers
+                .entry(Member::path(handler.endpoint))
+                .or_insert_with(Vec::new)
+                .push(self.function(callback)?);
         }
         let clipboard_paste = if table_cell {
             TablePasteRef::from_cell(op)

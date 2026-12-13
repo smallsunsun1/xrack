@@ -1,0 +1,153 @@
+import { IKTrack2D, IKTrack3D, IKKey2D, IKKey3D, IKCurve } from "../../crates/xrack/ui/ik_track.xr";
+import { TwoBoneRotationOverride3D } from "../../crates/xrack/ui/two_bone_ik.xr";
+
+struct CraneArm {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, animation-node-overrides: [TwoBoneRotationOverride3D],
+}
+
+export component CraneLoop inherits Window {
+    title: "XRack · Crane Loop"; width: 760px; height: 430px; background: #0e1829;
+    in-out property <bool> running: false;
+    in-out property <bool> looping: true;
+    out property <int> score;
+    out property <bool> captured;
+    out property <bool> window-open;
+    out property <string> last-event;
+    out property <int> marks;
+    out property <int> planar-marks;
+    out property <float> seconds <- arm.time;
+    out property <int> segment <- arm.key-index;
+    out property <bool> valid <- arm.valid && flat.valid && arm.pose.valid && flat.pose.valid;
+    out property <bool> reached <- arm.pose.reached && flat.pose.reached;
+    out property <point2d> tip-2d <- flat.pose.end;
+    out property <point3d> tip-3d <- arm.pose.end;
+    out property <point3d> elbow <- arm.pose.joint;
+    out property <bool> overflow <- arm.markers-truncated;
+    out property <point3d> rig-tip <- root.tip.origin;
+    private property <color> accent <- root.captured ? #ffbd68 : root.window-open ? #56edbe : #83aeff;
+
+    flat := IKTrack2D {
+        anchor: Point2D.new(175px,160px);
+        upper-length: 81.25px; lower-length: 68.25px;
+        looping <- root.looping;
+        keys: [
+            IKKey2D { time: 0, target: Point2D.new(214px,56px), clockwise: false, curve: IKCurve::Smooth, event: "" },
+            IKKey2D { time: 1, target: Point2D.new(292px,134px), clockwise: false, curve: IKCurve::Hold, event: "grab" },
+            IKKey2D { time: 1.5, target: Point2D.new(292px,134px), clockwise: false, curve: IKCurve::Linear, event: "lift" },
+            IKKey2D { time: 2, target: Point2D.new(175px,43px), clockwise: false, curve: IKCurve::Smooth, event: "" },
+            IKKey2D { time: 3, target: Point2D.new(58px,134px), clockwise: true, curve: IKCurve::Smooth, event: "drop" },
+            IKKey2D { time: 4, target: Point2D.new(214px,56px), clockwise: false, curve: IKCurve::Smooth, event: "" },
+        ];
+        event-reached(name, reverse) => { root.planar-marks += 1; }
+    }
+    arm := IKTrack3D {
+        anchor: Point3D.new(0, 0, 0);
+        upper-length: 1.25; lower-length: 1.05;
+        upper-node: "Shoulder"; lower-node: "Elbow";
+        looping <- root.looping;
+        keys: [
+            IKKey3D { time: 0, target: Point3D.new(0.6,1.6,0), bend-direction: Vector3D.new(-1,1,-0.6), curve: IKCurve::Smooth, event: "" },
+            IKKey3D { time: 1, target: Point3D.new(1.8,0.4,0), bend-direction: Vector3D.new(0,1,-0.4), curve: IKCurve::Hold, event: "grab" },
+            IKKey3D { time: 1.5, target: Point3D.new(1.8,0.4,0), bend-direction: Vector3D.new(0,1,-0.4), curve: IKCurve::Linear, event: "lift" },
+            IKKey3D { time: 2, target: Point3D.new(0,1.8,0.8), bend-direction: Vector3D.new(-1,1,-0.6), curve: IKCurve::Smooth, event: "" },
+            IKKey3D { time: 3, target: Point3D.new(-1.8,0.4,0), bend-direction: Vector3D.new(0,1,-0.4), curve: IKCurve::Smooth, event: "drop" },
+            IKKey3D { time: 4, target: Point3D.new(0.6,1.6,0), bend-direction: Vector3D.new(-1,1,-0.6), curve: IKCurve::Smooth, event: "" },
+        ];
+        event-reached(name, reverse) => {
+            root.marks += 1;
+            root.last-event = reverse ? "back " + name : name;
+            root.window-open = !reverse && name == "grab";
+            if name == "drop" {
+                if root.captured && !reverse { root.score += 1; }
+                root.captured = false;
+            }
+        }
+    }
+
+    private property <scenemodel3d> scene <- Scene3D.prepare([
+        CraneArm { id: "claw", mesh: @mesh-url("assets/ik-arm.gltf"), x: 0, y: 0, z: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+            color: #ffffff, animation-node-overrides: arm.overrides },
+    ]);
+    private property <meshnode3d> tip <- Scene3D.scene-node(root.scene, "claw", "Tip");
+
+    public function reset() {
+        root.running = false;
+        root.captured = false;
+        root.window-open = false;
+        root.score = 0;
+        root.marks = 0;
+        root.planar-marks = 0;
+        root.last-event = "";
+        flat.seek(0);
+        arm.seek(0);
+    }
+    public function seek(time: float) { flat.seek(time); arm.seek(time); }
+    public function advance(delta: float) { flat.advance(delta); arm.advance(delta); }
+    clock := GameClock {
+        running <- root.running;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 22px; y: 13px; text: "Crane Loop"; font-size: 26px; font-weight: 740; color: #eff6ff; }
+    Text { x: 221px; y: 21px; color <- root.accent; font-size: 15px; font-weight: 650;
+        text <- root.captured ? "Cargo secured" : root.window-open ? "Grab now!" : "Grab when the arm reaches the right pad"; }
+    Text { x: 607px; y: 20px; width: 126px; horizontal-alignment: right; color: #ffca81;
+        text <- Strings.format("DELIVERED   {}", root.score); font-weight: 700; }
+    Rectangle {
+        x: 20px; y: 62px; width: 350px; height: 218px; background: #182b43; border-radius: 9px; clip: true;
+        for line in 14 : Rectangle { x <- line * 26px; width: 1px; height: 218px; background: #203853; }
+        for line in 9 : Rectangle { y <- line * 26px; height: 1px; width: 350px; background: #203853; }
+        for pad in 2 : Rectangle { x <- pad * 234px + 28px; y: 153px; width: 60px; height: 7px;
+            background <- pad == 0 ? #738ffa : root.accent; border-radius: 2px; }
+        Rectangle { x: 138px; y: 163px; width: 74px; height: 11px; border-radius: 4px; background: #0f1d33; }
+        Rectangle { x: 175px; y: 154px; width: 81.25px; height: 12px; border-radius: 5px;
+            transform-origin-x: 0px; transform-origin-y: 6px; transform-rotation <- flat.pose.upper-angle;
+            background: #ffb86a; }
+        Rectangle { x <- flat.pose.joint.x; y <- flat.pose.joint.y - 5px; width: 68.25px; height: 10px;
+            transform-origin-x: 0px; transform-origin-y: 5px; transform-rotation <- flat.pose.lower-angle;
+            background: #59dfc4; border-radius: 4px; }
+        Rectangle { x: 165px; y: 150px; width: 20px; height: 20px; border-radius: 10px;
+            border-color: #eef7fe; border-width: 4px; background: #293d5a; }
+        Rectangle { x <- flat.pose.joint.x - 8px; y <- flat.pose.joint.y - 8px;
+            width: 16px; height: 16px; border-radius: 8px; background: #f4f7fc; }
+        Rectangle { x <- root.captured ? root.tip-2d.x - 10px : 282px; y <- root.captured ? root.tip-2d.y - 4px : 130px;
+            width: 20px; height: 20px; border-radius: 4px; background: #ff9d5c; }
+        Rectangle { x <- root.tip-2d.x - 9px; y <- root.tip-2d.y - 9px; width: 18px; height: 18px;
+            border-color: #83ffdf; border-width: 4px; border-radius: 9px; }
+        Text { x: 13px; y: 11px; text: "01   /   PLANAR"; color: #6be9ce; font-weight: 700; }
+    }
+    SceneView3D {
+        x: 390px; y: 62px; width: 350px; height: 218px; camera: "eye"; model <- root.scene;
+        ambient-intensity: 0.92; scene-background: #1b253e; scene-tone-map: none; multisampling: true;
+        eye := Camera3D { position: Point3D.new(1.75,2.4,6);
+            look-at-point: Point3D.new(0,0.85,0); orthographic-height: 3.55; }
+        Light3D { kind: "directional"; intensity: 1.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.45,-0.9,-0.6)); }
+        Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,-0.12,0); scale: Vector3D.new(1,0.22,1); color: #385878; }
+        for i in 2 : Model3D { mesh: "primitive:cylinder"; position <- Point3D.new(-1.8 + i * 3.6,0,0);
+            scale: Vector3D.new(0.85,0.1,0.85); color <- i == 0 ? #738ffa : root.accent; }
+        Model3D { mesh: "primitive:box"; position <- root.captured
+            ? Point3D.new(root.tip-3d.x, root.tip-3d.y - 0.14, root.tip-3d.z) : Point3D.new(1.8,0.2,0);
+            scale: Vector3D.new(0.30,0.30,0.30); color: #ff9d5c; }
+        Model3D { mesh: "primitive:sphere"; position <- root.tip-3d; scale: Vector3D.new(0.23,0.23,0.23); color: #64f6db; }
+    }
+    Text { x: 404px; y: 74px; text: "02   /   SPATIAL"; color: #ffc67f; font-weight: 700; }
+    Rectangle { x: 24px; y: 301px; width: 712px; height: 5px; background: #31425d; border-radius: 3px; }
+    Rectangle { x: 24px; y: 301px; width <- arm.duration > 0 ? 712px * root.seconds / arm.duration : 0px;
+        height: 5px; background <- root.accent; border-radius: 3px; }
+    Text { x: 24px; y: 318px; color: #a9c0de;
+        text <- Strings.format("KEY  {}     /     {} ms", root.segment + 1, Math.round(root.seconds * 1000)); }
+    Text { x: 363px; y: 318px; color: #a9c0de; text <- Strings.format("EVENTS   {}   ·   {}", root.marks, root.last-event); }
+    play-button := Button { x: 22px; y: 360px; width: 160px; height: 46px; text <- root.running ? "Pause" : "Play";
+        clicked => { root.running = !root.running; } }
+    step-button := Button { x: 194px; y: 360px; width: 164px; height: 46px; text: "Step 0.25 s"; enabled <- !root.running;
+        clicked => { root.advance(0.25); } }
+    grab-button := Button { x: 370px; y: 360px; width: 205px; height: 46px; text: "Grab cargo";
+        enabled <- root.window-open && !root.captured && root.reached;
+        clicked => { root.captured = true; } }
+    reset-button := Button { x: 587px; y: 360px; width: 150px; height: 46px; text: "Reset";
+        clicked => { root.reset(); } }
+}

@@ -29,7 +29,7 @@ export component PhysicsQueryProbe2D inherits Window {
 
     world := PhysicsWorld2D {}
 
-    callback setup() => {
+    public function setup() {
         root.wall = world.add-box(Point2D.new(140px, 60px), Vector2D.new(20px, 70px), 0, 0.4, 0);
         root.sensor = world.add-circle-sensor(Point2D.new(62px, 60px), 12px);
         root.target = world.add-circle(Point2D.new(210px, 60px), 14px, 0, 0.4, 0);
@@ -38,7 +38,7 @@ export component PhysicsQueryProbe2D inherits Window {
         world.set-collision-filter(root.sensor, 3, 0);
     }
 
-    callback survey() => {
+    public function survey() {
         root.hits = world.ray-cast-all(root.origin, root.direction, root.distance,
             root.group-mask, root.ignore-body, root.include-sensors);
         root.copy = world.ray-cast-all(root.origin, root.direction, root.distance,

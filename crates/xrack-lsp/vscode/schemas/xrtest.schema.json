@@ -1,6 +1,30 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "XRack UI test",
+  "definitions": {
+    "keyboard": {
+      "type": "array",
+      "description": "Overlapping keyboard in logical window pixels [x, y, width, height].",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      ]
+    }
+  },
   "type": "object",
   "required": [
     "version",
@@ -39,6 +63,154 @@
       "minItems": 1,
       "items": {
         "oneOf": [
+          {
+            "type": "object",
+            "description": "Resize in logical pixels without recreating the component. Omitted insets and keyboard are reset.",
+            "required": [
+              "type",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "type": {
+                "const": "set_viewport"
+              },
+              "width": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "height": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "safe_area": {
+                "type": "array",
+                "description": "Insets in left, top, right, bottom order.",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "keyboard": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/keyboard"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Move or show a docked or floating keyboard.",
+            "required": [
+              "type",
+              "bounds"
+            ],
+            "properties": {
+              "type": {
+                "const": "show_keyboard"
+              },
+              "bounds": {
+                "$ref": "#/definitions/keyboard"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Remove keyboard occlusion while preserving the safe area.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "hide_keyboard"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Deliver a host lifecycle transition.",
+            "required": [
+              "type",
+              "state"
+            ],
+            "properties": {
+              "type": {
+                "const": "set_application_state"
+              },
+              "state": {
+                "enum": [
+                  "active",
+                  "inactive",
+                  "background"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Press the primary action on the focused editor and check whether validation and submission succeeded.",
+            "required": ["type", "accepted"],
+            "properties": {
+              "type": { "const": "submit_editor" },
+              "accepted": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Check whether the app consumed Back. A veto or blocking popup still consumes the request.",
+            "required": [
+              "type",
+              "handled"
+            ],
+            "properties": {
+              "type": {
+                "const": "system_back"
+              },
+              "handled": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Require the complete target to fit inside the visible content, clear of the keyboard.",
+            "required": [
+              "type",
+              "id"
+            ],
+            "properties": {
+              "type": {
+                "const": "expect_in_view"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "min_width": {
+                "type": "number",
+                "minimum": 0
+              },
+              "min_height": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
           {
             "type": "object",
             "required": [

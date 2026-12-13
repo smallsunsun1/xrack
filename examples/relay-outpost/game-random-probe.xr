@@ -7,13 +7,13 @@ export component GameRandomProbe inherits Window {
     gameplay := GameRandom {}
     art := GameRandom { stream: 7; }
 
-    callback reset(seed: int) => {
+    public function reset(seed: int) {
         gameplay.reset(seed);
         art.reset(seed);
     }
-    callback next() -> int => { gameplay.next() }
-    callback unit() -> float => { gameplay.unit() }
-    callback index(count: int) -> int => { gameplay.index(count) }
-    callback restore(state: int) -> bool => { gameplay.restore(state) }
-    callback draw-art() -> int => { art.next() }
+    public function next() -> int { gameplay.next() }
+    public function unit() -> float { gameplay.unit() }
+    public function index(count: int) -> int { gameplay.index(count) }
+    public function restore(state: int) -> bool { gameplay.restore(state) }
+    public function draw-art() -> int { art.next() }
 }

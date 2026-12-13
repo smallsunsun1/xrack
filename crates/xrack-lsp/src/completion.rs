@@ -95,6 +95,8 @@ struct Member {
     kind: u32,
     is_callback: bool,
     #[serde(default)]
+    is_signal: bool,
+    #[serde(default)]
     pure: bool,
     range: Range<usize>,
     file: Option<PathBuf>,
@@ -418,6 +420,7 @@ impl<'a> Index<'a> {
                             visibility: visibility.into(),
                             kind: PROPERTY,
                             is_callback: false,
+                            is_signal: false,
                             pure: false,
                             range: member.range.clone(),
                             file: None,
@@ -429,7 +432,7 @@ impl<'a> Index<'a> {
                         });
                     }
                 }
-                "callback" | "function"
+                "callback" | "function" | "signal"
                     if matches!(
                         scopes[current].role,
                         Role::Component { .. } | Role::Element { .. }
@@ -452,6 +455,7 @@ impl<'a> Index<'a> {
                             },
                             kind: FUNCTION,
                             is_callback: token.text == "callback",
+                            is_signal: token.text == "signal",
                             pure: i > 0 && tokens[i - 1].text == "pure",
                             range: member.range.clone(),
                             file: None,
@@ -476,6 +480,7 @@ impl<'a> Index<'a> {
                             visibility: "in-out".into(),
                             kind: FIELD,
                             is_callback: false,
+                            is_signal: false,
                             pure: false,
                             range: token.range.clone(),
                             file: None,
@@ -952,6 +957,7 @@ impl<'a> Index<'a> {
                     visibility: "private".into(),
                     kind: VARIABLE,
                     is_callback: false,
+                    is_signal: false,
                     pure: false,
                     range: binding.range.clone(),
                     file: None,
@@ -993,13 +999,20 @@ impl<'a> Index<'a> {
             if !matches!(scope.role, Role::Handler) {
                 continue;
             }
-            let Some(name) = code.get(scope.header.start).map(|token| token.text) else {
-                continue;
+            let (owner, name) = match &code[scope.header.clone()] {
+                [keyword, target, dot, event, ..] if keyword.text == "on" && dot.text == "." => {
+                    let Some(owner) = self.item_owner(scope.parent, target.text) else {
+                        continue;
+                    };
+                    (owner, event.text)
+                }
+                [first, ..] => (scope.parent, first.text),
+                [] => continue,
             };
             let signature = self
-                .members(scope.parent, false)
+                .members(owner, false)
                 .into_iter()
-                .find(|member| member.is_callback && member.name == name)
+                .find(|member| (member.is_callback || member.is_signal) && member.name == name)
                 .map(|member| (member.parameters.clone(), member.file.clone()));
             let signature = signature.or_else(|| {
                 let kind = match self.scopes[scope.parent].role {
@@ -1191,6 +1204,7 @@ fn locals(head: &[&Token<'_>], role: Role<'_>) -> Vec<Member> {
             visibility: "private".into(),
             kind: VARIABLE,
             is_callback: false,
+            is_signal: false,
             pure: false,
             range: t.range.clone(),
             file: None,
@@ -1333,6 +1347,7 @@ fn collection_members(kind: &str, head: &[&Token<'_>]) -> Vec<Member> {
             visibility: "out".into(),
             kind: PROPERTY,
             is_callback: false,
+            is_signal: false,
             pure: false,
             range: head[0].range.clone(),
             file: None,
@@ -1607,6 +1622,9 @@ impl<'a> Items<'a> {
     }
 
     fn member(&mut self, member: &Member) {
+        if member.is_signal {
+            return;
+        }
         if member.kind == FUNCTION && member.callback_alias.is_none() {
             self.add(&member.name, FUNCTION, &member.signature(&member.name));
             return;
@@ -2145,7 +2163,10 @@ pub(crate) fn complete_with_imports(
         return nodes;
     }
     if let Some(clips) = workspace.and_then(|workspace| {
-        imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace)
+        imports::resource_values(text, &source, &tokens, cursor, workspace)
+            .or_else(|| {
+                imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace)
+            })
             .or_else(|| imports::blend_point_clip_values(text, &source, &tokens, cursor, workspace))
     }) {
         return clips;
@@ -2723,14 +2744,15 @@ pub(crate) fn game_literal_trigger(
     let tokens = editor_tokens::scan(text);
     let source = Source::new(text);
     if let Some(workspace) = workspace
-        && let Some(items) =
-            imports::blend_point_clip_values(text, &source, &tokens, cursor, workspace).or_else(
-                || imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace),
-            )
+        && let Some(items) = imports::resource_values(text, &source, &tokens, cursor, workspace)
+            .or_else(|| imports::blend_point_clip_values(text, &source, &tokens, cursor, workspace))
+            .or_else(|| {
+                imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace)
+            })
     {
         return items;
     }
-    if !text.contains("state_machine.xr") {
+    if !state_machine::may_apply(text) {
         return vec![];
     }
     let code = tokens.iter().filter(|t| t.code()).collect::<Vec<_>>();
@@ -2951,7 +2973,7 @@ fn suggest<'a>(
         || head.iter().any(|t| t.text == "property") && matches!(last, "<" | "[")
         || head
             .iter()
-            .any(|t| matches!(t.text, "callback" | "function"))
+            .any(|t| matches!(t.text, "callback" | "function" | "signal"))
             && last == ":"
     {
         items.types(index);
@@ -3245,7 +3267,7 @@ fn suggest<'a>(
                 items.add("SplitHandle", CLASS, "split handle template");
             }
             for member in index.members(scope, false) {
-                if member.is_callback {
+                if member.is_callback || member.is_signal {
                     items.callback_handler(member);
                 } else if instance
                     && member.visibility == "in-out"
@@ -3309,6 +3331,12 @@ fn suggest<'a>(
                     FUNCTION,
                     "component lifecycle handler",
                 );
+                items.add(
+                    "signal",
+                    KEYWORD,
+                    "declare a typed event with multiple listeners",
+                );
+                items.add("on", KEYWORD, "listen to on source.signal(args) => { ... }");
                 items.add(
                     "changed",
                     KEYWORD,
@@ -3531,6 +3559,32 @@ fn qualified<'a>(
     let Some(first) = receiver.pop() else {
         return;
     };
+    if head.first().is_some_and(|t| t.text == "on")
+        && receiver.is_empty()
+        && let Some(owner) = index.item_owner(scope, first)
+    {
+        for member in index
+            .members(owner, true)
+            .into_iter()
+            .filter(|member| member.is_signal)
+        {
+            items.callback_handler(member);
+        }
+        return;
+    }
+    if first == "root"
+        && let [name] = receiver.as_slice()
+        && let Some(owner) = index.component(scope)
+        && let Some(signal) = index
+            .members(owner, false)
+            .into_iter()
+            .find(|m| m.is_signal && m.name == *name)
+    {
+        if in_handler && index.effects_allowed(scope) {
+            items.add("emit", FUNCTION, &signal.signature("emit"));
+        }
+        return;
+    }
     if receiver.is_empty()
         && head.iter().any(|token| token.text == "<->")
         && let Some(declaration) = head.windows(2).find(|pair| pair[0].text == "callback")
@@ -3560,7 +3614,7 @@ fn qualified<'a>(
             }
         }
         for member in index.members(owner, true) {
-            if member.kind == FUNCTION
+            if member.is_callback
                 && (member.file.is_some() || member.range != declaration[1].range)
                 && (!pure || index.callback_is_pure(member))
             {
@@ -3722,7 +3776,17 @@ fn qualified<'a>(
     let receiver_type = if let Some(owner) = owner {
         let Some(field) = fields.next() else {
             for member in index.members(owner, false) {
-                items.member(member);
+                if member.is_signal {
+                    if first == "root" && in_handler && index.effects_allowed(scope) {
+                        items.add(
+                            &member.name,
+                            FUNCTION,
+                            &format!("signal {}", member.signature(&member.name)),
+                        );
+                    }
+                } else {
+                    items.member(member);
+                }
             }
             let kind = match index.scopes[owner].role {
                 Role::Element { kind, .. } => kind,

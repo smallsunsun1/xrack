@@ -29,11 +29,11 @@ export component CargoLift inherits Window {
          0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
     ];
 
-    pure function lift-position(progress: float) -> point2d {
+    public pure function lift-position(progress: float) -> point2d {
         Point2D.new(250px + 53px * progress, 192px - 96px * progress)
     }
 
-    callback reset() => {
+    public function reset() {
         root.raised = false;
         root.travel = 0;
         lift.teleport(root.lift-position(0));

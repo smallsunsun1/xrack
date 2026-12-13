@@ -4,7 +4,7 @@ component RelaySwitch inherits Rectangle {
     in property <bool> energized: false;
     in property <string> label;
     in property <bool> locked: false;
-    callback pressed();
+    signal pressed();
 
     height: 154px;
     background <- root.energized ? #193c42 : #172638;
@@ -22,7 +22,7 @@ component RelaySwitch inherits Rectangle {
     toggle := Button {
         x: 12px; y: 99px; width: 138px; height: 40px;
         text <- root.label; enabled <- !root.locked;
-        clicked => { root.pressed(); }
+        clicked => { root.pressed.emit(); }
     }
 }
 
@@ -31,7 +31,7 @@ component RelayBoard inherits Rectangle {
     in property <bool> left-seed: false;
     in property <bool> center-seed: false;
     in property <bool> right-seed: false;
-    callback solved(ticket: int);
+    signal solved(ticket: int);
 
     private property <bool> left-switch: false;
     private property <bool> center-switch: false;
@@ -46,7 +46,7 @@ component RelayBoard inherits Rectangle {
     width: 572px; height: 222px;
     background: #122032; border-radius: 16px;
 
-    callback toggle(index: int) => {
+    private function toggle(index: int) {
         if !root.solved-board {
             if !root.edited {
                 root.left-switch = false;
@@ -57,7 +57,7 @@ component RelayBoard inherits Rectangle {
             if index != 1 { root.left-switch = !root.left-switch; }
             root.center-switch = !root.center-switch;
             if index != 0 { root.right-switch = !root.right-switch; }
-            if root.solved-board { root.solved(root.ticket); }
+            if root.solved-board { root.solved.emit(root.ticket); }
         }
     }
 

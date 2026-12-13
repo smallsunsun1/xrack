@@ -20,13 +20,13 @@ export component PlatformPlanningProbe inherits Rectangle {
 
     nav := PlatformNavigator2D { tiles <- root.tiles; map-columns: 8; world-revision <- root.revision; }
 
-    callback begin(x: length) -> int => { nav.begin-plan(root.origin, Point2D.new(x, 59px)) }
-    callback work(ticket: int, budget: int) -> bool => { nav.advance-plan(ticket, budget) }
-    callback cancel(ticket: int) -> bool => { nav.cancel-plan(ticket) }
-    callback edit(tile: int, value: int) => { Model.set(root.tiles, tile, value); }
-    callback read-route(ticket: int) => { root.observe(nav.result(ticket)); }
-    callback solve(x: length) => { root.observe(nav.plan(root.origin, Point2D.new(x, 59px))); }
-    callback observe(route: PlatformRoute2D) => {
+    public function begin(x: length) -> int { nav.begin-plan(root.origin, Point2D.new(x, 59px)) }
+    public function work(ticket: int, budget: int) -> bool { nav.advance-plan(ticket, budget) }
+    public function cancel(ticket: int) -> bool { nav.cancel-plan(ticket) }
+    public function edit(tile: int, value: int) { Model.set(root.tiles, tile, value); }
+    public function read-route(ticket: int) { root.observe(nav.result(ticket)); }
+    public function solve(x: length) { root.observe(nav.plan(root.origin, Point2D.new(x, 59px))); }
+    public function observe(route: PlatformRoute2D) {
         root.found = route.found;
         root.leg-count = Model.count(route.legs);
         root.last-x = route.start.x;
@@ -53,13 +53,13 @@ export component PlatformAirPlanningProbe inherits Rectangle {
         double-jump-enabled: true; air-jump-speed <- root.air-jump-speed;
     }
 
-    callback begin() -> int => { nav.begin-plan(root.origin, root.top) }
-    callback work(ticket: int, budget: int) -> bool => { nav.advance-plan(ticket, budget) }
-    callback read-route(ticket: int) => { root.observe(nav.result(ticket)); }
-    callback solve() => { root.observe(nav.plan(root.origin, root.top)); }
-    callback block() => { Model.set(root.tiles, 9, 1); }
+    public function begin() -> int { nav.begin-plan(root.origin, root.top) }
+    public function work(ticket: int, budget: int) -> bool { nav.advance-plan(ticket, budget) }
+    public function read-route(ticket: int) { root.observe(nav.result(ticket)); }
+    public function solve() { root.observe(nav.plan(root.origin, root.top)); }
+    public function block() { Model.set(root.tiles, 9, 1); }
 
-    callback observe(route: PlatformRoute2D) => {
+    public function observe(route: PlatformRoute2D) {
         root.found = route.found;
         root.jumps = 0;
         root.first-tick = -1;
@@ -116,15 +116,15 @@ export component PlatformPortalPlanningProbe inherits Rectangle {
         ];
     }
 
-    callback begin() -> int => { nav.begin-plan(root.origin, root.goal) }
-    callback begin-avoiding() -> int => { nav.begin-plan-avoiding(root.origin, root.goal, root.exclusions) }
-    callback exclude-portal(id: string) => { Model.append(root.avoided-portals, id); }
-    callback work(ticket: int, budget: int) -> bool => { nav.advance-plan(ticket, budget) }
-    callback read-route(ticket: int) => { root.observe(nav.result(ticket)); }
-    callback solve() => { root.observe(nav.plan(root.origin, root.goal)); }
-    callback solve-avoiding() => { root.observe(nav.plan-avoiding(root.origin, root.goal, root.exclusions)); }
+    public function begin() -> int { nav.begin-plan(root.origin, root.goal) }
+    public function begin-avoiding() -> int { nav.begin-plan-avoiding(root.origin, root.goal, root.exclusions) }
+    public function exclude-portal(id: string) { Model.append(root.avoided-portals, id); }
+    public function work(ticket: int, budget: int) -> bool { nav.advance-plan(ticket, budget) }
+    public function read-route(ticket: int) { root.observe(nav.result(ticket)); }
+    public function solve() { root.observe(nav.plan(root.origin, root.goal)); }
+    public function solve-avoiding() { root.observe(nav.plan-avoiding(root.origin, root.goal, root.exclusions)); }
 
-    callback observe(route: PlatformRoute2D) => {
+    public function observe(route: PlatformRoute2D) {
         root.found = route.found;
         root.portals = 0;
         root.travel-ticks = 0;

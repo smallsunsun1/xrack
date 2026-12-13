@@ -81,7 +81,7 @@ export component PassageRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    callback reset() => {
+    public function reset() {
         west.cancel(); east.cancel();
         Physics3D.clear(root.world);
         root.west-deck = Physics3D.add-box(root.world, Point3D.new(-2.2, -0.12, 0), root.deck-size, 0, 0.5, 0);
@@ -93,16 +93,16 @@ export component PassageRelay inherits Window {
         root.released = 0;
     }
 
-    callback dispatch() -> bool => {
+    public function dispatch() -> bool {
         root.reset();
         let first = west.navigate(Point3D.new(2.30, 0, -0.42));
         let second = east.navigate(Point3D.new(-2.30, 0, 0.42));
         first && second
     }
-    callback withdraw-east() => { if east.waiting-for-transfer { east.cancel(); } }
-    callback retarget-east() -> bool => { east.navigate(east.feet) }
-    callback interrupt-west() => { root.west-link = false; }
-    callback advance() => {
+    public function withdraw-east() { if east.waiting-for-transfer { east.cancel(); } }
+    public function retarget-east() -> bool { east.navigate(east.feet) }
+    public function interrupt-west() { root.west-link = false; }
+    public function advance() {
         west.drive-prepare(); east.drive-prepare();
         if Physics3D.step(root.world) { west.drive-observe(); east.drive-observe(); }
     }
@@ -147,6 +147,6 @@ export component NavigationPassageProbe inherits Rectangle {
     gate := NavigationPassage3D { }
     out property <string> holder <- gate.holder;
     out property <int> queued <- gate.waiting-count;
-    callback request(actor: string, ticket: int) -> bool => { gate.request(actor, ticket) }
-    callback release(actor: string, ticket: int) -> bool => { gate.release(actor, ticket) }
+    public function request(actor: string, ticket: int) -> bool { gate.request(actor, ticket) }
+    public function release(actor: string, ticket: int) -> bool { gate.release(actor, ticket) }
 }

@@ -65,7 +65,7 @@ export component OrbitLock inherits Window {
     callback store-save(tokens: [string]) -> bool => { root.local-save = tokens; true }
     callback read-save() -> [string] => { root.local-save }
 
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         let states = states-file.encode(root.key, cycle.snapshot());
         let empty: [string] = [];
         Model.is-empty(states) ? empty : archive.encode([
@@ -74,7 +74,7 @@ export component OrbitLock inherits Window {
         ])
     }
 
-    pure function compatible(state: StateMachineSnapshot, locks: int, misses: int) -> bool {
+    public pure function compatible(state: StateMachineSnapshot, locks: int, misses: int) -> bool {
         let count = Model.count(state.path);
         let round = Model.at(state.path, 0, root.missing);
         let leaf = Model.at(state.path, count - 1, root.missing);
@@ -96,7 +96,7 @@ export component OrbitLock inherits Window {
         }
     }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let bundle = archive.decode(tokens);
         let progress = archive.section(bundle, "cycle");
         let score = archive.section(bundle, "score");
@@ -114,24 +114,24 @@ export component OrbitLock inherits Window {
         accepted
     }
 
-    callback save-point() -> bool => {
+    public function save-point() -> bool {
         let tokens = root.export-save();
         let saved = !Model.is-empty(tokens) && root.store-save(tokens);
         root.checkpoint-message = saved ? Strings.format("Saved at tick {}", cycle.tick) : "Save failed";
         saved
     }
-    callback load-point() -> bool => {
+    public function load-point() -> bool {
         let restored = root.import-save(root.read-save());
         root.checkpoint-message = restored ? Strings.format("Restored tick {}", cycle.tick) : "No valid save";
         restored
     }
-    callback start() -> bool => {
+    public function start() -> bool {
         let started = cycle.start("round");
         if started { root.seed = 0; root.checkpoint-message = ""; clock.restart(); }
         started
     }
-    callback activate() -> bool => { root.playing ? cycle.send("press") : root.start() }
-    callback advance() -> bool => { root.playing && cycle.step() }
+    public function activate() -> bool { root.playing ? cycle.send("press") : root.start() }
+    public function advance() -> bool { root.playing && cycle.step() }
     clock := GameClock {
         running <- root.realtime && root.playing;
         steps-per-second: 20; initial-tick <- root.seed;

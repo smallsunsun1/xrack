@@ -20,7 +20,7 @@ export component ToneDemo inherits Window {
     in-out property <bool> glow: false;
     in-out property <bool> guide-blur: false;
 
-    pure function curve-title() -> string {
+    public pure function curve-title() -> string {
         root.curve == SceneToneMap.reinhard ? "Reinhard"
              : root.curve == SceneToneMap.aces ? "ACES"
              : root.curve == SceneToneMap.filmic ? "Filmic"

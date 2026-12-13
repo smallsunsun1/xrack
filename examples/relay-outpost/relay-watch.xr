@@ -81,33 +81,33 @@ export component RelayWatch inherits Window {
         }
     }
 
-    pure function target-color(kind: string) -> color { kind == "Drone" ? #e4a96c : #70c8e9 }
+    public pure function target-color(kind: string) -> color { kind == "Drone" ? #e4a96c : #70c8e9 }
 
-    pure function map-point(position: EncounterPosition) -> point2d {
+    public pure function map-point(position: EncounterPosition) -> point2d {
         match position {
             At2D(point) => point,
             At3D(point) => Point2D.new(165px + point.x * 52px, 108px + point.z * 52px),
         }
     }
 
-    pure function map-left(position: EncounterPosition) -> length {
+    public pure function map-left(position: EncounterPosition) -> length {
         let center = root.map-point(position);
         center.x - 19px
     }
 
-    pure function map-top(position: EncounterPosition) -> length {
+    public pure function map-top(position: EncounterPosition) -> length {
         let center = root.map-point(position);
         center.y - 19px
     }
 
-    pure function world-point(position: EncounterPosition) -> point3d {
+    public pure function world-point(position: EncounterPosition) -> point3d {
         match position {
             At2D(point) => Point3D.new((point.x - 165px) / 52px, 0.42, (point.y - 108px) / 52px),
             At3D(point) => point,
         }
     }
 
-    callback launch() -> bool => {
+    public function launch() -> bool {
         let accepted = director.start();
         if accepted {
             root.cleared = 0;
@@ -117,9 +117,9 @@ export component RelayWatch inherits Window {
         accepted
     }
 
-    callback advance(seconds: float) => { director.advance(seconds); }
-    callback intercept(ticket: int, id: string) -> bool => { director.retire(ticket, id, EncounterRetirement::Defeated) }
-    callback intercept-2d(point: point2d) -> bool => {
+    public function advance(seconds: float) { director.advance(seconds); }
+    public function intercept(ticket: int, id: string) -> bool { director.retire(ticket, id, EncounterRetirement::Defeated) }
+    public function intercept-2d(point: point2d) -> bool {
         root.map-hit = "";
         for actor in director.actors {
             let center = root.map-point(actor.position);
@@ -131,12 +131,12 @@ export component RelayWatch inherits Window {
         }
         root.intercept(director.ticket, root.map-hit)
     }
-    callback intercept-3d(point: point2d) -> bool => {
+    public function intercept-3d(point: point2d) -> bool {
         let hit = view.hit(point);
         root.picked-id = hit.object-id;
         hit.valid && root.intercept(director.ticket, hit.object-id)
     }
-    callback reset() => { director.cancel(director.ticket); }
+    public function reset() { director.cancel(director.ticket); }
 
     clock := GameClock {
         running <- root.automatic

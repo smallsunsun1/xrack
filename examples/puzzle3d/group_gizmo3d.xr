@@ -51,7 +51,7 @@ export component GroupGizmoDemo inherits Window {
     private property <[string]> replayed-selection: [];
     private property <bool> applied-members: false;
 
-    pure function to_pose(actor: GroupActor) -> GizmoPose3D {
+    public pure function to_pose(actor: GroupActor) -> GizmoPose3D {
         GizmoPose3D {
             position: Point3D.new(actor.x, actor.y, actor.z),
             orientation: actor.orientation,
@@ -59,8 +59,7 @@ export component GroupGizmoDemo inherits Window {
         }
     }
 
-    callback collect-members(nodes: [string]);
-    collect-members(nodes) => {
+    public function collect-members(nodes: [string]) {
         root.selected = nodes;
         root.members = [];
         root.pivot-sum = Vector3D.new(0, 0, 0);
@@ -78,8 +77,7 @@ export component GroupGizmoDemo inherits Window {
         root.committed-orientation = Quaternion3D.identity();
     }
 
-    callback apply-members(members: [GizmoGroupMember3D]) -> bool;
-    apply-members(members) => {
+    public function apply-members(members: [GizmoGroupMember3D]) -> bool {
         root.applied-members = false;
         let scene = root.actor-scene;
         for member in members {

@@ -101,8 +101,44 @@ impl<'a> Scope<'a> {
                 None
             }
         }) {
+            if callback.signal
+                && !instance
+                && owner != "root"
+                && !placement.is_some_and(|p| p.source_component.is_some())
+            {
+                return fail(callback.span, "signals must be declared on a component");
+            }
             if instance && callback.private {
                 continue;
+            }
+            if callback.signal && !instance {
+                let accessor = rust_name(&callback.name);
+                let reserved = matches!(
+                    accessor.as_str(),
+                    "new" | "try_new" | "default" | "render" | "as_weak" | "dispatch"
+                );
+                let conflict = property_members.iter().any(|member| match member {
+                    Member::Property(p) if p.visibility != "private" => {
+                        ["get", "try_get", "set", "reset", "model", "bind_model"]
+                            .iter()
+                            .any(|prefix| accessor == format!("{prefix}_{}", rust_name(&p.name)))
+                    }
+                    Member::Callback(c) if !c.signal && !c.private => {
+                        ["on", "invoke", "try_invoke"]
+                            .iter()
+                            .any(|prefix| accessor == format!("{prefix}_{}", rust_name(&c.name)))
+                    }
+                    _ => false,
+                });
+                if reserved || conflict {
+                    return fail(
+                        callback.span,
+                        format!(
+                            "signal `{}` conflicts with a generated host method",
+                            callback.name
+                        ),
+                    );
+                }
             }
             check_name(&callback.name, callback.span)?;
             let mut parameters = BTreeSet::new();

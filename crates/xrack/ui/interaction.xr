@@ -30,17 +30,17 @@ export component GameInteraction inherits Rectangle {
     visible: false;
 
     pure callback can-see(target: InteractionTarget) -> bool => { true }
-    callback activated(target: InteractionTarget);
+    signal activated(target: InteractionTarget);
 
-    pure function magnitude(value: vector3d) -> float {
+    public pure function magnitude(value: vector3d) -> float {
         Math.hypot(Math.hypot(value.x, value.y), value.z)
     }
 
-    pure function unit(value: vector3d, magnitude: float) -> vector3d {
+    public pure function unit(value: vector3d, magnitude: float) -> vector3d {
         Vector3D.new(value.x / magnitude, value.y / magnitude, value.z / magnitude)
     }
 
-    pure function measure(offset: vector3d, forward: vector3d, reach: float) -> InteractionMeasurement {
+    public pure function measure(offset: vector3d, forward: vector3d, reach: float) -> InteractionMeasurement {
         let distance = root.magnitude(offset);
         let forward-length = root.magnitude(forward);
         let field = root.field-of-view;
@@ -53,7 +53,7 @@ export component GameInteraction inherits Rectangle {
         InteractionMeasurement { valid: facing, distance: distance }
     }
 
-    pure function sample(target: InteractionTarget) -> InteractionMeasurement {
+    public pure function sample(target: InteractionTarget) -> InteractionMeasurement {
         if !root.enabled || !target.enabled || target.id == "" || !Math.is-finite(target.hold-time) || target.hold-time < 0 {
             root.missing
         } else {
@@ -73,13 +73,13 @@ export component GameInteraction inherits Rectangle {
         }
     }
 
-    callback reset-hold() => {
+    public function reset-hold() {
         root.holding = false;
         root.progress = 0;
         root.elapsed = 0;
     }
 
-    callback refresh() => {
+    public function refresh() {
         let current = root.target;
         let retained = root.holding ? Model.at(root.targets, Model.index-of(root.targets, "id", current.id), root.none) : root.none;
         let sample = root.sample(retained);
@@ -105,16 +105,16 @@ export component GameInteraction inherits Rectangle {
         }
     }
 
-    callback finish(target: InteractionTarget) => {
+    public function finish(target: InteractionTarget) {
         root.holding = false;
         root.progress = 1;
         root.dispatching = true;
-        root.activated(target);
+        root.activated.emit(target);
         root.dispatching = false;
         root.refresh();
     }
 
-    callback press() -> bool => {
+    public function press() -> bool {
         let fresh = !root.pressed && !root.dispatching;
         if fresh {
             root.pressed = true;
@@ -132,12 +132,12 @@ export component GameInteraction inherits Rectangle {
         accepted
     }
 
-    callback release() => {
+    public function release() {
         root.pressed = false;
         root.reset-hold();
     }
 
-    callback advance(seconds: float) -> bool => {
+    public function advance(seconds: float) -> bool {
         if !root.dispatching { root.refresh(); }
         let target = root.target;
         let advancing = !root.dispatching && root.holding && seconds > 0 && Math.is-finite(seconds);

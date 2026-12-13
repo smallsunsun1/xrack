@@ -21,7 +21,7 @@ component ProfileCodec inherits Rectangle {
 
     codec := GameSaveCodec {}
 
-    callback encode(state: ProfileState) -> [string] => {
+    public function encode(state: ProfileState) -> [string] {
         root.gear-tokens = ["equipment-1"];
         for row in state.loadout {
             Model.append(root.gear-tokens, row.slot);
@@ -36,7 +36,7 @@ component ProfileCodec inherits Rectangle {
         tokens
     }
 
-    callback decode(tokens: [string]) -> ProfileDecode => {
+    public function decode(tokens: [string]) -> ProfileDecode {
         let bundle = codec.decode(tokens);
         let inventory = codec.section(bundle, "inventory");
         let equipment = codec.section(bundle, "equipment");
@@ -109,69 +109,69 @@ export component GamePlayerProfile inherits Rectangle {
     seed := GameRandom { stream <- root.loot-stream; }
 
     pure callback allows(slot: EquipmentSlot, item: EquipmentItem) -> bool => { true }
-    callback changed();
+    signal changed();
 
-    pure function quantity(id: string) -> int { bag.quantity(id) }
-    pure function equipped(slot: string) -> string { gear.equipped(slot) }
-    pure function stat(id: string, base: float) -> float { gear.stat(id, base) }
-    pure function modifier(id: string) -> EffectModifier { gear.modifier(id) }
+    public pure function quantity(id: string) -> int { bag.quantity(id) }
+    public pure function equipped(slot: string) -> string { gear.equipped(slot) }
+    public pure function stat(id: string, base: float) -> float { gear.stat(id, base) }
+    public pure function modifier(id: string) -> EffectModifier { gear.modifier(id) }
 
-    callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
+    public function exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult {
         let ready = !root.busy;
         if ready { root.busy = true; }
         let result = ready ? bag.exchange(costs, rewards) : InventoryResult::Invalid;
         if ready {
-            if result == InventoryResult::Applied && (!Model.is-empty(costs) || !Model.is-empty(rewards)) { root.changed(); }
+            if result == InventoryResult::Applied && (!Model.is-empty(costs) || !Model.is-empty(rewards)) { root.changed.emit(); }
             root.busy = false;
         }
         result
     }
 
-    callback equip(slot: string, id: string) -> EquipmentResult => {
+    public function equip(slot: string, id: string) -> EquipmentResult {
         let ready = !root.busy;
         if ready { root.busy = true; }
         let result = ready ? gear.equip(slot, id) : EquipmentResult::Busy;
         if ready {
-            if result == EquipmentResult::Applied { root.changed(); }
+            if result == EquipmentResult::Applied { root.changed.emit(); }
             root.busy = false;
         }
         result
     }
 
-    callback unequip(slot: string) -> EquipmentResult => {
+    public function unequip(slot: string) -> EquipmentResult {
         let ready = !root.busy;
         if ready { root.busy = true; }
         let result = ready ? gear.unequip(slot) : EquipmentResult::Busy;
         if ready {
-            if result == EquipmentResult::Applied { root.changed(); }
+            if result == EquipmentResult::Applied { root.changed.emit(); }
             root.busy = false;
         }
         result
     }
 
-    callback apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+    public function apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult {
         let ready = !root.busy;
         if ready { root.busy = true; }
         let result = ready ? gear.apply-loadout(selections) : EquipmentResult::Busy;
         if ready {
-            if result == EquipmentResult::Applied { root.changed(); }
+            if result == EquipmentResult::Applied { root.changed.emit(); }
             root.busy = false;
         }
         result
     }
 
-    callback seed-loot(seed: int) => { if !root.busy { loot.reset(seed); } }
-    callback roll-loot(draws: int) -> LootRoll => { root.busy ? root.unavailable-roll : loot.roll(draws) }
+    public function seed-loot(seed: int) { if !root.busy { loot.reset(seed); } }
+    public function roll-loot(draws: int) -> LootRoll { root.busy ? root.unavailable-roll : loot.roll(draws) }
 
-    callback fresh-state(initial-seed: int) -> [string] => {
+    public function fresh-state(initial-seed: int) -> [string] {
         codec.encode(ProfileState { inventory: [], loadout: [], loot-state: seed.seeded-state(initial-seed) })
     }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         codec.encode(ProfileState { inventory: bag.snapshot(), loadout: gear.snapshot(), loot-state: loot.snapshot() })
     }
 
-    callback known-loadout(selections: [EquipmentSelection]) -> bool => {
+    public function known-loadout(selections: [EquipmentSelection]) -> bool {
         root.known = true;
         for gear in selections {
             let matches = Model.lookup(root.frozen-catalog, "id", gear.item);
@@ -181,10 +181,10 @@ export component GamePlayerProfile inherits Rectangle {
         root.known
     }
 
-    callback can-load-state(tokens: [string]) -> ProfileLoadResult => { root.read-state(tokens, false) }
-    callback load-state(tokens: [string]) -> ProfileLoadResult => { root.read-state(tokens, true) }
+    public function can-load-state(tokens: [string]) -> ProfileLoadResult { root.read-state(tokens, false) }
+    public function load-state(tokens: [string]) -> ProfileLoadResult { root.read-state(tokens, true) }
 
-    callback read-state(tokens: [string], publish: bool) -> ProfileLoadResult => {
+    public function read-state(tokens: [string], publish: bool) -> ProfileLoadResult {
         let ready = !root.busy;
         if ready {
             root.busy = true;
@@ -213,7 +213,7 @@ export component GamePlayerProfile inherits Rectangle {
                 root.frozen-catalog = [];
                 root.frozen-slots = [];
                 root.frozen-items = [];
-                if publish && root.result == ProfileLoadResult::Applied { root.changed(); }
+                if publish && root.result == ProfileLoadResult::Applied { root.changed.emit(); }
             }
             root.busy = false;
         }

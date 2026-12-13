@@ -11,8 +11,7 @@ export component NavigationQueryProbe inherits Window {
     out property <[int]> reverse-path <- Navigation3D.find-path(root.points, root.links, 1, 0);
     out property <int> independent-first: -1;
 
-    callback edit-result();
-    edit-result() => {
+    public function edit-result() {
         let first = Navigation3D.find-path(root.points, root.links, 0, 1);
         let second = Navigation3D.find-path(root.points, root.links, 0, 1);
         root.edited = first;
@@ -20,6 +19,5 @@ export component NavigationQueryProbe inherits Window {
         root.independent-first = Model.at(second, 0, -1);
     }
 
-    callback disconnect();
-    disconnect() => { Model.clear(root.links); }
+    public function disconnect() { Model.clear(root.links); }
 }

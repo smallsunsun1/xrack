@@ -20,12 +20,12 @@ export component BuildGridProbe inherits Window {
         tiles: [1,1,1,1,1, 0,0,0,1,0, 0,0,0,0,0, 0,0,0,1,0, 1,1,1,1,1];
     }
 
-    callback reset() -> bool => { grid.reset() }
-    callback walk(distance: float) => { root.traveler = grid.walk(root.traveler, 14, distance); }
-    callback open(cell: int) -> bool => { grid.walkable(cell) }
-    callback remove(id: string) -> bool => { grid.remove(id) }
+    public function reset() -> bool { grid.reset() }
+    public function walk(distance: float) { root.traveler = grid.walk(root.traveler, 14, distance); }
+    public function open(cell: int) -> bool { grid.walkable(cell) }
+    public function remove(id: string) -> bool { grid.remove(id) }
 
-    callback place(id: string, cell: int, width: int, height: int) -> string => {
+    public function place(id: string, cell: int, width: int, height: int) -> string {
         let routes = root.reserve ? [GridRoute { start: 11, goal: 14 }] : root.no-routes;
         match grid.place(GridBuilding { id: id, cell: cell, width: width, height: height }, routes) {
             Placed => "placed", Invalid => "invalid", Duplicate => "duplicate",

@@ -33,8 +33,7 @@ export component PhysicsClockDemo inherits Window {
     out property <vector3d> yaw-pitch-roll <- Physics3D.interpolated-rotation(root.world, root.body);
     out property <vector3d> actual-yaw <- Physics3D.rotation(root.world, root.body);
 
-    callback reset();
-    reset() => {
+    public function reset() {
         root.realtime = false;
         Physics3D.clear(root.world);
         Physics3D.set-running(root.world, true);
@@ -52,8 +51,7 @@ export component PhysicsClockDemo inherits Window {
         root.entered = 0;
         root.exited = 0;
     }
-    callback consume(count: int);
-    consume(count) => {
+    public function consume(count: int) {
         root.steps = count;
         if count > 0 {
             root.entered += Model.count(Physics3D.trigger-entered(root.world, root.sensor));
@@ -61,28 +59,22 @@ export component PhysicsClockDemo inherits Window {
             if root.actual.x > 3.15 { root.realtime = false; }
         }
     }
-    callback frame(elapsed: float, max-steps: int);
-    frame(elapsed, max-steps) => {
+    public function frame(elapsed: float, max-steps: int) {
         if root.body == 0 { root.reset(); }
         root.consume(Physics3D.advance(root.world, elapsed, max-steps));
     }
-    callback manual();
-    manual() => {
+    public function manual() {
         if root.body == 0 { root.reset(); }
         root.realtime = false;
         if Physics3D.step(root.world) { root.consume(1); }
     }
-    callback pause(running: bool);
-    pause(running) => { Physics3D.set-running(root.world, running); }
-    callback slow(factor: float);
-    slow(factor) => { Physics3D.set-time-scale(root.world, factor); }
-    callback toggle-interpolation();
-    toggle-interpolation() => {
+    public function pause(running: bool) { Physics3D.set-running(root.world, running); }
+    public function slow(factor: float) { Physics3D.set-time-scale(root.world, factor); }
+    public function toggle-interpolation() {
         root.interpolate = !root.interpolate;
         if root.body > 0 { Physics3D.set-pose-interpolation(root.world, root.body, root.interpolate); }
     }
-    callback start-realtime();
-    start-realtime() => {
+    public function start-realtime() {
         root.reset();
         root.realtime = true;
         driver.restart();
@@ -97,8 +89,8 @@ export component PhysicsClockDemo inherits Window {
         }
     }
 
-    pure function rounded(value: float) -> float { Math.round(value * 100) / 100.0 }
-    pure function part(id: string, mesh: string, point: point3d, size: vector3d, rotation: vector3d, tint: color) -> ClockActor {
+    public pure function rounded(value: float) -> float { Math.round(value * 100) / 100.0 }
+    public pure function part(id: string, mesh: string, point: point3d, size: vector3d, rotation: vector3d, tint: color) -> ClockActor {
         ClockActor {
             id: id, mesh: mesh, x: point.x, y: point.y, z: point.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z,

@@ -1,4 +1,4 @@
-"""Verify native library page alignment in an Android APK or app bundle."""
+"""Verify native library alignment and optional ABI coverage in an APK or AAB."""
 
 from __future__ import annotations
 
@@ -74,12 +74,14 @@ def check_bundle_config(bundle: Path, bundletool: Path) -> None:
         )
 
 
-def check_package(path: Path, bundletool: Path | None) -> None:
+def check_package(
+    path: Path, bundletool: Path | None, *, universal_runtime: str | None = None
+) -> None:
     is_bundle = path.suffix == ".aab"
     if not is_bundle and path.suffix != ".apk":
         raise ValueError("expected an .apk or .aab")
     with ZipFile(path) as archive:
-        checked = 0
+        libraries: dict[tuple[str, str], set[str]] = {}
         for member in archive.infolist():
             parts = PurePosixPath(member.filename).parts
             if len(parts) != (4 if is_bundle else 3):
@@ -91,16 +93,29 @@ def check_package(path: Path, bundletool: Path | None) -> None:
                 or not name.endswith(".so")
             ):
                 continue
+            module = parts[0] if is_bundle else "base"
+            abis = libraries.setdefault((module, name), set())
+            if abi in abis:
+                raise ValueError(f"duplicate native library: {member.filename}")
             try:
                 check_load_segments(archive.read(member), MACHINE_BY_ABI[abi])
                 if not is_bundle:
                     check_zip_alignment(archive, member)
             except (ValueError, struct.error) as error:
                 raise ValueError(f"{member.filename}: {error}") from error
-            checked += 1
+            abis.add(abi)
             print(f"{path.name}/{member.filename}: 16 KB aligned")
-        if not checked:
+        if not libraries:
             raise ValueError("no 64-bit native libraries found")
+        if universal_runtime is not None:
+            if ("base", universal_runtime) not in libraries:
+                raise ValueError(f"missing base runtime {universal_runtime}")
+            for (module, name), abis in libraries.items():
+                missing = sorted(MACHINE_BY_ABI.keys() - abis)
+                if missing:
+                    raise ValueError(
+                        f"{module}/{name} missing ABI {', '.join(missing)}"
+                    )
     if is_bundle:
         if bundletool is None:
             raise ValueError("--bundletool is required to inspect the bundle config")
@@ -111,11 +126,18 @@ def check_package(path: Path, bundletool: Path | None) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundletool", type=Path)
+    parser.add_argument(
+        "--universal-runtime",
+        metavar="LIBRARY",
+        help="require this app library in base and both 64-bit ABIs for every native library",
+    )
     parser.add_argument("packages", metavar="APK_OR_AAB", type=Path, nargs="+")
     args = parser.parse_args()
     for path in args.packages:
         try:
-            check_package(path, args.bundletool)
+            check_package(
+                path, args.bundletool, universal_runtime=args.universal_runtime
+            )
         except (OSError, ValueError, BadZipFile, subprocess.SubprocessError) as error:
             print(f"{path}: {error}", file=sys.stderr)
             return 1

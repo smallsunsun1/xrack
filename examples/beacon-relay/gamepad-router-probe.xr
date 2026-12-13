@@ -20,11 +20,11 @@ export component GamepadRouterProbe inherits Window {
         }
     }
 
-    callback attach(device: int, buttons: int) -> bool => {
+    public function attach(device: int, buttons: int) -> bool {
         router.submit-gamepad(GamepadSnapshot { device: device, connected: true, buttons: buttons,
             left-stick: Vector3D.new(0.75, 0, 0), right-stick: root.zero, left-trigger: 0, right-trigger: 0,
         })
     }
-    callback assign(device: int, player: int) -> bool => { router.assign(device, player) }
-    callback release(player: int) -> bool => { router.release(player) }
+    public function assign(device: int, player: int) -> bool { router.assign(device, player) }
+    public function release(player: int) -> bool { router.release(player) }
 }

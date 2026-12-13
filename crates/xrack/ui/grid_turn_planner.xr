@@ -22,7 +22,7 @@ export component GridTurnPlanner inherits Rectangle {
 
     visible: false;
 
-    callback consider(goal: GridTurnGoal, start: int, points: int) => {
+    public function consider(goal: GridTurnGoal, start: int, points: int) {
         let path = Tiles2D.find-path(root.tiles, root.columns, start, goal.cell, root.blocking, false, root.costs);
         if !Model.is-empty(path) {
             root.destination = start;
@@ -58,7 +58,7 @@ export component GridTurnPlanner inherits Rectangle {
         }
     }
 
-    callback plan(start: int, points: int, goals: [GridTurnGoal]) -> GridTurnPlan => {
+    public function plan(start: int, points: int, goals: [GridTurnGoal]) -> GridTurnPlan {
         root.best = GridTurnPlan { kind: GridTurnPlanKind::Wait, goal: root.no-goal,
             destination: start, path: [], movement-cost: 0, ready-to-act: false };
         if start >= 0 && points >= 0 {

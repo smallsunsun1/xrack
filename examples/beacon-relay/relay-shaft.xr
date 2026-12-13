@@ -33,7 +33,7 @@ export component RelayShaft inherits Window {
          1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ];
 
-    callback toggle-hatch() -> bool => {
+    public function toggle-hatch() -> bool {
         let p = worker.position;
         let half-x = worker.body-width / 2;
         let half-y = worker.body-height / 2;
@@ -48,7 +48,7 @@ export component RelayShaft inherits Window {
         allowed
     }
 
-    callback reset() => {
+    public function reset() {
         worker.teleport(root.spawn);
         if root.hatch-open { root.toggle-hatch(); }
         root.won = false;
@@ -57,7 +57,7 @@ export component RelayShaft inherits Window {
         keys.focus();
     }
 
-    callback advance(delta: float, horizontal: float, vertical: float, jump: bool) => {
+    public function advance(delta: float, horizontal: float, vertical: float, jump: bool) {
         if !root.won { worker.step-axis(delta, horizontal, vertical, jump); }
     }
 

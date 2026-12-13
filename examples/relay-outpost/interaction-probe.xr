@@ -36,8 +36,8 @@ export component InteractionProbe inherits Window {
         }
     }
 
-    callback refresh() => { action.refresh(); }
-    callback press() -> bool => { action.press() }
-    callback release() => { action.release(); }
-    callback advance(seconds: float) -> bool => { action.advance(seconds) }
+    public function refresh() { action.refresh(); }
+    public function press() -> bool { action.press() }
+    public function release() { action.release(); }
+    public function advance(seconds: float) -> bool { action.advance(seconds) }
 }

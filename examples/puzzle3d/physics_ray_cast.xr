@@ -64,8 +64,7 @@ export component PhysicsRayDemo inherits Window {
     out property <physicshit3d> second <- Model.at(root.hits, 1, root.miss);
     out property <[physicshit3d]> nearest-list <- root.nearest.body > 0 ? [root.nearest] : [];
 
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         root.sensor-body = Physics3D.add-box-trigger(root.world, root.sensor-center, root.sensor-size, root.zero);
         root.moving-body = Physics3D.add-box(root.world, root.box-start, root.box-size, 1.0, 0, 0);
@@ -73,16 +72,14 @@ export component PhysicsRayDemo inherits Window {
         Physics3D.set-collision-filter(root.world, root.back-body, 1, 0);
         root.ledge-body = Physics3D.add-box(root.world, root.ledge-center, root.ledge-size, 0, 0, 0);
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.moving-body == 0 { root.reset(); }
         Physics3D.set-linear-velocity(root.world, root.moving-body, Vector3D.new(0, 0, 4));
         Physics3D.step(root.world);
     }
-    callback make-front-group-visible();
-    make-front-group-visible() => { Physics3D.set-collision-filter(root.world, root.moving-body, 1, 0); }
+    public function make-front-group-visible() { Physics3D.set-collision-filter(root.world, root.moving-body, 1, 0); }
 
-    pure function part(id: string, shape: string, center: point3d, size: vector3d, tint: color, visible: bool) -> RayActor {
+    public pure function part(id: string, shape: string, center: point3d, size: vector3d, tint: color, visible: bool) -> RayActor {
         RayActor {
             id: id, mesh: shape, x: center.x, y: center.y, z: center.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z,

@@ -24,13 +24,13 @@ export component GameGuard3D inherits Rectangle {
 
     visible: false;
 
-    pure function tuned() -> bool {
+    public pure function tuned() -> bool {
         root.max-stamina > 0 && root.parry-ticks >= 0 && root.parry-cost >= 0
             && root.break-ticks >= 0 && root.refill-ticks >= 0
             && Math.is-finite(root.half-angle) && root.half-angle >= 0 && root.half-angle <= 180
     }
 
-    pure function unit(value: vector3d) -> vector3d {
+    public pure function unit(value: vector3d) -> vector3d {
         let peak = Math.max(Math.abs(value.x), Math.max(Math.abs(value.y), Math.abs(value.z)));
         let valid = peak > 0 && Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z);
         let scale = valid ? peak : 1;
@@ -41,14 +41,14 @@ export component GameGuard3D inherits Rectangle {
         length > 0 ? Vector3D.new(x / length, y / length, z / length) : root.zero
     }
 
-    pure function covers(source: vector3d) -> bool {
+    public pure function covers(source: vector3d) -> bool {
         let front = root.unit(root.facing);
         let direction = root.unit(source);
         front != root.zero && direction != root.zero
             && Vector3D.dot(front, direction) >= Math.cos(Math.to-radians(root.half-angle)) - 0.000000000001
     }
 
-    callback raise() -> bool => {
+    public function raise() -> bool {
         let accepted = !root.held && !root.broken && root.stamina > 0 && root.tuned()
             && root.unit(root.facing) != root.zero;
         if accepted {
@@ -58,7 +58,7 @@ export component GameGuard3D inherits Rectangle {
         accepted
     }
 
-    callback lower() -> bool => {
+    public function lower() -> bool {
         let accepted = root.held;
         if accepted {
             root.held = false;
@@ -69,7 +69,7 @@ export component GameGuard3D inherits Rectangle {
     }
 
     // source points from the defender towards the incoming attack.
-    callback intercept(impact: GuardImpact, source: vector3d, target: GameHealthState) -> GuardReport => {
+    public function intercept(impact: GuardImpact, source: vector3d, target: GameHealthState) -> GuardReport {
         let valid = impact.damage > 0 && impact.chip >= 0 && impact.chip <= impact.damage && impact.cost >= 0
             && target.health >= 0 && Math.is-finite(target.protection) && target.protection >= 0;
         let active = valid && target.health > 0 && target.protection == 0;
@@ -95,7 +95,7 @@ export component GameGuard3D inherits Rectangle {
         GuardReport { outcome: outcome, damage: damage, spent: spent }
     }
 
-    callback advance(ticks: int) -> bool => {
+    public function advance(ticks: int) -> bool {
         let accepted = ticks > 0;
         if accepted {
             root.parry-left = Math.max(0, root.parry-left - ticks);
@@ -111,7 +111,7 @@ export component GameGuard3D inherits Rectangle {
         accepted
     }
 
-    callback reset() => {
+    public function reset() {
         root.stamina = Math.max(0, root.max-stamina);
         root.held = false;
         root.parry-left = 0;
@@ -148,17 +148,17 @@ export component GameGuard2D inherits Rectangle {
         refill-ticks <- root.refill-ticks;
     }
 
-    pure function spatial(direction: vector2d) -> vector3d {
+    public pure function spatial(direction: vector2d) -> vector3d {
         Vector3D.new(direction.x / 1px, direction.y / 1px, 0)
     }
 
-    callback raise() -> bool => { guard.raise() }
-    callback lower() -> bool => { guard.lower() }
+    public function raise() -> bool { guard.raise() }
+    public function lower() -> bool { guard.lower() }
 
-    callback intercept(impact: GuardImpact, source: vector2d, target: GameHealthState) -> GuardReport => {
+    public function intercept(impact: GuardImpact, source: vector2d, target: GameHealthState) -> GuardReport {
         guard.intercept(impact, root.spatial(source), target)
     }
 
-    callback advance(ticks: int) -> bool => { guard.advance(ticks) }
-    callback reset() => { guard.reset(); }
+    public function advance(ticks: int) -> bool { guard.advance(ticks) }
+    public function reset() { guard.reset(); }
 }

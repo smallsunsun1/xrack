@@ -36,11 +36,11 @@ export component RaceGhost3D inherits Rectangle {
 
     visible: false;
 
-    pure function valid(pose: RaceGhostPose3D) -> bool {
+    public pure function valid(pose: RaceGhostPose3D) -> bool {
         Math.is-finite(pose.position.x) && Math.is-finite(pose.position.y) && Math.is-finite(pose.position.z)
     }
 
-    pure function blend(left: RaceGhostFrame, right: RaceGhostFrame, time: float) -> RaceGhostPose3D {
+    public pure function blend(left: RaceGhostFrame, right: RaceGhostFrame, time: float) -> RaceGhostPose3D {
         let t = (time - left.time) / (right.time - left.time);
         let a = left.pose;
         let b = right.pose;
@@ -51,7 +51,7 @@ export component RaceGhost3D inherits Rectangle {
         }
     }
 
-    pure function valid-split(split: RaceSplit, prior: RaceSplit, finish-limit: float) -> bool {
+    public pure function valid-split(split: RaceSplit, prior: RaceSplit, finish-limit: float) -> bool {
         let lap-ordered = prior.lap == 0 ? split.lap == 1
             : split.lap >= prior.lap && split.lap - prior.lap == (prior.lap-ended ? 1 : 0);
         split.gate != "" && lap-ordered && !prior.finished
@@ -62,7 +62,7 @@ export component RaceGhost3D inherits Rectangle {
             && (!split.finished || split.lap-ended)
     }
 
-    callback snapshot() -> RaceGhostRecording => {
+    public function snapshot() -> RaceGhostRecording {
         for frame in root.best { Model.append(root.staged-frames, frame); }
         for split in root.best-splits { Model.append(root.staged-splits, split); }
         let record = RaceGhostRecording { frames: root.staged-frames, splits: root.staged-splits };
@@ -71,7 +71,7 @@ export component RaceGhost3D inherits Rectangle {
         record
     }
 
-    callback restore(record: RaceGhostRecording) -> bool => {
+    public function restore(record: RaceGhostRecording) -> bool {
         let frame-count = Model.count(record.frames);
         let split-count = Model.count(record.splits);
         root.valid-recording = frame-count >= 2 && frame-count <= root.max-frames && frame-count <= 65536
@@ -112,7 +112,7 @@ export component RaceGhost3D inherits Rectangle {
         root.valid-recording
     }
 
-    callback begin(pose: RaceGhostPose3D) -> bool => {
+    public function begin(pose: RaceGhostPose3D) -> bool {
         let accepted = root.valid(pose) && root.max-frames >= 2 && root.max-frames <= 65536;
         if accepted {
             root.limit = root.max-frames;
@@ -125,14 +125,14 @@ export component RaceGhost3D inherits Rectangle {
         accepted
     }
 
-    callback cancel() => {
+    public function cancel() {
         root.recording = false;
         root.pending = [];
         root.pending-splits = [];
         root.gap = root.unavailable;
     }
 
-    callback clear() => {
+    public function clear() {
         root.cancel();
         root.best = [];
         root.best-splits = [];
@@ -140,7 +140,7 @@ export component RaceGhost3D inherits Rectangle {
         root.has-pose = false;
     }
 
-    callback capture(time: float, pose: RaceGhostPose3D, cut: bool) -> bool => {
+    public function capture(time: float, pose: RaceGhostPose3D, cut: bool) -> bool {
         let count = Model.count(root.pending);
         let last = Model.at(root.pending, count - 1, root.empty);
         let valid = root.recording && root.valid(pose) && Math.is-finite(time) && time > last.time;
@@ -150,7 +150,7 @@ export component RaceGhost3D inherits Rectangle {
         accepted
     }
 
-    callback mark(split: RaceSplit) -> bool => {
+    public function mark(split: RaceSplit) -> bool {
         let frames = Model.count(root.pending);
         let splits = Model.count(root.pending-splits);
         let last = Model.at(root.pending, frames - 1, root.empty);
@@ -185,7 +185,7 @@ export component RaceGhost3D inherits Rectangle {
     }
 
     // A bounded binary search allows arbitrary seeking without walking the tape.
-    callback seek(time: float) -> bool => {
+    public function seek(time: float) -> bool {
         root.has-pose = root.has-best && Math.is-finite(time) && time >= 0;
         if root.has-pose {
             let target = Math.min(time, root.best-time);
@@ -220,22 +220,22 @@ export component RaceGhost2D inherits Rectangle {
     track := RaceGhost3D { max-frames <- root.max-frames; }
     visible: false;
 
-    pure function spatial(pose: RaceGhostPose2D) -> RaceGhostPose3D {
+    public pure function spatial(pose: RaceGhostPose2D) -> RaceGhostPose3D {
         RaceGhostPose3D {
             position: Point3D.new(pose.position.x / 1px, 0, pose.position.y / 1px),
             orientation: Quaternion3D.from-euler(Vector3D.new(0, -pose.angle, 0)),
         }
     }
 
-    pure function project(pose: RaceGhostPose3D) -> RaceGhostPose2D {
+    public pure function project(pose: RaceGhostPose3D) -> RaceGhostPose2D {
         let rotation = pose.orientation;
         let angle = -Math.to-degrees(Math.atan2(2 * (rotation.w * rotation.y + rotation.x * rotation.z),
             1 - 2 * (rotation.y * rotation.y + rotation.z * rotation.z)));
         RaceGhostPose2D { position: Point2D.new(pose.position.x * 1px, pose.position.z * 1px), angle: angle }
     }
 
-    callback snapshot() -> RaceGhostRecording => { track.snapshot() }
-    callback restore(record: RaceGhostRecording) -> bool => {
+    public function snapshot() -> RaceGhostRecording { track.snapshot() }
+    public function restore(record: RaceGhostRecording) -> bool {
         root.planar = true;
         for frame in record.frames {
             let rotation = frame.pose.orientation;
@@ -244,12 +244,12 @@ export component RaceGhost2D inherits Rectangle {
         root.planar && track.restore(record)
     }
 
-    callback begin(pose: RaceGhostPose2D) -> bool => { Math.is-finite(pose.angle) && track.begin(root.spatial(pose)) }
-    callback cancel() => { track.cancel(); }
-    callback clear() => { track.clear(); }
-    callback capture(time: float, pose: RaceGhostPose2D, cut: bool) -> bool => {
+    public function begin(pose: RaceGhostPose2D) -> bool { Math.is-finite(pose.angle) && track.begin(root.spatial(pose)) }
+    public function cancel() { track.cancel(); }
+    public function clear() { track.clear(); }
+    public function capture(time: float, pose: RaceGhostPose2D, cut: bool) -> bool {
         Math.is-finite(pose.angle) && track.capture(time, root.spatial(pose), cut)
     }
-    callback mark(split: RaceSplit) -> bool => { track.mark(split) }
-    callback seek(time: float) -> bool => { track.seek(time) }
+    public function mark(split: RaceSplit) -> bool { track.mark(split) }
+    public function seek(time: float) -> bool { track.seek(time) }
 }

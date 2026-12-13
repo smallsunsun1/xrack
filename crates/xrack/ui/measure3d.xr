@@ -134,12 +134,7 @@ export component SceneMeasure3D inherits TouchArea {
 
     pure callback hit-at(point: point2d) -> hit3d;
     pure callback anchor-at(point: point2d) -> surfaceanchor3d;
-    callback measure-at(point: point2d) -> bool;
-    callback add-point(position: point3d) -> bool;
-    callback add-anchor(anchor: surfaceanchor3d) -> bool;
-    callback undo();
-    callback clear();
-    callback changed(point-count: int, total-distance: float);
+    signal changed(point-count: int, total-distance: float);
 
     private property <[MeasureSample3D]> samples: [];
     private property <[MeasureSample3D]> resolved <- Scene3D.measure-path(root.source-model, root.samples);
@@ -162,11 +157,11 @@ export component SceneMeasure3D inherits TouchArea {
     private property <int> contact: 0;
     private property <point2d> down-at;
 
-    pure function direction(origin: point3d, tip: point3d) -> vector3d {
+    public pure function direction(origin: point3d, tip: point3d) -> vector3d {
         Vector3D.new(tip.x - origin.x, tip.y - origin.y, tip.z - origin.z)
     }
 
-    pure function accepts-point(position: point3d) -> bool {
+    public pure function accepts-point(position: point3d) -> bool {
         let has-predecessor = root.last-point-valid;
         let from = root.last-point;
         let segment = has-predecessor ? Math.hypot(position.x - from.x,
@@ -176,40 +171,40 @@ export component SceneMeasure3D inherits TouchArea {
             && Math.is-finite(root.total-distance + segment) && (!has-predecessor || segment > minimum)
     }
 
-    measure-at(point) => {
+    public function measure-at(point: point2d) -> bool {
         let hit = root.active && !root.follow-surfaces ? root.hit-at(point) : root.no-hit;
         root.active && (root.follow-surfaces ? root.add-anchor(root.anchor-at(point))
             : hit.valid && root.add-point(hit.position))
     }
-    add-point(position) => {
+    public function add-point(position: point3d) -> bool {
         let accepted = root.accepts-point(position);
         if accepted {
             Model.append(root.samples, MeasureSample3D { position: position, ..root.empty });
-            root.changed(root.point-count, root.total-distance);
+            root.changed.emit(root.point-count, root.total-distance);
         }
         accepted
     }
-    add-anchor(anchor) => {
+    public function add-anchor(anchor: surfaceanchor3d) -> bool {
         let resolved = Scene3D.resolve-surface-anchor(root.source-model, anchor);
         let accepted = resolved.valid && root.accepts-point(resolved.position);
         if accepted {
             Model.append(root.samples, MeasureSample3D {
                 position: resolved.position, follow: true, anchor: anchor, ..root.empty
             });
-            root.changed(root.point-count, root.total-distance);
+            root.changed.emit(root.point-count, root.total-distance);
         }
         accepted
     }
-    undo => {
+    public function undo() {
         if root.point-count > 0 {
             Model.remove(root.samples, root.point-count - 1);
-            root.changed(root.point-count, root.total-distance);
+            root.changed.emit(root.point-count, root.total-distance);
         }
     }
-    clear => {
+    public function clear() {
         if root.point-count > 0 {
             root.samples = [];
-            root.changed(0, 0);
+            root.changed.emit(0, 0);
         }
     }
 

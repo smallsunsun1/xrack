@@ -27,18 +27,18 @@ export component FollowCameraProbe inherits Rectangle {
         follow-half-life: 0.2; turn-half-life: 0.2; shoulder-half-life: 0.2; return-half-life: 0.2;
     }
 
-    callback snap() => { camera.snap(); }
-    callback advance(seconds: float) => { camera.advance(seconds); }
-    callback clear-wall() => {
+    public function snap() { camera.snap(); }
+    public function advance(seconds: float) { camera.advance(seconds); }
+    public function clear-wall() {
         if root.wall > 0 { Physics3D.remove(root.world, root.wall); root.wall = 0; }
     }
-    callback add-wall(partition: bool) => {
+    public function add-wall(partition: bool) {
         root.clear-wall();
         let center = partition ? Point3D.new(0, 1, 0) : Point3D.new(0, 1, 2.5);
         let size = partition ? Vector3D.new(0.2, 4, 8) : Vector3D.new(8, 4, 0.2);
         root.wall = Physics3D.add-box(root.world, center, size, 0, 0.5, 0);
     }
-    callback add-corner() => {
+    public function add-corner() {
         root.clear-wall();
         root.wall = Physics3D.add-box(root.world, Point3D.new(0, 1, 2.5), Vector3D.new(0.5, 4, 0.2), 0, 0.5, 0);
     }

@@ -1,0 +1,308 @@
+import { CharacterMotor, CharacterMotion, CharacterContact, CharacterStride3D } from "../../crates/xrack/ui/character_motor.xr";
+
+import { CharacterAnimator3D } from "../../crates/xrack/ui/character_animation.xr";
+import { AnimationPoseLayer3D } from "../../crates/xrack/ui/animation_blend3d.xr";
+
+import { AnimationAction, ActionBlend } from "../../crates/xrack/ui/animation_action.xr";
+import { AnimationLayer3D } from "../../crates/xrack/ui/animation_layer3d.xr";
+import { Bone2D, BoneKey2D, Skeleton2D } from "../../crates/xrack/ui/skeleton2d.xr";
+
+import { FootContact3D, FootPlantState } from "../../crates/xrack/ui/foot_plant.xr";
+import { FootIK3D, JointRotation3D } from "../../crates/xrack/ui/foot_ik.xr";
+
+struct FittedRig {
+    id: string, mesh: string, x: float, y: float, z: float, color: color,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    animation-node-overrides: [JointRotation3D],
+}
+
+export component MotorProbe inherits Window {
+    private property <FootContact3D> planted;
+    private property <string> knee: "Knee.L";
+    private property <meshnode3d> parent-pose;
+    fit := FootIK3D {
+        source <- root.rig; upper-node: "Hip.L"; lower-node <- root.knee; foot-node: "Boot.L";
+        model-position: Point3D.new(2,1,3);
+        model-rotation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),90);
+        model-scale: 2; contact <- root.planted; parent-frame <- root.parent-pose;
+        bend-direction: Vector3D.new(0,0,-1);
+    }
+    private property <scenemodel3d> fitted <- Scene3D.prepare([
+        FittedRig {
+            id: "rig", mesh: root.rig, color: #fff, x: 2, y: 1, z: 3,
+            scale-x: 2, scale-y: 2, scale-z: 2, yaw: 90, pitch: 0, roll: 0,
+            animation-node-overrides: fit.rotations,
+        },
+    ]);
+    public function fit-leg() -> bool {
+        let normal = Vector3D.new(0,0.8,0.6);
+        let target = Point3D.new(2.156,1.26,2.89);
+        root.planted = FootContact3D { state: FootPlantState::Planted, position: target, normal: normal, support: 1 };
+        if !fit.valid || !fit.reached || Model.count(fit.rotations) != 3 { return false; }
+        let boot = Scene3D.scene-node(root.fitted,"rig","Boot.L");
+        if !boot.valid || Math.abs(boot.origin.x - target.x) > 0.00001
+            || Math.abs(boot.origin.y - target.y) > 0.00001 || Math.abs(boot.origin.z - target.z) > 0.00001
+            || Math.abs(boot.axis-y.y - 1.6) > 0.00001 || Math.abs(boot.axis-y.z - 1.2) > 0.00001 { return false; }
+        root.planted = FootContact3D { position: Point3D.new(2,6,3), ..root.planted };
+        if !fit.applied || fit.reached { return false; }
+        root.planted = FootContact3D { state: FootPlantState::Lost, ..root.planted };
+        if fit.applied || !Model.is-empty(fit.rotations) { return false; }
+        root.knee = "Knee.R";
+        if fit.valid { return false; }
+        root.knee = "Knee.L";
+        root.parent-pose = Scene3D.mesh-animation-node(root.rig,"Idle",0.35,"Hips");
+        let parent = root.parent-pose;
+        let anchor = fit.anchor;
+        if !fit.valid || !parent.valid || Math.abs(anchor.y - (parent.origin.y - 0.015)) > 0.00001 { return false; }
+        root.parent-pose = Scene3D.mesh-node(root.rig,"Helmet");
+        !fit.valid
+    }
+
+    out property <int> events;
+    out property <bool> reentered;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    motor := CharacterMotor {
+        acceleration: 10; braking: 20; air-control: 0.5; stride: 2;
+        transitioned(previous, current) => {
+            root.events = root.events * 10 + 1;
+            if motor.reset(true, 0) || motor.prepare(motor.tick + 1, 0.1, 1, 0, false) { root.reentered = true; }
+        }
+        jumped(count) => { root.events = root.events * 10 + 2; }
+        landed => { root.events = root.events * 10 + 3; }
+        stepped(count) => { root.events = root.events * 10 + count; }
+    }
+    private pure function floor(jumps: int) -> CharacterContact {
+        CharacterContact { grounded: true, wall: false, sliding: false, climbing: false, jumps: jumps }
+    }
+
+    public function planar() -> bool {
+        let zero = Vector3D.new(0,0,0);
+        let floor = root.floor(0);
+        if motor.prepare(2, 0.1, 1, 0, false) || motor.prepare(1, 0, 1, 0, false)
+            || !motor.prepare(1, 0.1, 3, 4, true) || motor.prepare(1, 0.1, 0, 0, false) { return false; }
+        if Math.abs(motor.requested.x - 0.6) > 0.000001 || Math.abs(motor.requested.z - 0.8) > 0.000001
+            || motor.resolve(2, zero, zero, floor) || !motor.cancel() || motor.cancel() || motor.facing.x != 1 { return false; }
+        // Standing still on a moving platform, then covering 2.5 strides.
+        let carry = Vector3D.new(0.5,0,0);
+        if !motor.prepare(1, 0.1, 0, 0, false) || !motor.resolve(1, carry, carry, floor)
+            || motor.phase != 0 || motor.state != CharacterMotion::Idle || motor.resolve(1, zero, zero, floor) { return false; }
+        let a = Point2D.new(0px,0px);
+        let b = Point2D.new(100px,0px);
+        let v = Vector2D.new(0px,0px);
+        if !motor.prepare(2, 1, 0.5, 0, false) || motor.requested.x != 1.5
+            || motor.resolve-2d(2,a,b,v,0px,floor) || !motor.pending
+            || !motor.resolve-2d(2,a,b,v,20px,floor) || motor.phase != 0.5
+            || motor.footsteps != 5 || motor.state != CharacterMotion::Running { return false; }
+        if root.events != 15 || root.reentered { return false; }
+        if !motor.prepare(3,0.1,-1,0,false) || !motor.resolve(3,zero,zero,floor) { return false; }
+        motor.prepare(4,0.1,0,0,false) && motor.resolve(4,zero,zero,floor) && motor.facing.x == -1
+    }
+
+    public function airborne() -> bool {
+        root.events = 0;
+        motor.reset(true, 0);
+        let zero = Vector3D.new(0,0,0);
+        let jumping = CharacterContact { grounded: false, wall: false, sliding: false, climbing: false, jumps: 1 };
+        if !motor.prepare(1, 0.1, 1, 0, false) || !motor.resolve(1,Vector3D.new(0.1,0.2,0),zero,jumping)
+            || motor.state != CharacterMotion::Rising || root.events != 12 { return false; }
+        if !motor.prepare(2, 0.1, 1, 0, false) || motor.requested.x != 1.5
+            || !motor.resolve(2,Vector3D.new(0.1,-0.1,0),zero,jumping)
+            || motor.state != CharacterMotion::Falling { return false; }
+        if !motor.prepare(3, 0.1, 0, 0, false) || motor.resolve(3,zero,zero,root.floor(0))
+            || !motor.resolve(3,zero,zero,root.floor(1)) || motor.state != CharacterMotion::Landing { return false; }
+        motor.prepare(4, 0.1, 0, 0, false) && motor.resolve(4,zero,zero,root.floor(1))
+            && motor.state == CharacterMotion::Idle && root.events == 121131 && motor.footsteps == 0 && !root.reentered
+    }
+
+    public function spatial() -> bool {
+        motor.reset(true, 0);
+        Physics3D.clear(root.world);
+        let ground = Physics3D.add-box(root.world, Point3D.new(0,-0.1,0), Vector3D.new(10,0.2,10),0,0.4,0);
+        let hero = Physics3D.add-character(root.world, Point3D.new(0,0.501,0),0.25,0.5);
+        if motor.prepare-3d(1,root.world,ground,1,0,false) || motor.pending
+            || !motor.prepare-3d(1,root.world,hero,1,0,false) || motor.resolve-3d(1)
+            || motor.resolve(1,Vector3D.new(0,0,0),Vector3D.new(0,0,0),root.floor(0)) { return false; }
+        Physics3D.step(root.world);
+        if motor.resolve-3d(2) || !motor.resolve-3d(1) || motor.resolve-3d(1) || motor.tick != 1 { return false; }
+        if !motor.prepare-3d(2,root.world,hero,1,0,false) { return false; }
+        Physics3D.step(root.world);
+        Physics3D.step(root.world);
+        if motor.resolve-3d(2) || !motor.cancel() || !motor.prepare-3d(2,root.world,hero,1,0,false) { return false; }
+        Physics3D.remove(root.world,hero);
+        Physics3D.step(root.world);
+        !motor.resolve-3d(2) && motor.tick == 1 && motor.cancel() && !root.reentered
+    }
+
+    private property <string> rig: @mesh-url("courier.gltf");
+    private property <AnimationPoseLayer3D> none;
+    skin := CharacterAnimator3D {
+        source <- root.rig; node: "Drive"; walk: "Pulse";
+        rising: "Rise"; falling: "Fall"; blocked: "Brace"; landing: "Land";
+        walk-speed: 4; run-speed: 6; fade-seconds: 0.1;
+    }
+    invalid := CharacterAnimator3D { source <- root.rig; node: "Hips"; }
+
+    public function samples() -> bool {
+        let v = Vector3D.new(4,0,0);
+        let missing = invalid.stride(0,v,0.1);
+        let prior = skin.stride(-0.01,v,0.1);
+        let stale = skin.stride(0,v,0);
+        if !skin.available || invalid.available || invalid.reset() || missing.valid
+            || prior.valid || stale.valid { return false; }
+        // Pulse stays put for its first quarter, then covers two metres.
+        let rest = skin.stride(0,v,0.125);
+        let forward = skin.stride(0.25,v,0.125);
+        let back = skin.stride(0.75,Vector3D.new(-4,0,0),0.25);
+        let side = skin.stride(0.25,Vector3D.new(0,0,4),0.125);
+        let laps = skin.stride(0.25,v,1);
+        let mixed = skin.stride(0,Vector3D.new(5,0,0),0.1);
+        rest.valid && rest.displacement.x == 0 && rest.cycles == 0.25 && forward.valid
+            && Math.abs(forward.displacement.x - 2.0 / 3) < 0.00001
+            && Math.abs(back.displacement.x + forward.displacement.x) < 0.00001
+            && Math.abs(side.displacement.z - forward.displacement.x) < 0.00001
+            && Math.abs(side.displacement.x) < 0.00001 && Math.abs(laps.displacement.x - 4) < 0.00001
+            && Math.abs(mixed.cycles - 0.5 / 2.175) < 0.00001
+            && Math.abs(mixed.displacement.x - mixed.cycles * 2.35 * 0.5) < 0.00001
+    }
+
+    public function contacts() -> bool {
+        root.events = 0;
+        motor.reset(true, 0);
+        Physics3D.clear(root.world);
+        let dt = Physics3D.timestep(root.world);
+        let floor = Physics3D.add-box(root.world, Point3D.new(0,-0.1,0), Vector3D.new(10,0.2,10),0,0.4,0);
+        let wall = Physics3D.add-box(root.world, Point3D.new(0.46,1,0), Vector3D.new(0.2,2,2),0,0.4,0);
+        let hero = Physics3D.add-character(root.world, Point3D.new(0,0.505,0),0.25,0.5);
+        for step in 4 { Physics3D.step(root.world); }
+        let rest = skin.stride(0,Vector3D.new(4,0,0),dt);
+        let bad = CharacterStride3D { displacement: Vector3D.new(0,1,0), ..rest };
+        if !motor.prepare(1,dt,1,0,false) || motor.submit-3d(root.world,floor,rest)
+            || motor.submit-3d(root.world,hero,bad) || !motor.submit-3d(root.world,hero,rest)
+            || motor.submit-3d(root.world,hero,rest) { return false; }
+        Physics3D.step(root.world);
+        if !motor.resolve-3d(1) || motor.phase != rest.cycles || motor.footsteps != 0 { return false; }
+        let stride = CharacterStride3D { valid: true, cycles: 0.5, displacement: Vector3D.new(0.25,0,0) };
+        if !motor.prepare(2,dt,1,0,false) || !motor.submit-3d(root.world,hero,stride) { return false; }
+        Physics3D.step(root.world);
+        if !motor.resolve-3d(2) || !Physics3D.character-hit-wall(root.world,hero)
+            || motor.phase < 0.2 || motor.phase > 0.28 { return false; }
+        let stopped = motor.phase;
+        if !motor.prepare(3,dt,1,0,false) || !motor.submit-3d(root.world,hero,stride) { return false; }
+        Physics3D.step(root.world);
+        motor.resolve-3d(3) && motor.state == CharacterMotion::Blocked && motor.phase == stopped
+            && motor.footsteps == 0 && wall > 0
+    }
+
+    public function fades() -> bool {
+        if !skin.reset() || skin.advance(2,0.1,CharacterMotion::Rising,0,0)
+            || !skin.advance(1,0.05,CharacterMotion::Running,0.5,5) { return false; }
+        let walk = Model.at(skin.layers,1,root.none);
+        let run = Model.at(skin.layers,2,root.none);
+        if Model.count(skin.layers) != 3 || walk.clip != "Pulse" || run.clip != "Run"
+            || Math.abs(walk.time - 0.4) > 0.00001 || Math.abs(run.time - 0.21) > 0.00001
+            || Math.abs(walk.weight - 1.0 / 3) > 0.00001 || run.weight != 0.25 { return false; }
+        if !skin.advance(2,0.025,CharacterMotion::Rising,0.5,5) || Model.count(skin.layers) != 4 { return false; }
+        let rise = Model.at(skin.layers,3,root.none);
+        if rise.weight != 0.25 { return false; }
+        for i in 48 {
+            let state = i % 2 == 0 ? CharacterMotion::Falling : CharacterMotion::Rising;
+            if !skin.advance(i + 3,0.01,state,0.5,0) || Model.count(skin.layers) > 5 { return false; }
+        }
+        skin.advance(51,0.12,CharacterMotion::Landing,0.5,0)
+            && skin.active-clip == "Land" && Model.count(skin.layers) == 1
+            && !skin.advance(51,0.12,CharacterMotion::Idle,0.5,0) && skin.active-clip == "Land"
+    }
+
+    private property <Bone2D> tip: Bone2D { name: "tip", parent: 1, anchor: Point2D.new(10px,0px), angle: 0 };
+    private property <Bone2D> base: Bone2D { name: "base", parent: -1, anchor: Point2D.new(2px,3px), angle: 0 };
+    private property <Bone2D> marker: Bone2D { name: "marker", parent: 0, anchor: Point2D.new(4px,0px), angle: 0 };
+    private property <[Bone2D]> bones;
+    private property <float> progress;
+    private property <float> influence;
+    private property <ActionBlend> blend: ActionBlend::Override;
+    private property <string> mask: "tip";
+    private property <[BoneKey2D]> keys;
+    rig := Skeleton2D {
+        bones <- root.bones; phase <- root.progress; motion <- root.keys;
+        root-bone <- root.mask; weight <- root.influence; mode <- root.blend;
+        overlay <- [rig.turn(1,0,180), rig.turn(0,0,90)];
+    }
+    private pure function near(actual: point2d, x: length, y: length) -> bool {
+        Math.hypot((actual.x - x) / 1px, (actual.y - y) / 1px) < 0.00001
+    }
+    public function skeleton() -> bool {
+        root.bones = [root.tip, root.base, root.marker];
+        root.keys = [rig.turn(1,0,0),rig.turn(1,1,90)];
+        if !rig.valid || rig.index-of("base") != 1 || rig.index-of("ghost") != -1 { return false; }
+        let bind = rig.joint("marker");
+        if !root.near(bind.position,16px,3px) { return false; }
+        root.progress = 1;
+        let posed = rig.joint("marker");
+        if !root.near(posed.position,2px,17px) { return false; }
+        root.influence = 1;
+        let acted = rig.joint("marker");
+        if !root.near(acted.position,-2px,13px) { return false; }
+        if !root.near(rig.skin-point(bind.position,1,0,0.5),0px,15px) { return false; }
+        root.keys = [rig.turn(1,0,90),rig.turn(0,0,-90)];
+        root.blend = ActionBlend::Additive;
+        let additive = rig.joint("marker");
+        if !root.near(additive.position,2px,17px) { return false; }
+        root.influence = 0;
+        root.keys = [rig.turn(1,0,170),rig.turn(1,1,-170)];
+        root.progress = 0.5;
+        let middle = rig.joint("marker");
+        if !root.near(middle.position,-12px,3px) { return false; }
+        root.keys = [rig.turn(1,0,0),rig.turn(1,0,90)];
+        if rig.valid { return false; }
+        root.keys = [rig.turn(0,0,15)];
+        root.bones = [root.tip, Bone2D { parent: 0, ..root.base }];
+        if rig.valid { return false; }
+        root.bones = [root.base, root.base];
+        if rig.valid { return false; }
+        root.bones = [root.base];
+        if rig.valid { return false; }
+        root.mask = "";
+        rig.valid
+    }
+
+    private property <bool> action-nested;
+    action := AnimationAction {
+        duration: 0.75; fade-in: 0.1; fade-out: 0.15; cue-phase: 0.4;
+        cue => {
+            root.events = root.events * 10 + 1;
+            root.action-nested = action.reset() || action.play();
+        }
+        finished => { root.events = root.events * 10 + 2; }
+    }
+    missing := AnimationLayer3D {
+        source <- root.rig; base <- skin.layers;
+        clip-name: "Wave"; root-node: "unknown"; weight: 1;
+    }
+    public function gesture() -> bool {
+        root.events = 0;
+        if !skin.reset() || missing.available || Model.count(missing.layers) != 1 || !action.play()
+            || action.play() || action.advance(-1) { return false; }
+        for _ in 17 { action.advance(1.0 / 60); }
+        if root.events != 0 || action.weight != 1 { return false; }
+        action.advance(1.0 / 60);
+        if root.events != 1 || !action.cued { return false; }
+        action.advance(0.8);
+        if root.events != 12 || action.playing || action.weight != 0 || action.advance(0.1) { return false; }
+        if !action.play() || !action.advance(1) || root.events != 1212 { return false; }
+        action.reset() && action.phase == 0 && !action.cued && !root.action-nested
+    }
+
+    // Reading or editing local model copies must not dirty the enclosing
+    // property, but the originating input must still invalidate it.
+    in-out property <[int]> numbers: [2,3];
+    out property <int> total <- root.scratch();
+    private pure function scratch() -> int {
+        let mut values = root.numbers;
+        let first = Model.at(values,0,0);
+        Model.set(values,0,first * 2);
+        Model.append(values,Model.count(values));
+        let mut sum = 0;
+        for value in values { sum += value; }
+        sum
+    }
+}

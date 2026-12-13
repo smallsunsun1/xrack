@@ -43,7 +43,7 @@ impl Instance {
         let Some(handler) = element.handlers.get(event) else {
             return Ok(false);
         };
-        Ok(self.execute(handler, &[value], None)? == Some(Value::EventResult(EventResult::Accept)))
+        Ok(self.execute(handler, &[value])? == Some(Value::EventResult(EventResult::Accept)))
     }
 
     fn focus_input(&self, element: &Element, event: FocusEvent) -> Result<bool> {
@@ -110,14 +110,14 @@ impl Instance {
                 xrack_runtime::DragArguments::Message(message) => vec![message.to_owned().into()],
                 xrack_runtime::DragArguments::Position(x, y) => vec![x.into(), y.into()],
             };
-            self.execute(handler, &args, None)?;
+            self.execute(handler, &args)?;
         }
         Ok(true)
     }
 
     pub(crate) fn handler(&self, element: &Element, event: &str, args: &[Value]) -> Result<bool> {
         if let Some(function) = element.handlers.get(event) {
-            self.execute(function, args, None)?;
+            self.execute(function, args)?;
             return Ok(true);
         }
         Ok(false)

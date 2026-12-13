@@ -131,7 +131,7 @@ export component Puzzle3D inherits Window {
 
     property <point2d> viewport <- Point2D.new(root.view-width, root.view-height);
     property <point3d> exit-anchor <- Point3D.new(0, 0.18, -2);
-    pure function project-world(world: point3d) -> projectedpoint3d {
+    public pure function project-world(world: point3d) -> projectedpoint3d {
         root.map-view
             ? Scene3D.project-camera(root.room, root.active-camera, root.viewport, world)
             : Scene3D.project(root.yaw, root.pitch, root.distance, root.viewport, world)

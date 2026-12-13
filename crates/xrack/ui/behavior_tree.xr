@@ -32,13 +32,13 @@ export component GameBehaviorTree inherits Rectangle {
 
     pure callback condition(key: string) -> bool => { false }
     pure callback action-status(node: string, action: string) -> BehaviorStatus => { BehaviorStatus::Running }
-    callback decision-changed(previous: BehaviorDecision, next: BehaviorDecision);
+    signal decision-changed(previous: BehaviorDecision, next: BehaviorDecision);
 
-    pure function composite(kind: BehaviorNodeKind) -> bool {
+    public pure function composite(kind: BehaviorNodeKind) -> bool {
         kind == BehaviorNodeKind::Selector || kind == BehaviorNodeKind::Sequence || kind == BehaviorNodeKind::Inverter
     }
 
-    pure function argument-present(kind: BehaviorNodeKind) -> bool {
+    public pure function argument-present(kind: BehaviorNodeKind) -> bool {
         match kind {
             Condition(key) => key != "",
             Action(key) => key != "",
@@ -46,7 +46,7 @@ export component GameBehaviorTree inherits Rectangle {
         }
     }
 
-    pure function check(node: BehaviorNode, index: int, composite: bool, children: bool) -> BehaviorIssue {
+    public pure function check(node: BehaviorNode, index: int, composite: bool, children: bool) -> BehaviorIssue {
         if (index == 0 && node.depth != 0) || (index > 0 && node.depth == 0) {
             BehaviorIssue::InvalidRoot
         } else if node.depth < 0 || node.depth > Model.count(root.parents) {
@@ -60,7 +60,7 @@ export component GameBehaviorTree inherits Rectangle {
         } else { BehaviorIssue::Valid }
     }
 
-    callback compile-node(node: BehaviorNode, index: int, count: int) => {
+    public function compile-node(node: BehaviorNode, index: int, count: int) {
         let next = Model.at(root.nodes, index + 1, root.missing-node);
         let composite = root.composite(node.kind);
         let children = index + 1 < count && next.depth > node.depth;
@@ -78,7 +78,7 @@ export component GameBehaviorTree inherits Rectangle {
         }
     }
 
-    callback configure() -> bool => {
+    public function configure() -> bool {
         if !root.evaluating {
             let count = Model.count(root.nodes);
             root.issue = count > 0 ? BehaviorIssue::Valid : BehaviorIssue::Empty;
@@ -102,7 +102,7 @@ export component GameBehaviorTree inherits Rectangle {
         !root.evaluating && root.issue == BehaviorIssue::Valid
     }
 
-    pure function leaf(node: BehaviorNode) -> BehaviorDecision {
+    public pure function leaf(node: BehaviorNode) -> BehaviorDecision {
         match node.kind {
             Condition(key) => BehaviorDecision {
                 status: root.condition(key) ? BehaviorStatus::Success : BehaviorStatus::Failure,
@@ -117,7 +117,7 @@ export component GameBehaviorTree inherits Rectangle {
         }
     }
 
-    callback visit() => {
+    public function visit() {
         let node = Model.at(root.plan, root.cursor, root.missing-plan);
         let kind = node.definition.kind;
         if root.composite(kind) {
@@ -132,7 +132,7 @@ export component GameBehaviorTree inherits Rectangle {
         }
     }
 
-    pure function inverted(status: BehaviorStatus) -> BehaviorStatus {
+    public pure function inverted(status: BehaviorStatus) -> BehaviorStatus {
         match status {
             Failure => BehaviorStatus::Success,
             Success => BehaviorStatus::Failure,
@@ -140,7 +140,7 @@ export component GameBehaviorTree inherits Rectangle {
         }
     }
 
-    callback unwind() => {
+    public function unwind() {
         let top = Model.count(root.stack) - 1;
         if top < 0 { root.ended = true; }
         else {
@@ -157,7 +157,7 @@ export component GameBehaviorTree inherits Rectangle {
         }
     }
 
-    callback evaluate() -> BehaviorDecision => {
+    public function evaluate() -> BehaviorDecision {
         if root.ready && !root.evaluating {
             root.evaluating = true;
             root.stack = [];
@@ -176,7 +176,7 @@ export component GameBehaviorTree inherits Rectangle {
             let previous = root.decision;
             if previous.status != next.status || previous.node != next.node || previous.action != next.action {
                 root.decision = next;
-                root.decision-changed(previous, next);
+                root.decision-changed.emit(previous, next);
             }
             root.evaluating = false;
         }

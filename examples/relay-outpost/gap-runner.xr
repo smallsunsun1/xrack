@@ -37,13 +37,13 @@ export component GapRunner inherits Window {
         }
     }
 
-    callback reset(drop: bool) => {
+    public function reset(drop: bool) {
         root.pad-driving = false;
         controls.consume();
         root.place-player(drop);
     }
 
-    callback place-player(drop: bool) => {
+    public function place-player(drop: bool) {
         if root.body == 0 {
             Physics3D.add-box(root.world, root.start-dock, root.dock-size, 0, 0.5, 0);
             Physics3D.add-box(root.world, root.end-dock, root.dock-size, 0, 0.5, 0);
@@ -55,13 +55,13 @@ export component GapRunner inherits Window {
         root.message = drop ? "Falling. Press Jump before the landing." : "Run right and jump across the gap.";
     }
 
-    callback run() => {
+    public function run() {
         if root.body == 0 { root.reset(false); }
         root.pad-driving = false;
         Physics3D.set-character-movement(root.world, root.body, Vector3D.new(3.35, 0, 0));
     }
 
-    callback jump() -> bool => {
+    public function jump() -> bool {
         let before = root.jumps;
         let accepted = Physics3D.request-character-jump(root.world, root.body, 4.7,
             root.buffer-enabled ? root.buffer-seconds : 0, root.coyote-seconds);
@@ -69,7 +69,7 @@ export component GapRunner inherits Window {
         accepted
     }
 
-    callback advance() => {
+    public function advance() {
         if root.body > 0 {
             let before = root.jumps;
             let input = controls.consume();

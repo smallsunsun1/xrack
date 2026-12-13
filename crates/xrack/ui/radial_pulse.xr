@@ -21,9 +21,9 @@ export component PhysicsRadialPulse inherits Rectangle {
 
     visible: false;
 
-    callback reached(hit: RadialPulseHit);
+    signal reached(hit: RadialPulseHit);
 
-    pure function strength(pulse: RadialPulseSpec, distance: float) -> float {
+    public pure function strength(pulse: RadialPulseSpec, distance: float) -> float {
         let linear = distance <= pulse.full-radius ? 1 : Math.clamp(
             (pulse.radius - distance) / (pulse.radius - pulse.full-radius), 0, 1);
         match pulse.falloff {
@@ -33,14 +33,14 @@ export component PhysicsRadialPulse inherits Rectangle {
         }
     }
 
-    pure function exposed(world: physicsworld3d, pulse: RadialPulseSpec, body: int,
+    public pure function exposed(world: physicsworld3d, pulse: RadialPulseSpec, body: int,
         offset: vector3d, distance: float) -> bool {
         let hit = distance > 0 && pulse.cover-mask != 0 ? Physics3D.ray-cast(world, pulse.center, offset, distance,
             pulse.cover-mask, pulse.source-body, false) : root.no-hit;
         hit.body == 0 || hit.body == body
     }
 
-    callback collect(world: physicsworld3d, pulse: RadialPulseSpec, body: int) => {
+    public function collect(world: physicsworld3d, pulse: RadialPulseSpec, body: int) {
         let position = Physics3D.position(world, body);
         let offset = Vector3D.new(position.x - pulse.center.x, position.y - pulse.center.y, position.z - pulse.center.z);
         let distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
@@ -56,7 +56,7 @@ export component PhysicsRadialPulse inherits Rectangle {
         }
     }
 
-    callback emit(pulse: RadialPulseSpec) -> bool => {
+    public function emit(pulse: RadialPulseSpec) -> bool {
         let diameter = pulse.radius * 2;
         let valid = !root.delivering && Math.is-finite(diameter) && pulse.radius > 0
             && Math.is-finite(pulse.full-radius) && pulse.full-radius >= 0 && pulse.full-radius <= pulse.radius
@@ -76,7 +76,7 @@ export component PhysicsRadialPulse inherits Rectangle {
             }
             root.hits = root.staged;
             root.staged = [];
-            for hit in root.hits { root.reached(hit); }
+            for hit in root.hits { root.reached.emit(hit); }
             root.delivering = false;
         }
         valid

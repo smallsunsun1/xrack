@@ -24,8 +24,17 @@ impl<'a> Scope<'a> {
                 span,
                 message: format!("unknown callback `{reference}`"),
             })?;
+        if callback.private && self.is_external_access(current, owner) {
+            return fail(span, format!("function `{reference}` is private"));
+        }
         if let Some(declaration) = self.owners[owner].callbacks.get(name) {
             self.member_reference(span, reference, owner, declaration.span, name);
+        }
+        if callback.signal {
+            return fail(
+                span,
+                format!("use root.{name}.emit(...) inside the declaring component"),
+            );
         }
         if !callback.pure && !self.effects_allowed {
             return fail(

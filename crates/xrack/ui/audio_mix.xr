@@ -34,34 +34,34 @@ export component GameAudioMix inherits Rectangle {
 
     visible: false;
 
-    pure function volume(value: float, fallback: float) -> float {
+    public pure function volume(value: float, fallback: float) -> float {
         Math.is-finite(value) ? Math.clamp(value, 0, 1) : fallback
     }
 
-    pure function seconds(value: float) -> float {
+    public pure function seconds(value: float) -> float {
         Math.is-finite(value) ? Math.max(0, value) : 0
     }
 
-    pure function bus(id: string) -> AudioBus {
+    public pure function bus(id: string) -> AudioBus {
         Model.at(root.buses, Model.index-of(root.buses, "id", id), root.missing-bus)
     }
 
-    pure function duck-gain(bus: string) -> float {
+    public pure function duck-gain(bus: string) -> float {
         let level = Model.at(root.levels, Model.index-of(root.levels, "id", bus), root.dry);
         level.gain
     }
 
-    pure function gain(id: string) -> float {
+    public pure function gain(id: string) -> float {
         let bus = root.bus(id);
         root.muted || bus.id == "" || bus.muted ? 0
             : root.volume(root.master-volume, 1) * root.volume(bus.volume, 1) * root.duck-gain(id)
     }
 
-    pure function key(id: string, bus: string) -> string {
+    public pure function key(id: string, bus: string) -> string {
         Strings.replace-all(Strings.replace-all(id, "%", "%25"), ":", "%3A") + ":" + bus
     }
 
-    pure function evolve(before: DuckEnvelope, goal: float, duration: float, release: float, delta: float) -> DuckEnvelope {
+    public pure function evolve(before: DuckEnvelope, goal: float, duration: float, release: float, delta: float) -> DuckEnvelope {
         let changed = before.goal != goal || before.duration != duration;
         let start = changed ? before.gain : before.start;
         let elapsed = changed ? 0 : before.elapsed;
@@ -72,7 +72,7 @@ export component GameAudioMix inherits Rectangle {
             elapsed: elapsed-next, gain: gain, ..before }
     }
 
-    callback accept(envelope: DuckEnvelope) => {
+    public function accept(envelope: DuckEnvelope) {
         if envelope.gain != 1 || envelope.goal != 1 {
             Model.append(root.staged, envelope);
             root.next-transitioning = root.next-transitioning || envelope.gain != envelope.goal;
@@ -86,7 +86,7 @@ export component GameAudioMix inherits Rectangle {
         }
     }
 
-    callback advance(delta: float) => {
+    public function advance(delta: float) {
         if delta >= 0 && Math.is-finite(delta) {
             root.next-transitioning = false;
             root.staged = [];

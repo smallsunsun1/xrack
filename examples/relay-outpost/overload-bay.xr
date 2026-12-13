@@ -32,14 +32,14 @@ export component OverloadBay inherits Window {
 
     flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 520px); steps-per-second: 120; }
 
-    pure function body(id: string, kind: string, center: point3d, size: vector3d) -> BayBody {
+    public pure function body(id: string, kind: string, center: point3d, size: vector3d) -> BayBody {
         BayBody {
             id: id, body-kind: kind, position: center, rotation: Vector3D.new(0, 0, 0), mass: 1,
             shapes: [BayShape { shape: "box", position: Point3D.new(0, 0, 0), size: size }],
         }
     }
 
-    callback sync-rig() => {
+    public function sync-rig() {
         root.synced = Physics3D.sync-scene(root.world, [
             root.body("mount", "fixed", root.mount, Vector3D.new(0.28, 0.28, 0.5)),
             root.body("panel", "dynamic", root.panel-start, Vector3D.new(1.45, 0.28, 0.72)),
@@ -60,7 +60,7 @@ export component OverloadBay inherits Window {
         }
     }
 
-    callback start() => {
+    public function start() {
         flat.clear();
         Physics3D.clear(root.world);
         root.flat-broken = false;
@@ -81,14 +81,14 @@ export component OverloadBay inherits Window {
         root.ready = armed && root.synced && root.depth-joint > 0;
     }
 
-    callback push(force: float) => {
+    public function push(force: float) {
         if root.ready && Math.is-finite(force) && force >= 0 {
             if !root.flat-broken { flat.force(root.flat-panel, Vector2D.new(force * 100px, 0px)); }
             if !root.depth-broken { Physics3D.apply-force(root.world, root.panel, Vector3D.new(force, 0, 0)); }
         }
     }
 
-    callback step(count: int) => {
+    public function step(count: int) {
         if root.ready {
             for _ in Math.clamp(count, 0, 480) {
                 flat.step();

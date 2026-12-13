@@ -156,7 +156,7 @@ fn statements(
                     conditional,
                 });
             }
-            Statement::Invoke(call) => {
+            Statement::Emit { signal: call } | Statement::Invoke(call) => {
                 for arg in &call.args {
                     expression(arg, conditional, path, accesses);
                 }

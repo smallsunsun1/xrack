@@ -11,7 +11,7 @@ export component SplitScreenProbe inherits Window {
     out property <int> first-clicks: 0;
     out property <int> second-clicks: 0;
 
-    callback step(seconds: float) -> bool => { screen.advance(seconds) }
+    public function step(seconds: float) -> bool { screen.advance(seconds) }
 
     screen := GameSplitScreen {
         x: 10px; y: 10px; width: 200px; height: 100px;

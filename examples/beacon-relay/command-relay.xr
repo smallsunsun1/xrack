@@ -47,7 +47,7 @@ export component CommandRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    callback reset() => {
+    public function reset() {
         root.configured = commands.configure();
         root.ready = false;
         root.dashes = 0;
@@ -61,14 +61,14 @@ export component CommandRelay inherits Window {
         root.guard-count = keys.action-press-count("guard");
     }
 
-    callback tap(mask: int) => {
+    public function tap(mask: int) {
         if !root.configured { root.reset(); }
         inputs.submit(GameInputSource { id: "panel", dead-zone: 0,
             input: GameInputFrame { pressed: mask, released: mask, held: 0, movement: Vector3D.new(0, 0, 0),
                 look: Vector3D.new(0, 0, 0) } });
     }
 
-    callback advance() => {
+    public function advance() {
         if !root.configured { root.reset(); }
         let dash = keys.action-press-count("dash");
         let pulse = keys.action-press-count("pulse");

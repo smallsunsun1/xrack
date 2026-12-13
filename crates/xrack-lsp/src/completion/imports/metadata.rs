@@ -22,6 +22,15 @@ pub(super) fn scene_metadata(
         return None;
     }
     let path = workspace.entry.parent()?.join(relative);
+    const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+    if matches_asset_extension(relative, &["gltf"])
+        && let Some((_, text)) = workspace.open.get(&super::normalize(&path))
+    {
+        if text.len() > MAX_JSON_BYTES {
+            return None;
+        }
+        return serde_json::from_str(text).ok();
+    }
     let metadata = fs::metadata(&path).ok()?;
     if !metadata.is_file() {
         return None;
@@ -33,7 +42,6 @@ pub(super) fn scene_metadata(
     file.read_exact(header).ok()?;
     let json = xrack_parser::gltf_metadata::json_range(header, size)?;
     // Large GLBs can still have a small JSON chunk. The editor only reads that chunk.
-    const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
     if json.len() > MAX_JSON_BYTES {
         return None;
     }

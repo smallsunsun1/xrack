@@ -31,28 +31,28 @@ export component Grapple3D inherits Rectangle {
     visible: false;
 
     pure callback accepts-anchor(body: int) -> bool => { true }
-    callback attached(body: int);
-    callback detached(reason: GrappleEnd);
+    signal attached(body: int);
+    signal detached(reason: GrappleEnd);
 
-    pure function valid-range() -> bool {
+    public pure function valid-range() -> bool {
         Math.is-finite(root.min-length) && root.min-length > 0
             && Math.is-finite(root.max-length) && root.max-length >= root.min-length
     }
 
-    pure function distance(first: point3d, second: point3d) -> float {
+    public pure function distance(first: point3d, second: point3d) -> float {
         Math.hypot(Math.hypot(second.x - first.x, second.y - first.y), second.z - first.z)
     }
 
-    callback finish(reason: GrappleEnd) => {
+    public function finish(reason: GrappleEnd) {
         let previous = root.session;
         if previous.joint > 0 {
             root.session = root.idle;
             Physics3D.remove-joint(previous.world, previous.joint);
-            root.detached(reason);
+            root.detached.emit(reason);
         }
     }
 
-    callback reconcile() => {
+    public function reconcile() {
         if root.session.joint > 0 && !root.active {
             let reason = Physics3D.joint-broken(root.session.world, root.session.joint) ? GrappleEnd::Broken
                 : !root.enabled ? GrappleEnd::Disabled : GrappleEnd::Lost;
@@ -60,7 +60,7 @@ export component Grapple3D inherits Rectangle {
         }
     }
 
-    callback attach(anchor: int, point: point3d) -> bool => {
+    public function attach(anchor: int, point: point3d) -> bool {
         root.reconcile();
         let span = root.distance(root.origin, point);
         let can-attach = root.session.joint == 0 && root.enabled && root.valid-range()
@@ -78,12 +78,12 @@ export component Grapple3D inherits Rectangle {
             root.session = GrappleSession {
                 world: root.world, body: root.body, anchor: anchor, joint: joint, length: length, reeled-step: -1,
             };
-            root.attached(anchor);
+            root.attached.emit(anchor);
         } else if joint > 0 { Physics3D.remove-joint(root.world, joint); }
         accepted
     }
 
-    callback fire(direction: vector3d) -> bool => {
+    public function fire(direction: vector3d) -> bool {
         root.reconcile();
         let can-fire = root.session.joint == 0 && root.enabled && root.valid-range() && root.body > 0;
         let hit = can-fire ? Physics3D.ray-cast(root.world, root.origin, direction, root.max-length,
@@ -93,7 +93,7 @@ export component Grapple3D inherits Rectangle {
 
     private property <physicshit3d> no-hit;
 
-    callback prepare(axis: float, seconds: float) -> bool => {
+    public function prepare(axis: float, seconds: float) -> bool {
         root.reconcile();
         let frame = Physics3D.step-count(root.world);
         if root.active && root.session.reeled-step != frame && root.valid-range()
@@ -109,7 +109,7 @@ export component Grapple3D inherits Rectangle {
         root.active
     }
 
-    callback release() -> bool => {
+    public function release() -> bool {
         let held = root.session.joint > 0;
         if held { root.finish(GrappleEnd::Released); }
         held
@@ -136,8 +136,8 @@ export component Grapple2D inherits Rectangle {
     visible: false;
 
     pure callback accepts-anchor(body: int) -> bool => { true }
-    callback attached(body: int);
-    callback detached(reason: GrappleEnd);
+    signal attached(body: int);
+    signal detached(reason: GrappleEnd);
 
     rope := Grapple3D {
         world <- root.world; body <- root.body;
@@ -148,17 +148,17 @@ export component Grapple2D inherits Rectangle {
         group-mask <- root.group-mask;
         enabled <- root.enabled;
         accepts-anchor(body) => { root.accepts-anchor(body) }
-        attached(body) => { root.attached(body); }
-        detached(reason) => { root.detached(reason); }
+        attached(body) => { root.attached.emit(body); }
+        detached(reason) => { root.detached.emit(reason); }
     }
 
-    pure function planar(point: point3d) -> point2d { Point2D.new(point.x * 100px, point.y * 100px) }
-    callback attach(anchor: int, point: point2d) -> bool => {
+    public pure function planar(point: point3d) -> point2d { Point2D.new(point.x * 100px, point.y * 100px) }
+    public function attach(anchor: int, point: point2d) -> bool {
         rope.attach(anchor, Point3D.new(point.x / 100px, point.y / 100px, 0))
     }
-    callback fire(direction: vector2d) -> bool => {
+    public function fire(direction: vector2d) -> bool {
         rope.fire(Vector3D.new(direction.x / 1px, direction.y / 1px, 0))
     }
-    callback prepare(axis: float, seconds: float) -> bool => { rope.prepare(axis, seconds) }
-    callback release() -> bool => { rope.release() }
+    public function prepare(axis: float, seconds: float) -> bool { rope.prepare(axis, seconds) }
+    public function release() -> bool { rope.release() }
 }

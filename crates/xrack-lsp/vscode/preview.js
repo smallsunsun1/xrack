@@ -2897,4 +2897,4 @@ function registerPreview(context, sceneObjectSource) {
     return openPreview;
 }
 
-module.exports = { compilerFor, findCheckout, presentNativeDialog, registerPreview, stagePreview };
+module.exports = { compilerFor, findCheckout, interpreterFor, presentNativeDialog, registerPreview, stagePreview };

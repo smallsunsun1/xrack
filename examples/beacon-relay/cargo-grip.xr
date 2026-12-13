@@ -34,7 +34,7 @@ export component CargoGrip inherits Window {
     planar := PhysicsGrab2D { world <- flat.physics-world; max-reach: 600px; }
     spatial := PhysicsGrab3D { world <- root.simulation; max-reach: 6; }
 
-    callback prepare() => {
+    public function prepare() {
         planar.release(planar.ticket);
         spatial.release(spatial.ticket);
         flat.clear();
@@ -44,14 +44,14 @@ export component CargoGrip inherits Window {
         root.result = "Cargo ready on both sides.";
     }
 
-    callback replace-spatial-world() => {
+    public function replace-spatial-world() {
         root.simulation = Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
         Physics3D.add-box(root.simulation, Point3D.new(0, 0.39, 0), Vector3D.new(0.66, 0.78, 1.64), 0, 0.4, 0);
         root.spatial-body = Physics3D.add-box(root.simulation, Point3D.new(-2.1, 0.32, 0), Vector3D.new(0.62, 0.64, 0.62), 1.5, 0.4, 0);
         Physics3D.set-axis-locks(root.simulation, root.spatial-body, 2, 5);
     }
 
-    callback grab(x-offset: float, lateral-offset: float) -> bool => {
+    public function grab(x-offset: float, lateral-offset: float) -> bool {
         let flat-handle = planar.grab(root.flat-body,
             Point2D.new(root.flat-position.x + x-offset * 100px, root.flat-position.y + lateral-offset * 100px));
         let space-handle = flat-handle > 0 ? spatial.grab(root.spatial-body,
@@ -65,11 +65,11 @@ export component CargoGrip inherits Window {
         accepted
     }
 
-    callback aim(x: float, z: float) => {
+    public function aim(x: float, z: float) {
         if root.gripping { root.target = Point2D.new(x * 100px, z * 100px); }
     }
 
-    callback release(flat-ticket: int, space-ticket: int) -> bool => {
+    public function release(flat-ticket: int, space-ticket: int) -> bool {
         let accepted = root.gripping && flat-ticket == planar.ticket && space-ticket == spatial.ticket;
         if accepted {
             planar.release(flat-ticket);
@@ -79,14 +79,14 @@ export component CargoGrip inherits Window {
         accepted
     }
 
-    pure function status(result: PhysicsGrabResult) -> string {
+    public pure function status(result: PhysicsGrabResult) -> string {
         match result {
             Driven => "Pulling", AlreadyDriven => "Already driven", Stale => "Stale grip",
             Invalid => "Invalid pull", Lost => "Cargo no longer in this world", OutOfReach => "Grip broke out of reach",
         }
     }
 
-    callback tick() => {
+    public function tick() {
         if root.gripping {
             let planar-result = planar.advance(planar.ticket, root.target, 1.0 / 60);
             let spatial-result = spatial.advance(spatial.ticket,

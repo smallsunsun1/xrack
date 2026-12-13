@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Create a standalone Xcode app consuming a versioned or staged Swift package."""
 
+from __future__ import annotations
+
 import argparse
 import json
 from pathlib import Path

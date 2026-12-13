@@ -32,17 +32,33 @@ internal data class XRackEditorState(
     val action: Int get() = when {
         returnKey == 1 -> EditorInfo.IME_ACTION_NEXT
         returnKey == 2 -> EditorInfo.IME_ACTION_DONE
+        returnKey == 3 -> EditorInfo.IME_ACTION_GO
+        returnKey == 4 -> EditorInfo.IME_ACTION_SEND
+        returnKey == 5 -> EditorInfo.IME_ACTION_SEARCH
+        returnKey == 6 -> EditorInfo.IME_ACTION_PREVIOUS
         keyboard == 4 -> EditorInfo.IME_ACTION_SEARCH
         multiline -> EditorInfo.IME_ACTION_NONE
         else -> EditorInfo.IME_ACTION_DONE
     }
 
     val imeOptions: Int get() {
-        var options = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        var options = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         if (sensitive) options = options or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         if (fieldNavigation and 1 != 0) options = options or EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS
         if (fieldNavigation and 2 != 0) options = options or EditorInfo.IME_FLAG_NAVIGATE_NEXT
         return options
+    }
+}
+
+// The advertised primary key is a submit even when keyboard-navigation is off.
+// Independent IME arrows must not activate a different primary action (e.g. Send).
+internal fun xrackEditorAction(requested: Int, options: Int): Int? {
+    val primary = options and EditorInfo.IME_MASK_ACTION
+    return when (requested) {
+        primary, EditorInfo.IME_ACTION_UNSPECIFIED, EditorInfo.IME_ACTION_DONE -> 0
+        EditorInfo.IME_ACTION_PREVIOUS -> if (options and EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS != 0) 1 else null
+        EditorInfo.IME_ACTION_NEXT -> if (options and EditorInfo.IME_FLAG_NAVIGATE_NEXT != 0) 2 else null
+        else -> null
     }
 }
 
@@ -243,13 +259,7 @@ internal class XRackEmbeddedEditor(
         override fun performEditorAction(actionCode: Int): Boolean {
             if (!valid()) return false
             val current = state ?: return false
-            val advertisedAction = (advertisedOptions ?: current.imeOptions) and EditorInfo.IME_MASK_ACTION
-            val action = when (actionCode) {
-                EditorInfo.IME_ACTION_PREVIOUS -> 1
-                EditorInfo.IME_ACTION_NEXT -> if (advertisedAction == EditorInfo.IME_ACTION_NEXT) 0 else 2
-                EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_UNSPECIFIED -> 0
-                else -> return false
-            }
+            val action = xrackEditorAction(actionCode, advertisedOptions ?: current.imeOptions) ?: return false
             if (markedStart >= 0 && !finishComposingText()) return false
             if (state?.session != current.session) return false
             val (accepted, next) = editorAction(current.session, action)

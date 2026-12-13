@@ -25,23 +25,23 @@ export component GridRouteMotion inherits Rectangle {
     visible: false;
 
     pure callback can-enter(from: int, to: int) -> bool => { true }
-    callback entered(from: int, to: int);
-    callback ended(outcome: GridRouteEnd);
+    signal entered(from: int, to: int);
+    signal ended(outcome: GridRouteEnd);
 
-    pure function adjacent(from: int, to: int, columns: int) -> bool {
+    public pure function adjacent(from: int, to: int, columns: int) -> bool {
         let valid = from >= 0 && to >= 0 && columns > 0;
         let dx = valid ? Math.abs(from % columns - to % columns) : 0;
         let dy = valid ? Math.abs(from / columns - to / columns) : 0;
         (dx == 1 && dy == 0) || (dx == 0 && dy == 1)
     }
 
-    callback place(cell: int) -> bool => {
+    public function place(cell: int) -> bool {
         let accepted = !root.delivering && !root.moving && cell >= 0;
         if accepted { root.current = cell; }
         accepted
     }
 
-    callback follow(path: [int], columns: int) -> bool => {
+    public function follow(path: [int], columns: int) -> bool {
         let accepted = !root.delivering && !root.moving && columns > 0 && root.cell >= 0
             && root.ticks-per-cell > 0 && Model.count(path) >= 2 && Model.at(path, 0, -1) == root.cell;
         if accepted {
@@ -65,7 +65,7 @@ export component GridRouteMotion inherits Rectangle {
         accepted && root.valid
     }
 
-    callback step() -> bool => {
+    public function step() -> bool {
         let accepted = root.moving && !root.delivering;
         if accepted {
             root.delivering = true;
@@ -74,7 +74,7 @@ export component GridRouteMotion inherits Rectangle {
             if !root.can-enter(from, to) {
                 root.moving = false;
                 root.cells = [];
-                root.ended(GridRouteEnd::Blocked(from, to));
+                root.ended.emit(GridRouteEnd::Blocked(from, to));
             } else {
                 root.tick += 1;
                 if root.tick == root.duration {
@@ -82,10 +82,10 @@ export component GridRouteMotion inherits Rectangle {
                     root.next += 1;
                     root.tick = 0;
                     root.moving = root.next < Model.count(root.cells);
-                    root.entered(from, to);
+                    root.entered.emit(from, to);
                     if !root.moving {
                         root.cells = [];
-                        root.ended(GridRouteEnd::Arrived(to));
+                        root.ended.emit(GridRouteEnd::Arrived(to));
                     }
                 }
             }
@@ -94,13 +94,13 @@ export component GridRouteMotion inherits Rectangle {
         accepted
     }
 
-    callback cancel() -> bool => {
+    public function cancel() -> bool {
         let accepted = root.moving && !root.delivering;
         if accepted {
             root.delivering = true;
             root.moving = false;
             root.cells = [];
-            root.ended(GridRouteEnd::Cancelled(root.current));
+            root.ended.emit(GridRouteEnd::Cancelled(root.current));
             root.delivering = false;
         }
         accepted

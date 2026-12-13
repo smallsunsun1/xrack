@@ -847,12 +847,36 @@ fn an_ordinary_match_saves_mid_wave_and_swaps_only_after_a_valid_restore() -> Te
 
     let mut next = GridDefense::new();
     next.set_automatic(false);
+    let restored_ticks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _aot_listener = next
+        .checkpoint_restored()
+        .connect_weak(std::rc::Rc::downgrade(&restored_ticks), |ticks, tick| {
+            ticks.borrow_mut().push(*tick)
+        });
     let mut aot = UiDriver::headless(next, viewport);
     let instance = interpreted(
         include_str!("grid-defense.xr"),
         "grid-defense.xr",
         "GridDefense",
     )?;
+    let live_ticks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = live_ticks.clone();
+    let _live_listener = instance.connect("checkpoint-restored", move |args| {
+        let [Value::Int(tick)] = args else {
+            panic!("invalid restore payload")
+        };
+        record.borrow_mut().push(*tick);
+    })?;
+    assert!(
+        instance
+            .on("restore-session", std::rc::Rc::new(|_| Ok(None)))
+            .is_err()
+    );
+    assert!(
+        instance
+            .invoke("checkpoint-restored", &[15_i64.into()])
+            .is_err()
+    );
     instance.set("automatic", false.into())?;
     let mut live = UiDriver::headless(instance, viewport);
     aot.update(|app| assert!(app.invoke_build(10)));
@@ -902,6 +926,9 @@ fn an_ordinary_match_saves_mid_wave_and_swaps_only_after_a_valid_restore() -> Te
         check_game(aot.component(), live.component())?;
     }
 
+    // Neither rejecting a checkpoint nor cancelling its replay publishes a restore.
+    assert!(restored_ticks.borrow().is_empty());
+    assert!(live_ticks.borrow().is_empty());
     aot.update(|app| {
         app.on_read_checkpoint(move || checkpoint_storage::read_text(&path).unwrap());
         assert!(app.invoke_continue_slot());
@@ -927,6 +954,8 @@ fn an_ordinary_match_saves_mid_wave_and_swaps_only_after_a_valid_restore() -> Te
     }
     assert!(!aot.component().get_restoring());
     assert!(!aot.component().get_automatic());
+    assert_eq!(*restored_ticks.borrow(), [15]);
+    assert_eq!(*live_ticks.borrow(), [15]);
     assert!(aot.component().get_running());
     assert_eq!(aot.component().get_first_position(), position);
     assert_eq!(

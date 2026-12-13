@@ -27,15 +27,15 @@ export component AnimationPlayerDemo inherits Window {
     property <string> model-source <- root.use-loaded-asset ? "" : root.built-in-mesh;
     property <meshasset3d> model-asset <- root.use-loaded-asset ? importer.asset : root.no-asset;
 
-    callback play(name: string) -> bool => { player.play(name) }
-    callback pause() => { player.pause(); }
-    callback resume() => { player.resume(); }
-    callback seek(seconds: float) => { player.seek(seconds); }
-    callback stop() => { player.stop(); }
-    callback transition-to(name: string, seconds: float) -> bool => {
+    public function play(name: string) -> bool { player.play(name) }
+    public function pause() { player.pause(); }
+    public function resume() { player.resume(); }
+    public function seek(seconds: float) { player.seek(seconds); }
+    public function stop() { player.stop(); }
+    public function transition-to(name: string, seconds: float) -> bool {
         player.transition-to(name, seconds)
     }
-    callback advance(seconds: float) => { player.advance(seconds); }
+    public function advance(seconds: float) { player.advance(seconds); }
 
     importer := MeshLoader3D { source <- root.use-loaded-asset ? root.asset-path : ""; }
     player := AnimationPlayer3D {

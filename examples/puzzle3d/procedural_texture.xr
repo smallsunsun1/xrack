@@ -28,8 +28,7 @@ export component ProceduralTextureDemo inherits Window {
     out property <texturedata2d> current <- root.preset ? root.preset-data : root.image-data;
     out property <bool> valid <- root.current.valid;
     out property <int> pixel-width <- root.current.width;
-    callback set-byte(int, int);
-    set-byte(index, value) => { Model.set(root.pixels, index, value); }
+    public function set-byte(index: int, value: int) { Model.set(root.pixels, index, value); }
     property <[PixelInput]> inputs <- [PixelInput { data: root.current, filter: "nearest" }];
 
     SceneView3D {

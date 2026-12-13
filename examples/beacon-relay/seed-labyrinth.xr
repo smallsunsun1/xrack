@@ -41,8 +41,7 @@ export component SeedLabyrinth inherits Window {
         tile-width <- root.tile-size; tile-height <- root.tile-size;
     }
 
-    callback generate(seed: int, wide: int, high: int, passages: int) -> bool;
-    generate(seed, wide, high, passages) => {
+    public function generate(seed: int, wide: int, high: int, passages: int) -> bool {
         let maze = generator.generate(MazeOptions { seed: seed, rooms-wide: wide, rooms-high: high, shortcuts: passages });
         let valid = maze.issue == MazeIssue::Valid;
         let applied = valid && yard.apply(TileStage { level: maze.level, markers: [
@@ -61,8 +60,7 @@ export component SeedLabyrinth inherits Window {
         applied
     }
 
-    callback navigate(destination: int) -> bool;
-    navigate(destination) => {
+    public function navigate(destination: int) -> bool {
         let path = Tiles2D.find-path(root.tiles, root.columns, root.player, destination, [1]);
         let accepted = Model.count(path) > 0;
         if accepted {
@@ -73,8 +71,7 @@ export component SeedLabyrinth inherits Window {
         accepted
     }
 
-    callback step();
-    step => {
+    public function step() {
         if root.walking {
             root.cursor += 1;
             root.player = Model.at(root.walk, root.cursor, root.player);
@@ -83,8 +80,7 @@ export component SeedLabyrinth inherits Window {
         }
     }
 
-    callback probe(cell: int);
-    probe(cell) => {
+    public function probe(cell: int) {
         if cell >= 0 && cell < Model.count(root.tiles) {
             let position = yard.world-center(cell);
             let hit = Physics3D.ray-cast(yard.world, Point3D.new(position.x, 1.0, position.z),

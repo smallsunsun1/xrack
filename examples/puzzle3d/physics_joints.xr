@@ -61,16 +61,16 @@ export component PhysicsJointsDemo inherits Window {
     out property <point3d> swing-position <- root.pendulum == 0 ? root.swing-start : Physics3D.position(root.world, root.pendulum);
     out property <point3d> tether-position <- root.tethered == 0 ? root.tether-start : Physics3D.position(root.world, root.tethered);
 
-    pure function body(id: string, shape: string, center: point3d, size: vector3d, mass: float, friction: float) -> RigBody {
+    public pure function body(id: string, shape: string, center: point3d, size: vector3d, mass: float, friction: float) -> RigBody {
         RigBody {
             id: id, body-kind: mass == 0 ? "fixed" : "dynamic", position: center,
             shapes: [RigShape { shape: shape, size: size }], mass: mass, friction: friction,
         }
     }
-    pure function sphere(id: string, center: point3d, diameter: float, mass: float, friction: float) -> RigBody {
+    public pure function sphere(id: string, center: point3d, diameter: float, mass: float, friction: float) -> RigBody {
         root.body(id, "sphere", center, Vector3D.new(diameter, diameter, diameter), mass, friction)
     }
-    pure function joint(id: string, kind: string, first: string, second: string,
+    public pure function joint(id: string, kind: string, first: string, second: string,
         a: point3d, b: point3d, rotation: vector3d, minimum: float, maximum: float) -> RigJoint {
         RigJoint {
             id: id, joint-kind: kind, first: first, second: second,
@@ -78,8 +78,7 @@ export component PhysicsJointsDemo inherits Window {
             min: minimum, max: maximum,
         }
     }
-    callback apply-rig(wide: bool, broken: bool);
-    apply-rig(wide, broken) => {
+    public function apply-rig(wide: bool, broken: bool) {
         let old-hinge = root.hinge;
         let old-rail = root.rail;
         root.accepted = Physics3D.sync-scene(root.world, [
@@ -116,32 +115,27 @@ export component PhysicsJointsDemo inherits Window {
             }
         }
     }
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         root.forward = true;
         root.apply-rig(false, false);
         root.ticks = 0;
     }
-    callback drive(forward: bool);
-    drive(forward) => {
+    public function drive(forward: bool) {
         root.forward = forward;
         Physics3D.set-joint-motor(root.world, root.hinge, forward ? 95 : -95, 80);
         Physics3D.set-joint-motor(root.world, root.rail, forward ? 2.3 : -2.3, 80);
     }
-    callback tighten();
-    tighten() => {
+    public function tighten() {
         Physics3D.set-joint-limits(root.world, root.hinge, -20, 25);
         Physics3D.set-joint-limits(root.world, root.rail, -0.5, 0.5);
     }
-    callback nudge();
-    nudge() => {
+    public function nudge() {
         if root.door == 0 { root.reset(); }
         Physics3D.apply-impulse(root.world, root.pendulum, Vector3D.new(1.5, 0, 0));
         Physics3D.apply-impulse(root.world, root.tethered, Vector3D.new(0, -1.5, 0));
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if root.door == 0 { root.reset(); }
         if Physics3D.step(root.world) { root.ticks += 1; }
     }
@@ -150,17 +144,17 @@ export component PhysicsJointsDemo inherits Window {
         triggered => { root.advance(); }
     }
 
-    pure function part(id: string, shape: string, center: point3d, scale: vector3d, angles: vector3d, tint: color) -> JointPart {
+    public pure function part(id: string, shape: string, center: point3d, scale: vector3d, angles: vector3d, tint: color) -> JointPart {
         JointPart {
             id: id, mesh: shape, x: center.x, y: center.y, z: center.z,
             scale-x: scale.x, scale-y: scale.y, scale-z: scale.z,
             yaw: angles.x, pitch: angles.y, roll: angles.z, color: tint,
         }
     }
-    pure function ball(id: string, center: point3d, radius: float, tint: color) -> JointPart {
+    public pure function ball(id: string, center: point3d, radius: float, tint: color) -> JointPart {
         root.part(id, "primitive:sphere", center, Vector3D.new(radius, radius, radius), root.zero-angle, tint)
     }
-    pure function line(id: string, top: point3d, bottom: point3d, tint: color) -> JointPart {
+    public pure function line(id: string, top: point3d, bottom: point3d, tint: color) -> JointPart {
         let dx = bottom.x - top.x;
         let dy = bottom.y - top.y;
         root.part(id, "primitive:box",

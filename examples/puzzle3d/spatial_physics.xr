@@ -11,8 +11,7 @@ export component SpatialPhysicsDemo inherits Window {
     out property <point3d> ball-world-position <- ball.world-position;
     out property <int> tether-handle <- Physics3D.joint-by-id(root.world, "tether");
 
-    callback advance();
-    advance => { Physics3D.advance(root.world, 0.16, 16); }
+    public function advance() { Physics3D.advance(root.world, 0.16, 16); }
 
     if root.show-view: view := SceneView3D {
         width: 360px; height: 224px;
@@ -87,13 +86,11 @@ export component RigidBodyDynamicsDemo inherits Window {
     out property <vector3d> velocity <- Physics3D.velocity(root.world, root.cart-handle);
     out property <vector3d> spin <- Physics3D.angular-velocity(root.world, root.cart-handle);
 
-    callback kick();
-    kick => {
+    public function kick() {
         Physics3D.set-linear-velocity(root.world, root.cart-handle, Vector3D.new(2, 0, 1));
         Physics3D.set-angular-velocity(root.world, root.cart-handle, Vector3D.new(0, 2, 1));
     }
-    callback advance();
-    advance => { Physics3D.advance(root.world, 0.1, 10); }
+    public function advance() { Physics3D.advance(root.world, 0.1, 10); }
 
     SceneView3D {
         width: 420px; height: 208px; physics-world: root.world;
@@ -170,12 +167,9 @@ export component RigidBodyMassModesDemo inherits Window {
         column-z: Vector3D.new(0, 0, 2),
     };
 
-    callback set-world-density(value: float);
-    set-world-density(value) => { Physics3D.set-default-density(root.world, value); }
-    callback kick();
-    kick => { Physics3D.apply-impulse(root.world, root.load-handle, Vector3D.new(1.2, 0, 0)); }
-    callback advance();
-    advance => { Physics3D.advance(root.world, 0.1, 10); }
+    public function set-world-density(value: float) { Physics3D.set-default-density(root.world, value); }
+    public function kick() { Physics3D.apply-impulse(root.world, root.load-handle, Vector3D.new(1.2, 0, 0)); }
+    public function advance() { Physics3D.advance(root.world, 0.1, 10); }
 
     SceneView3D {
         width: 460px; height: 212px; physics-world: root.world;
@@ -259,10 +253,8 @@ export component PhysicsBodySettingsDemo inherits Window {
         restitution: root.grippy ? 0.8 : 0.25,
     };
 
-    callback kick();
-    kick => { Physics3D.set-linear-velocity(root.world, root.payload-handle, Vector3D.new(2, 0, 0)); }
-    callback advance();
-    advance => { Physics3D.step(root.world); }
+    public function kick() { Physics3D.set-linear-velocity(root.world, root.payload-handle, Vector3D.new(2, 0, 0)); }
+    public function advance() { Physics3D.step(root.world); }
 
     SceneView3D {
         width: 482px; height: 208px; physics-world: root.world;
@@ -347,14 +339,11 @@ export component PhysicsReportsDemo inherits Window {
     out property <float> impulse: 0;
     out property <float> normal-y: 0;
 
-    callback reset-pose();
-    reset-pose => {
+    public function reset-pose() {
         Physics3D.reset-body(root.world, root.payload-handle, Point3D.new(0, 1.2, 0), Vector3D.new(0, 0, 0));
     }
-    callback step();
-    step => { Physics3D.step(root.world); }
-    callback fall();
-    fall => { Physics3D.advance(root.world, 0.64, 32); }
+    public function step() { Physics3D.step(root.world); }
+    public function fall() { Physics3D.advance(root.world, 0.64, 32); }
 
     SceneView3D {
         width: 482px; height: 216px; physics-world: root.world;

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "source": "main.xr",
+  "component": "MobileVideo",
+  "viewport": [390, 844],
+  "steps": [
+    { "type": "expect_in_view", "id": "url-input" },
+    { "type": "fill", "id": "url-input", "text": "https://example.org/video.mp4" },
+    { "type": "show_keyboard", "bounds": [0, 544, 390, 300] },
+    { "type": "expect_focus", "id": "url-input" },
+    { "type": "expect_in_view", "id": "url-input" },
+    { "type": "hide_keyboard" },
+    { "type": "click", "id": "local-live-button" },
+    { "type": "expect_property", "name": "source", "value": "http://127.0.0.1:8785/live.m3u8" }
+  ]
+}

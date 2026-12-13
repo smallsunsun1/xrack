@@ -5,22 +5,45 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
+load(":capabilities.bzl", "CAPABILITIES")
+
+exports_files(
+    ["app.rs", "capabilities.bzl", "permissions.xr"],
+    visibility = ["//tools:__pkg__"],
+)
 
 xr_ui_library(
     name = "permission_ui",
     src = "permissions.xr",
+    crate_name = "app_ui",
 )
 
 xr_mobile_application(
     name = "app",
     src = "app.rs",
     android_application_id = "dev.xrack.mobile_permissions",
-    android_manifest = "AndroidManifest.xml",
+    capabilities = CAPABILITIES,
     display_name = "XRack Permissions",
     ios_bundle_id = "dev.xrack.mobile-permissions",
-    ios_infoplists = ["Info.plist"],
     ios_options = {"bundle_name": "PermissionsDemo"},
     deps = [":permission_ui"],
+)
+
+py_test(
+    name = "package_test",
+    size = "small",
+    srcs = ["package_test.py"],
+    args = [
+        "--aapt2=$(rlocationpath @androidsdk//:aapt2)",
+        "--bundletool=$(rlocationpath @rules_android//tools/android:bundletool)",
+    ],
+    data = [
+        "@androidsdk//:aapt2",
+        "@rules_android//tools/android:bundletool",
+    ],
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    deps = ["@rules_python//python/runfiles"],
 )
 
 py_test(
@@ -38,7 +61,10 @@ py_test(
         "manual",
     ],
     target_compatible_with = ["@platforms//os:macos"],
-    deps = ["//examples/android:uiautomator"],
+    deps = [
+        "//bazel:mobile_driver",
+        "//examples/android:uiautomator",
+    ],
 )
 
 objc_library(
@@ -61,6 +87,7 @@ ios_ui_test(
     minimum_os_version = "18.2",
     runner = ":ios_permissions_runner",
     tags = [
+        "exclusive",
         "local",
         "manual",
     ],

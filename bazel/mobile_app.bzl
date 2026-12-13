@@ -2,17 +2,24 @@
 
 load("@rules_android//android:rules.bzl", "android_application", "android_binary")
 load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
+load("//bazel:mobile_capabilities.bzl", "ios_usage_fragment", "ios_usage_resources", "resolve_capabilities", _xml = "xml_escape")
+load("//bazel:xrack.bzl", "xr_ui_library")
 
 _ANDROID_ACTIVITY = Label("//crates/xrack-platform-winit/android:activity")
 _ANDROID_BUNDLE_CONFIG = Label("//crates/xrack-platform-winit/android:BundleConfig.pb.json")
 _ANDROID_MANIFEST = Label("//bazel:mobile/AndroidManifest.xml.in")
+_PACKAGE_CHECKER = Label("//examples/android:check_android_package")
+_BUNDLETOOL = Label("@rules_android//tools/android:bundletool")
 _IOS_INFO_PLIST = Label("//bazel:mobile/Info.plist.in")
 _IOS_SIM_KEYCHAIN = Label("//bazel:mobile/SimulatorKeychain.entitlements")
 _IOS_SCENE_PLIST = Label("//crates/xrack-platform-winit:ios/SceneInfo.plist")
 _IOS_START = Label("//crates/xrack-platform-winit:ios/start.c")
 _PLATFORM = Label("//crates/xrack-platform-winit:xrack_platform_winit")
+_MOBILE_PREVIEW = Label("//crates/xrack-preview:xrack_preview_mobile")
+_LIVE_BUNDLE = Label("//bazel:mobile_live_bundle")
 
 XRACK_IOS_LINKOPTS = [
     "-framework UIKit",
@@ -50,9 +57,6 @@ _expand_metadata = rule(
         "template": attr.label(allow_single_file = True, mandatory = True),
     },
 )
-
-def _xml(value):
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&apos;")
 
 def _manifest_values(options, application_id, library):
     values = dict(options.pop("manifest_values", {}))
@@ -144,8 +148,11 @@ def xr_mobile_application(
         android_locale_config = None,
         android_permissions = [],
         app_icon = None,
-        app_icon_background = None):
-    """Declare android_<name>, android_<name>_bundle and ios_<name>.
+        app_icon_background = None,
+        ios_development_region = None,
+        mobile_live = False,
+        capabilities = {}):
+    """Declare android_<name>, android_<name>_bundle, ios_<name> and ios_<name>_device_binary.
 
     The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
     manifest can use ${xrackNativeLibrary} for android.app.lib_name. The native-rule
@@ -156,17 +163,28 @@ def xr_mobile_application(
     For a generated Android manifest, android_locale_config names the locale
     configuration resource included in android_resources (for example "@xml/locales").
     Add permissions by name with android_permissions when using the generated manifest.
+    capabilities maps mobile services to usage descriptions or boolean opt-ins.
+    Localized descriptions must include a fallback in ios_development_region.
+    ios_development_region sets the generated Info.plist's fallback language (default en).
     app_icon accepts a PNG or SVG foreground. The solid background defaults to white.
+    Build android_<name>_universal_check with --config=android-universal to verify
+    both the packaged native libraries and their page alignment.
     A custom Android manifest must reference @mipmap/xrack_launcher. An explicit
     ios_options["app_icons"] takes precedence over the shared artwork on iOS.
     """
     android_target = "android_" + name
+    if mobile_live:
+        if android_manifest != None or not android_application_id.endswith(".live") or not ios_bundle_id.endswith(".live"):
+            fail("Mobile live builds require separate .live app IDs and a generated manifest")
+        deps = deps + [_MOBILE_PREVIEW]
     android_native = android_target + "_native"
     android_library = android_native.replace("-", "_").replace(".", "_")
     ios_target = "ios_" + name
     ios_core = ios_target + "_core"
     android_constraints = [Label("@platforms//os:android")] + target_compatible_with
     ios_constraints = [Label("@platforms//os:ios")] + target_compatible_with
+    if mobile_live:
+        ios_constraints = ios_constraints + [Label("@apple_support//constraints:simulator")]
     metadata = {
         "@XRACK_APP_NAME@": _xml(display_name),
         "@XRACK_BUILD_NUMBER@": str(build_number),
@@ -194,22 +212,24 @@ def xr_mobile_application(
     elif app_icon_background != None:
         fail("app_icon_background requires app_icon")
 
+    region = "en" if ios_development_region == None else ios_development_region.strip()
+    if not region:
+        fail("ios_development_region must be a nonempty language identifier")
+    services = resolve_capabilities(capabilities, region, android_permissions)
     if android_manifest == None:
         android_manifest = android_target + "_AndroidManifest.xml"
         locale_attribute = ""
         if android_locale_config:
             locale_attribute = " android:localeConfig=\"%s\"" % _xml(android_locale_config)
-        permissions = "".join([
-            "\n    <uses-permission android:name=\"%s\" />" % _xml(permission)
-            for permission in android_permissions
-        ])
         manifest_metadata = dict(metadata)
         manifest_metadata.update({
+            "@XRACK_DEBUGGABLE@": ' android:debuggable="true"' if mobile_live else "",
             "@XRACK_ICON@": ' android:icon="@mipmap/xrack_launcher"' if app_icon else "",
             "@XRACK_LOCALE_CONFIG@": locale_attribute,
             "@XRACK_PACKAGE@": _xml(android_application_id),
             "@XRACK_NATIVE_LIBRARY@": _xml(android_library),
-            "@XRACK_PERMISSIONS@": permissions,
+            "@XRACK_PERMISSIONS@": services.permissions,
+            "@XRACK_RECEIVERS@": services.receiver,
         })
         _expand_metadata(
             name = android_target + "_manifest",
@@ -219,20 +239,31 @@ def xr_mobile_application(
         )
     elif android_locale_config:
         fail("Set android:localeConfig in the supplied android_manifest")
-    elif android_permissions:
-        fail("Declare <uses-permission> in the supplied android_manifest")
+    elif services.permissions:
+        fail("Use the generated Android manifest for capabilities and android_permissions, or declare permissions in the custom manifest")
+    if services.localized:
+        apple["resources"] = apple.get("resources", []) + ios_usage_resources(ios_target, services.localized)
     if not ios_infoplists:
         info_plist = ios_target + "_Info.plist"
         _expand_metadata(
             name = ios_target + "_info_plist",
             out = info_plist,
             template = _IOS_INFO_PLIST,
-            substitutions = metadata,
+            substitutions = metadata | {
+                "@XRACK_DEVELOPMENT_REGION@": _xml(region),
+                "@XRACK_USAGE@": services.usage,
+            },
         )
         ios_infoplists = [info_plist]
+    elif ios_development_region != None:
+        fail("Set CFBundleDevelopmentRegion in the supplied ios_infoplists")
+    elif services.usage:
+        ios_infoplists = ios_infoplists + [ios_usage_fragment(ios_target, services.usage)]
 
     rust_shared_library(
         name = android_native,
+        crate_features = ["xrack-mobile-live"] if mobile_live else [],
+        rustc_flags = ["-Clink-arg=-lc++_static", "-Clink-arg=-lc++abi"] if mobile_live else [],
         crate_name = android_library,
         srcs = [src] + srcs,
         crate_root = src,
@@ -256,23 +287,39 @@ def xr_mobile_application(
         **apk
     )
 
-    bundle = dict(android_bundle_options)
-    bundle_values = _manifest_values(bundle, android_application_id, android_library)
-    bundle["bundle_config_file"] = bundle.get("bundle_config_file") or _ANDROID_BUNDLE_CONFIG
-    android_application(
-        name = android_target + "_bundle",
-        manifest = android_manifest,
-        manifest_values = bundle_values,
-        resource_files = android_resources,
-        tags = ["manual"],
-        target_compatible_with = android_constraints,
-        visibility = visibility,
-        deps = [":" + android_native, _ANDROID_ACTIVITY],
-        **bundle
-    )
+    if not mobile_live:
+        bundle = dict(android_bundle_options)
+        bundle_values = _manifest_values(bundle, android_application_id, android_library)
+        bundle["bundle_config_file"] = bundle.get("bundle_config_file") or _ANDROID_BUNDLE_CONFIG
+        android_application(
+            name = android_target + "_bundle",
+            manifest = android_manifest,
+            manifest_values = bundle_values,
+            resource_files = android_resources,
+            tags = ["manual"],
+            target_compatible_with = android_constraints,
+            visibility = visibility,
+            deps = [":" + android_native, _ANDROID_ACTIVITY],
+            **bundle
+        )
+        apk_file = ":" + android_target + ".apk"
+        bundle_file = ":" + android_target + "_bundle_unsigned.aab"
+        native.genrule(
+            name = android_target + "_universal_check",
+            srcs = [apk_file, bundle_file],
+            outs = [android_target + "_universal_check.txt"],
+            cmd = '"$(execpath %s)" --bundletool "$(execpath %s)" ' % (_PACKAGE_CHECKER, _BUNDLETOOL) +
+                  '--universal-runtime "lib%s.so" ' % android_library +
+                  '"$(execpath %s)" "$(execpath %s)" > "$@"' % (apk_file, bundle_file),
+            tags = ["manual"],
+            target_compatible_with = android_constraints,
+            tools = [_PACKAGE_CHECKER, _BUNDLETOOL],
+            visibility = visibility,
+        )
 
     rust_static_library(
         name = ios_core,
+        crate_features = ["xrack-mobile-live"] if mobile_live else [],
         srcs = [src] + srcs,
         crate_root = src,
         compile_data = compile_data,
@@ -288,6 +335,21 @@ def xr_mobile_application(
         deps = [":" + ios_core],
     )
 
+    if not mobile_live:
+        # Check the device entry point and its native dependencies without signing
+        # or attempting to install a simulator binary on a phone.
+        cc_binary(
+            name = ios_target + "_device_binary",
+            linkopts = apple.get("linkopts", []),
+            tags = ["manual"],
+            target_compatible_with = [
+                Label("@apple_support//constraints:device"),
+                Label("@platforms//cpu:arm64"),
+            ] + ios_constraints,
+            visibility = visibility,
+            deps = [":" + ios_target + "_start"],
+        )
+
     apple.setdefault("bundle_name", display_name)
     apple.setdefault("families", ["iphone", "ipad"])
     apple.setdefault("minimum_os_version", "18.2")
@@ -302,4 +364,37 @@ def xr_mobile_application(
         visibility = visibility,
         deps = [":" + ios_target + "_start"],
         **apple
+    )
+
+def xr_mobile_live_application(name, src, ui, android_application_id, ios_bundle_id, display_name, compiler = Label("//crates/xrack-compiler:xrackc"), sources = [], assets = [], ui_crate = "app_ui", deps = [], **options):
+    """A separately identified development host and a fast, UI-only bundle target."""
+    compiler = native.package_relative_label(compiler)
+    xr_ui_library(
+        name = name + "_ui",
+        src = ui,
+        compiler = compiler,
+        sources = sources,
+        assets = assets,
+        mobile_live = True,
+        crate_name = ui_crate,
+    )
+    native.genrule(
+        name = name + "_bundle",
+        outs = [name + "_bundle.tar"],
+        srcs = [ui] + sources + assets,
+        tools = [compiler, _LIVE_BUNDLE],
+        tags = ["manual"],
+        cmd = '"$(execpath %s)" --compiler "$(execpath %s)" --ui "$(location %s)" --out "$@"' % (_LIVE_BUNDLE, compiler, ui) +
+              "".join([' --source "$(location %s)"' % item for item in sources]) +
+              "".join([' --asset "$(location %s)"' % item for item in assets]),
+    )
+    xr_mobile_application(
+        name = name,
+        src = src,
+        display_name = display_name + " Live",
+        android_application_id = android_application_id + ".live",
+        ios_bundle_id = ios_bundle_id + ".live",
+        mobile_live = True,
+        deps = deps + [":" + name + "_ui"],
+        **options
     )

@@ -19,7 +19,7 @@ component ObjectivePlanner inherits Rectangle {
 
     visible: false;
 
-    callback compile(definitions: [ObjectiveDefinition]) -> [ObjectiveDefinition] => {
+    public function compile(definitions: [ObjectiveDefinition]) -> [ObjectiveDefinition] {
         root.staging = [];
         for objective in definitions {
             if objective.id != "" && objective.target > 0 && Model.index-of(root.staging, "id", objective.id) < 0 {
@@ -53,11 +53,11 @@ component ObjectivePlanner inherits Rectangle {
         graph
     }
 
-    pure function lookup(rows: [ObjectiveProgress], id: string) -> ObjectiveProgress {
+    private pure function lookup(rows: [ObjectiveProgress], id: string) -> ObjectiveProgress {
         Model.at(rows, Model.index-of(rows, "id", id), root.missing)
     }
 
-    pure function check(rows: [ObjectiveProgress], events: [ObjectiveEvent], event: ObjectiveEvent) -> ObjectiveResult {
+    public pure function check(rows: [ObjectiveProgress], events: [ObjectiveEvent], event: ObjectiveEvent) -> ObjectiveResult {
         let goal = root.lookup(rows, event.id);
         if goal.id == "" || event.key == "" || event.amount <= 0 { ObjectiveResult::Invalid }
         else if Model.index-of(events, "key", event.key) >= 0 { ObjectiveResult::Duplicate }
@@ -66,7 +66,7 @@ component ObjectivePlanner inherits Rectangle {
         else { ObjectiveResult::Recorded }
     }
 
-    callback rows(graph: [ObjectiveDefinition], before: [ObjectiveProgress], event: ObjectiveEvent) -> [ObjectiveProgress] => {
+    public function rows(graph: [ObjectiveDefinition], before: [ObjectiveProgress], event: ObjectiveEvent) -> [ObjectiveProgress] {
         root.next = [];
         let changed = root.lookup(before, event.id);
         let credit = Math.min(event.amount, changed.target - changed.count);
@@ -89,7 +89,7 @@ component ObjectivePlanner inherits Rectangle {
         next
     }
 
-    callback copy(events: [ObjectiveEvent]) -> [ObjectiveEvent] => {
+    public function copy(events: [ObjectiveEvent]) -> [ObjectiveEvent] {
         root.journal = [];
         for event in events { Model.append(root.journal, event); }
         let snapshot = root.journal;
@@ -97,7 +97,7 @@ component ObjectivePlanner inherits Rectangle {
         snapshot
     }
 
-    callback replay(graph: [ObjectiveDefinition], events: [ObjectiveEvent]) -> ObjectiveRestore => {
+    public function replay(graph: [ObjectiveDefinition], events: [ObjectiveEvent]) -> ObjectiveRestore {
         root.restored = root.rows(graph, [], ObjectiveEvent { id: "", key: "", amount: 0 });
         root.journal = [];
         root.valid = true;
@@ -133,15 +133,15 @@ export component GameObjectives inherits Rectangle {
 
     planner := ObjectivePlanner {}
 
-    callback recorded(progress: ObjectiveProgress);
+    signal recorded(progress: ObjectiveProgress);
 
-    pure function progress(id: string) -> ObjectiveProgress {
+    public pure function progress(id: string) -> ObjectiveProgress {
         Model.at(root.progress-rows, Model.index-of(root.progress-rows, "id", id), root.missing)
     }
 
-    callback begin() -> bool => { root.restore([]) }
+    public function begin() -> bool { root.restore([]) }
 
-    callback record(ticket: int, id: string, key: string, amount: int) -> ObjectiveResult => {
+    public function record(ticket: int, id: string, key: string, amount: int) -> ObjectiveResult {
         let event = ObjectiveEvent { id: id, key: key, amount: amount };
         let result = ticket == root.ticket ? planner.check(root.progress-rows, root.history, event) : ObjectiveResult::Stale;
         if result == ObjectiveResult::Recorded {
@@ -149,20 +149,20 @@ export component GameObjectives inherits Rectangle {
             Model.append(root.history, event);
             let progress = root.progress(id);
             if progress.state == ObjectiveState::Complete { root.completed-count += 1; }
-            root.recorded(progress);
+            root.recorded.emit(progress);
         }
         result
     }
 
-    callback snapshot() -> [ObjectiveEvent] => { planner.copy(root.history) }
+    public function snapshot() -> [ObjectiveEvent] { planner.copy(root.history) }
 
-    callback can-restore(events: [ObjectiveEvent]) -> bool => {
+    public function can-restore(events: [ObjectiveEvent]) -> bool {
         let graph = planner.compile(root.objectives);
         let replay = planner.replay(graph, events);
         Model.count(graph) == Model.count(root.objectives) && replay.valid
     }
 
-    callback restore(events: [ObjectiveEvent]) -> bool => {
+    public function restore(events: [ObjectiveEvent]) -> bool {
         let graph = planner.compile(root.objectives);
         let replay = planner.replay(graph, events);
         let accepted = Model.count(graph) == Model.count(root.objectives) && replay.valid;

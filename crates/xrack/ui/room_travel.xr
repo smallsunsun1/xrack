@@ -38,22 +38,22 @@ export component GameRoomTravel inherits GameSceneTransition {
     callback load-room(room: string, ticket: int);
     callback apply-room(entry: GameRoomEntry, ticket: int) -> bool => { true }
 
-    pure function has-room(room: string) -> bool { room != "" && Model.index-of(root.rooms, "id", room) >= 0 }
+    public pure function has-room(room: string) -> bool { room != "" && Model.index-of(root.rooms, "id", room) >= 0 }
 
-    callback travel(room: string, entrance: string) -> int => {
+    public function travel(room: string, entrance: string) -> int {
         let ticket = !root.saving && room != root.room && root.has-room(room) ? root.request(room) : 0;
         if ticket > 0 { root.destination-entrance = entrance; }
         ticket
     }
 
-    callback copy-tokens(tokens: [string]) -> [string] => {
+    private function copy-tokens(tokens: [string]) -> [string] {
         for token in tokens { Model.append(root.copied-tokens, token); }
         let copy = root.copied-tokens;
         root.copied-tokens = [];
         copy
     }
 
-    callback snapshot(room: string) -> GameRoomSnapshot => {
+    public function snapshot(room: string) -> GameRoomSnapshot {
         let state = root.capture-room(room);
         let valid = state.valid && root.valid-room-state(room, state.tokens);
         GameRoomSnapshot { valid: valid, tokens: valid ? root.copy-tokens(state.tokens) : root.missing.tokens }
@@ -104,7 +104,7 @@ export component GameRoomTravel inherits GameSceneTransition {
         root.destination-entrance = "";
     }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         let ready = !root.busy && !root.saving && root.world-id != "" && root.has-room(root.room);
         if ready {
             root.saving = true;
@@ -125,7 +125,7 @@ export component GameRoomTravel inherits GameSceneTransition {
         tokens
     }
 
-    callback decode-state(tokens: [string]) -> GameRoomArchive => {
+    public function decode-state(tokens: [string]) -> GameRoomArchive {
         let outer = bundle.decode(tokens);
         let world = bundle.section(outer, "world");
         let records = bundle.section(outer, "rooms");
@@ -143,7 +143,7 @@ export component GameRoomTravel inherits GameSceneTransition {
         GameRoomArchive { valid: root.valid, room: room, entrance: Model.at(world.tokens, 3, ""), rooms: rooms.sections }
     }
 
-    callback load-state(tokens: [string]) -> int => {
+    public function load-state(tokens: [string]) -> int {
         let ready = !root.busy && !root.saving;
         let saved = ready ? root.decode-state(tokens) : root.empty-archive;
         let ticket = saved.valid ? root.request(saved.room) : 0;

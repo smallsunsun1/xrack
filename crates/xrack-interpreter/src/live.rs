@@ -4,38 +4,22 @@ use crate::Program;
 #[cfg(unix)]
 use crate::live_attach as attach;
 use serde::Deserialize;
+#[cfg(unix)]
+use std::rc::Rc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io,
     io::Write,
-    marker::PhantomData,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    rc::Rc,
     sync::{Arc, Condvar, Mutex, Weak, mpsc},
     thread,
     time::Duration,
 };
-use xrack_runtime::{ComponentLifetime, WeakComponent};
+use xrack_runtime::WeakComponent;
 
 #[doc(hidden)]
-pub use crate::{__xr_forward_component_methods, ReloadableInstance};
-
-#[doc(hidden)]
-pub trait LiveUi: Sized + 'static {
-    fn from_live(component: LiveComponent<Self>) -> Self;
-}
-
-#[doc(hidden)]
-pub struct LiveComponent<T>(Rc<State>, PhantomData<fn() -> T>);
-
-struct State {
-    instance: ReloadableInstance,
-    lifetime: ComponentLifetime,
-    _watch_lifetime: Arc<()>,
-    #[cfg(unix)]
-    _attach: Option<attach::Session>,
-}
+pub use crate::{__xr_forward_component_methods, LiveComponent, LiveUi, ReloadableInstance};
 
 #[doc(hidden)]
 #[derive(Deserialize)]
@@ -193,26 +177,12 @@ impl<T: LiveUi> LiveComponent<T> {
             .name("xrack-live-reload".into())
             .spawn(move || watch(source, saved, weak, alive, editor, compile))
             .map_err(|error| error.to_string())?;
-        Ok(Self(
-            Rc::new(State {
-                instance: component,
-                lifetime: ComponentLifetime::default(),
-                _watch_lifetime: watch_lifetime,
-                #[cfg(unix)]
-                _attach: attach_session,
-            }),
-            PhantomData,
+        #[cfg(not(unix))]
+        let attach_session = ();
+        Ok(Self::with_session(
+            component,
+            (watch_lifetime, attach_session),
         ))
-    }
-
-    pub fn component(&self) -> ReloadableInstance {
-        self.0.instance.clone()
-    }
-
-    pub fn as_weak(&self) -> WeakComponent<T> {
-        WeakComponent::new(&self.0, &self.0.lifetime, |state| {
-            T::from_live(Self(state, PhantomData))
-        })
     }
 }
 

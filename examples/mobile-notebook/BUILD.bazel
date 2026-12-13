@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -16,6 +17,8 @@ xr_mobile_application(
     ios_bundle_id = "dev.xrack.mobile-notebook",
     deps = [
         ":notebook_ui",
+        "@crates//:serde",
+        "@crates//:serde_json",
         "@crates//:tempfile",
         "@crates//:tokio",
     ],
@@ -35,8 +38,34 @@ rust_test(
         ":notebook_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:serde",
+        "@crates//:serde_json",
         "@crates//:tempfile",
     ],
+)
+
+py_test(
+    name = "android_notebook_test",
+    size = "medium",
+    srcs = ["android_notebook_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)
+
+py_test(
+    name = "ios_notebook_test",
+    size = "medium",
+    srcs = ["ios_notebook_test.py"],
+    python_version = "3.11",
+    tags = ["external", "local", "manual", "no-sandbox"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/ios:simulator_driver"],
 )

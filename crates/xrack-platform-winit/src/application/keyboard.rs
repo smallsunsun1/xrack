@@ -367,6 +367,16 @@ impl<C: Component> Application<C> {
     }
 
     #[cfg(target_os = "android")]
+    pub(super) fn discard_android_back_gesture(&mut self) {
+        self.android_back_gesture = None;
+        if self.input.discard_system_back()
+            && let Some(state) = &self.state
+        {
+            state.window.request_redraw();
+        }
+    }
+
+    #[cfg(target_os = "android")]
     pub(super) fn finish_android_back_gesture(
         &mut self,
         commit: bool,
@@ -427,7 +437,7 @@ impl<C: Component> Application<C> {
                 displacement(item.bounds.width),
             )
         } else {
-            self.input.finish_system_back(false)
+            self.input.discard_system_back()
         };
         if changed && let Some(state) = &self.state {
             state.window.request_redraw();

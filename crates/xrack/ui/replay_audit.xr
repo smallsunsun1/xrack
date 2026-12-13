@@ -30,9 +30,9 @@ export component GameReplayAudit inherits Rectangle {
 
     visible: false;
 
-    callback diverged(difference: ReplayDifference);
+    signal diverged(difference: ReplayDifference);
 
-    callback valid-fields(fields: [CheckpointField]) -> bool => {
+    public function valid-fields(fields: [CheckpointField]) -> bool {
         let count = Model.count(fields);
         root.valid = count > 0 && count <= root.field-capacity;
         if root.valid {
@@ -44,7 +44,7 @@ export component GameReplayAudit inherits Rectangle {
         root.valid
     }
 
-    callback copy-fields(fields: [CheckpointField]) -> [CheckpointField] => {
+    private function copy-fields(fields: [CheckpointField]) -> [CheckpointField] {
         root.copying = [];
         for field in fields { Model.append(root.copying, field); }
         let copy = root.copying;
@@ -52,19 +52,19 @@ export component GameReplayAudit inherits Rectangle {
         copy
     }
 
-    callback reset-check() => {
+    public function reset-check() {
         root.matched = 0;
         root.checked-tick = -1;
         root.difference = root.no-difference;
     }
 
-    callback record() => {
+    public function record() {
         root.expected = [];
         root.reset-check();
         root.mode = ReplayAuditMode::Recording;
     }
 
-    callback capture(tick: int, fields: [CheckpointField]) -> bool => {
+    public function capture(tick: int, fields: [CheckpointField]) -> bool {
         let last = Model.at(root.expected, root.sample-count - 1, root.missing-sample);
         let ordered = root.sample-count == 0 ? tick == 0 : tick > last.tick;
         let accepted = root.mode == ReplayAuditMode::Recording && root.sample-count < root.sample-capacity
@@ -75,7 +75,7 @@ export component GameReplayAudit inherits Rectangle {
         accepted
     }
 
-    callback snapshot() -> [ReplayAuditSample] => {
+    public function snapshot() -> [ReplayAuditSample] {
         root.staging = [];
         for sample in root.expected {
             Model.append(root.staging, ReplayAuditSample { fields: root.copy-fields(sample.fields), ..sample });
@@ -85,7 +85,7 @@ export component GameReplayAudit inherits Rectangle {
         copy
     }
 
-    callback can-load(samples: [ReplayAuditSample]) -> bool => {
+    public function can-load(samples: [ReplayAuditSample]) -> bool {
         let count = Model.count(samples);
         root.valid-list = count > 0 && count <= root.sample-capacity;
         root.prior = -1;
@@ -101,7 +101,7 @@ export component GameReplayAudit inherits Rectangle {
         root.valid-list
     }
 
-    callback load(samples: [ReplayAuditSample]) -> bool => {
+    public function load(samples: [ReplayAuditSample]) -> bool {
         let accepted = root.can-load(samples);
         if accepted {
             root.staging = [];
@@ -116,7 +116,7 @@ export component GameReplayAudit inherits Rectangle {
         accepted
     }
 
-    callback check() -> bool => {
+    public function check() -> bool {
         let accepted = root.sample-count > 0;
         if accepted {
             root.reset-check();
@@ -125,18 +125,18 @@ export component GameReplayAudit inherits Rectangle {
         accepted
     }
 
-    pure function progress-issue(kind: ReplayDifferenceKind, tick: int) -> ReplayDifference {
+    public pure function progress-issue(kind: ReplayDifferenceKind, tick: int) -> ReplayDifference {
         ReplayDifference { kind: kind, tick: tick, key: "", expected: CheckpointValue::Missing,
             actual: CheckpointValue::Missing }
     }
 
-    callback report(failure: ReplayDifference) => {
+    public function report(failure: ReplayDifference) {
         root.difference = failure;
         root.mode = ReplayAuditMode::Diverged;
-        root.diverged(failure);
+        root.diverged.emit(failure);
     }
 
-    callback compare(sample: ReplayAuditSample, actual: [CheckpointField]) -> ReplayDifference => {
+    public function compare(sample: ReplayAuditSample, actual: [CheckpointField]) -> ReplayDifference {
         root.first = root.no-difference;
         for expected in sample.fields {
             if root.first.kind == ReplayDifferenceKind::None {
@@ -162,7 +162,7 @@ export component GameReplayAudit inherits Rectangle {
         root.first
     }
 
-    callback verify(tick: int, fields: [CheckpointField]) -> bool => {
+    public function verify(tick: int, fields: [CheckpointField]) -> bool {
         let active = root.mode == ReplayAuditMode::Checking;
         let checkpoint = Model.at(root.expected, root.matched, root.missing-sample);
         let comparable = active && tick > root.checked-tick && root.matched < root.sample-count
@@ -183,7 +183,7 @@ export component GameReplayAudit inherits Rectangle {
         accepted
     }
 
-    callback finish(tick: int) -> bool => {
+    public function finish(tick: int) -> bool {
         let active = root.mode == ReplayAuditMode::Checking;
         let next = Model.at(root.expected, root.matched, root.missing-sample);
         let complete = root.matched == root.sample-count;
@@ -196,25 +196,25 @@ export component GameReplayAudit inherits Rectangle {
         accepted
     }
 
-    pure function last-tick() -> int {
+    public pure function last-tick() -> int {
         let sample = Model.at(root.expected, root.sample-count - 1, root.missing-sample);
         root.sample-count > 0 ? sample.tick : -1
     }
 
-    pure function has-current-sample() -> bool {
+    public pure function has-current-sample() -> bool {
         let sample = Model.at(root.expected, root.matched - 1, root.missing-sample);
         let checking = root.mode == ReplayAuditMode::Checking || root.mode == ReplayAuditMode::Passed;
         checking && root.matched > 0 && sample.tick == root.checked-tick
     }
 
-    callback matches-current(fields: [CheckpointField]) -> bool => {
+    public function matches-current(fields: [CheckpointField]) -> bool {
         let sample = Model.at(root.expected, root.matched - 1, root.missing-sample);
         let comparable = root.has-current-sample() && root.valid-fields(fields);
         let difference = comparable ? root.compare(sample, fields) : root.no-difference;
         comparable && difference.kind == ReplayDifferenceKind::None
     }
 
-    callback branch(tick: int) -> bool => {
+    public function branch(tick: int) -> bool {
         let checking = root.mode == ReplayAuditMode::Checking || root.mode == ReplayAuditMode::Passed;
         let accepted = checking && root.matched > 0 && tick >= 0 && tick <= root.checked-tick;
         if accepted {

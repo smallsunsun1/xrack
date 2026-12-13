@@ -17,7 +17,7 @@ static LogicalResult verifyStatementBlock(Region &body, bool allowReturn) {
         (!allowReturn || !isa_and_nonnull<EndOp>(child.getNextNode())))
       return child.emitOpError("must be immediately before xr.end in a callback");
     if (!isa<IfOp, ForOp, LocalOp, VariableOp, StoreLocalOp, LoopBreakOp,
-             LoopContinueOp, EarlyReturnOp, AssignOp, InvokeOp, EvaluateOp, LogOp, NavigateOp, TimerCommandOp, MediaCommandOp, PopupCommandOp,
+             LoopContinueOp, EarlyReturnOp, AssignOp, InvokeOp, EmitOp, EvaluateOp, LogOp, NavigateOp, TimerCommandOp, MediaCommandOp, PopupCommandOp,
              FileDialogOpenOp, NativeDialogOpenOp, WindowCloseOp, WindowCommandOp, CheckGroupCommandOp,
              SecondaryWindowCommandOp, FocusCommandOp, ButtonClickOp, ButtonToggleOp, SwipeCancelOp, TextCommandOp, ScrollCommandOp, SceneTouchOp, SceneHitTouchOp, PositionChildOp, SourceSelectionOp, TreeCommandOp, TableSortCommandOp, TableSelectionCommandOp, TableHistoryCommandOp, SplitRestoreOp, CancelFlickOp, ReturnToBoundsOp, MoveColumnOp, MoveRowOp, MoveNavigationItemOp, ModelEditOp,
              SetRowHeightOp, ReturnOp, EndOp>(child) &&
@@ -139,6 +139,17 @@ LogicalResult CallbackOp::verify() {
     auto cache = (*this)->getAttrOfType<StringAttr>("xr.cache_callback_default");
     if (!cache || cache.getValue() != "true" || !isCacheableCallbackDefault(*this))
       return emitOpError("invalid cached default callback plan");
+  }
+  if ((*this)->hasAttr("xr.signal")) {
+    auto marker = (*this)->getAttrOfType<StringAttr>("xr.signal");
+    if (!marker || marker.getValue() != "true" ||
+        (!isa<ComponentOp, InstanceOp>((*this)->getParentOp()) &&
+         !(isa<ElementOp>((*this)->getParentOp()) &&
+           getComposedBody().value_or("") == "true")) ||
+        getPure() || getAliasOwner() || (*this)->hasAttr("xr.method") ||
+        (*this)->hasAttr("xr.private") || (*this)->hasAttr("xr.observe") ||
+        !getBody().front().getOps<ReturnOp>().empty())
+      return emitOpError("signals are public, effectful and have no return value or alias");
   }
   if (getPure() && *getPure() != "true")
     return emitOpError("pure marker must be true");

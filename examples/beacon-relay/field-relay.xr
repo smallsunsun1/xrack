@@ -38,12 +38,12 @@ export component FieldRelay inherits Window {
         step(_delta, _elapsed, _tick) => { root.advance(1); }
     }
 
-    callback lift() => { root.mode = FieldMode::Lift; root.configure(); }
-    callback magnet() => { root.mode = FieldMode::Magnet; root.configure(); }
-    callback coast() => { root.mode = FieldMode::Coast; root.configure(); }
-    callback power-off() => { root.mode = FieldMode::Off; root.configure(); }
+    public function lift() { root.mode = FieldMode::Lift; root.configure(); }
+    public function magnet() { root.mode = FieldMode::Magnet; root.configure(); }
+    public function coast() { root.mode = FieldMode::Coast; root.configure(); }
+    public function power-off() { root.mode = FieldMode::Off; root.configure(); }
 
-    callback configure() -> bool => {
+    public function configure() -> bool {
         let replace = root.mode == FieldMode::Coast;
         if root.mode == FieldMode::Off {
             fields-2d.configure([]) && fields-3d.configure([])
@@ -64,7 +64,7 @@ export component FieldRelay inherits Window {
         }
     }
 
-    callback launch() => {
+    public function launch() {
         planar.clear();
         Physics3D.clear(root.world);
         planar.add-box(Point2D.new(174px, 230px), Vector2D.new(332px, 10px), 0, 0.8, 0);
@@ -79,7 +79,7 @@ export component FieldRelay inherits Window {
         clock.restart();
     }
 
-    callback advance(steps: int) => {
+    public function advance(steps: int) {
         if root.running {
             Physics3D.advance(planar.physics-world, steps / 60.0, steps);
             Physics3D.advance(root.world, steps / 60.0, steps);

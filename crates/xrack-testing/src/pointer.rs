@@ -94,9 +94,41 @@ impl PointerStream {
 }
 
 impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
+    pub(super) fn cancel_contacts(&mut self) {
+        let (scene, layout) = self.frame.parts();
+        self.pointers.active.clear();
+        self.pointers
+            .captures
+            .cancel_all(&mut DirectPointerContext {
+                input: &mut self.input,
+                component: &mut self.component,
+                scene,
+                layout,
+            });
+        self.pointers.captures.clear();
+    }
+
     /// Deliver one direct TouchArea contact at a viewport position.
     pub fn dispatch_pointer_event(&mut self, step: PointerStep) -> Result<(), String> {
         step.validate()?;
+        if step.phase == ContactPhase::Down
+            && self
+                .window_geometry()
+                .keyboard
+                .is_some_and(|[x, y, width, height]| {
+                    crate::Rect::new(x as f32, y as f32, width as f32, height as f32).contains(
+                        Point {
+                            x: step.at[0],
+                            y: step.at[1],
+                        },
+                    )
+                })
+        {
+            return Err(format!(
+                "pointer contact {} starts inside the keyboard",
+                step.contact
+            ));
+        }
         let active = self.pointers.active.get(&step.contact);
         let primary = match (step.phase, active) {
             (ContactPhase::Down, None) => {

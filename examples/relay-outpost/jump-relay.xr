@@ -102,7 +102,7 @@ export component JumpRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    callback reset() => {
+    public function reset() {
         if executor.active { executor.cancel(executor.ticket); }
         walker.stop();
         Physics3D.clear(root.world);
@@ -122,20 +122,20 @@ export component JumpRelay inherits Window {
         clock.restart();
     }
 
-    callback toggle-beam() => {
+    public function toggle-beam() {
         if root.body == 0 { root.reset(); }
         if root.beam > 0 { Physics3D.remove(root.world, root.beam); root.beam = 0; }
         else { root.beam = Physics3D.add-box(root.world, root.beam-center, root.beam-size, 0, 0.4, 0); }
     }
 
-    callback remove-east-deck() => {
+    public function remove-east-deck() {
         if root.east-body > 0 {
             Physics3D.remove(root.world, root.east-body);
             root.east-body = 0;
         }
     }
 
-    callback reject(ticket: int, reason: NavigationJumpIssue3D) => {
+    public function reject(ticket: int, reason: NavigationJumpIssue3D) {
         walker.cancel-transfer(ticket);
         root.failures += 1;
         root.issue = reason;
@@ -143,7 +143,7 @@ export component JumpRelay inherits Window {
         Physics3D.set-character-movement(root.world, root.body, root.still);
     }
 
-    callback send(west: bool) -> bool => {
+    public function send(west: bool) -> bool {
         if root.body == 0 { root.reset(); }
         let ready = !root.active && Physics3D.character-grounded(root.world, root.body) && nav.bake();
         let accepted = ready && walker.follow-route(nav.plan(root.feet, west ? root.start : root.east-goal, 0.15), root.feet);
@@ -156,7 +156,7 @@ export component JumpRelay inherits Window {
         accepted
     }
 
-    callback advance() => {
+    public function advance() {
         if root.active {
             let movement = walker.ground-steer(root.feet, Physics3D.timestep(root.world));
             if executor.active { executor.prepare(); }

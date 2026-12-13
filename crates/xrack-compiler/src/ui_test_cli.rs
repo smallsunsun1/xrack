@@ -153,6 +153,13 @@ fn load_definition(
         .map(|(name, _, _)| name.to_owned())
         .collect::<Vec<_>>();
     for name in [
+        "set-viewport",
+        "show-keyboard",
+        "hide-keyboard",
+        "submit-editor",
+        "set-application-state",
+        "system-back",
+        "expect-in-view",
         "click",
         "fill",
         "tab",
@@ -225,6 +232,53 @@ fn step(name: &str, arguments: &[Value]) -> Result<Step, String> {
         serde_json::from_str(value).map_err(|err| format!("invalid JSON value for {name}: {err}"))
     };
     let step = match (name, arguments) {
+        (
+            "set-viewport",
+            [
+                Value::Length(width),
+                Value::Length(height),
+                Value::Length(left),
+                Value::Length(top),
+                Value::Length(right),
+                Value::Length(bottom),
+            ],
+        ) => Step::SetViewport {
+            width: width.0 as f32,
+            height: height.0 as f32,
+            safe_area: [left.0 as f32, top.0 as f32, right.0 as f32, bottom.0 as f32],
+            keyboard: None,
+        },
+        (
+            "show-keyboard",
+            [
+                Value::Length(x),
+                Value::Length(y),
+                Value::Length(width),
+                Value::Length(height),
+            ],
+        ) => Step::ShowKeyboard {
+            bounds: [x.0 as f32, y.0 as f32, width.0 as f32, height.0 as f32],
+        },
+        ("hide-keyboard", []) => Step::HideKeyboard {},
+        ("submit-editor", [Value::Bool(accepted)]) => Step::SubmitEditor {
+            accepted: *accepted,
+        },
+        ("set-application-state", [Value::ApplicationState(state)]) => {
+            Step::SetApplicationState { state: *state }
+        }
+        ("system-back", [Value::Bool(handled)]) => Step::SystemBack { handled: *handled },
+        (
+            "expect-in-view",
+            [
+                Value::String(id),
+                Value::Length(width),
+                Value::Length(height),
+            ],
+        ) => Step::ExpectInView {
+            id: id.clone(),
+            min_width: width.0 as f32,
+            min_height: height.0 as f32,
+        },
         ("click", [Value::String(id)]) => Step::Click { id: id.clone() },
         ("fill", [Value::String(id), Value::String(text)]) => Step::Fill {
             id: id.clone(),

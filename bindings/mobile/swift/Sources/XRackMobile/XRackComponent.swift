@@ -168,6 +168,11 @@ public struct XRackStateStore: Sendable {
 
     public init() {}
 
+    /// Keep a single writer for each key while batching edits on the main actor.
+    @MainActor public func writer(_ key: String, intervalMillis: UInt64 = 300) throws -> XRackStateWriter {
+        try XRackStateWriter(directory: directory, key: key, intervalMillis: intervalMillis)
+    }
+
     /// Read a snapshot for XRackComponent's restoring initializer.
     public func load(_ key: String) async throws -> Data? {
         try await Task.detached(priority: .utility) { () throws -> Data? in

@@ -70,7 +70,7 @@ pub(super) enum PreparedBodyControl {
 }
 
 impl KinematicTarget {
-    fn prepare(self, placement: Pose) -> Option<Pose> {
+    pub(super) fn prepare(self, placement: Pose) -> Option<Pose> {
         let [x, y, z, w] = self.orientation.components().map(|value| value as f32);
         let rotation = Rotation::from_xyzw(x, y, z, w).normalize();
         let translation = vector([self.position.x, self.position.y, self.position.z])?;

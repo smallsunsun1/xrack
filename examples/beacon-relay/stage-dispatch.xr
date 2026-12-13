@@ -78,10 +78,10 @@ export component StageDispatch inherits Window {
         }
     }
 
-    pure function map-x(cell: int) -> length { let p = yard.map-center(cell); p.x }
-    pure function map-y(cell: int) -> length { let p = yard.map-center(cell); p.y }
+    public pure function map-x(cell: int) -> length { let p = yard.map-center(cell); p.x }
+    public pure function map-y(cell: int) -> length { let p = yard.map-center(cell); p.y }
 
-    callback setup() => {
+    public function setup() {
         let map = codec.decode(root.level);
         if map.issue == TileStageIssue::Valid && yard.apply(map.stage) == TileStageEdit::Applied {
             let scout = yard.placement("scout");
@@ -99,20 +99,20 @@ export component StageDispatch inherits Window {
         }
     }
 
-    callback report-positions(scout: int, rover: int) -> bool => {
+    public function report-positions(scout: int, rover: int) -> bool {
         objects.sample([StageActorCell { id: "scout", cell: scout },
             StageActorCell { id: "rover", cell: rover }]) == StageObjectStep::Applied
     }
 
-    callback resample() -> bool => { root.report-positions(yard.map-cell(root.scout), yard.world-cell(root.rover)) }
+    public function resample() -> bool { root.report-positions(yard.map-cell(root.scout), yard.world-cell(root.rover)) }
 
-    callback move(scout: int, rover: int) => {
+    public function move(scout: int, rover: int) {
         root.scout = yard.map-center(scout);
         root.rover = yard.world-center(rover);
         root.resample();
     }
 
-    callback enter-relay() => {
+    public function enter-relay() {
         let relay = yard.placement("relay");
         if relay.found {
             root.move(relay.marker.cell, relay.marker.cell);
@@ -120,40 +120,40 @@ export component StageDispatch inherits Window {
         }
     }
 
-    callback shift-relay() => {
+    public function shift-relay() {
         if yard.move-marker("relay", 3) == TileStageEdit::Applied {
             root.resample();
             root.status = "Relay moved to cell 3";
         }
     }
 
-    callback take-crate() => {
+    public function take-crate() {
         root.move(4, 4);
         root.status = root.crate-taken ? "Crate claimed once" : "Crate still available";
     }
 
-    callback try-spare() => {
+    public function try-spare() {
         root.move(4, 18);
         root.status = root.spare-taken ? "Spare collected" : "Pack full · spare still available";
     }
 
-    callback spend() => {
+    public function spend() {
         if bag.take("battery", 1) == InventoryResult::Applied {
             root.resample();
             root.status = root.spare-taken ? "Spare collected after freeing space" : "Battery used";
         }
     }
 
-    callback shift-crate() => {
+    public function shift-crate() {
         if yard.move-marker("crate", 3) == TileStageEdit::Applied {
             root.resample();
             root.status = root.crate-taken ? "Moved crate stays collected" : "Crate moved";
         }
     }
 
-    callback save-objects() -> [string] => { objects.save-state() }
-    callback load-objects(tokens: [string]) -> bool => { objects.load-state(tokens) }
-    callback reset-objects() -> bool => { objects.reset() }
+    public function save-objects() -> [string] { objects.save-state() }
+    public function load-objects(tokens: [string]) -> bool { objects.load-state(tokens) }
+    public function reset-objects() -> bool { objects.reset() }
 
     Text { x: 23px; y: 12px; width: 540px; height: 44px; text: "Stage Dispatch"; color: #eef8ff; font-size: 29px; }
     status-label := Text { x: 415px; y: 24px; width: 350px; height: 26px;

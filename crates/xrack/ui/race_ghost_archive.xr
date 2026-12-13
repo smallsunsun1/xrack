@@ -12,22 +12,22 @@ export component RaceGhostArchiveCodec inherits Rectangle {
 
     visible: false;
 
-    pure function number(fields: [string], index: int, fallback: float) -> float {
+    public pure function number(fields: [string], index: int, fallback: float) -> float {
         Strings.to-float(Model.at(fields, index, ""), fallback)
     }
 
-    pure function integer(fields: [string], index: int) -> int {
+    public pure function integer(fields: [string], index: int) -> int {
         Strings.to-int(Model.at(fields, index, ""), -1)
     }
 
-    pure function encode-frame(frame: RaceGhostFrame) -> string {
+    public pure function encode-frame(frame: RaceGhostFrame) -> string {
         let p = frame.pose.position;
         let q = frame.pose.orientation;
         Strings.format("{} {} {} {} {} {} {} {} {}", frame.time, p.x, p.y, p.z,
             q.x, q.y, q.z, q.w, frame.cut ? 1 : 0)
     }
 
-    pure function decode-frame(row: string) -> RaceGhostFrame {
+    public pure function decode-frame(row: string) -> RaceGhostFrame {
         let fields = Strings.split(row, " ");
         let time = root.number(fields, 0, -1);
         let x = root.number(fields, 4, 2);
@@ -48,7 +48,7 @@ export component RaceGhostArchiveCodec inherits Rectangle {
         }
     }
 
-    pure function decode-split(gate: string, row: string) -> RaceSplit {
+    public pure function decode-split(gate: string, row: string) -> RaceSplit {
         let fields = Strings.split(row, " ");
         let ended = root.integer(fields, 3);
         let finished = root.integer(fields, 4);
@@ -61,12 +61,12 @@ export component RaceGhostArchiveCodec inherits Rectangle {
             lap-ended: ended == 1, finished: finished == 1 }
     }
 
-    pure function valid-size(frames: int, splits: int) -> bool {
+    public pure function valid-size(frames: int, splits: int) -> bool {
         frames >= 2 && frames <= 65536 && splits > 0 && splits <= 65536
             && 4 + frames + 2 * splits <= 131072
     }
 
-    callback encode(track-key: string, recording: RaceGhostRecording) -> [string] => {
+    public function encode(track-key: string, recording: RaceGhostRecording) -> [string] {
         let frame-count = Model.count(recording.frames);
         let split-count = Model.count(recording.splits);
         if track-key != "" && root.valid-size(frame-count, split-count) {
@@ -83,7 +83,7 @@ export component RaceGhostArchiveCodec inherits Rectangle {
         tokens
     }
 
-    callback decode(track-key: string, tokens: [string]) -> RaceGhostArchive => {
+    public function decode(track-key: string, tokens: [string]) -> RaceGhostArchive {
         let frame-count = root.integer(tokens, 2);
         let split-count = root.integer(tokens, 3);
         root.valid = track-key != "" && Model.at(tokens, 0, "") == root.version && Model.at(tokens, 1, "") == track-key

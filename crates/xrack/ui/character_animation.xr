@@ -1,0 +1,189 @@
+import { CharacterMotion, CharacterStride3D } from "character_motor.xr";
+import { AnimationRootMotion3D, RootMotionSample3D, RootMotionTranslationOverride3D } from "animation3d.xr";
+import { AnimationPoseLayer3D } from "animation_blend3d.xr";
+
+struct CharacterContribution { clip: string, time: float, weight: float }
+
+// Drives a skinned glTF from a CharacterMotor. Sample the root before the
+// shared physics step, then advance the pose only after the motor commits.
+export component CharacterAnimator3D inherits Rectangle {
+    visible: false;
+    in property <string> source;
+    in property <meshasset3d> asset;
+    in property <string> node: "#0";
+    in property <string> idle: "Idle";
+    in property <string> walk: "Walk";
+    in property <string> run: "Run";
+    in property <string> rising: "";
+    in property <string> falling: "";
+    in property <string> landing: "";
+    in property <string> blocked: "";
+    in property <string> sliding: "";
+    in property <string> climbing: "";
+    in property <float> walk-speed: 3;
+    in property <float> run-speed: 5;
+    in property <float> scale: 1;
+    in property <float> fade-seconds: 0.08;
+
+    walk-track := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node; clip-name <- root.walk;
+    }
+    run-track := AnimationRootMotion3D {
+        source <- root.source; asset <- root.asset; node <- root.node; clip-name <- root.run;
+    }
+    private property <RootMotionSample3D> slow <- walk-track.between-phases(0, 0, 1);
+    private property <RootMotionSample3D> fast <- run-track.between-phases(0, 0, 1);
+    private property <float> slow-length <- Math.hypot(root.slow.displacement.x, root.slow.displacement.z);
+    private property <float> fast-length <- Math.hypot(root.fast.displacement.x, root.fast.displacement.z);
+    private property <CharacterStride3D> invalid;
+    private property <[RootMotionTranslationOverride3D]> no-overrides;
+    private property <[CharacterContribution]> origin;
+    private property <[CharacterContribution]> pose;
+    private property <string> current;
+    private property <float> clock;
+    private property <float> elapsed;
+
+    out property <bool> available <- root.slow.valid && root.fast.valid && root.duration(root.idle) > 0
+        && root.walk-speed > 0 && root.run-speed > root.walk-speed && root.scale > 0
+        && root.fade-seconds >= 0 && Math.is-finite(root.run-speed + root.fade-seconds + root.scale)
+        && root.slow-length > 0 && root.fast-length > 0 && Math.is-finite(root.slow-length + root.fast-length)
+        && Vector3D.dot(root.slow.displacement, root.fast.displacement) > 0;
+    out property <int> tick;
+    out property <float> blend: 1;
+    out property <float> run-weight;
+    out property <string> active-clip;
+    out property <[AnimationPoseLayer3D]> layers;
+    // Pin the root to bind translation. The capsule handles vertical motion.
+    // Local hip and limb animation is retained.
+    out property <[RootMotionTranslationOverride3D]> overrides <- root.available
+        ? [RootMotionTranslationOverride3D { node: root.node, translation: root.rest() }]
+        : root.no-overrides;
+
+    private pure function rest() -> vector3d {
+        let pose = root.source != "" ? Scene3D.mesh-node(root.source, root.node) : Scene3D.mesh-node(root.asset, root.node);
+        Vector3D.new(pose.origin.x, pose.origin.y, pose.origin.z)
+    }
+
+    private pure function duration(name: string) -> float {
+        name == "" ? 0 : root.source != "" ? Scene3D.mesh-animation-duration(root.source, name)
+            : Scene3D.mesh-animation-duration(root.asset, name)
+    }
+
+    private pure function weight(speed: float) -> float {
+        Math.clamp((speed - root.walk-speed) / (root.run-speed - root.walk-speed), 0.0, 1.0)
+    }
+
+    // Rotate the clip's forward axis onto an arbitrary XZ heading.
+    public pure function orientation(direction: vector3d) -> quaternion3d {
+        let forward = root.slow.displacement;
+        if !root.available || !Math.is-finite(direction.x) || !Math.is-finite(direction.z)
+            || direction.x == 0 && direction.z == 0 { return Quaternion3D.identity(); }
+        Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),
+            Math.to-degrees(Math.atan2(forward.z, forward.x) - Math.atan2(direction.z, direction.x)))
+    }
+
+    public pure function stride(phase: float, velocity: vector3d, seconds: float) -> CharacterStride3D {
+        let speed = Math.hypot(velocity.x, velocity.z);
+        if !root.available || !Math.is-finite(speed) || !Math.is-finite(phase) || phase < 0 || phase >= 1
+            || seconds <= 0 || !Math.is-finite(seconds) { return root.invalid; }
+        let w = root.weight(speed);
+        let length = ((1 - w) * root.slow-length + w * root.fast-length) * root.scale;
+        let cycles = speed * seconds / length;
+        if length <= 0 || !Math.is-finite(length) || !Math.is-finite(cycles) { return root.invalid; }
+        let finish = Math.mod(phase + cycles, 1.0);
+        let a = walk-track.between-phases(phase, finish, cycles);
+        let b = run-track.between-phases(phase, finish, cycles);
+        let delta = Vector3D.new((a.displacement.x * (1 - w) + b.displacement.x * w) * root.scale, 0,
+            (a.displacement.z * (1 - w) + b.displacement.z * w) * root.scale);
+        let motion = Quaternion3D.rotate(root.orientation(velocity), delta);
+        CharacterStride3D {
+            valid: a.valid && b.valid && Math.is-finite(motion.x) && Math.is-finite(motion.z),
+            displacement: Vector3D.new(motion.x,0,motion.z), cycles: cycles,
+        }
+    }
+
+    private pure function select-clip(state: CharacterMotion) -> string {
+        match state {
+            Idle => root.idle, Walking => root.walk, Running => root.walk,
+            Rising => root.rising, Falling => root.falling, Landing => root.landing,
+            Blocked => root.blocked, Sliding => root.sliding, Climbing => root.climbing
+        }
+    }
+
+    public function reset() -> bool {
+        if !root.available { return false; }
+        root.tick = 0;
+        root.clock = root.fade-seconds;
+        root.elapsed = 0;
+        root.blend = 1;
+        root.run-weight = 0;
+        root.current = root.idle;
+        root.active-clip = root.idle;
+        root.origin = [];
+        root.pose = [CharacterContribution { clip: root.idle, time: 0, weight: 1 }];
+        root.layers = [AnimationPoseLayer3D { clip: root.idle, time: 0, weight: 1, mode: "blend" }];
+        true
+    }
+
+    // Capture the actual mixture on interruption. At most one entry per
+    // authored clip survives, even when a new transition starts every tick.
+    public function advance(tick: int, seconds: float, state: CharacterMotion, phase: float, speed: float) -> bool {
+        if !root.available || root.current == "" || tick <= 0 || tick - 1 != root.tick
+            || seconds <= 0 || !Math.is-finite(seconds) || !Math.is-finite(phase) || phase < 0 || phase >= 1
+            || speed < 0 || !Math.is-finite(speed) { return false; }
+        let moving = state == CharacterMotion::Walking || state == CharacterMotion::Running;
+        let selected = root.select-clip(state);
+        let name = root.duration(selected) > 0 ? selected : root.idle;
+        let changed = name != root.current;
+        let elapsed = changed ? seconds : root.elapsed + seconds;
+        if !Math.is-finite(elapsed) { return false; }
+        let fade = changed ? seconds : root.clock + seconds;
+        let alpha = root.fade-seconds <= 0 || (!changed && Model.is-empty(root.origin))
+            ? 1.0 : Math.min(1.0, fade / root.fade-seconds);
+        // Avoid creating an almost invisible extra layer from contact jitter.
+        let mix = moving ? root.weight(speed) : 0.0;
+        let w = root.run == root.walk || mix < 0.01 ? 0.0 : mix > 0.99 ? 1.0 : mix;
+        let looping = name == root.idle || state == CharacterMotion::Blocked
+            || state == CharacterMotion::Sliding || state == CharacterMotion::Climbing;
+        let time = moving ? phase * walk-track.duration
+            : looping ? Math.mod(elapsed, root.duration(name)) : Math.min(elapsed, root.duration(name));
+        if changed { root.origin = root.pose; }
+        let mut next: [CharacterContribution] = [];
+        let mut layers: [AnimationPoseLayer3D] = [];
+        // A full-pose layer acts on the previous result. Divide each absolute
+        // contribution by the cumulative weight to preserve the final ratios.
+        let mut total = 0.0;
+        let mut first = alpha * (1 - w);
+        let mut second = alpha * w;
+        for old in root.origin {
+            let retained = old.weight * (1 - alpha);
+            if retained <= 0 { continue; }
+            if old.clip == name { first += retained; continue; }
+            if moving && old.clip == root.run { second += retained; continue; }
+            total += retained;
+            Model.append(next, CharacterContribution { weight: retained, ..old });
+            Model.append(layers, AnimationPoseLayer3D { clip: old.clip, time: old.time, weight: retained / total, mode: "blend" });
+        }
+        if first > 0 {
+            total += first;
+            Model.append(next, CharacterContribution { clip: name, time: time, weight: first });
+            Model.append(layers, AnimationPoseLayer3D { clip: name, time: time, weight: first / total, mode: "blend" });
+        }
+        if second > 0 {
+            let run-time = phase * run-track.duration;
+            Model.append(next, CharacterContribution { clip: root.run, time: run-time, weight: second });
+            Model.append(layers, AnimationPoseLayer3D { clip: root.run, time: run-time, weight: second / (total + second), mode: "blend" });
+        }
+        if alpha == 1 { root.origin = []; }
+        root.clock = fade;
+        root.elapsed = elapsed;
+        root.current = name;
+        root.active-clip = w >= 0.5 ? root.run : name;
+        root.blend = alpha;
+        root.run-weight = w;
+        root.pose = next;
+        root.layers = layers;
+        root.tick = tick;
+        true
+    }
+}

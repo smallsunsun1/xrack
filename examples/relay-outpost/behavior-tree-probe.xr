@@ -1,4 +1,4 @@
-import { BehaviorIssue, BehaviorNode, BehaviorNodeKind, BehaviorStatus, GameBehaviorTree } from "../../crates/xrack/ui/behavior_tree.xr";
+import { BehaviorNode, BehaviorNodeKind, BehaviorStatus, GameBehaviorTree } from "../../crates/xrack/ui/behavior_tree.xr";
 
 export component BehaviorTreeProbe inherits Window {
     in-out property <bool> guard: false;
@@ -39,6 +39,6 @@ export component BehaviorTreeProbe inherits Window {
         decision-changed(previous, next) => { root.changes += 1; }
     }
 
-    callback configure() -> bool => { brain.configure() }
-    callback tick() => { brain.evaluate(); }
+    public function configure() -> bool { brain.configure() }
+    public function tick() { brain.evaluate(); }
 }

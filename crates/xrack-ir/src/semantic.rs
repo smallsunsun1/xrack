@@ -361,6 +361,7 @@ fn analyze_components(
     let mut definitions = BTreeMap::new();
     let mut errors = Vec::new();
     for c in &mut components {
+        callbacks::place_signal_listeners(c).map_err(|error| vec![error])?;
         callbacks::declare_observers(c).map_err(|error| vec![error])?;
     }
     for c in &components {

@@ -36,9 +36,9 @@ export component PhysicsTriggerZone inherits Rectangle {
 
     visible: false;
 
-    callback event(change: TriggerZoneEvent);
+    signal event(change: TriggerZoneEvent);
 
-    callback prepare-roster() -> bool => {
+    public function prepare-roster() -> bool {
         root.roster = [];
         root.valid-roster = true;
         if root.enabled {
@@ -58,7 +58,7 @@ export component PhysicsTriggerZone inherits Rectangle {
         root.valid-roster
     }
 
-    callback collect(world: physicsworld3d, sensor: int, step: int, continuous: bool) => {
+    public function collect(world: physicsworld3d, sensor: int, step: int, continuous: bool) {
         root.next-visits = [];
         root.next-occupants = [];
         for member in root.roster {
@@ -81,7 +81,7 @@ export component PhysicsTriggerZone inherits Rectangle {
         }
     }
 
-    callback publish(world: physicsworld3d, sensor: int, step: int, continuous: bool) => {
+    public function publish(world: physicsworld3d, sensor: int, step: int, continuous: bool) {
         root.next-events = [];
         let exit-step = world == root.last-world && sensor == root.last-sensor && step > root.last-step
             ? step : root.last-step;
@@ -117,10 +117,10 @@ export component PhysicsTriggerZone inherits Rectangle {
         root.next-visits = [];
         root.next-occupants = [];
         root.next-events = [];
-        for change in root.events { root.event(change); }
+        for change in root.events { root.event.emit(change); }
     }
 
-    callback sample() -> bool => {
+    public function sample() -> bool {
         let world = root.world;
         let sensor = root.sensor;
         let step = Physics3D.step-count(world);
@@ -139,7 +139,7 @@ export component PhysicsTriggerZone inherits Rectangle {
         accepted
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         let accepted = !root.delivering;
         if accepted {
             root.visits = [];

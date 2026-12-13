@@ -38,12 +38,12 @@ export component ProjectileFlightProbe inherits Window {
         }
     }
 
-    callback launch(speed: float, radius: float, lifetime: float) -> string => {
+    public function launch(speed: float, radius: float, lifetime: float) -> string {
         flight.launch(ProjectileLaunch {
             source: "launcher", target: "target", origin: Point3D.new(0, 0, 0),
             speed: speed, impact-radius: radius, lifetime: lifetime, damage: 1, mode: DamageMode::ShieldFirst,
         })
     }
-    callback advance(seconds: float) => { flight.advance(seconds); }
-    callback clear() => { flight.clear(); }
+    public function advance(seconds: float) { flight.advance(seconds); }
+    public function clear() { flight.clear(); }
 }

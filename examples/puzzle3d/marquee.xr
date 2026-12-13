@@ -59,22 +59,22 @@ export component MarqueeDemo inherits Window {
         ? Scene3D.pick-in-rect-camera(root.world, "map", root.view-size, root.start, root.end, root.mask)
         : Scene3D.pick-in-rect(root.world, 0, 0, 9, root.view-size, root.start, root.end, root.mask);
 
-    pure function marker(index: int) -> projectedpoint3d {
+    public pure function marker(index: int) -> projectedpoint3d {
         let actor = Model.at(root.world, index, root.base);
         let point = Point3D.new(actor.x, actor.y + (index == 2 ? 1.15 : 0.7), actor.z);
         root.named-camera
             ? Scene3D.project-camera(root.world, "map", root.view-size, point)
             : Scene3D.project(0, 0, 9, root.view-size, point)
     }
-    pure function marker-x(index: int) -> length {
+    public pure function marker-x(index: int) -> length {
         let projection = root.marker(index);
         projection.point.x
     }
-    pure function marker-y(index: int) -> length {
+    public pure function marker-y(index: int) -> length {
         let projection = root.marker(index);
         projection.point.y
     }
-    pure function model-label(index: int) -> string {
+    public pure function model-label(index: int) -> string {
         let actor = Model.at(root.world, index, root.base);
         actor.id == "" ? "行 " + index : actor.id
     }

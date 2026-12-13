@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xrack_syntax::ast::{
-    Binding, Component, Diagnostic, Element, Expr, ExprKind, Member, PlacementCaller,
+    Binding, Component, Diagnostic, Element, Expr, ExprKind, Handler, Member, PlacementCaller,
     PlacementScope, Property, PropertyMode, Span,
 };
 
@@ -519,8 +519,29 @@ impl Placement<'_> {
                     }
                 }
                 Member::Handler(handler) => {
-                    if !element.members.iter().any(|member| matches!(member, Member::Callback(callback) if callback.name == handler.name)) {
-                        return Err(error(handler.span, format!("unknown component callback `{}`", handler.name)));
+                    let Some(declaration) =
+                        element.members.iter().find_map(|member| match member {
+                            Member::Callback(cb) if cb.name == handler.name => Some(cb),
+                            _ => None,
+                        })
+                    else {
+                        return Err(error(
+                            handler.span,
+                            format!("unknown component callback `{}`", handler.name),
+                        ));
+                    };
+                    if declaration.method || declaration.private {
+                        return Err(error(
+                            handler.span,
+                            "a function has a fixed implementation and cannot be overridden",
+                        ));
+                    }
+                    if declaration.signal {
+                        // A signal may already have local handlers. Only the listener supplied
+                        // by this caller changes lexical scope, and it never replaces a peer.
+                        mark_caller(element, &listener_key(&handler), caller, handler.span)?;
+                        element.members.push(Member::Handler(handler));
+                        continue;
                     }
                     if !handlers.insert(handler.name.clone()) {
                         return Err(error(
@@ -714,6 +735,15 @@ fn reparent_caller(element: &mut Element, old_parent: &str, parent: &str) {
             reparent_caller(child, old_parent, parent);
         }
     }
+}
+
+pub(crate) fn listener_key(handler: &Handler) -> String {
+    let Span {
+        source,
+        line,
+        column,
+    } = handler.span;
+    format!("@listener:{source}:{line}:{column}:{}", handler.name)
 }
 
 fn mark_caller(

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use permission_ui::PermissionsDemo;
+use app_ui::PermissionsDemo;
 use xrack_interpreter::{HostValue, load_mlir};
 use xrack_runtime::Component;
 use xrack_testing::{Size, UiDriver};

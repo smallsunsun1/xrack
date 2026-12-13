@@ -27,10 +27,10 @@ export component GameTransit inherits Rectangle {
 
     visible: false;
 
-    callback departed(from: string, towards: TransitStop);
-    callback arrived(stop: TransitStop);
+    signal departed(from: string, towards: TransitStop);
+    signal arrived(stop: TransitStop);
 
-    callback prepare-stops(stops: [TransitStop]) -> bool => {
+    public function prepare-stops(stops: [TransitStop]) -> bool {
         root.staged = [];
         root.previous-progress = -1;
         root.valid-stops = !Model.is-empty(stops);
@@ -48,7 +48,7 @@ export component GameTransit inherits Rectangle {
         root.valid-stops
     }
 
-    callback configure(stops: [TransitStop], initial: string) -> bool => {
+    public function configure(stops: [TransitStop], initial: string) -> bool {
         let prepared = !root.stepping && root.prepare-stops(stops);
         let start = Model.at(root.staged, prepared ? Model.index-of(root.staged, "id", initial) : -1, root.missing);
         let accepted = prepared && start.id != "";
@@ -64,7 +64,7 @@ export component GameTransit inherits Rectangle {
         accepted
     }
 
-    callback request(id: string) -> TransitRequest => {
+    public function request(id: string) -> TransitRequest {
         let stop = Model.at(root.stops, Model.index-of(root.stops, "id", id), root.missing);
         let result = stop.id == "" ? TransitRequest::UnknownStation
             : root.destination == id || Model.index-of(root.pending, "id", id) >= 0 ? TransitRequest::Pending
@@ -74,22 +74,22 @@ export component GameTransit inherits Rectangle {
         result
     }
 
-    callback cancel(id: string) -> bool => {
+    public function cancel(id: string) -> bool {
         let row = Model.index-of(root.pending, "id", id);
         if row >= 0 { Model.remove(root.pending, row); }
         row >= 0
     }
 
-    callback depart-next() => {
+    public function depart-next() {
         if root.destination == "" && !Model.is-empty(root.pending) {
             let next = Model.at(root.pending, 0, root.missing);
             Model.remove(root.pending, 0);
             root.target = next;
-            root.departed(root.station, next);
+            root.departed.emit(root.station, next);
         }
     }
 
-    callback travel(distance: float, length: float) => {
+    public function travel(distance: float, length: float) {
         let stop = root.target;
         let offset = stop.progress - root.progress;
         if Math.abs(offset) * length <= distance {
@@ -97,14 +97,14 @@ export component GameTransit inherits Rectangle {
             root.station = stop.id;
             root.target = root.missing;
             root.dwell-left = stop.dwell;
-            root.arrived(stop);
+            root.arrived.emit(stop);
         } else {
             let fraction = distance / length;
             root.progress += offset > 0 ? fraction : -fraction;
         }
     }
 
-    callback step(seconds: float) -> bool => {
+    public function step(seconds: float) -> bool {
         let length = root.path-length;
         let speed = root.speed;
         let ready = !root.stepping && root.station != "" && Math.is-finite(seconds) && seconds > 0

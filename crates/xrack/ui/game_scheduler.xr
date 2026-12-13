@@ -24,15 +24,15 @@ export component GameTickScheduler inherits Rectangle {
 
     visible: false;
 
-    callback fired(action: GameScheduledAction);
+    signal fired(action: GameScheduledAction);
 
-    pure function at(index: int) -> GameScheduledAction { Model.at(root.actions, index, root.missing) }
+    public pure function at(index: int) -> GameScheduledAction { Model.at(root.actions, index, root.missing) }
 
-    pure function before(left: GameScheduledAction, right: GameScheduledAction) -> bool {
+    public pure function before(left: GameScheduledAction, right: GameScheduledAction) -> bool {
         left.due < right.due || left.due == right.due && left.ticket < right.ticket
     }
 
-    callback insert(action: GameScheduledAction) => {
+    public function insert(action: GameScheduledAction) {
         root.insert-at = 0;
         for pending in root.actions {
             if root.before(pending, action) { root.insert-at += 1; }
@@ -40,7 +40,7 @@ export component GameTickScheduler inherits Rectangle {
         Model.insert(root.actions, root.insert-at, action);
     }
 
-    callback schedule(command: GameCommand, delay: int, interval: int) -> int => {
+    public function schedule(command: GameCommand, delay: int, interval: int) -> int {
         let accepted = command.name != "" && delay > 0 && delay <= 9223372036854775807 - root.tick
             && interval >= 0 && root.sequence < 9223372036854775807 && root.pending-count < root.limit;
         if accepted {
@@ -52,7 +52,7 @@ export component GameTickScheduler inherits Rectangle {
         accepted ? root.sequence : 0
     }
 
-    callback cancel(ticket: int) -> bool => {
+    public function cancel(ticket: int) -> bool {
         root.cancel-at = -1;
         for action[index] in root.actions {
             if action.ticket == ticket { root.cancel-at = index; }
@@ -62,7 +62,7 @@ export component GameTickScheduler inherits Rectangle {
         index >= 0
     }
 
-    callback advance(tick: int) -> bool => {
+    public function advance(tick: int) -> bool {
         let accepted = !root.advancing && tick > root.tick && tick - root.tick == 1;
         if accepted {
             root.advancing = true;
@@ -78,7 +78,7 @@ export component GameTickScheduler inherits Rectangle {
                         }
                     }
                 }
-                for action in root.due-now { root.fired(action); }
+                for action in root.due-now { root.fired.emit(action); }
                 root.due-now = [];
             }
             root.advancing = false;
@@ -86,7 +86,7 @@ export component GameTickScheduler inherits Rectangle {
         accepted
     }
 
-    callback can-restore(state: GameScheduleState) -> bool => {
+    public function can-restore(state: GameScheduleState) -> bool {
         root.valid = state.tick >= 0 && state.sequence >= 0 && Model.count(state.actions) <= root.limit;
         for action[index] in state.actions {
             if root.valid {
@@ -106,14 +106,14 @@ export component GameTickScheduler inherits Rectangle {
         root.valid
     }
 
-    callback snapshot() -> GameScheduleState => {
+    public function snapshot() -> GameScheduleState {
         for action in root.actions { Model.append(root.staged, action); }
         let state = GameScheduleState { tick: root.tick, sequence: root.sequence, actions: root.staged };
         root.staged = [];
         state
     }
 
-    callback restore(state: GameScheduleState) -> bool => {
+    public function restore(state: GameScheduleState) -> bool {
         let accepted = !root.advancing && root.can-restore(state);
         if accepted {
             for action in state.actions { Model.append(root.staged, action); }

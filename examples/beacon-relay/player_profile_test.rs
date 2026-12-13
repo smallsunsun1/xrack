@@ -198,7 +198,7 @@ fn a_fresh_native_process_can_continue_the_saved_convoy() -> TestResult {
     let executable = std::env::current_exe()?;
     for phase in ["write", "read"] {
         let output = Command::new(&executable)
-            .args(["--exact", "profile_persistence_worker"])
+            .args(["--exact", "player_profile_test::profile_persistence_worker"])
             .env("XRACK_PROFILE_TEST_PATH", &path)
             .env("XRACK_PROFILE_TEST_PHASE", phase)
             .output()?;

@@ -29,18 +29,18 @@ component AbilityEngine inherits Rectangle {
     visible: false;
 
     pure callback can-target(id: string, target: AbilityTarget) -> bool => { true }
-    callback event(info: AbilityEvent);
+    signal event(info: AbilityEvent);
 
-    pure function current(id: string) -> AbilityState {
+    public pure function current(id: string) -> AbilityState {
         Model.at(root.slots, Model.index-of(root.slots, "id", id), root.missing)
     }
 
-    pure function valid(spec: AbilitySpec) -> bool {
+    private pure function valid(spec: AbilitySpec) -> bool {
         spec.id != "" && spec.cost >= 0 && spec.windup >= 0 && spec.charges > 0
             && spec.recharge > 0 && spec.lockout >= 0
     }
 
-    pure function target-valid(id: string, target: AbilityTarget) -> bool {
+    private pure function target-valid(id: string, target: AbilityTarget) -> bool {
         let valid = match target {
             Caster => true,
             Entity(entity) => entity != "",
@@ -50,7 +50,7 @@ component AbilityEngine inherits Rectangle {
         valid && root.can-target(id, target)
     }
 
-    callback configure() -> bool => {
+    public function configure() -> bool {
         let accepted = !root.busy && root.casting.ticket == 0 && root.energy-capacity >= 0
             && !Model.is-empty(root.definitions);
         if accepted {
@@ -77,7 +77,7 @@ component AbilityEngine inherits Rectangle {
         accepted && root.staging-valid
     }
 
-    pure function availability(id: string, target: AbilityTarget) -> AbilityUse {
+    public pure function availability(id: string, target: AbilityTarget) -> AbilityUse {
         let slot = root.current(id);
         !root.ready ? AbilityUse::Unconfigured
             : slot.id == "" ? AbilityUse::Unknown
@@ -90,7 +90,7 @@ component AbilityEngine inherits Rectangle {
             : AbilityUse::Ready
     }
 
-    callback release(cast: AbilityCast) => {
+    private function release(cast: AbilityCast) {
         let row = Model.index-of(root.slots, "id", cast.id);
         let slot = Model.at(root.slots, row, root.missing);
         Model.set(root.slots, row, AbilityState {
@@ -99,10 +99,10 @@ component AbilityEngine inherits Rectangle {
         root.energy -= cast.cost;
         root.lockout = slot.spec.lockout;
         root.casting = root.empty-cast;
-        root.event(AbilityEvent { kind: AbilityEventKind::Released, cast: cast });
+        root.event.emit(AbilityEvent { kind: AbilityEventKind::Released, cast: cast });
     }
 
-    callback attempt(id: string, target: AbilityTarget) -> AbilityUse => {
+    private function attempt(id: string, target: AbilityTarget) -> AbilityUse {
         let spec = root.current(id);
         root.busy = true;
         root.sequence += 1;
@@ -112,36 +112,36 @@ component AbilityEngine inherits Rectangle {
         if cast.remaining == 0 { root.release(cast); }
         else {
             root.casting = cast;
-            root.event(AbilityEvent { kind: AbilityEventKind::Started, cast: cast });
+            root.event.emit(AbilityEvent { kind: AbilityEventKind::Started, cast: cast });
         }
         root.busy = false;
         cast.remaining == 0 ? AbilityUse::Released(cast.ticket) : AbilityUse::Started(cast.ticket)
     }
 
-    callback use(id: string, target: AbilityTarget) -> AbilityUse => {
+    public function use(id: string, target: AbilityTarget) -> AbilityUse {
         let status = root.availability(id, target);
         status == AbilityUse::Ready ? root.attempt(id, target) : status
     }
 
-    callback interrupt(ticket: int) -> bool => {
+    public function interrupt(ticket: int) -> bool {
         let accepted = !root.busy && ticket > 0 && ticket == root.casting.ticket;
         if accepted {
             root.busy = true;
             let cast = root.casting;
             root.casting = root.empty-cast;
-            root.event(AbilityEvent { kind: AbilityEventKind::Interrupted, cast: cast });
+            root.event.emit(AbilityEvent { kind: AbilityEventKind::Interrupted, cast: cast });
             root.busy = false;
         }
         accepted
     }
 
-    callback restore-energy(amount: int) -> int => {
+    public function restore-energy(amount: int) -> int {
         let restored = !root.busy && amount > 0 ? Math.min(amount, root.capacity - root.energy) : 0;
         if restored > 0 { root.energy += restored; }
         restored
     }
 
-    callback recharge() => {
+    private function recharge() {
         for slot[row] in root.slots {
             if slot.recharge-in > 0 {
                 let gained = slot.recharge-in == 1 ? 1 : 0;
@@ -152,7 +152,7 @@ component AbilityEngine inherits Rectangle {
         }
     }
 
-    callback tick() => {
+    public function tick() {
         if !root.busy && root.ready {
             root.busy = true;
             if root.lockout > 0 { root.lockout -= 1; }
@@ -163,7 +163,7 @@ component AbilityEngine inherits Rectangle {
                 else if root.target-valid(cast.id, cast.target) { root.release(cast); }
                 else {
                     root.casting = root.empty-cast;
-                    root.event(AbilityEvent { kind: AbilityEventKind::TargetLost, cast: cast });
+                    root.event.emit(AbilityEvent { kind: AbilityEventKind::TargetLost, cast: cast });
                 }
             }
             root.busy = false;
@@ -188,18 +188,18 @@ export component GameAbilities inherits Rectangle {
         definitions <- root.definitions;
         energy-capacity <- root.energy-capacity;
         can-target(id, target) => { root.can-target(id, target) }
-        event(info) => { root.event(info); }
+        event(info) => { root.event.emit(info); }
     }
 
     pure callback can-target(id: string, target: AbilityTarget) -> bool => { true }
-    callback event(info: AbilityEvent);
+    signal event(info: AbilityEvent);
 
-    pure function current(id: string) -> AbilityState { engine.current(id) }
-    pure function availability(id: string, target: AbilityTarget) -> AbilityUse { engine.availability(id, target) }
+    public pure function current(id: string) -> AbilityState { engine.current(id) }
+    public pure function availability(id: string, target: AbilityTarget) -> AbilityUse { engine.availability(id, target) }
 
-    callback configure() -> bool => { engine.configure() }
-    callback use(id: string, target: AbilityTarget) -> AbilityUse => { engine.use(id, target) }
-    callback interrupt(ticket: int) -> bool => { engine.interrupt(ticket) }
-    callback restore-energy(amount: int) -> int => { engine.restore-energy(amount) }
-    callback tick() => { engine.tick(); }
+    public function configure() -> bool { engine.configure() }
+    public function use(id: string, target: AbilityTarget) -> AbilityUse { engine.use(id, target) }
+    public function interrupt(ticket: int) -> bool { engine.interrupt(ticket) }
+    public function restore-energy(amount: int) -> int { engine.restore-energy(amount) }
+    public function tick() { engine.tick(); }
 }

@@ -1,4 +1,4 @@
-import { GameState, GameStateMachine, GameTransition, StateGraphIssue, StateMachineCodec, StateMachineSnapshot, StateTrigger, StateVisit } from "../../crates/xrack/ui/state_machine.xr";
+import { GameState, GameStateMachine, GameTransition, StateMachineCodec, StateMachineSnapshot, StateTrigger, StateVisit } from "../../crates/xrack/ui/state_machine.xr";
 
 export component StateMachineProbe inherits Window {
     in-out property <bool> powered: false;
@@ -34,10 +34,10 @@ export component StateMachineProbe inherits Window {
         }
     }
 
-    pure function edge(from: string, to: string, on: StateTrigger, guard: string, priority: int) -> GameTransition {
+    public pure function edge(from: string, to: string, on: StateTrigger, guard: string, priority: int) -> GameTransition {
         GameTransition { from: from, to: to, on: on, guard: guard, priority: priority }
     }
-    callback begin(invalid: string) -> bool => {
+    public function begin(invalid: string) -> bool {
         root.trace = "";
         root.nodes = [
             GameState { id: "cycle", parent: "", initial: invalid == "initial" ? "warm" : "motor" },
@@ -63,17 +63,17 @@ export component StateMachineProbe inherits Window {
         ];
         machine.start(invalid == "start" ? "missing" : "cycle")
     }
-    callback capture() -> bool => { root.saved = machine.snapshot(); machine.can-restore(root.saved) }
-    callback rewind() -> bool => { root.trace = ""; machine.restore(root.saved) }
-    callback erase-copy() => { root.scratch = root.saved.path; Model.clear(root.scratch); }
-    callback export-save() -> [string] => { codec.encode("probe/1", machine.snapshot()) }
-    callback import-save(tokens: [string]) -> bool => {
+    public function capture() -> bool { root.saved = machine.snapshot(); machine.can-restore(root.saved) }
+    public function rewind() -> bool { root.trace = ""; machine.restore(root.saved) }
+    public function erase-copy() { root.scratch = root.saved.path; Model.clear(root.scratch); }
+    public function export-save() -> [string] { codec.encode("probe/1", machine.snapshot()) }
+    public function import-save(tokens: [string]) -> bool {
         let state = codec.decode("probe/1", tokens);
         machine.can-restore(state) && machine.restore(state)
     }
-    callback discard-inputs() => { Model.clear(root.nodes); Model.clear(root.edges); }
-    callback send(name: string) -> bool => { root.trace = ""; machine.send(name) }
-    callback deliver(ticket: int, name: string) -> bool => { root.trace = ""; machine.send-if(ticket, name) }
-    callback step() -> bool => { root.trace = ""; machine.step() }
-    callback stop() -> bool => { root.trace = ""; machine.stop() }
+    public function discard-inputs() { Model.clear(root.nodes); Model.clear(root.edges); }
+    public function send(name: string) -> bool { root.trace = ""; machine.send(name) }
+    public function deliver(ticket: int, name: string) -> bool { root.trace = ""; machine.send-if(ticket, name) }
+    public function step() -> bool { root.trace = ""; machine.step() }
+    public function stop() -> bool { root.trace = ""; machine.stop() }
 }

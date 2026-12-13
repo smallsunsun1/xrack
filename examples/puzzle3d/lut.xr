@@ -17,7 +17,7 @@ export component LutDemo inherits Window {
     in-out property <int> requested-size: 0;
     in-out property <float> saturation: 1;
 
-    pure function preset-name() -> string {
+    public pure function preset-name() -> string {
         root.preset == 1 ? "恒等 LUT" : root.preset == 2 ? "暖调 LUT"
                         : root.preset == 3 ? "反相 LUT" : "原色"
     }

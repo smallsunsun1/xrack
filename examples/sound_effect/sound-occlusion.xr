@@ -46,10 +46,10 @@ export component AcousticLab inherits Window {
         low-pass-cutoff <- acoustic.low-pass-cutoff;
     }
 
-    callback start-audio() => { beacon.play(); }
-    callback stop-audio() => { beacon.stop(); }
+    public function start-audio() { beacon.play(); }
+    public function stop-audio() { beacon.stop(); }
 
-    callback set-wall(present: bool) => {
+    public function set-wall(present: bool) {
         if present && root.wall == 0 {
             root.wall = Physics3D.add-box(root.world, root.wall-position, root.wall-size, 0, 0.4, 0);
         } else if !present && root.wall > 0 {

@@ -39,28 +39,28 @@ export component PassingBay inherits Window {
 
     motion := CooperativeGridMotion { tiles <- root.loading ? root.trial : root.tiles; columns: 7; horizon: 9; budget <- root.search-budget; }
 
-    pure function coordinate(cell: int, height: float) -> point3d {
+    public pure function coordinate(cell: int, height: float) -> point3d {
         Point3D.new(cell % 7 + 0.5, height, cell / 7 + 0.5)
     }
 
-    pure function location(pose: GridRoutePose, height: float) -> point3d {
+    public pure function location(pose: GridRoutePose, height: float) -> point3d {
         let from = root.coordinate(pose.from, height);
         let to = root.coordinate(pose.to, height);
         Point3D.new(from.x + (to.x - from.x) * pose.progress, height,
             from.z + (to.z - from.z) * pose.progress)
     }
 
-    pure function map-x(pose: GridRoutePose) -> length {
+    public pure function map-x(pose: GridRoutePose) -> length {
         let position = root.location(pose, 0);
         28px + (position.x - 0.5) * 52px
     }
 
-    pure function map-y(pose: GridRoutePose) -> length {
+    public pure function map-y(pose: GridRoutePose) -> length {
         let position = root.location(pose, 0);
         57px + (position.z - 0.5) * 43px
     }
 
-    callback reset() => {
+    public function reset() {
         if motion.place([
             GridTrafficRequest { id: "A", start: 8, goal: 12 },
             GridTrafficRequest { id: "B", start: 12, goal: 8 },
@@ -70,13 +70,13 @@ export component PassingBay inherits Window {
         }
     }
 
-    callback replan() -> bool => {
+    public function replan() -> bool {
         let ok = motion.replan();
         if !motion.pending { root.planned-open = root.bay-open; }
         ok
     }
 
-    callback reverse() -> bool => {
+    public function reverse() -> bool {
         let next = !root.returning;
         let accepted = motion.reroute([
             GridTrafficGoal { id: "A", goal: next ? 8 : 12 },
@@ -87,7 +87,7 @@ export component PassingBay inherits Window {
         accepted
     }
 
-    callback toggle-bay() -> bool => {
+    public function toggle-bay() -> bool {
         let accepted = !root.bay-reserved;
         if accepted {
             Model.set(root.tiles, 3, root.bay-open ? 1 : 0);
@@ -96,14 +96,14 @@ export component PassingBay inherits Window {
         accepted
     }
 
-    callback frame() -> bool => {
+    public function frame() -> bool {
         let advanced = motion.step();
         if !motion.pending { root.planned-open = root.bay-open; }
         if !advanced || motion.arrived && !motion.pending { root.running = false; }
         advanced
     }
 
-    callback advance() -> bool => {
+    public function advance() -> bool {
         if Model.is-empty(motion.actors) { root.reset(); }
         let before = root.tick;
         root.running = false;
@@ -122,14 +122,14 @@ export component PassingBay inherits Window {
     private property <TrafficReservation> absent;
     private property <int> seed;
 
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         archive.encode-after([
             "passing-bay/1", root.running ? "run" : "pause",
             root.bay-open ? "open" : "closed", root.planned-open ? "open" : "closed",
         ], motion.checkpoint())
     }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let mode = Model.at(tokens, 1, "");
         let gate = Model.at(tokens, 2, "");
         let planned = Model.at(tokens, 3, "");

@@ -24,13 +24,13 @@ export component TileBuildGrid inherits Rectangle {
 
     visible: false;
 
-    pure function path(start: int, goal: int) -> [int] {
+    public pure function path(start: int, goal: int) -> [int] {
         Tiles2D.find-path(root.map, root.map-columns, start, goal, [1])
     }
 
-    pure function walkable(cell: int) -> bool { Model.at(root.map, cell, 1) == 0 }
+    public pure function walkable(cell: int) -> bool { Model.at(root.map, cell, 1) == 0 }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         let count = Model.count(root.tiles);
         let columns = root.columns;
         root.validation = columns > 0 && count > 0 && count % columns == 0 && root.revision < 9223372036854775807;
@@ -57,7 +57,7 @@ export component TileBuildGrid inherits Rectangle {
         root.validation
     }
 
-    callback place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult => {
+    public function place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult {
         let columns = Math.max(1, root.map-columns);
         let valid = root.map-columns > 0 && root.revision < 9223372036854775807 && building.id != ""
             && building.cell >= 0 && building.cell < Model.count(root.map)
@@ -99,7 +99,7 @@ export component TileBuildGrid inherits Rectangle {
             : !open ? GridBuildResult::Occupied : !root.validation ? GridBuildResult::Unreachable : GridBuildResult::Placed
     }
 
-    callback remove(id: string) -> bool => {
+    public function remove(id: string) -> bool {
         let row = Model.index-of(root.placed, "id", id);
         let accepted = row >= 0 && root.revision < 9223372036854775807;
         if accepted {
@@ -113,7 +113,7 @@ export component TileBuildGrid inherits Rectangle {
         accepted
     }
 
-    pure function follow-path(anchor: int, goal: int, distance: float) -> GridTraveler {
+    public pure function follow-path(anchor: int, goal: int, distance: float) -> GridTraveler {
         let route = root.path(anchor, goal);
         let progress = Math.min(Math.max(0, Model.count(route) - 1), distance);
         let index = Math.floor(progress);
@@ -125,7 +125,7 @@ export component TileBuildGrid inherits Rectangle {
         }
     }
 
-    pure function walk(traveler: GridTraveler, goal: int, distance: float) -> GridTraveler {
+    public pure function walk(traveler: GridTraveler, goal: int, distance: float) -> GridTraveler {
         let columns = Math.max(1, root.map-columns);
         let underway = traveler.next >= 0;
         let valid = root.walkable(traveler.cell) && Math.is-finite(traveler.fraction)

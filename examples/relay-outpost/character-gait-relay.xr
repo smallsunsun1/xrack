@@ -91,12 +91,12 @@ export component CharacterGaitRelay inherits Window {
         upper-length: 0.72; lower-length: 0.65; bend-direction: Vector3D.new(1, 0, 0);
     }
 
-    pure function state-label(grounded: bool, stepping: bool, left: FootPlantState, right: FootPlantState) -> string {
+    public pure function state-label(grounded: bool, stepping: bool, left: FootPlantState, right: FootPlantState) -> string {
         !grounded ? "Airborne" : stepping ? "Walking"
             : left == FootPlantState::Planted && right == FootPlantState::Planted ? "Both feet planted" : "Seeking ground"
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         Physics3D.clear(planar-world.physics-world);
         Physics3D.clear(root.world);
         let ground2 = planar-world.add-box(Point2D.new(240px, 170px), Vector2D.new(480px, 20px), 0, 0.6, 0);
@@ -126,7 +126,7 @@ export component CharacterGaitRelay inherits Window {
         root.ready
     }
 
-    callback tick(axis: float, jump: bool) -> bool => {
+    public function tick(axis: float, jump: bool) -> bool {
         let valid = root.ready && Math.is-finite(axis);
         let direction = Math.clamp(axis, -1, 1);
         let moved = valid && Physics3D.set-character-movement(root.world, root.body, Vector3D.new(1.2 * direction, 0, 0));

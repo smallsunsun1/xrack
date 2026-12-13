@@ -53,8 +53,7 @@ export component VolumeTextureDemo inherits Window {
             wrap-w: "clamp", filter: "linear", min-filter: "", mip-filter: "none", color-space: "srgb",
         },
     ];
-    callback set-byte(int, int);
-    set-byte(index, value) => { Model.set(root.voxels, index, value); }
+    public function set-byte(index: int, value: int) { Model.set(root.voxels, index, value); }
 
     SceneView3D {
         width <- 224px; height <- 200px; cache-rendering <- true;

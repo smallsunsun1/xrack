@@ -10,7 +10,7 @@ export component PhysicsMotion inherits Rectangle {
     in property <physicsworld3d> world;
     visible: false;
 
-    pure function capture(body: int) -> RigidBodyMotion3D {
+    public pure function capture(body: int) -> RigidBodyMotion3D {
         RigidBodyMotion3D {
             body: Physics3D.is-dynamic(root.world, body) ? body : 0,
             position: Physics3D.position(root.world, body),
@@ -20,7 +20,7 @@ export component PhysicsMotion inherits Rectangle {
         }
     }
 
-    callback restore(bodies: [RigidBodyMotion3D]) -> bool => {
+    public function restore(bodies: [RigidBodyMotion3D]) -> bool {
         Physics3D.restore-motion(root.world, bodies)
     }
 }

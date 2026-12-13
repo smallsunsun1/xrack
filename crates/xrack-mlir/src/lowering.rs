@@ -333,6 +333,9 @@ impl Builder<'_> {
         if let Some(observation) = &callback.observation {
             attrs.extend(self.strings(&[("xr.observe", observation)]));
         }
+        if callback.signal {
+            attrs.extend(self.strings(&[("xr.signal", "true")]));
+        }
         if callback.method {
             attrs.extend(self.strings(&[("xr.method", "true")]));
         }
@@ -447,10 +450,15 @@ impl Builder<'_> {
                     let input = self.expr(evaluate)?;
                     self.emit("evaluate", evaluate.span, &[input], &[], &[])?;
                 }
-                ir::Statement::Invoke(call) => {
+                ir::Statement::Emit { signal: call } | ir::Statement::Invoke(call) => {
+                    let kind = if matches!(statement, ir::Statement::Emit { .. }) {
+                        "emit"
+                    } else {
+                        "invoke"
+                    };
                     let operands = self.operands(&call.args)?;
                     let attrs = self.strings(&[("owner", &call.owner), ("name", &call.name)]);
-                    self.emit("invoke", call.span, &operands, &[], &attrs)?;
+                    self.emit(kind, call.span, &operands, &[], &attrs)?;
                 }
                 ir::Statement::Log {
                     level,

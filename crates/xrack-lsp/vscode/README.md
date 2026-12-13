@@ -2,7 +2,7 @@
 
 The extension adds definition navigation, semantic highlighting, context-sensitive completions, diagnostics, a component outline, and live previews for `.xr` files. The Rust server reuses the XRack parser and semantic analyzer.
 
-Use **Go to Definition** (F12 or Ctrl/Cmd-click) on properties, component IDs, callbacks, parameters, repeat bindings, record fields, and imported types. Hover for symbol information, or place the cursor on a symbol to highlight its occurrences in the current file. Semantic highlighting distinguishes declared components, records, built-in types, enum variants, properties, callbacks, and local bindings. The TextMate grammar provides highlighting while the server starts.
+Use **Go to Definition** (F12 or Ctrl/Cmd-click) on properties, component IDs, callbacks, signals, parameters, repeat bindings, record fields, and imported types. Hover for symbol information, or place the cursor on a symbol to highlight its occurrences in the current file. Semantic highlighting distinguishes declared components, records, built-in types, enum variants, properties, callbacks, and local bindings. The TextMate grammar provides highlighting while the server starts.
 
 Use **Find All References** or **Rename Symbol** (F2) to work across the open workspace's `.xr` sources and their imports. Renaming an explicit import alias updates the alias and its local uses. Renaming an exported component updates the original name in import clauses and leaves explicit aliases intact. Rename checks the affected scopes and rejects edits that introduce a declaration conflict or change which declaration a reference resolves to.
 
@@ -91,6 +91,72 @@ The interpreter preview shows these controls when the root component exposes `im
 
 Open `examples/beacon-relay/outpost-traverse.xr` to try **Save Game…** and **Open Game Save…**. These controls use the component's `export-save() -> [string]` and `import-save(tokens: [string]) -> bool` callbacks. The example restores the player position and hatch state after the destination sector loads.
 
+### Inspect a 2D and 3D game world
+
+Choose **Pocket Port** in **XRack: Create 2D/3D Game Project…**. In `pocket-port.xr`, run **XRack: Open World Inspector**. Click **Charge → Carry → Cross to Ridge → Park** in the embedded scene. Select `power-box / cell` and cross back to watch its lifetime, room, ticket, 2D center and 3D position change. **Store** and **Recall** let you compare a checkpoint with the running scene.
+
+**Go to placement** opens the instance in the window. **Open prefab** visits the part in `port-kit.xr`. Use **New beacon** in the harbor to inspect a runtime instance with only a prefab definition. Select `reserve / bulb`, then click **Retire → Rebuild**. The selection follows the logical part across the change of ticket. The panel runs a private interpreter preview. Editing the window or an imported file restarts that preview. The inspector leaves your files unchanged.
+
+### Arrange reusable motion clips
+
+Choose **Prism Stage** in **XRack: Create 2D/3D Game Project…**. Open **XRack: Open Clip Sequencer** on the new file. Drag segment edges to trim and drag an incoming segment to change its crossfade. **Reverse** swaps its source times. Choose a library chip to append a clip or use **Earlier** and **Later** to change the order. Changes update the unsaved source. Use Escape to cancel a drag.
+
+**Open clip** visits the shared resource in `dance-library.xr`. The LSP completes clip and channel names across imports and uses open buffers. Use named `ClipSequence` instances with an inline segment list and a literal library or direct library binding. The panel seeks without firing game cues. **Live Preview** runs the actual game with J and K as the two actions.
+
+### Edit property curves and layers
+
+Choose **Sky Rings** in **XRack: Create 2D/3D Game Project…** and run **XRack: Open Curve Editor**. Click a track label and drag a point or a cubic tangent handle. Insert keys between points without changing the motion, edit event flags, and adjust mixer weights while watching the scene. Escape cancels a drag. Release updates the unsaved document. **Go to source** selects the row. Editing source outside the panel clears its undo history.
+
+The editor groups named `FloatTrack` instances by their direct binding to a named `AnimationTimeline` in an exported window, for example `time <- flight.time`. It supports up to 64 tracks and mixers per group and 512 inline rows per list. Edit computed fields in source. The embedded interpreter seeks silently. Choose **Live Preview** to play with events and keyboard input.
+
+### Edit an IK pose and its timeline
+
+Create **Crane Loop** from **XRack: Create 2D/3D Game Project…** and run **XRack: Open IK Timeline**. Choose a 2D or 3D track and select a diamond. Drag the target or the 3D bend pole, then release to update the unsaved source. Use Escape to cancel. The XY, XZ and ZY views preserve the hidden coordinate. Drag a diamond to retime it. Enter a curve and an event in the inspector. Between keys, **+ Key** captures the interpolated pose. **Go to source** selects the corresponding record.
+
+The panel seeks the application's IK tracks with game clocks paused. Open **Live Preview** to play with events enabled. Named two-bone solvers also support pose inspection. Use literal times and inline key lists up to 512 rows. Computed expressions remain editable in source. Undo and redo history resets after an external text edit.
+
+### Edit and run an animation graph
+
+Choose **Animation Relay** in **XRack: Create 2D/3D Game Project…** and run **XRack: Open Animation Graph** on the resulting file. Click **Run scene**, then **Start**, **Move**, **Strike** and **Hit** inside the embedded preview. Four **Step 0.25 s** clicks take both characters back to `moving`. The green edge shows which transition won. Select **Follow edge** and **Go to source** to find its guard.
+
+Drag a port to a state to create a transition, select an edge to edit it, or use **+ State**. **Apply** edits the unsaved document and restarts the embedded interpreter. **Undo** and **Redo** work until the next outside edit. The editor handles inline lists of up to 512 records each. Computed guards stay in source. A state rename covers literal endpoints and direct `start` and `named` calls in this graph. Check other references manually. The scene needs a named graph in an exported window. For keyboard and gamepad input choose **Live Preview**.
+
+### Edit a joint map
+
+Open `pose-echo.xr` and run **XRack: Open Joint Map**. Choose a clip, drag the timeline and orbit either model. Pick a source joint and its destination on the models or in the two hierarchies. **Apply** updates translation scale and selection, **Unlink** removes a mapping and **Match names** links unused matching names. **Go to source** selects the corresponding record.
+
+Each change updates the unsaved `.xr` buffer. The panel has **Undo** and **Redo** for mapping changes. Editing the source separately clears the panel history. Playback, camera and mix controls only affect the inspector. Use **Live Preview** for the application's own animation graph. The editor supports inline `JointMap3D` lists with static values and local glTF or GLB files of up to 512 nodes per side. Computed mappings remain editable in source.
+
+### Transfer a performance in Pose Echo
+
+Select **Pose Echo** in **XRack: Create 2D/3D Game Project…**. Play one of four moves on Scout and the taller Amber rig. Only Scout has animation clips. Cycle **Transfer** between 100%, 50% and 0%, or click **Challenge** to repeat increasingly long patterns with Amber.
+
+Use completion in an inline `JointMap3D` to select source and target nodes from the correct glTF file. Mapped joints are filtered out. The editor flags missing and duplicate joints and mismatched ancestor mappings. **Keep Game** can preserve a gesture while you edit the map.
+
+### Align the boots in Step Deck
+
+Select **Step Deck** in **XRack: Create 2D/3D Game Project…**. Change pad heights with A and D, tilt with T and hop with Space to lock three matching positions. Toggle **Joints** to inspect the legs in both views. Switch off IK to compare the actual boot positions against the moving surfaces.
+
+Type inside the leg selectors for suggestions from the current glTF or 2D skeleton. Selecting a hip limits knee suggestions to its children. Go to Definition on a 2D bone follows the binding into `runner-rig.xr`. The included playthrough covers restoring during an incline and mid-hop.
+
+### Race both lanes in Twin Run
+
+Choose **Twin Run** in **XRack: Create 2D/3D Game Project…**. Press **Auto run** and **Jump** at each orange hurdle, or steer with A/D and jump with Space. Hold Shift to sprint. Tapping either track also jumps. Reach the mint gate with both runners before time runs out.
+
+Press **E** or **Wave** near each hurdle to light the two bonus beacons. Both rigs share the arm gesture while the legs keep moving independently. Open `runner-rig.xr` to complete a bone name inside `rig.joint("…")` and jump to its declaration. In the 3D layer, complete `clip-name` and `root-node` against `courier.gltf`.
+
+Select **Follow** for a close view of the skinned 3D runner. The clip, transition and gait phase appear below the track. Walk into a hurdle to freeze the gait and switch to the brace pose. Choose **Full track** to see both hurdles again. The project includes `courier.gltf`. In `CharacterAnimator3D`, complete the root node and animation names against the selected asset.
+
+Pause **Live Preview** to compare the 2D tile character and the 3D capsule. Watch `flat-height`, `depth-height` and the two footstep counters. Use **Keep Game** to preserve the input tape across a layout edit. The bundled `twin-run.xrtest` includes a mid-jump checkpoint. The shared `CharacterMotor` lives in `xrack/ui/character_motor.xr`.
+
+### Run the Orbit Yard crane
+
+Choose **Orbit Yard** in **XRack: Create 2D/3D Game Project…**. Press **Bend arm**, **Pick up**, **Base +90°** twice and **Deliver** for the first load. Wait for each movement to finish. You can also tap the pivot, elbow and gripper in the 3D dock or on the map. Hover over `pool.attach`, `pool.reparent` and `pool.move-local` in `orbit-yard.xr`, or follow them to `xrack/ui/spawn_pool.xr` with **Go to Definition**.
+
+Click **Show colliders** to inspect the gripper and payload. Pause before **Deliver** and step eight ticks. The cargo is now under gravity. Inspect `height-m`, `speed-y` and `controlled`, then rewind or reload while it falls. The two sensors check the map and the 3D pad before the score changes. Completion covers `Physics3D.drive-bodies` and the pooled `sync-rig`, `kinematic-for` and `drive` members.
+
+For an in-motion checkpoint, pick up a crate, pause the clocks and start turning the base. Step five times and choose **Save Game**. The two views share the arm hierarchy, including the suspended crate. Choose **Open Game Save** to continue the turn. Use **XRack: Run UI Test** on `orbit-yard.xrtest` to replay all three deliveries and verify saves during pickup, rotation and release.
+
 ### Match pieces across 2D and 3D
 
 Choose **Prism Link** in **XRack: Create 2D/3D Game Project…**. Select the first turquoise block on the 3D board and its twin at the bottom right of the 2D map. The same six slots power both views through all three stages. A repeated tap deselects a single piece. Pause the game clock before selecting the second piece, then step through the 12 ticks until both slots are released.
@@ -109,7 +175,7 @@ Type inside the `name` string of `restore_checkpoint` or `expect_checkpoint` for
 
 ### Stage files
 
-Use **XRack: Create 2D/3D Game Project…** and select **Prism Link**, **Lane Shift**, **Switchline** or **Passing Bay** for a portable preview and playthrough. Select **Switchyard** to create a Cargo project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
+Use **XRack: Create 2D/3D Game Project…** and select **Pose Echo**, **Step Deck**, **Twin Run**, **Orbit Yard**, **Prism Link**, **Lane Shift**, **Switchline** or **Passing Bay** for a portable preview and playthrough. Select **Switchyard** to create a Cargo project. The template includes two editable `.xrstage` levels, a Cargo entry point and a `.xrtest` playthrough. Open the test file for schema-based completion, then choose **XRack: Run UI Test**. `advance_frames` drives the game's `GameClock` by a fixed frame interval.
 
 Add `// xrack: play "./game.xr" GameLevel` to an `.xrstage` file to preview its draft through an exported game component. Follow the relative file link to edit the game. The component receives the draft as `stage-text` and implements `load-stage() -> bool` and `reload-stage(contents: string) -> bool`. Return `false` to keep the current run, with an optional `stage-error` string for feedback.
 

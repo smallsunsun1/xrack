@@ -1,0 +1,252 @@
+// XZ is the ground plane, +Y is up. Distances use world units, time uses seconds.
+export enum CharacterMotion { Idle, Walking, Running, Rising, Falling, Landing, Blocked, Sliding, Climbing }
+export struct CharacterContact {
+    grounded: bool,
+    wall: bool,
+    sliding: bool,
+    climbing: bool,
+    jumps: int,
+}
+
+// World-space horizontal displacement sampled over one fixed step.
+// cycles is normalized animation travel before collisions.
+export struct CharacterStride3D {
+    valid: bool, displacement: vector3d, cycles: float,
+}
+
+// One prepare / resolve pair per fixed step. The caller owns the world and
+// advances it once after all characters have submitted their movement.
+export component CharacterMotor inherits Object {
+    in property <float> walk-speed: 3;
+    in property <float> run-speed: 5;
+    in property <float> acceleration: 22;
+    in property <float> braking: 30;
+    in property <float> air-control: 0.65;
+    in property <float> stride: 1.6;
+    in property <float> landing-seconds: 0.08;
+    in property <float> speed-epsilon: 0.01;
+
+    out property <int> tick;
+    out property <bool> pending;
+    out property <vector3d> requested;
+    out property <vector3d> velocity;
+    out property <vector3d> facing: Vector3D.new(1, 0, 0);
+    out property <float> speed;
+    out property <bool> grounded: true;
+    out property <int> jumps;
+    out property <CharacterMotion> state: CharacterMotion::Idle;
+    out property <float> state-seconds;
+    out property <float> phase;
+    out property <int> footsteps;
+    signal transitioned(previous: CharacterMotion, current: CharacterMotion);
+    signal jumped(count: int);
+    signal landed();
+    // A single notification also covers long steps crossing several half strides.
+    signal stepped(count: int);
+
+    private property <bool> notifying;
+    private property <float> dt;
+    private property <vector3d> drive;
+    private property <vector3d> direction;
+    private property <physicsworld3d> space;
+    private property <int> actor;
+    private property <int> baseline;
+    private property <int> batch;
+    private property <point3d> start;
+    private property <CharacterStride3D> command;
+    private property <CharacterStride3D> no-command;
+
+    private pure function finite(v: vector3d) -> bool {
+        Math.is-finite(v.x) && Math.is-finite(v.y) && Math.is-finite(v.z)
+    }
+
+    public function reset(grounded: bool, jumps: int) -> bool {
+        if root.notifying || jumps < 0 { return false; }
+        if root.pending { root.cancel(); }
+        root.tick = 0;
+        root.grounded = grounded;
+        root.jumps = jumps;
+        root.requested = Vector3D.new(0, 0, 0);
+        root.velocity = root.requested;
+        root.facing = Vector3D.new(1, 0, 0);
+        root.drive = root.requested;
+        root.speed = 0;
+        root.state = grounded ? CharacterMotion::Idle : CharacterMotion::Falling;
+        root.state-seconds = 0;
+        root.phase = 0;
+        root.footsteps = 0;
+        true
+    }
+
+    // Preserve analog magnitude. Limit the length of the change in velocity
+    // so that a diagonal or a direction reversal cannot gain acceleration.
+    public function prepare(tick: int, seconds: float, x: float, z: float, sprint: bool) -> bool {
+        if root.notifying || root.pending || tick <= 0 || tick - 1 != root.tick
+            || seconds <= 0 || !Math.is-finite(seconds) || !Math.is-finite(x) || !Math.is-finite(z)
+            || root.walk-speed <= 0 || root.run-speed < root.walk-speed || !Math.is-finite(root.walk-speed + root.run-speed)
+            || root.acceleration <= 0 || root.braking <= 0 || !Math.is-finite(root.acceleration + root.braking)
+            || root.air-control < 0 || root.air-control > 1 || !Math.is-finite(root.air-control) { return false; }
+        let magnitude = Math.hypot(x, z);
+        let scale = (sprint ? root.run-speed : root.walk-speed) / Math.max(1.0, magnitude);
+        let dx = x * scale - root.drive.x;
+        let dz = z * scale - root.drive.z;
+        let difference = Math.hypot(dx, dz);
+        let change = (magnitude > 0 ? root.acceleration : root.braking)
+            * (root.grounded ? 1.0 : root.air-control) * seconds;
+        if !Math.is-finite(magnitude + difference + change) { return false; }
+        let ratio = difference > change ? change / difference : 1.0;
+        root.requested = Vector3D.new(root.drive.x + dx * ratio, 0, root.drive.z + dz * ratio);
+        root.direction = magnitude > 0 ? Vector3D.new(x / magnitude, 0, z / magnitude) : Vector3D.new(0, 0, 0);
+        root.command = root.no-command;
+        root.dt = seconds;
+        root.pending = true;
+        true
+    }
+
+    public function prepare-3d(tick: int, world: physicsworld3d, body: int, x: float, z: float, sprint: bool) -> bool {
+        if !Physics3D.is-character(world, body)
+            || !root.prepare(tick, Physics3D.timestep(world), x, z, sprint) { return false; }
+        if root.attach(world, body, root.requested) { return true; }
+        root.cancel();
+        false
+    }
+
+    // Submit after prepare() when a clip supplies root motion. The controller
+    // still owns gravity, jumps and platform transport.
+    public function submit-3d(world: physicsworld3d, body: int, stride: CharacterStride3D) -> bool {
+        let delta = stride.displacement;
+        if root.notifying || !root.pending || root.actor > 0 || !stride.valid
+            || stride.cycles < 0 || !Math.is-finite(stride.cycles) || !root.finite(delta) || delta.y != 0
+            || Physics3D.timestep(world) != root.dt || !Physics3D.is-character(world, body) { return false; }
+        let movement = Vector3D.new(delta.x / root.dt, 0, delta.z / root.dt);
+        if !root.finite(movement) || !root.attach(world, body, movement) { return false; }
+        root.command = stride;
+        true
+    }
+
+    private function attach(world: physicsworld3d, body: int, movement: vector3d) -> bool {
+        if !Physics3D.set-character-movement(world, body, movement) { return false; }
+        root.space = world;
+        root.actor = body;
+        root.baseline = Physics3D.step-count(world);
+        root.batch = Physics3D.step-batch-id(world);
+        root.start = Physics3D.position(world, body);
+        true
+    }
+
+    public function cancel() -> bool {
+        if root.notifying || !root.pending { return false; }
+        if root.actor > 0 {
+            Physics3D.set-character-movement(root.space, root.actor, root.drive);
+            root.actor = 0;
+        }
+        root.requested = root.drive;
+        root.pending = false;
+        true
+    }
+
+    private pure function classify(contact: CharacterContact, takeoff: bool, blocked: bool,
+            speed: float, vertical: float) -> CharacterMotion {
+        if contact.climbing { return CharacterMotion::Climbing; }
+        if contact.sliding { return CharacterMotion::Sliding; }
+        if takeoff || !contact.grounded {
+            return vertical > 0 || takeoff ? CharacterMotion::Rising : CharacterMotion::Falling;
+        }
+        if root.landing-seconds > 0 && (!root.grounded
+            || root.state == CharacterMotion::Landing && root.state-seconds < root.landing-seconds) {
+            return CharacterMotion::Landing;
+        }
+        if blocked { return CharacterMotion::Blocked; }
+        if speed <= root.speed-epsilon { return CharacterMotion::Idle; }
+        speed > root.walk-speed + root.speed-epsilon ? CharacterMotion::Running : CharacterMotion::Walking
+    }
+
+    // Motion is the actual displacement, including platform transport.
+    // Jump counts come from the solver, never from a button edge.
+    public function resolve(tick: int, motion: vector3d, carried: vector3d, contact: CharacterContact) -> bool {
+        if root.actor > 0 { return false; }
+        root.commit(tick, motion, carried, contact)
+    }
+
+    // Project relative displacement onto the requested stride. Sideways
+    // sliding and external pushes cannot spend extra animation cycles.
+    private pure function travel(v: vector3d, speed: float) -> float {
+        if !root.command.valid { return speed * root.dt / root.stride; }
+        let d = root.command.displacement;
+        let length = Math.hypot(d.x, d.z);
+        if length == 0 { return root.command.cycles; }
+        let forward = v.x * (d.x / length) + v.z * (d.z / length);
+        root.command.cycles * Math.clamp(forward * root.dt / length, 0.0, 1.0)
+    }
+
+    private function commit(tick: int, motion: vector3d, carried: vector3d, contact: CharacterContact) -> bool {
+        if !root.pending || root.notifying || tick <= 0 || tick - 1 != root.tick || contact.jumps < root.jumps
+            || !root.finite(motion) || !root.finite(carried)
+            || root.stride <= 0 || root.landing-seconds < 0 || root.speed-epsilon < 0
+            || !Math.is-finite(root.stride + root.landing-seconds + root.speed-epsilon) { return false; }
+        let v = Vector3D.new((motion.x - carried.x) / root.dt, (motion.y - carried.y) / root.dt,
+            (motion.z - carried.z) / root.dt);
+        let speed = Math.hypot(v.x, v.z);
+        if !root.finite(v) || !Math.is-finite(speed) { return false; }
+        let pushing = root.direction.x != 0 || root.direction.z != 0;
+        let blocked = contact.wall && pushing && speed <= root.speed-epsilon;
+        let takeoff = contact.jumps > root.jumps;
+        let landing = !root.grounded && contact.grounded && !takeoff && !contact.climbing;
+        let previous = root.state;
+        let current = root.classify(contact, takeoff, blocked, speed, v.y);
+        // A flat section of a root curve can have zero displacement. Advance
+        // through that section, but never through rejected motion at a wall.
+        let pause = root.command.valid && root.command.displacement.x == 0 && root.command.displacement.z == 0;
+        let walking = root.grounded && contact.grounded && !contact.climbing && !contact.sliding
+            && !takeoff && !blocked && (speed > root.speed-epsilon || pause);
+        let progress = root.phase + (walking ? root.travel(v, speed) : 0.0);
+        let elapsed = previous == current ? root.state-seconds + root.dt : root.dt;
+        if !Math.is-finite(elapsed) || !Math.is-finite(progress) || progress * 2 >= 9223372036854775807 { return false; }
+        let steps = speed > root.speed-epsilon ? Math.floor(progress * 2) - Math.floor(root.phase * 2) : 0;
+        if root.footsteps > 9223372036854775807 - steps { return false; }
+        if pushing { root.facing = root.direction; }
+        root.drive = blocked ? Vector3D.new(0, 0, 0) : root.requested;
+        root.velocity = v;
+        root.speed = speed;
+        root.state = current;
+        root.state-seconds = elapsed;
+        root.grounded = contact.grounded;
+        root.jumps = contact.jumps;
+        root.phase = progress - Math.floor(progress);
+        root.footsteps += steps;
+        root.tick = tick;
+        root.actor = 0;
+        root.pending = false;
+        root.notifying = true;
+        if previous != current { root.transitioned.emit(previous, current); }
+        if takeoff { root.jumped.emit(contact.jumps); }
+        if landing { root.landed.emit(); }
+        if steps > 0 { root.stepped.emit(steps); }
+        root.notifying = false;
+        true
+    }
+
+    public function resolve-2d(tick: int, before: point2d, after: point2d, carried: vector2d,
+            unit: length, contact: CharacterContact) -> bool {
+        if unit <= 0px || !Math.is-finite(unit / 1px) { return false; }
+        root.resolve(tick, Vector3D.new((after.x - before.x) / unit, (before.y - after.y) / unit, 0),
+            Vector3D.new(carried.x / unit, -carried.y / unit, 0), contact)
+    }
+
+    public function resolve-3d(tick: int) -> bool {
+        let world = root.space;
+        let body = root.actor;
+        if body <= 0 || !Physics3D.is-character(world, body)
+            || Physics3D.step-count(world) - 1 != root.baseline
+            || Physics3D.step-batch-id(world) - 1 != root.batch
+            || Physics3D.timestep(world) != root.dt { return false; }
+        let before = root.start;
+        let after = Physics3D.position(world, body);
+        root.commit(tick, Vector3D.new(after.x - before.x, after.y - before.y, after.z - before.z),
+            Physics3D.character-carried-motion(world, body), CharacterContact {
+                grounded: Physics3D.character-grounded(world, body), wall: Physics3D.character-hit-wall(world, body),
+                climbing: Physics3D.character-climbing(world, body), sliding: Physics3D.character-wall-sliding(world, body),
+                jumps: Physics3D.character-jump-count(world, body),
+            })
+    }
+}

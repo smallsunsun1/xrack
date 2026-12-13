@@ -1,4 +1,4 @@
-import { GameLootPickup, GameLootTable, LootClaim, LootEntry, LootOutcome, LootResult, LootRoll } from "../../crates/xrack/ui/game_loot.xr";
+import { GameLootPickup, GameLootTable, LootEntry, LootOutcome, LootResult, LootRoll } from "../../crates/xrack/ui/game_loot.xr";
 import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
 
 export component CacheRelay inherits Window {
@@ -44,7 +44,7 @@ export component CacheRelay inherits Window {
         claimed(ticket, rewards) => { root.claimed = true; root.receipts += 1; }
     }
 
-    callback reset() => {
+    public function reset() {
         supplies.reset(7);
         cache.clear();
         root.roll-result = root.empty-roll;
@@ -55,7 +55,7 @@ export component CacheRelay inherits Window {
         root.status = "Awaiting roll";
     }
 
-    callback roll() => {
+    public function roll() {
         if root.ready && !root.opened {
             root.roll-result = supplies.roll(1);
             root.opened = root.roll-result.result == LootResult::Rolled;
@@ -65,13 +65,13 @@ export component CacheRelay inherits Window {
         }
     }
 
-    callback release-ballast() => {
+    public function release-ballast() {
         if pack.take("ballast", 1) == InventoryResult::Applied {
             root.status = cache.available ? "Ready to pick up" : root.status;
         }
     }
 
-    callback collect() => {
+    public function collect() {
         if cache.available {
             let claim = cache.claim(root.ticket);
             root.status = match claim {

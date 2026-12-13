@@ -38,7 +38,10 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 } else {
                     declaration_name(child, "name")?
                 };
-                if !members.insert(name) {
+                let listener = op.kind() == OperationKind::Instance
+                    && child.kind() == OperationKind::Callback
+                    && child.attribute("xr.signal") == Some("true");
+                if !members.insert(name) && !listener {
                     return Err(at(child, "duplicate member after normalizing its name"));
                 }
             }
@@ -425,7 +428,7 @@ fn collect_dependencies<'m>(
         OperationKind::Call => {
             dependencies.push(qualify(owner, &format!("{}()", op.attr("value")?)))
         }
-        OperationKind::Invoke => {
+        OperationKind::Invoke | OperationKind::Emit => {
             dependencies.push(qualify(owner, &format!("{}()", op.attr("name")?)))
         }
         _ => {}
@@ -1065,7 +1068,7 @@ fn statement_accesses<'m>(
         }
     }
     match op.kind() {
-        OperationKind::Assign | OperationKind::Invoke => {
+        OperationKind::Assign | OperationKind::Invoke | OperationKind::Emit => {
             let target = op.attr("name")?;
             let receiver = op.attribute("owner").unwrap_or("root");
             let endpoint = resolve(receiver, target, op.kind() != OperationKind::Assign)?;
@@ -1970,7 +1973,10 @@ fn canonical_bindings<'m>(
         .map(|operation| {
             let name = operation.attr("name")?;
             let endpoint = canonical_input(aliases, component, name)?;
-            if !targets.insert(endpoint.clone()) {
+            if !targets.insert(endpoint.clone())
+                && !(operation.kind() == OperationKind::Callback
+                    && operation.attribute("xr.signal") == Some("true"))
+            {
                 return Err(duplicate(name));
             }
             Ok(InstanceBinding {

@@ -1,4 +1,4 @@
-import { TileLevel, TileLevelCodec, TileLevelIssue } from "../../crates/xrack/ui/tile_level.xr";
+import { TileLevel, TileLevelCodec } from "../../crates/xrack/ui/tile_level.xr";
 
 export component TileLevelProbe inherits Window {
     in-out property <int> capacity: 4096;
@@ -12,7 +12,7 @@ export component TileLevelProbe inherits Window {
     private property <TileLevel> level;
     codec := TileLevelCodec { cell-capacity <- root.capacity; require-route <- root.require-route; }
 
-    callback parse(text: string) -> string => {
+    public function parse(text: string) -> string {
         let document = codec.decode(text);
         root.level = document.level;
         root.encoded = codec.encode(document.level);

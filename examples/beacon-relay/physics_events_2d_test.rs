@@ -97,8 +97,8 @@ fn removing_an_occupant_reports_one_exit() -> TestResult {
 }
 
 #[test]
-fn recursive_stepping_is_rejected_in_dsl_and_during_a_host_callback() -> TestResult {
-    let recursive = SOURCE.replace("root.step-observed();", "world.step();");
+fn recursive_stepping_is_rejected_in_dsl_and_during_a_host_signal() -> TestResult {
+    let recursive = SOURCE.replace("root.step-observed.emit();", "world.step();");
     let diagnostic = xrack_compiler::prepare_preview(&recursive, INPUT, Default::default())
         .err()
         .ok_or("the compiler accepted a recursive physics step")?;
@@ -110,23 +110,30 @@ fn recursive_stepping_is_rejected_in_dsl_and_during_a_host_callback() -> TestRes
     );
 
     let (mut aot, interpreted) = setup()?;
-    let rejected = Rc::new(Cell::new(false));
-    let result = rejected.clone();
-    let observer = interpreted.clone();
-    interpreted.on(
-        "step-observed",
-        Rc::new(move |_| {
-            let nested = observer
-                .invoke("advance", &[])
-                .map_err(|err| err.to_string())?;
-            result.set(nested == Some(Value::Bool(false)));
-            Ok(None)
-        }),
-    )?;
-    let step_result = step(&mut aot, &interpreted);
-    interpreted.on("step-observed", Rc::new(|_| Ok(None)))?;
-    step_result?;
-    assert!(rejected.get());
+    let rejected = Rc::new(Cell::new(0));
+    let count = rejected.clone();
+    let native = aot
+        .step_observed()
+        .connect_component(aot.as_weak(), move |ui, ()| {
+            assert!(!ui.invoke_advance());
+            count.set(count.get() + 1);
+        });
+    let count = rejected.clone();
+    let live = interpreted.signal("step-observed")?.connect_component(
+        interpreted.as_weak(),
+        move |ui, args| {
+            assert!(args.is_empty());
+            assert_eq!(ui.invoke("advance", &[]).unwrap(), Some(Value::Bool(false)));
+            count.set(count.get() + 1);
+        },
+    );
+    step(&mut aot, &interpreted)?;
+    assert_eq!(rejected.get(), 2);
     assert_eq!(aot.get_ticks(), 1);
+    native.disconnect();
+    live.disconnect();
+    step(&mut aot, &interpreted)?;
+    assert_eq!(aot.get_ticks(), 2);
+    assert_eq!(rejected.get(), 2);
     Ok(())
 }

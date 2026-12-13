@@ -60,11 +60,11 @@ export component SentryRelay inherits Window {
         speed: 2;
     }
 
-    pure function world(cell: int, height: float) -> point3d {
+    public pure function world(cell: int, height: float) -> point3d {
         Point3D.new(cell % 5 - 2, height, cell / 5 - 1)
     }
 
-    callback connect(first: int, second: int) => {
+    public function connect(first: int, second: int) {
         if Model.at(root.tiles, second, 1) == 0 {
             Model.append(root.links, NavigationLink3D {
                 from-node: first, to-node: second, enabled: true, two-way: true, penalty: 0,
@@ -72,7 +72,7 @@ export component SentryRelay inherits Window {
         }
     }
 
-    callback start() => {
+    public function start() {
         root.points = [];
         root.links = [];
         root.board-markers = [];
@@ -100,7 +100,7 @@ export component SentryRelay inherits Window {
         root.switches = 0;
     }
 
-    callback update-route-markers() => {
+    public function update-route-markers() {
         if depth.anchor != root.shown-anchor || depth.destination != root.shown-destination {
             root.shown-anchor = depth.anchor;
             root.shown-destination = depth.destination;
@@ -115,7 +115,7 @@ export component SentryRelay inherits Window {
         }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.active {
             if root.signal-visible { root.last-seen = root.signal-cell; }
             let next = brain.evaluate();
@@ -133,9 +133,9 @@ export component SentryRelay inherits Window {
         }
     }
 
-    callback toggle-signal() => { root.signal-visible = !root.signal-visible; root.advance(0); }
-    callback move-signal() => { root.signal-cell = root.signal-cell == 14 ? 10 : 14; root.advance(0); }
-    callback toggle-alert() => { root.alert = !root.alert; root.advance(0); }
+    public function toggle-signal() { root.signal-visible = !root.signal-visible; root.advance(0); }
+    public function move-signal() { root.signal-cell = root.signal-cell == 14 ? 10 : 14; root.advance(0); }
+    public function toggle-alert() { root.alert = !root.alert; root.advance(0); }
 
     clock := GameClock {
         running <- root.active && root.automatic;

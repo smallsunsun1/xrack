@@ -30,6 +30,6 @@ export component ImpactProbe inherits Window {
         }
     }
 
-    callback deliver() -> int => { monitor.deliver() }
-    callback reset() => { monitor.reset(); }
+    public function deliver() -> int { monitor.deliver() }
+    public function reset() { monitor.reset(); }
 }

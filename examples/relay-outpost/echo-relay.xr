@@ -78,7 +78,7 @@ export component EchoRelay inherits Window {
         }
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             cover-2d.rebuild(); cover-3d.rebuild();
             root.flat-near-body = planar.add-circle(Point2D.new(-70px, -55px), 10px, 1, 0, 0);
@@ -93,20 +93,20 @@ export component EchoRelay inherits Window {
         }
     }
 
-    callback cover(enabled: bool) => {
+    public function cover(enabled: bool) {
         root.prepare();
         if enabled { cover-2d.rebuild(); cover-3d.rebuild(); }
         else { cover-2d.clear(); cover-3d.clear(); }
     }
 
-    pure function pulse-at(height: float, breach: bool) -> RadialPulseSpec {
+    public pure function pulse-at(height: float, breach: bool) -> RadialPulseSpec {
         RadialPulseSpec {
             center: Point3D.new(-1.3, height, 0), radius: 2.4, full-radius: 0.5, impulse: 2,
             falloff: root.falloff, target-mask: breach ? 3 : 2, cover-mask: 1, source-body: 0,
         }
     }
 
-    callback emit(breach: bool) => {
+    public function emit(breach: bool) {
         root.prepare();
         root.breach-shot = breach;
         Physics3D.reset-body(planar.physics-world, root.flat-near-body, root.flat-near-start, root.zero);
@@ -121,12 +121,12 @@ export component EchoRelay inherits Window {
         root.breach-shot = false;
     }
 
-    callback next-falloff() => {
+    public function next-falloff() {
         root.falloff = match root.falloff { Linear => RadialFalloff::Smooth, Smooth => RadialFalloff::Constant,
             Constant => RadialFalloff::Linear };
     }
 
-    pure function display(near: int, far: int) -> string {
+    public pure function display(near: int, far: int) -> string {
         Strings.format("Near {}%    ·    Far {}%", near, far)
     }
 
@@ -218,7 +218,7 @@ export component RadialPulseProbe inherits Window {
         }
     }
 
-    callback prepare() => {
+    public function prepare() {
         root.centered = Physics3D.add-sphere(root.world, root.origin, 0.05, 1, 0, 0);
         root.mobile = Physics3D.add-sphere(root.world, Point3D.new(1, 0, 0), 0.05, 1, 0, 0);
         root.fixed = Physics3D.add-sphere(root.world, Point3D.new(-1.5, 0, 0), 0.05, 0, 0, 0);
@@ -228,14 +228,14 @@ export component RadialPulseProbe inherits Window {
         Physics3D.set-collision-filter(root.world, other, 1, 0);
     }
 
-    pure function spec(source: int, mask: int) -> RadialPulseSpec {
+    public pure function spec(source: int, mask: int) -> RadialPulseSpec {
         RadialPulseSpec {
             center: root.origin, radius: 2, full-radius: 0, impulse: 4, falloff: RadialFalloff::Linear,
             target-mask: mask, source-body: source, cover-mask: 0,
         }
     }
 
-    callback sample(ignore-source: bool, mask: int) -> bool => {
+    public function sample(ignore-source: bool, mask: int) -> bool {
         root.batch = ""; root.pushed = 0;
         emitter.emit(root.spec(ignore-source ? root.centered : 0, mask))
     }

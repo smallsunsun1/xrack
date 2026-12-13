@@ -36,13 +36,13 @@ export component GameCommandReplay inherits Rectangle {
 
     visible: false;
 
-    pure function last-boundary() -> int {
+    public pure function last-boundary() -> int {
         let tail = Model.at(root.batches, Model.count(root.batches) - 1, root.missing);
         root.total-ticks < 9223372036854775807 && tail.tick == root.total-ticks && !Model.is-empty(tail.commands)
             ? root.total-ticks + 1 : root.total-ticks
     }
 
-    pure function valid-command(command: GameCommand) -> bool {
+    public pure function valid-command(command: GameCommand) -> bool {
         command.name != "" && match command.value {
             None => true,
             Index(_) => true,
@@ -52,13 +52,13 @@ export component GameCommandReplay inherits Rectangle {
         }
     }
 
-    callback stop() => {
+    public function stop() {
         root.mode = CommandReplayMode::Idle;
         root.cursor = 0;
         root.read-batch = 0;
     }
 
-    callback record() => {
+    public function record() {
         root.stop();
         root.batches = [];
         root.total-ticks = 0;
@@ -70,7 +70,7 @@ export component GameCommandReplay inherits Rectangle {
         root.mode = CommandReplayMode::Recording;
     }
 
-    callback submit(command: GameCommand) -> bool => {
+    public function submit(command: GameCommand) -> bool {
         let recording = root.mode == CommandReplayMode::Recording;
         let room = root.command-count < root.command-capacity;
         let compatible = root.recorded-rate == root.rate && root.recorded-context == root.context;
@@ -93,7 +93,7 @@ export component GameCommandReplay inherits Rectangle {
         accepted
     }
 
-    callback record-tick() -> bool => {
+    public function record-tick() -> bool {
         let recording = root.mode == CommandReplayMode::Recording;
         let room = root.total-ticks < root.tick-capacity;
         let compatible = root.recorded-rate == root.rate && root.recorded-context == root.context;
@@ -107,7 +107,7 @@ export component GameCommandReplay inherits Rectangle {
         accepted
     }
 
-    callback copy-commands(commands: [GameCommand]) -> [GameCommand] => {
+    private function copy-commands(commands: [GameCommand]) -> [GameCommand] {
         root.staged-commands = [];
         for command in commands { Model.append(root.staged-commands, command); }
         let copy = root.staged-commands;
@@ -115,7 +115,7 @@ export component GameCommandReplay inherits Rectangle {
         copy
     }
 
-    callback snapshot() -> GameCommandTape => {
+    public function snapshot() -> GameCommandTape {
         root.staged = [];
         let complete = !root.full && !root.interrupted;
         if complete {
@@ -131,7 +131,7 @@ export component GameCommandReplay inherits Rectangle {
         result
     }
 
-    callback can-load(tape: GameCommandTape) -> bool => {
+    public function can-load(tape: GameCommandTape) -> bool {
         root.valid = tape.context == root.context && tape.rate == root.rate && tape.ticks >= 0
             && tape.ticks <= root.tick-capacity && (tape.ticks > 0 || Model.count(tape.batches) > 0);
         root.staging-count = 0;
@@ -155,7 +155,7 @@ export component GameCommandReplay inherits Rectangle {
         root.valid
     }
 
-    callback load(tape: GameCommandTape) -> bool => {
+    public function load(tape: GameCommandTape) -> bool {
         let accepted = root.can-load(tape);
         if accepted {
             root.staged = [];
@@ -175,7 +175,7 @@ export component GameCommandReplay inherits Rectangle {
         accepted
     }
 
-    callback play() -> bool => {
+    public function play() -> bool {
         let accepted = root.can-play;
         if accepted {
             root.stop();
@@ -184,15 +184,15 @@ export component GameCommandReplay inherits Rectangle {
         accepted
     }
 
-    callback pause() => {
+    public function pause() {
         if root.mode == CommandReplayMode::Playing { root.mode = CommandReplayMode::Paused; }
     }
 
-    callback resume() => {
+    public function resume() {
         if root.mode == CommandReplayMode::Paused && root.can-play { root.mode = CommandReplayMode::Playing; }
     }
 
-    callback branch() -> bool => {
+    public function branch() -> bool {
         let playback = root.mode == CommandReplayMode::Playing || root.mode == CommandReplayMode::Paused
             || root.mode == CommandReplayMode::Finished;
         let accepted = playback && root.can-play;
@@ -214,11 +214,11 @@ export component GameCommandReplay inherits Rectangle {
         accepted
     }
 
-    pure function no-frame() -> GameCommandFrame {
+    public pure function no-frame() -> GameCommandFrame {
         GameCommandFrame { available: false, simulate: false, tick: 0, commands: [] }
     }
 
-    callback sample() -> GameCommandFrame => {
+    public function sample() -> GameCommandFrame {
         let playing = root.mode == CommandReplayMode::Playing || root.mode == CommandReplayMode::Paused;
         let tick = root.cursor;
         let batch = Model.at(root.batches, root.read-batch, root.missing);
@@ -236,8 +236,8 @@ export component GameCommandReplay inherits Rectangle {
         available && commands ? GameCommandFrame { commands: root.copy-commands(batch.commands), ..frame } : frame
     }
 
-    callback next() -> GameCommandFrame => { root.mode == CommandReplayMode::Playing ? root.sample() : root.no-frame() }
-    callback step() -> GameCommandFrame => { root.mode == CommandReplayMode::Paused ? root.sample() : root.no-frame() }
+    public function next() -> GameCommandFrame { root.mode == CommandReplayMode::Playing ? root.sample() : root.no-frame() }
+    public function step() -> GameCommandFrame { root.mode == CommandReplayMode::Paused ? root.sample() : root.no-frame() }
 }
 
 export struct GameCommandDocument { valid: bool, tape: GameCommandTape }
@@ -261,21 +261,21 @@ export component GameCommandCodec inherits Rectangle {
 
     visible: false;
 
-    pure function escape(text: string) -> string {
+    public pure function escape(text: string) -> string {
         let percent = Strings.replace-all(text, "%", "%25");
         let newline = Strings.replace-all(percent, "\n", "%0A");
         let carriage = Strings.replace-all(newline, "\r", "%0D");
         Strings.replace-all(carriage, "\u0000", "%00")
     }
 
-    pure function unescape(text: string) -> string {
+    public pure function unescape(text: string) -> string {
         let nul = Strings.replace-all(text, "%00", "\u0000");
         let carriage = Strings.replace-all(nul, "%0D", "\r");
         let newline = Strings.replace-all(carriage, "%0A", "\n");
         Strings.replace-all(newline, "%25", "%")
     }
 
-    pure function fields(command: GameCommand) -> CommandFields {
+    public pure function fields(command: GameCommand) -> CommandFields {
         match command.value {
             None => CommandFields { name: command.name, tag: "none", x: "", y: "", z: "" },
             Index(index) => CommandFields { name: command.name, tag: "index", x: Strings.format("{}", index), y: "", z: "" },
@@ -287,7 +287,7 @@ export component GameCommandCodec inherits Rectangle {
         }
     }
 
-    callback encode(tape: GameCommandTape) -> string => {
+    public function encode(tape: GameCommandTape) -> string {
         root.writing = [root.version, root.escape(tape.context), Strings.format("{}", tape.rate),
             Strings.format("{}", tape.ticks), Strings.format("{}", Model.count(tape.batches))];
         for batch in tape.batches {
@@ -308,7 +308,7 @@ export component GameCommandCodec inherits Rectangle {
         Strings.character-count(document) <= root.text-capacity ? document : ""
     }
 
-    pure function read-command(lines: [string], at: int) -> GameCommand {
+    public pure function read-command(lines: [string], at: int) -> GameCommand {
         let name = Model.at(lines, at, "");
         let tag = Model.at(lines, at + 1, "");
         let x = Model.at(lines, at + 2, "");
@@ -334,7 +334,7 @@ export component GameCommandCodec inherits Rectangle {
         } else { root.empty-command }
     }
 
-    callback read-batch(lines: [string], ticks: int) => {
+    public function read-batch(lines: [string], ticks: int) {
         let tick = Strings.to-int(Model.at(lines, root.cursor, ""), -1);
         let count = Strings.to-int(Model.at(lines, root.cursor + 1, ""), -1);
         root.cursor += 2;
@@ -359,7 +359,7 @@ export component GameCommandCodec inherits Rectangle {
         }
     }
 
-    callback decode-lines(lines: [string]) -> GameCommandDocument => {
+    public function decode-lines(lines: [string]) -> GameCommandDocument {
         let count = Model.count(lines);
         let escaped-context = Model.at(lines, 1, "");
         let context = root.unescape(escaped-context);
@@ -386,7 +386,7 @@ export component GameCommandCodec inherits Rectangle {
         GameCommandDocument { valid: valid, tape: tape }
     }
 
-    callback decode(text: string) -> GameCommandDocument => {
+    public function decode(text: string) -> GameCommandDocument {
         Strings.character-count(text) <= root.text-capacity
             ? root.decode-lines(Strings.split(Strings.trim(Strings.replace-all(text, "\r\n", "\n")), "\n"))
             : GameCommandDocument { valid: false, tape: root.empty-tape }

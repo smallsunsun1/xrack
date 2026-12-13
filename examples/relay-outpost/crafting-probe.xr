@@ -1,5 +1,5 @@
 import { CraftQuote, CraftRecipe, GameCrafting } from "../../crates/xrack/ui/crafting.xr";
-import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+import { GameInventory, InventoryItem, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
 
 export component CraftingProbe inherits Window {
     in-out property <bool> duplicate: false;
@@ -49,14 +49,14 @@ export component CraftingProbe inherits Window {
         crafted(receipt) => { root.receipts += 1; }
     }
 
-    callback restock() => {
+    public function restock() {
         bag.restore([InventoryStack { id: "ore", count: 4 }, InventoryStack { id: "wire", count: 2 },
             InventoryStack { id: "tool", count: 1 }]);
         root.changes = 0;
         root.receipts = 0;
     }
-    callback remove-tool() => { bag.take("tool", 1); }
-    callback request(id: string, amount: int, apply: bool) => {
+    public function remove-tool() { bag.take("tool", 1); }
+    public function request(id: string, amount: int, apply: bool) {
         root.last = apply ? book.craft(id, amount) : book.quote(id, amount);
     }
 }

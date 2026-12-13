@@ -39,9 +39,9 @@ export component SubtreeBoundsDemo inherits Window {
     out property <int> saved-row <- Scene3D.resolve-node(root.scene, root.pinned);
     out property <bounds2d> projected <- view.project-bounds(root.branch);
     out property <bounds3d> from-list <- Scene3D.subtree-bounds(root.placement, root.target, root.layers);
-    callback pin-first() => { root.pinned = Scene3D.node-reference(root.scene, 0); }
-    callback move-root-row() => { Model.move(root.placement, 0, 3); }
-    callback remove-root-row() => { Model.remove(root.placement, root.saved-row); }
+    public function pin-first() { root.pinned = Scene3D.node-reference(root.scene, 0); }
+    public function move-root-row() { Model.move(root.placement, 0, 3); }
+    public function remove-root-row() { Model.remove(root.placement, root.saved-row); }
 
     view := SceneView3D {
         x: 16px; y: 16px; width: 436px; height: 218px;

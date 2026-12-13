@@ -44,7 +44,7 @@ export component ParcelYard inherits Window {
         }
     }
 
-    callback reset() => {
+    public function reset() {
         root.running = false;
         root.delivered = false;
         root.roller-impacts = 0;
@@ -66,7 +66,7 @@ export component ParcelYard inherits Window {
         clock.restart();
     }
 
-    callback roll() -> bool => {
+    public function roll() -> bool {
         if root.roller == 0 { root.reset(); }
         let center = root.roller-pose.position;
         let pushed = !root.delivered && yard.impulse-at(root.roller, Vector2D.new(2120px, 0px),
@@ -75,11 +75,11 @@ export component ParcelYard inherits Window {
         pushed
     }
 
-    callback step() => {
+    public function step() {
         if root.running { yard.step(); }
     }
 
-    callback remove-falling() -> bool => {
+    public function remove-falling() -> bool {
         let removed = yard.remove(root.falling);
         if removed { root.falling = 0; }
         removed

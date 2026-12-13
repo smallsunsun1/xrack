@@ -22,29 +22,29 @@ component PortalTracker3D inherits Rectangle {
 
     visible: false;
 
-    pure function finite(point: point3d) -> bool {
+    private pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function valid-mouth(mouth: PortalMouth3D) -> bool {
+    private pure function valid-mouth(mouth: PortalMouth3D) -> bool {
         root.finite(mouth.center)
             && Math.is-finite(mouth.width) && Math.is-finite(mouth.height)
             && mouth.width * 0.5 > root.aperture-margin && mouth.height * 0.5 > root.aperture-margin
     }
 
-    pure function ready() -> bool {
+    private pure function ready() -> bool {
         root.enabled
             && Math.is-finite(root.aperture-margin) && root.aperture-margin >= 0
             && Math.is-finite(root.exit-offset) && root.exit-offset >= 0
             && root.valid-mouth(root.entrance) && root.valid-mouth(root.exit)
     }
 
-    pure function local(mouth: PortalMouth3D, point: point3d) -> vector3d {
+    private pure function local(mouth: PortalMouth3D, point: point3d) -> vector3d {
         Quaternion3D.rotate(Quaternion3D.inverse(mouth.orientation),
             Vector3D.new(point.x - mouth.center.x, point.y - mouth.center.y, point.z - mouth.center.z))
     }
 
-    pure function crossing-time(from: PortalMouth3D, to: PortalMouth3D, before: point3d, now: point3d) -> float {
+    private pure function crossing-time(from: PortalMouth3D, to: PortalMouth3D, before: point3d, now: point3d) -> float {
         let a = root.local(from, before);
         let b = root.local(from, now);
         let crosses = a.x > 0 && b.x <= 0;
@@ -56,19 +56,19 @@ component PortalTracker3D inherits Rectangle {
             ? time : -1
     }
 
-    pure function landing(from: PortalMouth3D, to: PortalMouth3D, point: point3d) -> point3d {
+    private pure function landing(from: PortalMouth3D, to: PortalMouth3D, point: point3d) -> point3d {
         let local = root.local(from, point);
         let mapped = Quaternion3D.rotate(to.orientation,
             Vector3D.new(-local.x + root.exit-offset, local.y, -local.z));
         Point3D.new(to.center.x + mapped.x, to.center.y + mapped.y, to.center.z + mapped.z)
     }
 
-    pure function crossing-point(before: point3d, now: point3d, time: float) -> point3d {
+    private pure function crossing-point(before: point3d, now: point3d, time: float) -> point3d {
         Point3D.new(before.x + (now.x - before.x) * time,
             before.y + (now.y - before.y) * time, before.z + (now.z - before.z) * time)
     }
 
-    callback arm(step: int, position: point3d) -> bool => {
+    public function arm(step: int, position: point3d) -> bool {
         root.armed = step >= 0 && root.finite(position) && root.ready();
         if root.armed {
             root.watched-step = step;
@@ -79,7 +79,7 @@ component PortalTracker3D inherits Rectangle {
         root.armed
     }
 
-    callback sample(step: int, current: point3d) -> PortalPassage3D => {
+    public function sample(step: int, current: point3d) -> PortalPassage3D {
         let entrance = root.entrance;
         let exit = root.exit;
         let ready = root.ready() && root.finite(current);
@@ -127,16 +127,16 @@ export component PhysicsPortal3D inherits Rectangle {
             && !Physics3D.is-kinematic(root.world, root.body);
     }
 
-    callback transferred(body: int, reverse: bool);
-    callback rejected(body: int, reverse: bool);
+    signal transferred(body: int, reverse: bool);
+    signal rejected(body: int, reverse: bool);
 
-    callback arm() -> bool => {
+    public function arm() -> bool {
         root.watched-world = root.world;
         root.watched-body = root.body;
         tracker.arm(Physics3D.step-count(root.world), Physics3D.position(root.world, root.body))
     }
 
-    callback observe() -> PortalTransit => {
+    public function observe() -> PortalTransit {
         let world = root.world;
         let body = root.body;
         if world != root.watched-world || body != root.watched-body { root.arm(); }
@@ -148,9 +148,9 @@ export component PhysicsPortal3D inherits Rectangle {
             passage.destination, passage.rotation, passage.arrival);
         if moved {
             tracker.arm(step, Physics3D.position(world, body));
-            root.transferred(body, returning);
+            root.transferred.emit(body, returning);
         } else if crossed {
-            root.rejected(body, returning);
+            root.rejected.emit(body, returning);
         }
         crossed && !moved ? PortalTransit::Rejected : passage.transit
     }
@@ -165,7 +165,7 @@ component PlanarPortalFrame inherits Rectangle {
     out property <bool> valid <- Math.is-finite(root.entrance.angle) && Math.is-finite(root.exit.angle);
     visible: false;
 
-    pure function spatial-mouth(mouth: PortalMouth2D) -> PortalMouth3D {
+    private pure function spatial-mouth(mouth: PortalMouth2D) -> PortalMouth3D {
         PortalMouth3D {
             center: Point3D.new(mouth.center.x / 100px, mouth.center.y / 100px, 0),
             orientation: Quaternion3D.compose(
@@ -188,8 +188,8 @@ export component PhysicsPortal2D inherits Rectangle {
 
     visible: false;
 
-    callback transferred(body: int, reverse: bool);
-    callback rejected(body: int, reverse: bool);
+    signal transferred(body: int, reverse: bool);
+    signal rejected(body: int, reverse: bool);
 
     frame := PlanarPortalFrame {
         entrance <- root.entrance; exit <- root.exit; margin <- root.aperture-margin;
@@ -199,12 +199,12 @@ export component PhysicsPortal2D inherits Rectangle {
         entrance <- frame.first; exit <- frame.second; enabled <- root.enabled && frame.valid;
         two-way <- root.two-way; aperture-margin <- root.aperture-margin / 100px;
         exit-offset <- root.exit-offset / 100px;
-        transferred(body, reverse) => { root.transferred(body, reverse); }
-        rejected(body, reverse) => { root.rejected(body, reverse); }
+        transferred(body, reverse) => { root.transferred.emit(body, reverse); }
+        rejected(body, reverse) => { root.rejected.emit(body, reverse); }
     }
 
-    callback arm() -> bool => { portal.arm() }
-    callback observe() -> PortalTransit => { portal.observe() }
+    public function arm() -> bool { portal.arm() }
+    public function observe() -> PortalTransit { portal.observe() }
 }
 
 export component CharacterPortal2D inherits Rectangle {
@@ -218,8 +218,8 @@ export component CharacterPortal2D inherits Rectangle {
 
     visible: false;
     callback transfer(passage: PortalPassage2D) -> bool;
-    callback transferred(passage: PortalPassage2D);
-    callback rejected(passage: PortalPassage2D);
+    signal transferred(passage: PortalPassage2D);
+    signal rejected(passage: PortalPassage2D);
 
     frame := PlanarPortalFrame {
         entrance <- root.entrance; exit <- root.exit; margin <- root.aperture-margin;
@@ -230,13 +230,13 @@ export component CharacterPortal2D inherits Rectangle {
         exit-offset <- root.exit-offset / 100px;
     }
 
-    pure function spatial(point: point2d) -> point3d {
+    public pure function spatial(point: point2d) -> point3d {
         Point3D.new(point.x / 100px, point.y / 100px, 0)
     }
 
-    callback arm(tick: int) -> bool => { tracker.arm(tick, root.spatial(root.position)) }
+    public function arm(tick: int) -> bool { tracker.arm(tick, root.spatial(root.position)) }
 
-    callback observe(tick: int) -> PortalTransit => {
+    public function observe(tick: int) -> PortalTransit {
         let plan = tracker.sample(tick, root.spatial(root.position));
         let returning = plan.transit == PortalTransit::Reverse;
         let delta = returning ? root.entrance.angle - root.exit.angle : root.exit.angle - root.entrance.angle;
@@ -250,9 +250,9 @@ export component CharacterPortal2D inherits Rectangle {
         let moved = crossed && root.transfer(passage);
         if moved {
             root.arm(tick);
-            root.transferred(passage);
+            root.transferred.emit(passage);
         } else if crossed {
-            root.rejected(passage);
+            root.rejected.emit(passage);
         }
         crossed && !moved ? PortalTransit::Rejected : plan.transit
     }
@@ -292,14 +292,14 @@ export component CharacterPortal3D inherits Rectangle {
             && root.group-mask >= 0 && root.group-mask <= 4294967295;
     }
 
-    callback transferred(passage: PortalPassage3D);
-    callback rejected(passage: PortalPassage3D);
+    signal transferred(passage: PortalPassage3D);
+    signal rejected(passage: PortalPassage3D);
 
-    pure function vacant(world: physicsworld3d, body: int, at: point3d) -> bool {
+    public pure function vacant(world: physicsworld3d, body: int, at: point3d) -> bool {
         Model.is-empty(Physics3D.shape-overlap(world, at, root.upright, root.shape, root.group-mask, body))
     }
 
-    pure function clear(world: physicsworld3d, body: int, passage: PortalPassage3D) -> bool {
+    public pure function clear(world: physicsworld3d, body: int, passage: PortalPassage3D) -> bool {
         let delta = Vector3D.new(passage.destination.x - passage.arrival.x,
             passage.destination.y - passage.arrival.y, passage.destination.z - passage.arrival.z);
         let distance = Math.hypot(Math.hypot(delta.x, delta.y), delta.z);
@@ -310,13 +310,13 @@ export component CharacterPortal3D inherits Rectangle {
         vacant && hit.body == 0 && (distance == 0 || root.vacant(world, body, passage.destination))
     }
 
-    callback arm() -> bool => {
+    public function arm() -> bool {
         root.watched-world = root.world;
         root.watched-character = root.character;
         tracker.arm(Physics3D.step-count(root.world), Physics3D.position(root.world, root.character))
     }
 
-    callback observe() -> PortalTransit => {
+    public function observe() -> PortalTransit {
         let world = root.world;
         let body = root.character;
         if world != root.watched-world || body != root.watched-character { root.arm(); }
@@ -327,9 +327,9 @@ export component CharacterPortal3D inherits Rectangle {
             && Physics3D.teleport-character(world, body, passage.destination);
         if moved {
             tracker.arm(step, Physics3D.position(world, body));
-            root.transferred(passage);
+            root.transferred.emit(passage);
         } else if crossed {
-            root.rejected(passage);
+            root.rejected.emit(passage);
         }
         crossed && !moved ? PortalTransit::Rejected : passage.transit
     }

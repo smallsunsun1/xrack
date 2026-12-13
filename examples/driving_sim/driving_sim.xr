@@ -37,8 +37,7 @@ component CityReplayHistory inherits Rectangle {
 
     // Keep prepared scenes for visited frames of this finite replay.
     // A different orbit camera uses the fresh scene at that tick.
-    callback remember;
-    remember => {
+    public function remember() {
         if !root.current {
             let phase = root.phase;
             let frame = CityReplayFrame {
@@ -63,7 +62,7 @@ component CockpitButton inherits Button {
     in property <bool> featured: false;
     in property <bool> available: true;
     in property <string> label;
-    callback action;
+    signal action();
     height: 44px;
     border-radius: 12px;
     enabled <- root.available;
@@ -71,7 +70,7 @@ component CockpitButton inherits Button {
     border-width: 1px;
     border-color <- root.featured ? #163f3a : root.active ? #accdc1 : #d9e4e0;
     text <- root.label;
-    clicked => { root.action(); }
+    clicked => { root.action.emit(); }
     ButtonContent {
         Text {
             text <- root.label;
@@ -86,12 +85,12 @@ component CockpitButton inherits Button {
 
 component ReplayKey inherits Button {
     in property <ReplayMarker> marker;
-    callback seek(tick: int);
+    signal seek(tick: int);
     width: 98px; height: 36px; border-radius: 9px;
     text <- root.marker.label;
     background: #e5eee8;
     font-size: 12px;
-    clicked => { root.seek(root.marker.tick); }
+    clicked => { root.seek.emit(root.marker.tick); }
 }
 
 component LaneDirectionGlyph inherits Path {
@@ -119,7 +118,7 @@ component CityReplayScale inherits Rectangle {
     height: 8px; cache-rendering-hint: true;
 
     // The default Slider thumb travels between its two 8 px insets.
-    pure function tick-x(tick: int) -> length {
+    private pure function tick-x(tick: int) -> length {
         8px + (root.track-width - 16px) * Math.clamp(tick / Math.max(1.0, root.end-tick), 0.0, 1.0)
     }
 
@@ -138,36 +137,36 @@ component CityReplayScale inherits Rectangle {
 
 component CityReplayMarkers inherits Rectangle {
     in property <[ReplayMarker]> events;
-    callback seek(tick: int);
+    signal seek(tick: int);
 
-    pure function marker-at(index: int) -> ReplayMarker {
+    private pure function marker-at(index: int) -> ReplayMarker {
         Model.at(root.events, index, ReplayMarker { tick: 0, label: "" })
     }
 
     width: 627px; height: 36px; cache-rendering-hint: true;
     city-marker-stop := ReplayKey {
         x: 10px; marker <- root.marker-at(0);
-        seek(tick) => { root.seek(tick); }
+        seek(tick) => { root.seek.emit(tick); }
     }
     city-marker-green := ReplayKey {
         x: 112px; marker <- root.marker-at(1);
-        seek(tick) => { root.seek(tick); }
+        seek(tick) => { root.seek.emit(tick); }
     }
     city-marker-merge := ReplayKey {
         x: 214px; marker <- root.marker-at(2);
-        seek(tick) => { root.seek(tick); }
+        seek(tick) => { root.seek.emit(tick); }
     }
     city-marker-occlusion := ReplayKey {
         x: 316px; marker <- root.marker-at(3);
-        seek(tick) => { root.seek(tick); }
+        seek(tick) => { root.seek.emit(tick); }
     }
     city-marker-reacquired := ReplayKey {
         x: 418px; marker <- root.marker-at(4);
-        seek(tick) => { root.seek(tick); }
+        seek(tick) => { root.seek.emit(tick); }
     }
     city-marker-end := ReplayKey {
         x: 520px; marker <- root.marker-at(5);
-        seek(tick) => { root.seek(tick); }
+        seek(tick) => { root.seek.emit(tick); }
     }
 }
 
@@ -176,49 +175,49 @@ component DrivingModeStrip inherits Rectangle {
     in property <int> scenario;
     in property <bool> takeover;
     in property <bool> dusk;
-    callback select-mode(next: int);
-    callback select-scenario(next: int);
-    callback toggle-appearance;
+    signal select-mode(next: int);
+    signal select-scenario(next: int);
+    signal toggle-appearance();
 
     width: 910px; height: 55px; cache-rendering-hint: true;
     Text { x: 16px; height: 55px; text: "驾驶模式"; font-size: 13px; color: #526d60; vertical-alignment: center; }
     pilot-mode := CockpitButton {
         x: 96px; y: 6px; width: 104px; active <- root.mode == 2; label: "领航辅助";
         available <- root.scenario != 2 && !root.takeover;
-        action => { root.select-mode(2); }
+        action => { root.select-mode.emit(2); }
     }
     lane-mode := CockpitButton {
         x: 208px; y: 6px; width: 104px; active <- root.mode == 1; label: "车道保持";
         available <- root.scenario != 2 && !root.takeover;
-        action => { root.select-mode(1); }
+        action => { root.select-mode.emit(1); }
     }
     manual-mode := CockpitButton {
         x: 320px; y: 6px; width: 104px; active <- root.mode == 0; label: "手动视图";
         available <- root.scenario != 2;
-        action => { root.select-mode(0); }
+        action => { root.select-mode.emit(0); }
     }
     road-tab := CockpitButton {
         x: 443px; y: 6px; width: 94px; active <- root.scenario == 0; label: "道路";
-        action => { if root.scenario != 0 { root.select-scenario(0); } }
+        action => { if root.scenario != 0 { root.select-scenario.emit(0); } }
     }
     city-tab := CockpitButton {
         x: 543px; y: 6px; width: 94px; active <- root.scenario == 1; label: "城市路口";
-        action => { if root.scenario != 1 { root.select-scenario(1); } }
+        action => { if root.scenario != 1 { root.select-scenario.emit(1); } }
     }
     parking-tab := CockpitButton {
         x: 643px; y: 6px; width: 94px; active <- root.scenario == 2; label: "泊车";
-        action => { if root.scenario != 2 { root.select-scenario(2); } }
+        action => { if root.scenario != 2 { root.select-scenario.emit(2); } }
     }
     display-button := CockpitButton {
         x: 754px; y: 6px; width: 150px; active <- root.dusk;
         label <- root.dusk ? "恢复日间" : "切至暮色";
-        action => { root.toggle-appearance(); }
+        action => { root.toggle-appearance.emit(); }
     }
 }
 
 component DrivingCameraTabs inherits Rectangle {
     in property <int> view-mode;
-    callback select-view(next: int);
+    signal select-view(next: int);
 
     width: 253px; height: 52px; cache-rendering-hint: true;
     Rectangle {
@@ -228,17 +227,17 @@ component DrivingCameraTabs inherits Rectangle {
     chase-tab := CockpitButton {
         x: 5px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 0;
         label: "跟车";
-        action => { root.select-view(0); }
+        action => { root.select-view.emit(0); }
     }
     top-tab := CockpitButton {
         x: 88px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 1;
         label: "俯视";
-        action => { root.select-view(1); }
+        action => { root.select-view.emit(1); }
     }
     free-tab := CockpitButton {
         x: 171px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 2;
         label: "自由";
-        action => { root.select-view(2); }
+        action => { root.select-view.emit(2); }
     }
 }
 
@@ -422,8 +421,7 @@ export component DrivingSimulator inherits Window {
         prepared <- Scene3D.combine(worlds.city, root.cameras);
     }
 
-    callback set-scenario(next: int);
-    set-scenario(next) => {
+    public function set-scenario(next: int) {
         if !root.recorded-mode {
             root.scenario = next == 1 ? 1 : next == 2 ? 2 : 0;
             if root.density != 0 {
@@ -434,16 +432,14 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback seek-recording(tick: int);
-    seek-recording(tick) => {
+    public function seek-recording(tick: int) {
         if root.recorded-mode {
             root.running = false;
             root.ticks = Math.clamp(tick, 0, root.replay-end);
         }
     }
 
-    callback set-density(count: int);
-    set-density(count) => {
+    public function set-density(count: int) {
         if root.scenario == 1 {
             let bounded = Math.clamp(count, 0, 192);
             if root.density != bounded {
@@ -454,8 +450,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback toggle-replay;
-    toggle-replay => {
+    public function toggle-replay() {
         if root.replay-ended { root.reset(); }
         root.running = !root.running;
         if root.running && root.mode != 0 && root.scenario != 2
@@ -464,8 +459,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback step-replay;
-    step-replay => {
+    public function step-replay() {
         if !root.running && !root.replay-ended {
             root.running = true;
             root.advance();
@@ -473,11 +467,11 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    pure function city-marker(index: int) -> ReplayMarker {
+    public pure function city-marker(index: int) -> ReplayMarker {
         Model.at(root.city-events, index, ReplayMarker { tick: 0, label: "" })
     }
 
-    pure function city-event-at(tick: int) -> int {
+    public pure function city-event-at(tick: int) -> int {
         tick >= worlds.city-end-tick ? 5
             : tick >= worlds.reacquired-tick ? 4
             : tick >= worlds.occlusion-tick ? 3
@@ -486,15 +480,14 @@ export component DrivingSimulator inherits Window {
             : tick >= worlds.city-stop-tick ? 0 : -1
     }
 
-    pure function city-timecode(tick: int) -> string {
+    public pure function city-timecode(tick: int) -> string {
         let hundredths = tick * root.replay-step-ms / 10;
         let seconds = hundredths / 100;
         let fraction = hundredths % 100;
         "" + seconds + "." + (fraction < 10 ? "0" : "") + fraction + " s"
     }
 
-    callback seek-city(tick: int);
-    seek-city(tick) => {
+    public function seek-city(tick: int) {
         if root.city-review {
             root.running = false;
             root.ticks = Math.clamp(tick, 0, root.replay-end);
@@ -502,8 +495,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback next-city-event;
-    next-city-event => {
+    public function next-city-event() {
         if root.city-review {
             let next = root.city-event-index + 1;
             let marker = root.city-marker(next);
@@ -511,8 +503,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback previous-city-event;
-    previous-city-event => {
+    public function previous-city-event() {
         if root.city-review && root.ticks > 0 {
             let previous = root.city-event-at(root.ticks - 1);
             let marker = root.city-marker(previous);
@@ -520,8 +511,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback set-markings(visible: bool);
-    set-markings(visible) => {
+    public function set-markings(visible: bool) {
         if root.markings-visible && !visible && root.scenario == 0 && root.mode != 0 {
             if root.lane-requested || root.changing-lane {
                 root.lane-result = "aborted";
@@ -533,8 +523,7 @@ export component DrivingSimulator inherits Window {
         root.markings-visible = visible;
     }
 
-    callback acknowledge-takeover;
-    acknowledge-takeover => {
+    public function acknowledge-takeover() {
         if root.takeover {
             root.takeover = false;
             root.mode = 0;
@@ -543,8 +532,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback request-lane-change;
-    request-lane-change => {
+    public function request-lane-change() {
         if root.takeover {
             root.acknowledge-takeover();
         } else if root.lane-requested {
@@ -560,8 +548,7 @@ export component DrivingSimulator inherits Window {
         }
     }
 
-    callback advance;
-    advance => {
+    public function advance() {
         if root.running && !root.replay-ended {
             root.ticks += 1;
             if root.city-review { city-history.remember(); }
@@ -609,14 +596,12 @@ export component DrivingSimulator inherits Window {
             }
         }
     }
-    callback reset-camera;
-    reset-camera => {
+    public function reset-camera() {
         root.orbit-azimuth = -0.36;
         root.orbit-elevation = 0.62;
         root.orbit-distance = 28;
     }
-    callback reset;
-    reset => {
+    public function reset() {
         root.running = false;
         root.view-mode = 0;
         root.reset-camera();

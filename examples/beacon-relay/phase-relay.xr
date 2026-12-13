@@ -97,16 +97,16 @@ export component PhaseRelay inherits Window {
         rejected(passage) => { root.rejected-count += 1; }
     }
 
-    callback record(reverse: bool) => {
+    public function record(reverse: bool) {
         if reverse { root.reverse-count += 1; } else { root.forward-count += 1; }
     }
 
-    callback toggle-shutter() => {
+    public function toggle-shutter() {
         root.shutter = !root.shutter;
         root.refresh-shutter();
     }
 
-    callback toggle-crew() => {
+    public function toggle-crew() {
         root.crew = !root.crew;
         root.playing = false;
         root.forward-count = 0;
@@ -114,7 +114,7 @@ export component PhaseRelay inherits Window {
         root.rejected-count = 0;
     }
 
-    callback refresh-shutter() => {
+    public function refresh-shutter() {
         if root.shutter {
             root.shutter-2d = planar.add-box(Point2D.new(260px, 140px), Vector2D.new(72px, 24px), 0, 0, 0);
             root.shutter-3d = Physics3D.add-box(root.world, Point3D.new(1.15, 0.25, 0),
@@ -135,7 +135,7 @@ export component PhaseRelay inherits Window {
         }
     }
 
-    callback launch(reverse: bool, speed: float, lateral: float) => {
+    public function launch(reverse: bool, speed: float, lateral: float) {
         planar.clear();
         Physics3D.clear(root.world);
         root.refresh-shutter();
@@ -173,7 +173,7 @@ export component PhaseRelay inherits Window {
         clock.restart();
     }
 
-    callback turn-around(speed: float) => {
+    public function turn-around(speed: float) {
         if root.crew {
             root.crew-motion-2d = Vector2D.new(0px, -speed * 100px);
             crew-tile.velocity = root.crew-motion-2d;
@@ -185,7 +185,7 @@ export component PhaseRelay inherits Window {
         }
     }
 
-    callback observe() => {
+    public function observe() {
         if root.crew {
             crew-portal-2d.observe(root.elapsed);
             crew-portal-3d.observe();
@@ -195,7 +195,7 @@ export component PhaseRelay inherits Window {
         }
     }
 
-    callback advance(steps: int) => {
+    public function advance(steps: int) {
         if root.playing {
             for step in Math.clamp(steps, 0, 128) {
                 if root.crew {

@@ -39,16 +39,16 @@ export component RelayDecoy inherits Window {
         NavigationPoint3D { position: Point3D.new(2.6, 0.52, 1.5) },
     ];
 
-    pure function floor-point(index: int) -> NavigationPoint3D {
+    public pure function floor-point(index: int) -> NavigationPoint3D {
         let node = Model.at(root.nodes, index, root.missing);
         NavigationPoint3D { position: Point3D.new(node.position.x, 0.03, node.position.z) }
     }
 
-    pure function link(first: int, second: int) -> NavigationLink3D {
+    public pure function link(first: int, second: int) -> NavigationLink3D {
         NavigationLink3D { from-node: first, to-node: second, enabled: true, two-way: true, penalty: 0 }
     }
 
-    callback reset() => {
+    public function reset() {
         if root.obstacle == 0 {
             root.obstacle = Physics3D.add-box(root.world, root.housing, root.housing-size, 0, 0.4, 0);
         }
@@ -62,7 +62,7 @@ export component RelayDecoy inherits Window {
         clock.restart();
     }
 
-    callback deploy() -> bool => {
+    public function deploy() -> bool {
         if guard.anchor < 0 { root.reset(); }
         let accepted = !root.beacon-active && !root.recovered
             && (guard.state == PatrolState3D::Patrolling || guard.state == PatrolState3D::Dwelling);
@@ -70,13 +70,13 @@ export component RelayDecoy inherits Window {
         accepted
     }
 
-    callback recover() -> bool => {
+    public function recover() -> bool {
         let accepted = root.can-recover;
         if accepted { root.recovered = true; }
         accepted
     }
 
-    callback tap(loudness: float) -> bool => {
+    public function tap(loudness: float) -> bool {
         if guard.anchor < 0 { root.reset(); }
         let heard = !root.recovered && ears.step(0, [
             NoiseCue { id: "decoy", range: NoiseRange::Spatial(root.sound-source, 12), loudness: loudness },
@@ -85,7 +85,7 @@ export component RelayDecoy inherits Window {
         heard
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if seconds > 0 && Math.is-finite(seconds) {
             if guard.anchor < 0 { root.reset(); }
             observer.step(seconds);

@@ -1,6 +1,22 @@
 use super::*;
 
 impl Instance {
+    fn restore_navigation(&self, previous: &Instance) {
+        for (key, state) in previous.0.stacks.borrow().iter() {
+            if let Some(view) = self.definition().root.find_key(key)
+                && !view.id.is_empty()
+                && let Some(routes) = view.stack_routes.as_deref()
+                && previous
+                    .definition()
+                    .root
+                    .find_key(key)
+                    .is_some_and(|old| old.id == view.id)
+            {
+                self.stack_state(view).restore_navigation(state, routes);
+            }
+        }
+    }
+
     fn reload_root_values(&self) -> impl Iterator<Item = (&Member, &ValueType, Value)> {
         self.definition()
             .properties
@@ -81,34 +97,25 @@ impl Instance {
                 self.write(member, value)?;
             }
         }
+        self.restore_navigation(previous);
         self.restore_mesh_loaders(previous);
         Ok(())
     }
 
     pub(crate) fn reloaded_instance(&self, program: &Program) -> Result<Instance> {
-        let next = program.create(&self.0.name)?;
-        let purity = |instance: &Instance| {
-            instance
-                .definition()
-                .callbacks
-                .iter()
-                .filter(|(member, _)| member.owner == "root")
-                .map(|(_, function)| function.pure)
-                .collect::<Vec<_>>()
-        };
+        // The host contract includes method and signal kinds, callback purity,
+        // property access and all reachable payload schemas.
         if !self
             .program()
             .interface
             .compatible_component(&program.interface, self.component_name())
-            || self.properties().ne(next.properties())
-            || self.callbacks().ne(next.callbacks())
-            || purity(self) != purity(&next)
         {
             return Err(Error::Invalid(format!(
                 "public interface of {} changed; rebuild the application",
                 self.0.name
             )));
         }
+        let next = program.create(&self.0.name)?;
         for (member, _, value) in self.reload_root_values() {
             next.set(&member.name, value)?;
         }
@@ -137,6 +144,7 @@ impl Instance {
                 slot.set(value);
             }
         }
+        next.restore_navigation(self);
         next.restore_mesh_loaders(self);
         Ok(next)
     }

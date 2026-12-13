@@ -1,0 +1,300 @@
+import { GameWorldCodec } from "../../crates/xrack/ui/world_save.xr";
+import { PortKit as Kit } from "port-kit.xr";
+import { GameWorld, WorldPlacement as Place, WorldLifetime as Life, WorldEntity, WorldItem, WorldSnapshot, WorldStatus }
+    from "../../crates/xrack/ui/game_world.xr";
+import { GameSpawnHandle, GameSpawnPose, GameSpawnSlot } from "../../crates/xrack/ui/spawn_pool.xr";
+import { GameRoom, GameRoomTravel } from "../../crates/xrack/ui/room_travel.xr";
+
+struct PortLight { unlit: bool }
+export component PocketPort inherits Window {
+    title: "XRack · Pocket Port"; width: 812px; height: 478px; background: #0b1424;
+    in-out property <int> limit: 16;
+    in-out property <bool> reject;
+    out property <string> room <- world.room;
+    out property <bool> busy <- transit.busy;
+    out property <int> visit <- world.visit;
+    out property <int> revision <- world.revision;
+    out property <int> count <- world.count;
+    out property <[WorldEntity]> active <- world.entities;
+    out property <int> entered;
+    out property <int> exited;
+    out property <int> switches;
+    out property <bool> consistent: true;
+    out property <bool> nested-write;
+    out property <int> pilot-ticket <- root.pilot.ticket;
+    out property <int> crate-ticket <- root.box-handle.ticket;
+    out property <int> light-ticket <- root.lamp.ticket;
+    out property <int> spark-ticket <- root.spark.ticket;
+    out property <int> charge <- root.cell.value;
+    out property <bool> carrying <- root.box-handle.ticket != 0 && root.case-item.lifetime == Life::World;
+    out property <bool> delivered <- !root.carrying && root.box-handle.ticket > 0 && root.room == "ridge" && root.charge > 0;
+    out property <bool> powered <- root.beacon.value > 0;
+    out property <bool> capacity-error <- world.status == WorldStatus::Capacity;
+    out property <point2d> light-map <- root.cell-slot.center;
+    out property <point3d> light-position <- root.cell-slot.position;
+    out property <bool> saved;
+    out property <string> address <- Model.at(root.cell.data, 0, "");
+    private property <bool> ridge <- root.room == "ridge";
+    private property <color> accent <- root.ridge ? #ffbe74 : #56e7c3;
+    private property <GameSpawnHandle> pilot <- world.find("scout", "body");
+    private property <GameSpawnHandle> box-handle <- world.find("power-box", "case");
+    private property <GameSpawnHandle> lamp <- world.find("power-box", "cell");
+    private property <GameSpawnHandle> spark <- world.find(root.ridge ? "orange" : "mint", "chip");
+    private property <GameSpawnHandle> post <- world.find(root.ridge ? "summit" : "pier", "bulb");
+    private property <WorldItem> case-item <- world.get(root.box-handle);
+    private property <WorldItem> cell <- world.get(root.lamp);
+    private property <WorldItem> beacon <- world.get(root.post);
+    private property <GameSpawnSlot> cell-slot <- world.spatial(root.lamp);
+    private property <GameSpawnHandle> stale;
+    private property <GameSpawnHandle> spare <- world.find("reserve","bulb");
+    out property <int> spare-ticket <- root.spare.ticket;
+    out property <bool> retired <- world.removed("reserve");
+    out property <int> parts <- world.part-count;
+
+    private property <WorldSnapshot> checkpoint;
+    private property <bool> restoring;
+    private property <PortLight> light: PortLight { unlit: true };
+
+    archive := GameWorldCodec {}
+    kit := Kit {}
+    world := GameWorld {
+        world-id: "pocket-port/1"; capacity <- root.limit;
+        rooms: ["harbor", "ridge"];
+        prefabs <- kit.assets;
+        placements: [
+            Place { id: "scout", prefab: "Courier", room: "", lifetime: Life::World, pose: root.at(0,0) },
+            Place { id: "power-box", prefab: "Battery", room: "harbor", lifetime: Life::Room, pose: root.at(-2,0.38) },
+            Place { id: "pier", prefab: "Beacon", room: "harbor", lifetime: Life::Room, pose: root.at(2.3,0.50) },
+            Place { id: "summit", prefab: "Beacon", room: "ridge", lifetime: Life::Room, pose: root.at(2.3,0.50) },
+            Place { id: "mint", prefab: "Spark", room: "harbor", lifetime: Life::Visit, pose: root.at(-3.5,0.5) },
+            Place { id: "orange", prefab: "Spark", room: "ridge", lifetime: Life::Visit, pose: root.at(-3.5,0.5) },
+        ];
+        entered(entity) => {
+            root.entered += 1;
+            root.consistent = root.consistent && world.alive(entity.handle);
+            if world.set-value(entity.handle, 99) { root.nested-write = true; }
+        }
+        exited(entity) => {
+            root.exited += 1;
+            root.consistent = root.consistent && !world.alive(entity.handle);
+        }
+        changed(before, after) => { root.switches += 1; }
+    }
+
+    private pure function at(x: float, y: float) -> GameSpawnPose {
+        GameSpawnPose { center: Point2D.new(158px + x * 35px,133px - y * 32px),
+            position: Point3D.new(x,y,0), orientation: Quaternion3D.identity() }
+    }
+    private pure function slot(entity: WorldEntity) -> GameSpawnSlot { world.spatial(entity.handle) }
+    private pure function shade(entity: WorldEntity) -> color {
+        let item = world.get(entity.handle);
+        if entity.kind == "runner" { return #ffffff; }
+        if entity.kind == "spark" { return #ffdc70; }
+        if entity.kind == "crate" { return #e08358; }
+        if entity.kind == "post" { return #5981ad; }
+        item.value > 0 ? #5affce : #6e7594
+    }
+    private pure function size(kind: string) -> vector3d {
+        if kind == "runner" { return Vector3D.new(1.52,1.52,1.52); }
+        if kind == "post" { return Vector3D.new(0.32,1,0.32); }
+        if kind == "crate" { return Vector3D.new(0.78,0.73,0.73); }
+        if kind == "light" { return Vector3D.new(0.30,0.30,0.30); }
+        Vector3D.new(0.18,0.18,0.18)
+    }
+    private pure function orientation(entity: WorldEntity) -> quaternion3d {
+        let item = root.slot(entity);
+        entity.kind == "runner" ? Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-48) : item.orientation
+    }
+    private pure function position(entity: WorldEntity) -> point3d {
+        let item = root.slot(entity);
+        item.position
+    }
+    private pure function center(entity: WorldEntity) -> point2d {
+        let item = root.slot(entity);
+        item.center
+    }
+    private pure function radius(entity: WorldEntity) -> length {
+        entity.kind == "crate" ? 14px : entity.kind == "lamp" ? 6px : 9px
+    }
+    private pure function map-x(entity: WorldEntity) -> length {
+        let p = root.center(entity);
+        p.x
+    }
+    private pure function map-y(entity: WorldEntity) -> length {
+        let p = root.center(entity);
+        p.y
+    }
+
+    public function start() {
+        if root.room == "" {
+            transit.travel("harbor", "start");
+            transit.advance(1);
+            transit.advance(1);
+        }
+    }
+    public function travel(destination: string) -> bool {
+        if root.busy { return false; }
+        let ticket = transit.travel(destination, "bridge");
+        if ticket == 0 { return false; }
+        transit.advance(1);
+        transit.advance(1);
+        world.room == destination
+    }
+    public function charge-cell() -> bool {
+        if root.busy || root.lamp.ticket == 0 || root.charge > 0 || root.spark.ticket == 0 { return false; }
+        root.stale = root.spark;
+        world.remove(root.spark) && world.set-value(root.lamp, 1) && world.set-data(root.lamp, ["ridge"])
+    }
+    public function lift() -> bool {
+        if root.busy || root.carrying || root.box-handle.ticket == 0 { return false; }
+        world.carry(root.lamp) && world.move-local(root.box-handle, root.at(-0.85,1.18))
+    }
+    public function drop() -> bool {
+        if root.busy || !root.carrying { return false; }
+        let ok = world.park(root.box-handle) && world.move-local(root.box-handle, root.at(root.ridge ? 1.45 : -2,0.38));
+        if ok && root.ridge && root.charge > 0 { world.set-value(root.post, 1); }
+        ok
+    }
+    public function write-stale() -> bool { world.set-value(root.stale, 8) }
+    public function deploy(id: string, prefab: string) -> bool {
+        if root.busy { return false; }
+        let first = world.instantiate(Place { id: id, prefab: prefab, room: root.room,
+            lifetime: Life::Room, pose: root.at(3.5,0.5) });
+        first.ticket > 0
+    }
+    public function retire-beacon() -> bool {
+        if root.busy || root.spare-ticket == 0 { return false; }
+        root.stale = root.spare;
+        world.remove(root.spare)
+    }
+    public function respawn(id: string) -> bool {
+        if root.busy { return false; }
+        let handle = world.respawn(id);
+        handle.ticket > 0
+    }
+    public function hold-lamp() { root.stale = root.lamp; }
+    public function remove-crate() -> bool { world.remove(root.lamp) }
+    public function parent-ok() -> bool {
+        let owner = world.parent-of(root.lamp);
+        root.box-handle.ticket > 0 && owner.ticket == root.box-handle.ticket && owner.slot == root.box-handle.slot
+    }
+    public function export-save() -> [string] {
+        if root.busy { let empty: [string] = []; return empty; }
+        archive.encode(world.snapshot())
+    }
+    public function import-save(tokens: [string]) -> bool {
+        if root.busy { return false; }
+        let saved = archive.decode(tokens);
+        if saved.room == "" { return false; }
+        let previous = root.checkpoint;
+        let ready = root.saved;
+        root.checkpoint = saved;
+        root.saved = true;
+        let ok = root.recall();
+        root.checkpoint = previous;
+        root.saved = ready;
+        ok
+    }
+    public function remember() {
+        if !root.busy && root.room != "" { root.checkpoint = world.snapshot(); root.saved = true; }
+    }
+    public function recall() -> bool {
+        if root.busy || !root.saved { return false; }
+        if root.checkpoint.room == root.room { return world.restore(root.checkpoint); }
+        root.restoring = true;
+        let ok = root.travel(root.checkpoint.room);
+        root.restoring = false;
+        ok
+    }
+    tick := GameClock {
+        steps-per-second: 60;
+        running <- root.room == "" || root.busy;
+        step(delta,elapsed,ticks) => {
+            if root.room == "" { root.start(); }
+            else { transit.advance(delta); }
+        }
+    }
+
+    Text { x: 20px; y: 12px; font-size: 26px; font-weight: 780; text: "Pocket Port"; color: #f0f7ff; }
+    Text { x: 216px; y: 21px; font-size: 15px; font-weight: 620; color <- root.accent;
+        text <- root.delivered ? "Delivery complete" : root.charge == 0 && root.box-handle.ticket > 0 ? "Collect a spark to charge the battery"
+            : root.carrying ? "Park the battery at the ridge" : root.box-handle.ticket > 0 ? "Carry the battery across the bridge" : "Cross the bridge to find the battery"; }
+    Text { x: 674px; y: 22px; font-size: 13px; color: #acbddd; text <- Strings.format("VISIT   {}",root.visit); }
+    transit := GameRoomTravel {
+        x: 18px; y: 62px; width: 776px; height: 246px;
+        world-id: "pocket-port/1"; automatic: false; cover-seconds: 0.10; reveal-seconds: 0.10;
+        rooms: [GameRoom {id:"harbor", title:"Harbor"}, GameRoom {id:"ridge", title:"Ridge"}];
+        load-room(room,ticket) => { transit.ready(ticket); }
+        apply-room(entry,ticket) => {
+            !root.reject && (root.restoring ? world.restore(root.checkpoint)
+                : world.room == "" ? world.start(entry.room) : world.enter(entry.room))
+        }
+
+        Rectangle {
+            width: 316px; height: 246px; clip: true; border-radius: 10px;
+            background <- root.ridge ? #2c213c : #102f3b;
+            for i in 12 : Rectangle { x <- i * 29px; width: 1px; height: 246px; background: #304658; }
+            for i in 9 : Rectangle { y <- i * 29px; width: 316px; height: 1px; background: #304658; }
+            Text { x: 15px; y: 13px; color <- root.accent; font-weight: 710;
+                text <- root.ridge ? "02   /   RIDGE" : "01   /   HARBOR"; }
+            Rectangle { x: 18px; y: 139px; width: 280px; height: 5px; border-radius: 2px; background: #56708d; }
+            for entity in world.entities : Rectangle {
+                x <- root.map-x(entity) - root.radius(entity); y <- root.map-y(entity) - (entity.kind == "post" ? 16px : root.radius(entity));
+                width <- root.radius(entity) * 2;
+                height <- entity.kind == "post" ? 32px : root.radius(entity) * 2;
+                border-radius <- entity.kind == "crate" || entity.kind == "post" ? 4px : root.radius(entity);
+                background <- root.shade(entity);
+            }
+            Text { x: 14px; y: 205px; color: #ccdce5; text <- Strings.format("{} active    ·    {} entered    ·    {} left",root.count,root.entered,root.exited); }
+        }
+        SceneView3D {
+            x: 328px; width: 448px; height: 246px; camera: "eye"; multisampling: true;
+            scene-background <- root.ridge ? #2a1d39 : #132942; ambient-intensity: 0.97; scene-tone-map: none;
+            eye := Camera3D { position: Point3D.new(0,2.75,7); look-at-point: Point3D.new(-0.25,0.73,0); orthographic-height: 4.8; }
+            Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-0.9,-0.55)); }
+            for i in 26 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(i * 0.39 - 4.9, -0.5, -2.7);
+                scale <- Vector3D.new(0.34, 1.2 + (i * 17 % 13) * 0.163, 0.3);
+                color <- root.ridge ? #45345a : #223e58; material <- root.light;
+            }
+            for i in 31 : Model3D {
+                mesh: "primitive:sphere"; position <- Point3D.new(i * 0.33 - 5,0.82 + (i * 19 % 23) * 0.099,-3);
+                scale: Vector3D.new(0.012,0.012,0.012); color <- root.accent; material <- root.light;
+            }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.285,0.965);
+                scale: Vector3D.new(9,0.026,0.022); color <- root.accent; material <- root.light; }
+            for tile in 17 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new((tile - 8)*0.53,-0.19,0);
+                scale: Vector3D.new(0.50,0.35,1.9); color <- root.ridge ? #514462 : #235061;
+            }
+            for entity in world.entities : Model3D {
+                mesh <- entity.kind == "runner" ? @mesh-url("courier.gltf")
+                    : entity.kind == "crate" || entity.kind == "post" ? "primitive:box" : "primitive:sphere";
+                position <- root.position(entity); orientation <- root.orientation(entity);
+                scale <- root.size(entity.kind);
+                color <- root.shade(entity);
+            }
+        }
+        Text { x: 345px; y: 14px; text: "3D    /    LIVE"; color: #c6d9fa; font-weight: 670; }
+    }
+    Rectangle { x: 18px; y: 318px; width: 776px; height: 58px; background: #19273d; border-radius: 8px;
+        Text { x: 15px; y: 10px; color: #e6f4ff; text <- Strings.format("Courier   #{}      Battery   #{}      Cell   #{}", root.pilot-ticket, root.crate-ticket, root.light-ticket); }
+        Text { x: 15px; y: 31px; color <- root.accent; text <- root.carrying ? "Travelling with courier" : root.powered ? "Beacon online" : "Parked in room"; }
+        deploy-button := Button { x: 425px; y: 10px; width: 119px; height: 38px;
+            text <- root.retired ? "Rebuild" : root.spare-ticket > 0 ? "Retire" : "New beacon";
+            enabled <- !root.busy && !root.ridge;
+            clicked => {
+                if root.retired { root.respawn("reserve"); }
+                else if root.spare-ticket > 0 { root.retire-beacon(); }
+                else { root.deploy("reserve", "Beacon"); }
+            }
+        }
+        remember-button := Button { x: 554px; y: 10px; width: 95px; height: 38px; text: "Store"; enabled <- !root.busy; clicked => { root.remember(); } }
+        recall-button := Button { x: 659px; y: 10px; width: 101px; height: 38px; text: "Recall"; enabled <- !root.busy && root.saved; clicked => { root.recall(); } }
+    }
+    charge-button := Button { x: 18px; y: 400px; width: 176px; height: 49px; text: "Charge"; enabled <- !root.busy && root.lamp.ticket != 0 && root.charge == 0 && root.spark.ticket != 0; clicked => { root.charge-cell(); } }
+    lift-button := Button { x: 205px; y: 400px; width: 176px; height: 49px; text: "Carry"; enabled <- !root.busy && !root.carrying && root.box-handle.ticket != 0; clicked => { root.lift(); } }
+    cross-button := Button { x: 392px; y: 400px; width: 215px; height: 49px; text <- root.ridge ? "Back to Harbor" : "Cross to Ridge"; enabled <- !root.busy;
+        clicked => { transit.travel(root.ridge ? "harbor" : "ridge", "bridge"); } }
+    drop-button := Button { x: 618px; y: 400px; width: 176px; height: 49px; text: "Park"; enabled <- !root.busy && root.carrying; clicked => { root.drop(); } }
+}

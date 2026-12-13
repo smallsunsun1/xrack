@@ -13,7 +13,7 @@ export component CrowdMotionProbe inherits Window {
 
     steering := CrowdSteering3D { world <- root.world; lookahead: 0; obstacle-mask: 2; margin: 0; }
 
-    callback solve(scenario: int) => {
+    public function solve(scenario: int) {
         Physics3D.clear(root.world);
         if scenario == 1 {
             let wall = Physics3D.add-box(root.world, Point3D.new(0, 0.5, 0), Vector3D.new(0.1, 1, 5), 0, 0.4, 0);

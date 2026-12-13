@@ -46,19 +46,19 @@ export component SquadRelay inherits Window {
         step(delta, elapsed, tick) => { root.advance(delta); }
     }
 
-    pure function map-point(world: point3d) -> point2d { Point2D.new(world.x * 100px, world.z * 100px) }
-    pure function flat-subject(point: point2d) -> CameraSubject {
+    public pure function map-point(world: point3d) -> point2d { Point2D.new(world.x * 100px, world.z * 100px) }
+    public pure function flat-subject(point: point2d) -> CameraSubject {
         CameraSubject { position: Point3D.new(point.x / 1px, point.y / 1px, 0), radius: 18 }
     }
-    pure function contains(point: point2d) -> bool {
+    public pure function contains(point: point2d) -> bool {
         point.x >= 0px && point.x <= root.viewport-width && point.y >= 0px && point.y <= root.viewport-height
     }
 
-    callback advance(seconds: float) => { flat.step(seconds); deck.step(seconds); }
-    callback toggle-spread() => { root.spread = !root.spread; root.advance(0); }
-    callback toggle-shift() => { root.shifted = !root.shifted; root.advance(0); }
-    callback toggle-orbit() => { root.rotated = !root.rotated; root.advance(0); }
-    callback snap() => { flat.snap(); deck.snap(); }
+    public function advance(seconds: float) { flat.step(seconds); deck.step(seconds); }
+    public function toggle-spread() { root.spread = !root.spread; root.advance(0); }
+    public function toggle-shift() { root.shifted = !root.shifted; root.advance(0); }
+    public function toggle-orbit() { root.rotated = !root.rotated; root.advance(0); }
+    public function snap() { flat.snap(); deck.snap(); }
 
     Text { x: 24px; y: 14px; text: "Squad Relay"; font-size: 32px; color: #eff6f6; }
     squad-status := Text {
@@ -140,10 +140,10 @@ export component CameraGroupProbe inherits Window {
             : [root.subject(-2, 0, 0.5), root.subject(2, 0, 0.5)];
     }
 
-    pure function subject(x: float, z: float, radius: float) -> CameraSubject {
+    public pure function subject(x: float, z: float, radius: float) -> CameraSubject {
         CameraSubject { position: Point3D.new(x, 0, z), radius: radius }
     }
 
-    callback snap() -> bool => { rig.snap() }
-    callback step(seconds: float) -> bool => { rig.step(seconds) }
+    public function snap() -> bool { rig.snap() }
+    public function step(seconds: float) -> bool { rig.step(seconds) }
 }

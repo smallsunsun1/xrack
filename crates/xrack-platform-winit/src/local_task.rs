@@ -1,4 +1,6 @@
 use crate::queue::EventQueue;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) mod active;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,

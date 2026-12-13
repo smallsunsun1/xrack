@@ -3,6 +3,53 @@ use xrack_syntax::{item_schema::Capability, item_schema::methods::methods_for};
 
 impl<'a> Scope<'a> {
     pub(super) fn effect_call(&self, call: &ast::Call, current: &str) -> Result<ir::Statement> {
+        if let Some(signal) = call.callee.strip_suffix(".emit")
+            && let Some((receiver, name)) = signal.rsplit_once('.')
+        {
+            if receiver != "root" {
+                return fail(call.span, "only the declaring component can emit a signal");
+            }
+            if !self.effects_allowed {
+                return fail(call.span, "a pure function cannot emit a signal");
+            }
+            // An @children composition places the component root on a named element.
+            // Resolve it in the emitter's lexical scope, just like a property read.
+            let Some(source) = self.receiver(current, receiver) else {
+                return fail(call.span, "missing signal owner");
+            };
+            let Some(decl) = self
+                .callback_info(source, name)
+                .filter(|cb| cb.signature.signal)
+            else {
+                return fail(call.span, format!("unknown signal `{signal}`"));
+            };
+            self.member_reference(call.span, signal, source, decl.signature.span, name);
+            let params = &decl.signature.parameters;
+            if params.len() != call.arguments.len() {
+                return fail(
+                    call.span,
+                    format!(
+                        "signal `{name}` expects {} arguments, found {}",
+                        params.len(),
+                        call.arguments.len()
+                    ),
+                );
+            }
+            let args = call
+                .arguments
+                .iter()
+                .zip(params)
+                .map(|(arg, param)| expression_as(arg, self, current, param.ty.clone()))
+                .collect::<Result<_>>()?;
+            return Ok(ir::Statement::Emit {
+                signal: ir::CallbackCall {
+                    owner: source.into(),
+                    name: name.into(),
+                    args,
+                    span: call.span,
+                },
+            });
+        }
         if let Some(evaluate) = self.dynamic_call(call, current)? {
             return Ok(ir::Statement::Evaluate { evaluate });
         }

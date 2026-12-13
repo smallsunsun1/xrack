@@ -1,0 +1,104 @@
+import { WorldSnapshot, WorldItem, WorldLifetime, WorldPlacement } from "game_world.xr";
+import { GameSpawnPose } from "spawn_pool.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+
+// The archive stores logical IDs and local poses. A load never imports pool
+// slots, generation tickets, delegate row keys or navigation tickets.
+export component GameWorldCodec inherits Rectangle {
+    visible: false;
+    private property <WorldSnapshot> invalid;
+    private property <GameSaveSection> missing;
+    codec := GameSaveCodec {}
+
+    public function encode(snapshot: WorldSnapshot) -> [string] {
+        if snapshot.world == "" || snapshot.room == "" { return root.missing.tokens; }
+        let mut parts: [GameSaveSection] = [
+            GameSaveSection { id: "world", tokens: ["xrack-world-1", snapshot.world, snapshot.room, "" + Model.count(snapshot.spawned)] },
+        ];
+        for row[i] in snapshot.spawned {
+            let lifetime = match row.lifetime { World => "world", Room => "room", Visit => "visit" };
+            let p = row.pose;
+            Model.append(parts, GameSaveSection { id: "spawn/" + i, tokens: [
+                row.id, row.prefab, row.room, lifetime,
+                Strings.format("{}", p.center.x / 1px), Strings.format("{}", p.center.y / 1px),
+                Strings.format("{}", p.position.x), Strings.format("{}", p.position.y), Strings.format("{}", p.position.z),
+                Strings.format("{}", p.orientation.x), Strings.format("{}", p.orientation.y),
+                Strings.format("{}", p.orientation.z), Strings.format("{}", p.orientation.w),
+            ] });
+        }
+        for row[i] in snapshot.items {
+            let lifetime = match row.lifetime { World => "world", Room => "room", Visit => "visit" };
+            let p = row.pose;
+            let mut fields: [string] = [
+                row.id, row.prefab, row.part, row.kind, "" + row.parent, lifetime, row.room,
+                row.removed ? "1" : "0", "" + row.value,
+                Strings.format("{}", p.center.x / 1px), Strings.format("{}", p.center.y / 1px),
+                Strings.format("{}", p.position.x), Strings.format("{}", p.position.y), Strings.format("{}", p.position.z),
+                Strings.format("{}", p.orientation.x), Strings.format("{}", p.orientation.y),
+                Strings.format("{}", p.orientation.z), Strings.format("{}", p.orientation.w),
+            ];
+            for token in row.data { Model.append(fields, token); }
+            Model.append(parts, GameSaveSection { id: "part/" + i, tokens: fields });
+        }
+        codec.encode(parts)
+    }
+
+    private pure function scalar(fields: [string], at: int) -> float {
+        Strings.to-float(Model.at(fields, at, ""), 0)
+    }
+
+    public function decode(tokens: [string]) -> WorldSnapshot {
+        let archive = codec.decode(tokens);
+        let header = Model.at(archive.sections, 0, root.missing);
+        if !archive.valid || header.id != "world" || Model.count(header.tokens) != 4
+            || Model.at(header.tokens, 0, "") != "xrack-world-1" { return root.invalid; }
+        let count = Strings.to-int(Model.at(header.tokens, 3, ""), -1);
+        if count < 0 || count > (Model.count(archive.sections) - 1) / 2 { return root.invalid; }
+        let mut spawned: [WorldPlacement] = [];
+        let mut items: [WorldItem] = [];
+        for section[i] in archive.sections {
+            if i == 0 { continue; }
+            let f = section.tokens;
+            let dynamic = i <= count;
+            if dynamic ? section.id != "spawn/" + (i - 1) || Model.count(f) != 13
+                : section.id != "part/" + (i - 1 - count) || Model.count(f) < 18 { return root.invalid; }
+            let offset = dynamic ? 4 : 9;
+            let mode = Model.at(f, dynamic ? 3 : 5, "");
+            if mode != "world" && mode != "room" && mode != "visit" { return root.invalid; }
+            let life = mode == "world" ? WorldLifetime::World : mode == "visit" ? WorldLifetime::Visit : WorldLifetime::Room;
+            for n in 9 {
+                if !Strings.is-float(Model.at(f, n + offset, "")) || !Math.is-finite(root.scalar(f, n + offset)) {
+                    return root.invalid;
+                }
+            }
+            let x = root.scalar(f, offset + 5);
+            let y = root.scalar(f, offset + 6);
+            let z = root.scalar(f, offset + 7);
+            let w = root.scalar(f, offset + 8);
+            if Math.abs(Math.hypot(Math.hypot(x,y),Math.hypot(z,w)) - 1) > 0.000001 { return root.invalid; }
+            let pose = GameSpawnPose {
+                center: Point2D.new(root.scalar(f, offset) * 1px, root.scalar(f, offset + 1) * 1px),
+                position: Point3D.new(root.scalar(f, offset + 2), root.scalar(f, offset + 3), root.scalar(f, offset + 4)),
+                orientation: Quaternion3D.new(x,y,z,w),
+            };
+            if dynamic {
+                Model.append(spawned, WorldPlacement {
+                    id: Model.at(f,0,""), prefab: Model.at(f,1,""), room: Model.at(f,2,""), lifetime: life, pose: pose,
+                });
+                continue;
+            }
+            let parent = Model.at(f, 4, "");
+            let removed = Model.at(f, 7, "");
+            let counter = Model.at(f, 8, "");
+            if !Strings.is-int(parent) || !Strings.is-int(counter) || (removed != "0" && removed != "1") { return root.invalid; }
+            let mut data: [string] = [];
+            for n in Model.count(f) - 18 { Model.append(data, Model.at(f, n + 18, "")); }
+            Model.append(items, WorldItem {
+                id: Model.at(f,0,""), prefab: Model.at(f,1,""), part: Model.at(f,2,""), kind: Model.at(f,3,""),
+                parent: Strings.to-int(parent,-1), lifetime: life,
+                room: Model.at(f,6,""), removed: removed == "1", value: Strings.to-int(counter,0), data: data, pose: pose,
+            });
+        }
+        WorldSnapshot { world: Model.at(header.tokens,1,""), room: Model.at(header.tokens,2,""), items: items, spawned: spawned }
+    }
+}

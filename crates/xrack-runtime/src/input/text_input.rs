@@ -90,11 +90,39 @@ impl KeyboardAssistance {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ReturnKey {
+    // Stable codes shared by the C, Kotlin and Swift editor bridges.
     #[default]
-    Auto,
-    Next,
-    Done,
+    Auto = 0,
+    Next = 1,
+    Done = 2,
+    Go = 3,
+    Send = 4,
+    Search = 5,
+    Previous = 6,
+}
+
+impl ReturnKey {
+    /// Direction for focus traversal, with true indicating the previous editor.
+    #[doc(hidden)]
+    pub fn reverse_navigation(self) -> Option<bool> {
+        match self {
+            Self::Previous => Some(true),
+            Self::Next => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Offer Done at a form boundary instead of an unavailable direction.
+    #[doc(hidden)]
+    pub fn with_neighbors(self, [previous, next]: [bool; 2]) -> Self {
+        match self {
+            Self::Previous if !previous => Self::Done,
+            Self::Next if !next => Self::Done,
+            key => key,
+        }
+    }
 }
 
 #[doc(hidden)]
@@ -321,7 +349,30 @@ impl Node {
 
     /// Whether to show the keyboard's previous and next field controls.
     pub fn keyboard_navigation(&self) -> bool {
-        self.boolean("keyboard-navigation", self.return_key() != ReturnKey::Auto)
+        self.boolean(
+            "keyboard-navigation",
+            matches!(
+                self.return_key(),
+                ReturnKey::Next | ReturnKey::Previous | ReturnKey::Done
+            ),
+        )
+    }
+
+    /// Fallback after a successful submit if the handler did not move focus.
+    #[doc(hidden)]
+    pub fn dismiss_after_submit(&self) -> bool {
+        match self.return_key() {
+            ReturnKey::Send => false,
+            ReturnKey::Auto => {
+                crate::spin_editable(self)
+                    || self.kind == ItemKind::SearchField
+                    || matches!(
+                        self.input_type(),
+                        InputType::Number | InputType::Decimal | InputType::Tel | InputType::Search
+                    )
+            }
+            _ => true,
+        }
     }
 
     /// Check a proposed user edit, allowing incomplete numeric drafts.

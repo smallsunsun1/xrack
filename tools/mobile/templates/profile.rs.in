@@ -1,0 +1,91 @@
+use app_ui::App;
+use std::time::Duration;
+use xrack_platform_winit::{Desktop, StateWriteOutcome, spawn_local};
+
+xrack_platform_winit::mobile_main!(setup);
+
+const NAME: &str = "profile/name";
+
+fn setup(desktop: &Desktop) -> Result<(), String> {
+    #[cfg(feature = "xrack-mobile-live")]
+    xrack_preview::initialize(desktop.application_cache_dir()?)?;
+    let store = desktop.application_state_store()?;
+    let writer = store
+        .writer(NAME, Duration::ZERO)
+        .map_err(|e| e.to_string())?;
+    #[cfg(feature = "xrack-mobile-live")]
+    let page = App::try_new()?;
+    #[cfg(not(feature = "xrack-mobile-live"))]
+    let page = App::new();
+    let weak = page.as_weak();
+    desktop.open(page)?.set_system_bars(Default::default())?;
+    let mut page = weak.upgrade().ok_or("Profile window closed")?;
+
+    let loading = weak.clone();
+    page.on_load_profile(move || {
+        let Some(mut page) = loading.upgrade() else {
+            return;
+        };
+        page.set_busy(true);
+        page.set_status("Loading profile".into());
+        let store = store.clone();
+        let owner = loading.clone();
+        if spawn_local(async move {
+            let saved = store.load_async(NAME).await.and_then(|data| {
+                String::from_utf8(data.unwrap_or_default()).map_err(std::io::Error::other)
+            });
+            let Some(mut page) = owner.upgrade() else {
+                return;
+            };
+            page.set_load_failed(saved.is_err());
+            match saved {
+                Ok(name) => {
+                    page.set_display_name(name);
+                    page.set_status("On this device".into());
+                }
+                Err(_) => page.set_status("Could not load profile".into()),
+            }
+            page.set_busy(false);
+        })
+        .is_err()
+        {
+            page.set_busy(false);
+            page.set_load_failed(true);
+            page.set_status("Could not start loading".into());
+        }
+    });
+
+    page.on_persist(move |name| {
+        let Some(mut page) = weak.upgrade() else {
+            return;
+        };
+        page.set_busy(true);
+        page.set_status("Saving profile".into());
+        let saved = writer.stage(Some(name.into_bytes()));
+        let owner = weak.clone();
+        if spawn_local(async move {
+            let applied = matches!(saved.await, Ok(StateWriteOutcome::Applied));
+            let Some(mut page) = owner.upgrade() else {
+                return;
+            };
+            page.set_save_failed(!applied);
+            page.set_status(
+                if applied {
+                    "Profile saved"
+                } else {
+                    "Could not save profile"
+                }
+                .into(),
+            );
+            page.set_busy(false);
+        })
+        .is_err()
+        {
+            page.set_busy(false);
+            page.set_save_failed(true);
+            page.set_status("Could not confirm save".into());
+        }
+    });
+    page.invoke_load_profile();
+    Ok(())
+}

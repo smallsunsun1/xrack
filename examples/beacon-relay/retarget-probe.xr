@@ -1,0 +1,142 @@
+import { AnimationRetarget3D, JointMap3D, RetargetPose3D, RetargetStatus } from "../../crates/xrack/ui/animation_retarget3d.xr";
+
+struct ProbeLayer { clip: string, time: float, weight: float, mode: string, root-node: string }
+struct ProbeActor {
+    id: string, mesh: string, x: float, y: float, z: float, color: color,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    animation: string, animation-time: float, animation-layers: [ProbeLayer], animation-node-overrides: [RetargetPose3D],
+}
+
+export component RetargetProbe inherits Window {
+    private property <string> scout: @mesh-url("courier.gltf");
+    private property <string> amber: @mesh-url("amber-fox.gltf");
+    private property <string> clip: "Run";
+    private property <string> id;
+    private property <float> time;
+    private property <bool> loop: true;
+    private property <float> weight: 1;
+    private property <float> overlay;
+    private property <[JointMap3D]> links;
+    private property <JointMap3D> pelvis: JointMap3D {
+        source-node: "Hips", target-node: "Pelvis", translation-scale: 1.4,
+    };
+    private property <JointMap3D> torso: JointMap3D {
+        source-node: "Chest", target-node: "Spine", translation-scale: 0,
+    };
+    private property <JointMap3D> arm: JointMap3D {
+        source-node: "Shoulder.L", target-node: "Arm_A", translation-scale: 0,
+    };
+    private property <JointMap3D> leg: JointMap3D {
+        source-node: "Hip.L", target-node: "Thigh_A", translation-scale: 0,
+    };
+    private property <JointMap3D> drive: JointMap3D {
+        source-node: "#0", target-node: "Origin", translation-scale: 0,
+    };
+    private property <JointMap3D> forearm: JointMap3D {
+        source-node: "Elbow.L", target-node: "Forearm_A", translation-scale: 0,
+    };
+    private property <JointMap3D> shin: JointMap3D {
+        source-node: "Knee.L", target-node: "Shin_A", translation-scale: 0,
+    };
+    private property <ProbeActor> base <- ProbeActor {
+        id: "source", mesh: root.scout, color: #fff, x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        animation: "", animation-time: 0, animation-layers: [], animation-node-overrides: [],
+    };
+    private property <scenemodel3d> pose <- Scene3D.prepare([
+        ProbeActor { animation: "Run", animation-time: 0.13, animation-layers: [
+            ProbeLayer { clip: "Wave", time: 0.2, weight: root.overlay, mode: "override", root-node: "Shoulder.L" },
+        ], ..root.base },
+        ProbeActor { id: "wrong", mesh: root.amber, ..root.base },
+    ]);
+
+    automatic := AnimationRetarget3D {
+        source <- root.scout; target <- root.scout; clip-name: "Wave"; time: 0.25;
+        mapping <- automatic.by-name();
+    }
+    adapter := AnimationRetarget3D {
+        source <- root.scout; target <- root.amber; mapping <- root.links;
+        alignment: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),90);
+        clip-name <- root.clip; time <- root.time; weight <- root.weight;
+        source-id <- root.id; scene <- root.pose; looping <- root.loop;
+    }
+    private property <scenemodel3d> result <- Scene3D.prepare([
+        ProbeActor { id: "fox", mesh: root.amber, yaw: -90, animation-node-overrides: adapter.overrides, ..root.base },
+    ]);
+    out property <int> edits <- Model.count(adapter.overrides);
+    out property <meshnode3d> wrist <- Scene3D.scene-node(root.result,"fox","Forearm_A");
+    out property <meshnode3d> heel <- Scene3D.scene-node(root.result,"fox","Shin_A");
+    out property <meshnode3d> waist <- Scene3D.scene-node(root.result,"fox","Pelvis");
+
+    private pure function rejected(reason: RetargetStatus, row: int) -> bool {
+        adapter.status == reason && adapter.error-index == row && !adapter.valid && root.edits == 0
+    }
+    private pure function near(a: point3d, b: point3d) -> bool {
+        Math.hypot(Math.hypot(a.x - b.x,a.y - b.y),a.z - b.z) < 0.00001
+    }
+    public function errors() -> bool {
+        if !automatic.valid || Model.count(automatic.overrides) != 15 { return false; }
+        if !root.rejected(RetargetStatus::EmptyMap,-1) { return false; }
+        root.links = [root.pelvis,JointMap3D { source-node: "Ghost", ..root.arm }];
+        if !root.rejected(RetargetStatus::MissingSource,1) { return false; }
+        root.links = [root.pelvis,JointMap3D { target-node: "Absent", ..root.arm }];
+        if !root.rejected(RetargetStatus::MissingTarget,1) { return false; }
+        root.links = [root.pelvis,JointMap3D { source-node: "#1", ..root.arm }];
+        if !root.rejected(RetargetStatus::DuplicateSource,1) { return false; }
+        root.links = [root.pelvis,JointMap3D { target-node: "#1", ..root.arm }];
+        if !root.rejected(RetargetStatus::DuplicateTarget,1) { return false; }
+        root.links = [root.pelvis,root.torso,JointMap3D { target-node: "Thigh_A", ..root.arm }];
+        if !root.rejected(RetargetStatus::IncompatibleHierarchy,2) { return false; }
+        root.links = [JointMap3D { translation-scale: -1, ..root.arm }];
+        if !root.rejected(RetargetStatus::InvalidScale,0) { return false; }
+        root.links = [root.pelvis];
+        root.clip = "NotAClip";
+        if !root.rejected(RetargetStatus::MissingClip,-1) { return false; }
+        root.id = "wrong";
+        if !root.rejected(RetargetStatus::MissingPose,0) { return false; }
+        root.id = "source";
+        root.weight = 1.1;
+        if !root.rejected(RetargetStatus::InvalidSample,-1) { return false; }
+        root.weight = 1;
+        root.id = "";
+        root.clip = "Run";
+        adapter.valid && root.edits == 1 && adapter.error-index == -1
+    }
+
+    public function translation() -> bool {
+        // Out of order, with an unmapped intermediate waist on the target.
+        root.links = [root.shin,root.arm,root.leg,root.torso,root.forearm,root.pelvis,root.drive];
+        root.time = adapter.duration * -0.75;
+        let backwards = root.wrist.origin;
+        root.time = adapter.duration * 0.25;
+        if !adapter.valid || !root.near(backwards,root.wrist.origin) { return false; }
+        root.time = adapter.duration * 1.25;
+        if !root.near(backwards,root.wrist.origin) { return false; }
+        root.loop = false;
+        let end = root.wrist.origin;
+        root.time = adapter.duration;
+        if !root.near(end,root.wrist.origin) || Math.abs(root.waist.origin.x) > 0.00001 { return false; }
+        Model.set(root.links,6,JointMap3D { translation-scale: 1.5, ..root.drive });
+        if Math.abs(root.waist.origin.x - 3.525) > 0.00001 { return false; }
+        Model.set(root.links,6,root.drive);
+        root.time = 0.13;
+        root.near(root.waist.origin,Point3D.new(0,root.waist.origin.y,0))
+    }
+
+    public function layered() -> bool {
+        let direct = root.wrist.origin;
+        let knee = root.heel.origin;
+        root.id = "source";
+        if !root.near(direct,root.wrist.origin) || !root.near(knee,root.heel.origin) { return false; }
+        root.overlay = 1;
+        let lifted = root.wrist.origin;
+        if root.near(direct,lifted) || !root.near(knee,root.heel.origin) { return false; }
+        let elbow = Scene3D.scene-node(root.pose,"source","Elbow.L");
+        let shoulder = Scene3D.scene-node(root.pose,"source","Shoulder.L");
+        let upper = Scene3D.scene-node(root.result,"fox","Arm_A");
+        let projected = Point3D.new(upper.origin.x + (elbow.origin.x - shoulder.origin.x) * 1.5,
+            upper.origin.y + (elbow.origin.y - shoulder.origin.y) * 1.5,
+            upper.origin.z + (elbow.origin.z - shoulder.origin.z) * 1.5);
+        adapter.valid && root.edits == 7 && root.near(projected,lifted)
+    }
+}

@@ -26,35 +26,35 @@ export component CoverRelay inherits Window {
     private property <vector3d> cover-size: Vector3D.new(5.8, 1.1, 0.36);
     private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
 
-    pure function sample(offset: float, weight: float) -> SightSample3D {
+    public pure function sample(offset: float, weight: float) -> SightSample3D {
         let body = root.courier-position;
         SightSample3D { position: Point3D.new(body.x, body.y + offset, body.z), weight: weight }
     }
 
-    callback reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         root.crouched = false;
         root.caught = false;
         root.escaped = false;
         root.crossing = false;
-        let floor = Physics3D.add-box(root.world, Point3D.new(1.8, -0.1, 0), Vector3D.new(8, 0.2, 7), 0, 0.6, 0);
+        Physics3D.add-box(root.world, Point3D.new(1.8, -0.1, 0), Vector3D.new(8, 0.2, 7), 0, 0.6, 0);
         root.cover = Physics3D.add-box(root.world, root.cover-center, root.cover-size, 0, 0.6, 0);
         root.player = Physics3D.add-character(root.world, root.spawn, root.radius, root.segment);
         observer.reset();
     }
 
-    callback set-crouched(value: bool) -> bool => {
+    public function set-crouched(value: bool) -> bool {
         let accepted = root.player > 0 && !root.caught && !root.escaped
             && Physics3D.set-character-shape(root.world, root.player, root.radius, value ? 0.38 : 1.26);
         if accepted { root.crouched = value; }
         accepted
     }
 
-    callback cross() => {
+    public function cross() {
         if root.player > 0 && !root.caught && !root.escaped { root.crossing = true; }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.player > 0 && !root.caught && !root.escaped && seconds > 0 && Math.is-finite(seconds) {
             Physics3D.set-character-movement(root.world, root.player, Vector3D.new(
                 root.crossing ? (root.crouched ? 2.1 : 3.2) : 0, 0, 0));

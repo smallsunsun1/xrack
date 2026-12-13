@@ -3,20 +3,23 @@
 //! `UiDriver` routes input through XRack's layout and interaction state machine.
 //! Both generated Rust components and interpreter instances implement `Component`.
 use std::time::{Duration, Instant};
-pub use xrack_layout::{ActivationKey, EditAction, Point, Size, TableEditCommit, TextMeasurer};
+pub use xrack_layout::{
+    ActivationKey, EditAction, Point, Rect, Size, TableEditCommit, TextMeasurer,
+};
 use xrack_layout::{
     ChoiceKey, EditSource, FocusObservers, Interaction, LayoutNode, MenuKey, MenuPanel,
     MenuShortcut, NavigationKey, PreparedFrame, ScrollBarUpdate, WindowSession,
     prepare_scene_with_input,
 };
 use xrack_runtime::ItemKind;
-pub use xrack_runtime::RowKey;
+pub use xrack_runtime::{ApplicationState, RowKey, WindowGeometry};
 use xrack_runtime::{
     Component, ControlAction, EventResult, KeyEvent, KeyPhase, Node, RowSelection, ScrollRequests,
     TextCommand,
 };
 
 mod batch;
+mod mobile;
 mod pointer;
 mod scenario;
 pub use batch::UiBatch;
@@ -58,6 +61,8 @@ pub struct UiDriver<C, T = FixedText> {
     focus_observers: FocusObservers,
     now: Instant,
     pointers: pointer::PointerStream,
+    application_state: Option<ApplicationState>,
+    reveal_editor: bool,
 }
 
 impl<C: Component> UiDriver<C> {
@@ -68,10 +73,28 @@ impl<C: Component> UiDriver<C> {
 }
 
 impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
-    pub fn new(component: C, mut text: T, viewport: Size) -> Self {
+    pub fn new(component: C, text: T, viewport: Size) -> Self {
+        let geometry = WindowGeometry {
+            size: [viewport.width.into(), viewport.height.into()],
+            ..Default::default()
+        };
+        Self::with_window(component, text, geometry, None, None)
+    }
+
+    fn with_window(
+        mut component: C,
+        mut text: T,
+        geometry: WindowGeometry,
+        floating: Option<Rect>,
+        application_state: Option<ApplicationState>,
+    ) -> Self {
         let mut session = WindowSession::default();
-        session.publish_size(&component, viewport);
+        if let Some(state) = application_state {
+            component.publish_application_state(state, false);
+        }
+        session.publish_geometry(&component, geometry);
         let mut input = Interaction::default();
+        input.set_floating_keyboard(floating);
         let frame = session.prepare_component(
             &component,
             component.render_shared(),
@@ -95,6 +118,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             focus_observers: FocusObservers::default(),
             now,
             pointers: Default::default(),
+            application_state,
+            reveal_editor: false,
         };
         driver.settle_lifecycle();
         driver.sync_timers();
@@ -136,8 +161,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         self.settle_lifecycle();
     }
 
-    fn prepare(&mut self) {
-        self.frame = self.session.prepare_component(
+    fn layout_frame(&mut self) -> PreparedFrame {
+        self.session.prepare_component(
             &self.component,
             self.component.render_shared(),
             &self.input,
@@ -151,7 +176,25 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
                     &self.input,
                 )
             },
-        );
+        )
+    }
+
+    fn prepare(&mut self) {
+        self.frame = self.layout_frame();
+        let (scene, layout) = self.frame.parts();
+        let floating = self.input.floating_keyboard();
+        let mut shifted = false;
+        if floating.is_some() || self.input.keyboard_avoidance().is_some() {
+            shifted = self
+                .input
+                .avoid_floating_keyboard(scene, layout, floating, None);
+        }
+        if std::mem::take(&mut self.reveal_editor) {
+            shifted |= self.input.reveal_focused_editor(scene, layout);
+        }
+        if shifted {
+            self.frame = self.layout_frame();
+        }
         self.input.reconcile_frame(&self.frame, None);
         self.sync_timers();
     }
@@ -292,6 +335,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     /// Re-layout the existing component in a new logical viewport.
     pub fn resize(&mut self, viewport: Size) {
+        self.input.set_floating_keyboard(None);
         self.session.publish_size(&self.component, viewport);
         self.refresh();
     }
@@ -619,7 +663,11 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     pub fn can_hit(&mut self, id: &str) -> bool {
         let path = self.path(id);
-        self.move_to(&path);
+        let Ok(point) = self.hit_point(&path) else {
+            return false;
+        };
+        self.input
+            .pointer_move(self.frame.scene(), self.frame.layout(), point);
         self.input
             .hovered
             .as_ref()
@@ -652,7 +700,10 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         } else {
             item.bounds
         };
-        let hit = item.clip.intersect(bounds);
+        let mut hit = item.visible_window_bounds(bounds);
+        if let Some(keyboard) = self.input.floating_keyboard() {
+            hit = mobile::unobstructed_part(hit, keyboard);
+        }
         if hit.width <= 0.0 || hit.height <= 0.0 {
             return Err(TargetError::Unavailable(
                 node.element_id()
@@ -811,6 +862,16 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     /// Activate the focused control as with Enter or Space.
     pub fn activate(&mut self, key: ActivationKey) -> bool {
+        if key == ActivationKey::Enter
+            && self
+                .input
+                .focused
+                .as_ref()
+                .and_then(|target| target.node_in(self.frame.scene()))
+                .is_some_and(|node| node.return_key() != xrack_runtime::ReturnKey::Auto)
+        {
+            return self.submit_editor();
+        }
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
         self.input.key_press_with_scene(self.frame.scene(), key);

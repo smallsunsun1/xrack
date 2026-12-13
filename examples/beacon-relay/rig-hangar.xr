@@ -9,13 +9,13 @@ component MountableRig inherits Rectangle {
     in property <physicsworld3d> world;
     in property <string> group;
     in property <bool> invalid-link;
-    callback synchronized(accepted: bool);
+    signal synchronized(accepted: bool);
 
     sync-button := Button {
         anchor-fill: parent;
         text: "Synchronize";
         clicked => {
-            root.synchronized(Physics3D.sync-owned-scene(root.world, [
+            root.synchronized.emit(Physics3D.sync-owned-scene(root.world, [
                 RigBody { id: "rail", body-kind: "fixed", position: Point3D.new(0, 0, 0),
                     shapes: [RigShape { shape: "box", size: Vector3D.new(0.18, 0.2, 0.3) }] },
                 RigBody { id: "gate", body-kind: "dynamic", position: Point3D.new(0, 0.42, 0),
@@ -51,7 +51,7 @@ export component RigHangar inherits Window {
     private property <bool> reserved;
     private property <[string]> checkpoint;
 
-    callback reserve() => {
+    public function reserve() {
         if root.reserved-body == 0 {
             Physics3D.sync-bodies(root.spatial, [RigBody { id: "barrier", body-kind: "fixed",
                 position: Point3D.new(-0.9, 0.3, 0), shapes: [RigShape { shape: "box", size: Vector3D.new(0.25, 0.6, 0.9) }],
@@ -61,30 +61,30 @@ export component RigHangar inherits Window {
         root.reserved = true;
     }
 
-    callback drive(target: float) => {
+    public function drive(target: float) {
         if root.planar-joint > 0 { Physics3D.set-joint-position-motor(root.planar, root.planar-joint, target, 140, 18, 280); }
         if root.spatial-joint > 0 { Physics3D.set-joint-position-motor(root.spatial, root.spatial-joint, target, 140, 18, 280); }
     }
 
-    callback step(ticks: int) => {
+    public function step(ticks: int) {
         if ticks > 0 && ticks <= 240 {
             for index in ticks { Physics3D.step(root.planar); Physics3D.step(root.spatial); }
         }
     }
 
-    callback capture-motion() -> [string] => {
+    public function capture-motion() -> [string] {
         let world = root.planar-body > 0 ? root.planar : root.spatial;
         Physics3D.capture-group-motion(world, "rig")
     }
 
-    callback apply-motion(tokens: [string]) -> bool => {
+    public function apply-motion(tokens: [string]) -> bool {
         let world = root.planar-body > 0 ? root.planar : root.spatial;
         let restored = Physics3D.restore-group-motion(world, "rig", tokens);
         root.message = restored ? "Motion and motor restored." : "Motion rejected. The rig stays in its current state.";
         restored
     }
 
-    callback save-motion() -> bool => {
+    public function save-motion() -> bool {
         let tokens = root.capture-motion();
         let captured = !Model.is-empty(tokens);
         if captured { root.checkpoint = tokens; root.message = "Motion and motor saved."; }

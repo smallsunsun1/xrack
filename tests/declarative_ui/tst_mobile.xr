@@ -1,0 +1,62 @@
+import { UiTestCase } from "test-case.xr";
+
+export component MobileScenario inherits UiTestCase {
+    source: "mobile.xr";
+    component-name: "MobileForm";
+
+    run => {
+        root.set-application-state(ApplicationState.active);
+        root.set-viewport(390px, 844px, 0px, 59px, 0px, 34px);
+        root.expect("usable-height", "751");
+        root.system-back(false);
+        root.click("open-form");
+        root.click("editor");
+        root.submit-editor(false);
+        root.expect-focus("editor");
+        root.fill("editor", "send");
+        root.submit-editor(true);
+        root.expect-int("submissions", 1);
+        root.expect-focus("editor");
+        root.fill("editor", "draft");
+        root.activate("enter");
+        root.expect-focus("detail");
+        root.submit-editor(true);
+        root.expect-focus("editor");
+        root.expect-int("submissions", 2);
+        root.show-keyboard(0px, 524px, 390px, 320px);
+        root.expect-bool("keyboard-shown", true);
+        root.expect("usable-height", "465");
+        root.expect("bottom-inset", "34");
+        root.expect-in-view("save", 44px, 44px);
+        root.expect-focus("editor");
+        root.hide-keyboard();
+        root.expect-bool("keyboard-shown", false);
+        root.set-viewport(844px, 390px, 59px, 0px, 59px, 21px);
+        root.show-keyboard(0px, 144px, 844px, 246px);
+        root.expect("usable-height", "144");
+        root.expect("usable-width", "726");
+        root.expect-in-view("editor", 44px, 44px);
+        root.expect-in-view("save", 44px, 44px);
+        root.expect-focus("editor");
+        root.click("save");
+        root.expect-int("saves", 1);
+        root.hide-keyboard();
+        root.system-back(true);
+        root.expect-text("page", "home");
+        root.set-application-state(ApplicationState.inactive);
+        root.set-application-state(ApplicationState.background);
+        root.set-application-state(ApplicationState.active);
+        root.set-application-state(ApplicationState.active);
+        root.expect-int("transitions", 4);
+        root.expect-text("draft", "draft");
+        root.checkpoint("before-rotation");
+        root.set-viewport(1024px, 768px, 0px, 24px, 0px, 20px);
+        root.show-keyboard(550px, 210px, 300px, 240px);
+        root.restore-checkpoint("before-rotation");
+        root.expect("usable-height", "724");
+        root.expect-bool("keyboard-shown", true);
+        root.expect-bool("active", true);
+        root.expect-int("transitions", 0);
+        root.expect-text("draft", "draft");
+    }
+}

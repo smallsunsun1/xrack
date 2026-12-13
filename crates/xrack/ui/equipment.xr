@@ -35,26 +35,26 @@ component EquipmentEngine inherits Rectangle {
 
     pure callback allows(slot: EquipmentSlot, item: EquipmentItem) -> bool => { true }
     callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => { InventoryResult::Invalid }
-    callback changed();
+    signal changed();
 
-    pure function current(slot: string) -> EquippedItem {
+    private pure function current(slot: string) -> EquippedItem {
         Model.at(root.roster, Model.index-of(root.roster, "slot", slot), root.absent)
     }
 
-    pure function equipped(slot: string) -> string {
+    public pure function equipped(slot: string) -> string {
         let entry = root.current(slot);
         entry.item
     }
 
-    pure function modifier(id: string) -> EffectModifier {
+    public pure function modifier(id: string) -> EffectModifier {
         Model.at(root.stats, Model.index-of(root.stats, "stat", id), root.neutral)
     }
 
-    pure function stat(id: string, base: float) -> float {
+    public pure function stat(id: string, base: float) -> float {
         GameModifierMath.apply(base, root.modifier(id))
     }
 
-    pure function outcome(result: InventoryResult) -> EquipmentResult {
+    private pure function outcome(result: InventoryResult) -> EquipmentResult {
         match result {
             Applied => EquipmentResult::Applied,
             Invalid => EquipmentResult::Invalid,
@@ -63,7 +63,7 @@ component EquipmentEngine inherits Rectangle {
         }
     }
 
-    callback save-entry(slot: EquipmentSlot, item: EquipmentItem) => {
+    private function save-entry(slot: EquipmentSlot, item: EquipmentItem) {
         root.modifier-buffer = [];
         for modifier in item.modifiers {
             if modifier.stat == "" || !Math.is-finite(modifier.add)
@@ -77,7 +77,7 @@ component EquipmentEngine inherits Rectangle {
         root.modifier-buffer = [];
     }
 
-    callback resolve-entry(selection: EquipmentSelection, restoring: bool) => {
+    private function resolve-entry(selection: EquipmentSelection, restoring: bool) {
         let slots = Model.lookup(root.slots, "id", selection.slot);
         let items = Model.lookup(root.items, "id", selection.item);
         let slot-count = Model.count(slots);
@@ -93,7 +93,7 @@ component EquipmentEngine inherits Rectangle {
         else { root.save-entry(slot, item); }
     }
 
-    callback stage-entry(selection: EquipmentSelection, restoring: bool) => {
+    private function stage-entry(selection: EquipmentSelection, restoring: bool) {
         let existing = root.current(selection.slot);
         if selection.slot == "" || selection.item == "" || Model.index-of(root.staged, "slot", selection.slot) >= 0 {
             root.result = EquipmentResult::Invalid;
@@ -104,7 +104,7 @@ component EquipmentEngine inherits Rectangle {
         }
     }
 
-    callback note-delta(id: string, count: int) => {
+    private function note-delta(id: string, count: int) {
         let row = Model.index-of(root.deltas, "id", id);
         let previous = Model.at(root.deltas, row, root.zero);
         let combined = InventoryStack { id: id, count: previous.count + count };
@@ -112,7 +112,7 @@ component EquipmentEngine inherits Rectangle {
         else { Model.append(root.deltas, combined); }
     }
 
-    callback note-modifier(modifier: EffectModifier) => {
+    private function note-modifier(modifier: EffectModifier) {
         let row = Model.index-of(root.staged-stats, "stat", modifier.stat);
         let previous = Model.at(root.staged-stats, row, root.neutral);
         let combined = GameModifierMath.combine(previous, modifier, 1);
@@ -120,7 +120,7 @@ component EquipmentEngine inherits Rectangle {
         else { Model.append(root.staged-stats, combined); }
     }
 
-    callback commit(restoring: bool) => {
+    private function commit(restoring: bool) {
         root.deltas = [];
         root.costs = [];
         root.rewards = [];
@@ -142,7 +142,7 @@ component EquipmentEngine inherits Rectangle {
         if root.result == EquipmentResult::Applied {
             root.roster = root.staged;
             root.stats = root.staged-stats;
-            root.changed();
+            root.changed.emit();
         }
         root.deltas = [];
         root.costs = [];
@@ -150,11 +150,11 @@ component EquipmentEngine inherits Rectangle {
         root.staged-stats = [];
     }
 
-    callback apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+    public function apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult {
         root.plan-loadout(selections, false, true)
     }
 
-    callback plan-loadout(selections: [EquipmentSelection], restoring: bool, publish: bool) -> EquipmentResult => {
+    public function plan-loadout(selections: [EquipmentSelection], restoring: bool, publish: bool) -> EquipmentResult {
         let ready = !root.busy;
         if ready {
             root.busy = true;
@@ -174,7 +174,7 @@ component EquipmentEngine inherits Rectangle {
         ready ? root.result : EquipmentResult::Busy
     }
 
-    callback revise(slot: string, item: string) -> EquipmentResult => {
+    private function revise(slot: string, item: string) -> EquipmentResult {
         root.selection-buffer = [];
         for row in root.roster {
             if row.slot != slot { Model.append(root.selection-buffer, EquipmentSelection { slot: row.slot, item: row.item }); }
@@ -185,17 +185,17 @@ component EquipmentEngine inherits Rectangle {
         result
     }
 
-    callback equip(slot: string, item: string) -> EquipmentResult => {
+    public function equip(slot: string, item: string) -> EquipmentResult {
         root.busy ? EquipmentResult::Busy : slot == "" || item == "" ? EquipmentResult::Invalid : root.revise(slot, item)
     }
 
-    callback unequip(slot: string) -> EquipmentResult => {
+    public function unequip(slot: string) -> EquipmentResult {
         root.busy ? EquipmentResult::Busy : slot == "" ? EquipmentResult::Invalid
             : root.equipped(slot) == "" && Model.index-of(root.slots, "id", slot) < 0 ? EquipmentResult::UnknownSlot
             : root.revise(slot, "")
     }
 
-    callback snapshot() -> [EquipmentSelection] => {
+    public function snapshot() -> [EquipmentSelection] {
         root.selection-buffer = [];
         for row in root.roster { Model.append(root.selection-buffer, EquipmentSelection { slot: row.slot, item: row.item }); }
         let snapshot = root.selection-buffer;
@@ -216,24 +216,24 @@ export component GameEquipment inherits Rectangle {
         items <- root.items;
         allows(slot, item) => { root.allows(slot, item) }
         exchange(costs, rewards) => { root.exchange(costs, rewards) }
-        changed => { root.changed(); }
+        changed => { root.changed.emit(); }
     }
 
     pure callback allows(slot: EquipmentSlot, item: EquipmentItem) -> bool => { true }
     callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => { InventoryResult::Invalid }
-    callback changed();
+    signal changed();
 
-    pure function equipped(slot: string) -> string { engine.equipped(slot) }
-    pure function modifier(id: string) -> EffectModifier { engine.modifier(id) }
-    pure function stat(id: string, base: float) -> float { engine.stat(id, base) }
-    callback equip(slot: string, item: string) -> EquipmentResult => { engine.equip(slot, item) }
-    callback unequip(slot: string) -> EquipmentResult => { engine.unequip(slot) }
-    callback apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult => { engine.apply-loadout(selections) }
-    callback can-restore-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+    public pure function equipped(slot: string) -> string { engine.equipped(slot) }
+    public pure function modifier(id: string) -> EffectModifier { engine.modifier(id) }
+    public pure function stat(id: string, base: float) -> float { engine.stat(id, base) }
+    public function equip(slot: string, item: string) -> EquipmentResult { engine.equip(slot, item) }
+    public function unequip(slot: string) -> EquipmentResult { engine.unequip(slot) }
+    public function apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult { engine.apply-loadout(selections) }
+    public function can-restore-loadout(selections: [EquipmentSelection]) -> EquipmentResult {
         engine.plan-loadout(selections, true, false)
     }
-    callback restore-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+    public function restore-loadout(selections: [EquipmentSelection]) -> EquipmentResult {
         engine.plan-loadout(selections, true, true)
     }
-    callback snapshot() -> [EquipmentSelection] => { engine.snapshot() }
+    public function snapshot() -> [EquipmentSelection] { engine.snapshot() }
 }

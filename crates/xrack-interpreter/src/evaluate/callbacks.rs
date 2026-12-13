@@ -13,56 +13,57 @@ impl Instance {
                     .transpose();
             };
             owner.binding_lifetime.track();
-            Instance(owner, None).execute(&function, args, None)
+            Instance(owner, None).execute(&function, args)
         })
     }
 
-    fn callback_definition(&self, member: &Member) -> Result<&Function> {
-        self.definition()
-            .callbacks
-            .get(member)
-            .ok_or_else(|| evaluation(format!("unknown callback {}.{}", member.owner, member.name)))
+    pub(crate) fn signal_source(&self, member: &Member) -> Rc<xrack_runtime::Signal<Vec<Value>>> {
+        self.0
+            .signals
+            .borrow_mut()
+            .entry(member.clone())
+            .or_default()
+            .clone()
     }
 
-    pub(crate) fn register_callback(&self, member: &Member, callback: Callback) -> Result<()> {
-        let definition = self.callback_definition(member)?;
-        if definition.method {
+    fn replaceable_callback(&self, name: &str) -> Result<(Member, &Function)> {
+        let (member, function) = self.public_callback(name)?;
+        if function.method {
             return Err(evaluation(format!(
                 "function {} has a fixed implementation",
                 member.name
             )));
         }
-        if definition.pure {
+        Ok((member, function))
+    }
+
+    pub(crate) fn register_callback(&self, name: &str, callback: Callback) -> Result<()> {
+        let (member, function) = self.replaceable_callback(name)?;
+        if function.pure {
             self.install_callback(
-                member,
+                &member,
                 Rc::new(move |args| {
                     callback(&host_callback_arguments(args)).map_err(Error::Evaluation)
                 }),
             )
         } else {
-            self.install_mut_callback(member, move |args| callback(args))
+            self.install_mut_callback(&member, move |args| callback(args))
         }
     }
 
     pub(crate) fn register_mut_callback(
         &self,
-        member: &Member,
+        name: &str,
         callback: impl FnMut(&[Value]) -> std::result::Result<Option<Value>, String> + 'static,
     ) -> Result<()> {
-        let definition = self.callback_definition(member)?;
-        if definition.method {
-            return Err(evaluation(format!(
-                "function {} has a fixed implementation",
-                member.name
-            )));
-        }
-        if definition.pure {
+        let (member, function) = self.replaceable_callback(name)?;
+        if function.pure {
             return Err(evaluation(format!(
                 "pure callback {}.{} requires an immutable handler",
                 member.owner, member.name
             )));
         }
-        self.install_mut_callback(member, callback)
+        self.install_mut_callback(&member, callback)
     }
 
     fn install_mut_callback(
@@ -91,7 +92,7 @@ impl Instance {
         if let Some(child) = self.children().get(&member.owner) {
             return child.install_callback(&Member::root(&member.name), callback);
         }
-        if !self.0.callbacks.contains_key(member)
+        if !self.owns_element(&member.owner)
             && let Some(owner) = self.row_owner()
         {
             return owner.install_callback(member, callback);
@@ -104,7 +105,7 @@ impl Instance {
         {
             return self.install_callback(target, callback);
         }
-        let slot = self.0.callbacks.get(member).ok_or_else(|| {
+        let slot = self.0.callback_slots.get(member).ok_or_else(|| {
             evaluation(format!("unknown callback {}.{}", member.owner, member.name))
         })?;
         slot.set(callback);
@@ -131,7 +132,7 @@ impl Instance {
         if let Some(child) = self.children().get(&member.owner) {
             return child.call_at(&Member::root(&member.name), arguments, _site);
         }
-        if !self.0.callbacks.contains_key(member)
+        if !self.owns_element(&member.owner)
             && let Some(owner) = self.row_owner()
         {
             return owner.call_at(member, arguments, _site);
@@ -147,24 +148,36 @@ impl Instance {
             &function.parameters,
             &arguments,
         )?;
-        let slot = &self.0.callbacks[member];
+        let slot = self.0.callback_slots.get(member);
         let execute = || {
+            if function.signal {
+                let target = self.signal_source(member);
+                let event = host_callback_arguments(&arguments);
+                let mut result = Ok(None);
+                target.emit_dsl(&member.name, &event, || {
+                    result = self.execute_body(function, &arguments, slot);
+                });
+                return result;
+            }
+            if function.pure
+                && let Some(slot) = slot
+            {
+                slot.track();
+            }
             let result = if function.cache_default
                 && function.pure
                 && function.parameters.is_empty()
-                && !slot.has_handler()
+                && !slot.is_some_and(CallbackSlot::has_handler)
                 && let Some(cache) = self.0.callback_defaults.get(member)
             {
-                slot.track();
-                cache.try_get(|| self.execute_body(function, &arguments, Some(slot)))?
+                cache.try_get(|| self.execute_body(function, &arguments, slot))?
             } else if function.inline_default
-                && !slot.has_handler()
+                && !slot.is_some_and(CallbackSlot::has_handler)
                 && let [Statement::Return(expression)] = function.body.as_slice()
             {
-                slot.track();
                 Some(self.evaluate(expression, &arguments)?)
             } else {
-                self.execute_body(function, &arguments, Some(slot))?
+                self.execute_body(function, &arguments, slot)?
             };
             self.program().validate_callback_result(
                 &member.name,
@@ -233,4 +246,41 @@ impl Instance {
             .ok_or_else(|| evaluation(format!("unmounted focus target {target}")))?
             .focus_handle(target)
     }
+}
+
+#[test]
+fn only_replaceable_callbacks_and_bound_listeners_need_slots() {
+    let source = r#"
+        component Player inherits Object {
+            signal hit(amount: int);
+            signal idle();
+            private function notify(amount: int) { root.hit.emit(amount); }
+            public function damage(amount: int) { root.notify(amount); }
+        }
+        export component Arena inherits Window {
+            out property <int> total;
+            pure callback adjust(value: int) -> int => { value }
+            player := Player {
+                hit(amount) => { root.total += root.adjust(amount); }
+            }
+            public function play() { player.damage(3); }
+        }
+    "#;
+    let ast = xrack_parser::parse(source).unwrap();
+    let module = xrack_mlir::lower_module(&ast, "slots.xr").unwrap();
+    let app = Program::from_module(&module)
+        .unwrap()
+        .create("Arena")
+        .unwrap();
+    assert_eq!(app.0.callback_slots.len(), 1);
+    let player = &app.children()["player"];
+    assert_eq!(player.0.callback_slots.len(), 1);
+    assert!(player.0.callback_slots.contains_key(&Member::root("hit")));
+    app.invoke("play", &[]).unwrap();
+    assert_eq!(app.get("total").unwrap(), Value::Int(3));
+    app.on("adjust", Rc::new(|_| Ok(Some(Value::Int(7)))))
+        .unwrap();
+    assert!(app.on_mut("play", |_| Ok(None)).is_err());
+    app.invoke("play", &[]).unwrap();
+    assert_eq!(app.get("total").unwrap(), Value::Int(10));
 }

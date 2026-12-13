@@ -1,4 +1,4 @@
-import { LadderMotion3D, LadderRegion3D, LadderState3D } from "../../crates/xrack/ui/ladder_motion.xr";
+import { LadderMotion3D, LadderRegion3D } from "../../crates/xrack/ui/ladder_motion.xr";
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
 import { NavigationGroundFollower3D, NavigationMesh3D, NavigationMeshLink3D, NavigationTriangle3D }
     from "../../crates/xrack/ui/navigation_mesh.xr";
@@ -84,7 +84,7 @@ export component RelayLadder inherits Window {
         transfer-requested(request) => { root.route-requests += 1; }
     }
 
-    callback reset() => {
+    public function reset() {
         root.stop-route();
         Physics3D.clear(root.world);
         root.gate-open = false;
@@ -99,7 +99,7 @@ export component RelayLadder inherits Window {
         root.drops = keys.action-press-count("drop");
     }
 
-    callback open-gate() => {
+    public function open-gate() {
         if !root.gate-open && root.gate > 0 {
             root.gate-open = true;
             Physics3D.remove(root.world, root.gate);
@@ -107,7 +107,7 @@ export component RelayLadder inherits Window {
         }
     }
 
-    callback close-gate() -> bool => {
+    public function close-gate() -> bool {
         let safe = root.gate-open && root.gate > 0 && root.position.y + 0.7 < 2.10;
         if safe {
             root.gate-open = false;
@@ -117,7 +117,7 @@ export component RelayLadder inherits Window {
         safe
     }
 
-    callback stop-route() => {
+    public function stop-route() {
         walker.stop();
         ladder.release();
         if root.character > 0 { Physics3D.set-character-movement(root.world, root.character, root.stationary); }
@@ -126,9 +126,9 @@ export component RelayLadder inherits Window {
         root.climbed-ticket = 0;
     }
 
-    callback drop() => { if root.route-active { root.stop-route(); } else { ladder.release(); } }
+    public function drop() { if root.route-active { root.stop-route(); } else { ladder.release(); } }
 
-    callback route-to(upper: bool) -> bool => {
+    public function route-to(upper: bool) -> bool {
         if root.character == 0 { root.reset(); }
         let ready = !root.route-active && !ladder.active && Physics3D.character-grounded(root.world, root.character);
         if ready {
@@ -145,7 +145,7 @@ export component RelayLadder inherits Window {
         ready && root.route-active
     }
 
-    callback steer-route() => {
+    public function steer-route() {
         let seconds = 1.0 / 60;
         if walker.waiting {
             let trip = walker.traversal;
@@ -166,7 +166,7 @@ export component RelayLadder inherits Window {
         }
     }
 
-    callback observe-route() => {
+    public function observe-route() {
         walker.observe-ground(root.feet);
         if walker.waiting && root.climbed-ticket == walker.traversal.ticket && !ladder.active {
             let trip = walker.traversal;
@@ -182,7 +182,7 @@ export component RelayLadder inherits Window {
         }
     }
 
-    callback advance(horizontal: float, vertical: float) => {
+    public function advance(horizontal: float, vertical: float) {
         if !root.won && Math.is-finite(horizontal) && Math.is-finite(vertical) {
             if root.character == 0 || root.position.y < -2 { root.reset(); }
             if root.route-active { root.steer-route(); }

@@ -18,11 +18,11 @@ export component TileLevelCodec inherits Rectangle {
 
     visible: false;
 
-    pure function reachable(level: TileLevel) -> bool {
+    public pure function reachable(level: TileLevel) -> bool {
         !Model.is-empty(Tiles2D.find-path(level.cells, level.columns, level.entrance, level.exit, [1]))
     }
 
-    callback append-cell(token: string) => {
+    private function append-cell(token: string) {
         let cell = Model.count(root.cells);
         if cell >= root.capacity { root.issue = TileLevelIssue::TooLarge; }
         else if token == "S" && root.entrance >= 0 { root.issue = TileLevelIssue::Entrance; }
@@ -34,7 +34,7 @@ export component TileLevelCodec inherits Rectangle {
         } else { root.issue = TileLevelIssue::UnknownTile; }
     }
 
-    callback append-row(row: string) => {
+    private function append-row(row: string) {
         let first = Model.count(root.cells);
         let tokens = Strings.split(Strings.replace-all(row, "\t", " "), " ");
         for token in tokens {
@@ -47,7 +47,7 @@ export component TileLevelCodec inherits Rectangle {
         }
     }
 
-    callback decode(text: string) -> TileLevelDocument => {
+    public function decode(text: string) -> TileLevelDocument {
         root.cells = [];
         root.columns = 0;
         root.entrance = -1;
@@ -73,11 +73,11 @@ export component TileLevelCodec inherits Rectangle {
         TileLevelDocument { issue: root.issue, level: root.issue == TileLevelIssue::Valid ? level : root.empty }
     }
 
-    pure function token(level: TileLevel, index: int) -> string {
+    public pure function token(level: TileLevel, index: int) -> string {
         index == level.entrance ? "S" : index == level.exit ? "G" : Model.at(level.cells, index, 1) == 1 ? "#" : "."
     }
 
-    callback encode(level: TileLevel) -> string => {
+    public function encode(level: TileLevel) -> string {
         let count = Model.count(level.cells);
         let columns = Math.max(1, level.columns);
         let shape = count > 0 && count <= root.capacity && level.columns > 0 && count % columns == 0;

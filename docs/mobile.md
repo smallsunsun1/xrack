@@ -4,31 +4,232 @@ Existing Kotlin and Swift apps can use the [XRack mobile SDK](mobile-sdk.md). Th
 
 ## Create a standalone app
 
-Run the generator in the XRack checkout. The output is a separate Bazel project with a Rust entry point, a `.xr` file and a local copy of the launcher artwork.
+Run the generator in the XRack checkout. It creates a separate Bazel project with a Rust entry point, a `.xr` file, launcher artwork and a `main.xrtest` regression scenario.
 
 ```sh
-python3 tools/mobile/new_mobile_app.py ../my-xrack-app \
-  --name "Pocket Notes" --app-id com.example.notes \
+bazel run //tools:new_mobile_app -- ../my-xrack-app \
+  --template profile --name "Pocket ID" --app-id com.example.profile \
   --version 1.0.0 --build-number 1 \
   --icon bazel/mobile/launcher.svg --icon-background '#1C1C40'
 cd ../my-xrack-app
-bazel build --config=android //:android_app //:android_app_bundle
-apk="$(cd bazel-bin && pwd -P)/android_app.apk"
-bazel run @xrack//bazel:adb -- install -r "$apk"
-bazel run @xrack//bazel:adb -- shell am start -W -n com.example.notes/dev.xrack.platform.XRackActivity
+bazel test //:app_test
+bazel run //:android
 ```
 
-On macOS with Xcode, run the same project on an installed iOS simulator.
+On macOS with Xcode, use the same project to launch an installed iOS simulator.
 
 ```sh
-bazel run --config=ios-sim //:ios_app \
-  --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
-  --@rules_apple//apple/build_settings:ios_simulator_version=18.2
+bazel run //:ios -- --list
+bazel run //:ios -- --device "iPhone 16 Pro" --runtime 18.2
 ```
 
-The generator accepts just a directory if you want the defaults. Use `--media` to start with the [mobile video example](../examples/video/MOBILE.md) and a local MP4. You can also enable `--config=mobile-media` later. Use `--config=android-x86_64` when targeting an x86_64 Android emulator. Bazel supplies the Android SDK, NDK, JDK and LLVM toolchain.
+The generator accepts just a directory for the default counter. Choose a starting point with `--template`.
+
+| Template | Included behavior | What the generated test checks |
+| --- | --- | --- |
+| `counter` | Tap counter, reset and system colors | Rotate without losing state and keep both buttons accessible |
+| `profile` | Edit a local display name, save and retry, confirm discarding changes | Keyboard and safe areas, rotation, foreground return, navigation guards and unsaved text |
+| `permissions` | Check camera and microphone access, request access on tap and open Settings | Initial labels, touch targets, status checks and foreground return |
+| `media` | [Mobile video player](../examples/video/MOBILE.md) with a local MP4 | Enter a URL, simulate the keyboard and switch sources |
+
+The older `--media` option selects `--template media`. Use `--config=android-x86_64` for an x86_64 emulator. Bazel supplies the Android SDK, NDK, JDK and LLVM toolchain.
+
+### Declare mobile capabilities
+
+Choose `--template permissions` to start with a working request flow. It displays authorization status without capturing audio or video. Use a dedicated test device when experimenting with system permissions.
+
+```sh
+bazel run //tools:new_mobile_app -- ../access-demo --template permissions \
+  --app-id com.example.access --name "Access Demo"
+cd ../access-demo
+bazel test //:app_test
+bazel run //:android
+# On a Mac with the simulator runtime installed
+bazel run //:ios -- --device "iPhone 16 Pro" --runtime 18.2
+```
+
+In a generated project, edit `capabilities.bzl`. Both the Rust AOT and Live UI targets receive `capabilities = CAPABILITIES`. In an existing project, pass the dictionary directly to `xr_mobile_application` or `xr_mobile_live_application`. Changes to packaging require a rebuild and reinstall. The Live app has its own identifier and its own permission grants.
+
+```python
+CAPABILITIES = {
+    "camera": {
+        "en": "Scan the QR code on your ticket.",
+        "zh-Hans": "扫描您票面上的二维码。",
+    },
+    "microphone": "Record a voice note when you tap Record.",
+}
+```
+
+Use a nonempty explanation of how your app uses each service. A string supplies the fallback. A locale dictionary must include the development region (`en` by default). XRack writes fallback strings to `Info.plist` and emits [localized InfoPlist.strings files](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/AboutInformationPropertyListFiles.html) when translations are present. Untranslated keys use their fallback. Android supplies its own permission dialog wording.
+
+| Capability | Android declaration | iOS declaration |
+| --- | --- | --- |
+| `camera` | `CAMERA` for in-app capture or barcode scanning | `NSCameraUsageDescription` |
+| `system-camera` | Delegate capture to the system camera app | `NSCameraUsageDescription` |
+| `microphone` | `RECORD_AUDIO` | `NSMicrophoneUsageDescription` |
+| `system-video-audio` | Let the system camera app handle audio | `NSMicrophoneUsageDescription` |
+| `location` | Foreground `ACCESS_COARSE_LOCATION` | When-in-use description and reduced accuracy by default |
+| `precise-location` | Foreground coarse and fine location | `NSLocationWhenInUseUsageDescription` |
+| `photos-add` | `WRITE_EXTERNAL_STORAGE` through API 28 only | `NSPhotoLibraryAddUsageDescription` |
+| `device-authentication` | `USE_BIOMETRIC` | `NSFaceIDUsageDescription` |
+| `motion` | No additional permission | `NSMotionUsageDescription` |
+| `internet`, `network-state` | `INTERNET`, `ACCESS_NETWORK_STATE` respectively | No additional usage string |
+| `notifications` | `POST_NOTIFICATIONS` | No additional usage string |
+| `restore-notifications` | `RECEIVE_BOOT_COMPLETED` and a private boot receiver | No additional usage string |
+
+Use `True` for the four switches in the last three rows and omit unused keys. Enable `notifications` before adding `restore-notifications`. For video capture through the system camera, combine `system-camera` and `system-video-audio`. If the app also accesses a device directly, use the corresponding `camera` or `microphone` key with an explanation covering both uses. Choose one location setting and handle approximate fixes even when precise access is requested. [Android camera intents](https://developer.android.com/media/camera/camera-intents) · [Android location access](https://developer.android.com/training/location/permissions)
+
+Camera, microphone and location hardware are declared [optional on Android](https://developer.android.com/guide/topics/manifest/uses-feature-element). Handle unavailable devices and denied access in application code. Declaring a capability never opens a prompt. Request permission from a user action and use `window.observe_permission(...)` to refresh when the user returns from Settings. See the [Rust example](../examples/mobile-permissions/app.rs) and [device tests](../examples/mobile-permissions/README.md).
+
+### Run on a device and update on save
+
+Run these commands in the generated project. The runners execute on the host, select the build configuration and install the package reported by that specific Bazel invocation. Keep the project's Bazel launcher on PATH. Android uses the [pinned SDK's ADB](https://developer.android.com/tools/adb) and AAPT2. iOS uses Xcode's simulator tools.
+
+```sh
+bazel run //:android -- --list
+bazel run //:android -- --device emulator-5554 --watch --screenshot .tools/android.png
+bazel run //:ios -- --device "iPhone 16 Pro" --runtime 18.2 --watch --screenshot .tools/ios.png
+```
+
+- **Android** accepts a serial from the list. With one online emulator or USB device, omit `--device`. The runner selects arm64 or x86_64 from the device's supported ABI order, reads the launcher activity from the signed APK and installs over the previous build. If signatures conflict, it reports the installation failure and leaves the installed data alone.
+- **iOS Simulator** accepts a UDID or an exact name, with optional `--runtime`. The runner prefers a single booted simulator and can boot a uniquely selected one. When multiple devices match, specify the UDID. Add `--headless` to keep the simulator window closed. The runner verifies the installed executable against the built IPA, even if successive builds have identical sizes and timestamps.
+- **Watch** merges consecutive saves, rebuilds the target and restarts the app after successful changes. A compiler error leaves the previous app running. A change during compilation supersedes that build. If the resulting package is unchanged, the watcher skips installation. Saved files persist across updates. Unsaved, in-memory state needs [session restoration](../examples/mobile-session/README.md). Ctrl+C stops the watcher.
+- **Inputs** default to the app target's package directory and descendants. For shared source or asset directories outside that package, repeat `--watch-path ../shared` as needed. Relaunch the runner after changing the runner itself. Bazel outputs, the generated tool cache, editor metadata and the configured screenshot are ignored.
+- **First frame** on Android and iOS Simulator means the host has submitted a surface frame for this launch. The observed time includes launch and polling overhead. The optional PNG captures the device display after a short settling delay. It can include the status bar, keyboard and overlays. Use UI assertions to check application-specific loading states or animations.
+
+In a generated workspace, open **Terminal → Run Task** in VS Code. Select **XRack Android** or **XRack iOS** and the **List devices**, **Run**, **Watch** or **Live UI** task. Leave the device prompt empty for automatic selection. Both watch modes send compiler file and line diagnostics to the Problems panel.
+
+For a checkout example, pass its exact application label to the shared runner. In an existing external project, prefix the launcher label with `@xrack`. Build flags for the nested app build go after the separator as `--bazel-arg=...`.
+
+```sh
+bazel run //bazel:run_android -- //examples/counter:android_counter --watch
+bazel run //bazel:run_ios -- //examples/counter:ios_counter --device "$udid" --headless
+```
+
+For an iPhone or iPad, configure a signing identity in Xcode and use a matching development provisioning profile. The physical-device runner uses `devicectl` to install and launch the signed build. First-frame confirmation and screenshots in the Apple runner are simulator features.
+
+```sh
+bazel run //:ios -- --physical --list
+bazel run //:ios -- --physical --device "$device" \
+  --bazel-arg=--//:provisioning_profile=//:MyApp.mobileprovision
+```
+
+### Live UI on Android and iOS Simulator
+
+Generate a profile project with the command above. In that project, start one of these commands. You can run both in separate terminals.
+
+```sh
+bazel run //:android -- --live --device emulator-5554
+bazel run //:ios -- --live --device "iPhone 16 Pro" --runtime 18.2
+```
+
+Open **Edit profile**, type a draft and leave the keyboard up. In `main.xr`, change the Save button's text to `"Apply"` and save. Continue typing and press **Apply**. The existing Rust callback saves the complete draft. To see error recovery, refer to an unknown property, save, then fix the property. The old form stays available throughout. Ctrl+C stops watching.
+
+| Mode | What runs | When you save |
+| --- | --- | --- |
+| Default | Rust AOT | Run the command again to rebuild and install |
+| `--watch` | Rust AOT | Rebuild, reinstall and restart when the package changes |
+| `--live` | Compiled Rust host and an interpreted window | Rebuild the UI bundle on the workstation and apply compatible changes inside the running app. Host or build-file changes trigger an app build. |
+
+The live app uses a separate identifier ending in `.live`, with its own private data. The first build links the interpreter and target-native MLIR. Subsequent UI saves only request the host's `//:app_live_bundle` Bazel target. Declare imported files and assets under the entry directory in `_UI_SOURCES` and `_UI_ASSETS` in `BUILD.bazel`. The AOT build, UI test and live bundle share these declarations.
+
+The runner transfers a compiled module and declared resources through Android's debuggable app sandbox or the iOS Simulator app container. The app accepts a complete generation on its UI thread and acknowledges it after validation and rendering the candidate scene. This acknowledgement measures application acceptance. It does not measure display presentation. No network listener or device-side `xrackc` is needed.
+
+Live updates retain Rust callbacks, explicitly assigned writable public root properties, compatible named navigation paths and focus on an unambiguous named text editor. Bind drafts to a writable root property for preservation. A deleted route falls back to the new initial page. Repeated editors, uncommitted IME text, arbitrary private state and pointer captures have no continuity guarantee. A public interface change requires rebuilding the host. Stop the watcher, update any affected Rust code and restart it. A failed update leaves the current UI active.
+
+Live mode currently targets one root component per process. A live app needs the runner to populate its cache on first use or after cache eviction. Use the default AOT targets for distribution and physical iOS devices. The live target produces no release App Bundle.
+
+To run the checked-in fixture from XRack, use the same runner with the explicit development target.
+
+```sh
+bazel run //bazel:run_android -- //tools:android_profile_live --live --device "$serial"
+bazel run //bazel:run_ios -- //tools:ios_profile_live --live --device "$udid" --headless
+```
+
+The fixture watches `tools/mobile/templates/profile.xr.in`. For an existing project, see the [generated BUILD file](../tools/mobile/templates/BUILD.bazel.in) and the [Rust entry point](../tools/mobile/templates/profile.rs.in) for the development-only initialization and shared Rust callbacks.
+
+For regression testing, use a dedicated emulator or simulator. These checks install the development package, reject an incompatible interface, change the active form twice, continue typing and check the original callback with the same process ID. Use the [Simulator input driver](../examples/ios/guide.zh-CN.md) for the iOS test.
+
+```sh
+bazel test //tools:mobile_live_test //bazel:mobile_runner_test
+
+bazel build --config=android //tools:android_profile_live
+apk="$(cd bazel-bin && pwd -P)/tools/android_profile_live.apk"
+bazel test --nocache_test_results //tools:mobile_live_device_test \
+  --test_arg="--package=$apk" --test_arg="--serial=$serial"
+
+bazel build --config=ios-sim //tools:ios_profile_live
+ipa="$(cd bazel-bin && pwd -P)/tools/ios_profile_live.ipa"
+bazel test --nocache_test_results //tools:mobile_live_device_test \
+  --test_arg="--package=$ipa" --test_arg="--udid=$udid" \
+  --test_arg="--idb-python=$idb_python" --test_arg="--idb-companion=$idb_companion"
+```
+
+### Local tool cache
+
+The Bazel generator builds the host compiler in the XRack checkout and copies it to the ignored `.xrack-tools/xrackc`. Both `app_ui` and `app_test` use it. A clean checkout without this file builds the compiler from source. To skip copying the compiler, run `python3 tools/mobile/new_mobile_app.py ../my-xrack-app --template profile` instead. The Python entry point also accepts `--compiler /path/to/xrackc`. After switching hosts or upgrading XRack, replace the local binary with one from the matching checkout or remove it to restore source builds.
+
+The same ignored directory holds the portable audio declarations generated by Bazel and a copy of `audio_device.h`. The [mobile audio repository](../bazel/mobile_audio.bzl) watches both files and checks the header against XRack. If the cached files are missing or the header changes, the app runs `rules_rust_bindgen` with the configured LLVM toolchain. The media template still builds its separate video dependencies.
+
+For live builds, the [MLIR binding cache](../bazel/mobile_mlir.bzl) reuses the generated Rust C declarations only when the C API header, binding rule and pinned LLVM version still match. A missing or stale cache restores the normal Bazel bindgen path. The target's native libraries are always built for its own architecture.
+
+In the profile app, open **Edit profile**, type a name and turn the phone sideways with the keyboard visible. **Back** should offer to keep editing or discard the changes. After **Save**, wait for **Profile saved**, then relaunch to check local storage. The UI tests exercise the component in isolation. Reading and writing the file happens in the Rust host and requires a running app. See [mobile UI tests](testing.md#mobile-window-scenarios).
+
+### Exercise a generated form
+
+Build the profile packages in the generated project and record their absolute paths before switching to the XRack checkout.
+
+```sh
+bazel build --config=android //:android_app
+apk="$(cd bazel-bin && pwd -P)/android_app.apk"
+bazel build --config=ios-sim //:ios_app
+ipa="$(cd bazel-bin && pwd -P)/ios_app.ipa"
+```
+
+To test an actual generated profile build, use a dedicated emulator or simulator with no existing installation. Run these targets from the XRack checkout using absolute artifact paths. Pass the same app ID used at generation time for Android. The iOS test uses the [Simulator input driver](../examples/ios/guide.zh-CN.md) with fb-idb.
+
+```sh
+bazel test --nocache_test_results //tools:android_profile_test \
+  --test_arg=--apk="$apk" --test_arg=--serial="$serial" \
+  --test_arg=--app-id=com.example.profile
+bazel test --nocache_test_results //tools:ios_profile_test \
+  --test_arg=--ipa="$ipa" --test_arg=--udid="$udid" \
+  --test_arg=--idb-python="$idb_python" --test_arg=--idb-companion="$idb_companion"
+```
 
 The generated [MODULE.bazel](../tools/mobile/templates/MODULE.bazel.in) refers to the XRack checkout with `local_path_override`. Update that path if you move the checkout. Declare app-specific Rust dependencies in the generated module using a distinct crate repository name, such as `app_crates`, and add the labels to `xr_mobile_application`'s `deps`.
+
+### Check a standalone app before distribution
+
+Run these commands in the generated project. The Android check builds the APK and unsigned App Bundle together. The iOS check links an arm64 executable against the iPhoneOS SDK without requiring a provisioning profile.
+
+```sh
+bazel build --config=android-universal //:android_app_universal_check
+cat bazel-bin/android_app_universal_check.txt
+bazel build --config=ios-device-check //:ios_app_device_binary
+```
+
+| Configuration | Target in a generated project | Use |
+| --- | --- | --- |
+| `android` | `//:android_app` | Fast development builds for arm64 |
+| `android-x86_64` | `//:android_app` | x86_64 emulator |
+| `android-universal` | `//:android_app` or `//:android_app_bundle` | Both 64-bit Android architectures in one APK or AAB |
+| `ios-sim` | `//:ios_app` | Install and run in Simulator |
+| `ios-device-check` | `//:ios_app_device_binary` | Verify the device entry point and linked dependencies on macOS |
+| `ios-device` | `//:ios_app` | Create a device package using the app's signing settings |
+
+The Android check requires the app's native library in the base module and both architectures for each packaged 64-bit library. It checks the ELF machine type, [16 KB segment and package alignment](https://developer.android.com/guide/practices/page-sizes) and the AAB's alignment setting. For a smaller download, distribute the [Android App Bundle](https://developer.android.com/guide/app-bundle) so Google Play can select the device's libraries.
+
+The iOS check uses the same Rust application and native startup code as the bundle. It leaves signing, provisioning, app resources and installation to the `ios_app` target. When changing the deployment target, also pass the matching `--ios_minimum_os` value to the device check. The scaffold defaults to 18.2.
+
+For a signed build from a generated project, place your own provisioning profile next to `BUILD.bazel` and select it on the command line. Use a profile and signing identity that match your bundle ID. The generated `.gitignore` excludes profiles, certificate exports and Android keystores. [Apple development profiles](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) · [Device builds with rules_apple](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
+
+```sh
+bazel build --config=ios-device \
+  --//:provisioning_profile=//:MyApp.mobileprovision //:ios_app
+```
+
+The macro derives these targets from the application's `name`. For example, the in-repository counter uses `//examples/counter:android_counter_universal_check` and `//examples/counter:ios_counter_device_binary`.
 
 ### App identity and launcher icons
 
@@ -110,15 +311,17 @@ Replace the emulator serial with the one shown by `bazel run //bazel:adb -- devi
 
 Default Manifest declaration to start Activity and configuration changes and fill out the generated primary bank `android.app.lib_name`. Independent Rust applies the theme, font size, bold text, layout direction, contrast and animation preferences when running. Custom Manifest is reserved for application `android:supportsRtl="true"`, in Activity `android:configChanges` Retain `uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection`, so that these settings can be updated in the same Activity. [Example of system appearance](../examples/mobile-appearance/README.md)
 
-Use the generated Manifest to allow connection to `xr_mobile_application` in `android_permissions = ["android.permission.INTERNET"]`. Use custom Manifest applications to declare the corresponding `<uses-permission>` in XML.
+The [capability declarations](#declare-mobile-capabilities) cover common services. Add other Android permissions to `android_permissions` when using the generated manifest.
 
-If permissions, deep links, rebooting receivers or themes are required, enter your own `android_manifest` and keep the following metadata in `XRackActivity`. `android_resources` Receives icons and themes, etc. Android resources. `android_apk_options` and `android_bundle_options` can set the parameters for the bottom Bazel rule, respectively. [Synchronising folder](../examples/mobile-notifications/AndroidManifest.xml)
+If you supply `android_manifest` for custom intent filters or themes, declare Android permissions and receivers there. The rule rejects a second source of Android permissions. Keep the following metadata in `XRackActivity`. Use `android_resources` for additional resources and `android_apk_options` or `android_bundle_options` for the underlying packaging rules.
 
 ```xml
 <meta-data android:name="android.app.lib_name" android:value="${xrackNativeLibrary}" />
 ```
 
 ## iOS
+
+The generated Info.plist sets [`CFBundleDevelopmentRegion`](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledevelopmentregion) to `en`. Use `ios_development_region = "zh-Hans"` in `xr_mobile_application` for a Simplified Chinese fallback. With custom `ios_infoplists`, set the key in the app's plist instead.
 
 ```sh
 bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -144,6 +347,8 @@ When supplying a custom Android manifest or iOS plist, set its version fields in
 Independent Rust applies the application language preferences provided by the default use system. Fluent language packages are negotiated in preference order, and the number format uses the regional rules for the preferred language. Use `MyApp::new_with_locale(desktop.locale_context()?)` to read translations when components are initialised. Select the language in application `Desktop::set_locale` and use `Desktop::follow_system_locale` to restore the system preference. Android can update the language in the current Activity if the list is processed `locale|layoutDirection`. Available `android_locale_config = "@xml/app_locales"` for the default Android Manifest to register an application language and make XML available by `android_resources`. iOS selects the language according to the system and the language preferred by the application of the declaration. [Example of moving language](../examples/mobile-localization/README.md)
 
 ## Input methods and accessibility
+
+On a single-line editor, select a [return key](controls.md#mobile-keyboard-actions) independently of the input layout. Use `return-key: send;` to keep typing after submitting a message or `return-key: previous;` to move backward in the form. The [keyboard demo](../examples/mobile-autofill/README.md#keyboard-actions) runs the same component in standalone apps and the native SDKs. Use [`submit-editor`](testing.md#mobile-window-scenarios) to check validation and focus on a host machine.
 
 In a standalone Android or iOS window, an accessibility click that moves input focus to a control commits the editor's marked text before the click handler runs. The edit goes through the editor's validation and `edited` callback. XRack checks the clicked control again after the edit, since the callback may have disabled or replaced it. A button with `focus-on-click: false` can act while composition continues. See the [embedded SDK input guide](mobile-sdk.md#input-methods-in-embedded-views) for the SDK fixtures.
 
@@ -200,7 +405,8 @@ Use back in interface when opening the system panel or requesting authorization 
 | Apply scene | Android and iOS usage |
 | --- | --- |
 | Restore application sessions and navigation positions rebuilt by the system | [Session Restoration Example](../examples/mobile-session/README.md) |
-| Save and restore the offline draft and export copies with the private cache hold | [Example of offline notes](../examples/mobile-notebook/README.md) |
+| Run a subscription while active, cancel it on focus loss, and resume it after returning from Home | [Window lifecycle](../examples/mobile-lifecycle/README.md) · [Kotlin and Swift](mobile-sdk.md#run-work-only-while-active) |
+| Recover unsaved edits after a cold launch, save or discard changes, and export a temporary copy | [Notebook](../examples/mobile-notebook/README.md) · [Background writes](desktop.md#recovering-edits-across-cold-launches) |
 | Save refreshing tokens and clear local documents when exiting login | [Move End Certificate Storage](desktop.md#mobile-credential-storage) |
 | Automatically fill login information, contacts and receiving addresses | [Auto-fill examples of moving-ends](../examples/mobile-autofill/) |
 | Open sensitive pages and get the system to verify the device owner. | [Example of Device Authentication](../examples/mobile-authentication/README.md) |

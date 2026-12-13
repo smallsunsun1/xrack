@@ -123,8 +123,14 @@ impl Quaternion3D {
         let Some(scale) = normalization_scale(values) else {
             return Self::IDENTITY;
         };
+        // A serialized rotation is already unit length. Dividing by the
+        // largest component again can move it by one ULP on every reload.
+        if scale <= 2.0 && Self::is_unit(values) {
+            return Self::canonical(values);
+        }
         let [x, y, z, w] = values.map(|value| value / scale);
-        Self::from_unit(UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z)))
+        let unit = UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z));
+        Self::canonical(unit.into_inner().coords.into())
     }
 
     /// Construct a rotation from a nonzero axis and an angle in degrees.
@@ -237,8 +243,22 @@ impl Quaternion3D {
         UnitQuaternion::new_unchecked(Quaternion::new(w, x, y, z))
     }
 
+    fn is_unit([x, y, z, w]: [f64; 4]) -> bool {
+        (x * x + y * y + z * z + w * w - 1.0).abs() <= 8.0 * f64::EPSILON
+    }
+
     pub(super) fn from_unit(unit: UnitQuaternion<f64>) -> Self {
-        let [x, y, z, w]: [f64; 4] = unit.into_inner().coords.into();
+        let values = unit.into_inner().coords.into();
+        if Self::is_unit(values) {
+            Self::canonical(values)
+        } else {
+            // Bound accumulated drift after a long series of compositions.
+            let [x, y, z, w] = values;
+            Self::new(x, y, z, w)
+        }
+    }
+
+    fn canonical([x, y, z, w]: [f64; 4]) -> Self {
         // Antipodal quaternions describe the same rotation. Store one sign.
         let negative = [w, x, y, z]
             .into_iter()
@@ -341,6 +361,27 @@ mod tests {
             Quaternion3D::new(f64::NAN, 0.0, 0.0, 1.0),
             Quaternion3D::IDENTITY
         );
+    }
+
+    #[test]
+    fn sampled_and_composed_rotations_round_trip_exactly() {
+        let check = |q: Quaternion3D| {
+            let [x, y, z, w] = q.components();
+            assert_eq!(Quaternion3D::new(x, y, z, w), q);
+            assert_eq!(Quaternion3D::new(-x, -y, -z, -w), q);
+            assert!(Quaternion3D::is_unit(q.components()));
+        };
+        let quarter = Quaternion3D::from_axis_angle(Vector3D::new(0.0, 1.0, 0.0), -90.0);
+        for frame in 0..=12 {
+            let t = f64::from(frame) / 12.0;
+            check(quarter.slerp(Quaternion3D::IDENTITY, t * t * (3.0 - 2.0 * t)));
+        }
+        let step = Quaternion3D::from_euler(Vector3D::new(0.8, -1.1, 2.3));
+        let mut q = quarter;
+        for _ in 0..4096 {
+            q = q.then(step);
+            check(q);
+        }
     }
 
     #[test]

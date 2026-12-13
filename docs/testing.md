@@ -60,6 +60,38 @@ If the edit depends on the new visible range, call `batch.node("grid")` first. T
 
 Run `bazel test //tests:ui_scenario_test //tests:ui_frame_benchmark` for both execution paths. The known-row benchmark replays the same 10,000-row workload, checks the resulting cell after every scroll and reports headless preparation time separately from GPU work.
 
+## Mobile window scenarios
+
+Use `xr_ui_test` to generate a Rust AOT test from a JSON scenario or an `.xr` component inheriting `UiTestCase`. Declare every input that the compiler will read. Run the test on the build host with `bazel test //:app_test`. The [mobile project generator](mobile.md#create-a-standalone-app) includes this target for each template.
+
+```python
+load("@xrack//bazel:xrack.bzl", "xr_ui_test")
+
+xr_ui_test(
+    name = "app_test",
+    src = "main.xrtest",
+    sources = ["main.xr"],
+)
+```
+
+Run the same scenario with `xrackc --emit ui-test main.xrtest` or **XRack: Run UI Test** in VS Code to exercise the interpreter. For a complete typed example see [tst_mobile.xr](../tests/declarative_ui/tst_mobile.xr) and its [form](../tests/declarative_ui/mobile.xr).
+
+| JSON step | UiTestCase call | Effect |
+| --- | --- | --- |
+| `{"type":"set_viewport","width":390,"height":844,"safe_area":[0,59,0,34]}` | `root.set-viewport(390px, 844px, 0px, 59px, 0px, 34px)` | Resize the same component. Insets are left, top, right and bottom. Missing insets and keyboard reset to zero and hidden. |
+| `{"type":"show_keyboard","bounds":[0,524,390,320]}` | `root.show-keyboard(0px, 524px, 390px, 320px)` | Set a keyboard rectangle in window-local logical pixels. A docked keyboard reduces content height. A floating keyboard obscures only its rectangle. |
+| `{"type":"hide_keyboard"}` | `root.hide-keyboard()` | Preserve the safe area and remove keyboard occlusion. |
+| `{"type":"set_application_state","state":"background"}` | `root.set-application-state(ApplicationState.background)` | Publish `active`, `inactive` or `background`. Losing activity cancels captured contacts. Reactivate before sending more input. |
+| `{"type":"submit_editor","accepted":true}` | `root.submit-editor(true)` | Press the focused editor's primary action. Pass `false` to check a rejection. Check focus and handler effects separately. |
+| `{"type":"system_back","handled":true}` | `root.system-back(true)` | Dispatch one Back request to the application and check consumption. A blocking popup or a guard veto counts as handled. Check the resulting page separately. |
+| `{"type":"expect_in_view","id":"save","min_width":44,"min_height":44}` | `root.expect-in-view("save", 44px, 44px)` | Check the entire control against its clip, safe content, keyboard and minimum dimensions. Use a click to check input routing. |
+
+JSON `set_viewport` can include `"keyboard":[x,y,width,height]` to apply rotation and keyboard changes together. Restoring a checkpoint keeps the current host geometry and seeds the new component's lifecycle without emitting a transition. A failed visibility assertion reports the measured bounds, content rectangle and keyboard in the JSON report.
+
+For form tests, use `fill` to set a draft, `submit-editor` to run validation and `expect-focus` to check the destination. The JSON action uses `submit_editor`. A submission does not synthesize keyboard geometry. Use `show-keyboard` and `hide-keyboard` to supply the host events separately. A multi-line editor keeps Return for newlines. See the [mobile form scenario](../tests/declarative_ui/tst_mobile.xr).
+
+The headless driver uses deterministic text metrics and the host's geometry resolver. Verify platform IME composition, precise multiline caret placement, physical edge gestures and storage callbacks in a native app. A keyboard dismissal consumed by the OS is represented by `hide_keyboard`. Use `system_back` when the request reaches XRack.
+
 ## Declarative UI tests
 
 A separate scene file can select any `.xr` component to be executed with the same window-free driver as Rust. The interpreter mode is loaded by `xrackc --emit ui-test`, returns a non-zero exit code when it fails, and outputs a JSON report that contains the step serial number, operation, expected value, actual value and focus.

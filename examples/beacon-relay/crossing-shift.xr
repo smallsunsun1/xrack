@@ -42,7 +42,7 @@ export component CrossingShift inherits Window {
         ];
     }
 
-    callback dispatch-blue() -> bool => {
+    public function dispatch-blue() -> bool {
         let ready = !root.blue-moving && !root.blue-delivered && blue.place(root.blue-start);
         if ready {
             blue.destination = root.blue-dock;
@@ -51,7 +51,7 @@ export component CrossingShift inherits Window {
         ready
     }
 
-    callback dispatch-gold() -> bool => {
+    public function dispatch-gold() -> bool {
         let ready = !root.gold-moving && !root.gold-delivered && gold.place(root.gold-start);
         if ready {
             gold.destination = root.gold-dock;
@@ -60,12 +60,12 @@ export component CrossingShift inherits Window {
         ready
     }
 
-    callback dispatch-both() => {
+    public function dispatch-both() {
         root.dispatch-blue();
         root.dispatch-gold();
     }
 
-    callback reset() => {
+    public function reset() {
         root.blue-moving = false;
         root.gold-moving = false;
         root.blue-delivered = false;
@@ -79,11 +79,11 @@ export component CrossingShift inherits Window {
         clock.restart();
     }
 
-    callback finish-crossing(actor: string, source: int, target: int) => {
+    public function finish-crossing(actor: string, source: int, target: int) {
         if passage.covers(source) && !passage.covers(target) { passage.release(actor); }
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.blue-moving {
             let source = blue.anchor;
             blue.step(seconds);

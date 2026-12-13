@@ -1345,6 +1345,131 @@ fn embedded_submit_reads_the_visible_native_preedit() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn explicit_return_keys_validate_navigate_and_keep_the_composer_active()
+-> Result<(), Box<dyn std::error::Error>> {
+    use EmbeddedEditorAction::{PreviousField, Submit};
+    use xrack_runtime::{KeyEvent, ReturnKey};
+    let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
+        .create("KeyboardActionsConsumer")?;
+    let generated = consumer_aot::KeyboardActionsConsumer::new();
+    let handle = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 400], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 400], 1.0)?,
+    ];
+    for (index, view) in views.iter_mut().enumerate() {
+        let tap = |view: &mut EmbeddedView, y| -> Result<(), String> {
+            let point = EmbeddedPoint { x: 80.0, y };
+            view.pointer(EmbeddedPointer::Down(point));
+            view.pointer(EmbeddedPointer::Up(point));
+            view.snapshot()?;
+            Ok(())
+        };
+        view.snapshot()?;
+        tap(view, 74.0)?;
+        let query = view.editor().ok_or("missing search field")?;
+        assert_eq!(
+            (query.return_key, query.return_key_code()),
+            (ReturnKey::Search, 5)
+        );
+        assert_eq!(query.field_navigation, None);
+        assert!(view.native_editor_action(query.session, Submit));
+        assert!(view.editor().is_none());
+
+        tap(view, 178.0)?;
+        let code = view.editor().ok_or("missing room field")?;
+        assert_eq!(
+            (code.return_key, code.return_key_code()),
+            (ReturnKey::Previous, 6)
+        );
+        assert_eq!(code.field_navigation, None);
+        assert!(!view.native_editor_action(code.session, PreviousField));
+        assert!(!view.native_editor_action(code.session, Submit));
+        assert!(view.native_text_edit(EmbeddedTextEdit {
+            session: code.session,
+            expected: "",
+            text: "47",
+            selection: [2, 2],
+            marked: None,
+        }));
+        assert!(view.native_editor_action(code.session, Submit));
+        let link = view.editor().ok_or("previous did not focus URL")?;
+        assert_ne!(link.session, code.session);
+        assert_eq!(
+            (link.return_key, link.return_key_code()),
+            (ReturnKey::Go, 3)
+        );
+        assert!(!view.native_editor_action(code.session, Submit));
+        assert!(view.native_editor_action(link.session, Submit));
+        assert!(view.editor().is_none());
+
+        tap(view, 230.0)?;
+        let composer = view.editor().ok_or("missing message field")?;
+        assert_eq!(
+            (composer.return_key, composer.return_key_code()),
+            (ReturnKey::Send, 4)
+        );
+        assert!(!view.native_editor_action(composer.session, Submit));
+        for (step, text) in ["你好🚀", "OK"].into_iter().enumerate() {
+            let edit = |marked| EmbeddedTextEdit {
+                session: composer.session,
+                expected: "",
+                text,
+                selection: [text.encode_utf16().count(); 2],
+                marked,
+            };
+            if step == 0 {
+                assert!(view.native_text_edit(edit(Some([0, text.encode_utf16().count()]))));
+                assert!(!view.native_editor_action(composer.session, Submit));
+            }
+            assert!(view.native_text_edit(edit(None)));
+            if step == 0 {
+                assert!(view.native_editor_action(composer.session, Submit));
+            } else {
+                assert!(view.keyboard(
+                    &KeyEvent {
+                        key: "Enter".into(),
+                        ..Default::default()
+                    },
+                    true
+                ));
+            }
+            let ready = view.editor().ok_or("send dismissed the editor")?;
+            assert_eq!(ready.session, composer.session);
+            assert_eq!(ready.text, "");
+            let status = if index == 0 {
+                handle.upgrade().ok_or("lost AOT page")?.get_status()
+            } else {
+                let Value::String(value) = interpreted.get("status")? else {
+                    return Err("missing status".into());
+                };
+                value
+            };
+            assert_eq!(status, format!("Sent {} / {text}", step + 1));
+        }
+
+        if index == 0 {
+            let mut page = handle.upgrade().ok_or("lost AOT page")?;
+            page.set_send_as_search(true);
+            page.set_first_is_previous(true);
+        } else {
+            interpreted.set("send-as-search", Value::Bool(true))?;
+            interpreted.set("first-is-previous", Value::Bool(true))?;
+        }
+        view.snapshot()?;
+        let changed = view.editor().ok_or("lost dynamic editor")?;
+        assert_eq!(changed.session, composer.session);
+        assert_eq!(changed.return_key, ReturnKey::Search);
+        tap(view, 74.0)?;
+        let first = view.editor().ok_or("missing first field")?;
+        assert_eq!(first.return_key, ReturnKey::Done);
+        assert!(view.native_editor_action(first.session, Submit));
+        assert!(view.editor().is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn embedded_form_validates_and_navigates_native_editor_actions()
 -> Result<(), Box<dyn std::error::Error>> {
     use EmbeddedEditorAction::{NextField, PreviousField, Submit};
@@ -1776,6 +1901,73 @@ fn native_back_preview_is_live_and_cannot_cross_tab_boundaries()
         );
     }
     assert_eq!(interpreted.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn native_back_return_keeps_the_release_pixels_and_does_not_pop_after_a_veto()
+-> Result<(), Box<dyn std::error::Error>> {
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let interpreted = program.create("BackConsumer")?;
+    let generated = BackConsumer::new();
+    let weak = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 300], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 300], 1.0)?,
+    ];
+    let mut generated = weak
+        .upgrade()
+        .ok_or("missing generated navigation component")?;
+    let home = Some([0xdb, 0xec, 0xff, 0xff]);
+    let detail = Some([0xf5, 0xe5, 0xce, 0xff]);
+    for (index, view) in views.iter_mut().enumerate() {
+        view.snapshot()?;
+        let open = EmbeddedPoint { x: 65.0, y: 34.0 };
+        assert!(view.touch(1, EmbeddedTouchPhase::Begin, open));
+        assert!(view.touch(1, EmbeddedTouchPhase::End, open));
+        assert_eq!(view.snapshot()?.pixel(42, 244), detail);
+        // Enable transitions only after opening. Keep the duration long enough
+        // that a slow GPU readback cannot finish the transition during the probe.
+        if index == 0 {
+            generated.set_page_transition(5000);
+        } else {
+            interpreted.set("page-transition", Value::Int(5000))?;
+        }
+        view.snapshot()?;
+        for (commit, displacement, edge) in [(false, 120.0, 42), (true, -120.0, 296)] {
+            view.begin_back_gesture();
+            assert!(view.update_back_gesture(displacement));
+            let held = view.snapshot()?;
+            assert_eq!(held.pixel(edge, 244), home);
+            if commit {
+                view.commit_back_gesture();
+            } else {
+                view.cancel_back_gesture();
+            }
+            let released = view.snapshot()?;
+            assert!(released.layout.children[2].swipe_preview.is_none());
+            assert_eq!(released.pixel(edge, 244), home, "the release frame jumped");
+            assert_eq!(released.pixel(164, 244), detail);
+            assert!(view.next_display_frame_delay().is_some());
+            let (page, attempts) = if index == 0 {
+                (
+                    Value::String(generated.get_page()),
+                    Value::Int(generated.get_leave_attempts()),
+                )
+            } else {
+                (interpreted.get("page")?, interpreted.get("leave-attempts")?)
+            };
+            assert_eq!(page, Value::String("details".into()));
+            assert_eq!(attempts, Value::Int(i64::from(commit)));
+            view.set_appearance(EmbeddedAppearance {
+                reduce_motion: true,
+                ..Default::default()
+            })?;
+            assert_eq!(view.snapshot()?.pixel(edge, 244), detail);
+            view.set_appearance(EmbeddedAppearance::default())?;
+            view.snapshot()?;
+        }
+    }
     Ok(())
 }
 

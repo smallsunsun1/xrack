@@ -22,20 +22,15 @@ export component MovingPlatformProbe inherits Window {
          1,  1,  1,  1,  1,  1,  1,  1,
     ];
 
-    callback move-primary(point2d);
-    move-primary(destination) => { primary.move-to(destination); }
-    callback teleport-primary(point2d);
-    teleport-primary(destination) => { primary.teleport(destination); }
-    callback place(point2d);
-    place(at) => { actor.teleport(at); }
-    callback step(float, bool);
-    step(seconds, jump) => { actor.step(seconds, 0, jump); }
-    callback step-with-input(seconds: float, horizontal: float, jump: bool) => {
+    public function move-primary(destination: point2d) { primary.move-to(destination); }
+    public function teleport-primary(destination: point2d) { primary.teleport(destination); }
+    public function place(at: point2d) { actor.teleport(at); }
+    public function step(seconds: float, jump: bool) { actor.step(seconds, 0, jump); }
+    public function step-with-input(seconds: float, horizontal: float, jump: bool) {
         actor.step(seconds, horizontal, jump);
     }
-    callback release-jump() -> bool => { actor.release-jump() }
-    callback drop();
-    drop() => { root.drop-accepted = actor.drop-through(); }
+    public function release-jump() -> bool { actor.release-jump() }
+    public function drop() { root.drop-accepted = actor.drop-through(); }
 
     primary := MovingPlatform2D { platform-id: "primary"; position: Point2D.new(30px, 70px); platform-width: 42px; }
     lower := MovingPlatform2D { platform-id: "lower"; position: Point2D.new(24px, 95px); platform-width: 52px; }

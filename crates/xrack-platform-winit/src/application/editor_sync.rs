@@ -169,42 +169,13 @@ impl<C: Component> Application<C> {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let native_active = false;
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        let requested_return_key = field.map_or(ReturnKey::Auto, Node::return_key);
+        let (return_key, fields) = field
+            .zip(self.frame.layout())
+            .map_or((ReturnKey::Auto, None), |(node, layout)| {
+                self.input.editor_actions(self.frame.scene(), layout, node)
+            });
         #[cfg(target_os = "ios")]
-        let keyboard = {
-            let show_navigation = field.is_some_and(Node::keyboard_navigation);
-            let neighbors = if show_navigation || requested_return_key == ReturnKey::Next {
-                self.frame.layout().map_or([false, false], |layout| {
-                    self.input
-                        .adjacent_text_fields(self.frame.scene(), layout)
-                        .map(|target| target.is_some())
-                })
-            } else {
-                [false, false]
-            };
-            let return_key = if requested_return_key == ReturnKey::Next && !neighbors[1] {
-                ReturnKey::Done
-            } else {
-                requested_return_key
-            };
-            ios::text::EditorKeyboard {
-                return_key,
-                fields: show_navigation.then_some(neighbors),
-            }
-        };
-        #[cfg(target_os = "android")]
-        let return_key = match requested_return_key {
-            ReturnKey::Next
-                if self.frame.layout().is_none_or(|layout| {
-                    self.input
-                        .next_text_field(self.frame.scene(), layout)
-                        .is_none()
-                }) =>
-            {
-                ReturnKey::Done
-            }
-            hint => hint,
-        };
+        let keyboard = ios::text::EditorKeyboard { return_key, fields };
         #[cfg(target_os = "android")]
         let native_active = if ime_allowed
             && let Some((target, node)) = focused.as_ref().zip(field)
@@ -215,14 +186,21 @@ impl<C: Component> Application<C> {
             native.focus(
                 target,
                 node,
-                return_key,
+                (return_key, fields),
                 &value,
                 editor.anchor(&value)..editor.caret(&value),
                 !editor.preedit.is_empty(),
             )
         } else {
             if let Some(native) = state.android_text.as_mut() {
-                native.clear_focus();
+                let keep_editor = !state.window.has_focus()
+                    && field.is_some_and(|node| !node.text_read_only())
+                    && focused
+                        .as_ref()
+                        .is_some_and(|target| native.retains_editor(target));
+                if !keep_editor {
+                    native.clear_focus();
+                }
             }
             if let Some(editor) = self.input.editor.as_mut() {
                 editor.set_preedit(String::new(), None);
@@ -269,6 +247,18 @@ impl<C: Component> Application<C> {
             }
             false
         };
+        #[cfg(target_os = "android")]
+        {
+            // The Kotlin editor owns its IME. Only hide the native-activity
+            // fallback when it actually showed the keyboard (e.g. typeahead).
+            // A late fallback hide can otherwise race a new surface's editor.
+            let fallback = ime_allowed && !native_active;
+            if !native_active && state.android_fallback_ime != fallback {
+                state.window.set_ime_allowed(fallback);
+            }
+            state.android_fallback_ime = fallback;
+        }
+        #[cfg(not(target_os = "android"))]
         if !native_active {
             state.window.set_ime_allowed(ime_allowed);
         }

@@ -893,7 +893,7 @@ fn collect_bindings(
                         ir::Statement::Evaluate { evaluate } => {
                             dependencies(evaluate, &path, &mut deps);
                         }
-                        ir::Statement::Invoke(call) => {
+                        ir::Statement::Emit { signal: call } | ir::Statement::Invoke(call) => {
                             deps.push(format!("{}()", path(&call.owner, &call.name)));
                             for arg in &call.args {
                                 dependencies(arg, &path, &mut deps);

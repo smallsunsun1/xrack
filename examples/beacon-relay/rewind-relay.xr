@@ -38,33 +38,33 @@ export component RewindRelay inherits Window {
         apply(state) => { root.restore-board(state) }
     }
 
-    pure function walkable(cell: int) -> bool { Model.at(root.walls, cell, 1) == 0 }
-    pure function on-pad(cell: int) -> bool { cell == 21 || cell == 29 }
-    pure function valid(board: CargoBoard) -> bool {
+    public pure function walkable(cell: int) -> bool { Model.at(root.walls, cell, 1) == 0 }
+    public pure function on-pad(cell: int) -> bool { cell == 21 || cell == 29 }
+    public pure function valid(board: CargoBoard) -> bool {
         root.walkable(board.pilot) && root.walkable(board.crate-a) && root.walkable(board.crate-b)
             && board.pilot != board.crate-a && board.pilot != board.crate-b && board.crate-a != board.crate-b
             && board.steps >= 0
     }
 
-    pure function count-field(key: string, value: int) -> CheckpointField {
+    public pure function count-field(key: string, value: int) -> CheckpointField {
         CheckpointField { key: key, value: CheckpointValue::Count(value) }
     }
 
-    pure function snapshot(board: CargoBoard) -> CheckpointSnapshot {
+    public pure function snapshot(board: CargoBoard) -> CheckpointSnapshot {
         CheckpointSnapshot { id: "cargo-board", spawn: CheckpointSpawn::Unset, fields: [
             root.count-field("pilot", board.pilot), root.count-field("crate-a", board.crate-a),
             root.count-field("crate-b", board.crate-b), root.count-field("steps", board.steps),
         ] }
     }
 
-    pure function read-cell(state: CheckpointSnapshot, key: string) -> int {
+    public pure function read-cell(state: CheckpointSnapshot, key: string) -> int {
         match CheckpointData.value(state, key) {
             Count(value) => value, Missing => -1, Flag(_) => -1, Number(_) => -1,
             Text(_) => -1, Position2D(_) => -1, Position3D(_) => -1,
         }
     }
 
-    callback restore-board(state: CheckpointSnapshot) -> bool => {
+    public function restore-board(state: CheckpointSnapshot) -> bool {
         let next = CargoBoard {
             pilot: root.read-cell(state, "pilot"), crate-a: root.read-cell(state, "crate-a"),
             crate-b: root.read-cell(state, "crate-b"), steps: root.read-cell(state, "steps"),
@@ -74,11 +74,11 @@ export component RewindRelay inherits Window {
         accepted
     }
 
-    callback reset() => {
+    public function reset() {
         if history.begin(root.snapshot(root.initial), "Start") { root.board = root.initial; }
     }
 
-    callback move(dx: int, dy: int) -> bool => {
+    public function move(dx: int, dy: int) -> bool {
         let cardinal = (dx == 1 || dx == -1) && dy == 0 || dx == 0 && (dy == 1 || dy == -1);
         let start = cardinal && !root.secured && root.board.steps < 9223372036854775807;
         if start && history.count == 0 { history.begin(root.snapshot(root.board), "Start"); }
@@ -106,10 +106,10 @@ export component RewindRelay inherits Window {
         committed
     }
 
-    callback undo() -> bool => { history.undo() }
-    callback redo() -> bool => { history.redo() }
+    public function undo() -> bool { history.undo() }
+    public function redo() -> bool { history.redo() }
 
-    callback key(event: KeyEvent) -> EventResult => {
+    public function key(event: KeyEvent) -> EventResult {
         let dx = event.key == "ArrowLeft" ? -1 : event.key == "ArrowRight" ? 1 : 0;
         let dy = event.key == "ArrowUp" ? -1 : event.key == "ArrowDown" ? 1 : 0;
         let shortcut = event.modifiers.primary || event.modifiers.control || event.modifiers.meta;
@@ -122,7 +122,7 @@ export component RewindRelay inherits Window {
         dx != 0 || dy != 0 || undo || redo ? EventResult.accept : EventResult.reject
     }
 
-    pure function position(cell: int, height: float) -> point3d {
+    public pure function position(cell: int, height: float) -> point3d {
         Point3D.new(cell % 8 - 3.5, height, cell / 8 - 2.5)
     }
 
@@ -216,24 +216,24 @@ export component GameHistoryProbe inherits Window {
         }
     }
 
-    callback begin() -> bool => {
+    public function begin() -> bool {
         history.begin(CheckpointSnapshot { id: "probe", spawn: CheckpointSpawn::Unset, fields: root.fields }, "Initial")
     }
-    callback mutate(value: int) => {
+    public function mutate(value: int) {
         Model.set(root.fields, 0, CheckpointField { key: "counter", value: CheckpointValue::Count(value) });
     }
-    callback mutate-restored-view() => {
+    public function mutate-restored-view() {
         Model.set(root.restored-view, 0, CheckpointField { key: "counter", value: CheckpointValue::Count(99) });
     }
-    callback record(value: int) -> bool => {
+    public function record(value: int) -> bool {
         root.mutate(value);
         history.record(CheckpointSnapshot { id: "probe", spawn: CheckpointSpawn::Unset, fields: root.fields },
             Strings.format("State {}", value))
     }
-    callback invalid() -> bool => {
+    public function invalid() -> bool {
         history.record(CheckpointSnapshot { id: "", spawn: CheckpointSpawn::Unset, fields: root.fields }, "Invalid")
     }
-    callback seek(index: int) -> bool => { history.seek(index) }
-    callback undo() -> bool => { history.undo() }
-    callback redo() -> bool => { history.redo() }
+    public function seek(index: int) -> bool { history.seek(index) }
+    public function undo() -> bool { history.undo() }
+    public function redo() -> bool { history.redo() }
 }

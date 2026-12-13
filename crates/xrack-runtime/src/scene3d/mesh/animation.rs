@@ -576,7 +576,18 @@ fn interpolate_rotation(a: [f32; 4], b: [f32; 4], t: f32) -> Option<[f32; 4]> {
     if a.coords.dot(&b.coords) < 0.0 {
         b = UnitQuaternion::new_unchecked(-b.into_inner());
     }
-    let q = a.try_slerp(&b, t, 1e-6).unwrap_or_else(|| a.nlerp(&b, t));
+    // For tiny rotations the f32 dot can round to 1 while the imaginary
+    // components still encode a meaningful change. Slerp then returns the
+    // start pose, even at full weight. Preserve both endpoints exactly.
+    let q = if t == 0.0 {
+        a
+    } else if t == 1.0 {
+        b
+    } else if a.coords.dot(&b.coords) >= 1.0 - f32::EPSILON {
+        a.nlerp(&b, t)
+    } else {
+        a.try_slerp(&b, t, 1e-6).unwrap_or_else(|| a.nlerp(&b, t))
+    };
     Some([q.i, q.j, q.k, q.w])
 }
 
@@ -2354,6 +2365,19 @@ impl AnimatedMesh {
 #[cfg(test)]
 mod blend_layer_tests {
     use super::*;
+
+    #[test]
+    fn a_submilliradian_rotation_survives_interpolation_and_full_weight() {
+        let identity = [0., 0., 0., 1.];
+        // Step Deck's upper leg at tick 121.
+        let small = [0., 0., 0.00019890752, 1.];
+        assert_eq!(interpolate_rotation(identity, small, 0.), Some(identity));
+        assert_eq!(interpolate_rotation(identity, small, 1.), Some(small));
+        let half = interpolate_rotation(identity, small, 0.5).unwrap();
+        assert!((half[2] - small[2] * 0.5).abs() < 1e-9);
+        let opposite = small.map(|v| -v);
+        assert_eq!(interpolate_rotation(identity, opposite, 0.5), Some(half));
+    }
 
     #[test]
     fn full_pose_fills_unkeyed_channels_inside_the_mask_only() {

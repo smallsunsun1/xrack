@@ -44,7 +44,7 @@ export component Switchyard inherits Window {
         pad.submit-gamepad(device, connected, left-stick, right-stick, buttons);
     }
 
-    pure function direction-for-axis(axis: vector3d) -> Direction {
+    public pure function direction-for-axis(axis: vector3d) -> Direction {
         let x = Math.abs(axis.x);
         let y = Math.abs(axis.y);
         Math.max(x, y) < 0.35 ? Direction::None
@@ -66,14 +66,14 @@ export component Switchyard inherits Window {
         step(delta, elapsed, tick) => { root.advance(); }
     }
 
-    pure function lifted-cell(cell: int, height: float) -> point3d {
+    public pure function lifted-cell(cell: int, height: float) -> point3d {
         let center = board.world-center(cell);
         Point3D.new(center.x, center.y + height, center.z)
     }
 
-    callback load-stage() -> bool => { root.start(root.initial-level) }
+    public function load-stage() -> bool { root.start(root.initial-level) }
 
-    callback start(level: int) -> bool => {
+    public function start(level: int) -> bool {
         root.attempted = true;
         let text = root.linked-stage ? (root.live-stage == "" ? root.stage-text : root.live-stage)
             : level == 0 ? @text-file("dock.xrstage") : @text-file("ridge.xrstage");
@@ -85,13 +85,13 @@ export component Switchyard inherits Window {
         applied
     }
 
-    callback reload-stage(contents: string) -> bool => {
+    public function reload-stage(contents: string) -> bool {
         let applied = root.apply-stage(contents, true);
         if applied { root.live-stage = contents; root.status = root.progress-text(); }
         applied
     }
 
-    callback apply-stage(contents: string, preserve: bool) -> bool => {
+    public function apply-stage(contents: string, preserve: bool) -> bool {
         let document = codec.decode(contents);
         let map = document.stage.level;
         let entry = root.cell % root.columns + (root.cell / root.columns) * map.columns;
@@ -119,7 +119,7 @@ export component Switchyard inherits Window {
         applied
     }
 
-    callback playable(stage: TileStage, current: int) -> bool => {
+    public function playable(stage: TileStage, current: int) -> bool {
         let map = stage.level;
         for tile[index] in map.cells { Model.append(root.closed-tiles, index == map.exit ? 1 : tile); }
         // The entry, the current cell and every pickup must share an area while the exit is locked.
@@ -134,7 +134,7 @@ export component Switchyard inherits Window {
         root.route-valid
     }
 
-    callback count-energy() => {
+    public function count-energy() {
         root.energy = 0;
         root.required = 0;
         for marker in board.stage.markers {
@@ -145,16 +145,16 @@ export component Switchyard inherits Window {
         }
     }
 
-    pure function progress-text() -> string {
+    public pure function progress-text() -> string {
         root.won ? "Switchyard powered up!" : root.cleared ? "Dock clear. Continue to the ridge."
             : root.energy == root.required ? "Exit open." : "Collect the energy cells and reach the exit."
     }
 
-    callback queue(direction: Direction) => {
+    public function queue(direction: Direction) {
         if root.accepts-moves { root.pending = direction; }
     }
 
-    callback advance() => {
+    public function advance() {
         if !root.attempted { root.load-stage(); }
         else if root.accepts-moves {
             let manual = root.pending != Direction::None;
@@ -168,7 +168,7 @@ export component Switchyard inherits Window {
         }
     }
 
-    callback move(direction: Direction) => {
+    public function move(direction: Direction) {
         let x = root.cell % root.columns + (direction == Direction::West ? -1 : direction == Direction::East ? 1 : 0);
         let y = root.cell / root.columns + (direction == Direction::North ? -1 : direction == Direction::South ? 1 : 0);
         let target = x >= 0 && x < root.columns && y >= 0 && y < root.rows ? y * root.columns + x : -1;

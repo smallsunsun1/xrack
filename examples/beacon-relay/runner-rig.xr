@@ -1,0 +1,123 @@
+import { CharacterMotion } from "../../crates/xrack/ui/character_motor.xr";
+import { Bone2D, BoneKey2D, Joint2D, JointRotation2D, Skeleton2D } from "../../crates/xrack/ui/skeleton2d.xr";
+
+component Part inherits Rectangle {
+    in property <Joint2D> bone;
+    in property <color> ink;
+    background <- root.ink;
+    in property <length> pivot-x: 3.5px;
+    in property <length> w: 7px;
+    in property <length> h: 12px;
+    in property <length> pivot-y: 3px;
+    in property <length> rounding: 2px;
+    width <- root.w; height <- root.h; border-radius <- root.rounding;
+    transform <- Transform2D.compose(Transform2D.translation(-root.pivot-x,-root.pivot-y), root.bone.transform);
+}
+
+export component RunnerRig inherits Rectangle {
+    in property <CharacterMotion> state;
+    in property <float> stride;
+    in property <float> wave;
+    in property <float> influence;
+    in property <bool> reversed;
+    in property <[JointRotation2D]> rotations;
+    out property <[Joint2D]> animated <- rig.animated;
+
+    public pure function joint-position(name: string) -> point2d {
+        let joint = rig.joint(name);
+        joint.position
+    }
+    out property <Joint2D> other-foot <- rig.joint("Boot.R");
+    out property <bool> valid <- rig.valid;
+    out property <Joint2D> hand <- rig.joint("Hand.L");
+    out property <Joint2D> foot <- rig.joint("Boot.L");
+    width: 70px; height: 70px;
+    transform <- Transform2D.around(Transform2D.scale(root.reversed ? -1 : 1, 1), Point2D.new(35px,35px));
+
+    private pure function gait(reach: float) -> [BoneKey2D] {
+        [
+            rig.turn(1,0,-reach * 0.24), rig.turn(2,0,reach * 0.2),
+            rig.turn(3,0,-12), rig.turn(3,0.5,6), rig.turn(3,1,-12),
+            rig.turn(4,0,reach), rig.turn(4,0.5,-reach), rig.turn(4,1,reach),
+            rig.turn(5,0,0), rig.turn(5,0.25,reach), rig.turn(5,0.5,0), rig.turn(5,1,0),
+            rig.turn(6,0,-reach), rig.turn(6,0.5,reach), rig.turn(6,1,-reach),
+            rig.turn(7,0,-reach), rig.turn(7,0.5,reach), rig.turn(7,1,-reach),
+            rig.turn(8,0,0), rig.turn(8,0.5,0), rig.turn(8,0.75,reach), rig.turn(8,1,0),
+            rig.turn(9,0,reach), rig.turn(9,0.5,-reach), rig.turn(9,1,reach),
+            rig.turn(10,0,-reach), rig.turn(10,0.5,reach), rig.turn(10,1,-reach), rig.turn(11,0,-35),
+            rig.turn(12,0,reach), rig.turn(12,0.5,-reach), rig.turn(12,1,reach), rig.turn(13,0,-35),
+        ]
+    }
+    private property <[BoneKey2D]> walk <- root.gait(34);
+    private property <[BoneKey2D]> run <- root.gait(55);
+    private property <[BoneKey2D]> rest;
+    private property <[BoneKey2D]> rise <- [
+        rig.turn(4,0,20), rig.turn(5,0,51), rig.turn(7,0,-82), rig.turn(8,0,95),
+        rig.turn(10,0,-32), rig.turn(11,0,-62), rig.turn(12,0,45), rig.turn(13,0,-33),
+    ];
+    private property <[BoneKey2D]> fall <- [
+        rig.turn(4,0,-58), rig.turn(5,0,39), rig.turn(7,0,-13), rig.turn(8,0,34),
+        rig.turn(10,0,50), rig.turn(12,0,-57),
+    ];
+    private property <[BoneKey2D]> crouch <- [
+        BoneKey2D { bone: 0, phase: 0, angle: 0, offset: Vector2D.new(0px,4px) },
+        rig.turn(4,0,-41), rig.turn(5,0,83), rig.turn(6,0,-42),
+        rig.turn(7,0,-41), rig.turn(8,0,83), rig.turn(9,0,-42),
+        rig.turn(12,0,37), rig.turn(13,0,-34),
+    ];
+    private property <[BoneKey2D]> brace <- [
+        rig.turn(10,0,-57), rig.turn(11,0,-29), rig.turn(12,0,-58), rig.turn(13,0,-31),
+    ];
+
+    rig := Skeleton2D {
+        bones <- [
+            Bone2D { name: "Hips", parent: -1, anchor: Point2D.new(35px, 44px), angle: 0 },
+            Bone2D { name: "Chest", parent: 0, anchor: Point2D.new(0px, -9px), angle: 0 },
+            Bone2D { name: "Helmet", parent: 1, anchor: Point2D.new(0px, -17px), angle: 0 },
+            Bone2D { name: "Scarf", parent: 1, anchor: Point2D.new(-9px, -7px), angle: 0 },
+            Bone2D { name: "Hip.R", parent: 0, anchor: Point2D.new(-2px, 0px), angle: 0 },
+            Bone2D { name: "Knee.R", parent: 4, anchor: Point2D.new(0px, 8px), angle: 0 },
+            Bone2D { name: "Boot.R", parent: 5, anchor: Point2D.new(0px, 8px), angle: 0 },
+            Bone2D { name: "Hip.L", parent: 0, anchor: Point2D.new(2px, 0px), angle: 0 },
+            Bone2D { name: "Knee.L", parent: 7, anchor: Point2D.new(0px, 8px), angle: 0 },
+            Bone2D { name: "Boot.L", parent: 8, anchor: Point2D.new(0px, 8px), angle: 0 },
+            Bone2D { name: "Shoulder.R", parent: 1, anchor: Point2D.new(-3px, -3px), angle: 0 },
+            Bone2D { name: "Elbow.R", parent: 10, anchor: Point2D.new(0px, 8px), angle: 0 },
+            Bone2D { name: "Shoulder.L", parent: 1, anchor: Point2D.new(1px, -3px), angle: 0 },
+            Bone2D { name: "Elbow.L", parent: 12, anchor: Point2D.new(0px, 8px), angle: 0 },
+            Bone2D { name: "Hand.L", parent: 13, anchor: Point2D.new(0px, 9px), angle: 0 },
+        ];
+        phase <- root.stride;
+        rotations <- root.rotations;
+        motion <- match root.state {
+            Walking => root.walk, Running => root.run, Rising => root.rise, Falling => root.fall,
+            Landing => root.crouch, Blocked => root.brace, Idle => root.rest,
+            Sliding => root.brace, Climbing => root.walk
+        };
+        root-bone: "Shoulder.L"; overlay-phase <- root.wave; weight <- root.influence;
+        overlay <- [
+            rig.turn(12,0,-118), rig.turn(12,0.5,-131), rig.turn(12,1,-118),
+            rig.turn(13,0,-34), rig.turn(13,0.125,-70), rig.turn(13,0.375,2),
+            rig.turn(13,0.625,-70), rig.turn(13,0.875,2), rig.turn(13,1,-34),
+        ];
+    }
+
+    Part { bone <- rig.joint("Shoulder.R"); ink: #6057ad; }
+    Part { bone <- rig.joint("Elbow.R"); ink: #847ac7; }
+    Part { bone <- rig.joint("Hip.R"); ink: #524994; }
+    Part { bone <- rig.joint("Knee.R"); ink: #847ac7; }
+    Part { bone <- rig.joint("Boot.R"); w: 12px; h: 6px; pivot-x: 4px; ink: #aaa1fd; }
+    Part { bone <- rig.joint("Hip.L"); ink: #7765bd; }
+    Part { bone <- rig.joint("Knee.L"); ink: #bbb5ff; }
+    Part { bone <- root.foot; w: 12px; h: 6px; pivot-x: 4px; ink: #efeeff; }
+    Part { bone <- rig.joint("Chest"); w: 20px; h: 17px; pivot-x: 10px; pivot-y: 8px; ink: #9a80ff; }
+    Part { bone <- rig.joint("Scarf"); w: 17px; h: 4px; pivot-x: 16px; pivot-y: 2px; ink: #ffba67; }
+    Part {
+        bone <- rig.joint("Helmet"); w: 29px; h: 21px; pivot-x: 14px; pivot-y: 10px; rounding: 5px; ink: #edf6ff;
+        Rectangle { x: 8px; y: 5px; width: 21px; height: 11px; border-radius: 3px; background: #111c38;
+            Rectangle { x: 10px; y: 3px; width: 7px; height: 5px; background: #52efce; } }
+    }
+    Part { bone <- rig.joint("Shoulder.L"); ink: #e3e6ff; }
+    Part { bone <- rig.joint("Elbow.L"); ink: #b09aff; }
+    Part { bone <- root.hand; h: 7px; ink <- root.influence > 0.4 ? #ffc666 : #effaff; }
+}

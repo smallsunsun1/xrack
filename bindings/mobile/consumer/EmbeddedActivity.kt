@@ -52,6 +52,8 @@ import dev.xrack.platform.XRackSystemBarContent
 import dev.xrack.platform.XRackSystemBars
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackStateStore
+import dev.xrack.platform.XRackStateWriteOutcome
+import dev.xrack.platform.XRackStateWriter
 import dev.xrack.platform.XRackHapticFeedback
 import dev.xrack.platform.XRackValue
 import java.io.File
@@ -139,6 +141,7 @@ open class EmbeddedActivity : Activity() {
     private var motionFixture: MotionFixture? = null
     private var observedMediaPermission: Job? = null
     private var stateStoreTask: Job? = null
+    private var stateWriter: XRackStateWriter? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -236,6 +239,7 @@ open class EmbeddedActivity : Activity() {
         val framePacing = intent.getBooleanExtra("xrack-frame-pacing", false)
         val keyboard = intent.getBooleanExtra("xrack-keyboard", false)
         val keyboardForm = intent.getBooleanExtra("xrack-keyboard-form", false)
+        val keyboardActions = intent.getBooleanExtra("xrack-keyboard-actions", false)
         val keyboardScroll = intent.getBooleanExtra("xrack-keyboard-scroll", false)
         val contentSizing = intent.getBooleanExtra("xrack-content-size", false)
         val autofillForm = intent.getBooleanExtra("xrack-autofill-form", false)
@@ -281,6 +285,7 @@ open class EmbeddedActivity : Activity() {
             framePacing -> "FramePacingConsumer"
             keyboard -> "HardwareKeyboardConsumer"
             keyboardForm -> "KeyboardFormConsumer"
+            keyboardActions -> "KeyboardActionsConsumer"
             keyboardScroll -> "KeyboardScrollConsumer"
             contentSizing -> "EmbeddedSizingConsumer"
             autofillForm -> "AutofillConsumer"
@@ -295,6 +300,7 @@ open class EmbeddedActivity : Activity() {
             textMenuOnly -> "TextMenuConsumer"
             else -> "Consumer"
         }, restoring = saved)
+        if (navigation) view.setInt("page-transition", 240L)
         if (nativeDialogs) {
             val draft = File(cacheDir, "xrack-report-source.txt").apply { writeText("XRack export report 巡检") }
             view.setValue("export-source", XRackValue.String(draft.absolutePath))
@@ -305,6 +311,10 @@ open class EmbeddedActivity : Activity() {
                     if (file.isDirectory) file.resolve("notes/field-note.txt").readText() else file.readText()
                 })
             }
+            setContentView(view)
+            return
+        }
+        if (keyboardActions) {
             setContentView(view)
             return
         }
@@ -707,6 +717,32 @@ open class EmbeddedActivity : Activity() {
         })
     }
 
+    private suspend fun verifyWriteQueue(store: XRackStateStore) {
+        val key = "verification/write-order"
+        val writer = store.writer(key, intervalMillis = 60_000)
+        try {
+            val first = writer.stage(null)
+            val bytes = byteArrayOf(3, 5)
+            val latest = writer.stage(bytes)
+            bytes.fill(0)
+            writer.requestFlush()
+            check(first.await() == XRackStateWriteOutcome.SUPERSEDED)
+            check(latest.await() == XRackStateWriteOutcome.APPLIED)
+            check(store.load(key)?.contentEquals(byteArrayOf(3, 5)) == true)
+            val empty = writer.stage(byteArrayOf())
+            writer.requestFlush()
+            check(empty.await() == XRackStateWriteOutcome.APPLIED)
+            check(store.load(key)?.isEmpty() == true)
+            val removal = writer.stage(null)
+            writer.close()
+            check(removal.await() == XRackStateWriteOutcome.APPLIED)
+            check(store.load(key) == null)
+            check(runCatching { writer.stage(null) }.isFailure)
+        } finally {
+            writer.close()
+        }
+    }
+
     private fun showStateStore(view: XRackSurfaceView, module: File) {
         val store = XRackStateStore(this)
         val key = "verification/preferences"
@@ -714,37 +750,37 @@ open class EmbeddedActivity : Activity() {
         setContentView(loading)
         stateStoreTask = MainScope().launch {
             try {
-                if (intent.getBooleanExtra("xrack-state-store-reset", false)) store.remove(key)
+                if (intent.getBooleanExtra("xrack-state-store-reset", false)) {
+                    verifyWriteQueue(store)
+                    store.remove(key)
+                }
                 val state = store.load(key)
                 view.open(module, "StoredSettingsConsumer", restoring = state)
                 if (state != null) view.setValue("storage-status", XRackValue.String("Preferences restored"))
-                view.on("save-preferences") {
-                    if (stateStoreTask?.isActive == true) return@on null
-                    val snapshot = view.saveState("item-count", "theme-choice")
+                val writer = store.writer(key)
+                stateWriter = writer
+                fun queue(snapshot: ByteArray?, success: String) {
+                    stateStoreTask?.cancel()
+                    val receipt = writer.stage(snapshot)
+                    view.setValue("storage-status", XRackValue.String("Updating preferences"))
                     stateStoreTask = MainScope().launch {
                         try {
-                            store.save(key, snapshot)
-                            view.setValue("storage-status", XRackValue.String("Preferences saved"))
+                            if (receipt.await() == XRackStateWriteOutcome.APPLIED) {
+                                view.setValue("storage-status", XRackValue.String(success))
+                            }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            view.setValue("storage-status", XRackValue.String("Save failed: ${error.message}"))
+                            view.setValue("storage-status", XRackValue.String("Update failed: ${error.message}"))
                         }
                     }
+                }
+                view.on("save-preferences") {
+                    queue(view.saveState("item-count", "theme-choice"), "Preferences saved")
                     null
                 }
                 view.on("clear-preferences") {
-                    if (stateStoreTask?.isActive == true) return@on null
-                    stateStoreTask = MainScope().launch {
-                        try {
-                            store.remove(key)
-                            view.setValue("storage-status", XRackValue.String("Preferences cleared"))
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            view.setValue("storage-status", XRackValue.String("Clear failed: ${error.message}"))
-                        }
-                    }
+                    queue(null, "Preferences cleared")
                     null
                 }
                 setContentView(view)
@@ -1055,6 +1091,7 @@ open class EmbeddedActivity : Activity() {
     }
 
     override fun onPause() {
+        stateWriter?.requestFlush()
         locationFixture?.pause()
         motionFixture?.pause()
         super.onPause()
@@ -1065,6 +1102,8 @@ open class EmbeddedActivity : Activity() {
         scheduleTask?.cancel()
         contactPickerTask?.cancel()
         stateStoreTask?.cancel()
+        stateWriter?.close()
+        stateWriter = null
         observedMediaPermission?.cancel()
         locationFixture?.close()
         locationFixture = null

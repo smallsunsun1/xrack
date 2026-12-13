@@ -119,8 +119,15 @@ public final class TestInputMethodService extends InputMethodService {
         String action = switch (info.imeOptions & EditorInfo.IME_MASK_ACTION) {
             case EditorInfo.IME_ACTION_NEXT -> "Next";
             case EditorInfo.IME_ACTION_DONE -> "Done";
+            case EditorInfo.IME_ACTION_GO -> "Go";
+            case EditorInfo.IME_ACTION_PREVIOUS -> "Previous";
+            case EditorInfo.IME_ACTION_SEND -> "Send";
+            case EditorInfo.IME_ACTION_SEARCH -> "Search";
             default -> "Other action";
         };
+        if (mode.isEmpty() && (action.equals("Search") || action.equals("Send"))) {
+            mode = "Text";
+        }
         editorMode.setText(mode + " keyboard " + action);
         editorMode.setVisibility(mode.isEmpty() ? View.GONE : View.VISIBLE);
         decimalKeys.setVisibility(decimal ? View.VISIBLE : View.GONE);

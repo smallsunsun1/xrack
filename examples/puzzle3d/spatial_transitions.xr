@@ -71,8 +71,7 @@ export component MountedMotionDemo inherits Window {
     out property <hit3d> first-hit <- view.hit(Point2D.new(180px, 90px));
     out property <hit3d> second-hit <- view.hit(Point2D.new(180px, 135px));
     out property <string> first-reference <- view.pick-node(Point2D.new(180px, 90px));
-    callback swap-rows();
-    swap-rows => { Model.move(root.lanes, 0, 1); }
+    public function swap-rows() { Model.move(root.lanes, 0, 1); }
 
     chunk := Loader3D {
         active <- root.show-loader;
@@ -115,7 +114,7 @@ struct FadeMaterial { unlit: bool }
 
 component OpacityPayload inherits SceneView3D {
     in property <color> tint: #70c9f6;
-    callback tapped();
+    signal tapped();
     tile := Model3D {
         mesh: "primitive:box"; position: Point3D.new(-1.25, 0, 0);
         scale: Vector3D.new(1.15, 1.2, 0.65); opacity: 0.5;
@@ -135,7 +134,7 @@ component OpacityPayload inherits SceneView3D {
             }
             target := TouchArea {
                 width: 54px; height: 38px;
-                clicked => { root.tapped(); }
+                clicked => { root.tapped.emit(); }
             }
         }
     }
@@ -143,8 +142,8 @@ component OpacityPayload inherits SceneView3D {
 
 component NestedOpacityRig inherits SceneView3D {
     in property <bool> shown: true;
-    callback tapped();
-    payload := Loader3D { OpacityPayload { tapped => { root.tapped(); } } }
+    signal tapped();
+    payload := Loader3D { OpacityPayload { tapped => { root.tapped.emit(); } } }
     holder := Node3D {
         opacity <- root.shown ? 1 : 0;
         animate opacity { duration: 1000ms; }
@@ -203,8 +202,7 @@ struct MountRow { position: point3d, color: color }
 component MountTile inherits SceneView3D {
     in property <color> tint: #82ccff;
     out property <int> marks: 0;
-    callback mark();
-    mark => { root.marks += 1; }
+    public function mark() { root.marks += 1; }
     tile := Model3D {
         mesh: "primitive:box";
         scale: Vector3D.new(1.15, 0.6, 0.45);
@@ -238,12 +236,9 @@ export component MountGroupDemo inherits Window {
     out property <string> first-reference <- view.pick-node(Point2D.new(240px, 90px));
     out property <string> second-reference <- view.pick-node(Point2D.new(300px, 90px));
 
-    callback remember();
-    remember => { root.selected = copies.object-at(0); }
-    callback mark-selected();
-    mark-selected => { copies.call(root.selected, "mark"); }
-    callback reorder();
-    reorder => { Model.move(root.rows, 0, 1); }
+    public function remember() { root.selected = copies.object-at(0); }
+    public function mark-selected() { copies.call(root.selected, "mark"); }
+    public function reorder() { Model.move(root.rows, 0, 1); }
 
     rig := Loader3D {
         position <- Point3D.new(-2.5, root.mode == 0 ? 0 : 2, 0);

@@ -1,6 +1,78 @@
 use super::{Bytes, Handle, array, ffi, handle, text, write};
-use std::ptr;
-use xrack_platform_winit::ApplicationStateStore;
+use std::{ffi::c_void, ptr, sync::Arc, time::Duration};
+use xrack_platform_winit::{ApplicationStateStore, ApplicationStateWriter, StateWriteOutcome};
+
+type Writer = Handle<Arc<ApplicationStateWriter>>;
+type Completion = extern "C" fn(*mut c_void, i32, Bytes);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_state_writer_new(
+    directory: Bytes,
+    key: Bytes,
+    interval_ms: u64,
+) -> *mut Writer {
+    ffi(ptr::null_mut(), || {
+        let store = ApplicationStateStore::new(unsafe { text(directory)? });
+        let writer = store
+            .writer(unsafe { text(key)? }, Duration::from_millis(interval_ms))
+            .map_err(|e| e.to_string())?;
+        Ok(Handle::new(Arc::new(writer)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_state_writer_stage(
+    writer: *const Writer,
+    snapshot: *const Bytes,
+    completion: Option<Completion>,
+    context: *mut c_void,
+) -> i32 {
+    ffi(-1, || {
+        // A superseded callback may release the caller's handle inline.
+        let writer = unsafe { handle(writer)? }.clone();
+        let completion = completion.ok_or("missing XRack write callback")?;
+        let bytes = match unsafe { snapshot.as_ref() } {
+            Some(value) => Some(unsafe { array(value.data, value.size)? }.to_vec()),
+            None => None,
+        };
+        // The client retains its opaque token across threads until completion.
+        let context = context.expose_provenance();
+        writer.stage_with_completion(bytes, move |result| {
+            let (outcome, message) = match result {
+                Ok(StateWriteOutcome::Applied) => (1, String::new()),
+                Ok(StateWriteOutcome::Superseded) => (0, String::new()),
+                Err(error) => (-1, error.to_string()),
+            };
+            completion(
+                ptr::with_exposed_provenance_mut(context),
+                outcome,
+                Bytes {
+                    data: message.as_ptr(),
+                    size: message.len(),
+                },
+            );
+        });
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_state_writer_request_flush(writer: *const Writer) -> i32 {
+    ffi(-1, || {
+        unsafe { handle(writer)? }.request_flush();
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_state_writer_drop(writer: *mut Writer) {
+    ffi((), || {
+        if !writer.is_null() {
+            unsafe { drop(Box::from_raw(writer)) };
+        }
+        Ok(())
+    });
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_state_store_load(

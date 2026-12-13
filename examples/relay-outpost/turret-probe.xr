@@ -35,18 +35,18 @@ export component TurretProbe inherits Window {
     }
     private property <TurretState> missing;
 
-    pure function spec(id: string, range: float, interval: float, front: bool) -> TurretSpec {
+    public pure function spec(id: string, range: float, interval: float, front: bool) -> TurretSpec {
         TurretSpec {
             id: id, range: range, interval: interval, damage: 1, mode: DamageMode::ShieldFirst,
             position: Point3D.new(0, 0, 0), priority: front ? TurretPriority::Frontmost : TurretPriority::Nearest,
         }
     }
 
-    callback deploy(id: string, range: float, interval: float, front: bool) -> bool => {
+    public function deploy(id: string, range: float, interval: float, front: bool) -> bool {
         battery.deploy(root.spec(id, range, interval, front))
     }
-    callback configure(id: string, range: float, interval: float, front: bool) -> bool => {
+    public function configure(id: string, range: float, interval: float, front: bool) -> bool {
         battery.configure(root.spec(id, range, interval, front))
     }
-    callback advance(seconds: float) => { battery.advance(seconds, root.targets); }
+    public function advance(seconds: float) { battery.advance(seconds, root.targets); }
 }

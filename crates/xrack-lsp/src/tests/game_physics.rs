@@ -1089,3 +1089,99 @@ fn character_air_jump_configuration_completes_spatial_controls_and_state() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn drive_bodies_completes_and_validates_targets_before_play() {
+    let items =
+        complete_at("component App inherits Window { callback step() => { Physics3D.drive-b|; } }");
+    assert!(
+        items.iter().any(|item| item["label"] == "drive-bodies"),
+        "{items:?}"
+    );
+    let source =
+        "component App inherits Window { callback step() => { Physics3D.drive-bodies(root.world, ";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    assert_eq!(help["activeParameter"], 1);
+    assert_eq!(
+        help["signatures"][0]["parameters"][1]["label"],
+        "targets: [record]"
+    );
+    let program = r#"
+        struct Target { body: int, kinematic: bool, position: point3d, orientation: quaternion3d }
+        component App inherits Window {
+            property <physicsworld3d> world;
+            property <[Target]> targets;
+            callback step() -> bool => { Physics3D.drive-bodies(root.world, root.targets) }
+        }
+    "#;
+    assert!(analysis::analyze(URI, program, None).diagnostics.is_empty());
+    for (bad, expected) in [
+        (
+            program.replace("kinematic: bool", "kinematic: string"),
+            "bool",
+        ),
+        (
+            program.replace("orientation: quaternion3d", "orientation: vector3d"),
+            "quaternion3d",
+        ),
+        (
+            program.replace("callback step() -> bool =>", "pure function step() -> bool"),
+            "impure",
+        ),
+    ] {
+        let errors = analysis::analyze(URI, &bad, None).diagnostics;
+        assert!(
+            errors.values().flatten().any(|item| item["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(expected))),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn character_motor_exposes_typed_contacts_states_and_fixed_step_methods() {
+    let root = workspace_fixture("character-motor");
+    std::fs::write(
+        root.join("character_motor.xr"),
+        include_str!("../../../xrack/ui/character_motor.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let prefix = r#"import { CharacterMotor as Motor, CharacterMotion as Motion, CharacterContact as Contact } from "character_motor.xr"; component App inherits Window { motor := Motor {} "#;
+    for (fragment, name) in [
+        ("property <Motion> status: Motion::B|;", "Blocked"),
+        ("property <Contact> info: Contact { grou| };", "grounded"),
+        ("property <bool> ground <- motor.gro|;", "grounded"),
+        ("callback tick() => { motor.prep|; }", "prepare-3d"),
+        ("callback tick() => { motor.res|; }", "resolve-2d"),
+        ("callback tick() => { Physics3D.is-cha|; }", "is-character"),
+    ] {
+        let items = complete_in(&format!("{prefix}{fragment} }}"), Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "{fragment}: {items:?}"
+        );
+        assert!(!items.iter().any(|item| item["label"] == "commit"));
+    }
+    for (call, expected) in [
+        (
+            "motor.prepare-3d(",
+            "prepare-3d(tick: int, world: physicsworld3d, body: int, x: float, z: float, sprint: bool) -> bool",
+        ),
+        ("motor.resolve-3d(", "resolve-3d(tick: int) -> bool"),
+    ] {
+        let source = format!("{prefix}callback tick() => {{ {call}");
+        let help = completion::signature_help(&source, (0, source.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], expected);
+    }
+    let test = "component Test inherits Window { property <physicsworld3d> space; out property <bool> actor <- Physics3D.is-character(root.space, 3); }";
+    assert!(analysis::analyze(URI, test, None).diagnostics.is_empty());
+    assert!(
+        !analysis::analyze(URI, &test.replace(", 3", ", false"), None)
+            .diagnostics
+            .is_empty()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

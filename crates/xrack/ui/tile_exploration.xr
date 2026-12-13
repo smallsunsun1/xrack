@@ -36,12 +36,12 @@ export component TileExploration2D inherits Rectangle {
 
     visible: false;
 
-    pure function state-at(cell: int) -> TileSight2D {
+    public pure function state-at(cell: int) -> TileSight2D {
         let state = Model.at(root.states, cell, 0);
         state == 2 ? TileSight2D::Visible : state == 1 ? TileSight2D::Remembered : TileSight2D::Hidden
     }
 
-    callback reset() -> bool => {
+    public function reset() -> bool {
         if root.valid-map {
             root.memory = [];
             root.marks = [];
@@ -58,7 +58,7 @@ export component TileExploration2D inherits Rectangle {
         root.valid-map
     }
 
-    callback observe(sources: [TileSightSource2D]) -> bool => {
+    public function observe(sources: [TileSightSource2D]) -> bool {
         let ready = root.valid-map && Model.count(sources) <= 16;
         if ready {
             if !root.active { root.reset(); }
@@ -85,7 +85,7 @@ export component TileExploration2D inherits Rectangle {
         ready
     }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         root.saved = [];
         if root.valid-map {
             root.saved = ["tile-exploration-1", root.map-key, Strings.format("{}", root.map-columns), Strings.format("{}", root.size)];
@@ -98,7 +98,7 @@ export component TileExploration2D inherits Rectangle {
         tokens
     }
 
-    callback prepare-load(tokens: [string]) -> bool => {
+    public function prepare-load(tokens: [string]) -> bool {
         let length = Model.count(tokens);
         root.accepted = root.valid-map && length >= 4 && length - 4 <= root.size
             && Model.at(tokens, 0, "") == "tile-exploration-1" && Model.at(tokens, 1, "") == root.map-key
@@ -121,13 +121,13 @@ export component TileExploration2D inherits Rectangle {
         root.accepted
     }
 
-    callback can-load-state(tokens: [string]) -> bool => {
+    public function can-load-state(tokens: [string]) -> bool {
         let accepted = root.prepare-load(tokens);
         root.restoring = [];
         accepted
     }
 
-    callback load-state(tokens: [string]) -> bool => {
+    public function load-state(tokens: [string]) -> bool {
         let accepted = root.prepare-load(tokens);
         if accepted {
             root.reset();
@@ -160,19 +160,19 @@ export component GridContactMemory inherits Rectangle {
 
     visible: false;
 
-    pure function contact(id: string) -> GridSightContact {
+    public pure function contact(id: string) -> GridSightContact {
         root.active ? Model.at(root.known, Model.index-of(root.known, "id", id), root.unknown) : root.unknown
     }
 
-    pure function visible-cell(cell: int) -> bool { Model.at(root.states, cell, 0) == 2 }
+    public pure function visible-cell(cell: int) -> bool { Model.at(root.states, cell, 0) == 2 }
 
-    callback reset() => {
+    public function reset() {
         root.known = [];
         root.active-key = root.map-key;
         root.active-size = root.size;
     }
 
-    callback validate-entities(entities: [GridSightEntity]) -> bool => {
+    public function validate-entities(entities: [GridSightEntity]) -> bool {
         root.valid-snapshot = root.valid-view;
         for entity[row] in entities {
             if root.valid-snapshot {
@@ -183,7 +183,7 @@ export component GridContactMemory inherits Rectangle {
         root.valid-snapshot
     }
 
-    callback restore(remembered: [GridSightEntity]) -> bool => {
+    public function restore(remembered: [GridSightEntity]) -> bool {
         let ready = root.validate-entities(remembered);
         if ready {
             root.reset();
@@ -194,7 +194,7 @@ export component GridContactMemory inherits Rectangle {
         ready
     }
 
-    callback observe(entities: [GridSightEntity]) -> bool => {
+    public function observe(entities: [GridSightEntity]) -> bool {
         let ready = root.validate-entities(entities);
         if ready {
             if !root.active { root.reset(); }

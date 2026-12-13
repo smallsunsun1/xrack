@@ -354,7 +354,7 @@ fn room_archive_restores_active_and_inactive_rooms_in_a_fresh_process() -> TestR
     let test_executable = std::env::current_exe()?;
     for phase in ["write", "read"] {
         let result = Command::new(&test_executable)
-            .args(["--exact", "room_archive_worker"])
+            .args(["--exact", "scene_transition_test::room_archive_worker"])
             .env("XRACK_ROOM_ARCHIVE_PATH", &path)
             .env("XRACK_ROOM_ARCHIVE_PHASE", phase)
             .output()?;

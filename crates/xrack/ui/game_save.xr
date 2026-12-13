@@ -19,11 +19,11 @@ export component GameSaveCodec inherits Rectangle {
 
     visible: false;
 
-    pure function section(bundle: GameSaveBundle, id: string) -> GameSaveSection {
+    public pure function section(bundle: GameSaveBundle, id: string) -> GameSaveSection {
         Model.at(bundle.sections, Model.index-of(bundle.sections, "id", id), root.missing)
     }
 
-    callback encode(sections: [GameSaveSection]) -> [string] => {
+    public function encode(sections: [GameSaveSection]) -> [string] {
         root.tokens = [];
         root.valid = true;
         Model.append(root.tokens, root.version);
@@ -42,7 +42,7 @@ export component GameSaveCodec inherits Rectangle {
         tokens
     }
 
-    callback decode(tokens: [string]) -> GameSaveBundle => {
+    public function decode(tokens: [string]) -> GameSaveBundle {
         root.sections = [];
         root.offset = 2;
         let count = Model.count(tokens);
@@ -72,7 +72,7 @@ export component GameSaveCodec inherits Rectangle {
         bundle
     }
 
-    callback encode-inventory(stacks: [InventoryStack]) -> [string] => {
+    public function encode-inventory(stacks: [InventoryStack]) -> [string] {
         root.tokens = ["inventory-1"];
         for stack in stacks {
             Model.append(root.tokens, stack.id);
@@ -83,7 +83,7 @@ export component GameSaveCodec inherits Rectangle {
         tokens
     }
 
-    callback decode-inventory(tokens: [string]) -> InventorySavePayload => {
+    public function decode-inventory(tokens: [string]) -> InventorySavePayload {
         root.stacks = [];
         let count = Model.count(tokens) - 1;
         root.valid = Model.at(tokens, 0, "") == "inventory-1" && count >= 0 && count % 2 == 0;
@@ -101,7 +101,7 @@ export component GameSaveCodec inherits Rectangle {
         decoded
     }
 
-    callback encode-objectives(events: [ObjectiveEvent]) -> [string] => {
+    public function encode-objectives(events: [ObjectiveEvent]) -> [string] {
         root.tokens = ["objectives-1"];
         for event in events {
             Model.append(root.tokens, event.id);
@@ -113,7 +113,7 @@ export component GameSaveCodec inherits Rectangle {
         tokens
     }
 
-    callback decode-objectives(tokens: [string]) -> ObjectiveSavePayload => {
+    public function decode-objectives(tokens: [string]) -> ObjectiveSavePayload {
         root.events = [];
         let count = Model.count(tokens) - 1;
         root.valid = Model.at(tokens, 0, "") == "objectives-1" && count >= 0 && count % 3 == 0;

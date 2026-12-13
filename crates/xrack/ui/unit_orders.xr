@@ -25,13 +25,13 @@ export component GameUnitOrders inherits Rectangle {
 
     visible: false;
 
-    callback finished(order: UnitMoveOrder, reason: UnitOrderEnd);
+    signal finished(order: UnitMoveOrder, reason: UnitOrderEnd);
 
-    pure function current(unit: string) -> UnitMoveOrder {
+    public pure function current(unit: string) -> UnitMoveOrder {
         Model.at(root.queue, Model.index-of(root.queue, "unit", unit), root.absent)
     }
 
-    pure function matches(order: UnitMoveOrder, removal: OrderRemoval) -> bool {
+    public pure function matches(order: UnitMoveOrder, removal: OrderRemoval) -> bool {
         match removal {
             Orphaned => Model.index-of(root.roster, "id", order.unit) < 0,
             Replaced => Model.index-of(root.batch, "unit", order.unit) >= 0,
@@ -39,7 +39,7 @@ export component GameUnitOrders inherits Rectangle {
         }
     }
 
-    callback retire(removal: OrderRemoval, reason: UnitOrderEnd) => {
+    public function retire(removal: OrderRemoval, reason: UnitOrderEnd) {
         root.cursor = 0;
         for index in Model.count(root.queue) {
             let current = Model.at(root.queue, root.cursor, root.absent);
@@ -50,7 +50,7 @@ export component GameUnitOrders inherits Rectangle {
         }
     }
 
-    callback release-batches() => {
+    public function release-batches() {
         let count = Model.count(root.waiting-batches);
         for index in count {
             let row = count - 1 - index;
@@ -74,16 +74,16 @@ export component GameUnitOrders inherits Rectangle {
         }
     }
 
-    callback deliver() => {
+    public function deliver() {
         if !Model.is-empty(root.events) {
             root.delivering = true;
-            for event in root.events { root.finished(event.order, event.reason); }
+            for event in root.events { root.finished.emit(event.order, event.reason); }
             root.events = [];
             root.delivering = false;
         }
     }
 
-    callback sync-roster(units: [string]) -> bool => {
+    public function sync-roster(units: [string]) -> bool {
         let ready = !root.delivering;
         if ready {
             root.roster-draft = [];
@@ -105,7 +105,7 @@ export component GameUnitOrders inherits Rectangle {
         ready && root.valid
     }
 
-    callback prepare-orders(requests: [UnitMoveRequest]) -> bool => {
+    public function prepare-orders(requests: [UnitMoveRequest]) -> bool {
         let count = Model.count(requests);
         root.valid = count > 0 && count <= 9223372036854775807 - root.sequence;
         root.batch = [];
@@ -121,7 +121,7 @@ export component GameUnitOrders inherits Rectangle {
         root.valid
     }
 
-    callback issue(requests: [UnitMoveRequest], mode: UnitOrderMode) -> bool => {
+    public function issue(requests: [UnitMoveRequest], mode: UnitOrderMode) -> bool {
         let accepted = !root.delivering && root.prepare-orders(requests);
         if accepted {
             if mode == UnitOrderMode::Replace { root.retire(OrderRemoval::Replaced, UnitOrderEnd::Superseded); }
@@ -142,7 +142,7 @@ export component GameUnitOrders inherits Rectangle {
         accepted
     }
 
-    callback complete(unit: string, ticket: int, arrived: bool) -> bool => {
+    public function complete(unit: string, ticket: int, arrived: bool) -> bool {
         let row = Model.index-of(root.queue, "unit", unit);
         let current = Model.at(root.queue, row, root.absent);
         let accepted = !root.delivering && ticket > 0 && current.ticket == ticket && current.ready;
@@ -156,7 +156,7 @@ export component GameUnitOrders inherits Rectangle {
         accepted
     }
 
-    callback cancel(unit: string) -> bool => {
+    public function cancel(unit: string) -> bool {
         let accepted = !root.delivering && Model.index-of(root.queue, "unit", unit) >= 0;
         if accepted {
             root.retire(OrderRemoval::ForUnit(unit), UnitOrderEnd::Cancelled);

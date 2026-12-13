@@ -15,6 +15,20 @@ use std::{
     },
 };
 
+pub(crate) fn first_frame_submitted(app: &AndroidApp) {
+    if let Err(error) = super::directory::with_activity(app, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("xrackFrameSubmitted"),
+            jni_sig!("()V"),
+            &[],
+        )?;
+        Ok(())
+    }) {
+        eprintln!("XRack frame notification failed: {error}");
+    }
+}
+
 pub(crate) fn preferred_locale_tags(app: &AndroidApp) -> Result<String, String> {
     super::directory::with_activity(app, |env, activity| {
         let tags = env

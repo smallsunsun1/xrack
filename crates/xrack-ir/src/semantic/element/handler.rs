@@ -330,6 +330,7 @@ impl<'a> MemberContext<'a, '_> {
             None
         };
         lowered.push(LoweredMember::Handler(ir::Callback {
+            signal: false,
             method: false,
             observation: None,
             private: false,

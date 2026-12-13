@@ -1,0 +1,57 @@
+export component MobileForm inherits Window {
+    in-out property <string> draft: "";
+    out property <length> usable-height <- root.content-height;
+    out property <length> usable-width <- root.content-width;
+    out property <length> bottom-inset <- root.safe-area-bottom;
+    out property <bool> keyboard-shown <- root.keyboard-visible;
+    out property <bool> active <- root.application-state == ApplicationState.active;
+    out property <int> transitions: 0;
+    out property <string> page <- navigation.current-page;
+    out property <int> saves: 0;
+    out property <int> submissions: 0;
+    application-state-changed(state) => { root.transitions += 1; }
+
+    navigation := StackView {
+        anchor-fill: parent;
+        initial-page: "home";
+        home := StackPage {
+            open-form := Button {
+                width: 140px; height: 48px;
+                text: "Open form";
+                clicked => { navigation.push("edit"); }
+            }
+        }
+        edit := StackPage {
+            editor := LineEdit {
+                anchor-left: parent.left;
+                anchor-right: parent.right;
+                anchor-top: parent.top;
+                height: 48px;
+                text <-> root.draft;
+                minimum-length: 2;
+                return-key <- root.draft == "send" ? ReturnKey.send : ReturnKey.next;
+                accepted => { root.submissions += 1; }
+            }
+            detail := TextInput {
+                anchor-left: parent.left;
+                anchor-right: parent.right;
+                anchor-top: editor.bottom;
+                height: 44px;
+                return-key: previous;
+                keyboard-navigation: false;
+            }
+            save := Button {
+                anchor-bottom: parent.bottom;
+                anchor-right: parent.right;
+                width: 132px; height: 48px;
+                text: "Save";
+                clicked => { root.saves += 1; }
+            }
+        }
+    }
+    callback export-save() -> [string] => { [root.draft] }
+    callback import-save(tokens: [string]) -> bool => {
+        root.draft = Model.at(tokens, 0, "");
+        true
+    }
+}

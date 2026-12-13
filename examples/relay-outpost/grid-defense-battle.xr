@@ -134,26 +134,26 @@ export component GridDefenseBattle inherits Rectangle {
         stopped(ticket, actors) => { root.enemies = []; }
     }
 
-    pure function world(cell: int, height: float) -> point3d {
+    public pure function world(cell: int, height: float) -> point3d {
         let columns = Math.max(1, root.columns);
         Point3D.new(cell % columns - (columns - 1) * 0.5,
             height, cell / columns - (Model.count(root.terrain) / columns - 1) * 0.5)
     }
 
-    pure function world-position(traveler: GridTraveler) -> point3d {
+    public pure function world-position(traveler: GridTraveler) -> point3d {
         let a = root.world(traveler.cell, 0.28);
         let b = traveler.next >= 0 ? root.world(traveler.next, 0.28) : a;
         Point3D.new(a.x + (b.x - a.x) * traveler.fraction, a.y, a.z + (b.z - a.z) * traveler.fraction)
     }
 
-    pure function mesh-at(id: string, mesh: string, position: point3d, size: vector3d, tint: color) -> GridMesh {
+    public pure function mesh-at(id: string, mesh: string, position: point3d, size: vector3d, tint: color) -> GridMesh {
         GridMesh {
             id: id, mesh: mesh, x: position.x, y: position.y, z: position.z,
             yaw: 0, pitch: 0, roll: 0, scale-x: size.x, scale-y: size.y, scale-z: size.z, color: tint,
         }
     }
 
-    callback refresh-route() => {
+    public function refresh-route() {
         root.route-meshes = [];
         for cell in root.route {
             Model.append(root.route-meshes, root.mesh-at(Strings.format("step-{}", cell), "primitive:box",
@@ -165,11 +165,11 @@ export component GridDefenseBattle inherits Rectangle {
         }
     }
 
-    pure function has-tower(cell: int) -> bool {
+    public pure function has-tower(cell: int) -> bool {
         Model.index-of(grid.buildings, "id", Strings.format("tower-{}", cell)) >= 0
     }
 
-    callback apply-build(cell: int) -> bool => {
+    public function apply-build(cell: int) -> bool {
         let id = Strings.format("tower-{}", cell);
         let built = Model.index-of(grid.buildings, "id", id) >= 0;
         let allowed = !root.won && !root.lost && (grid.revision > 0 || grid.reset());
@@ -217,7 +217,7 @@ export component GridDefenseBattle inherits Rectangle {
             : root.build-result == GridBuildResult::Placed)
     }
 
-    callback build(cell: int) -> bool => {
+    public function build(cell: int) -> bool {
         let removing = root.has-tower(cell);
         let accepted = !root.replay-owned && root.apply-build(cell);
         if accepted {
@@ -226,7 +226,7 @@ export component GridDefenseBattle inherits Rectangle {
         accepted
     }
 
-    callback apply-launch(seed: int) -> bool => {
+    public function apply-launch(seed: int) -> bool {
         let ready = !root.running;
         if ready {
             let new-match = root.round != DefenseRound::Ready;
@@ -247,13 +247,13 @@ export component GridDefenseBattle inherits Rectangle {
         ready && root.running
     }
 
-    callback launch(seed: int) => {
+    public function launch(seed: int) {
         if !root.replay-owned && root.apply-launch(seed) {
             root.journal-command(GameCommand { name: "launch", value: GameCommandValue::Index(seed) });
         }
     }
 
-    callback simulate(seconds: float) => {
+    public function simulate(seconds: float) {
         if root.running && seconds >= 0 && Math.is-finite(seconds) {
             let wave = director.wave-index;
             let distance = Math.min(40, 2.15 * seconds);
@@ -302,7 +302,7 @@ export component GridDefenseBattle inherits Rectangle {
         }
     }
 
-    callback reset-session() -> bool => {
+    public function reset-session() -> bool {
         let ready = grid.reset();
         if ready {
             director.cancel(director.ticket);
@@ -323,46 +323,46 @@ export component GridDefenseBattle inherits Rectangle {
         ready
     }
 
-    callback journal-command(command: GameCommand) => {
+    public function journal-command(command: GameCommand) {
         if tape.mode == CommandReplayMode::Idle && !root.incomplete { tape.record(); }
         tape.submit(command);
     }
 
-    callback live-tick() => {
+    public function live-tick() {
         if root.running && !root.replay-owned {
             tape.record-tick();
             root.simulate(1.0 / root.simulation-rate);
         }
     }
 
-    callback begin-recording() -> bool => {
+    public function begin-recording() -> bool {
         let ready = root.reset-session();
         if ready { tape.record(); }
         ready
     }
 
-    callback snapshot() -> GameCommandTape => { tape.snapshot() }
+    public function snapshot() -> GameCommandTape { tape.snapshot() }
 
-    callback load-replay(snapshot: GameCommandTape) -> bool => {
+    public function load-replay(snapshot: GameCommandTape) -> bool {
         let loaded = root.commands-supported(snapshot) && tape.load(snapshot);
         let playing = loaded && root.reset-session() && tape.play();
         if playing { tape.pause(); }
         playing
     }
 
-    callback return-live() -> bool => {
+    public function return-live() -> bool {
         if root.replay-error != "" { root.begin-recording() } else { tape.branch() }
     }
 
-    callback pause() => { tape.pause(); }
-    callback resume() => { tape.resume(); }
+    public function pause() { tape.pause(); }
+    public function resume() { tape.resume(); }
 
-    callback step-replay() => {
+    public function step-replay() {
         let frame = tape.mode == CommandReplayMode::Paused ? tape.step() : tape.next();
         root.play-frame(frame);
     }
 
-    pure function supported-command(command: GameCommand) -> bool {
+    public pure function supported-command(command: GameCommand) -> bool {
         match command.value {
             None => command.name == "launch",
             Index(value) => command.name == "launch" || ((command.name == "build" || command.name == "remove")
@@ -373,7 +373,7 @@ export component GridDefenseBattle inherits Rectangle {
         }
     }
 
-    callback commands-supported(tape: GameCommandTape) -> bool => {
+    public function commands-supported(tape: GameCommandTape) -> bool {
         root.checking-commands = true;
         for batch in tape.batches {
             for command in batch.commands {
@@ -383,7 +383,7 @@ export component GridDefenseBattle inherits Rectangle {
         root.checking-commands
     }
 
-    callback apply-command(command: GameCommand) -> bool => {
+    public function apply-command(command: GameCommand) -> bool {
         match command.value {
             None => command.name == "launch" && root.apply-launch(0),
             Index(value) => command.name == "launch" ? root.apply-launch(value)
@@ -395,7 +395,7 @@ export component GridDefenseBattle inherits Rectangle {
         }
     }
 
-    callback play-frame(frame: GameCommandFrame) => {
+    public function play-frame(frame: GameCommandFrame) {
         if frame.available && root.replay-error == "" {
             for command in frame.commands {
                 if root.replay-error == "" && !root.apply-command(command) {

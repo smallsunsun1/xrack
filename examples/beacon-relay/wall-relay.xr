@@ -29,7 +29,7 @@ export component WallRelay inherits Window {
         -1, 1,  1,  1,  1,  1,  1, 1, -1,
     ];
 
-    callback reset() => {
+    public function reset() {
         root.practice = false;
         root.steering = 0;
         root.jump-queued = false;
@@ -37,13 +37,13 @@ export component WallRelay inherits Window {
         root.wall-kicks = 0;
         runner.teleport(Point2D.new(74px, 289px));
     }
-    callback start-practice() => {
+    public function start-practice() {
         root.reset();
         root.practice = true;
         root.steering = -1;
         runner.teleport(Point2D.new(74px, 268px));
     }
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if !root.won {
             let axis = keys.action-axis("left", "right");
             let count = keys.action-press-count("jump");

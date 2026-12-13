@@ -1,9 +1,41 @@
 use composition_host_aot::{CompositionHost, CompositionKeyboardForm};
-use consumer_aot::EmbeddedSizingConsumer;
+use consumer_aot::{EmbeddedSizingConsumer, StoredSettingsConsumer};
 use xrack_interpreter::{HostValue, load_mlir};
 use xrack_layout::measure_embedded_content;
 use xrack_runtime::Component;
 use xrack_testing::{FixedText, Size, UiDriver};
+
+#[test]
+fn preferences_save_and_clear_are_delivered_in_source_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::RefCell, rc::Rc};
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let save = actions.clone();
+    let clear = actions.clone();
+    let mut generated = StoredSettingsConsumer::new();
+    generated.on_save_preferences(move || save.borrow_mut().push("save-preferences"));
+    generated.on_clear_preferences(move || clear.borrow_mut().push("clear-preferences"));
+    let compiled = xrack_compiler::compile(include_str!("consumer.xr"), "consumer.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let interpreted = program.create("StoredSettingsConsumer")?;
+    let expected = ["save-preferences", "clear-preferences"];
+    for name in expected {
+        let actions = actions.clone();
+        interpreted.on(
+            name,
+            Rc::new(move |_| {
+                actions.borrow_mut().push(name);
+                Ok(None)
+            }),
+        )?;
+    }
+    let viewport = Size::new(390.0, 600.0);
+    UiDriver::headless(generated, viewport).click("save-then-forget");
+    assert_eq!(actions.take(), expected);
+    UiDriver::headless(interpreted, viewport).click("save-then-forget");
+    assert_eq!(actions.take(), expected);
+    Ok(())
+}
 
 fn check_host_update<C: Component>(component: C, update: impl FnOnce(&mut C)) {
     let mut ui = UiDriver::headless(component, Size::new(340.0, 210.0));

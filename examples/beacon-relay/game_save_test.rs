@@ -181,7 +181,7 @@ fn the_save_file_continues_an_aot_run_in_a_fresh_process() -> TestResult {
     let executable = std::env::current_exe()?;
     for phase in ["write", "read"] {
         let output = Command::new(&executable)
-            .args(["--exact", "archive_persistence_worker"])
+            .args(["--exact", "game_save_test::archive_persistence_worker"])
             .env("XRACK_ARCHIVE_TEST_PATH", &path)
             .env("XRACK_ARCHIVE_TEST_PHASE", phase)
             .output()?;

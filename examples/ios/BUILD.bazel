@@ -3,7 +3,7 @@ load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
-load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library", "rust_test")
 load("//bazel:mobile_app.bzl", _IOS_LINKOPTS = "XRACK_IOS_LINKOPTS")
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -842,6 +842,16 @@ ios_unit_test(
     tags = ["manual"],
     test_host = ":controls_simulator",
     deps = [":edit_menu_escape_test_source"],
+)
+
+py_library(
+    name = "simulator_driver",
+    testonly = True,
+    srcs = ["hardware_keyboard_test.py"],
+    visibility = [
+        "//examples/mobile-notebook:__pkg__",
+        "//tools:__pkg__",
+    ],
 )
 
 py_test(

@@ -46,19 +46,19 @@ component TileStageLayerCodec inherits Rectangle {
 
     visible: false;
 
-    pure function valid-id(id: string) -> bool {
+    private pure function valid-id(id: string) -> bool {
         id != "" && Strings.character-count(id) <= 64 && Strings.trim(id) == id
             && !Strings.contains(id, " ") && !Strings.contains(id, "\t") && !Strings.contains(id, "\n")
             && !Strings.contains(id, "\r") && !Strings.contains(id, "\u0000")
             && !Strings.contains(id, "[") && !Strings.contains(id, "]")
     }
 
-    pure function valid-frame(frame: int) -> bool { frame >= -1 && frame <= 4095 }
-    pure function valid-transform(frame: int, transform: int) -> bool {
+    private pure function valid-frame(frame: int) -> bool { frame >= -1 && frame <= 4095 }
+    private pure function valid-transform(frame: int, transform: int) -> bool {
         transform >= 0 && transform <= 7 && (frame >= 0 || transform == 0)
     }
 
-    callback validate(level: TileLevel, layers: [TileStageLayer]) -> TileStageIssue => {
+    public function validate(level: TileLevel, layers: [TileStageLayer]) -> TileStageIssue {
         let size = Model.count(level.cells);
         root.issue = Model.count(layers) <= 8 ? TileStageIssue::Valid : TileStageIssue::TooLarge;
         for layer[index] in layers {
@@ -79,14 +79,14 @@ component TileStageLayerCodec inherits Rectangle {
         root.issue
     }
 
-    callback split-row(row: string, limit: int) => {
+    private function split-row(row: string, limit: int) {
         root.words = [];
         for word in Strings.split(Strings.replace-all(row, "\t", " "), " ") {
             if word != "" && Model.count(root.words) < limit { Model.append(root.words, word); }
         }
     }
 
-    callback finish-layer(size: int) => {
+    private function finish-layer(size: int) {
         if root.layer-id != "" {
             if Model.count(root.frames) == size {
                 Model.append(root.layers, TileStageLayer {
@@ -104,7 +104,7 @@ component TileStageLayerCodec inherits Rectangle {
         root.layer-id = "";
     }
 
-    callback start-layer(line: TileMarkerLine) => {
+    private function start-layer(line: TileMarkerLine) {
         root.split-row(line.text, 4);
         let id = Model.at(root.words, 1, "");
         let side = Model.at(root.words, 2, "");
@@ -120,7 +120,7 @@ component TileStageLayerCodec inherits Rectangle {
         }
     }
 
-    callback parse-row(text: string, columns: int, size: int) => {
+    private function parse-row(text: string, columns: int, size: int) {
         root.split-row(text, columns + 1);
         if root.layer-id == "" || Model.count(root.words) != columns || Model.count(root.frames) >= size {
             root.issue = TileStageIssue::InvalidSection;
@@ -143,7 +143,7 @@ component TileStageLayerCodec inherits Rectangle {
         }
     }
 
-    callback decode(level: TileLevel, lines: [TileMarkerLine]) -> TileStageLayerDocument => {
+    public function decode(level: TileLevel, lines: [TileMarkerLine]) -> TileStageLayerDocument {
         root.layers = [];
         root.frames = [];
         root.transforms = [];
@@ -173,7 +173,7 @@ component TileStageLayerCodec inherits Rectangle {
         result
     }
 
-    callback encode(level: TileLevel, layers: [TileStageLayer]) -> string => {
+    public function encode(level: TileLevel, layers: [TileStageLayer]) -> string {
         root.encoded = [];
         for layer in layers {
             let side = layer.plane == TileStageLayerPlane::Below ? "below" : "above";
@@ -230,7 +230,7 @@ export component TileStageCodec inherits Rectangle {
     terrain := TileLevelCodec { cell-capacity <- root.cells-limit; require-route: false; }
     art := TileStageLayerCodec {}
 
-    pure function kind(name: string) -> TileMarkerKind {
+    public pure function kind(name: string) -> TileMarkerKind {
         name == "spawn" ? TileMarkerKind::Spawn : name == "pickup" ? TileMarkerKind::Pickup
             : name == "trigger" ? TileMarkerKind::Trigger : name == "waypoint" ? TileMarkerKind::Waypoint
             : name == "portal" ? TileMarkerKind::Portal
@@ -239,7 +239,7 @@ export component TileStageCodec inherits Rectangle {
             : TileMarkerKind::Unknown
     }
 
-    pure function spelling(kind: TileMarkerKind) -> string {
+    public pure function spelling(kind: TileMarkerKind) -> string {
         match kind {
             Spawn => "spawn", Pickup => "pickup", Trigger => "trigger",
             Waypoint => "waypoint", Portal => "portal", Checkpoint => "checkpoint",
@@ -247,13 +247,13 @@ export component TileStageCodec inherits Rectangle {
         }
     }
 
-    pure function token(text: string) -> bool {
+    public pure function token(text: string) -> bool {
         Strings.character-count(text) <= 64 && Strings.trim(text) == text
             && !Strings.contains(text, " ") && !Strings.contains(text, "\t")
             && !Strings.contains(text, "\n") && !Strings.contains(text, "\r") && !Strings.contains(text, "\u0000")
     }
 
-    pure function issue-for(level: TileLevel, marker: TileStageMarker) -> TileStageIssue {
+    public pure function issue-for(level: TileLevel, marker: TileStageMarker) -> TileStageIssue {
         let cell = Model.at(level.cells, marker.cell, -1);
         marker.id == "" || !root.token(marker.id) || !root.token(marker.tag) ? TileStageIssue::InvalidMarker
             : marker.kind == TileMarkerKind::Unknown ? TileStageIssue::UnknownKind
@@ -263,14 +263,14 @@ export component TileStageCodec inherits Rectangle {
             : cell != 0 ? TileStageIssue::WallCell : TileStageIssue::Valid
     }
 
-    pure function portal-destination(markers: [TileStageMarker], source: TileStageMarker) -> TileStageMarker {
+    public pure function portal-destination(markers: [TileStageMarker], source: TileStageMarker) -> TileStageMarker {
         let target = Model.at(markers, Model.index-of(markers, "id", source.tag), root.missing-marker);
         source.kind == TileMarkerKind::Portal && target.id != "" && source.cell != target.cell
             && (target.kind == TileMarkerKind::Portal || target.kind == TileMarkerKind::Waypoint)
             ? target : root.missing-marker
     }
 
-    callback portal-at(stage: TileStage, cell: int) -> TileStagePortal => {
+    public function portal-at(stage: TileStage, cell: int) -> TileStagePortal {
         root.portal-result = root.no-portal;
         for marker in stage.markers {
             if !root.portal-result.found && marker.kind == TileMarkerKind::Portal && marker.cell == cell {
@@ -284,7 +284,7 @@ export component TileStageCodec inherits Rectangle {
         root.portal-result
     }
 
-    callback validate-special-markers(markers: [TileStageMarker], lines: [TileMarkerLine]) => {
+    public function validate-special-markers(markers: [TileStageMarker], lines: [TileMarkerLine]) {
         root.special-cells = [];
         for marker[index] in markers {
             let portal = marker.kind == TileMarkerKind::Portal;
@@ -316,7 +316,7 @@ export component TileStageCodec inherits Rectangle {
         root.special-cells = [];
     }
 
-    callback project-doors(stage: TileStage, opened: [TileStageMarker]) -> TileStage => {
+    public function project-doors(stage: TileStage, opened: [TileStageMarker]) -> TileStage {
         root.projected-cells = [];
         root.projected-markers = [];
         for marker in stage.markers {
@@ -337,7 +337,7 @@ export component TileStageCodec inherits Rectangle {
         projected
     }
 
-    callback portal-links(stage: TileStage) -> [int] => {
+    public function portal-links(stage: TileStage) -> [int] {
         root.link-cells = [];
         let count = Model.count(stage.level.cells);
         if count <= root.cells-limit {
@@ -360,12 +360,12 @@ export component TileStageCodec inherits Rectangle {
         result
     }
 
-    callback route-exists(stage: TileStage) -> bool => {
+    public function route-exists(stage: TileStage) -> bool {
         let status = root.route-status(stage);
         status == 1 || status == -1
     }
 
-    callback route-inputs(stage: TileStage, opened: [TileStageMarker]) -> TileStageRouteInputs => {
+    public function route-inputs(stage: TileStage, opened: [TileStageMarker]) -> TileStageRouteInputs {
         root.route-doors = [];
         root.route-switches = [];
         for marker in stage.markers {
@@ -383,7 +383,7 @@ export component TileStageCodec inherits Rectangle {
         inputs
     }
 
-    callback route-status(stage: TileStage) -> int => {
+    public function route-status(stage: TileStage) -> int {
         let level = stage.level;
         let links = root.portal-links(stage);
         let inputs = root.route-inputs(stage, []);
@@ -393,14 +393,14 @@ export component TileStageCodec inherits Rectangle {
                 links, inputs.doors, inputs.switches)
     }
 
-    callback plan-route(stage: TileStage, start: int, goal: int, opened: [TileStageMarker]) -> [int] => {
+    public function plan-route(stage: TileStage, start: int, goal: int, opened: [TileStageMarker]) -> [int] {
         let level = stage.level;
         let links = root.portal-links(stage);
         let inputs = root.route-inputs(stage, opened);
         Tiles2D.find-stage-route(level.cells, level.columns, start, goal, links, inputs.doors, inputs.switches)
     }
 
-    callback validate-markers(stage: TileStage) -> TileStageIssue => {
+    public function validate-markers(stage: TileStage) -> TileStageIssue {
         root.issue = Model.count(stage.markers) <= root.markers-limit ? TileStageIssue::Valid : TileStageIssue::TooLarge;
         if root.issue == TileStageIssue::Valid {
             for marker[index] in stage.markers {
@@ -416,7 +416,7 @@ export component TileStageCodec inherits Rectangle {
         root.issue
     }
 
-    callback parse-marker(line: string, level: TileLevel) => {
+    public function parse-marker(line: string, level: TileLevel) {
         root.tokens = [];
         for token in Strings.split(Strings.replace-all(line, "\t", " "), " ") {
             if token != "" && Model.count(root.tokens) < 6 { Model.append(root.tokens, token); }
@@ -440,7 +440,7 @@ export component TileStageCodec inherits Rectangle {
         root.tokens = [];
     }
 
-    callback decode(text: string) -> TileStageDocument => {
+    public function decode(text: string) -> TileStageDocument {
         root.map-lines = [];
         root.marker-lines = [];
         root.layer-lines = [];
@@ -505,7 +505,7 @@ export component TileStageCodec inherits Rectangle {
         document
     }
 
-    callback encode(stage: TileStage) -> string => {
+    public function encode(stage: TileStage) -> string {
         let map = terrain.encode(stage.level);
         let valid = map != "" && root.validate-markers(stage) == TileStageIssue::Valid
             && (!root.require-route || root.route-exists(stage));
@@ -524,9 +524,9 @@ export component TileStageCodec inherits Rectangle {
         text
     }
 
-    callback validate-layers(level: TileLevel, layers: [TileStageLayer]) -> TileStageIssue => { art.validate(level, layers) }
+    public function validate-layers(level: TileLevel, layers: [TileStageLayer]) -> TileStageIssue { art.validate(level, layers) }
 
-    callback encode-with-layers(stage: TileStage, layers: [TileStageLayer]) -> string => {
+    public function encode-with-layers(stage: TileStage, layers: [TileStageLayer]) -> string {
         let map = root.encode(stage);
         map == "" || art.validate(stage.level, layers) != TileStageIssue::Valid ? ""
             : Model.is-empty(layers) ? map : map + "\n" + art.encode(stage.level, layers)
@@ -612,41 +612,41 @@ export component TileStage3D inherits Rectangle {
     }
     codec := TileStageCodec {}
 
-    callback changed(revision: int);
+    signal changed(revision: int);
 
-    pure function map-center(cell: int) -> point2d {
+    public pure function map-center(cell: int) -> point2d {
         let columns = Math.max(1, yard.level.columns);
         cell >= 0 && cell < Model.count(yard.level.cells)
             ? Point2D.new((cell % columns + 0.5) * root.tile-width, (cell / columns + 0.5) * root.tile-height)
             : Point2D.new(0px, 0px)
     }
 
-    pure function world-center(cell: int) -> point3d { yard.cell-center(cell) }
-    pure function world-cell(point: point3d) -> int { yard.cell-index(point) }
-    pure function map-position(point: point3d) -> point2d { yard.map-position(point, root.tile-width, root.tile-height) }
-    pure function body-at(cell: int) -> int { yard.body-at(cell) }
+    public pure function world-center(cell: int) -> point3d { yard.cell-center(cell) }
+    public pure function world-cell(point: point3d) -> int { yard.cell-index(point) }
+    public pure function map-position(point: point3d) -> point2d { yard.map-position(point, root.tile-width, root.tile-height) }
+    public pure function body-at(cell: int) -> int { yard.body-at(cell) }
 
-    pure function map-cell(point: point2d) -> int {
+    public pure function map-cell(point: point2d) -> int {
         Tiles2D.cell-index(yard.level.cells, yard.level.columns, root.tile-width, root.tile-height, point)
     }
 
-    pure function placement(id: string) -> TileStagePlacement {
+    public pure function placement(id: string) -> TileStagePlacement {
         let marker = Model.at(root.markers, Model.index-of(root.markers, "id", id), root.missing);
         TileStagePlacement { found: marker.id != "", marker: marker,
             map: marker.id == "" ? Point2D.new(0px, 0px) : root.map-center(marker.cell),
             world: marker.id == "" ? root.origin : root.world-center(marker.cell) }
     }
 
-    callback commit() => {
+    public function commit() {
         root.revision += 1;
-        root.changed(root.revision);
+        root.changed.emit(root.revision);
     }
 
-    callback apply(stage: TileStage) -> TileStageEdit => {
+    public function apply(stage: TileStage) -> TileStageEdit {
         root.apply-with-layers(stage, root.empty-layers)
     }
 
-    callback apply-with-layers(stage: TileStage, layers: [TileStageLayer]) -> TileStageEdit => {
+    public function apply-with-layers(stage: TileStage, layers: [TileStageLayer]) -> TileStageEdit {
         let ready = !root.busy;
         if ready { root.busy = true; }
         let marker-issue = ready ? codec.validate-markers(stage) : root.issue;
@@ -686,7 +686,7 @@ export component TileStage3D inherits Rectangle {
             : applied ? TileStageEdit::Applied : TileStageEdit::WorldRejected
     }
 
-    callback move-marker(id: string, cell: int) -> TileStageEdit => {
+    public function move-marker(id: string, cell: int) -> TileStageEdit {
         let index = Model.index-of(root.markers, "id", id);
         let prior = Model.at(root.markers, index, root.missing);
         let tile = Model.at(yard.level.cells, cell, -1);
@@ -696,17 +696,17 @@ export component TileStage3D inherits Rectangle {
             : root.edit([TileStageCommand::PutMarker(TileStageMarker { cell: cell, ..prior })])
     }
 
-    callback set-wall(cell: int, blocked: bool) -> TileStageEdit => {
+    public function set-wall(cell: int, blocked: bool) -> TileStageEdit {
         root.edit([TileStageCommand::Wall(TileWallChange { cell: cell, blocked: blocked })])
     }
 
-    callback marker-in(cell: int) -> bool => {
+    public function marker-in(cell: int) -> bool {
         root.marked = false;
         for marker in root.markers { if marker.cell == cell { root.marked = true; } }
         root.marked
     }
 
-    callback draft-wall(change: TileWallChange) -> TileStageEdit => {
+    public function draft-wall(change: TileWallChange) -> TileStageEdit {
         let valid = change.cell >= 0 && change.cell < Model.count(yard.level.cells);
         if valid {
             if !root.draft-has-walls {
@@ -718,27 +718,27 @@ export component TileStage3D inherits Rectangle {
         valid ? TileStageEdit::Applied : TileStageEdit::InvalidCell
     }
 
-    callback draft-put(marker: TileStageMarker) -> TileStageEdit => {
+    public function draft-put(marker: TileStageMarker) -> TileStageEdit {
         let index = Model.index-of(root.draft-markers, "id", marker.id);
         if index >= 0 { Model.set(root.draft-markers, index, marker); }
         else { Model.append(root.draft-markers, marker); }
         TileStageEdit::Applied
     }
 
-    callback draft-remove(id: string) -> TileStageEdit => {
+    public function draft-remove(id: string) -> TileStageEdit {
         let index = Model.index-of(root.draft-markers, "id", id);
         if index >= 0 { Model.remove(root.draft-markers, index); }
         index >= 0 ? TileStageEdit::Applied : TileStageEdit::UnknownMarker
     }
 
-    callback stage-layers() => {
+    private function stage-layers() {
         if !root.draft-has-layers {
             for layer in root.layers { Model.append(root.draft-layers, layer); }
             root.draft-has-layers = true;
         }
     }
 
-    callback draft-paint(change: TileStageLayerPaint, transform: int) -> TileStageEdit => {
+    public function draft-paint(change: TileStageLayerPaint, transform: int) -> TileStageEdit {
         let size = Model.count(yard.level.cells);
         root.valid-layer-paint = size > 0 && Model.count(change.cells) <= size
             && change.frame >= -1 && change.frame <= 4095 && transform >= 0 && transform <= 7;
@@ -773,14 +773,14 @@ export component TileStage3D inherits Rectangle {
         root.valid-layer-paint ? TileStageEdit::Applied : TileStageEdit::InvalidCell
     }
 
-    callback draft-remove-layer(id: string) -> TileStageEdit => {
+    public function draft-remove-layer(id: string) -> TileStageEdit {
         root.stage-layers();
         let index = Model.index-of(root.draft-layers, "id", id);
         if index >= 0 { Model.remove(root.draft-layers, index); }
         TileStageEdit::Applied
     }
 
-    callback tiles-differ(tiles: [int]) -> bool => {
+    public function tiles-differ(tiles: [int]) -> bool {
         root.differs = Model.count(tiles) != Model.count(yard.level.cells);
         for tile[index] in tiles {
             if tile != Model.at(yard.level.cells, index, -1) { root.differs = true; }
@@ -788,7 +788,7 @@ export component TileStage3D inherits Rectangle {
         root.differs
     }
 
-    callback markers-differ(rows: [TileStageMarker]) -> bool => {
+    public function markers-differ(rows: [TileStageMarker]) -> bool {
         root.differs = Model.count(rows) != Model.count(root.markers);
         for marker[index] in rows {
             if marker != Model.at(root.markers, index, root.missing) { root.differs = true; }
@@ -796,7 +796,7 @@ export component TileStage3D inherits Rectangle {
         root.differs
     }
 
-    callback layers-differ(layers: [TileStageLayer]) -> bool => {
+    public function layers-differ(layers: [TileStageLayer]) -> bool {
         root.differs = Model.count(layers) != Model.count(root.layers);
         for layer[index] in layers {
             if !root.differs {
@@ -814,7 +814,7 @@ export component TileStage3D inherits Rectangle {
         root.differs
     }
 
-    callback publish-edit(snapshot: TileStageSnapshot, check-tiles: bool, check-layers: bool) -> TileStageEdit => {
+    public function publish-edit(snapshot: TileStageSnapshot, check-tiles: bool, check-layers: bool) -> TileStageEdit {
         let stage = snapshot.stage;
         let marker-issue = codec.validate-markers(stage);
         root.issue = check-layers && marker-issue == TileStageIssue::Valid
@@ -839,7 +839,7 @@ export component TileStage3D inherits Rectangle {
             : changed ? TileStageEdit::Applied : TileStageEdit::Unchanged
     }
 
-    callback record-edit(before: TileStageSnapshot) => {
+    public function record-edit(before: TileStageSnapshot) {
         let limit = Math.clamp(root.history-limit, 0, 64);
         if limit == 0 {
             root.history = [];
@@ -854,7 +854,7 @@ export component TileStage3D inherits Rectangle {
         }
     }
 
-    callback edit(commands: [TileStageCommand]) -> TileStageEdit => {
+    public function edit(commands: [TileStageCommand]) -> TileStageEdit {
         let available = !root.busy;
         let count = Model.count(commands);
         let ready = available && count > 0 && count <= 8192;
@@ -900,7 +900,7 @@ export component TileStage3D inherits Rectangle {
             : !ready ? TileStageEdit::InvalidStage : root.draft-result
     }
 
-    callback restore-edit(forward: bool) -> TileStageEdit => {
+    public function restore-edit(forward: bool) -> TileStageEdit {
         let available = !root.busy;
         let ready = available && (forward ? root.can-redo : root.can-undo);
         if ready {
@@ -917,6 +917,6 @@ export component TileStage3D inherits Rectangle {
         !available ? TileStageEdit::Busy : !ready ? TileStageEdit::Unchanged : root.draft-result
     }
 
-    callback undo() -> TileStageEdit => { root.restore-edit(false) }
-    callback redo() -> TileStageEdit => { root.restore-edit(true) }
+    public function undo() -> TileStageEdit { root.restore-edit(false) }
+    public function redo() -> TileStageEdit { root.restore-edit(true) }
 }

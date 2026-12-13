@@ -14,8 +14,7 @@ component Beacon inherits Rectangle {
     in property <int> source-index: -1;
     in property <color> tint: #ffffff;
     out property <int> pulses: 0;
-    callback pulse();
-    pulse => { root.pulses += 1; }
+    public function pulse() { root.pulses += 1; }
     property <float> size <- root.pulses == 0 ? 0.42 : 0.64;
     out property <scenemodel3d> scene <- Scene3D.fragment([
         BeaconPart {
@@ -54,8 +53,7 @@ export component SpatialInstanceWindowsDemo inherits Window {
     out property <bool> tracked-mounted <- copies.is-mounted(root.tracked);
     out property <int> tracked-source <- copies.get(root.tracked, "source-index", -1);
     out property <int> tracked-pulses <- copies.get(root.tracked, "pulses", -1);
-    callback select(int);
-    select(index) => {
+    public function select(index: int) {
         root.tracked = copies.object-at(index);
         copies.call(root.tracked, "pulse");
     }

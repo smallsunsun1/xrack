@@ -42,7 +42,7 @@ export component StackedCrossing inherits Window {
         columns: 20; rows: 12; spacing: 0.5; probe-depth: 4; max-floors: 4;
     }
 
-    callback dispatch(upper: bool) -> bool => {
+    public function dispatch(upper: bool) -> bool {
         root.requested = true;
         root.upper-dock = upper;
         root.arrived = false;
@@ -60,13 +60,13 @@ export component StackedCrossing inherits Window {
         root.moving
     }
 
-    callback toggle-ramp() => {
+    public function toggle-ramp() {
         root.ramp-open = !root.ramp-open;
         root.needs-bake = true;
         if root.requested && !root.arrived { root.dispatch(root.upper-dock); }
     }
 
-    callback reset() => {
+    public function reset() {
         root.player = Point3D.new(-3.5, 0.40002, 0);
         root.moving = false;
         root.arrived = false;
@@ -75,7 +75,7 @@ export component StackedCrossing inherits Window {
         root.path = [];
     }
 
-    callback advance(seconds: float) => {
+    public function advance(seconds: float) {
         if root.moving && seconds > 0 && Math.is-finite(seconds) {
             let step = Model.at(root.path, root.cursor, root.missing);
             let dx = step.position.x - root.player.x;

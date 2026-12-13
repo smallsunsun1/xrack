@@ -122,7 +122,7 @@ Include every value you want to keep in the save. The new instance starts from i
 
 Opens [Drift Replay](../examples/beacon-relay/drift-replay.xr) a real-time preview. Select `.replay.json` from the toolbar **Open Replay…** the primary game, and then click **Step** or **Play** in the game after loading. If there is a difference at a given step, you can look directly at the fields, the expected and the actual values of the game report. Use **Save Replay…** to export the current recording to a local file.
 
-The main interpreter preview displays the corresponding file button after the component statements `callback import-replay(tokens: [string]) -> bool` and `callback export-replay() -> [string]`. Extension selects, reads and writes, and checks the upper limit of 1 MiB file, and then gives the JSON string array to the component. Components can be verified in format and state `GameReplayArchiveCodec` and only new playbacks are submitted after validation.
+The main interpreter preview displays the corresponding file button after the component exposes `public function import-replay(tokens: [string]) -> bool` and `public function export-replay() -> [string]`. Extension selects, reads and writes, and checks the upper limit of 1 MiB file, and then gives the JSON string array to the component. Components can be verified in format and state `GameReplayArchiveCodec` and only new playbacks are submitted after validation.
 
 ### Open game saves in preview
 
@@ -174,7 +174,7 @@ In the standard stage player, an edit that keeps the map dimensions applies in t
 
 In a turn-grid stage, editing a board of the same size keeps the current round, units, action points, open gate and explored cells. If an edit blocks the next step, movement stops before entering the new obstacle and spends no points for that step. Gameplay edits become part of the game's **Undo** and **Redo** history once the move settles or the next player turn begins. **Reset** loads the latest accepted board and starts a fresh match.
 
-The main interpreter preview displays the corresponding operation according to the callbacks `import-stage(contents: string) -> bool` and `export-stage() -> string` of the entry component. The VS Code file selector determines where to read and write, and the component receives or returns UTF-8 text up to 1 MiB. Marker Workshop validates the import with `TileStageCodec` and updates 2D maps, 3D scenes and collisions. Desktop applications can open the same file **Open…** or `--stage PATH`. [Level Format](controls.md#text-level-objects-tilestagecodec-and-tilestage3d)
+The main interpreter preview displays the corresponding operation for the public methods `import-stage(contents: string) -> bool` and `export-stage() -> string` of the entry component. The VS Code file selector determines where to read and write, and the component receives or returns UTF-8 text up to 1 MiB. Marker Workshop validates the import with `TileStageCodec` and updates 2D maps, 3D scenes and collisions. Desktop applications can open the same file **Open…** or `--stage PATH`. [Level Format](controls.md#text-level-objects-tilestagecodec-and-tilestage3d)
 
 <a name="导入-tiled-地图"></a>
 
@@ -251,6 +251,99 @@ In **Motion Strike**, choose **Step 1 second** to sweep across a thin target in 
 In **Fade Relay**, charge the relay at the dock, enter the ridge station and return. The dock Loader mounts again with its saved charge count. Use **Save rooms** and **Restore rooms** to check that both rooms and the entrance are restored. [Fade Relay](../examples/beacon-relay/fade-relay.xr) · [Revisitable rooms](controls.md#revisitable-rooms-and-world-saves)
 
 In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `count`, `occupants` and `reported` to compare the declared trigger state with the physics query. Disable the sensor or remove a scout to watch the lists update. [Trigger Patrol](../examples/puzzle3d/trigger-patrol.xr)
+
+#### World Inspector
+
+Create **Pocket Port** with **XRack: Create 2D/3D Game Project…** or open [pocket-port.xr](../examples/beacon-relay/pocket-port.xr). Run **XRack: Open World Inspector**. Choose a named [GameWorld](controls.md#gameworld-rooms-and-prefabs) in an exported window. The panel runs its own interpreter instance and reads unsaved buffers. Restarting or editing a scene dependency starts a fresh game.
+
+1. Click **Charge** and **Store** in the embedded game. Select `power-box / cell`. Click **Carry** and **Cross to Ridge**. The battery and cell keep their tickets as both views change rooms.
+2. Click **Park**, then cross back. With **Show inactive** checked, the dormant cell displays its saved local pose. On the ridge it gets a new ticket and shows its composed coordinates again. **Recall** restores the checkpoint.
+3. Filter by placement, part or kind. **Go to placement** selects `power-box` in the window. **Open prefab** selects `cell` in [port-kit.xr](../examples/beacon-relay/port-kit.xr). **New beacon** creates a runtime placement with a link to its prefab. Select `reserve / bulb` and choose **Retire → Rebuild**. The tree keeps the same selection and the ticket changes. The editor only offers source jumps when it can resolve a declaration.
+4. Type a quote in `world.enter("")` for rooms. In `world.find("power-box", "")` only parts of the battery are suggested. The same room and prefab suggestions work in `world.instantiate(...)`. A prefab part’s `parent` field suggests only its earlier siblings. Go to Definition follows imported library aliases, including unsaved edits.
+
+The panel reads up to 2,048 parts, including inactive and removed parts. It displays integer values and tickets exactly and omits custom payloads. Select a part in **Recent changes** to reveal it in the tree and clear the filter. The list compares successive samples and can miss intermediate actions between frames. The inspector adds its query to a private copy in memory and never saves it in the project.
+
+To edit the layout and keep playing, open **Live Preview** and enable **Keep game** there before editing. Pocket Port exports its world and validates it in the new instance. The carrier, charge and runtime placements survive a compatible edit. A mismatched `world-id` fails the import and leaves the previous game running. Each panel owns its own session.
+
+#### Clip sequencer
+
+Create **Prism Stage** with **XRack: Create 2D/3D Game Project…**, or open [prism-stage.xr](../examples/beacon-relay/prism-stage.xr). Run **XRack: Open Clip Sequencer** in the Command Palette. It reads [dance-library.xr](../examples/beacon-relay/dance-library.xr) through the imported component alias. The two dancers sample the same [clip sequence](controls.md#animation-clips-and-sequences) at different times.
+
+1. Select **Spin**. At 1.75 seconds the outgoing **Vault** and incoming **Spin** each contribute 50%. The status bar shows their local times. The alternating A and B lanes make overlaps visible.
+2. Drag either end to trim. Drag an incoming block to change its overlap. **Snap** rounds edits to tenths. Use **Reverse** to exchange the source endpoints, or adjust the numerical fields and click **Apply**. Escape cancels an active drag.
+3. Click a library chip to append the full clip. **Earlier** and **Later** exchange adjacent takes, preserving the overlap at each timeline boundary. **Remove** clears the new first segment's overlap when needed. Invalid changes are rejected before writing.
+4. **Go to source** selects the take. **Open clip** opens the library declaration. In source, type a quote after `clip:` or `channel:` for suggestions. **Go to Definition** lists all matching channel declarations. The editor reads unsaved versions of imported libraries. A panel change writes one unsaved transaction. An outside text edit clears the local undo history.
+5. The embedded scene seeks with game clocks paused. Choose **Live Preview** or run `bazel run //examples/beacon-relay:play_prism_stage` to score. Press J or K when the jump or turn prompt appears. The default sequence is Jump, Turn, Jump.
+
+The editor handles named sequences inside exported windows. Use a literal clip list, a root property or a direct binding to a library component's list. Use literal clip names, durations and inline segment records. Computed libraries and dynamically generated sequences remain editable in source.
+
+#### Curve editor
+
+Create **Sky Rings** in **XRack: Create 2D/3D Game Project…**, or open [sky-rings.xr](../examples/beacon-relay/sky-rings.xr). Run **XRack: Open Curve Editor**. The panel shows numerical tracks sharing an [AnimationTimeline](controls.md#animationtimeline-floattrack-and-floatmixer), event flags, component mixers and the actual scene rendered from the current document.
+
+1. Select **lift** and click the point at 1 s. The base value is 1.1. The **Wind** layer adds half of 0.5, so the mixer reports 1.35. Slide its weight to zero to compare the raw motion. **Isolate** only hides the other lines in the chart.
+2. Drag a point to change its time and value, or drag either tangent circle on a cubic segment. The tangent preview samples inside that interval so the motion change is visible. **Snap** rounds dragged values and times to tenths. Press Escape to cancel. Release writes a single transaction into the unsaved source.
+3. Scrub between points and use **+ Key**. The editor preserves the segment shape. It splits smooth and cubic spans using the sampled value and derivative. Two adjacent smooth subsegments would otherwise add a pause. Use **Apply** to edit exact values or switch interpolation mode.
+4. Drag an event flag, edit its name, or choose **+ Cue**. **Go to source** locates the selected row. **Undo** and **Redo** cover panel edits. Editing text outside the panel clears this history. The game clock stays paused and seeking never fires cues.
+5. Use **Live Preview** to play. Click **Fly** and press C or **Catch** as the runner passes through each ring. **Step 0.25 s** allows manual play. The dotted strip shows the base flight path, the white dot follows the mixed position and the rings use the same coordinates for scoring.
+
+Use named clocks and tracks in the same exported window, with a direct binding such as `time <- flight.time`. Each editor group supports up to 64 tracks and mixers and each inline list supports up to 512 records. Numeric key times identify editable rows. Dynamic lists can still supply live values. Edit computed fields and expressions containing internal comments in source. Mixers are displayed for the entire component. Only the selected clock is scrubbed.
+
+#### IK Timeline
+
+Choose **Crane Loop** in **XRack: Create 2D/3D Game Project…** or open [crane-loop.xr](../examples/relay-outpost/crane-loop.xr). Run **XRack: Open IK Timeline**. The panel uses the current unsaved document, compiles an isolated copy with the bundled interpreter and pauses its game clocks. Dragging and playback use the same [IK tracks](controls.md#iktrack2d-and-iktrack3d) as the application. Seeking all named tracks in the selected component keeps the views aligned without firing events.
+
+1. Select a track and a diamond. Drag **Target** in logical pixels for a 2D chain. For 3D choose **Front**, **Top** or **Side** to change two coordinates and keep the third fixed. Drag **Pole** to change the elbow bend. The dotted circle shows the reachable cross section in the current plane. **Clamped** shows the distance between the requested position and the solved endpoint.
+2. Scroll over the pose to zoom, use **Fit** to recenter, and enable **Snap** for whole logical pixels or 0.05 world units. Release to write one unsaved edit. Press Escape before release to cancel. **Undo** and **Redo** step through panel edits. A separate text edit clears that history.
+3. Drag a diamond to change its time between neighbors, or enter an exact time in seconds. The first key stays at zero. Choose an outgoing curve and type an event name. Use **Apply** to update literals or **Go to source** to locate the declaration.
+4. Seek between two keys and click **+ Key** to capture the current sample. The new key starts a linear interval and has an empty event name. Inserting a key can change the surrounding interpolation. **+ Extend** appends half a second after the last key.
+5. Use **Live Preview** to play the game with events enabled. In Crane Loop click **Play**, then **Grab cargo** when the arm reaches the right pad. Successful delivery to the left pad scores a point. The native target is `//examples/relay-outpost:play_crane_loop`.
+
+Use named `IKTrack2D` or `IKTrack3D` controllers inside an exported window. Inline lists of up to 512 typed keys with numeric times are editable. The panel also inspects [TwoBoneIK2D and TwoBoneIK3D](controls.md#twoboneik2d-and-twoboneik3d) without a timeline. Direct point constructors and one level of literal `root.property` indirection are supported. Computed targets, fields containing comments and dynamically built lists remain editable in source.
+
+#### Animation graph editor
+
+Create **Animation Relay** with **XRack: Create 2D/3D Game Project…** or open [animation-relay.xr](../examples/relay-outpost/animation-relay.xr). Run **XRack: Open Animation Graph** in the Command Palette. In files with several graphs the editor opens the one under the cursor.
+
+1. Select **Run scene**. In the embedded window click **Start**, **Move**, **Strike**, then **Hit**. Advance four times with **Step 0.25 s**. The active state and the winning transition turn green. The graph returns to `moving` through the `Finished` transition guarded by `root.moving`. Use **Follow edge** and **Go to source** to inspect that rule. The last eight observed requests are selectable.
+2. Select the `move` edge, set **Enabled** to **False**, then choose **Apply**. Editing restarts the embedded interpreter with your unsaved source. Click **Start** and **Move** again. Both players remain idle. Use **Undo** to restore the link. The panel clears its history after an outside edit.
+3. Use **+ State** to create a state. Drag a node to arrange the view, or drag its circular port onto a destination to draft a link. Pick **Signal** or **Finished** and click **Add link**. **Any state** represents an empty `from`. Layout changes stay in the panel. The source keeps its original row order, including priority tie breakers.
+4. Renaming a state also updates literal endpoints and direct `start` and `named` calls for this graph. Review computed IDs, arbitrary string comparisons and host calls separately. Referenced states are protected from deletion. In source, type a quote in `start`, `named`, `signal`, `from` or `to` for suggestions. **Go to Definition** opens the corresponding declarations.
+
+Use inline `states` and `transitions` lists with literal IDs and endpoints. Each accepts up to 512 records. Dynamic or annotated fields marked **ƒ** remain editable in source. Dashed lines indicate computed guards. The panel observes the cached row indices of a named [GameAnimationGraph](controls.md#shared-animation-graphs-for-2d-and-3d) in an exported window. It samples after rendered frames, so several transitions inside one callback can appear as a single step. The embedded scene handles clicks. Use **Live Preview** for keyboard, gamepad and the full simulation controls.
+
+#### Visual joint mapping and clip playback
+
+Open a local `.xr` with an inline [AnimationRetarget3D](controls.md#retargeting-animation-between-gltf-skeletons) map. Run **XRack: Open Joint Map** from the Command Palette or the editor title menu. The controller selector follows the active declaration when opening a file with multiple maps.
+
+1. Select a source clip. Press play or drag the time slider. Drag across either model to orbit both cameras. **Mix** changes the preview transfer weight. **Bones** toggles the projected joint guides. These controls are local to the panel.
+2. Select a source joint in the left hierarchy or on the model. Its partner and the connection appear highlighted. Search matches either side and keeps a matching partner visible. Use the lists for overlapping joints.
+3. Choose a free destination, set **Translation scale** and select **Link** or **Apply**. Zero preserves the destination bind offset. **Unlink** removes a pair. **Match names** pairs unused unique transform names in one edit. The editor checks duplicate targets and incompatible ancestry before applying changes.
+4. **Go to source** selects the declaration. Each action edits the unsaved document in one transaction. Use **Undo** and **Redo** in the panel to step through mapping edits. Changing the text outside the panel clears this history to protect your changes. Switch to **Live Preview** to see the map with application bindings.
+
+The panel uses local glTF or GLB metadata and the bundled interpreter. Each side supports up to 512 scene nodes. For editing, use an imported `JointMap3D` record type and literal selectors and translation scales inside `mapping: [...]`. The panel leaves computed lists and dynamic fields alone. It can resolve a constant identity, quaternion or axis-angle alignment directly or via a component property. With a dynamic alignment it shows a warning and uses the identity rotation for inspection. The clip inspector samples source animation directly, independent of the application's game clock and custom layers.
+
+Choose **Pose Echo** in **XRack: Create 2D/3D Game Project…**. The fox has no embedded clips. In free play use 1–4 for the four moves and **Transfer** to cycle the weight. Select **Challenge**, watch Scout, then repeat the sequence with Amber. With **Keep Game** enabled, pause on a move and edit a mapping.
+
+Inside an inline [retargeting map](controls.md#retargeting-animation-between-gltf-skeletons), `source-node` and `target-node` complete against different meshes. Already mapped nodes are filtered out, including alternative paths and source indices. The editor warns on unresolved or duplicate literal selectors and incompatible mapped ancestors when local metadata is available. Dynamically computed maps are checked during playback.
+
+Choose **Step Deck** in **XRack: Create 2D/3D Game Project…**. Follow the prompt to raise or lower pads A and B and tilt the bases. Hop to confirm each matching position. Keyboard shortcuts are A and D for the two pads, T to tilt and Space to hop. Toggle **Joints** to inspect hip, knee and ankle positions or switch off IK to compare sole gaps. Pause and step through a landing, then enable **Keep Game** to preserve the current movement while editing.
+
+Inside [foot IK](controls.md#foot-ik-for-animated-2d-and-3d-skeletons) components, selecting an upper joint narrows the lower-joint candidates to direct children. The foot selector uses the chosen lower joint. The 3D selectors read glTF node metadata. The 2D selectors follow `animated` to a local skeleton or through a single imported component that exposes its inline skeleton. Go to Definition opens the matching 2D bone, including edits in unsaved files.
+
+Choose **Twin Run** in **XRack: Create 2D/3D Game Project…**. Press **Auto run**, then **Jump** at each orange barrier. You can also tap either track, use A/D or the arrow keys to steer and press Space to jump. Hold Shift or toggle **Sprint** for a higher top speed. Both runners must reach the mint gate within 600 simulation ticks at 60 Hz.
+
+Press **Wave** or E near a hurdle to light an optional beacon. Open `runner-rig.xr` beside `twin-run.xr`. Inside `rig.joint("…")`, `rig.index-of("…")` and `root-bone`, completion and Go to Definition use the inline bone list of that skeleton. In `AnimationLayer3D`, `root-node` can select a nested joint, while the locomotion root must be top-level. See [one action across 2D and 3D](controls.md#one-action-across-2d-and-3d).
+
+Choose **Follow** to see the skinned runner close up, then **Full track** to return. The overlay shows the target clip, blend progress, gait phase and number of contributing layers. While pushing into a barrier, the runner braces and gait phase stops. Press **Stop** to let the pose settle into idle. The [character animator](controls.md#skinned-characters-and-collision-aware-root-motion) samples the bundled `courier.gltf`. Inside the animator's `rising` or `landing` strings, use completion to select a clip from that mesh. For `node`, suggestions are limited to top-level nodes.
+
+In **Live Preview**, pause in the air and compare `flat-height`, `depth-height`, `flat-steps` and `depth-steps`. Enable **Keep Game** before editing the title. The template replays its bounded input tape from the start so that the two solvers reconstruct their own velocity, contacts and stride. Editing a collider or movement parameter changes the result of that replay. Run `twin-run.xrtest` to check the [character motor](controls.md#character-movement-and-animation-in-2d-and-3d) on both tracks.
+
+Choose **Orbit Yard** in **XRack: Create 2D/3D Game Project…**. The pivot, elbow and gripper are [parented entities](controls.md#parent-and-child-entities). Tap a joint directly in either view or use the controls at the bottom. Turn the blue pivot to rotate the whole rig. Tap the purple elbow to bend or straighten it. When the gripper is aligned, tap it to pick up the orange crate or deliver it to the mint pad.
+
+Click **Show colliders** to see the shapes sent to the solver. After aligning the gripper with the pad, choose **Pause clocks** and **Deliver**. Step eight times. The inspector should show `falling` true, `controlled` false and a negative `speed-y`. Edit the title with **Keep game** enabled or move back and forward in the timeline. The height and speed should return to the same values at the same tick. Step four more times to complete delivery. See [driving a physics hierarchy](controls.md#driving-a-physics-hierarchy).
+
+For the first delivery, press **Bend arm**, **Pick up**, **Base +90°** twice and **Deliver**. Wait for each animation to finish. Watch `links` change from 2 to 3 while the gripper holds the crate. Enable **Keep game**, pause the clocks and press **Base +90°** during transport. Advance five ticks. Edit the title without saving or save and reopen the game checkpoint. Both views should resume from the same pose. [Run all three deliveries](../examples/beacon-relay/orbit-yard.xrtest) with **XRack: Run UI Test**.
 
 Choose **Prism Link** in **XRack: Create 2D/3D Game Project…** to play a shared 2D and 3D board. Select the turquoise cube at the top left in 3D, then its twin at the bottom right of the 2D map. Tap a single selected piece again to deselect it. Each pair takes 12 game ticks to leave the board. The next stage uses the same six slots.
 

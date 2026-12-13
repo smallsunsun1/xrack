@@ -719,7 +719,7 @@ fn transform_history_editor_completes_commands_and_replay_state() {
     let import = "import { TransformHistory3D as History } from \"transform_gizmo3d.xr\";\n";
     for (line, expected) in [
         (
-            "component App inherits Window { History { record-ed| } }",
+            "component App inherits Window { history := History {} mounted => { history.record-ed| } }",
             "record-edit",
         ),
         (
@@ -743,6 +743,30 @@ fn transform_history_editor_completes_commands_and_replay_state() {
             "{items:?}"
         );
     }
+    let candidates = complete_in(
+        &format!("{import}component App inherits Window {{ History {{ record-ed| }} }}"),
+        Some(&workspace),
+    );
+    assert!(!candidates.iter().any(|item| item["label"] == "record-edit"));
+    let method = format!(
+        "{import}component App inherits Window {{ history := History {{}} mounted => {{ history.reco|rd-edit(); }} }}"
+    );
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &method, Some(&workspace)),
+        location_at(
+            &module,
+            &GIZMO.replace("function record-edit", "function |record-edit"),
+            "record-edit"
+        ),
+    );
+    let hover = request_at("textDocument/hover", &uri, &method, Some(&workspace));
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("function record-edit("),
+        "{hover}"
+    );
     let source = format!("{import}component App inherits Window {{ Hist|ory {{}} }}");
     assert_eq!(
         request_at("textDocument/definition", &uri, &source, Some(&workspace)),

@@ -8,19 +8,30 @@ enum Flow<'a> {
 }
 
 impl Instance {
-    pub(crate) fn execute(
-        &self,
-        function: &Function,
-        args: &[Value],
-        slot: Option<&CallbackSlot<CallbackBinding>>,
-    ) -> Result<Option<Value>> {
+    /// Intrinsic events and instance listeners do not have a replaceable slot.
+    /// Named calls validate their arguments and result against the program schema in call_at.
+    pub(crate) fn execute(&self, function: &Function, args: &[Value]) -> Result<Option<Value>> {
+        let execute = || {
+            if args.len() != function.parameters.len()
+                || !args
+                    .iter()
+                    .zip(&function.parameters)
+                    .all(|(arg, ty)| ty.matches(arg))
+            {
+                return Err(evaluation("callback argument types do not match"));
+            }
+            let result = self.execute_body(function, args, None)?;
+            match (function.result.as_ref(), &result) {
+                (None, None) => Ok(result),
+                (Some(ty), Some(value)) if ty.matches(value) => Ok(result),
+                _ => Err(evaluation("callback return type does not match")),
+            }
+        };
         #[cfg(all(feature = "live-reload", unix))]
         if let Some(trace) = self.trace() {
-            return trace.record(&self.0.name, function, None, args, || {
-                self.execute_body(function, args, slot)
-            });
+            return trace.record(&self.0.name, function, None, args, execute);
         }
-        self.execute_body(function, args, slot)
+        execute()
     }
 
     pub(super) fn execute_body(
@@ -35,40 +46,17 @@ impl Instance {
                 function.debug_name.as_deref().unwrap_or("callback"),
             )
         });
-        if slot.is_none()
-            && (args.len() != function.parameters.len()
-                || !args
-                    .iter()
-                    .zip(&function.parameters)
-                    .all(|(arg, ty)| ty.matches(arg)))
-        {
-            return Err(evaluation("callback argument types do not match"));
-        }
-        if function.pure
-            && let Some(slot) = slot
-        {
-            slot.track();
-        }
         let mut locals = std::borrow::Cow::Borrowed(args);
         let fallback = match self.execute_statements(&function.body, &mut locals)? {
             Flow::Return(value) => value,
             Flow::Next => None,
             Flow::Break | Flow::Continue => return Err(evaluation("loop control outside loop")),
         };
-        let result = match slot.and_then(CallbackSlot::get) {
-            Some(callback) => callback(args)?,
+        match slot.and_then(CallbackSlot::get) {
+            Some(callback) => callback(args),
             None => fallback
                 .map(|expression| self.evaluate(expression, &locals))
-                .transpose()?,
-        };
-        if slot.is_some() {
-            // Ordinary calls validate the result with the callback's name and schema.
-            return Ok(result);
-        }
-        match (function.result.as_ref(), &result) {
-            (None, None) => Ok(result),
-            (Some(ty), Some(value)) if ty.matches(value) => Ok(result),
-            _ => Err(evaluation("callback return type does not match")),
+                .transpose(),
         }
     }
 

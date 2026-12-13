@@ -27,7 +27,7 @@ component RailDeck inherits Rectangle {
         radius: 0.2; segment-height: 0.12; clearance: 0.02; ground-mask: 1; obstacle-mask: 2;
     }
 
-    callback scan(raised: bool, closed: bool) -> RailNetwork => {
+    public function scan(raised: bool, closed: bool) -> RailNetwork {
         if !root.built {
             Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 1.5), Vector3D.new(7, 0.2, 1.02), 0, 0.5, 0);
             Physics3D.add-box(root.world, Point3D.new(3.5, -0.1, 0.5), Vector3D.new(1, 0.2, 1.02), 0, 0.5, 0);
@@ -114,7 +114,7 @@ export component Switchline inherits Window {
         slot-committed(slot) => { root.commits += 1; }
     }
 
-    callback update-track(raised: bool, closed: bool) -> bool => {
+    public function update-track(raised: bool, closed: bool) -> bool {
         let map = builder.scan(raised, closed);
         if map.valid {
             if !root.board.valid || root.raised != raised || root.closed != closed {
@@ -124,7 +124,7 @@ export component Switchline inherits Window {
         }
         map.valid
     }
-    callback place() -> bool => {
+    public function place() -> bool {
         let ok = traffic.place([
             GridTrafficRequest { id: "blue", start: root.west, goal: root.east },
             GridTrafficRequest { id: "gold", start: root.east, goal: root.west },
@@ -136,23 +136,23 @@ export component Switchline inherits Window {
         }
         ok
     }
-    callback retry() -> bool => {
+    public function retry() -> bool {
         let ok = traffic.replan();
         if !traffic.pending { root.planned-closed = root.closed; }
         ok
     }
-    callback reset() -> bool => {
+    public function reset() -> bool {
         root.update-track(root.raised, false) && traffic.clear() && root.place()
     }
-    callback toggle() -> bool => {
+    public function toggle() -> bool {
         let ok = root.ready && !root.reserved && root.update-track(root.raised, !root.closed);
         if ok && !root.retry() { root.running = false; }
         ok
     }
-    callback change-height() -> bool => {
+    public function change-height() -> bool {
         root.ready && !root.moving && root.slot == 0 && root.update-track(!root.raised, root.closed) && root.place()
     }
-    callback reverse() -> bool => {
+    public function reverse() -> bool {
         let back = !root.returning;
         let ok = traffic.reroute([
             GridTrafficGoal { id: "gold", goal: back ? root.east : root.west },
@@ -163,10 +163,10 @@ export component Switchline inherits Window {
         if !traffic.pending { root.planned-closed = root.closed; }
         ok
     }
-    pure function separation(a: point3d, b: point3d) -> float {
+    public pure function separation(a: point3d, b: point3d) -> float {
         Math.hypot(Math.hypot(a.x - b.x, a.z - b.z), a.y - b.y)
     }
-    callback advance() -> bool => {
+    public function advance() -> bool {
         let moved = traffic.step();
         if !traffic.pending { root.planned-closed = root.closed; }
         if moved {
@@ -177,7 +177,7 @@ export component Switchline inherits Window {
         if !moved || root.arrived { root.running = false; }
         moved
     }
-    callback next-slot() => {
+    public function next-slot() {
         root.running = false;
         let before = root.slot;
         for _ in traffic.ticks-per-slot {
@@ -188,7 +188,7 @@ export component Switchline inherits Window {
     private property <TrafficReservation> absent;
     private property <int> seed;
 
-    callback export-save() -> [string] => {
+    public function export-save() -> [string] {
         archive.encode-after([
             "switchline/1", root.running ? "run" : "pause", root.raised ? "bridge" : "level",
             root.closed ? "closed" : "open", root.planned-closed ? "closed" : "open",
@@ -196,7 +196,7 @@ export component Switchline inherits Window {
         ], traffic.checkpoint())
     }
 
-    pure function valid-trains(saved: TrafficCheckpoint, map: RailNetwork, live-closed: bool) -> bool {
+    public pure function valid-trains(saved: TrafficCheckpoint, map: RailNetwork, live-closed: bool) -> bool {
         let blue = Model.at(saved.actors, 0, root.absent);
         let gold = Model.at(saved.actors, 1, root.absent);
         let coral = Model.at(saved.actors, 2, root.absent);
@@ -214,7 +214,7 @@ export component Switchline inherits Window {
                 && blue.next != map.bay && gold.next != map.bay))
     }
 
-    callback import-save(tokens: [string]) -> bool => {
+    public function import-save(tokens: [string]) -> bool {
         let mode = Model.at(tokens, 1, "");
         let track = Model.at(tokens, 2, "");
         let gate = Model.at(tokens, 3, "");
@@ -276,11 +276,11 @@ export component Switchline inherits Window {
         : root.arrived ? "Send the three trains back." : root.raised ? "Both lines can move together."
         : "At grade, one train must yield.";
 
-    callback play() => {
+    public function play() {
         if root.arrived { root.reverse(); }
         if root.passable || root.pending { root.running = !root.running; }
     }
-    callback tap-deck(p: point2d) => {
+    public function tap-deck(p: point2d) {
         let hit = Scene3D.plane-hit(deck.screen-ray(p), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
         if hit.valid && Math.abs(hit.position.x - 3.5) < 0.65 && hit.position.z < 1.4 {
             root.toggle();

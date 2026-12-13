@@ -106,7 +106,7 @@ export component PlatformCourier inherits Window {
         transfer(passage) => { courier.try-teleport(passage.arrival, passage.destination, Vector2D.new(0px, 0px)) }
     }
 
-    callback send-to(destination: point2d) -> bool => {
+    public function send-to(destination: point2d) -> bool {
         let allowed = !root.moving && !root.settling && courier.on-floor && !root.aboard;
         if allowed {
             root.cancel-route-request();
@@ -116,10 +116,10 @@ export component PlatformCourier inherits Window {
         allowed && !root.unreachable
     }
 
-    callback dispatch(upper: bool) -> bool => { root.send-to(upper ? root.relay : root.depot) }
-    callback queue(upper: bool) -> bool => { root.queue-to(upper ? root.relay : root.depot) }
+    public function dispatch(upper: bool) -> bool { root.send-to(upper ? root.relay : root.depot) }
+    public function queue(upper: bool) -> bool { root.queue-to(upper ? root.relay : root.depot) }
 
-    callback follow(route: PlatformRoute2D) => {
+    public function follow(route: PlatformRoute2D) {
         portal-motion.stop();
         if root.recovering && route.found { root.reroutes += 1; }
         root.recovering = false;
@@ -135,13 +135,13 @@ export component PlatformCourier inherits Window {
         root.arrived = route.found && !root.moving;
     }
 
-    callback queue-to(destination: point2d) -> bool => {
+    public function queue-to(destination: point2d) -> bool {
         let allowed = !root.moving && !root.settling && courier.on-floor && !root.aboard;
         if allowed { root.new-request(destination); }
         allowed && root.start-plan()
     }
 
-    callback new-request(destination: point2d) => {
+    public function new-request(destination: point2d) {
         root.pending-target = destination;
         root.excluded-lifts = [];
         root.excluded-portals = [];
@@ -151,7 +151,7 @@ export component PlatformCourier inherits Window {
         root.portal-rejected = false;
     }
 
-    callback start-plan() -> bool => {
+    public function start-plan() -> bool {
         root.pending = navigator.begin-plan-avoiding(courier.position, root.pending-target, root.exclusions);
         root.legs = [];
         root.arrived = false;
@@ -160,11 +160,11 @@ export component PlatformCourier inherits Window {
         root.pending > 0
     }
 
-    callback cancel-route-request() => {
+    public function cancel-route-request() {
         if root.pending > 0 { navigator.cancel-plan(root.pending); root.pending = 0; }
     }
 
-    callback plan-step() => {
+    public function plan-step() {
         let ticket = root.pending;
         if ticket > 0 {
             navigator.advance-plan(ticket, Math.max(1, root.plan-budget));
@@ -178,7 +178,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback map-edited() => {
+    public function map-edited() {
         root.world-revision += 1;
         root.legs = [];
         root.unreachable = false;
@@ -189,21 +189,21 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback toggle-lift() => {
+    public function toggle-lift() {
         if !root.moving && !root.settling && !root.aboard {
             root.lift-enabled = !root.lift-enabled;
             root.map-edited();
         }
     }
 
-    callback toggle-double-jump() => {
+    public function toggle-double-jump() {
         if !root.moving {
             root.double-jump-enabled = !root.double-jump-enabled;
             root.map-edited();
         }
     }
 
-    callback toggle-portal() => {
+    public function toggle-portal() {
         root.portal-enabled = !root.portal-enabled;
         if root.moving { root.world-revision += 1; }
         else {
@@ -212,7 +212,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback toggle-portal-block() => {
+    public function toggle-portal-block() {
         root.portal-blocked = !root.portal-blocked;
         Model.set(root.tiles, 4 * 16 + 14, root.portal-blocked ? 1 : -1);
         if root.moving { root.world-revision += 1; }
@@ -222,7 +222,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback bridge() => {
+    public function bridge() {
         if !root.moving {
             root.bridged = !root.bridged;
             Model.set(root.tiles, 166, root.bridged ? 1 : -1);
@@ -231,7 +231,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback hatch() => {
+    public function hatch() {
         if !root.moving {
             root.hatch-closed = !root.hatch-closed;
             Model.set(root.tiles, 123, root.hatch-closed ? 1 : -1);
@@ -239,7 +239,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback reset() => {
+    public function reset() {
         root.cancel-route-request();
         root.new-request(root.depot);
         portal-motion.stop();
@@ -256,7 +256,7 @@ export component PlatformCourier inherits Window {
         root.call-tick = 0;
     }
 
-    callback fail-route() => {
+    public function fail-route() {
         let leg = root.current-leg;
         root.unreachable = true;
         root.waiting-for-lift = false;
@@ -275,7 +275,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback remember-failure(id: string, lift: bool, x: length) -> bool => {
+    public function remember-failure(id: string, lift: bool, x: length) -> bool {
         if id != "" {
             if lift { Model.append(root.excluded-lifts, id); }
             else { Model.append(root.excluded-portals, id); }
@@ -285,7 +285,7 @@ export component PlatformCourier inherits Window {
         id != ""
     }
 
-    callback settle-for-route() => {
+    public function settle-for-route() {
         if !root.recover-route || root.settle-ticks >= 240 {
             root.settling = false;
             root.recovering = false;
@@ -302,7 +302,7 @@ export component PlatformCourier inherits Window {
         }
     }
 
-    callback advance-floor(leg: PlatformLeg2D, seconds: float) -> bool => {
+    public function advance-floor(leg: PlatformLeg2D, seconds: float) -> bool {
         let control = PlatformRouteMotion2D.input-at(courier.position, leg.destination, leg.kind,
             root.movement, seconds, root.tick);
         if control.drop { courier.drop-through(); }
@@ -310,7 +310,7 @@ export component PlatformCourier inherits Window {
         true
     }
 
-    callback advance-lift(trip: PlatformLiftTrip2D, destination: point2d, seconds: float) -> bool => {
+    public function advance-lift(trip: PlatformLiftTrip2D, destination: point2d, seconds: float) -> bool {
         let valid = root.lift-enabled && trip.id == lift.platform-id && trip.width == lift.platform-width;
         let waiting = valid && root.tick == 0 && !PlatformRouteMotion2D.at(lift.position, trip.departure);
         root.waiting-for-lift = waiting;
@@ -336,7 +336,7 @@ export component PlatformCourier inherits Window {
         valid && !waiting && root.moving
     }
 
-    callback advance-portal(trip: PlatformPortalTrip2D) -> bool => {
+    public function advance-portal(trip: PlatformPortalTrip2D) -> bool {
         let valid = trip.link == root.portal-link && (root.tick > 0 || portal-motion.begin(trip));
         let ok = valid && portal-motion.advance() != PlatformPortalState2D::Failed;
         if !ok {
@@ -346,7 +346,7 @@ export component PlatformCourier inherits Window {
         ok
     }
 
-    callback next-leg(leg: PlatformLeg2D) => {
+    public function next-leg(leg: PlatformLeg2D) {
         let reached = PlatformRouteMotion2D.at(courier.position, leg.destination);
         if reached && leg.kind == PlatformLegKind2D::Climb { courier.release-ladder(); }
         if reached && courier.on-floor && !root.aboard {
@@ -363,7 +363,7 @@ export component PlatformCourier inherits Window {
         } else { root.fail-route(); }
     }
 
-    callback advance() => {
+    public function advance() {
         if root.settling {
             root.settle-for-route();
         } else if root.moving {

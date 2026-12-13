@@ -121,6 +121,17 @@ impl<'a> Scope<'a> {
             .map_or_else(|| self.lexical_scope(current), |(caller, _)| caller.scope)
     }
 
+    // A component flattened by @children still owns its private members.
+    // Listeners supplied by the parent run in the parent's lexical scope.
+    pub(super) fn is_external_access(&self, current: &str, owner: &str) -> bool {
+        let scope = &self.owners[owner];
+        scope.instance
+            || scope.placement.is_some_and(|placement| {
+                placement.caller.is_some()
+                    && self.caller_lexical_scope(current) != placement.lexical_scope
+            })
+    }
+
     fn caller_owner<'b>(&'b self, owner: &'b str) -> &'b str {
         match &self.caller_scope {
             Some((caller, destination)) if destination == owner => &caller.owner,
@@ -258,11 +269,7 @@ impl<'a> Scope<'a> {
             span,
             message: format!("unknown property `{reference}`"),
         })?;
-        let external = scope.instance
-            || scope.placement.is_some_and(|placement| {
-                placement.caller.is_some()
-                    && self.caller_lexical_scope(current) != placement.lexical_scope
-            });
+        let external = self.is_external_access(current, owner);
         if external && p.visibility == "private" {
             return fail(span, format!("property `{reference}` is private"));
         }

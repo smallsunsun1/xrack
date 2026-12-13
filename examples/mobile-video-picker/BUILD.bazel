@@ -1,6 +1,5 @@
 load("@rules_apple//apple:ios.bzl", "ios_ui_test")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
-load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
@@ -15,24 +14,17 @@ xr_mobile_application(
     name = "app",
     src = "app.rs",
     android_application_id = "dev.xrack.video_picker",
+    capabilities = {
+        "system-camera": "Record a video using the camera.",
+        "system-video-audio": "Record audio with the video.",
+        "photos-add": "Save a copy of a selected or recorded video to Photos.",
+    },
     display_name = "XRack Video Picker",
     ios_bundle_id = "dev.xrack.video-picker",
-    ios_infoplists = ["Info.plist"],
     deps = [":library_video_ui"],
 )
 
 exports_files(["player.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
-
-cc_binary(
-    name = "ios_app_device_binary",
-    tags = ["manual"],
-    target_compatible_with = [
-        "@apple_support//constraints:device",
-        "@platforms//cpu:arm64",
-        "@platforms//os:ios",
-    ],
-    deps = [":ios_app_start"],
-)
 
 objc_library(
     name = "ios_picker_test_src",

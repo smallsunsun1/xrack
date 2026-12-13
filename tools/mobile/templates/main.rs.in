@@ -4,6 +4,14 @@ use xrack_platform_winit::Desktop;
 xrack_platform_winit::mobile_main!(setup);
 
 fn setup(desktop: &Desktop) -> Result<(), String> {
-    desktop.open(App::new())?;
+    #[cfg(feature = "xrack-mobile-live")]
+    xrack_preview::initialize(desktop.application_cache_dir()?)?;
+    #[cfg(feature = "xrack-mobile-live")]
+    let page = App::try_new()?;
+    #[cfg(not(feature = "xrack-mobile-live"))]
+    let page = App::new();
+    desktop
+        .open(page)?
+        .set_system_bars(Default::default())?;
     Ok(())
 }

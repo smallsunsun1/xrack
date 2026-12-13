@@ -64,18 +64,18 @@ export component CrossingArchive inherits Window {
         }
     }
 
-    callback begin() => {
+    public function begin() {
         if expedition.start(17) { root.status = "Move to the dock cache."; }
     }
 
-    callback travel() => {
+    public function travel() {
         if root.stage != "" {
             root.station = root.station == 2 ? 0 : root.station + 1;
             root.status = root.aboard ? "Platform position updated" : "Dock position updated";
         }
     }
 
-    callback progress-run() => {
+    public function progress-run() {
         if root.stage == "dock" && root.station == 2 && !root.cleared {
             if expedition.exchange([], [InventoryStack { id: "coil", count: 1 }]) == InventoryResult::Applied {
                 expedition.equip("drive", "coil");
@@ -96,11 +96,11 @@ export component CrossingArchive inherits Window {
         }
     }
 
-    callback archive-action(ticket: int) -> bool => {
+    public function archive-action(ticket: int) -> bool {
         expedition.record-objective(ticket, "transmit", "tower/worker", 1) == ObjectiveResult::Recorded
     }
 
-    callback capture() => {
+    public function capture() {
         if root.stage != "" {
             let spawn = root.aboard ? CheckpointSpawn::At3D(Point3D.new(root.station, 0.35, 0))
                 : CheckpointSpawn::At2D(Point2D.new(root.station * 1px, 0px));
@@ -111,14 +111,14 @@ export component CrossingArchive inherits Window {
         }
     }
 
-    callback next-stage() => {
+    public function next-stage() {
         if expedition.advance() { root.status = "Climb to the signal platform."; }
     }
 
     callback store-save(tokens: [string]) -> bool => { true }
     callback read-save() -> [string] => { root.saved }
 
-    callback save-game() -> bool => {
+    public function save-game() -> bool {
         let tokens = expedition.save-state();
         let accepted = !Model.is-empty(tokens) && root.store-save(tokens);
         if accepted { root.saved = tokens; }
@@ -126,7 +126,7 @@ export component CrossingArchive inherits Window {
         accepted
     }
 
-    callback load(tokens: [string]) -> bool => {
+    public function load(tokens: [string]) -> bool {
         let result = expedition.load-state(tokens);
         root.status = match result {
             Applied => "Stage and checkpoint restored",
@@ -140,14 +140,14 @@ export component CrossingArchive inherits Window {
         result == RunLoadResult::Applied
     }
 
-    callback continue-game() -> bool => {
+    public function continue-game() -> bool {
         let tokens = root.read-save();
         let accepted = root.load(tokens);
         if accepted { root.saved = tokens; }
         accepted
     }
 
-    callback try-bad-save() => {
+    public function try-bad-save() {
         root.damaged = [];
         for token in root.saved {
             Model.append(root.damaged, token == "dock-cache" || token == "tower-platform" ? "" : token);

@@ -57,11 +57,11 @@ export component ImpactYard inherits Window {
         }
     }
 
-    pure function damage(impulse: float) -> int {
+    public pure function damage(impulse: float) -> int {
         Math.clamp(Math.round(impulse * 10), 1, 30)
     }
 
-    callback drop(high: bool) => {
+    public function drop(high: bool) {
         root.automatic = false;
         root.ready = false;
         flat.clear();
@@ -81,7 +81,7 @@ export component ImpactYard inherits Window {
         root.depth-peak = 0;
     }
 
-    callback reset() => {
+    public function reset() {
         skin-flat.respawn();
         skin-depth.respawn();
         root.flat-impacts = 0;
@@ -89,7 +89,7 @@ export component ImpactYard inherits Window {
         root.drop(false);
     }
 
-    callback advance(count: int) => {
+    public function advance(count: int) {
         if root.ready {
             for _ in Math.clamp(count, 0, 480) {
                 if flat.step() { flat-watch.deliver(); }

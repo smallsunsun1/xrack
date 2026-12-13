@@ -24,6 +24,11 @@
   NSPredicate *title = [NSPredicate predicateWithFormat:@"label IN %@", labels];
   XCUIElement *decision = [springboard.alerts.buttons matchingPredicate:title].firstMatch;
   XCTAssertTrue([decision waitForExistenceWithTimeout:15], @"%@", springboard.debugDescription);
+  NSPredicate *usage = [NSPredicate predicateWithFormat:@"label CONTAINS %@ OR label CONTAINS %@",
+      @"Demonstrate microphone authorization without recording audio.",
+      @"演示麦克风授权流程，示例不会录音。"];
+  XCTAssertTrue([[springboard.alerts.staticTexts matchingPredicate:usage].firstMatch
+      waitForExistenceWithTimeout:5], @"%@", springboard.alerts.firstMatch.debugDescription);
   [decision tap];
 
   NSString *status = allow ? @"Microphone: Granted" : @"Microphone: Denied";
@@ -46,6 +51,9 @@
 
 - (void)testOpenAppSettingsAndReturn {
   self.continueAfterFailure = NO;
+  XCUIApplication *settings = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.Preferences"];
+  // Start from a known settings hierarchy even after a previous run changed it.
+  if (settings.state != XCUIApplicationStateNotRunning) [settings terminate];
   XCUIApplication *app = [[XCUIApplication alloc] init];
   [app resetAuthorizationStatusForResource:XCUIProtectedResourceMicrophone];
   [app launch];
@@ -62,26 +70,26 @@
   XCTAssertTrue([openSettings waitForExistenceWithTimeout:15]);
   [openSettings tap];
 
-  XCUIApplication *settings = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.Preferences"];
   XCTAssertTrue([settings waitForState:XCUIApplicationStateRunningForeground timeout:12]);
   NSPredicate *microphoneLabel = [NSPredicate predicateWithFormat:@"label IN %@",
       @[@"Microphone", @"麦克风", @"麥克風"]];
   XCUIElement *microphone = [settings.switches matchingPredicate:microphoneLabel].firstMatch;
   if (![microphone waitForExistenceWithTimeout:3]) {
-    NSPredicate *appsLabel = [NSPredicate predicateWithFormat:@"identifier == %@ OR label IN %@",
-        @"com.apple.settings.apps", @[@"Apps", @"App", @"应用", @"應用程式"]];
-    XCUIElement *apps = [settings.buttons matchingPredicate:appsLabel].firstMatch;
-    for (NSInteger attempt = 0; attempt < 9 && !apps.hittable; attempt++) {
+    // Some simulator runtimes open the root of Settings and have an empty
+    // Apps list. Privacy & Security still lists the real switch by bundle ID.
+    XCUIElement *privacy = settings.buttons[@"com.apple.settings.privacyAndSecurity"].firstMatch;
+    for (NSInteger attempt = 0; attempt < 7 && !(privacy.exists && privacy.hittable); attempt++) {
       [settings swipeUp];
     }
-    XCTAssertTrue(apps.hittable, @"%@", settings.debugDescription);
-    [apps tap];
-    XCUIElement *row = settings.buttons[@"XRack Permissions"].firstMatch;
-    for (NSInteger attempt = 0; attempt < 7 && !row.hittable; attempt++) {
+    XCTAssertTrue(privacy.hittable, @"%@", settings.debugDescription);
+    [privacy tap];
+    XCUIElement *devices = settings.buttons[@"MICROPHONE"].firstMatch;
+    for (NSInteger attempt = 0; attempt < 7 && !(devices.exists && devices.hittable); attempt++) {
       [settings swipeUp];
     }
-    XCTAssertTrue(row.hittable, @"%@", settings.debugDescription);
-    [row tap];
+    XCTAssertTrue(devices.hittable, @"%@", settings.debugDescription);
+    [devices tap];
+    microphone = settings.switches[@"dev.xrack.mobile-permissions"].firstMatch;
   }
   XCTAssertTrue([microphone waitForExistenceWithTimeout:12], @"%@", settings.debugDescription);
   [[microphone coordinateWithNormalizedOffset:CGVectorMake(0.9, 0.5)] tap];

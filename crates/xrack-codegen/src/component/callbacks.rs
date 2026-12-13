@@ -68,69 +68,127 @@ impl<'a> Generator<'a> {
         } = parts;
         for &(instance, repeat) in &self.instance_handlers {
             let owner = element_key(instance)?;
-            for callback in instance.children_of(OperationKind::Callback) {
-                methods.extend(self.callback_body(owner, callback, repeat)?);
+            for (ordinal, callback) in instance.children_of(OperationKind::Callback).enumerate() {
+                methods.extend(self.callback_body(owner, callback, repeat, ordinal)?);
             }
         }
         for (owner, callback) in self.declared_callbacks(component) {
             let name = callback.attr("name")?;
-            let callback_name = rust_name(name);
-            let input_field = callback_input_field(name);
-            let field = callback_method("callback_slot", owner, name);
-            let setter = callback_method("set_cb", owner, name);
-            let on = format_ident!("on_{callback_name}");
-            let invoke = format_ident!("invoke_{callback_name}");
             let invoke_internal = callback_method("invoke_cb", owner, name);
             let params = callback.parameters()?;
             let types: Vec<_> = params.iter().map(|p| host_ty(&p.ty)).collect();
             let args: Vec<_> = params.iter().map(|p| parameter_ident(&p.name)).collect();
+            if callback.attribute("xr.signal") == Some("true") {
+                let field = callback_method("callback_slot", owner, name);
+                let body = self.statements(callback)?;
+                if owner != "root" {
+                    // Slotted components are inlined. Their listeners are local slot
+                    // methods, with no public accessor or inputs on the parent.
+                    fields.extend(quote!(#field: ::xrack_runtime::Signal<()>,));
+                    defaults.extend(quote!(#field: ::xrack_runtime::Signal::new(),));
+                    methods.extend(quote! {
+                        fn #invoke_internal(&self #(, #args: #types)*) {
+                            self.__state.#field.emit_dsl(#name, &(), || { #body });
+                        }
+                    });
+                    continue;
+                }
+                let input_field = callback_input_field(name);
+                let accessor = ident(name);
+                let inputs = callback_method("listeners", owner, name);
+                let payload = crate::types::signal_payload(&types);
+                let event = crate::types::signal_payload(&args);
+                let positions: Vec<_> = (0..args.len())
+                    .map(|i| {
+                        if args.len() == 1 {
+                            quote!(__xr_event)
+                        } else {
+                            let index = proc_macro2::Literal::usize_unsuffixed(i);
+                            quote!(__xr_event.#index)
+                        }
+                    })
+                    .collect();
+                let locals =
+                    (!body.is_empty()).then(|| quote!(#(let #args = #positions.clone();)*));
+                let listeners =
+                    quote!(::std::vec::Vec<::std::rc::Rc<dyn ::core::ops::Fn(#(#types),*)>>);
+                input_fields.extend(quote!(#input_field: #listeners,));
+                fields.extend(quote! {
+                    #field: ::xrack_runtime::Signal<#payload>,
+                    #inputs: #listeners,
+                });
+                defaults.extend(quote! {
+                    #field: ::xrack_runtime::Signal::new(),
+                    #inputs: ::core::mem::take(&mut __inputs.#input_field),
+                });
+                methods.extend(quote! {
+                    pub fn #accessor(&self) -> ::xrack_runtime::SignalReceiver<#payload> {
+                        self.__state.#field.receiver()
+                    }
+                    fn #invoke_internal(&self #(, #args: #types)*) {
+                        let __xr_event = #event;
+                        self.__state.#field.emit_dsl(#name, &__xr_event, || {
+                            #locals
+                            #body
+                            for listener in &self.__state.#inputs {
+                                listener(#(#positions.clone()),*);
+                            }
+                        });
+                    }
+                });
+                continue;
+            }
             let returns = self.callback_returns(callback)?;
-            let call_trait = Self::callback_trait(callback);
-            let pure = callback.attribute("pure") == Some("true");
             let public = owner == "root" && callback.attribute("xr.private") != Some("true");
-            let method = callback.attribute("xr.method") == Some("true");
-            if method {
+            if public {
+                let invoke = format_ident!("invoke_{}", rust_name(name));
+                methods.extend(quote! {
+                    pub fn #invoke(&mut self #(, #args: #types)*) #returns {
+                        self.#invoke_internal(#(#args),*)
+                    }
+                });
+            }
+            if callback.attribute("xr.method") == Some("true") {
                 let statements = self.statements(callback)?;
                 let fallback = self.callback_fallback(callback)?;
                 methods.extend(quote! {
                     fn #invoke_internal(&self #(, #args: #types)*) #returns { #statements #fallback }
                 });
-                if public {
-                    methods.extend(quote! {
-                        pub fn #invoke(&mut self #(, #args: #types)*) #returns { self.#invoke_internal(#(#args),*) }
-                    });
-                }
                 continue;
             }
+            let setter = callback_method("set_cb", owner, name);
+            let input_field = callback_input_field(name);
+            let pure = callback.attribute("pure") == Some("true");
             let handle = quote!(::std::rc::Rc<dyn ::core::ops::Fn(#(#types),*) #returns>);
             if public {
-                let installed = if pure {
-                    quote!(callback)
+                let on = format_ident!("on_{}", rust_name(name));
+                let (call_trait, installed) = if pure {
+                    (quote!(::core::ops::Fn), quote!(callback))
                 } else {
                     let arguments: Vec<_> = (0..params.len())
                         .map(|index| format_ident!("__xr_arg_{index}"))
                         .collect();
-                    quote!({
-                        let callback = ::xrack_runtime::EffectfulCallback::new(callback);
-                        move |#(#arguments),*| {
-                            callback.try_call(|handler| handler(#(#arguments),*))
-                                .unwrap_or_else(|error| ::core::panic!("{}", error))
-                        }
-                    })
+                    (
+                        quote!(::core::ops::FnMut),
+                        quote!({
+                            let callback = ::xrack_runtime::EffectfulCallback::new(callback);
+                            move |#(#arguments),*| {
+                                callback.try_call(|handler| handler(#(#arguments),*))
+                                    .unwrap_or_else(|error| ::core::panic!("{}", error))
+                            }
+                        }),
+                    )
                 };
                 input_fields.extend(quote!(#input_field: ::core::option::Option<#handle>,));
                 methods.extend(quote! {
                     pub fn #on(&mut self, callback: impl #call_trait(#(#types),*) #returns + 'static) {
                         self.#setter(::std::rc::Rc::new(#installed));
                     }
-                    pub fn #invoke(&mut self #(, #args: #types)*) #returns {
-                        self.#invoke_internal(#(#args),*)
-                    }
                 });
             }
             let (invoke_body, install) = if callback.attribute("alias_owner").is_some() {
                 if callback.attribute("implementation") == Some("true") {
-                    methods.extend(self.callback_body(owner, callback, None)?);
+                    methods.extend(self.callback_body(owner, callback, None, 0)?);
                 }
                 let (target, name) = self
                     .callback_graph
@@ -146,6 +204,7 @@ impl<'a> Generator<'a> {
                     self.callable_method("set_cb", &quote!(self), target, name, &quote!(callback)),
                 )
             } else {
+                let field = callback_method("callback_slot", owner, name);
                 let forwarded = self
                     .analysis
                     .callback_forwards

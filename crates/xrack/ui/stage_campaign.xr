@@ -12,7 +12,7 @@ component StageCampaignCatalogBuilder inherits Rectangle {
 
     visible: false;
 
-    callback build(source: [TileCampaignStage]) -> StageCampaignCatalog => {
+    public function build(source: [TileCampaignStage]) -> StageCampaignCatalog {
         root.stages = [];
         root.levels = [];
         for stage in source {
@@ -63,14 +63,14 @@ export component TileStageCampaign inherits TileStagePlayer {
     restart-stage => { root.level-index < 0 ? root.start-campaign() : root.retry-level() }
     exit-reached => { campaign.complete(campaign.ticket); }
 
-    pure function stage-by-id(stages: [TileCampaignStage], id: string) -> TileCampaignStage {
+    public pure function stage-by-id(stages: [TileCampaignStage], id: string) -> TileCampaignStage {
         Model.at(stages, Model.index-of(stages, "id", id), root.missing)
     }
 
-    pure function stage-unlocked(id: string) -> bool { campaign.unlocked(id) }
-    pure function stage-completed(id: string) -> bool { campaign.has-completed(id) }
+    public pure function stage-unlocked(id: string) -> bool { campaign.unlocked(id) }
+    public pure function stage-completed(id: string) -> bool { campaign.has-completed(id) }
 
-    callback start-campaign() -> bool => {
+    public function start-campaign() -> bool {
         let catalog = builder.build(root.stages);
         let level = campaign.initial-level(catalog.levels, root.requirements);
         let first = root.stage-by-id(catalog.stages, level.id);
@@ -84,14 +84,14 @@ export component TileStageCampaign inherits TileStagePlayer {
         accepted
     }
 
-    callback play-stage(id: string) -> bool => {
+    public function play-stage(id: string) -> bool {
         let target = root.stage-by-id(root.catalog.stages, id);
         campaign.unlocked(id) && target.id != "" && root.import-stage(target.contents) && campaign.play(id)
     }
 
-    callback retry-level() -> bool => { root.play-stage(campaign.level.id) }
+    public function retry-level() -> bool { root.play-stage(campaign.level.id) }
 
-    callback advance-level() -> bool => {
+    public function advance-level() -> bool {
         campaign.can-advance && root.play-stage(campaign.next-level.id)
     }
 

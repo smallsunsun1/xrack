@@ -1,0 +1,228 @@
+// Match joints by glTF selector. A scale of zero preserves the destination
+// bind translation. Nonzero values opt into positional motion, e.g. hip bob.
+export struct JointMap3D { source-node: string, target-node: string, translation-scale: float }
+export struct RetargetPose3D { node: string, rotation: quaternion3d, translation: vector3d, weight: float }
+export enum RetargetStatus {
+    Ready, EmptyMap, MissingSource, MissingTarget, DuplicateSource, DuplicateTarget,
+    IncompatibleHierarchy, UnsupportedFrame, InvalidScale, MissingClip, InvalidSample, MissingPose
+}
+
+struct RetargetLink {
+    source-index: int, source-path: string, target-index: int, ancestor: int,
+    origin: point3d, inverse-source: quaternion3d, target: quaternion3d,
+    target-parent: quaternion3d, translation: vector3d, scale: float,
+}
+struct RetargetBinding { status: RetargetStatus, row: int, links: [RetargetLink] }
+struct RetargetDelta { origin: point3d, rotation: quaternion3d }
+struct RetargetFrame { status: RetargetStatus, row: int, edits: [RetargetPose3D] }
+
+export component AnimationRetarget3D inherits Object {
+    in property <string> source;
+    in property <meshasset3d> source-asset;
+    in property <string> target;
+    in property <meshasset3d> target-asset;
+    in property <[JointMap3D]> mapping;
+    in property <string> clip-name;
+    in property <float> time;
+    in property <bool> looping: true;
+    in property <float> weight: 1;
+    in property <quaternion3d> alignment;
+    // Supply a posed source at the model origin to include crossfades,
+    // masks or IK. Leave source-id empty for direct clip sampling.
+    in property <scenemodel3d> scene;
+    in property <string> source-id;
+
+    private property <RetargetLink> no-link;
+    private property <RetargetDelta> identity;
+    private property <[int]> source-indices <- root.source != ""
+        ? Scene3D.mesh-node-indices(root.source,"all") : Scene3D.mesh-node-indices(root.source-asset,"all");
+    private property <[int]> target-indices <- root.target != ""
+        ? Scene3D.mesh-node-indices(root.target,"all") : Scene3D.mesh-node-indices(root.target-asset,"all");
+    private property <RetargetBinding> binding <- root.bind();
+    private property <RetargetFrame> frame <- root.sample();
+    out property <float> duration <- root.clip-name == "" ? 0 : root.source != ""
+        ? Scene3D.mesh-animation-duration(root.source,root.clip-name)
+        : Scene3D.mesh-animation-duration(root.source-asset,root.clip-name);
+    out property <bool> bound <- root.binding.status == RetargetStatus::Ready;
+    out property <RetargetStatus> status <- root.frame.status;
+    out property <int> error-index <- root.frame.row;
+    out property <bool> valid <- root.status == RetargetStatus::Ready;
+    out property <[RetargetPose3D]> overrides <- root.frame.edits;
+
+    private pure function source-bone(selector: string) -> meshnode3d {
+        root.source != "" ? Scene3D.mesh-node(root.source,selector) : Scene3D.mesh-node(root.source-asset,selector)
+    }
+    private pure function target-bone(selector: string) -> meshnode3d {
+        root.target != "" ? Scene3D.mesh-node(root.target,selector) : Scene3D.mesh-node(root.target-asset,selector)
+    }
+    private pure function read(index: int, from-source: bool) -> meshnode3d {
+        if from-source {
+            return root.source != "" ? Scene3D.mesh-node(root.source,index) : Scene3D.mesh-node(root.source-asset,index);
+        }
+        root.target != "" ? Scene3D.mesh-node(root.target,index) : Scene3D.mesh-node(root.target-asset,index)
+    }
+
+    // Start a mapping for two rigs with matching names. Ambiguous,
+    // unnamed and non-transform nodes require explicit author choices.
+    public pure function by-name() -> [JointMap3D] {
+        let mut result: [JointMap3D] = [];
+        for index in root.source-indices {
+            let node = root.read(index,true);
+            let name = node.name;
+            if name == "" || node.has-mesh || node.has-light || node.has-camera { continue; }
+            let original = root.source-bone(name);
+            let match-node = root.target-bone(name);
+            if original.valid && original.source-index == index && original.name == name
+                && match-node.valid && match-node.name == name
+                && !match-node.has-mesh && !match-node.has-light && !match-node.has-camera {
+                Model.append(result, JointMap3D { source-node: name, target-node: name, translation-scale: 0 });
+            }
+        }
+        result
+    }
+
+    private pure function size(v: vector3d) -> float {
+        Math.hypot(Math.hypot(v.x,v.y),v.z)
+    }
+    private pure function usable(node: meshnode3d) -> bool {
+        let s = root.size(node.axis-x);
+        if !node.valid || s <= 0 || !Math.is-finite(s) { return false; }
+        let volume = Vector3D.dot(Vector3D.cross(node.axis-x,node.axis-y),node.axis-z);
+        Math.abs(root.size(node.axis-y) / s - 1) < 0.00001
+            && Math.abs(root.size(node.axis-z) / s - 1) < 0.00001
+            && Math.abs(volume / (s * s * s) - 1) < 0.00003
+    }
+    private pure function rotation(node: meshnode3d) -> quaternion3d {
+        Quaternion3D.look-rotation(Vector3D.new(-node.axis-z.x,-node.axis-z.y,-node.axis-z.z),node.axis-y)
+    }
+    private pure function diff(a: point3d, b: point3d) -> vector3d {
+        Vector3D.new(a.x - b.x, a.y - b.y, a.z - b.z)
+    }
+    private pure function scale-vector(v: vector3d, factor: float) -> vector3d {
+        Vector3D.new(v.x * factor, v.y * factor, v.z * factor)
+    }
+    private pure function bad(status: RetargetStatus, row: int) -> RetargetBinding {
+        RetargetBinding { status: status, row: row, links: [] }
+    }
+
+    private pure function slot(indices: [int], desired: int) -> int {
+        for index[i] in indices { if index == desired { return i; } }
+        -1
+    }
+
+    // Find the nearest mapped ancestor, skipping any number of intermediate
+    // joints. This is evaluated only when the rigs or the map change.
+    private pure function ancestor(parent: int, nodes: [int], from-source: bool) -> int {
+        let mut cursor = parent;
+        let limit = from-source ? Model.count(root.source-indices) : Model.count(root.target-indices);
+        for _ in limit {
+            if cursor < 0 { return -1; }
+            let match-index = root.slot(nodes,cursor);
+            if match-index >= 0 { return match-index; }
+            let helper = root.read(cursor,from-source);
+            if !root.usable(helper) { return -2; }
+            cursor = helper.parent-index;
+        }
+        cursor < 0 ? -1 : -2
+    }
+
+    private pure function bind() -> RetargetBinding {
+        if Model.is-empty(root.mapping) { return root.bad(RetargetStatus::EmptyMap,-1); }
+        let mut sources: [int] = [];
+        let mut targets: [int] = [];
+        for pair[i] in root.mapping {
+            let a = root.source-bone(pair.source-node);
+            let b = root.target-bone(pair.target-node);
+            if !a.valid { return root.bad(RetargetStatus::MissingSource,i); }
+            if !b.valid { return root.bad(RetargetStatus::MissingTarget,i); }
+            if root.slot(sources,a.source-index) >= 0 { return root.bad(RetargetStatus::DuplicateSource,i); }
+            if root.slot(targets,b.source-index) >= 0 { return root.bad(RetargetStatus::DuplicateTarget,i); }
+            if pair.translation-scale < 0 || !Math.is-finite(pair.translation-scale) {
+                return root.bad(RetargetStatus::InvalidScale,i);
+            }
+            if !root.usable(a) || !root.usable(b) { return root.bad(RetargetStatus::UnsupportedFrame,i); }
+            Model.append(sources,a.source-index);
+            Model.append(targets,b.source-index);
+        }
+        let mut links: [RetargetLink] = [];
+        for pair[i] in root.mapping {
+            let a = root.read(Model.at(sources,i,-1),true);
+            let b = root.read(Model.at(targets,i,-1),false);
+            let from = root.ancestor(a.parent-index,sources,true);
+            let to = root.ancestor(b.parent-index,targets,false);
+            if from < -1 || to < -1 { return root.bad(RetargetStatus::UnsupportedFrame,i); }
+            if from != to { return root.bad(RetargetStatus::IncompatibleHierarchy,i); }
+            let owner = root.read(b.parent-index,false);
+            let parent = b.parent-index < 0 ? Quaternion3D.identity() : root.rotation(owner);
+            let pivot = b.parent-index < 0 ? Point3D.new(0,0,0) : owner.origin;
+            let units = b.parent-index < 0 ? 1.0 : root.size(owner.axis-x);
+            let local = Quaternion3D.rotate(Quaternion3D.inverse(parent),root.diff(b.origin,pivot));
+            Model.append(links,RetargetLink {
+                source-index: a.source-index, source-path: a.path, target-index: b.source-index, ancestor: from,
+                origin: a.origin, inverse-source: Quaternion3D.inverse(root.rotation(a)),
+                target: root.rotation(b), target-parent: parent,
+                translation: root.scale-vector(local,1 / units), scale: pair.translation-scale / units,
+            });
+        }
+        RetargetBinding { status: RetargetStatus::Ready, row: -1, links: links }
+    }
+
+    private pure function posed(selector: string, seconds: float) -> meshnode3d {
+        if root.source-id != "" { return Scene3D.scene-node(root.scene,root.source-id,selector); }
+        root.source != "" ? Scene3D.mesh-animation-node(root.source,root.clip-name,seconds,selector)
+            : Scene3D.mesh-animation-node(root.source-asset,root.clip-name,seconds,selector)
+    }
+
+    // Express the source model-space delta in the destination basis.
+    private pure function aligned(delta: quaternion3d) -> quaternion3d {
+        Quaternion3D.compose(Quaternion3D.compose(Quaternion3D.inverse(root.alignment),delta),root.alignment)
+    }
+
+    private pure function shifted(link: RetargetLink, current: RetargetDelta, parent: RetargetDelta) -> vector3d {
+        if link.scale == 0 { return link.translation; }
+        let ancestor = Model.at(root.binding.links,link.ancestor,root.no-link);
+        let offset = Quaternion3D.rotate(Quaternion3D.inverse(parent.rotation),root.diff(current.origin,parent.origin));
+        let rest = root.diff(link.origin,ancestor.origin);
+        let change = Vector3D.new(offset.x - rest.x,offset.y - rest.y,offset.z - rest.z);
+        let axes = Quaternion3D.compose(root.alignment,Quaternion3D.inverse(link.target-parent));
+        let d = Quaternion3D.rotate(axes,change);
+        Vector3D.new(link.translation.x + d.x * link.scale,link.translation.y + d.y * link.scale,
+            link.translation.z + d.z * link.scale)
+    }
+
+    private pure function failure(status: RetargetStatus, row: int) -> RetargetFrame {
+        RetargetFrame { status: status, row: row, edits: [] }
+    }
+
+    private pure function sample() -> RetargetFrame {
+        if !root.bound { return root.failure(root.binding.status,root.binding.row); }
+        if root.weight < 0 || root.weight > 1 || !Math.is-finite(root.weight)
+            || (root.source-id == "" && !Math.is-finite(root.time)) { return root.failure(RetargetStatus::InvalidSample,-1); }
+        if root.source-id == "" && !(root.duration > 0) { return root.failure(RetargetStatus::MissingClip,-1); }
+        let seconds = root.source-id != "" ? 0.0 : root.looping ? Math.mod(root.time,root.duration)
+            : Math.clamp(root.time,0,root.duration);
+        let mut deltas: [RetargetDelta] = [];
+        for link[i] in root.binding.links {
+            let node = root.posed("#" + link.source-index,seconds);
+            if !node.valid || node.path != link.source-path { return root.failure(RetargetStatus::MissingPose,i); }
+            if !root.usable(node) { return root.failure(RetargetStatus::UnsupportedFrame,i); }
+            Model.append(deltas,RetargetDelta {
+                origin: node.origin, rotation: Quaternion3D.compose(link.inverse-source,root.rotation(node)),
+            });
+        }
+        let mut edits: [RetargetPose3D] = [];
+        for link[i] in root.binding.links {
+            let current = Model.at(deltas,i,root.identity);
+            let parent = Model.at(deltas,link.ancestor,root.identity);
+            let world = Quaternion3D.compose(link.target,root.aligned(current.rotation));
+            let owner = Quaternion3D.compose(link.target-parent,root.aligned(parent.rotation));
+            let translation = root.shifted(link,current,parent);
+            if !Math.is-finite(root.size(translation)) { return root.failure(RetargetStatus::InvalidSample,i); }
+            Model.append(edits,RetargetPose3D {
+                node: "#" + link.target-index, weight: root.weight, translation: translation,
+                rotation: Quaternion3D.compose(world,Quaternion3D.inverse(owner)),
+            });
+        }
+        RetargetFrame { status: RetargetStatus::Ready, row: -1, edits: edits }
+    }
+}

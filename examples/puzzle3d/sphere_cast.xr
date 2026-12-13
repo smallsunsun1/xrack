@@ -31,8 +31,7 @@ export component SphereCastDemo inherits Window {
         SweepCollider { shape: "capsule", position: Point3D.new(-1.25, 0, 0.6), size: Vector3D.new(1, 1.3, 1), mesh: "" },
         SweepCollider { shape: "capsule", position: Point3D.new(-1.25, 0, -0.6), size: Vector3D.new(1, 1.3, 1), mesh: "" },
     ];
-    callback resize-proxy(float);
-    resize-proxy(width) => {
+    public function resize-proxy(width: float) {
         Model.set(root.wall-shapes, 0,
             SweepCollider { shape: "box", position: Point3D.new(-1.25, 0, 0.6), size: Vector3D.new(width, 1, 1), mesh: "" });
     }

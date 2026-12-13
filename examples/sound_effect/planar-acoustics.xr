@@ -49,10 +49,10 @@ export component PlanarAcoustics inherits Window {
         low-pass-cutoff <- acoustic.low-pass-cutoff;
     }
 
-    callback start-audio() => { beacon.play(); }
-    callback stop-audio() => { beacon.stop(); }
+    public function start-audio() { beacon.play(); }
+    public function stop-audio() { beacon.stop(); }
 
-    callback set-wall(present: bool) => {
+    public function set-wall(present: bool) {
         if present && root.wall == 0 {
             root.wall = arena.add-box(Point2D.new(0px, 33px), Vector2D.new(520px, 22px), 0, 0, 0);
         } else if !present && root.wall > 0 {
@@ -61,8 +61,8 @@ export component PlanarAcoustics inherits Window {
         }
     }
 
-    pure function map-x(x: length) -> length { 330px + x * 1.35 }
-    pure function map-y(y: length) -> length { 153px + y * 0.58 }
+    public pure function map-x(x: length) -> length { 330px + x * 1.35 }
+    public pure function map-y(y: length) -> length { 153px + y * 0.58 }
 
     Text {
         x: 22px; y: 12px; width: 400px; height: 40px; text: "Planar Acoustics";

@@ -1,5 +1,5 @@
 load("@rules_android//android:rules.bzl", "android_application", "android_binary")
-load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -10,7 +10,10 @@ py_library(
     testonly = True,
     srcs = ["simulator_ui_test.py"],
     data = ["screen_text.swift"],
-    visibility = ["//examples/video:__pkg__"],
+    visibility = [
+        "//examples/mobile-autofill:__pkg__",
+        "//examples/video:__pkg__",
+    ],
 )
 
 py_library(
@@ -23,6 +26,7 @@ py_library(
         "//examples/mobile-adaptive:__pkg__",
         "//examples/mobile-appearance:__pkg__",
         "//examples/mobile-authentication:__pkg__",
+        "//examples/mobile-autofill:__pkg__",
         "//examples/mobile-back:__pkg__",
         "//examples/mobile-browser-auth:__pkg__",
         "//examples/mobile-calendar:__pkg__",
@@ -36,6 +40,7 @@ py_library(
         "//examples/mobile-localization:__pkg__",
         "//examples/mobile-location:__pkg__",
         "//examples/mobile-network:__pkg__",
+        "//examples/mobile-notebook:__pkg__",
         "//examples/mobile-notifications:__pkg__",
         "//examples/mobile-permissions:__pkg__",
         "//examples/mobile-print-pdf:__pkg__",
@@ -48,6 +53,7 @@ py_library(
         "//examples/mobile-video-picker:__pkg__",
         "//examples/sound_effect:__pkg__",
         "//examples/video:__pkg__",
+        "//tools:__pkg__",
     ],
 )
 
@@ -1277,6 +1283,18 @@ py_binary(
     main = "check_android_package.py",
     python_version = "3.11",
     tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "check_android_package_test",
+    size = "small",
+    srcs = [
+        "check_android_package.py",
+        "check_android_package_test.py",
+    ],
+    imports = ["."],
+    python_version = "3.11",
 )
 
 genrule(

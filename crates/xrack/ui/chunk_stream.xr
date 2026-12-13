@@ -39,30 +39,30 @@ export component GameChunkStream inherits Rectangle {
 
     pure callback can-request(coordinate: ChunkCoordinate) -> bool => { true }
 
-    pure function key(coordinate: ChunkCoordinate) -> string {
+    public pure function key(coordinate: ChunkCoordinate) -> string {
         "" + coordinate.column + ":" + coordinate.row
     }
 
-    pure function distance(a: ChunkCoordinate, b: ChunkCoordinate) -> int {
+    public pure function distance(a: ChunkCoordinate, b: ChunkCoordinate) -> int {
         Math.max(Math.abs(a.column - b.column), Math.abs(a.row - b.row))
     }
 
-    pure function position(focus: ChunkFocus) -> ChunkPosition {
+    public pure function position(focus: ChunkFocus) -> ChunkPosition {
         match focus {
             Planar(point) => ChunkPosition { column: point.x / root.planar-size, row: point.y / root.planar-size },
             Spatial(point) => ChunkPosition { column: point.x / root.spatial-size, row: point.z / root.spatial-size },
         }
     }
 
-    pure function resident(key: string) -> ChunkTicket {
+    public pure function resident(key: string) -> ChunkTicket {
         Model.at(root.loaded, Model.index-of(root.loaded, "key", key), root.missing)
     }
 
-    pure function checkpoint(key: string) -> CheckpointSnapshot {
+    public pure function checkpoint(key: string) -> CheckpointSnapshot {
         Model.at(root.checkpoints, Model.index-of(root.checkpoints, "id", key), root.no-checkpoint)
     }
 
-    pure function valid-focus(position: ChunkPosition) -> bool {
+    public pure function valid-focus(position: ChunkPosition) -> bool {
         Math.is-finite(root.planar-size / 1px) && root.planar-size > 0px
             && Math.is-finite(root.spatial-size) && root.spatial-size > 0
             && root.load-radius >= 0 && root.load-radius <= root.retain-radius && root.retain-radius <= 6
@@ -70,7 +70,7 @@ export component GameChunkStream inherits Rectangle {
             && root.request-budget >= 0 && root.max-pending >= 0
     }
 
-    pure function valid-key(id: string) -> bool {
+    public pure function valid-key(id: string) -> bool {
         let parts = Strings.split(id, ":");
         let column = Strings.to-int(Model.at(parts, 0, ""), 2147483654);
         let row = Strings.to-int(Model.at(parts, 1, ""), 2147483654);
@@ -79,7 +79,7 @@ export component GameChunkStream inherits Rectangle {
             && id == root.key(ChunkCoordinate { column: column, row: row })
     }
 
-    callback plan(focus: ChunkFocus) -> ChunkPlan => {
+    public function plan(focus: ChunkFocus) -> ChunkPlan {
         let position = root.position(focus);
         let accepted = root.valid-focus(position);
         if accepted {
@@ -135,7 +135,7 @@ export component GameChunkStream inherits Rectangle {
         delta
     }
 
-    callback complete(request: ChunkTicket, available: bool) -> bool => {
+    public function complete(request: ChunkTicket, available: bool) -> bool {
         let index = Model.index-of(root.pending, "key", request.key);
         let pending = Model.at(root.pending, index, root.missing);
         let accepted = request.ticket > 0 && request.ticket == pending.ticket && request.coordinate == pending.coordinate;
@@ -146,7 +146,7 @@ export component GameChunkStream inherits Rectangle {
         accepted
     }
 
-    callback remember(chunk: ChunkTicket, value: CheckpointSnapshot) -> bool => {
+    public function remember(chunk: ChunkTicket, value: CheckpointSnapshot) -> bool {
         let current = root.resident(chunk.key);
         let accepted = chunk.ticket > 0 && chunk.ticket == current.ticket && chunk.coordinate == current.coordinate
             && value.id == chunk.key && Model.count(value.fields) <= 64 && checkpoint-codec.accepts(value, false);
@@ -161,7 +161,7 @@ export component GameChunkStream inherits Rectangle {
         accepted
     }
 
-    callback restore(checkpoints: [CheckpointSnapshot], focus: ChunkFocus) -> ChunkPlan => {
+    public function restore(checkpoints: [CheckpointSnapshot], focus: ChunkFocus) -> ChunkPlan {
         let focus-position = root.position(focus);
         root.valid-restore = root.valid-focus(focus-position);
         if root.valid-restore {

@@ -110,7 +110,8 @@ pub(crate) struct State {
     selectors: Vec<SelectorState>,
     visual_cache: RefCell<VisualCache>,
     action_flags: RefCell<ActionFlagCache>,
-    callbacks: BTreeMap<Member, CallbackSlot<CallbackBinding>>,
+    callback_slots: BTreeMap<Member, CallbackSlot<CallbackBinding>>,
+    pub(crate) signals: RefCell<BTreeMap<Member, Rc<xrack_runtime::Signal<Vec<Value>>>>>,
     callback_defaults: BTreeMap<Member, Property<Option<Value>>>,
     controls: BTreeMap<Member, Property<Option<Value>>>,
     pub(crate) layout: viewport::Handles,
@@ -565,12 +566,20 @@ impl Program {
                     .collect(),
                 visual_cache: RefCell::new(visual_cache),
                 action_flags: RefCell::default(),
-                callbacks: definition
+                signals: RefCell::default(),
+                // Fixed functions and forwarded aliases have no replaceable body.
+                // Signals only need a binding here when the parent supplied a listener.
+                callback_slots: definition
                     .callbacks
-                    .keys()
-                    .filter(|member| keys.contains(member.owner.as_str()))
-                    .cloned()
-                    .map(|member| (member, CallbackSlot::default()))
+                    .iter()
+                    .filter(|(member, function)| {
+                        !function.method
+                            && function.alias.is_none()
+                            && keys.contains(member.owner.as_str())
+                            && (!function.signal
+                                || callbacks.contains_key(std::slice::from_ref(*member)))
+                    })
+                    .map(|(member, _)| (member.clone(), CallbackSlot::default()))
                     .collect(),
                 callback_defaults: definition
                     .callbacks
@@ -688,7 +697,7 @@ impl Program {
                     path[0].owner
                 )));
             }
-            let slot = instance.0.callbacks.get(&member).ok_or_else(|| {
+            let slot = instance.0.callback_slots.get(&member).ok_or_else(|| {
                 evaluation(format!("unknown callback {}.{}", member.owner, member.name))
             })?;
             slot.set(callback);
@@ -753,7 +762,26 @@ impl Element {
             let mut handlers: InstanceCallbacks = self
                 .instance_handlers
                 .iter()
-                .map(|(path, function)| (path.clone(), parent.bind_callback(function.clone())))
+                .map(|(path, functions)| {
+                    let binding: CallbackBinding = match functions.as_slice() {
+                        [one] => parent.bind_callback(one.clone()),
+                        many => {
+                            // Only signals permit more than one listener on the same input.
+                            let slots: Vec<_> = many
+                                .iter()
+                                .cloned()
+                                .map(|function| parent.bind_callback(function))
+                                .collect();
+                            Rc::new(move |args| {
+                                for slot in &slots {
+                                    slot(args)?;
+                                }
+                                Ok(None)
+                            })
+                        }
+                    };
+                    (path.clone(), binding)
+                })
                 .collect();
             for (mut path, callback) in
                 callbacks.extract_if(.., |path, _| path.len() > 1 && path[0].owner == self.key)
@@ -1084,12 +1112,10 @@ impl Component for Instance {
         let Some(handler) = self.definition().root.handlers.get("close-requested") else {
             return true;
         };
-        let result = self
-            .execute(handler, &[], None)
-            .and_then(|value| match value {
-                Some(Value::Bool(allow)) => Ok(allow),
-                _ => Err(evaluation("close-requested must return a boolean")),
-            });
+        let result = self.execute(handler, &[]).and_then(|value| match value {
+            Some(Value::Bool(allow)) => Ok(allow),
+            _ => Err(evaluation("close-requested must return a boolean")),
+        });
         self.handle_result(result)
     }
 
@@ -1123,7 +1149,7 @@ impl Component for Instance {
                 .handlers
                 .get("application-state-changed")
         {
-            self.capture_result(self.execute(handler, &[state.into()], None));
+            self.capture_result(self.execute(handler, &[state.into()]));
         }
     }
 
@@ -1149,7 +1175,7 @@ impl Component for Instance {
                 Value::Float(event.left_trigger),
                 Value::Float(event.right_trigger),
             ];
-            self.capture_result(self.execute(handler, &arguments, None));
+            self.capture_result(self.execute(handler, &arguments));
         }
     }
 

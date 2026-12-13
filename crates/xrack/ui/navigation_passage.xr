@@ -11,12 +11,12 @@ export component NavigationPassage3D inherits Rectangle {
 
     visible: false;
 
-    pure function holds(actor: string, ticket: int) -> bool {
+    public pure function holds(actor: string, ticket: int) -> bool {
         actor != "" && ticket > 0
             && root.first.actor == actor && root.first.ticket == ticket
     }
 
-    callback request(actor: string, ticket: int) -> bool => {
+    public function request(actor: string, ticket: int) -> bool {
         if actor != "" && ticket > 0 && Model.index-of(root.queue, "actor", actor) < 0 {
             Model.append(root.queue, NavigationPassageRequest3D { actor: actor, ticket: ticket });
         }
@@ -24,7 +24,7 @@ export component NavigationPassage3D inherits Rectangle {
     }
 
     // Removes a waiting request or relinquishes the passage to the next actor.
-    callback release(actor: string, ticket: int) -> bool => {
+    public function release(actor: string, ticket: int) -> bool {
         let index = Model.index-of(root.queue, "actor", actor);
         let entry = Model.at(root.queue, index, root.empty);
         let matched = actor != "" && ticket > 0 && index >= 0

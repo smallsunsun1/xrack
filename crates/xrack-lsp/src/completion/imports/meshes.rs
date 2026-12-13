@@ -279,8 +279,11 @@ pub(super) fn scene_mesh_expression_path(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum MeshNodeFilter {
+pub(super) enum MeshNodeFilter<'a> {
+    ChildOf(&'a str),
+    Unmapped(&'a std::collections::BTreeSet<String>),
     All,
+    Root,
     Camera,
     Light,
 }
@@ -291,7 +294,7 @@ pub(super) fn mesh_node_selector_items(
     cursor: usize,
     path: &str,
     workspace: &Workspace<'_>,
-    filter: MeshNodeFilter,
+    filter: MeshNodeFilter<'_>,
 ) -> Option<Vec<Value>> {
     let prefix = &literal.text[1..cursor - literal.range.start];
     let range = source.range(
@@ -300,14 +303,45 @@ pub(super) fn mesh_node_selector_items(
     );
     let metadata = scene_metadata(path, workspace)?;
     let nodes = metadata.scene_node_addresses().ok()?;
+    let parent = if let MeshNodeFilter::ChildOf(selector) = filter {
+        let mut candidates = nodes.iter().enumerate().filter(|(_, node)| {
+            if let Some(index) = selector.strip_prefix('#') {
+                index.parse::<usize>().ok() == Some(node.source)
+            } else if selector.starts_with('/') {
+                node.path == selector
+            } else {
+                node.name == selector
+            }
+        });
+        let first = candidates.next().map(|(index, _)| index);
+        if first.is_none() || candidates.next().is_some() {
+            return Some(Vec::new());
+        }
+        first
+    } else {
+        None
+    };
     let mut labels: BTreeMap<String, Option<(&str, bool)>> = BTreeMap::new();
     for node in nodes {
         let accepted = match filter {
             MeshNodeFilter::All => true,
+            // Names, full paths and numeric selectors can address the same joint.
+            MeshNodeFilter::Unmapped(taken) => {
+                !taken.contains(&node.path)
+                    && !taken.contains(&format!("#{}", node.source))
+                    && (node.name.is_empty()
+                        || node.name.starts_with(['#', '/'])
+                        || !taken.contains(node.name))
+            }
+            MeshNodeFilter::Root => node.parent.is_none(),
+            MeshNodeFilter::ChildOf(_) => node.parent == parent,
             MeshNodeFilter::Camera => node.has_camera,
             MeshNodeFilter::Light => node.has_light,
         };
         let detail = match filter {
+            MeshNodeFilter::Unmapped(_) => "glTF joint for animation retargeting",
+            MeshNodeFilter::Root => "glTF root motion node",
+            MeshNodeFilter::ChildOf(_) => "glTF child joint",
             MeshNodeFilter::Camera => "glTF camera node",
             MeshNodeFilter::Light => "glTF light node",
             MeshNodeFilter::All => match (node.has_mesh, node.has_camera, node.has_light) {

@@ -33,28 +33,28 @@ export component ObjectiveProbe inherits Window {
         }
     }
 
-    pure function label(result: ObjectiveResult) -> string {
+    public pure function label(result: ObjectiveResult) -> string {
         match result {
             Recorded => "recorded", Invalid => "invalid", Locked => "locked",
             Complete => "complete", Duplicate => "duplicate", Stale => "stale",
         }
     }
 
-    callback begin() -> bool => { quest.begin() }
-    callback report(ticket: int, id: string, key: string, count: int) -> string => {
+    public function begin() -> bool { quest.begin() }
+    public function report(ticket: int, id: string, key: string, count: int) -> string {
         root.label(quest.record(ticket, id, key, count))
     }
-    callback save() => { root.saved = quest.snapshot(); }
-    callback restore() -> bool => { quest.restore(root.saved) }
-    callback alter-copy() => {
+    public function save() { root.saved = quest.snapshot(); }
+    public function restore() -> bool { quest.restore(root.saved) }
+    public function alter-copy() {
         root.copy = quest.snapshot();
         Model.set(root.copy, 0, ObjectiveEvent { id: "missing", key: "x", amount: 1 });
     }
-    callback restore-copy() -> bool => { quest.restore(root.copy) }
-    callback restore-locked() -> bool => {
+    public function restore-copy() -> bool { quest.restore(root.copy) }
+    public function restore-locked() -> bool {
         quest.restore([ObjectiveEvent { id: "east", key: "e1", amount: 1 }])
     }
-    callback restore-duplicate() -> bool => {
+    public function restore-duplicate() -> bool {
         quest.restore([ObjectiveEvent { id: "west", key: "w1", amount: 1 },
             ObjectiveEvent { id: "west", key: "w1", amount: 1 }])
     }

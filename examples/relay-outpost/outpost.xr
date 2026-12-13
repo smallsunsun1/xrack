@@ -33,8 +33,7 @@ export component RelayOutpost inherits Window {
     out property <point3d> eye <- arm.eye-position;
     out property <point3d> position <- root.player > 0 ? Physics3D.position(root.world, root.player) : root.start;
 
-    callback reset();
-    reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
         Physics3D.add-box(root.world, Point3D.new(0, -0.18, 0), Vector3D.new(14, 0.36, 10), 0, 0.6, 0);
         Physics3D.add-box(root.world, root.wall-center, root.wall-size, 0, 0.6, 0);

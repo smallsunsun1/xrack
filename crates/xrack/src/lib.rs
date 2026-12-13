@@ -11,18 +11,20 @@ pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
 pub use xrack_platform_winit::{
     AppShortcut, ApplicationState, BarcodeFormat, CalendarEvent, CalendarEventOutcome,
     CapturedPhoto, CapturedVideo, ContactField, DecodedBarcode, DeviceAuthentication,
-    DownloadState, DownloadStatus, HapticFeedback, LocalNotification, LocalNotificationAction,
-    LocationAuthorization, LocationFix, LocationUpdates, MobileCredentialStore, MobileDownloads,
-    MobileNotificationSettings, MobilePermission, MobileSettingsUpdates, MobileSystemBars,
-    MotionSample, MotionSensor, MotionUpdates, NetworkAvailability, NetworkStatus, NetworkWatch,
-    NotificationAuthorization, NotificationPreference, OpenedDocuments, PermissionStatus,
-    PermissionUpdates, PhotoSelection, PowerStatus, PowerWatch, ReceivedShare, ReminderChannel,
-    ScreenAwakeGuard, ScreenOrientation, SelectedContact, ShareInbox, SpeechOptions, SpeechOutcome,
-    SystemBarContent, ThermalState, VideoSelection,
+    DownloadState, DownloadStatus, ForegroundTask, HapticFeedback, LocalNotification,
+    LocalNotificationAction, LocationAuthorization, LocationFix, LocationUpdates,
+    MobileCredentialStore, MobileDownloads, MobileNotificationSettings, MobilePermission,
+    MobileSettingsUpdates, MobileSystemBars, MotionSample, MotionSensor, MotionUpdates,
+    NetworkAvailability, NetworkStatus, NetworkWatch, NotificationAuthorization,
+    NotificationPreference, OpenedDocuments, PermissionStatus, PermissionUpdates, PhotoSelection,
+    PowerStatus, PowerWatch, ReceivedShare, ReminderChannel, ScreenAwakeGuard, ScreenOrientation,
+    SelectedContact, ShareInbox, SpeechOptions, SpeechOutcome, SystemBarContent, ThermalState,
+    VideoSelection,
 };
 pub use xrack_platform_winit::{
-    Desktop, DesktopTray, DesktopWindow, FrameProfileOptions, LocalTask, PresentationProfile,
-    SpawnLocalError, TaskCancelled, spawn_local,
+    ApplicationStateStore, ApplicationStateWriter, Desktop, DesktopTray, DesktopWindow,
+    FrameProfileOptions, LocalTask, PresentationProfile, SpawnLocalError, StateWriteOutcome,
+    TaskCancelled, spawn_local,
 };
 pub use xrack_platform_winit::{
     EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view,

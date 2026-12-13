@@ -25,14 +25,14 @@ export component RelayFoundry inherits Window {
             InventoryItem { id: "scrap", stack-limit: 1 }, InventoryItem { id: "relay", stack-limit: 1 }];
     }
 
-    pure function explain(result: InventoryResult, success: string) -> string {
+    public pure function explain(result: InventoryResult, success: string) -> string {
         match result {
             Applied => success, Invalid => "Invalid part request",
             MissingItems => "Parts missing", NoSpace => "Pack full",
         }
     }
 
-    callback pickup(id: string) => {
+    public function pickup(id: string) {
         let available = id == "sheet" && root.sheet-stock > 0 || id == "cell" && root.cell-ready
             || id == "scrap" && root.scrap-ready;
         if available && !root.powered {
@@ -46,14 +46,14 @@ export component RelayFoundry inherits Window {
         }
     }
 
-    callback discard() => {
+    public function discard() {
         if !root.powered && pack.take("scrap", 1) == InventoryResult::Applied {
             root.scrap-ready = true;
             root.status-text = "Scrap returned to the bench";
         }
     }
 
-    callback assemble() => {
+    public function assemble() {
         if !root.powered {
             let result = pack.exchange([InventoryStack { id: "sheet", count: 2 }, InventoryStack { id: "cell", count: 1 }],
                 [InventoryStack { id: "relay", count: 1 }]);
@@ -61,7 +61,7 @@ export component RelayFoundry inherits Window {
         }
     }
 
-    callback install() => {
+    public function install() {
         if !root.powered {
             let result = pack.take("relay", 1);
             root.powered = result == InventoryResult::Applied;

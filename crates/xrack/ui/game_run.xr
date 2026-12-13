@@ -18,7 +18,7 @@ component RunCheckpointCodec inherits Rectangle {
     private property <[string]> staging;
     visible: false;
 
-    callback encode(level: string, state: [string]) -> [string] => {
+    public function encode(level: string, state: [string]) -> [string] {
         root.staging = [];
         if !Model.is-empty(state) {
             Model.append(root.staging, level);
@@ -29,7 +29,7 @@ component RunCheckpointCodec inherits Rectangle {
         encoded
     }
 
-    callback payload(envelope: [string]) -> [string] => {
+    public function payload(envelope: [string]) -> [string] {
         root.staging = [];
         for token[index] in envelope {
             if index > 0 { Model.append(root.staging, token); }
@@ -94,17 +94,17 @@ export component GameRun inherits Rectangle {
     checkpoints := RunCheckpointCodec {}
 
     pure callback allows(slot: EquipmentSlot, item: EquipmentItem) -> bool => { true }
-    callback entered(level: GameLevel, ticket: int);
-    callback restored(level: GameLevel, ticket: int);
+    signal entered(level: GameLevel, ticket: int);
+    signal restored(level: GameLevel, ticket: int);
 
-    pure function unlocked(id: string) -> bool { campaign.unlocked(id) }
-    pure function has-completed(id: string) -> bool { campaign.has-completed(id) }
-    pure function progress(id: string) -> ObjectiveProgress { tasks.progress(id) }
-    pure function quantity(id: string) -> int { player.quantity(id) }
-    pure function equipped(slot: string) -> string { player.equipped(slot) }
-    pure function stat(id: string, base: float) -> float { player.stat(id, base) }
+    public pure function unlocked(id: string) -> bool { campaign.unlocked(id) }
+    public pure function has-completed(id: string) -> bool { campaign.has-completed(id) }
+    public pure function progress(id: string) -> ObjectiveProgress { tasks.progress(id) }
+    public pure function quantity(id: string) -> int { player.quantity(id) }
+    public pure function equipped(slot: string) -> string { player.equipped(slot) }
+    public pure function stat(id: string, base: float) -> float { player.stat(id, base) }
 
-    callback freeze-rules() => {
+    public function freeze-rules() {
         root.rules = RunRules {
             levels: root.levels, requirements: root.requirements, objectives: root.objectives,
             catalog: root.catalog, capacity: root.capacity, slots: root.slots, items: root.items,
@@ -112,12 +112,12 @@ export component GameRun inherits Rectangle {
         root.frozen = true;
     }
 
-    callback release-rules() => {
+    public function release-rules() {
         root.frozen = false;
         root.rules = root.empty-rules;
     }
 
-    callback start(seed: int) -> bool => {
+    public function start(seed: int) -> bool {
         let ready = !root.busy;
         if ready {
             root.busy = true;
@@ -135,71 +135,71 @@ export component GameRun inherits Rectangle {
             }
             root.release-rules();
             root.busy = false;
-            if accepted { root.entered(root.level, root.ticket); }
+            if accepted { root.entered.emit(root.level, root.ticket); }
         }
         accepted
     }
 
-    callback finish-entry(previous: string, accepted: bool) -> bool => {
+    private function finish-entry(previous: string, accepted: bool) -> bool {
         if accepted {
             if root.level.id != previous { anchor.clear(); }
-            root.entered(root.level, root.ticket);
+            root.entered.emit(root.level, root.ticket);
         }
         accepted
     }
 
-    callback advance() -> bool => {
+    public function advance() -> bool {
         let previous = root.level.id;
         let accepted = !root.busy && campaign.advance();
         root.finish-entry(previous, accepted)
     }
 
-    callback retry() -> bool => {
+    public function retry() -> bool {
         let previous = root.level.id;
         let accepted = !root.busy && campaign.retry();
         root.finish-entry(previous, accepted)
     }
 
-    callback play(id: string) -> bool => {
+    public function play(id: string) -> bool {
         let previous = root.level.id;
         let accepted = !root.busy && campaign.play(id);
         root.finish-entry(previous, accepted)
     }
 
-    callback complete(ticket: int) -> bool => { !root.busy && campaign.complete(ticket) }
+    public function complete(ticket: int) -> bool { !root.busy && campaign.complete(ticket) }
 
-    callback record-objective(ticket: int, id: string, key: string, amount: int) -> ObjectiveResult => {
+    public function record-objective(ticket: int, id: string, key: string, amount: int) -> ObjectiveResult {
         !root.busy && root.level.id != "" && ticket == root.ticket
             ? tasks.record(tasks.ticket, id, key, amount) : ObjectiveResult::Stale
     }
 
-    callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
+    public function exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult {
         !root.busy && root.level.id != "" ? player.exchange(costs, rewards) : InventoryResult::Invalid
     }
 
-    callback equip(slot: string, item: string) -> EquipmentResult => {
+    public function equip(slot: string, item: string) -> EquipmentResult {
         !root.busy && root.level.id != "" ? player.equip(slot, item) : EquipmentResult::Busy
     }
 
-    callback unequip(slot: string) -> EquipmentResult => {
+    public function unequip(slot: string) -> EquipmentResult {
         !root.busy && root.level.id != "" ? player.unequip(slot) : EquipmentResult::Busy
     }
 
-    callback apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+    public function apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult {
         !root.busy && root.level.id != "" ? player.apply-loadout(selections) : EquipmentResult::Busy
     }
 
-    callback roll-loot(draws: int) -> LootRoll => {
+    public function roll-loot(draws: int) -> LootRoll {
         !root.busy && root.level.id != "" ? player.roll-loot(draws) : root.unavailable-roll
     }
 
-    callback capture-checkpoint(ticket: int, snapshot: CheckpointSnapshot) -> bool => {
+    public function capture-checkpoint(ticket: int, snapshot: CheckpointSnapshot) -> bool {
         !root.busy && root.level.id != "" && ticket == root.ticket && anchor.capture(snapshot)
     }
 
-    callback checkpoint() -> CheckpointSnapshot => { anchor.snapshot() }
+    public function checkpoint() -> CheckpointSnapshot { anchor.snapshot() }
 
-    callback save-state() -> [string] => {
+    public function save-state() -> [string] {
         root.level.id == "" ? [] : codec.encode([
             GameSaveSection { id: "campaign", tokens: campaign.save-state() },
             GameSaveSection { id: "objectives", tokens: codec.encode-objectives(tasks.snapshot()) },
@@ -208,7 +208,7 @@ export component GameRun inherits Rectangle {
         ])
     }
 
-    callback load-state(tokens: [string]) -> RunLoadResult => {
+    public function load-state(tokens: [string]) -> RunLoadResult {
         let ready = !root.busy;
         if ready {
             root.busy = true;
@@ -238,7 +238,7 @@ export component GameRun inherits Rectangle {
                         if !Model.is-empty(spawn) { anchor.load-state(spawn); }
                     }
                     root.release-rules();
-                    if root.result == RunLoadResult::Applied { root.restored(root.level, root.ticket); }
+                    if root.result == RunLoadResult::Applied { root.restored.emit(root.level, root.ticket); }
                 }
             }
             root.busy = false;

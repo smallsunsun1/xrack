@@ -64,8 +64,7 @@ export component ItemTextureDemo inherits Window {
     property <float> start-scale: 1;
     property <float> start-angle: 0;
 
-    callback toggle-power();
-    toggle-power => {
+    public function toggle-power() {
         root.active = !root.active;
         root.activations += 1;
     }
@@ -436,17 +435,17 @@ component ControllerTouchPanel inherits Rectangle {
     out property <int> clicks: 0;
     out property <point2d> last-position;
     out property <string> state: "等待触点";
-    callback contact-changed(kind: string);
+    signal contact-changed(kind: string);
     width <- 174px; height <- 102px;
     texture-source <- root.source-name; texture-only <- true; background <- #29415e;
     pad := TouchArea {
         width <- 174px; height <- 102px; multi-touch <- true; visible <- !root.toggles-mode && !root.controls-mode && !root.advanced-ranges;
         pointer-event(event) => {
             root.last-position = Point2D.new(event.x, event.y);
-            if event.kind == PointerEventKind.down { root.downs += 1; root.state = "触点已按下"; root.contact-changed("down"); }
-            if event.kind == PointerEventKind.move { root.state = "触点已移动"; root.contact-changed("move"); }
-            if event.kind == PointerEventKind.up { root.ups += 1; root.state = "触点已抬起"; root.contact-changed("up"); }
-            if event.kind == PointerEventKind.cancel { root.cancels += 1; root.state = "触点已取消"; root.contact-changed("cancel"); }
+            if event.kind == PointerEventKind.down { root.downs += 1; root.state = "触点已按下"; root.contact-changed.emit("down"); }
+            if event.kind == PointerEventKind.move { root.state = "触点已移动"; root.contact-changed.emit("move"); }
+            if event.kind == PointerEventKind.up { root.ups += 1; root.state = "触点已抬起"; root.contact-changed.emit("up"); }
+            if event.kind == PointerEventKind.cancel { root.cancels += 1; root.state = "触点已取消"; root.contact-changed.emit("cancel"); }
         }
         clicked => { root.clicks += 1; }
         for contact in self.touch-points : Rectangle {

@@ -66,33 +66,33 @@ export component PilotScenarios inherits Rectangle {
         morph-weights: RouteShape { left: 0, right: 0 },
     };
 
-    pure function city-depth-at(tick: int) -> float {
+    public pure function city-depth-at(tick: int) -> float {
         tick < root.city-stop-tick ? 5.0 - tick * 0.23
             : tick < root.city-green-tick ? -0.52 : -0.52 - (tick - root.city-green-tick) * 0.35
     }
 
-    pure function city-merge-at(tick: int) -> float {
+    public pure function city-merge-at(tick: int) -> float {
         let fraction = Math.clamp((tick - root.cut-in-tick) / 26.0, 0.0, 1.0);
         fraction * fraction * (3 - 2 * fraction)
     }
 
-    pure function block(id: string, center: Point3D, size: Vector3D, tint: color) -> DrivingObject {
+    public pure function block(id: string, center: Point3D, size: Vector3D, tint: color) -> DrivingObject {
         DrivingObject {
             id: id, mesh: @mesh-url("assets/block.glb"), color: tint,
             x: center.x, y: center.y, z: center.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z, ..root.unit
         }
     }
-    pure function vehicle(id: string, x: float, z: float, heading: float, tint: color) -> DrivingObject {
+    public pure function vehicle(id: string, x: float, z: float, heading: float, tint: color) -> DrivingObject {
         DrivingObject {
             id: id, mesh: @mesh-url("assets/vehicle.glb"), pickable: true, color: tint,
             x: x, z: z, yaw: heading, ..root.unit
         }
     }
-    pure function stripe(id: string, x: float, z: float) -> DrivingObject {
+    public pure function stripe(id: string, x: float, z: float) -> DrivingObject {
         root.block(id, Point3D.new(x, 0.035, z), Vector3D.new(0.39, 0.018, 3.5), #d8e4df)
     }
-    pure function bay(id: string, x: float, z: float) -> DrivingObject {
+    public pure function bay(id: string, x: float, z: float) -> DrivingObject {
         root.block(id, Point3D.new(x, 0.011, z), Vector3D.new(0.09, 0.02, 5.8), #d5e5df)
     }
 
@@ -108,8 +108,7 @@ export component PilotScenarios inherits Rectangle {
     private property <[TrafficPlacement]> south-placements: [];
     private property <instancetable3d> north-table;
     private property <instancetable3d> south-table;
-    callback configure-density(count: int);
-    configure-density(count) => {
+    public function configure-density(count: int) {
         root.north-placements = [];
         root.south-placements = [];
         let row-count = Math.floor((count + 15) / 16);
@@ -154,21 +153,21 @@ export component PilotScenarios inherits Rectangle {
     ]);
     out property <scenemodel3d> dense <- Scene3D.combine(root.dense-ground, root.dense-vehicles);
 
-    pure function park-progress(z: float) -> float {
+    public pure function park-progress(z: float) -> float {
         Math.clamp((z + 2.4) / 8.3, 0.0, 1.0)
     }
 
-    pure function park-x(z: float) -> float {
+    public pure function park-x(z: float) -> float {
         let t = root.park-progress(z);
         -2.0 + 2.0 * t * t * (3.0 - 2.0 * t)
     }
 
-    pure function park-heading(z: float) -> float {
+    public pure function park-heading(z: float) -> float {
         let t = root.park-progress(z);
         Math.atan2(12.0 * t * (1.0 - t), 8.3)
     }
 
-    pure function guide(id: string, z: float, lateral: float) -> DrivingObject {
+    public pure function guide(id: string, z: float, lateral: float) -> DrivingObject {
         let heading = root.park-heading(z);
         let marker = root.block(id, Point3D.new(root.park-x(z) + lateral * Math.cos(heading),
             0.018, z - lateral * Math.sin(heading)), Vector3D.new(0.09, 0.015, 0.85), #76a897);
@@ -194,7 +193,7 @@ export component PilotScenarios inherits Rectangle {
         root.block("signal-pole", Point3D.new(7.7, 2.2, -7), Vector3D.new(0.10, 4.4, 0.10), #294342),
         root.block("signal-head", Point3D.new(7.7, 4.1, -7.1), Vector3D.new(0.32, 0.60, 0.22), #182e30),
     ]);
-    pure function city-ego-lane-at(depth: float) -> [DrivingObject] {
+    public pure function city-ego-lane-at(depth: float) -> [DrivingObject] {
         [
             root.vehicle("city-ego", 0, depth, 0, #effff8),
             root.vehicle("city-lead", 0, depth - 8.5, 0, #83aba5),
@@ -224,7 +223,7 @@ export component PilotScenarios inherits Rectangle {
         z: -4.8, yaw: -90, ..root.unit
     };
 
-    pure function crossing-at(tick: int) -> [DrivingObject] {
+    public pure function crossing-at(tick: int) -> [DrivingObject] {
         let east = tick * 0.77;
         let west = tick * 0.69;
         [

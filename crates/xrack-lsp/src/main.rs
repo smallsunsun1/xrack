@@ -203,6 +203,47 @@ fn serve(
             continue;
         }
         if let Some(id) = message.get("id") {
+            if initialized
+                && !shutdown
+                && matches!(
+                    method,
+                    "xrack/jointMap"
+                        | "xrack/animationGraph"
+                        | "xrack/ikTimeline"
+                        | "xrack/curves"
+                        | "xrack/clipSequences"
+                        | "xrack/gameWorlds"
+                )
+            {
+                let result = (|| {
+                    let uri = uri?;
+                    let doc = documents.get(uri)?;
+                    if text_document["version"].as_i64()? != doc.version {
+                        return None;
+                    }
+                    let workspace = completion::Workspace::new(
+                        uri,
+                        documents
+                            .iter()
+                            .map(|(uri, doc)| (uri.as_str(), doc.text.as_ref())),
+                    )?;
+                    Some(if method == "xrack/gameWorlds" {
+                        workspace.game_worlds(&doc.text, doc.version)
+                    } else if method == "xrack/clipSequences" {
+                        workspace.clip_sequences(&doc.text, doc.version)
+                    } else if method == "xrack/curves" {
+                        workspace.curves(&doc.text, doc.version)
+                    } else if method == "xrack/ikTimeline" {
+                        workspace.ik_timelines(&doc.text, doc.version)
+                    } else if method == "xrack/animationGraph" {
+                        workspace.animation_graphs(&doc.text, doc.version)
+                    } else {
+                        workspace.joint_maps(&doc.text, doc.version)
+                    })
+                })();
+                respond(output, id, Ok(result.unwrap_or(Value::Null)))?;
+                continue;
+            }
             if initialized && !shutdown && method == "xrack/sceneObjectSource" {
                 let result = (|| {
                     let doc = documents.get(uri?)?;

@@ -25,9 +25,9 @@ export component WallChamber inherits Window {
     private property <bool> jump-queued: false;
     private property <int> jump-presses: 0;
 
-    callback reset() => {
+    public function reset() {
         Physics3D.clear(root.world);
-        let floor = Physics3D.add-box(root.world, Point3D.new(0, -0.12, 0), Vector3D.new(4.8, 0.24, 4), 0, 0.6, 0);
+        Physics3D.add-box(root.world, Point3D.new(0, -0.12, 0), Vector3D.new(4.8, 0.24, 4), 0, 0.6, 0);
         let left = Physics3D.add-kinematic-box(root.world, root.left-wall, root.wall-size, root.wall-rotation, 0.6, 0);
         let right = Physics3D.add-kinematic-box(root.world, root.right-wall, root.wall-size, root.wall-rotation, 0.6, 0);
         root.player = Physics3D.add-character(root.world, root.start, 0.24, 0.38);
@@ -38,13 +38,13 @@ export component WallChamber inherits Window {
         root.jump-queued = false;
         root.jump-presses = keys.action-press-count("jump");
     }
-    callback start-practice() => {
+    public function start-practice() {
         root.reset();
         root.practice = true;
         root.steer = -1;
         Physics3D.teleport-character(root.world, root.player, Point3D.new(-1.10 * root.normal.x, 0.86, -1.10 * root.normal.z));
     }
-    callback advance() => {
+    public function advance() {
         if root.player == 0 { root.reset(); }
         if !root.won {
             let axis = keys.action-axis("left", "right");

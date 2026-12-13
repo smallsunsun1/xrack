@@ -17,14 +17,14 @@ export component TriggerPatrol inherits Window {
     private property <bool> alpha-inside: false;
     private property <bool> beta-inside: false;
 
-    callback step() => { Physics3D.step(root.world); }
-    callback move-alpha(inside: bool) -> bool => {
+    public function step() { Physics3D.step(root.world); }
+    public function move-alpha(inside: bool) -> bool {
         let moved = Physics3D.reset-body(root.world, Physics3D.body-by-id(root.world, "alpha"),
             Point3D.new(inside ? 0 : -2.55, 0.50, -0.49), Vector3D.new(0, 0, 0));
         if moved { root.alpha-inside = inside; }
         moved
     }
-    callback move-beta(inside: bool) -> bool => {
+    public function move-beta(inside: bool) -> bool {
         let moved = Physics3D.reset-body(root.world, Physics3D.body-by-id(root.world, "beta"),
             Point3D.new(inside ? 0 : 2.55, 0.50, 0.49), Vector3D.new(0, 0, 0));
         if moved { root.beta-inside = inside; }

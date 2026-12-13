@@ -23,7 +23,7 @@ export component PhysicsEvents2DProbe inherits Window {
         gravity: Vector2D.new(0px, 0px);
         stepped => {
             root.ticks += 1;
-            root.step-observed();
+            root.step-observed.emit();
             let circle-changes = world.sensor-changes(root.circle-sensor);
             let box-changes = world.sensor-changes(root.box-sensor);
             let ignored-changes = world.sensor-changes(root.ignored-sensor);
@@ -38,7 +38,7 @@ export component PhysicsEvents2DProbe inherits Window {
         }
     }
 
-    callback setup() -> bool => {
+    public function setup() -> bool {
         root.mover = world.add-circle(Point2D.new(0px, 0px), 6px, 1, 0, 0);
         root.wall = world.add-box(Point2D.new(115px, 0px), Vector2D.new(10px, 36px), 0, 0, 0);
         root.circle-sensor = world.add-circle-sensor(Point2D.new(32px, 0px), 12px);
@@ -50,8 +50,8 @@ export component PhysicsEvents2DProbe inherits Window {
             && world.impulse(root.mover, Vector2D.new(120px, 0px))
     }
 
-    callback step-observed();
-    callback advance() -> bool => { world.step() }
-    callback remove-mover() -> bool => { world.remove(root.mover) }
-    callback remove-wall() -> bool => { world.remove(root.wall) }
+    signal step-observed();
+    public function advance() -> bool { world.step() }
+    public function remove-mover() -> bool { world.remove(root.mover) }
+    public function remove-wall() -> bool { world.remove(root.wall) }
 }

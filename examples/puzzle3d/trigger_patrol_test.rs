@@ -1,7 +1,7 @@
 use trigger_patrol_ui::TriggerPatrol;
 use xrack_interpreter::{Instance, Program};
 use xrack_layout::{FrameCache, Interaction, Size};
-use xrack_runtime::{Component, PhysicsWorld3D, Value};
+use xrack_runtime::{Component, Value};
 use xrack_testing::FixedText;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

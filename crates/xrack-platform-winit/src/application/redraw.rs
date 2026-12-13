@@ -376,6 +376,26 @@ impl<C: Component> Application<C> {
         let feedback = profile.map(|inspector| inspector.presentation_feedback());
         if let Some(frame) = frame {
             state.renderer.queue.present(frame);
+            // A successful launch is not enough for device automation. Acknowledge
+            // the first actual surface submission, never an offscreen render or a
+            // later reconfiguration of the same surface.
+            #[cfg(any(target_os = "android", all(target_os = "ios", target_abi = "sim")))]
+            if state.mobile_presented_frame.is_none() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| {
+                    #[cfg(target_os = "android")]
+                    android::application::first_frame_submitted(&state.android_app);
+                    #[cfg(target_os = "ios")]
+                    {
+                        let tmp = std::env::temp_dir();
+                        let pending = tmp.join(".xrack-await-frame");
+                        if pending.is_file() {
+                            let ready = tmp.join(format!(".xrack-frame-{}", std::process::id()));
+                            let _ = std::fs::rename(pending, ready);
+                        }
+                    }
+                });
+            }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             {
                 state.mobile_presented_frame =

@@ -8,7 +8,10 @@ import android.view.View
 import android.view.ViewTreeObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +22,8 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class XRackApplicationState {
     Active,
@@ -58,6 +63,7 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
 
     private var focused = activity.hasWindowFocus()
     private var closed = false
+    private val work = mutableSetOf<(XRackApplicationState?) -> Unit>()
     internal var onBackground: (() -> Unit)? = null
     internal var onActive: (() -> Unit)? = null
     internal var onStateChanged: ((XRackApplicationState) -> Unit)? = null
@@ -66,6 +72,46 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
 
     /** The current state and subsequent changes for the observed Activity. */
     val state: StateFlow<XRackApplicationState> = current.asStateFlow()
+
+    /**
+     * Run [block] on the main dispatcher on each activation. Losing focus
+     * cancels the current block. Its cleanup finishes before the next run.
+     * Closing this observer or cancelling the caller ends the registration.
+     */
+    suspend fun repeatWhileActive(block: suspend CoroutineScope.() -> Unit) {
+        withContext(Dispatchers.Main.immediate) {
+            if (closed) return@withContext
+            val activations = Channel<Long>(Channel.CONFLATED)
+            var generation = 0L
+            var running: Job? = null
+            // Cancel on the actual transition. A StateFlow collector alone can
+            // miss an inactive/active pair delivered before its next dispatch.
+            val changed: (XRackApplicationState?) -> Unit = { next ->
+                generation++
+                if (next == XRackApplicationState.Active) {
+                    activations.trySend(generation)
+                } else {
+                    running?.cancel()
+                    if (next == null) activations.close()
+                }
+            }
+            work.add(changed)
+            try {
+                changed(state.value)
+                for (activation in activations) {
+                    running?.join()
+                    if (activation != generation || closed) continue
+                    val task = launch(start = CoroutineStart.LAZY, block = block)
+                    running = task
+                    task.start()
+                }
+            } finally {
+                work.remove(changed)
+                running?.cancel()
+                activations.cancel()
+            }
+        }
+    }
 
     private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
         focused = hasFocus
@@ -127,7 +173,9 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
         if (closed) return
         val next = applicationState()
         if (current.value == next) return
+        val observers = work.toList()
         current.value = next
+        observers.forEach { if (it in work) it(next) }
         onStateChanged?.invoke(next)
         if (next == XRackApplicationState.Background) onBackground?.invoke()
         if (next == XRackApplicationState.Active) onActive?.invoke()
@@ -138,6 +186,8 @@ class XRackApplicationLifecycle(private val activity: Activity) : AutoCloseable 
         checkMainThread()
         if (closed) return
         closed = true
+        work.toList().forEach { it(null) }
+        work.clear()
         onBackground = null
         onActive = null
         onStateChanged = null

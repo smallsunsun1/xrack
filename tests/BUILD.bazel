@@ -1,5 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("//bazel:xrack.bzl", "xr_ui_library")
+load("//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
 
 rust_library(
     name = "gpu_readback",
@@ -430,6 +430,33 @@ rust_test(
         "//examples/tooltip:tooltip_ui",
         "//examples/tree:tree_ui",
         "//examples/tray:tray_ui",
+    ],
+)
+
+xr_ui_library(
+    name = "signals_ui",
+    src = "signals.xr",
+)
+
+xr_ui_library(
+    name = "signals_live",
+    src = "signals.xr",
+    live_reload = True,
+)
+
+rust_test(
+    name = "signals_test",
+    srcs = ["signals_test.rs"],
+    compile_data = ["signals.xr"],
+    data = ["signals.xr"],
+    edition = "2024",
+    deps = [
+        ":signals_live",
+        ":signals_ui",
+        "//crates/xrack-testing:xrack_testing",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
     ],
 )
 
@@ -1572,6 +1599,16 @@ rust_test(
     ],
 )
 
+xr_ui_test(
+    name = "declarative_mobile_aot_test",
+    src = "declarative_ui/tst_mobile.xr",
+    sources = [
+        "declarative_ui/mobile.xr",
+        "declarative_ui/test-case.xr",
+        "//crates/xrack:ui/test_case.xr",
+    ],
+)
+
 rust_test(
     name = "declarative_ui_cli_test",
     size = "small",
@@ -1579,6 +1616,8 @@ rust_test(
     data = [
         "declarative_ui/counter.xr",
         "declarative_ui/counter.xrtest",
+        "declarative_ui/mobile.xr",
+        "declarative_ui/tst_mobile.xr",
         "declarative_ui/test-case.xr",
         "declarative_ui/tst_counter.xr",
         "declarative_ui/clock.xr",

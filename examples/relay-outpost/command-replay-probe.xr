@@ -1,4 +1,4 @@
-import { GameCommand, GameCommandBatch, GameCommandCodec, GameCommandFrame, GameCommandReplay, GameCommandTape, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
+import { GameCommand, GameCommandBatch, GameCommandCodec, GameCommandReplay, GameCommandTape, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
 
 export component CommandReplayProbe inherits Window {
     in-out property <int> rate: 60;
@@ -39,40 +39,40 @@ export component CommandReplayProbe inherits Window {
         tick-capacity <- root.tick-cap;
     }
 
-    callback append-field() => { Model.append(root.fields, "last"); }
-    callback split-join(text: string, separator: string) -> string => {
+    public function append-field() { Model.append(root.fields, "last"); }
+    public function split-join(text: string, separator: string) -> string {
         Strings.join(Strings.split(text, separator), "·")
     }
 
-    callback submit-typed() => {
+    public function submit-typed() {
         tape.submit(GameCommand { name: "ready", value: GameCommandValue::None });
         tape.submit(GameCommand { name: "line\n%0A", value: GameCommandValue::Text("猫🙂 \r\n %25 \u0000 ") });
         tape.submit(GameCommand { name: "pixel", value: GameCommandValue::At2D(Point2D.new(12.125px, -0.375px)) });
         tape.submit(GameCommand { name: "world", value: GameCommandValue::At3D(Point3D.new(1.125, -2.0625, 0.03125)) });
     }
 
-    callback encode() -> string => { codec.encode(tape.snapshot()) }
-    callback decode(text: string) -> bool => {
+    public function encode() -> string { codec.encode(tape.snapshot()) }
+    public function decode(text: string) -> bool {
         let document = codec.decode(text);
         document.valid && tape.load(document.tape)
     }
-    callback record() => { tape.record(); }
-    callback submit(name: string, value: int) -> bool => {
+    public function record() { tape.record(); }
+    public function submit(name: string, value: int) -> bool {
         tape.submit(GameCommand { name: name, value: GameCommandValue::Index(value) })
     }
-    callback tick-once() -> bool => { tape.record-tick() }
-    callback save() => { root.saved = tape.snapshot(); }
-    callback restore() -> bool => { tape.load(root.saved) }
-    callback corrupt() => {
+    public function tick-once() -> bool { tape.record-tick() }
+    public function save() { root.saved = tape.snapshot(); }
+    public function restore() -> bool { tape.load(root.saved) }
+    public function corrupt() {
         let first = Model.at(root.saved.batches, 0, root.missing);
         root.scratch = first.commands;
         Model.clear(root.scratch);
         root.scratch = [];
     }
-    callback play() -> bool => { tape.play() }
-    callback pause() => { tape.pause(); }
-    callback branch() -> bool => { tape.branch() }
-    callback take(one: bool) => {
+    public function play() -> bool { tape.play() }
+    public function pause() { tape.pause(); }
+    public function branch() -> bool { tape.branch() }
+    public function take(one: bool) {
         let frame = one ? tape.step() : tape.next();
         root.available = frame.available;
         root.simulates = frame.simulate;

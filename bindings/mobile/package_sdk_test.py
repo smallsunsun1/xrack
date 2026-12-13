@@ -83,6 +83,10 @@ def host_aar(
             "XRackSdk",
             "XRackShareSheet",
             "XRackShareSheetReceiver",
+            "XRackStateStore",
+            "XRackStateWriter",
+            "XRackStateWriter$Completion",
+            "XRackStateWriteOutcome",
             "XRackSurfaceView",
             "XRackRowKey",
             "XRackReadOnlyRecordModel",
@@ -162,6 +166,7 @@ class SwiftPackageTests(TestCase):
                 "XRackOpenDocument.swift",
                 "XRackMotionSensors.swift",
                 "XRackPowerMonitor.swift",
+                "XRackStateWriter.swift",
             ):
                 entry = f"Sources/XRackMobile/{source}"
                 self.assertIn(entry, archive.namelist())
@@ -232,6 +237,18 @@ class AndroidPackageTests(TestCase):
                 self.assertEqual(
                     aar.read(f"jni/x86_64/{NATIVE_LIBRARY}"), intel.read_bytes()
                 )
+
+    def test_writer_needs_the_jni_completion_class(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, missing_class="XRackStateWriter$Completion")
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(
+                KeyError, r"XRackStateWriter\$Completion\.class"
+            ):
+                assemble_aar(host, [arm], root / "xrack.aar")
 
     def test_voice_playback_needs_the_audio_focus_bridge(self) -> None:
         with TemporaryDirectory() as directory:

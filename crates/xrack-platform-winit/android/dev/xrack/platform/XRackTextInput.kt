@@ -133,13 +133,14 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         val changed = token != newToken || epoch != newEpoch
         if (reopenKeyboard || token != newToken || !enabled) scrollDismissed = false
         if (!enabled) {
+            val hide = active && hasWindowFocus() && hasFocus()
             token = newToken
             epoch = newEpoch
             active = false
             BaseInputConnection.removeComposingSpans(value)
             // Clear eligibility to receive focus as well as the current focus.
             isFocusable = false
-            manager().hideSoftInputFromWindow(windowToken, 0)
+            if (hide) manager().hideSoftInputFromWindow(windowToken, 0)
             publishWindowInsets(rootWindowInsets)
             return
         }
@@ -201,7 +202,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (!active) return null
         info.inputType = inputType
-        info.imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        info.imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         if (sensitive) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         info.initialSelStart = Selection.getSelectionStart(value)
         info.initialSelEnd = Selection.getSelectionEnd(value)
@@ -225,7 +226,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         val end = selectionEnd().coerceAtLeast(0)
         val composeStart = BaseInputConnection.getComposingSpanStart(value)
         val composeEnd = BaseInputConnection.getComposingSpanEnd(value)
-        if (composeStart >= 0 && composeEnd >= composeStart && kind != 2) {
+        if (composeStart >= 0 && composeEnd >= composeStart && kind == 0) {
             val text = value.subSequence(0, composeStart).toString() + originalSelection +
                 value.subSequence(composeEnd, value.length)
             val preedit = value.subSequence(composeStart, composeEnd).toString()
@@ -249,7 +250,8 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         private val editorToken = token
         private var batches = 0
 
-        private fun valid() = active && generation == epoch && editorToken == token
+        private fun valid() = active && generation == epoch && editorToken == token &&
+            hasWindowFocus() && hasFocus()
 
         private fun changed(result: Boolean): Boolean {
             if (result) {
@@ -310,11 +312,13 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
 
         override fun performEditorAction(requested: Int): Boolean {
             if (!valid()) return false
+            val event = xrackEditorAction(requested, action) ?: return false
             if (composing()) {
                 super.finishComposingText()
                 publish(0)
             }
-            publish(2)
+            // The native edit protocol reserves 0 and 1 for committed and marked text.
+            publish(2 + event)
             return true
         }
 
@@ -341,7 +345,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
             }
             if (event.keyCode == KeyEvent.KEYCODE_ENTER) {
                 return if (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0) commitText("\n", 1)
-                    else performEditorAction(action)
+                    else performEditorAction(action and EditorInfo.IME_MASK_ACTION)
             }
             return codePoint != 0 && commitText(String(Character.toChars(codePoint)), 1)
         }

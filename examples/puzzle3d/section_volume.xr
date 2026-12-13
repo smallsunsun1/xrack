@@ -15,8 +15,7 @@ export component SectionVolumeDemo inherits Window {
         ClipPlane { point: Point3D.new(-0.2, 0, 0), normal: Vector3D.new(1, 0, 0) },
         ClipPlane { point: Point3D.new(0, 0.6, 0), normal: Vector3D.new(0, -1, 0) },
     ];
-    callback move-side(float);
-    move-side(x) => {
+    public function move-side(x: float) {
         Model.set(root.cuts, 0, ClipPlane { point: Point3D.new(x, 0, 0), normal: Vector3D.new(1, 0, 0) });
     }
 

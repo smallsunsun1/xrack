@@ -4,8 +4,6 @@ use game_health_probe_ui::GameHealthProbe;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Length, Point2D, Point3D, Value};
 
-mod checkpoint_storage;
-
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn interpreted(
@@ -156,7 +154,23 @@ fn health_applies_damage_once_per_hit_and_restores_only_living_targets() -> Test
         "examples/beacon-relay/game-health-probe.xr",
         "GameHealthProbe",
     )?;
+    let hits = std::rc::Rc::new(std::cell::Cell::new(0));
+    let host_hits = hits.clone();
+    let _subscription =
+        aot.damage_recorded()
+            .connect_weak(std::rc::Rc::downgrade(&host_hits), |count, report| {
+                assert!(!report.source.is_empty());
+                count.set(count.get() + 1);
+            });
+    let interpreted_hits = std::rc::Rc::new(std::cell::Cell::new(0));
+    let tracked = interpreted_hits.clone();
+    let _interpreted_subscription = instance.connect("damage-recorded", move |args| {
+        assert!(matches!(args, [Value::Record(_)]));
+        tracked.set(tracked.get() + 1);
+    })?;
     let check_health = |native: &GameHealthProbe, hull, shield, protection, events| -> TestResult {
+        assert_eq!(hits.get(), events);
+        assert_eq!(interpreted_hits.get(), events);
         assert_eq!(
             (
                 native.get_health(),

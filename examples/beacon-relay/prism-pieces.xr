@@ -10,7 +10,7 @@ export component PrismPiece inherits SceneView3D {
     out property <int> taps;
     private property <PieceMaterial> glow: PieceMaterial { unlit: true };
 
-    callback tap() -> int => {
+    public function tap() -> int {
         root.taps += 1;
         root.taps
     }
@@ -48,7 +48,7 @@ export component PrismTile inherits Rectangle {
     in property <bool> marked;
     in property <color> tint;
     out property <int> taps;
-    callback picked(handle: GameSpawnHandle, taps: int);
+    signal picked(handle: GameSpawnHandle, taps: int);
 
     x <- root.entity.center.x - 36px;
     y <- root.entity.center.y - 33px;
@@ -70,7 +70,7 @@ export component PrismTile inherits Rectangle {
         pointer-event(event) => {
             if event.kind == PointerEventKind.up && event.inside {
                 root.taps += 1;
-                root.picked(GameSpawnHandle { slot: root.entity.slot, ticket: root.entity.ticket }, root.taps);
+                root.picked.emit(GameSpawnHandle { slot: root.entity.slot, ticket: root.entity.ticket }, root.taps);
             }
         }
     }

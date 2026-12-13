@@ -1,4 +1,4 @@
-import { AttackAction, AttackContact, AttackHitbox, AttackMarkerTrack, AttackSpec, AttackSweep2D, AttackSweep3D,
+import { AttackAction, AttackHitbox, AttackMarkerTrack, AttackSpec, AttackSweep2D, AttackSweep3D,
     AttackSweepResult, AttackSweepShape2D, AttackSweepShape3D, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
 import { DamageMode } from "../../crates/xrack/ui/health.xr";
 
@@ -30,35 +30,35 @@ export component AttackProbe inherits Window {
         }
     }
 
-    callback begin(windup: float, active: float, recovery: float, friendly-fire: bool) -> int => {
+    public function begin(windup: float, active: float, recovery: float, friendly-fire: bool) -> int {
         attack.begin(AttackSpec {
             attacker: "blade", team: "blue", friendly-fire: friendly-fire, damage: 3,
             damage-mode: DamageMode::BypassShield, windup: windup, active-time: active, recovery: recovery,
         })
     }
 
-    callback advance(seconds: float) => { attack.advance(seconds); }
-    callback cancel(ticket: int) -> bool => { attack.cancel(ticket) }
-    callback begin-marked(clip: string, open: string, close: string) -> int => {
+    public function advance(seconds: float) { attack.advance(seconds); }
+    public function cancel(ticket: int) -> bool { attack.cancel(ticket) }
+    public function begin-marked(clip: string, open: string, close: string) -> int {
         attack.begin-marked(AttackAction {
             attacker: "blade", team: "blue", friendly-fire: false, damage: 3, damage-mode: DamageMode::BypassShield,
         }, AttackMarkerTrack { clip: clip, open-marker: open, close-marker: close })
     }
-    callback marker(ticket: int, clip: string, name: string, position: float) -> string => {
+    public function marker(ticket: int, clip: string, name: string, position: float) -> string {
         match attack.animation-marker(ticket, clip, name, position) {
             Ignored => "ignored", Opened => "opened", Closed => "closed",
         }
     }
-    callback finish(ticket: int, clip: string) -> bool => { attack.animation-finished(ticket, clip) }
+    public function finish(ticket: int, clip: string) -> bool { attack.animation-finished(ticket, clip) }
 
-    callback submit(ticket: int, id: string, team: string) -> string => {
+    public function submit(ticket: int, id: string, team: string) -> string {
         match attack.contact(ticket, AttackTarget { id: id, team: team }) {
             Accepted => "accepted", Stale => "stale", Closed => "closed", Invalid => "invalid",
             SelfHit => "self", Friendly => "friendly", Duplicate => "duplicate",
         }
     }
 
-    callback submit-sweep(ticket: int, blocker: int, after: bool) -> int => {
+    public function submit-sweep(ticket: int, blocker: int, after: bool) -> int {
         let bodies: [int] = after ? [15] : [11, 12, 13, 14];
         attack.contact-sweep(ticket, AttackSweepResult { bodies: bodies, blocker: blocker, fraction: blocker > 0 ? 0.5 : 1 }, root.hitboxes)
     }
@@ -89,7 +89,7 @@ export component AttackSweepProbe inherits Window {
         shape: AttackSweepShape2D::Box(Vector2D.new(80px, 20px)); angle <- root.angle;
     }
 
-    callback prepare() => {
+    public function prepare() {
         if root.near == 0 {
             let size = Vector3D.new(0.08, 1, 1);
             root.near = Physics3D.add-box-trigger(root.world, Point3D.new(1, 0, 0), size, root.rotation);
@@ -100,7 +100,7 @@ export component AttackSweepProbe inherits Window {
         }
     }
 
-    callback cast(start: float, finish: float) => {
+    public function cast(start: float, finish: float) {
         root.prepare();
         let result = sweep.cast(Point3D.new(start, 0, 0), Point3D.new(finish, 0, 0));
         root.contacts = "";
@@ -111,7 +111,7 @@ export component AttackSweepProbe inherits Window {
         root.fraction = result.fraction;
     }
 
-    callback cast-box(angle: float) -> bool => {
+    public function cast-box(angle: float) -> bool {
         root.prepare();
         root.angle = angle;
         let result = box-sweep.cast(Point2D.new(0px, 85px), Point2D.new(150px, 85px));

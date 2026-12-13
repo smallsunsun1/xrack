@@ -22,6 +22,6 @@ bazel test --config=ios-sim //examples/mobile-permissions:ios_permissions_ui_tes
   --@rules_apple//apple/build_settings:ios_simulator_version=27.2
 ```
 
-The iOS regression covers microphone grants and denials, repeated requests, and refreshing authorization after returning from Settings. The app declares permissions in its own Android manifest and iOS Info.plist. `//examples/mobile-permissions:parity_test` compares callbacks, status labels, and disabled state in AOT and the interpreter.
+The iOS regression checks the system's usage explanation, microphone grants and denials, repeated requests, and status refresh after changing the switch in Settings. On runtimes where Settings opens at its root, the test uses Privacy & Security → Microphone and identifies the app by bundle ID. [Shared permission declarations](capabilities.bzl) generate the platform metadata. `//examples/mobile-permissions:parity_test` compares callbacks, status labels and disabled states across Rust AOT and the interpreter.
 
 With Xcode 27.2, use the iOS 27.2 runtime for the XCTest. On the iOS 18.2 runtime, closing the system dialog has triggered an XCTest logging callback crash. Launch the sample directly to check authorization on the older runtime.

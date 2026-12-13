@@ -39,7 +39,7 @@ export component JumpLab inherits Window {
         JumpMarker { height: 1.50, tone: #c1a6ed },
     ];
 
-    callback reset(drop: bool) => {
+    public function reset(drop: bool) {
         if root.pilot == 0 {
             Physics3D.add-box(root.world, Point3D.new(0, -0.08, 0), Vector3D.new(3.6, 0.16, 1.35), 0, 0.5, 0);
             root.pilot = Physics3D.add-character(root.world, Point3D.new(0, 0.225, 0), 0.22, 0);
@@ -61,7 +61,7 @@ export component JumpLab inherits Window {
         root.running = root.pilot > 0;
     }
 
-    callback start(short: bool, buffered: bool) => {
+    public function start(short: bool, buffered: bool) {
         root.extra-jumps = 0;
         root.reset(buffered);
         root.trial = buffered ? "Buffered tap" : short ? "Short hop" : "Full jump";
@@ -69,7 +69,7 @@ export component JumpLab inherits Window {
         root.release-pending = short || buffered;
     }
 
-    callback start-double() => {
+    public function start-double() {
         root.extra-jumps = 1;
         root.reset(false);
         root.trial = "Double jump";
@@ -77,7 +77,7 @@ export component JumpLab inherits Window {
         root.second-jump-in = 0.32;
     }
 
-    callback sync-air-jumps() => {
+    public function sync-air-jumps() {
         let count = Math.max(0, root.extra-jumps);
         if root.configured-extra-jumps != count
             && Physics3D.set-character-air-jumps(root.world, root.pilot, count, 3.8) {
@@ -85,7 +85,7 @@ export component JumpLab inherits Window {
         }
     }
 
-    callback advance(press: bool, release: bool) => {
+    public function advance(press: bool, release: bool) {
         if root.running && !root.settled {
             root.sync-air-jumps();
             avatar.step-input(1.0 / 60, 0, 0, press, release);
@@ -197,8 +197,8 @@ export component AuthoredAirJumpProbe inherits Window {
     out property <int> launches <- pilot.air-jump-count;
     private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
 
-    callback jump() -> bool => { Physics3D.jump-character(root.world, pilot.body-handle, 4.7) }
-    callback advance() => { Physics3D.step(root.world); }
+    public function jump() -> bool { Physics3D.jump-character(root.world, pilot.body-handle, 4.7) }
+    public function advance() { Physics3D.step(root.world); }
 
     SceneView3D {
         width: 320px; height: 240px;

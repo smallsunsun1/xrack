@@ -48,10 +48,10 @@ export component HarborSignal inherits Window {
         }
     }
 
-    callback approach() => {
+    public function approach() {
         if !talk.active { talk.start(root.powered ? "thanks" : "hello"); }
     }
-    callback pickup() => {
+    public function pickup() {
         if root.cell-on-bench && pack.add("cell", 1) == InventoryResult::Applied { root.cell-on-bench = false; }
     }
 

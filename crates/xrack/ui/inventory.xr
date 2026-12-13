@@ -17,11 +17,11 @@ component InventoryPlanner inherits Rectangle {
 
     visible: false;
 
-    pure function item(id: string) -> InventoryItem {
+    private pure function item(id: string) -> InventoryItem {
         Model.at(root.catalog, Model.index-of(root.catalog, "id", id), root.missing-item)
     }
 
-    callback adjust(entry: InventoryStack, removing: bool, unique: bool) => {
+    private function adjust(entry: InventoryStack, removing: bool, unique: bool) {
         let rule = root.item(entry.id);
         let row = Model.index-of(root.staging, "id", entry.id);
         let current = Model.at(root.staging, row, root.empty-stack);
@@ -40,8 +40,8 @@ component InventoryPlanner inherits Rectangle {
         }
     }
 
-    callback draft(before: [InventoryStack], costs: [InventoryStack], rewards: [InventoryStack],
-        tools: [InventoryStack], unique: bool) -> InventoryDraft => {
+    public function draft(before: [InventoryStack], costs: [InventoryStack], rewards: [InventoryStack],
+        tools: [InventoryStack], unique: bool) -> InventoryDraft {
         root.staging = [];
         root.slots = 0;
         root.result = InventoryResult::Applied;
@@ -89,7 +89,7 @@ component InventoryPlanner inherits Rectangle {
         draft
     }
 
-    callback copy(stacks: [InventoryStack]) -> [InventoryStack] => {
+    public function copy(stacks: [InventoryStack]) -> [InventoryStack] {
         root.staging = [];
         for stack in stacks { Model.append(root.staging, stack); }
         let snapshot = root.staging;
@@ -111,54 +111,54 @@ export component GameInventory inherits Rectangle {
 
     planner := InventoryPlanner { catalog <- root.catalog; capacity <- root.capacity; }
 
-    callback changed();
+    signal changed();
 
-    pure function quantity(id: string) -> int {
+    public pure function quantity(id: string) -> int {
         let index = Model.index-of(root.contents.stacks, "id", id);
         let stack = Model.at(root.contents.stacks, index, root.empty-stack);
         stack.count
     }
 
-    callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
+    public function exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult {
         root.exchange-with-tools(costs, rewards, [])
     }
 
-    callback can-exchange-with-tools(costs: [InventoryStack], rewards: [InventoryStack],
-        tools: [InventoryStack]) -> InventoryResult => {
+    public function can-exchange-with-tools(costs: [InventoryStack], rewards: [InventoryStack],
+        tools: [InventoryStack]) -> InventoryResult {
         let next = planner.draft(root.contents.stacks, costs, rewards, tools, false);
         next.result
     }
 
-    callback exchange-with-tools(costs: [InventoryStack], rewards: [InventoryStack],
-        tools: [InventoryStack]) -> InventoryResult => {
+    public function exchange-with-tools(costs: [InventoryStack], rewards: [InventoryStack],
+        tools: [InventoryStack]) -> InventoryResult {
         let next = planner.draft(root.contents.stacks, costs, rewards, tools, false);
         if next.result == InventoryResult::Applied && (Model.count(costs) > 0 || Model.count(rewards) > 0) {
             root.contents = next.contents;
-            root.changed();
+            root.changed.emit();
         }
         next.result
     }
 
-    callback add(id: string, count: int) -> InventoryResult => {
+    public function add(id: string, count: int) -> InventoryResult {
         root.exchange([], [InventoryStack { id: id, count: count }])
     }
 
-    callback take(id: string, count: int) -> InventoryResult => {
+    public function take(id: string, count: int) -> InventoryResult {
         root.exchange([InventoryStack { id: id, count: count }], [])
     }
 
-    callback snapshot() -> [InventoryStack] => { planner.copy(root.contents.stacks) }
+    public function snapshot() -> [InventoryStack] { planner.copy(root.contents.stacks) }
 
-    callback can-restore(stacks: [InventoryStack]) -> InventoryResult => {
+    public function can-restore(stacks: [InventoryStack]) -> InventoryResult {
         let next = planner.draft([], [], stacks, [], true);
         next.result
     }
 
-    callback restore(stacks: [InventoryStack]) -> InventoryResult => {
+    public function restore(stacks: [InventoryStack]) -> InventoryResult {
         let next = planner.draft([], [], stacks, [], true);
         if next.result == InventoryResult::Applied {
             root.contents = next.contents;
-            root.changed();
+            root.changed.emit();
         }
         next.result
     }

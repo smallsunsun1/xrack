@@ -51,14 +51,14 @@ export component AudioConsole inherits Window {
         step(delta, elapsed, tick) => { root.advance-mix(delta); }
     }
 
-    callback start-room() => { ambience.play(); }
-    callback stop-room() => { ambience.stop(); }
-    callback play-effect() => { effects.play(); }
-    callback start-radio() => { radio.play(); }
-    callback start-priority() => { priority.play(); }
-    callback stop-radio() => { radio.stop(); }
-    callback stop-priority() => { priority.stop(); }
-    callback advance-mix(seconds: float) => { mix.advance(seconds); }
+    public function start-room() { ambience.play(); }
+    public function stop-room() { ambience.stop(); }
+    public function play-effect() { effects.play(); }
+    public function start-radio() { radio.play(); }
+    public function start-priority() { priority.play(); }
+    public function stop-radio() { radio.stop(); }
+    public function stop-priority() { priority.stop(); }
+    public function advance-mix(seconds: float) { mix.advance(seconds); }
 
     Text {
         x: 20px; y: 13px; width: 450px; height: 34px;

@@ -1,23 +1,58 @@
 use super::*;
 
 impl Interaction {
+    /// End a drag, retaining its last offset until the next prepared frame.
+    /// A rejected commit and a user cancellation both return to the current page.
     #[doc(hidden)]
     pub fn finish_system_back(&mut self, commit: bool) -> bool {
-        self.system_back_commit = None;
         let Some(motion) = self.system_back.take() else {
             return false;
         };
-        if commit {
-            self.system_back_commit = Some((motion.path, motion.revision, motion.displacement));
-        }
+        self.system_back_release = Some(SystemBackRelease {
+            path: motion.path,
+            revision: motion.revision,
+            displacement: motion.displacement,
+            preview: motion.lease.0.clone(),
+            commit,
+        });
         true
+    }
+
+    /// A stale target or a suspended window must never replay an old gesture.
+    #[doc(hidden)]
+    pub fn discard_system_back(&mut self) -> bool {
+        self.system_back_release = None;
+        self.system_back.take().is_some()
+    }
+
+    pub(super) fn back_target_matches(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        target: &[usize],
+        expected: u64,
+        preview: &SwipePreviewHandle,
+    ) -> bool {
+        scene
+            .interactive_at_path(target)
+            .and_then(Node::swipe_preview_handle)
+            .as_ref()
+            == Some(preview)
+            && !self.menu_open()
+            && !self.choice_open()
+            && !self
+                .overlay_layers(layout)
+                .any(|path| self.allows_popup(layout, path))
+            && matches!(self.window_stack_back(scene, layout),
+                WindowStackBack::Pop(ControlInput {ref path, action: ControlAction::StackBack { revision } })
+                if path == target && revision == expected)
     }
 
     /// Move only the stack's painted contents while the system holds a Back gesture.
     #[doc(hidden)]
     pub fn follow_system_back(&mut self, scene: &Node, path: &[usize], displacement: f32) -> bool {
         if !displacement.is_finite() || displacement == 0.0 || self.reduce_motion() {
-            return self.finish_system_back(false);
+            return self.discard_system_back();
         }
         let Some((stack, handle)) = scene.interactive_at_path(path).and_then(|node| {
             node.stack
@@ -25,7 +60,7 @@ impl Interaction {
                 .filter(|s| s.can_go_back())
                 .zip(node.swipe_preview_handle())
         }) else {
-            return self.finish_system_back(false);
+            return self.discard_system_back();
         };
         let revision = stack.revision();
         if let Some(motion) = self.system_back.as_mut()
@@ -37,7 +72,7 @@ impl Interaction {
             motion.displacement = displacement;
             return changed;
         }
-        self.finish_system_back(false);
+        self.discard_system_back();
         handle.request_back(revision);
         self.system_back = Some(SystemBackMotion {
             path: path.to_vec(),
@@ -49,11 +84,25 @@ impl Interaction {
     }
 
     pub(crate) fn system_back_release(&self, path: &[usize], old: &Node) -> Option<f32> {
-        let (stack, revision, displacement) = self.system_back_commit.as_ref()?;
-        (stack == path
-            && old.stack.as_ref()?.revision() == *revision
+        let release = self.system_back_release.as_ref()?;
+        (release.commit
+            && release.path == path
+            && old.stack.as_ref()?.revision() == release.revision
+            && old.swipe_preview_handle()? == release.preview
             && old.swipe_preview.as_ref()?.page.is_some())
-        .then_some(*displacement)
+        .then_some(release.displacement)
+    }
+
+    pub(crate) fn system_back_return(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+    ) -> Option<(&[usize], f32)> {
+        let release = self.system_back_release.as_ref()?;
+        let path = &release.path;
+        (!self.reduce_motion()
+            && self.back_target_matches(scene, layout, path, release.revision, &release.preview))
+        .then_some((path, release.displacement))
     }
 
     #[doc(hidden)]

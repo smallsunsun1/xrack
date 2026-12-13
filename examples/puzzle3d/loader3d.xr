@@ -9,8 +9,7 @@ struct DepotCapture { name: string, background: color, enabled: bool, models: De
 export component SceneDepot inherits Rectangle {
     in property <float> offset: 0;
     in-out property <float> shift: 0;
-    callback apply-shift(float) -> float;
-    apply-shift(value) => { root.shift = value; root.shift }
+    public function apply-shift(value: float) -> float { root.shift = value; root.shift }
     in property <bool> prepare: false;
     background: #ff00ff;
     width: 320px;
@@ -49,10 +48,8 @@ export component Loader3DDemo inherits Window {
     out property <float> remembered-shift <- chunk.get(root.remembered, "shift", -1.0);
     out property <float> shift-result: -1.0;
     out property <bool> wrote: false;
-    callback remember();
-    remember => { root.remembered = chunk.item("SceneDepot"); }
-    callback adjust(float);
-    adjust(value) => {
+    public function remember() { root.remembered = chunk.item("SceneDepot"); }
+    public function adjust(value: float) {
         root.wrote = chunk.set(root.remembered, "shift", value);
         root.shift-result = chunk.call(root.remembered, "apply-shift", -1.0, value);
     }

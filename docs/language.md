@@ -258,6 +258,76 @@ A window session delivers `mounted` when it first commits an instance, `activate
 
 A `function` or `public function` has a fixed implementation. A parent can call it, and Rust can use the generated `invoke_*` method. Use `private function` for internal helpers. A `callback` accepts an implementation from a parent or the host. Existing synchronous callback bodies, aliases, and registered handlers keep their execution order. Use `public pure function` for a fixed calculation. The existing `pure function` shorthand retains its callback compatibility.
 
+### Typed signals and Rust slots
+
+Use a signal when independent listeners should receive every occurrence of an event. A callback gives one implementation responsibility for a request, including any return value. A signal has no return value. Use a property binding for current state and `changed` to compare values at frame commits. Two emissions before a commit still deliver two events.
+
+```xr
+export component Health inherits Object {
+    out property <int> hp: 10;
+    signal damaged(amount: int);
+    signal defeated();
+
+    public function hit(amount: int) {
+        if amount <= 0 || root.hp == 0 { return; }
+        let loss = Math.min(root.hp, amount);
+        root.hp -= loss;
+        root.damaged.emit(loss);
+        if root.hp == 0 { root.defeated.emit(); }
+    }
+}
+
+export component Battle inherits Window {
+    out property <int> hits;
+    out property <int> damage;
+    signal hit-recorded(amount: int);
+
+    player := Health {
+        damaged(amount) => { root.hits += 1; }
+    }
+    on player.damaged(amount) => {
+        root.damage += amount;
+        root.hit-recorded.emit(amount);
+    }
+
+    attack := Button {
+        text <- "Hit " + player.hp;
+        clicked => { player.hit(2); }
+    }
+}
+```
+
+Only the declaring component can call `root.name.emit(...)`. The compiler checks argument types and arity. Emission is an effect and is forbidden in bindings and pure functions. A signal cannot be aliased through `<->`. To expose a child's event, declare a signal on the parent and explicitly forward it as in `Battle`.
+
+Use `on root.name(...)` for local slots. Use `on id.name(...)` at component scope for a named, statically addressed component. Inside a repeated instance use the inline handler so that the slot belongs to that instance. Handlers have independent local variables. Returning from one handler leaves the others active.
+
+Delivery is synchronous on the UI thread. The emitter's own handlers run first, followed by instance handlers in source order and then Rust slots in connection order. Commit the state before emitting. A newly added connection starts with the next emission. Disconnecting a listener that has not yet run skips it. Nested delivery to another signal is allowed. Recursive delivery to the same signal is rejected and logged. Schedule intentional follow-up work in the next game tick.
+
+```rust
+use std::{cell::Cell, rc::Rc};
+
+struct Statistics(Cell<i64>);
+impl Statistics {
+    fn record(&self, loss: &i64) {
+        self.0.set(self.0.get() + *loss);
+    }
+}
+
+let mut health = Health::new();
+let stats = Rc::new(Statistics(Cell::new(0)));
+let connection = health.damaged().connect_weak(
+    Rc::downgrade(&stats), Statistics::record,
+);
+let _finish = health.defeated().connect_once(|()| println!("Game over"));
+health.invoke_hit(2);
+assert_eq!(stats.0.get(), 2);
+connection.disconnect();
+```
+
+The generated accessor returns a subscribe-only `SignalReceiver<T>`. A slot receives `&()` for zero parameters, `&T` for one and a borrowed tuple in declaration order for several. Keep the returned `Connection` alive. Dropping it or calling `disconnect()` removes the slot. Use `connect` for an ordinary closure, `connect_once` for one event, `connect_weak` for a method on an `Rc` owner and `connect_component(other.as_weak(), ...)` for an XRack component. Avoid capturing the sender strongly in its own slots. Worker threads can use `WeakComponent::upgrade_in_event_loop` to call a public method on the owning thread.
+
+Rust code can create its own `Signal<T>`, share a receiver with `receiver()` and call `emit(&event)`. Recursive emission returns `SignalError::Reentrant`. The interpreter exposes `instance.connect("damaged", |args| { ... })` with checked `Value` arguments. Connections on a `ReloadableInstance` follow compatible replacements. Changes to the event signature or a nested payload schema require rebuilding the host.
+
 ## Container components and shared state
 
 The component can be inserted by specifying `@children` the location where the square element is to be called. When omitting the tag, the square element is added to the root of the component. Each component has at most one mark, which must be in the static element level. The inserted element is configured according to the actual container and the attribute reference and callback still uses the role area of the caller.

@@ -28,8 +28,7 @@ export component PhysicsMaterialsDemo inherits Window {
     out property <vector3d> amber-speed <- Physics3D.velocity(root.world, root.amber);
     out property <float> peak: 0;
 
-    callback reset(mode: int);
-    reset(mode) => {
+    public function reset(mode: int) {
         Physics3D.clear(root.world);
         root.mode = mode;
         root.running = false;
@@ -50,21 +49,18 @@ export component PhysicsMaterialsDemo inherits Window {
         }
     }
 
-    callback push(force: float);
-    push(force) => {
+    public function push(force: float) {
         if root.amber == 0 || root.mode != 0 { root.reset(0); }
         Physics3D.set-continuous-load(root.world, root.amber, Vector3D.new(force, 0, 0), root.zero);
         Physics3D.set-continuous-load(root.world, root.teal, Vector3D.new(force, 0, 0), root.zero);
         root.ticks = 0;
     }
-    callback change-grip();
-    change-grip() => {
+    public function change-grip() {
         if root.amber == 0 || root.mode != 0 { root.reset(0); }
         root.low-grip = !root.low-grip;
         Physics3D.set-material(root.world, root.amber, root.low-grip ? 0.12 : 1.2, 0.12, 0);
     }
-    callback advance();
-    advance() => {
+    public function advance() {
         if Physics3D.step(root.world) {
             root.ticks += 1;
             if root.mode == 1 && root.amber-speed.y > 0 {
@@ -75,7 +71,7 @@ export component PhysicsMaterialsDemo inherits Window {
     }
     clock := Timer { interval <- 16; repeat <- true; running <- root.running; triggered => { root.advance(); } }
 
-    pure function part(id: string, mesh: string, position: point3d, size: vector3d, tint: color) -> MaterialActor {
+    public pure function part(id: string, mesh: string, position: point3d, size: vector3d, tint: color) -> MaterialActor {
         MaterialActor {
             id: id, mesh: mesh, x: position.x, y: position.y, z: position.z,
             scale-x: size.x, scale-y: size.y, scale-z: size.z, yaw: 0, pitch: 0, roll: 0, color: tint,

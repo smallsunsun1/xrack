@@ -34,9 +34,9 @@ export component SceneMeasureDemo inherits Window {
     out property <float> last-angle <- measure.last-angle;
     out property <point3d> last-point <- measure.last-point;
     out property <int> edits: 0;
-    callback project-point(world: point3d) -> projectedpoint3d => { view.project(world) }
-    callback sample-at(point: point2d) -> hit3d => { view.hit(point) }
-    callback add-point(world: point3d) -> bool => { measure.add-point(world) }
+    public function project-point(world: point3d) -> projectedpoint3d { view.project(world) }
+    public function sample-at(point: point2d) -> hit3d { view.hit(point) }
+    public function add-point(world: point3d) -> bool { measure.add-point(world) }
 
     objects := Loader3D {
         MeasureWorld { center-visible <- root.center-visible; center-moved <- root.center-moved; }

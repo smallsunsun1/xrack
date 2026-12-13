@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
 TEMPLATE = Path(__file__).resolve().with_name("templates")
+TEMPLATES = ("counter", "profile", "permissions", "media")
 PATCHES = (
     "llvm_mobile_platforms.patch",
     "bindgen_apple_sdk.patch",
@@ -56,21 +58,70 @@ class App:
             raise ValueError(f"Expected a PNG or SVG icon file at {self.icon}")
 
 
-def initialize(destination: Path, *, media: bool = False, app: App = App()) -> None:
+def initialize(
+    destination: Path,
+    *,
+    template: str = "counter",
+    media: bool = False,
+    app: App = App(),
+    compiler: Path | None = None,
+    audio_bindings: Path | None = None,
+    mlir_bindings: Path | None = None,
+) -> None:
+    if media:
+        if template != "counter":
+            raise ValueError("Choose a single application template.")
+        template = "media"
+    if template not in TEMPLATES:
+        raise ValueError(f"Unknown mobile template: {template}")
+    if compiler is not None and (
+        not compiler.is_file() or not os.access(compiler, os.X_OK)
+    ):
+        raise ValueError(f"Expected an executable xrackc at {compiler}")
+    if audio_bindings is not None and not audio_bindings.is_file():
+        raise ValueError("Missing Bazel-generated audio bindings")
+    if mlir_bindings is not None and not mlir_bindings.is_file():
+        raise ValueError("Missing Bazel-generated MLIR bindings")
     app.validate()
     destination.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(TEMPLATE / ".gitignore.in", destination / ".gitignore")
+    if compiler is not None or audio_bindings is not None or mlir_bindings is not None:
+        local = destination / ".xrack-tools"
+        local.mkdir()
+        if compiler is not None:
+            shutil.copy(compiler, local / "xrackc")
+        if mlir_bindings is not None:
+            shutil.copyfile(mlir_bindings, local / "c_bindings.rs")
+            shutil.copyfile(SOURCE / "mlir/c_api.h", local / "c_api.h")
+            shutil.copyfile(SOURCE / "mlir/BUILD.bazel", local / "mlir-build.txt")
+            llvm = [
+                line
+                for line in (SOURCE / "MODULE.bazel").read_text().splitlines()
+                if line.startswith("llvm.version(")
+            ]
+            (local / "llvm-version.txt").write_text("\n".join(llvm))
+        if audio_bindings is not None:
+            shutil.copyfile(audio_bindings, local / "audio_bindings.rs")
+            shutil.copyfile(
+                SOURCE / "crates/xrack-media/audio_device.h", local / "audio_device.h"
+            )
     build = (TEMPLATE / "BUILD.bazel.in").read_text(encoding="utf-8")
     bazelrc = (TEMPLATE / ".bazelrc.in").read_text(encoding="utf-8")
     icon = "app-icon" + app.icon.suffix.lower()
     shutil.copyfile(app.icon, destination / icon)
     title = json.dumps(app.name, ensure_ascii=False)
+    stem = "main" if template == "counter" else template
     media_options = ""
-    if media:
-        media_options = (
-            '    android_permissions = ["android.permission.INTERNET"],\n'
-            '    compile_data = ["sample.mp4"],\n'
-        )
+    capabilities = destination / "capabilities.bzl"
+    if template == "permissions":
+        sample = SOURCE / "examples/mobile-permissions"
+        shutil.copyfile(sample / "capabilities.bzl", capabilities)
+        shutil.copyfile(sample / "app.rs", destination / "main.rs")
+        ui = (sample / "permissions.xr").read_text(encoding="utf-8")
+        ui = ui.replace('"XRack Permissions"', title, 1)
+    elif template == "media":
+        capabilities.write_text('CAPABILITIES = {"internet": True}\n', encoding="utf-8")
+        media_options = '    compile_data = ["sample.mp4"],\n'
         bazelrc += "\nbuild --config=mobile-media\n"
         shutil.copyfile(TEMPLATE / "media_main.rs.in", destination / "main.rs")
         ui = (SOURCE / "examples/video/mobile.xr").read_text(encoding="utf-8")
@@ -79,9 +130,15 @@ def initialize(destination: Path, *, media: bool = False, app: App = App()) -> N
             SOURCE / "crates/xrack-media/tests/sync.mp4", destination / "sample.mp4"
         )
     else:
-        shutil.copyfile(TEMPLATE / "main.rs.in", destination / "main.rs")
-        ui = (TEMPLATE / "main.xr.in").read_text(encoding="utf-8")
+        capabilities.write_text(
+            "# Shared by the AOT and Live UI packages. Add only the services the app uses.\n"
+            "CAPABILITIES = {}\n",
+            encoding="utf-8",
+        )
+        shutil.copyfile(TEMPLATE / f"{stem}.rs.in", destination / "main.rs")
+        ui = (TEMPLATE / f"{stem}.xr.in").read_text(encoding="utf-8")
         ui = ui.replace("@APP_NAME@", title)
+    shutil.copyfile(TEMPLATE / f"{stem}.xrtest.in", destination / "main.xrtest")
     (destination / "main.xr").write_text(ui, encoding="utf-8")
     fields = {
         "@APP_ID@": json.dumps(app.app_id),
@@ -99,6 +156,11 @@ def initialize(destination: Path, *, media: bool = False, app: App = App()) -> N
         encoding="utf-8",
     )
     (destination / ".bazelrc").write_text(bazelrc, encoding="utf-8")
+    editor = destination / ".vscode"
+    editor.mkdir()
+    (editor / "tasks.json").write_text(
+        json.dumps(editor_tasks(), indent=2) + "\n", encoding="utf-8"
+    )
     module = (TEMPLATE / "MODULE.bazel.in").read_text(encoding="utf-8")
     (destination / "MODULE.bazel").write_text(
         module.replace("@XRACK_SOURCE@", json.dumps(str(SOURCE), ensure_ascii=False)),
@@ -133,9 +195,75 @@ def initialize(destination: Path, *, media: bool = False, app: App = App()) -> N
         shutil.copyfile(path, bazel / path.name)
 
 
+def editor_tasks() -> dict[str, object]:
+    tasks: list[dict[str, object]] = []
+    inputs: list[dict[str, str]] = []
+    for platform, hint in [
+        ("Android", "ADB serial"),
+        ("iOS", "Simulator UDID or name"),
+    ]:
+        target = platform.lower()
+        selector = target + "Device"
+        inputs.append(
+            {
+                "id": selector,
+                "type": "promptString",
+                "description": f"{hint} (leave empty for automatic selection)",
+                "default": "",
+            }
+        )
+        for action in ("List devices", "Run", "Watch", "Live UI"):
+            flags = (
+                ["--list"]
+                if action == "List devices"
+                else ["--device=${input:" + selector + "}"]
+            )
+            watching = action in ("Watch", "Live UI")
+            if watching:
+                flags.append("--live" if action == "Live UI" else "--watch")
+            matcher: dict[str, object] = {
+                "owner": "xrack-" + target,
+                "source": "xrackc",
+                "fileLocation": ["relative", "${workspaceFolder}"],
+                "pattern": {
+                    "regexp": r"^(.+\.xr):(\d+):(\d+): (.+)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "message": 4,
+                },
+            }
+            if watching:
+                matcher["background"] = {
+                    "activeOnStart": True,
+                    "beginsPattern": r"^Building //",
+                    "endsPattern": r"^Watching for changes\.",
+                }
+            tasks.append(
+                {
+                    "label": f"XRack {platform}: {action}",
+                    "type": "process",
+                    "command": "bazel",
+                    "args": ["run", "//:" + target, "--", *flags],
+                    "options": {"cwd": "${workspaceFolder}"},
+                    "problemMatcher": [] if action == "List devices" else [matcher],
+                    "isBackground": watching,
+                    "presentation": {"panel": "dedicated", "clear": True},
+                }
+            )
+    return {"version": "2.0.0", "tasks": tasks, "inputs": inputs}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audio-bindings", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--mlir-bindings", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("directory", type=Path, help="path to a new project directory")
+    parser.add_argument(
+        "--compiler",
+        type=Path,
+        help="copy a matching host xrackc into the project's ignored tools directory",
+    )
     parser.add_argument("--name", default=App.name, help="app display name")
     parser.add_argument(
         "--app-id", default=App.app_id, help="Android application ID and iOS bundle ID"
@@ -150,14 +278,37 @@ def main() -> None:
     parser.add_argument(
         "--icon-background", default=App.icon_background, help="solid #RRGGBB color"
     )
-    parser.add_argument(
-        "--media", action="store_true", help="start with the mobile MediaPlayer example"
+    templates = parser.add_mutually_exclusive_group()
+    templates.add_argument(
+        "--template",
+        choices=TEMPLATES,
+        default="counter",
+        help="start with a counter, an editable profile, a permission request flow or a video player",
+    )
+    templates.add_argument(
+        "--media",
+        dest="template",
+        action="store_const",
+        const="media",
+        help="alias for --template media",
     )
     options = vars(parser.parse_args())
-    destination = options.pop("directory").expanduser().resolve()
-    media = options.pop("media")
+    base = Path(os.environ.get("BUILD_WORKING_DIRECTORY", "."))
+    destination = (base / options.pop("directory").expanduser()).resolve()
+    options["icon"] = base / options["icon"].expanduser()
+    compiler = options.pop("compiler")
+    audio_bindings = options.pop("audio_bindings")
+    mlir_bindings = options.pop("mlir_bindings")
+    template = options.pop("template")
     try:
-        initialize(destination, media=media, app=App(**options))
+        initialize(
+            destination,
+            template=template,
+            app=App(**options),
+            compiler=compiler,
+            audio_bindings=audio_bindings,
+            mlir_bindings=mlir_bindings,
+        )
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     print(destination)

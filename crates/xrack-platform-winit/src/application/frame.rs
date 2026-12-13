@@ -19,6 +19,7 @@ impl<C: Component> Application<C> {
         let Some(state) = &self.state else {
             return false;
         };
+        #[cfg(not(target_os = "android"))]
         let viewport = state.viewport();
         #[cfg(target_os = "ios")]
         let (geometry, occlusion) = state.ios_content_geometry();
@@ -340,7 +341,6 @@ impl<C: Component> Application<C> {
         self.system_appearance.set_reduce_motion(reduced);
         self.input.set_reduce_motion(reduced);
         if reduced {
-            self.input.finish_system_back(false);
             self.transition = SceneTransition::default();
             self.animation_wake = None;
             self.stack_transitions = StackTransitions::default();

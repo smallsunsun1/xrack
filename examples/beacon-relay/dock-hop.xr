@@ -32,7 +32,7 @@ export component DockHop inherits Window {
          1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
     ];
 
-    callback reset(drop: bool) => {
+    public function reset(drop: bool) {
         root.started = true;
         root.horizontal = 0;
         root.pressed = false;
@@ -43,15 +43,15 @@ export component DockHop inherits Window {
         root.message = drop ? "Falling toward the ferry" : "Run off the ferry, then jump to the landing dock.";
     }
 
-    callback run-right() => { root.horizontal = 1; }
-    callback jump() => { root.pressed = true; }
-    callback drop-through() -> bool => {
+    public function run-right() { root.horizontal = 1; }
+    public function jump() { root.pressed = true; }
+    public function drop-through() -> bool {
         let accepted = actor.drop-through();
         if accepted { root.pressed = false; root.message = "Dropping through"; }
         accepted
     }
 
-    callback advance(dt: float) => {
+    public function advance(dt: float) {
         if root.started && dt > 0 && Math.is-finite(dt) {
             if root.ferry-motion {
                 root.phase += dt;

@@ -1,0 +1,597 @@
+import { GameSpawnPool, GameSpawnPose, GameSpawnHandle, GameSpawnRequest, GameSpawnSlot,
+    GameSpawnSnapshot, GameSpawnSnapshotRow } from "../../crates/xrack/ui/spawn_pool.xr";
+import { GameSpawnBodies, GameSpawnBodyMotion, GameSpawnBodyProfile, SpawnBodyShape }
+    from "../../crates/xrack/ui/spawn_bodies.xr";
+import { GameSpawnSaveCodec, GameSpawnSave, GameSpawnMotionSection } from "../../crates/xrack/ui/spawn_save.xr";
+
+struct YardLight { unlit: bool }
+
+component ArmSegment inherits Rectangle {
+    in property <point2d> start;
+    in property <color> tint;
+    background <- root.tint;
+    in property <point2d> finish;
+    private property <float> dx <- (root.finish.x - root.start.x) / 1px;
+    private property <float> dy <- (root.finish.y - root.start.y) / 1px;
+    x <- 124px + root.start.x; y <- 119px + root.start.y;
+    width <- Math.hypot(root.dx, root.dy) * 1px; height: 6px;
+    transform <- Transform2D.around(Transform2D.rotation(Math.to-degrees(Math.atan2(root.dy, root.dx))), Point2D.new(0px, 3px));
+}
+
+// A position on the map is in pixels. A position in the dock is in metres.
+// Rotating a spatial link automatically moves everything mounted below it.
+export component OrbitYard inherits Window {
+    title: "XRack · Orbit Yard";
+    width: 984px; height: 558px; background: #0b1220;
+
+    out property <bool> ready <- pool.active-count == 4;
+    out property <int> links <- pool.link-count;
+    out property <int> ticks <- pool.tick;
+    out property <int> delivered;
+    out property <int> sector;
+    out property <bool> bent;
+    out property <bool> complete <- root.delivered == 3;
+    out property <bool> moving <- root.action != 0;
+    out property <bool> carrying <- root.anchor.ticket > 0;
+    out property <int> tip-x <- Math.round(root.tip.position.x / 1.5);
+    out property <int> tip-z <- Math.round(root.tip.position.z / 1.5);
+    out property <bool> aligned <- root.ready && root.physics-ready && !root.complete && !root.moving
+        && root.tip-x == root.target.x && root.tip-z == root.target.z;
+    out property <[GameSpawnSlot]> entities <- pool.slots;
+    private property <GameSpawnSlot> base <- pool.get(pool.handle-at(0));
+    private property <GameSpawnSlot> elbow <- pool.get(pool.handle-at(1));
+    private property <GameSpawnSlot> tip <- pool.get(pool.handle-at(2));
+    private property <GameSpawnSlot> cargo <- pool.get(pool.handle-at(3));
+    private property <GameSpawnHandle> anchor <- pool.parent-of(pool.handle-at(3));
+    private property <GameSpawnSnapshot> empty;
+    private property <int> action;
+    private property <int> seed;
+    private property <point3d> pickup <- root.pickup-at(root.delivered);
+    private property <point3d> destination <- root.destination-at(root.delivered);
+    private property <point3d> target <- root.carrying ? root.destination : root.pickup;
+    private property <YardLight> glow: YardLight { unlit: true };
+
+    pool := GameSpawnPool {}
+    archive := GameSpawnSaveCodec {}
+
+    // The two physical representations share tickets but use independent
+    // worlds. Only the spatial world integrates vertical motion.
+    out property <physicsworld3d> space: Physics3D.new(Vector3D.new(0,-8,0), 1.0 / 30);
+    out property <physicsworld3d> map-world: Physics3D.new(Vector3D.new(0,0,0), 1.0 / 30);
+    out property <int> cargo-body <- dynamics.body(pool.handle-at(3));
+    out property <int> map-body <- plan.body(pool.handle-at(3));
+    out property <bool> falling <- root.action == 4 && !root.carrying;
+    out property <bool> physics-ready;
+    in-out property <bool> show-physics;
+    private property <vector3d> velocity <- Physics3D.velocity(root.space, root.cargo-body);
+    out property <float> speed-y <- root.velocity.y;
+    out property <bool> controlled <- Physics3D.is-kinematic(root.space, root.cargo-body);
+    out property <float> height-m <- root.cargo.position.y;
+    // Keep the last completed drop sample while paused or reading a save.
+    // The next step always replaces both flags before delivery is considered.
+    out property <bool> pad-contact;
+    out property <bool> map-contact;
+    private property <int> pad;
+    private property <int> map-pad;
+    private property <GameSpawnBodyMotion> missing-motion;
+    private property <GameSpawnSnapshotRow> missing-row;
+
+    dynamics := GameSpawnBodies {
+        world <- root.space;
+        group: "dock";
+        slots <- pool.slots;
+        kinematic-for(part) => { part.slot != 3 || !root.falling }
+        profile-for(part) => { root.collider(part, false) }
+    }
+    plan := GameSpawnBodies {
+        world <- root.map-world;
+        group: "map";
+        planar: true;
+        pixels-per-unit: 32px;
+        slots <- pool.slots;
+        kinematic-for(part) => { part.slot != 3 || !root.falling }
+        profile-for(part) => { root.collider(part, true) }
+    }
+
+    private pure function collider(part: GameSpawnSlot, planar: bool) -> GameSpawnBodyProfile {
+        let load = part.kind == "cargo";
+        let crate-size = planar ? Vector3D.new(0.68,0.68,0.12) : Vector3D.new(0.86,0.58,0.86);
+        let joint-size = planar ? Vector3D.new(0.45,0.45,0.45) : Vector3D.new(0.55,0.55,0.55);
+        GameSpawnBodyProfile {
+            shape: load ? SpawnBodyShape::Box : SpawnBodyShape::Sphere,
+            size: load ? crate-size : joint-size, mass: 1, friction: 0.5, restitution: 0,
+            collision-layer: load ? 2 : 1, collision-mask: load ? 4 : 0,
+        }
+    }
+
+    private function sync-yard() -> bool {
+        if root.pad > 0 { Physics3D.remove(root.space, root.pad); }
+        if root.map-pad > 0 { Physics3D.remove(root.map-world, root.map-pad); }
+        root.pad-contact = false;
+        root.map-contact = false;
+        let d = root.destination;
+        let zero = Vector3D.new(0,0,0);
+        root.pad = Physics3D.add-box-trigger(root.space,
+            Point3D.new(d.x * 1.5,0.10,d.z * 1.5), Vector3D.new(1.2,0.2,1.2), zero);
+        root.map-pad = Physics3D.add-box-trigger(root.map-world,
+            Point3D.new(d.x * 1.5,d.z * 1.5,0), Vector3D.new(1,1,0.2), zero);
+        root.physics-ready = Physics3D.set-collision-filter(root.space,root.pad,2,0)
+            && Physics3D.set-collision-filter(root.map-world,root.map-pad,2,0)
+            && dynamics.sync-rig() && plan.sync-rig();
+        root.physics-ready
+    }
+
+    private function physics-step() -> bool {
+        if !dynamics.drive() || !plan.drive() || !Physics3D.step(root.space) || !Physics3D.step(root.map-world) {
+            return false;
+        }
+        if root.falling {
+            root.pad-contact = Physics3D.trigger-overlaps(root.space, root.pad, root.cargo-body);
+            root.map-contact = Physics3D.trigger-overlaps(root.map-world, root.map-pad, root.map-body);
+            let pos = Physics3D.position(root.space,root.cargo-body);
+            let xy = Physics3D.position(root.map-world,root.map-body);
+            return pool.move(pool.handle-at(3),GameSpawnPose {
+                center: Point2D.new(xy.x * 32px,xy.y * 32px), position: pos,
+                orientation: Physics3D.orientation(root.space,root.cargo-body),
+            });
+        }
+        true
+    }
+
+    // Release after one stationary step. This removes the residual tangential
+    // velocity of the preceding arm turn without overwriting solver velocities.
+    private function drop-step(frame: int) -> bool {
+        if frame == 2 && !pool.detach(pool.handle-at(3)) { return false; }
+        root.physics-step()
+    }
+
+    private pure function pickup-at(n: int) -> point3d {
+        n == 0 ? Point3D.new(1,0,-1) : n == 1 ? Point3D.new(-2,0,0) : Point3D.new(0,0,-2)
+    }
+    private pure function destination-at(n: int) -> point3d {
+        n == 0 ? Point3D.new(-1,0,1) : n == 1 ? Point3D.new(1,0,1) : Point3D.new(-1,0,-1)
+    }
+
+    private pure function pose(x: float, y: float, z: float, yaw: float) -> GameSpawnPose {
+        GameSpawnPose {
+            center: Point2D.new(x * 32px, z * 32px),
+            position: Point3D.new(x, y, z),
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), yaw),
+        }
+    }
+    private pure function segment(angle: float, turn: float, height: float) -> GameSpawnPose {
+        let theta = Math.to-radians(angle);
+        GameSpawnPose {
+            center: Point2D.new(Math.cos(theta) * 48px, -1 * Math.sin(theta) * 48px),
+            ..root.pose(1.5, height, 0, turn)
+        }
+    }
+    private pure function floor-pose(at: point3d) -> GameSpawnPose {
+        root.pose(at.x * 1.5, 0.32, at.z * 1.5, 0)
+    }
+    private pure function load-pose(progress: float, yaw: float) -> GameSpawnPose {
+        let floor = Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), -yaw);
+        GameSpawnPose { orientation: Quaternion3D.slerp(floor, Quaternion3D.identity(), progress),
+            ..root.pose(0, -1.08 + progress * 0.54, 0, 0) }
+    }
+    private pure function ease(t: float) -> float { t * t * (3 - 2 * t) }
+
+    private function spawn(kind: string, pose: GameSpawnPose) -> GameSpawnHandle {
+        pool.spawn(GameSpawnRequest { kind: kind, pose: pose, lifetime: 0 })
+    }
+    public function reset() {
+        pool.restore(root.empty);
+        root.action = 0;
+        root.sector = 0;
+        root.bent = false;
+        root.delivered = 0;
+        pool.reserve(4);
+        let base = root.spawn("pivot", root.pose(0, 1.6, 0, 0));
+        let arm = root.spawn("elbow", root.pose(0, 0, 0, 0));
+        let tip = root.spawn("gripper", root.pose(0, 0, 0, 0));
+        pool.attach(arm, base, root.segment(0, 0, 0));
+        pool.attach(tip, arm, root.segment(0, 0, -0.2));
+        root.spawn("cargo", root.floor-pose(root.pickup-at(0)));
+        root.sync-yard();
+        root.seed = 0;
+        clock.restart();
+    }
+
+    public function turn(backwards: bool) {
+        if root.ready && root.physics-ready && !root.moving && !root.complete { root.action = backwards ? 5 : 1; }
+    }
+    public function fold() {
+        if root.ready && root.physics-ready && !root.moving && !root.complete { root.action = 2; }
+    }
+    public function grip() {
+        if !root.aligned { return; }
+        if root.carrying { root.action = 4; }
+        else if pool.reparent(pool.handle-at(3), pool.handle-at(2)) {
+            // Keep the world position, then align the payload with the wrist.
+            pool.move-local(pool.handle-at(3), root.load-pose(0, (root.sector + (root.bent ? 1 : 0)) * 90));
+            root.action = 3;
+        }
+    }
+
+    private function steer(yaw: float, bend: float) {
+        pool.move(pool.handle-at(0), root.pose(0, 1.6, 0, yaw));
+        pool.move-local(pool.handle-at(1), root.segment(yaw, bend, 0));
+        pool.move-local(pool.handle-at(2), root.segment(yaw + bend, 0, -0.2));
+    }
+
+    private function advance() {
+        if !root.ready { root.reset(); return; }
+        if !root.moving { return; }
+        let frame = root.ticks % 12 + 1;
+        let t = root.ease(frame / 12.0);
+        let turn = root.action;
+        let direction = turn == 5 ? -1 : 1;
+        if turn == 1 || turn == 5 {
+            root.steer((root.sector + t * direction) * 90, root.bent ? 90 : 0);
+        } else if turn == 2 {
+            root.steer(root.sector * 90, (root.bent ? 1 - t : t) * 90);
+        } else if turn == 3 {
+            pool.move-local(pool.handle-at(3), root.load-pose(t, (root.sector + (root.bent ? 1 : 0)) * 90));
+        }
+        let applied = turn == 4 ? root.drop-step(frame) : root.physics-step();
+        if !applied { root.physics-ready = false; return; }
+        pool.advance(1);
+        if frame == 12 {
+            // A stopped GameClock restarts from initial-tick on the next command.
+            root.seed = root.ticks;
+            if turn == 1 || turn == 5 { root.sector = (root.sector + direction + 4) % 4; }
+            if turn == 2 { root.bent = !root.bent; }
+            if turn == 4 {
+                if !root.pad-contact || !root.map-contact { root.physics-ready = false; return; }
+                pool.release(pool.handle-at(3));
+                root.delivered += 1;
+                root.action = 0;
+                root.spawn("cargo", root.floor-pose(root.complete ? root.destination : root.pickup));
+                root.sync-yard();
+            }
+            root.action = 0;
+        }
+    }
+    clock := GameClock {
+        initial-tick <- root.seed;
+        steps-per-second: 30;
+        running <- !root.ready || root.physics-ready && root.moving;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    public function export-save() -> [string] {
+        if !root.physics-ready { return []; }
+        let mut worlds: [GameSpawnMotionSection] = [];
+        if root.falling {
+            Model.append(worlds, GameSpawnMotionSection { id: "drop", bodies: dynamics.capture() });
+            Model.append(worlds, GameSpawnMotionSection { id: "map", bodies: plan.capture() });
+        }
+        let body = archive.encode("orbit-yard", pool.snapshot(), -1, worlds);
+        let mut tokens: [string] = ["yard/2", "" + root.delivered, "" + root.sector,
+            root.bent ? "1" : "0", "" + root.action, root.show-physics ? "debug" : "normal",
+            root.map-contact ? "hit" : "clear", root.pad-contact ? "hit" : "clear"];
+        for part in body { Model.append(tokens, part); }
+        root.ready && !Model.is-empty(body) ? tokens : []
+    }
+
+    private pure function same(a: GameSpawnPose, b: GameSpawnPose) -> bool {
+        let dot = a.orientation.x * b.orientation.x + a.orientation.y * b.orientation.y
+            + a.orientation.z * b.orientation.z + a.orientation.w * b.orientation.w;
+        Math.abs(Math.abs(dot) - 1) < 0.00000001 && Math.abs(a.position.x - b.position.x) < 0.0000001
+            && Math.abs(a.position.y - b.position.y) < 0.0000001 && Math.abs(a.position.z - b.position.z) < 0.0000001
+            && Math.abs((a.center.x - b.center.x) / 1px) < 0.00001 && Math.abs((a.center.y - b.center.y) / 1px) < 0.00001
+    }
+
+    private pure function valid-flight(saved: GameSpawnSave, flight: bool, pad: bool) -> bool {
+        if !flight { return Model.is-empty(saved.worlds); }
+        let section = archive.world(saved, "drop");
+        let map-section = archive.world(saved, "map");
+        if Model.count(saved.worlds) != 2 || Model.count(section.bodies) != 1 || Model.count(map-section.bodies) != 1 {
+            return false;
+        }
+        let body = Model.at(section.bodies, 0, root.missing-motion);
+        let flat = Model.at(map-section.bodies, 0, root.missing-motion);
+        let row = Model.at(saved.pool.rows, 3, root.missing-row);
+        let seconds = (saved.pool.tick % 12 - 1) / 30.0;
+        // A 0.58 m box touches the 0.20 m sensor at a center height of 0.49 m.
+        // The contact sample can trail the pose by a step near the boundary.
+        if pad && row.pose.position.y > 0.491 || !pad && row.pose.position.y < 0.48 { return false; }
+        let v = body.motion.velocity;
+        let zero = Vector3D.new(0,0,0);
+        root.same(row.pose,GameSpawnPose {
+            position: body.motion.position, orientation: body.motion.orientation,
+            center: Point2D.new(flat.motion.position.x * 32px, flat.motion.position.y * 32px)
+        }) && body.slot == 3 && body.kind == "cargo" && flat.slot == 3 && flat.kind == "cargo"
+            && flat.motion.position.z == 0 && flat.motion.velocity == zero && flat.motion.angular-velocity == zero
+            && Math.abs(flat.motion.orientation.w - 1) < 0.000001
+            && v.x == 0 && v.z == 0 && Math.abs(v.y + 8 * seconds) < 0.00001 && body.motion.angular-velocity == zero
+            && Math.abs(row.pose.position.y - (0.86 - 4 * seconds * seconds)) < 0.06
+    }
+
+    private pure function valid-rig(saved: GameSpawnSnapshot, n: int, sector: int, bent: bool, action: int, legacy: bool) -> bool {
+        if Model.count(saved.rows) != 4 || Model.count(saved.parents) != 4
+            || !Model.is-empty(saved.free) || !Model.is-empty(saved.queued)
+            || saved.tick > 9223372036854775790 || action == 0 && saved.tick % 12 != 0 { return false; }
+        let owner = Model.at(saved.parents, 3, -2);
+        let flight = !legacy && action == 4 && saved.tick % 12 >= 2;
+        if owner != -1 && owner != 2 || (action == 3 || action == 4 && !flight) && owner != 2 || flight && owner != -1
+            || n == 3 && (owner != -1 || action != 0) { return false; }
+        let t = root.ease((saved.tick % 12) / 12.0);
+        let yaw = (sector + (action == 1 ? t : action == 5 ? -t : 0)) * 90;
+        let bend = (action == 2 ? (bent ? 1 - t : t) : bent ? 1.0 : 0.0) * 90;
+        let crate-row = Model.at(saved.rows, 3, root.missing-row);
+        let pad = root.destination-at(n);
+        let payload = flight ? root.pose(pad.x * 1.5, crate-row.pose.position.y, pad.z * 1.5, yaw + bend)
+            : owner == 2 ? root.load-pose(action == 3 ? t : legacy && action == 4 ? 1 - t : 1, yaw + bend)
+            : root.floor-pose(n == 3 ? root.destination-at(n) : root.pickup-at(n));
+        if action == 3 || action == 4 || n == 3 {
+            let point = action == 3 ? root.pickup-at(n) : root.destination-at(n);
+            let angle = Math.to-radians(sector * 90);
+            let second = angle + (bent ? Math.pi / 2 : 0);
+            if Math.round(Math.cos(angle) + Math.cos(second)) != point.x
+                || Math.round(-1 * Math.sin(angle) - Math.sin(second)) != point.z { return false; }
+        }
+        for row[index] in saved.rows {
+            if row.deadline != 0 || row.kind != Model.at(["pivot","elbow","gripper","cargo"], index, "")
+                || Model.at(saved.parents, index, -2) != Model.at([-1,0,1,owner],index,-2) { return false; }
+            let expected = index == 0 ? root.pose(0,1.6,0,yaw) : index == 1 ? root.segment(yaw,bend,0)
+                : index == 2 ? root.segment(yaw+bend,0,-0.2) : payload;
+            if !root.same(row.pose, expected) { return false; }
+        }
+        true
+    }
+
+    public function import-save(tokens: [string]) -> bool {
+        let n = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        let sector = Strings.to-int(Model.at(tokens, 2, ""), -1);
+        let bend = Model.at(tokens, 3, "");
+        let action = Strings.to-int(Model.at(tokens, 4, ""), -1);
+        let version = Model.at(tokens, 0, "");
+        let legacy = version == "yard/1";
+        if !legacy && version != "yard/2" || n < 0 || n > 3 || sector < 0 || sector > 3
+            || (bend != "0" && bend != "1") || action < 0 || action > 5 { return false; }
+        let mode = legacy ? "normal" : Model.at(tokens,5,"");
+        let map = legacy ? "clear" : Model.at(tokens,6,"");
+        let pad = legacy ? "clear" : Model.at(tokens,7,"");
+        if mode != "normal" && mode != "debug" || map != "hit" && map != "clear"
+            || pad != "hit" && pad != "clear" { return false; }
+        let mut body: [string] = [];
+        for part[index] in tokens { if index >= (legacy ? 5 : 8) { Model.append(body, part); } }
+        let saved = archive.decode("orbit-yard", body);
+        let flight = !legacy && action == 4 && saved.pool.tick % 12 >= 2;
+        if (map == "hit") != flight || pad == "hit" && !flight { return false; }
+        if !saved.valid || saved.selected-slot != -1 || !root.valid-flight(saved,flight,pad == "hit")
+            || !root.valid-rig(saved.pool, n, sector, bend == "1", action, legacy) || !pool.restore(saved.pool) { return false; }
+        root.show-physics = mode == "debug";
+        root.delivered = n;
+        root.sector = sector;
+        root.bent = bend == "1";
+        root.action = action;
+        if legacy && action == 4 {
+            pool.move-local(pool.handle-at(3),root.load-pose(1,0));
+        }
+        if !root.sync-yard() { return false; }
+        if flight {
+            let drop = archive.world(saved,"drop");
+            let top = archive.world(saved,"map");
+            if !dynamics.restore(drop.bodies) || !plan.restore(top.bodies) { return false; }
+            root.pad-contact = pad == "hit";
+            root.map-contact = true;
+        } else if legacy && action == 4 {
+            for index in saved.pool.tick % 12 {
+                if !root.drop-step(index + 1) { return false; }
+            }
+        }
+        root.seed = saved.pool.tick;
+        clock.restart();
+        true
+    }
+
+    // Both input surfaces resolve joints in the same XZ plane.
+    private function tap-joint(x: float, z: float) {
+        if root.moving || !root.ready || root.complete { return; }
+        if Math.hypot(x, z) <= 0.58 { root.turn(false); }
+        else if Math.hypot(x - root.elbow.position.x, z - root.elbow.position.z) <= 0.58 { root.fold(); }
+        else if Math.hypot(x - root.tip.position.x, z - root.tip.position.z) <= 0.68 { root.grip(); }
+    }
+
+    private property <color> mint: #54efd0;
+    private property <color> amber: #ffbd57;
+    private property <color> accent <- root.complete || root.aligned || root.carrying ? root.mint : root.amber;
+    private property <string> status <- root.ready && !root.physics-ready ? "Reset required" : root.complete ? "Dock cleared" : root.action == 3 ? "Lifting cargo"
+        : root.falling ? "Free fall" : root.action == 4 ? "Releasing" : root.moving ? "Aligning arm"
+        : root.aligned ? root.carrying ? "Ready to drop" : "Ready to lift"
+        : root.carrying ? "Find the pad" : "Find the crate";
+    private property <string> hint <- root.ready && !root.physics-ready ? "Press Restart to reset the rig."
+        : root.falling && root.pad-contact ? "Pad contact confirmed."
+        : root.falling ? Strings.format("Height {:.2} m   ·   {:.2} m/s", root.height-m, root.speed-y)
+        : root.complete ? "All three deliveries are complete."
+        : root.aligned ? (root.carrying ? "Press Deliver to release the crate." : "Press Pick up to lock the gripper.")
+        : root.carrying ? "Line up with the mint landing pad." : "Move the blue hook over the crate.";
+
+    Rectangle { x: 25px; y: 21px; width: 26px; height: 26px; border-radius: 13px;
+        border-width: 4px; border-color: #4ebcfb; }
+    Rectangle { x: 39px; y: 18px; width: 13px; height: 13px; border-radius: 7px; background: #ffc461; }
+    Text { x: 66px; y: 13px; text: "Orbit Yard"; font-size: 31px; font-weight: 760; color: #eff7ff; }
+    Text { x: 248px; y: 25px; text: "Turn the crane, pick up the crate and deliver it to the pad.";
+        color: #9fb4ce; font-size: 15px; }
+    for index in 3: Rectangle {
+        x <- 850px + 39px * index; y: 30px; width: 33px; height: 8px; border-radius: 4px;
+        background <- root.delivered > index ? root.mint : root.delivered == index ? root.amber : #334462;
+    }
+    Text { x: 717px; y: 22px; width: 120px; horizontal-alignment: right;
+        text <- Strings.format("CARGO   {} / 3",root.delivered); font-size: 14px; font-weight: 680; color: #daebfa; }
+
+    dock := SceneView3D {
+        physics-world <- root.space;
+        physics-debug <- root.show-physics;
+        x: 20px; y: 70px; width: 644px; height: 402px;
+        scene-background: #101c32; camera: "eye"; ambient-intensity: 0.78; scene-tone-map: none; multisampling: true;
+        eye := Camera3D { position: Point3D.new(3.5, 12.8, 9.4); look-at-point: Point3D.new(0, 0, 0); orthographic-height: 8.65; }
+        Light3D { kind: "directional"; intensity: 1.72;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.36,-0.85,-0.42)); }
+        Light3D { kind: "directional"; intensity: 0.54;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.55,-0.52,0.66)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.40,0);
+            scale: Vector3D.new(7.82,0.46,7.82); color: #0a1323; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.205,0);
+            scale: Vector3D.new(7.84,0.04,7.84); color: #527da7; material <- root.glow; }
+        for tile in 25 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((tile % 5 - 2) * 1.5,-0.09,(tile / 5 - 2) * 1.5);
+            scale: Vector3D.new(1.473,0.18,1.473); color <- tile % 2 == 0 ? #2a405b : #293c55;
+        }
+        for edge in 4 : Node3D {
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0), edge * 90);
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,0,3.82);
+                scale: Vector3D.new(7.8,0.14,0.14); color: #405a75; }
+            for mark in 5 : Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.42,0.04,0.085);
+                position <- Point3D.new((mark - 2) * 1.5,0.085,3.82); color: #769bc1; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(-3.7,0.10,3.7);
+                scale: Vector3D.new(0.42,0.42,0.42); color: #122439; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(-3.7,0.33,3.7);
+                scale: Vector3D.new(0.24,0.044,0.24); color: #ffbe5a; material <- root.glow; }
+            for i in 3 : Model3D { mesh: "primitive:box";
+                position <- Point3D.new(2.86 + i * 0.19,0.016,3.44);
+                orientation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),27);
+                scale: Vector3D.new(0.095,0.025,0.34); color: #ca995b; material <- root.glow; }
+        }
+
+        // The green pad stays in the world. The crate becomes a child of
+        // the gripper only during transport.
+        Node3D {
+            position <- Point3D.new(root.destination.x * 1.5,0.025,root.destination.z * 1.5);
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(1.39,0.04,1.39);
+                color <- root.mint; material <- root.glow; }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,0.02,0);
+                scale: Vector3D.new(1.22,0.04,1.22); color: #176262; }
+            for cross in 2: Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.05,0);
+                scale: Vector3D.new(0.69,0.03,0.11); color <- root.mint; material <- root.glow;
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),cross * 90); }
+        }
+        Node3D {
+            visible <- root.ready; position <- root.cargo.position; orientation <- root.cargo.orientation;
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.86,0.58,0.86); color: #f69b42; }
+            for band in 2 : Model3D { mesh: "primitive:box";
+                position <- Point3D.new(band * 0.53 - 0.265,0,0);
+                scale: Vector3D.new(0.086,0.6,0.88); color: #693c29; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,0.31,0);
+                scale: Vector3D.new(0.34,0.045,0.34); color <- root.amber; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0,0,0.44);
+                scale: Vector3D.new(0.28,0.15,0.025); color: #ffeac4; material <- root.glow; }
+        }
+        Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,0.1,0);
+            scale: Vector3D.new(1.26,0.2,1.26); color: #101f35; }
+        Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,0.22,0);
+            scale: Vector3D.new(1.0,0.048,1.0); color: #70c4fa; material <- root.glow; }
+        Model3D { mesh: "primitive:cylinder"; position: Point3D.new(0,0.81,0);
+            scale: Vector3D.new(0.66,1.25,0.66); color: #92adca; }
+        for joint in [root.base,root.elbow] : Node3D {
+            visible <- joint.active; position <- joint.position; orientation <- joint.orientation;
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0.76,0,0);
+                scale: Vector3D.new(1.5,0.25,0.34); color: #c1d5ed; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0.76,0.132,0);
+                scale: Vector3D.new(1.2,0.036,0.13); color: #3f7cb2; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.61,0.49,0.61); color: #143150; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.47,0.08,0.47);
+                position: Point3D.new(0,0.27,0); color <- joint.slot == 0 ? #68c4ff : #938dff; material <- root.glow; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.22,0.09,0.22);
+                position: Point3D.new(0,0.29,0); color: #263c5a; }
+        }
+        Node3D {
+            visible <- root.ready; position <- root.tip.position; orientation <- root.tip.orientation;
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.64,0.42,0.64);
+                position: Point3D.new(0,0.14,0); color: #188bd6; }
+            Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.48,0.065,0.48);
+                position: Point3D.new(0,0.37,0); color <- root.aligned ? root.mint : #87d7ff; material <- root.glow; }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(1.18,0.11,0.21);
+                position: Point3D.new(0,-0.055,0); color: #2998de; }
+            for jaw in 2 : Node3D {
+                position <- Point3D.new((jaw * 2 - 1) * (root.carrying ? 0.49 : 0.56), -0.055, 0);
+                Model3D { mesh: "primitive:box";
+                    scale <- Vector3D.new(0.09, root.carrying ? 1.43 - root.cargo.position.y : 0.33, 0.22);
+                    position <- Point3D.new(0,root.carrying ? (root.cargo.position.y - 1.43) / 2 : -0.165,0);
+                    color: #81cefd; }
+                Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.14,0.115,0.25);
+                    position <- Point3D.new(0,root.carrying ? root.cargo.position.y - 1.43 : -0.33,0);
+                    color: #2d83cc; }
+            }
+            for i in 12 : Model3D { mesh: "primitive:box"; material <- root.glow;
+                position <- Point3D.new(Math.sin(i * Math.pi / 6) * 0.65, -1.30, Math.cos(i * Math.pi / 6) * 0.65);
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0), i * 30);
+                scale: Vector3D.new(0.21,0.025,0.054); color <- root.aligned ? root.mint : #66c6ff; }
+        }
+    }
+
+    dock-input := TouchArea {
+        x: 20px; y: 70px; width: 644px; height: 402px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside {
+                let ray = dock.screen-ray(Point2D.new(event.x, event.y));
+                let hit = Scene3D.plane-hit(ray, Point3D.new(0,1.75,0), Vector3D.new(0,1,0));
+                if hit.valid { root.tap-joint(hit.position.x, hit.position.z); }
+            }
+        }
+    }
+    debug-button := Button {
+        x: 512px; y: 82px; width: 140px; height: 34px;
+        text <- root.show-physics ? "Hide colliders" : "Show colliders";
+        background <- root.show-physics ? #216e6c : #283c5b;
+        clicked => { root.show-physics = !root.show-physics; }
+    }
+    Text { x: 39px; y: 83px; text: "BAY   /   07"; font-size: 12px; font-weight: 710; color: #98b7d7; }
+    Rectangle {
+        x: 680px; y: 70px; width: 284px; height: 402px; background: #19283f; border-radius: 16px;
+        Text { x: 20px; y: 16px; text: "TOP VIEW"; font-size: 12px; font-weight: 700; color: #a9c4df; }
+        Text { x: 122px; y: 15px; width: 142px; horizontal-alignment: right;
+            text <- !root.controlled && root.falling ? "FALLING" : root.carrying ? "ATTACHED" : "FREE"; color <- root.accent; font-size: 13px; font-weight: 700; }
+        Rectangle {
+            x: 18px; y: 47px; width: 248px; height: 244px; background: #0f1c30; border-radius: 12px;
+            for line in 5 : Rectangle { x <- 28px + line * 48px; y: 13px; width: 1px; height: 219px; background: #284159; }
+            for line in 5 : Rectangle { y <- 26px + line * 48px; x: 15px; height: 1px; width: 218px; background: #284159; }
+            Rectangle { x <- 106px + root.destination.x * 48px; y <- 104px + root.destination.z * 48px;
+                width: 36px; height: 36px; border-radius: 18px; border-color <- root.mint; border-width: 2px;
+                background: #164445;
+                Text { text: "+"; font-size: 24px; color <- root.mint; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            ArmSegment { start <- root.base.center; finish <- root.elbow.center; tint: #628fb8; }
+            ArmSegment { start <- root.elbow.center; finish <- root.tip.center; tint: #9d9fec; }
+            Rectangle { x: 115px; y: 113px; width: 18px; height: 18px; border-radius: 9px; background: #5cbcff; }
+            Rectangle { x <- 116px + root.elbow.center.x; y <- 114px + root.elbow.center.y;
+                width: 16px; height: 16px; border-radius: 8px; background: #9e95fa; }
+            Rectangle { x <- 113px + root.cargo.center.x; y <- 111px + root.cargo.center.y;
+                width: 22px; height: 22px; border-radius: 4px; background <- root.amber;
+                Rectangle { width: 4px; height: 22px; x: 9px; background: #a5642b; }
+            }
+            Rectangle { x <- 107px + root.tip.center.x; y <- 105px + root.tip.center.y;
+                width: 34px; height: 34px; border-radius: 17px; border-width: 3px;
+                border-color <- root.aligned ? root.mint : #82d5ff; }
+            map-input := TouchArea {
+                anchor-fill: parent;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside {
+                        root.tap-joint((event.x - 124px) / 32px, (event.y - 122px) / 32px);
+                    }
+                }
+            }
+        }
+        Text { x: 19px; y: 310px; text <- root.status; font-size: 25px; font-weight: 710; color: #eff7ff; }
+        Text { x: 20px; y: 346px; text <- root.hint; font-size: 14px; color: #afc3dd; }
+        Rectangle { x: 20px; y: 378px; height: 4px; width: 244px; background: #33435a; border-radius: 3px;
+            Rectangle { height: 4px; width <- root.moving ? (root.ticks % 12) / 12.0 * 244px : root.aligned || root.complete ? 244px : 0px;
+                background <- root.accent; border-radius: 3px; }
+        }
+    }
+
+    left-button := Button { x: 20px; y: 488px; width: 146px; height: 48px; background: #235177;
+        enabled <- root.physics-ready && !root.moving && !root.complete; text: "Base  −90°"; clicked => { root.turn(true); } }
+    right-button := Button { x: 176px; y: 488px; width: 146px; height: 48px; background: #235177;
+        enabled <- root.physics-ready && !root.moving && !root.complete; text: "Base  +90°"; clicked => { root.turn(false); } }
+    fold-button := Button { x: 332px; y: 488px; width: 146px; height: 48px; background: #524d95;
+        enabled <- root.physics-ready && !root.moving && !root.complete; text <- root.bent ? "Straighten" : "Bend arm"; clicked => { root.fold(); } }
+    grip-button := Button { x: 488px; y: 488px; width: 176px; height: 48px; background: #197663;
+        enabled <- root.aligned; text <- root.action == 4 ? "Dropping…" : root.carrying ? "Deliver" : "Pick up"; clicked => { root.grip(); } }
+    Text { x: 677px; y: 503px; width: 140px; horizontal-alignment: center;
+        text <- Strings.format("{} links  ·  tick {}", root.links, root.ticks); font-size: 14px; color: #aac3dd; }
+    reset-button := Button { x: 824px; y: 488px; width: 140px; height: 48px; background: #354967;
+        text <- root.complete ? "Play again" : "Restart"; clicked => { root.reset(); } }
+}

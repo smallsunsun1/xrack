@@ -2,7 +2,7 @@ import { GameRoom, GameRoomSnapshot, GameRoomTravel } from "../../crates/xrack/u
 
 component DockRoom inherits Rectangle {
     in property <int> charges;
-    callback charged(count: int);
+    signal charged(count: int);
     background: #254957;
 
     Text { x: 18px; y: 14px; text: "2D  /  RECOVERY DOCK"; color: #a8d5d9; }
@@ -13,13 +13,13 @@ component DockRoom inherits Rectangle {
     }
     charge-panel := Button {
         x: 18px; y: 146px; width: 150px; height: 39px; text: "Charge relay";
-        clicked => { root.charged(root.charges + 1); }
+        clicked => { root.charged.emit(root.charges + 1); }
     }
 }
 
 component RidgeRoom inherits Rectangle {
     in property <int> signals;
-    callback signalled(count: int);
+    signal signalled(count: int);
     SceneView3D {
         anchor-fill: parent;
         scene-background: #25384f; ambient-intensity: 0.8; scene-tone-map: none; camera: "eye";
@@ -38,7 +38,7 @@ component RidgeRoom inherits Rectangle {
     Text { x: 18px; y: 14px; text: "3D  /  RIDGE STATION"; color: #b7d3e6; }
     signal-panel := Button {
         x: 18px; y: 146px; width: 150px; height: 39px; text: "Pulse beacon";
-        clicked => { root.signalled(root.signals + 1); }
+        clicked => { root.signalled.emit(root.signals + 1); }
     }
 }
 
@@ -69,20 +69,20 @@ export component FadeRelay inherits Window {
     private property <int> progress;
     private property <[string]> saved;
 
-    callback go(target: string) -> int => {
+    public function go(target: string) -> int {
         change.travel(target, root.room == "" ? "arrival lift" : root.room == "dock" ? "dock bridge" : "ridge stair")
     }
-    callback tick(seconds: float) => { change.advance(seconds); }
-    callback cancel(ticket: int) -> bool => { change.cancel(ticket) }
-    callback missing(ticket: int) -> bool => { change.fail(ticket) }
-    callback confirm(ticket: int) -> bool => { change.ready(ticket) }
+    public function tick(seconds: float) { change.advance(seconds); }
+    public function cancel(ticket: int) -> bool { change.cancel(ticket) }
+    public function missing(ticket: int) -> bool { change.fail(ticket) }
+    public function confirm(ticket: int) -> bool { change.ready(ticket) }
 
     callback store-save(tokens: [string]) -> bool => { true }
     callback read-save() -> [string] => { root.saved }
-    callback save-state() -> [string] => { change.save-state() }
-    callback load-state(tokens: [string]) -> int => { change.load-state(tokens) }
+    public function save-state() -> [string] { change.save-state() }
+    public function load-state(tokens: [string]) -> int { change.load-state(tokens) }
 
-    callback save-checkpoint() -> bool => {
+    public function save-checkpoint() -> bool {
         let tokens = root.save-state();
         let saved = !Model.is-empty(tokens) && root.store-save(tokens);
         if saved {
@@ -93,13 +93,13 @@ export component FadeRelay inherits Window {
         saved
     }
 
-    callback restore-checkpoint() -> int => {
+    public function restore-checkpoint() -> int {
         let ticket = root.load-state(root.read-save());
         if ticket > 0 { root.saved-ready = true; }
         ticket
     }
 
-    pure function room-progress(tokens: [string]) -> int {
+    public pure function room-progress(tokens: [string]) -> int {
         Strings.to-int(Model.at(tokens, 0, ""), -1)
     }
 

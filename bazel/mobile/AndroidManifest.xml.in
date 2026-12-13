@@ -2,8 +2,8 @@
     package="@XRACK_PACKAGE@" android:versionName="@XRACK_VERSION@"
     android:versionCode="@XRACK_BUILD_NUMBER@">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />@XRACK_PERMISSIONS@
-    <application android:label="@XRACK_APP_NAME@" android:supportsRtl="true"@XRACK_ICON@@XRACK_LOCALE_CONFIG@
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <application android:label="@XRACK_APP_NAME@" android:supportsRtl="true"@XRACK_DEBUGGABLE@@XRACK_ICON@@XRACK_LOCALE_CONFIG@
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">@XRACK_RECEIVERS@
         <activity android:name="dev.xrack.platform.XRackActivity"
             android:exported="true" android:launchMode="singleTop"
             android:enableOnBackInvokedCallback="true"

@@ -66,23 +66,23 @@ export component TempoRelay inherits Window {
         }
     }
 
-    pure function read-roll(world: physicsworld3d, body: int) -> float {
+    public pure function read-roll(world: physicsworld3d, body: int) -> float {
         let rotation = Physics3D.rotation(world, body);
         rotation.z
     }
 
-    pure function read-spin(world: physicsworld3d, body: int) -> float {
+    public pure function read-spin(world: physicsworld3d, body: int) -> float {
         let velocity = Physics3D.angular-velocity(world, body);
         velocity.z
     }
 
-    callback launch(world: physicsworld3d, body: int, origin: point3d) => {
+    public function launch(world: physicsworld3d, body: int, origin: point3d) {
         Physics3D.reset-body(world, body, origin, root.zero);
         Physics3D.set-linear-velocity(world, body, Vector3D.new(1, 0, 0));
         Physics3D.set-angular-velocity(world, body, Vector3D.new(0, 0, 1.8));
     }
 
-    callback prepare() => {
+    public function prepare() {
         if !root.ready {
             root.flat-body = planar.add-circle(Point2D.new(-146px, 0px), 12px, 1, 0, 0);
             root.depth-body = Physics3D.add-sphere(root.world, root.depth-origin, 0.12, 1, 0, 0);
@@ -92,17 +92,17 @@ export component TempoRelay inherits Window {
         }
     }
 
-    callback toggle-menu() => {
+    public function toggle-menu() {
         if root.menu-open { time.release(root.menu); root.menu = ""; }
         else { root.menu = time.acquire("menu", 0, 0); }
     }
 
-    callback toggle-slow() => {
+    public function toggle-slow() {
         if root.slow-active { time.release(root.slow); root.slow = ""; }
         else { root.slow = time.acquire("slow field", 0.35, 0); }
     }
 
-    callback strike() => {
+    public function strike() {
         root.prepare();
         let ticket = time.acquire("impact", 0, 18);
         if ticket != "" {
@@ -117,7 +117,7 @@ export component TempoRelay inherits Window {
         }
     }
 
-    callback save-checkpoint() => {
+    public function save-checkpoint() {
         root.prepare();
         root.checkpoint = TempoCheckpoint {
             tick: root.play-tick, flat: flat-motion.capture(root.flat-body), depth: depth-motion.capture(root.depth-body),
@@ -125,7 +125,7 @@ export component TempoRelay inherits Window {
         root.has-checkpoint = root.checkpoint.flat.body > 0 && root.checkpoint.depth.body > 0;
     }
 
-    callback retry() => {
+    public function retry() {
         if root.has-checkpoint {
             let saved = root.checkpoint;
             if flat-motion.restore([saved.flat]) && depth-motion.restore([saved.depth]) {
@@ -135,7 +135,7 @@ export component TempoRelay inherits Window {
         }
     }
 
-    callback reset() => {
+    public function reset() {
         time.reset();
         root.menu = ""; root.impact = ""; root.slow = ""; root.impacts-ended = 0;
         planar.clear(); Physics3D.clear(root.world);
@@ -218,24 +218,24 @@ export component MotionBatchProbe inherits Window {
 
     motion := PhysicsMotion { world: root.world; }
 
-    pure function body-x(body: int) -> float {
+    public pure function body-x(body: int) -> float {
         let position = Physics3D.position(root.world, body);
         position.x
     }
 
-    callback start() => {
+    public function start() {
         root.first-body = Physics3D.add-sphere(root.world, Point3D.new(-2, 0, 0), 0.2, 1, 0, 0);
         root.second-body = Physics3D.add-sphere(root.world, Point3D.new(2, 0, 0), 0.2, 1, 0, 0);
         root.saved = [motion.capture(root.first-body), motion.capture(root.second-body)];
     }
 
-    callback move() => {
+    public function move() {
         Physics3D.reset-body(root.world, root.first-body, Point3D.new(-4, 0, 0), root.zero);
         Physics3D.reset-body(root.world, root.second-body, Point3D.new(4, 0, 0), root.zero);
     }
 
-    callback remove-second() => { Physics3D.remove(root.world, root.second-body); }
-    callback retry() -> bool => { motion.restore(root.saved) }
+    public function remove-second() { Physics3D.remove(root.world, root.second-body); }
+    public function retry() -> bool { motion.restore(root.saved) }
 }
 
 export component GameTimeProbe inherits Window {
@@ -257,8 +257,8 @@ export component GameTimeProbe inherits Window {
         }
     }
 
-    callback acquire(reason: string, scale: float, ticks: int) -> string => { time.acquire(reason, scale, ticks) }
-    callback release(ticket: string) -> bool => { time.release(ticket) }
-    callback advance(tick: int) -> bool => { root.batch = ""; time.advance(tick) }
-    callback reset() -> bool => { time.reset() }
+    public function acquire(reason: string, scale: float, ticks: int) -> string { time.acquire(reason, scale, ticks) }
+    public function release(ticket: string) -> bool { time.release(ticket) }
+    public function advance(tick: int) -> bool { root.batch = ""; time.advance(tick) }
+    public function reset() -> bool { time.reset() }
 }

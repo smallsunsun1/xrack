@@ -48,14 +48,14 @@ export component GameReplayArchiveCodec inherits Rectangle {
         field-capacity <- root.field-capacity;
     }
 
-    pure function final-boundary(tape: GameCommandTape) -> int {
+    public pure function final-boundary(tape: GameCommandTape) -> int {
         let tail = Model.at(tape.batches, Model.count(tape.batches) - 1, root.absent-batch);
         // An optional terminal command-only frame does not increment the game tick.
         tape.ticks < 9223372036854775807 && Model.count(tape.batches) > 0 && tail.tick == tape.ticks
             ? tape.ticks + 1 : tape.ticks
     }
 
-    callback fits(tokens: [string]) -> bool => {
+    public function fits(tokens: [string]) -> bool {
         root.remaining = root.text-capacity;
         root.well-sized = root.remaining >= 0 && Model.count(tokens) <= root.token-capacity;
         if root.well-sized {
@@ -69,7 +69,7 @@ export component GameReplayArchiveCodec inherits Rectangle {
         root.well-sized
     }
 
-    callback encode-samples(samples: [ReplayAuditSample]) -> [string] => {
+    public function encode-samples(samples: [ReplayAuditSample]) -> [string] {
         root.writing = ["replay-samples-1", Strings.format("{}", Model.count(samples))];
         for sample in samples {
             Model.append(root.writing, Strings.format("{}", sample.tick));
@@ -81,7 +81,7 @@ export component GameReplayArchiveCodec inherits Rectangle {
         tokens
     }
 
-    callback decode-samples(tokens: [string]) -> [ReplayAuditSample] => {
+    public function decode-samples(tokens: [string]) -> [ReplayAuditSample] {
         let length = Model.count(tokens);
         let count = Strings.to-int(Model.at(tokens, 1, ""), -1);
         root.ordered = Model.at(tokens, 0, "") == "replay-samples-1" && count > 0
@@ -109,12 +109,12 @@ export component GameReplayArchiveCodec inherits Rectangle {
         samples
     }
 
-    callback valid-samples(tape: GameCommandTape, samples: [ReplayAuditSample]) -> bool => {
+    public function valid-samples(tape: GameCommandTape, samples: [ReplayAuditSample]) -> bool {
         let last = Model.at(samples, Model.count(samples) - 1, root.absent-sample);
         tape.ticks < 9223372036854775807 && last.tick == root.final-boundary(tape) && samples-check.can-load(samples)
     }
 
-    callback encode(archive: GameReplayArchive) -> [string] => {
+    public function encode(archive: GameReplayArchive) -> [string] {
         root.command-context = archive.tape.context;
         root.command-rate = archive.tape.rate;
         let accepted = !Model.is-empty(archive.initial) && root.fits(archive.initial)
@@ -129,7 +129,7 @@ export component GameReplayArchiveCodec inherits Rectangle {
         root.fits(tokens) ? tokens : []
     }
 
-    callback decode(tokens: [string]) -> ReplayArchiveDocument => {
+    public function decode(tokens: [string]) -> ReplayArchiveDocument {
         let envelope = bundle.decode(root.fits(tokens) ? tokens : []);
         let revision = bundle.section(envelope, "replay-archive");
         let initial = bundle.section(envelope, "initial");

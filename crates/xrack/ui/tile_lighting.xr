@@ -17,7 +17,7 @@ export component TileLight2D inherits Rectangle {
 
     visible: false;
 
-    pure function light-command() -> CanvasCommand {
+    public pure function light-command() -> CanvasCommand {
         if root.strength <= 0 || !Math.is-finite(root.strength) || root.visibility-path == "" {
             Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000)
         } else {
@@ -25,7 +25,7 @@ export component TileLight2D inherits Rectangle {
         }
     }
 
-    pure function visible-command() -> CanvasCommand {
+    public pure function visible-command() -> CanvasCommand {
         let point = root.center;
         let distance = root.radius;
         let region = Canvas2D.path(root.visibility-path, #ffffff, #00000000, 0px);

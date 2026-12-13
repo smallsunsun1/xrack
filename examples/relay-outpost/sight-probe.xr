@@ -57,13 +57,13 @@ export component SightProbe inherits Window {
         }
     }
 
-    callback setup() => {
+    public function setup() {
         root.self-body = Physics3D.add-box(root.world, root.eye, Vector3D.new(0.6, 0.6, 0.6), 0, 0, 0);
         root.target-body = Physics3D.add-box(root.world, root.target, Vector3D.new(0.6, 0.6, 0.6), 0, 0, 0);
         Physics3D.add-box-trigger(root.world, Point3D.new(0, 1, 1), Vector3D.new(1, 1, 0.3), Vector3D.new(0, 0, 0));
     }
 
-    callback occlude(active: bool) => {
+    public function occlude(active: bool) {
         if active && root.wall == 0 {
             root.wall = Physics3D.add-box(root.world, Point3D.new(0, 1, 2), Vector3D.new(1.8, 1.8, 0.4), 0, 0, 0);
             Physics3D.set-collision-filter(root.world, root.wall, 2, 0);
@@ -73,8 +73,8 @@ export component SightProbe inherits Window {
         }
     }
 
-    callback advance(seconds: float) => { sight.step(seconds); }
-    callback set-sample-weights(visible-weight: float, hidden-weight: float) => {
+    public function advance(seconds: float) { sight.step(seconds); }
+    public function set-sample-weights(visible-weight: float, hidden-weight: float) {
         let visible = SightSample3D { position: root.target, weight: visible-weight };
         let hidden = SightSample3D { position: Point3D.new(0, 1, -4), weight: hidden-weight };
         if Model.is-empty(root.samples) {

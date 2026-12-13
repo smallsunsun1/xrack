@@ -44,47 +44,47 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         let route = root.request-route(from, to, avoiding);
         NavigationPlan3D { route: route, complete: route.found }
     }
-    callback replanned();
+    signal replanned();
 
-    pure function valid-goal(goal: point3d) -> bool {
+    public pure function valid-goal(goal: point3d) -> bool {
         Math.is-finite(goal.x) && Math.is-finite(goal.y) && Math.is-finite(goal.z)
     }
 
-    pure function configured() -> bool {
+    public pure function configured() -> bool {
         root.enabled && root.body > 0 && root.positive(Physics3D.timestep(root.world))
             && root.positive(root.retarget-distance)
             && root.replan-interval >= 0 && Math.is-finite(root.replan-interval)
             && root.blocked-seconds >= 0 && Math.is-finite(root.blocked-seconds)
     }
 
-    pure function current-seconds() -> float {
+    public pure function current-seconds() -> float {
         Physics3D.step-count(root.world) * Physics3D.timestep(root.world)
     }
 
-    pure function horizontal-distance(a: point3d, b: point3d) -> float {
+    public pure function horizontal-distance(a: point3d, b: point3d) -> float {
         Math.hypot(a.x - b.x, a.z - b.z)
     }
 
-    pure function displaced(from: point3d, to: point3d, distance: float) -> bool {
+    public pure function displaced(from: point3d, to: point3d, distance: float) -> bool {
         Math.hypot(root.horizontal-distance(from, to), from.y - to.y) >= distance
     }
 
-    pure function may-plan() -> bool {
+    public pure function may-plan() -> bool {
         (root.state == NavigationCharacterState3D::Walking || !root.active)
             && Physics3D.character-grounded(root.world, root.body)
     }
 
-    callback queue-route() => {
+    public function queue-route() {
         root.pending = true;
         root.stalled-seconds = 0;
         root.request-state = NavigationRequestState3D::Waiting;
     }
 
-    pure function reached-state() -> NavigationRequestState3D {
+    public pure function reached-state() -> NavigationRequestState3D {
         root.partial-route ? NavigationRequestState3D::Unreachable : NavigationRequestState3D::Arrived
     }
 
-    callback plan-now() -> bool => {
+    public function plan-now() -> bool {
         root.pending = false;
         let replanning = root.plan-attempts > 0;
         if root.plan-attempts < 9223372036854775807 { root.plan-attempts += 1; }
@@ -98,7 +98,7 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
             if replanning && root.replans < 9223372036854775807 { root.replans += 1; }
             root.request-state = root.state == NavigationCharacterState3D::Arrived
                 ? root.reached-state() : NavigationRequestState3D::Travelling;
-            if replanning { root.replanned(); }
+            if replanning { root.replanned.emit(); }
         } else if root.requested {
             root.partial-route = false;
             root.stop();
@@ -107,7 +107,7 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         accepted
     }
 
-    callback begin(goal: point3d, tracking: bool) -> bool => {
+    public function begin(goal: point3d, tracking: bool) -> bool {
         let accepted = !root.planning && root.configured() && root.valid-goal(goal);
         if accepted {
             root.goal = goal;
@@ -127,10 +127,10 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         else { accepted }
     }
 
-    callback navigate(goal: point3d) -> bool => { root.begin(goal, false) }
-    callback track-target() -> bool => { root.begin(root.target, true) }
+    public function navigate(goal: point3d) -> bool { root.begin(goal, false) }
+    public function track-target() -> bool { root.begin(root.target, true) }
 
-    callback cancel() => {
+    public function cancel() {
         root.requested = false;
         root.pending = false;
         root.partial-route = false;
@@ -138,7 +138,7 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         root.request-state = NavigationRequestState3D::Idle;
     }
 
-    callback sync-request() => {
+    public function sync-request() {
         if root.navigation-revision != root.revision {
             root.revision = root.navigation-revision;
             root.excluded = [];
@@ -153,7 +153,7 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         }
     }
 
-    callback recover() => {
+    public function recover() {
         let failed = root.failed-transfer.transfer.id;
         root.excluded-match = false;
         for id in root.excluded {
@@ -172,7 +172,7 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         }
     }
 
-    callback drive-prepare-motion(crowd: bool) -> bool => {
+    public function drive-prepare-motion(crowd: bool) -> bool {
         if root.requested {
             if !root.configured() { root.cancel(); }
             else {
@@ -188,10 +188,10 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         root.travelling
     }
 
-    callback drive-prepare() -> bool => { root.drive-prepare-motion(false) }
-    callback drive-prepare-crowd() -> bool => { root.drive-prepare-motion(true) }
+    public function drive-prepare() -> bool { root.drive-prepare-motion(false) }
+    public function drive-prepare-crowd() -> bool { root.drive-prepare-motion(true) }
 
-    callback check-stall() => {
+    public function check-stall() {
         let dt = Physics3D.timestep(root.world);
         let still = root.horizontal-distance(root.feet, root.previous-feet) < root.speed * dt * 0.10;
         let blocked = root.blocked-seconds > 0 && Physics3D.character-hit-wall(root.world, root.body) && still;
@@ -210,7 +210,7 @@ export component NavigationNavigator3D inherits NavigationCharacter3D {
         }
     }
 
-    callback drive-observe() => {
+    public function drive-observe() {
         if root.requested && root.active {
             root.observe();
             if root.state == NavigationCharacterState3D::Failed { root.recover(); }

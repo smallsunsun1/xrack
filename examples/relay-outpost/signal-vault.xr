@@ -1,4 +1,4 @@
-import { CapsuleVault3D, VaultIssue3D, VaultState3D } from "../../crates/xrack/ui/capsule_vault.xr";
+import { CapsuleVault3D, VaultState3D } from "../../crates/xrack/ui/capsule_vault.xr";
 
 struct VaultPart {
     id: string, mesh: string, x: float, y: float, z: float,
@@ -44,10 +44,10 @@ export component SignalVault inherits Window {
 
     vault := CapsuleVault3D { scene <- root.terrain; }
 
-    callback attempt() -> bool => { !root.won && vault.begin(root.player, root.forwards) }
-    callback toggle-ceiling() => { root.ceiling = !root.ceiling; }
-    callback toggle-gate() => { root.gate = !root.gate; }
-    callback reset() => {
+    public function attempt() -> bool { !root.won && vault.begin(root.player, root.forwards) }
+    public function toggle-ceiling() { root.ceiling = !root.ceiling; }
+    public function toggle-gate() { root.gate = !root.gate; }
+    public function reset() {
         root.ceiling = false;
         root.gate = false;
         root.player = root.spawn;
@@ -57,7 +57,7 @@ export component SignalVault inherits Window {
         keys.focus();
     }
 
-    callback advance(seconds: float, axis: float) => {
+    public function advance(seconds: float, axis: float) {
         if !root.won && Math.is-finite(seconds) && seconds > 0 && Math.is-finite(axis) {
             if vault.active {
                 vault.advance(seconds);

@@ -47,9 +47,9 @@ export component AisleCrossing inherits Window {
         }
     }
 
-    pure function distance(a: point2d, b: point2d) -> float { Math.hypot((a.x - b.x) / 1px, (a.y - b.y) / 1px) }
+    public pure function distance(a: point2d, b: point2d) -> float { Math.hypot((a.x - b.x) / 1px, (a.y - b.y) / 1px) }
 
-    callback reset() => {
+    public function reset() {
         root.moving = false;
         red-cart.destination = -1; blue-cart.destination = -1;
         red-cart.place(root.west); blue-cart.place(root.blue-start);
@@ -59,21 +59,21 @@ export component AisleCrossing inherits Window {
         root.message = "Dispatch both carts through the aisle.";
     }
 
-    callback switch-routes() => { if !root.moving { root.head-on = !root.head-on; root.reset(); } }
-    callback dispatch() => {
+    public function switch-routes() { if !root.moving { root.head-on = !root.head-on; root.reset(); } }
+    public function dispatch() {
         root.reset();
         red-cart.destination = root.east; blue-cart.destination = root.blue-goal-cell;
         root.moving = red-cart.reachable && blue-cart.reachable;
         root.message = root.moving ? "Carts en route" : "A dock is unreachable";
     }
 
-    callback toggle-lane() -> bool => {
+    public function toggle-lane() -> bool {
         let accepted = root.lane-closed || !red-cart.occupies-cell(root.crossing) && !blue-cart.occupies-cell(root.crossing);
         if accepted { Model.set(root.tiles, root.crossing, root.lane-closed ? 0 : 1); }
         accepted
     }
 
-    callback advance(delta: float) => {
+    public function advance(delta: float) {
         if root.moving && delta > 0 && Math.is-finite(delta) {
             root.red-ticket = red-cart.prepare-step(delta);
             root.blue-ticket = blue-cart.prepare-step(delta);

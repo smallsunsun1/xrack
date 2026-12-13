@@ -43,7 +43,7 @@ export component FloatRelay inherits Window {
     }
     clock := GameClock { running <- root.running && root.realtime; step(delta, elapsed, tick) => { root.step(); } }
 
-    callback drop() => {
+    public function drop() {
         flat.clear();
         Physics3D.clear(root.world);
         flat.add-box(Point2D.new(170px, 251px), Vector2D.new(320px, 10px), 0, 0.5, 0);
@@ -62,14 +62,14 @@ export component FloatRelay inherits Window {
         clock.restart();
     }
 
-    callback prepare-fluid() => {
+    public function prepare-fluid() {
         if root.running {
             pool.prepare();
             harbor.prepare();
         }
     }
 
-    callback step() => {
+    public function step() {
         if root.running {
             root.prepare-fluid();
             flat.step();

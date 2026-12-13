@@ -423,3 +423,149 @@ fn game_circuit_completes_rules_pressure_thresholds_and_step_signature() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn world_completion_resolves_imported_prefabs_and_filters_parts_by_placement() {
+    let root = workspace_fixture("world-placement");
+    for (file, source) in [
+        (
+            "game_world.xr",
+            include_str!("../../../xrack/ui/game_world.xr"),
+        ),
+        (
+            "world_save.xr",
+            include_str!("../../../xrack/ui/world_save.xr"),
+        ),
+        (
+            "spawn_pool.xr",
+            include_str!("../../../xrack/ui/spawn_pool.xr"),
+        ),
+    ] {
+        std::fs::write(root.join(file), source).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("scene.xr"));
+    let library = workspace_file_uri(&root.join("kit.xr"));
+    let kit = r#"import { GamePrefab as Template, PrefabPart as Piece } from "game_world.xr";
+export component PortKit inherits Object {
+    out property <[Template]> assets: [
+        Template { id:"Battery",parts:[Piece {id:"case", parent:""},Piece {id:"cell", parent:"case"}] },
+        Template { id:"Lights",parts:[Piece {id:"beam",parent:""}] },
+    ];
+}"#;
+    std::fs::write(root.join("kit.xr"), kit.replace("Battery", "Saved")).unwrap();
+    let workspace =
+        completion::Workspace::new(&uri, std::iter::once((library.as_str(), kit))).unwrap();
+    let text = r#"import { PortKit as Kit } from "kit.xr";
+import { GameWorld as World, WorldPlacement as Place } from "game_world.xr";
+export component Demo inherits Window {
+    deck := Kit {}
+    area := World {
+        rooms: ["dock", "ridge"];
+        prefabs <- deck.assets;
+        placements:[Place { id:"box", prefab:"Battery",room:"dock" },Place {id:"lamp",prefab:"Lights",room:"ridge"}];
+    }
+    public function go() { area.find("box","cell"); }
+}"#;
+    let ask = |draft: &str| {
+        complete_in(draft, Some(&workspace))
+            .iter()
+            .map(|entry| entry["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let edit = |call: &str| text.replace(r#"area.find("box","cell")"#, call);
+    for (prefix, expected) in [
+        ("area.rev|", "revision"),
+        ("area.part-a|", "part-at"),
+        ("area.handle-a|", "handle-at"),
+        ("area.instant|", "instantiate"),
+    ] {
+        let labels = ask(&edit(prefix));
+        assert!(
+            labels.iter().any(|name| name == expected),
+            "{prefix}: {labels:?}"
+        );
+    }
+    assert_eq!(ask(&edit(r#"area.find("|","cell")"#)), ["box", "lamp"]);
+    assert_eq!(ask(&edit(r#"area.respawn("b|")"#)), ["box"]);
+    assert_eq!(ask(&edit(r#"area.removed("l|")"#)), ["lamp"]);
+    assert_eq!(ask(&edit(r#"area.find("box","|")"#)), ["case", "cell"]);
+    assert_eq!(ask(&edit(r#"area.find("lamp","|")"#)), ["beam"]);
+    assert_eq!(ask(&edit(r#"area.enter("|")"#)), ["dock", "ridge"]);
+    assert_eq!(
+        ask(&edit(
+            r#"area.instantiate(Place { room:"|", prefab:"Battery" })"#
+        )),
+        ["dock", "ridge"]
+    );
+    assert_eq!(
+        ask(&edit(
+            r#"area.instantiate(Place { room:"dock", prefab:"L|" })"#
+        )),
+        ["Lights"]
+    );
+    let kit_workspace = completion::Workspace::new(&library, std::iter::empty()).unwrap();
+    let parents = complete_in(
+        &kit.replace(r#"parent:"case""#, r#"parent:"|""#),
+        Some(&kit_workspace),
+    );
+    assert_eq!(parents.len(), 1, "{parents:?}");
+    assert_eq!(parents[0]["label"], "case");
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &library,
+            &kit.replace(r#"parent:"case""#, r#"parent:"ca|se""#),
+            Some(&kit_workspace),
+        ),
+        location_at(&library, &kit.replacen("case", "|case", 1), "case")
+    );
+    assert_eq!(
+        ask(&text.replace(r#"room:"dock""#, r#"room:"ri|""#)),
+        ["ridge"]
+    );
+    assert_eq!(ask(&text.replace("Battery", "B|")), ["Battery"]);
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &uri,
+            &text.replace("Battery", "Bat|tery"),
+            Some(&workspace)
+        ),
+        location_at(&library, &kit.replace("Battery", "|Battery"), "Battery")
+    );
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            &uri,
+            &edit(r#"area.find("box","ce|ll")"#),
+            Some(&workspace)
+        ),
+        location_at(&library, &kit.replace("cell", "|cell"), "cell")
+    );
+    let auto = edit(r#"area.find("lamp","")"#);
+    let at = auto.rfind("\"\"").unwrap() + 1;
+    let list = completion_items(
+        &auto,
+        &json!({"context":{"triggerKind":2,"triggerCharacter":"\""}}),
+        analysis::Source::new(&auto).coordinates(at),
+        Some(&workspace),
+        |_, _| vec![],
+    );
+    assert_eq!(list[0]["label"], "beam");
+    let query = |id, version| json!({"jsonrpc":"2.0","id":id,"method":"xrack/gameWorlds","params":{"textDocument":{"uri":uri,"version":version}}});
+    let answers = exchange(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":library,"version":1,"languageId":"xrack","text":kit}}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":3,"languageId":"xrack","text":text}}}),
+        query(2, 2),
+        query(3, 3),
+    ]);
+    let reply = |id| &answers.iter().find(|m| m["id"] == id).unwrap()["result"];
+    assert!(reply(2).is_null());
+    let model = &reply(3)["worlds"][0];
+    assert_eq!(model["id"], "area");
+    assert_eq!(model["library"], library);
+    assert_eq!(model["placements"][0]["prefab"], "Battery");
+    assert_eq!(model["prefabs"][0]["parts"][1]["name"], "cell");
+    std::fs::remove_dir_all(root).unwrap();
+}

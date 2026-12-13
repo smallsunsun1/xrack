@@ -109,6 +109,8 @@ bazel build --config=ios-device-check //examples/ios:device_binaries
 bazel cquery --config=ios-device-check --output=files //examples/ios:device_binaries
 ```
 
+使用 `xr_mobile_application` 的独立项目可以直接构建 `ios_<name>_device_binary`。在新生成的项目根目录运行 `bazel build --config=ios-device-check //:ios_app_device_binary`，即可用 iPhoneOS SDK 验证原生入口和依赖的链接。这个目标只输出可执行文件。要打包可安装的应用，请使用带签名配置的 `//:ios_app`，详见[独立应用交付检查](../../docs/mobile.md#check-a-standalone-app-before-distribution)。
+
 安装到设备时，先在本机配置 Apple Development 签名身份，并将覆盖目标 Bundle ID 和设备的 `.mobileprovision` 放入 `examples/ios/`。这个目录中的描述文件已被 Git 忽略。Pocket Tasks 的 Bundle ID 是 `dev.xrack.ios-demo`，XRack Controls 和 XRack Split 分别是 `dev.xrack.ios-controls` 和 `dev.xrack.ios-split`。用 `xcrun devicectl list devices` 查设备标识，并在设备上启用开发者模式。 [rules_apple 真机教程](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md) · [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 
 ```sh

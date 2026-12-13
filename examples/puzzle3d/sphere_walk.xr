@@ -37,8 +37,7 @@ export component SphereWalkDemo inherits Window {
     out property <bool> hit-ceiling <- root.last-motion.hit-ceiling;
     out property <hit3d> last-shape-hit;
     property <hit3d> no-shape-hit;
-    callback shape-hit(hit3d);
-    shape-hit(hit) => { root.last-shape-hit = hit; }
+    public function shape-hit(hit: hit3d) { root.last-shape-hit = hit; }
     out property <bool> jumping: false;
     out property <bool> jump-bumped: false;
     property <float> jump-speed: 0;
@@ -46,12 +45,9 @@ export component SphereWalkDemo inherits Window {
 
     out property <int> active-triggers <- Model.count(
         Scene3D.capsule-trigger-overlap(root.terrain, root.center, root.radius, root.segment-height));
-    callback trigger-entered(hit3d);
-    callback trigger-exited(hit3d);
-    trigger-entered(contact) => { root.entries += 1; }
-    trigger-exited(contact) => { root.exits += 1; }
-    callback dispatch-crossings([hit3d]);
-    dispatch-crossings(events) => {
+    public function trigger-entered(contact: hit3d) { root.entries += 1; }
+    public function trigger-exited(contact: hit3d) { root.exits += 1; }
+    public function dispatch-crossings(events: [hit3d]) {
         for contact in events {
             if contact.entering {
                 root.trigger-entered(contact);
@@ -60,15 +56,13 @@ export component SphereWalkDemo inherits Window {
             }
         }
     }
-    callback commit-move(point3d);
-    commit-move(next) => {
+    public function commit-move(next: point3d) {
         let contacts = Scene3D.capsule-trigger-crossings(
             root.terrain, root.center, next, root.radius, root.segment-height);
         root.center = next;
         root.dispatch-crossings(contacts);
     }
-    callback commit-walk(vector3d);
-    commit-walk(displacement) => {
+    public function commit-walk(displacement: vector3d) {
         let step-height = root.steps ? 0.3 : 0;
         let snap-distance = root.snapping ? 0.36 : 0;
         let movement = Scene3D.capsule-walk-with-contacts(
@@ -82,8 +76,7 @@ export component SphereWalkDemo inherits Window {
         root.dispatch-crossings(movement.crossings);
     }
 
-    callback move-platform(vector3d);
-    move-platform(delta) => {
+    public function move-platform(delta: vector3d) {
         root.commit-walk(Vector3D.new(0, 0, 0));
         root.platform-blocked = false;
         if root.ground-contact.valid && root.ground-contact.object-id == "step" && !root.jumping {
@@ -106,8 +99,7 @@ export component SphereWalkDemo inherits Window {
         }
     }
 
-    callback jump();
-    jump() => {
+    public function jump() {
         if !root.jumping {
             root.commit-walk(Vector3D.new(0, 0, 0));
             if root.grounded {
@@ -117,8 +109,7 @@ export component SphereWalkDemo inherits Window {
             }
         }
     }
-    callback tick-jump();
-    tick-jump() => {
+    public function tick-jump() {
         if root.jumping {
             let elapsed = root.jump-interval / 1000.0;
             root.jump-speed -= 9.8 * elapsed;
@@ -134,8 +125,7 @@ export component SphereWalkDemo inherits Window {
             if root.center.y < -6 { root.reset-walk(); }
         }
     }
-    callback reset-walk();
-    reset-walk() => {
+    public function reset-walk() {
         root.jumping = false;
         root.jump-speed = 0;
         root.jump-bumped = false;

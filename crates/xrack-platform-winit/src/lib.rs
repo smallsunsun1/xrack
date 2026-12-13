@@ -132,7 +132,9 @@ pub use android::open_document::MobileDocument;
 pub use android::text::sampled_font_scale as android_sampled_font_scale;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use app_shortcuts::AppShortcut;
-pub use application_state_store::ApplicationStateStore;
+pub use application_state_store::{
+    ApplicationStateStore, ApplicationStateWriter, StateWriteOutcome,
+};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use barcode::{BarcodeFormat, DecodedBarcode};
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -264,6 +266,8 @@ pub use ios::document_open::copy_native as copy_ios_opened_documents;
 pub use ios::open_document::MobileDocument;
 use keyboard::KeyEvent;
 use local_task::LocalExecutor;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use local_task::active::ForegroundTask;
 pub use local_task::{LocalTask, SpawnLocalError, TaskCancelled, spawn_local};
 #[cfg(target_os = "ios")]
 pub use media_selection::PhotoSelection as IosPhotoSelection;
@@ -407,6 +411,8 @@ struct WindowState {
     android_app: AndroidApp,
     #[cfg(target_os = "android")]
     android_text: Option<android::text::TextInput>,
+    #[cfg(target_os = "android")]
+    android_fallback_ime: bool,
     #[cfg(target_os = "android")]
     android_file_drop: Option<android::file_drop::Bridge>,
     #[cfg(target_os = "android")]
@@ -753,6 +759,8 @@ impl WindowState {
             android_app,
             #[cfg(target_os = "android")]
             android_text: None,
+            #[cfg(target_os = "android")]
+            android_fallback_ime: false,
             #[cfg(target_os = "android")]
             android_file_drop: None,
             #[cfg(not(target_os = "android"))]

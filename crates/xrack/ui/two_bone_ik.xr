@@ -35,20 +35,20 @@ export component TwoBoneIK3D inherits Rectangle {
 
     visible: false;
 
-    pure function magnitude(axis: vector3d) -> float {
+    public pure function magnitude(axis: vector3d) -> float {
         Math.hypot(Math.hypot(axis.x, axis.y), axis.z)
     }
 
-    pure function unit(axis: vector3d, size: float) -> vector3d {
+    public pure function unit(axis: vector3d, size: float) -> vector3d {
         Vector3D.new(axis.x / size, axis.y / size, axis.z / size)
     }
 
-    pure function reject(axis: vector3d, normal: vector3d) -> vector3d {
+    public pure function reject(axis: vector3d, normal: vector3d) -> vector3d {
         let along = Vector3D.dot(axis, normal);
         Vector3D.new(axis.x - normal.x * along, axis.y - normal.y * along, axis.z - normal.z * along)
     }
 
-    pure function bend(aim: vector3d) -> vector3d {
+    public pure function bend(aim: vector3d) -> vector3d {
         let pole-size = root.magnitude(root.bend-direction);
         let seed = Math.abs(aim.y) < 0.9 ? Vector3D.new(0, 1, 0) : Vector3D.new(1, 0, 0);
         let pole = pole-size > 0 ? root.unit(root.bend-direction, pole-size) : seed;
@@ -57,16 +57,16 @@ export component TwoBoneIK3D inherits Rectangle {
         root.unit(preferred, root.magnitude(preferred))
     }
 
-    pure function finite(point: point3d) -> bool {
+    public pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function offset(direction: vector3d, distance: float) -> point3d {
+    public pure function offset(direction: vector3d, distance: float) -> point3d {
         Point3D.new(root.anchor.x + direction.x * distance, root.anchor.y + direction.y * distance,
             root.anchor.z + direction.z * distance)
     }
 
-    pure function solve-chain(aim: vector3d, distance: float, scale: float) -> TwoBonePose3D {
+    public pure function solve-chain(aim: vector3d, distance: float, scale: float) -> TwoBonePose3D {
         let upper = root.upper-length / scale;
         let lower = root.lower-length / scale;
         let requested = distance / scale;
@@ -95,7 +95,7 @@ export component TwoBoneIK3D inherits Rectangle {
             } : root.invalid
     }
 
-    pure function solve() -> TwoBonePose3D {
+    public pure function solve() -> TwoBonePose3D {
         let delta = Vector3D.new(root.target.x - root.anchor.x, root.target.y - root.anchor.y,
             root.target.z - root.anchor.z);
         let distance = root.magnitude(delta);
@@ -128,23 +128,23 @@ export component TwoBoneIK2D inherits Rectangle {
         bend-direction <- root.bend();
     }
 
-    pure function lift(point: point2d) -> point3d {
+    public pure function lift(point: point2d) -> point3d {
         Point3D.new(point.x / 1px, point.y / 1px, 0)
     }
 
-    pure function bend() -> vector3d {
+    public pure function bend() -> vector3d {
         let x = (root.target.x - root.anchor.x) / 1px;
         let y = (root.target.y - root.anchor.y) / 1px;
         let side = root.clockwise ? 1 : -1;
         Vector3D.new(-y * side, x == 0 && y == 0 ? side : x * side, 0)
     }
 
-    pure function bone-angle(orientation: quaternion3d) -> float {
+    public pure function bone-angle(orientation: quaternion3d) -> float {
         let direction = Quaternion3D.rotate(orientation, Vector3D.new(0, 0, -1));
         Math.to-degrees(Math.atan2(direction.y, direction.x))
     }
 
-    pure function project(pose: TwoBonePose3D) -> TwoBonePose2D {
+    public pure function project(pose: TwoBonePose3D) -> TwoBonePose2D {
         pose.valid ? TwoBonePose2D {
             valid: true, reached: pose.reached,
             joint: Point2D.new(pose.joint.x * 1px, pose.joint.y * 1px),

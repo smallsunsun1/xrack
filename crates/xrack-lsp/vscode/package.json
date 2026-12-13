@@ -128,6 +128,30 @@
         "title": "XRack: Open Stage Grid"
       },
       {
+        "command": "xrack.openWorldInspector",
+        "title": "XRack: Open World Inspector"
+      },
+      {
+        "command": "xrack.openClipSequencer",
+        "title": "XRack: Open Clip Sequencer"
+      },
+      {
+        "command": "xrack.openCurveEditor",
+        "title": "XRack: Open Curve Editor"
+      },
+      {
+        "command": "xrack.openIKTimeline",
+        "title": "XRack: Open IK Timeline"
+      },
+      {
+        "command": "xrack.openAnimationGraph",
+        "title": "XRack: Open Animation Graph"
+      },
+      {
+        "command": "xrack.openJointMap",
+        "title": "XRack: Open Joint Map"
+      },
+      {
         "command": "xrack.openPreview",
         "title": "XRack: Open Live Preview",
         "icon": {
@@ -159,6 +183,36 @@
     ],
     "menus": {
       "editor/title": [
+        {
+          "command": "xrack.openWorldInspector",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@7"
+        },
+        {
+          "command": "xrack.openClipSequencer",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@6"
+        },
+        {
+          "command": "xrack.openCurveEditor",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@5"
+        },
+        {
+          "command": "xrack.openIKTimeline",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@4"
+        },
+        {
+          "command": "xrack.openAnimationGraph",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@3"
+        },
+        {
+          "command": "xrack.openJointMap",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@2"
+        },
         {
           "command": "xrack.openPreview",
           "when": "resourceScheme == file && (editorLangId == xrack || editorLangId == xrack-stage)",

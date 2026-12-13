@@ -5,7 +5,7 @@ component SurveyStation inherits Rectangle {
     in property <string> hint;
     in property <bool> cleared: false;
     in property <bool> locked: false;
-    callback arrived();
+    signal arrived();
 
     width: 128px; height: 92px; border-radius: 12px;
     background <- root.cleared ? #204945 : root.locked ? #243248 : #24445c;
@@ -20,7 +20,7 @@ component SurveyStation inherits Rectangle {
     sensor := Area2D {
         x: 0px; y: 0px; width: 128px; height: 92px;
         area-tag: "station"; collision-layer: 2; collision-mask: 1;
-        area-entered(tag, handle) => { if tag == "rover" && handle > 0 { root.arrived(); } }
+        area-entered(tag, handle) => { if tag == "rover" && handle > 0 { root.arrived.emit(); } }
     }
 }
 
@@ -52,7 +52,7 @@ export component BeaconSurvey inherits Window {
         recorded(progress) => { root.events += 1; }
     }
 
-    callback begin() => {
+    public function begin() {
         if log.begin() {
             root.position = Point2D.new(74px, 172px);
             root.events = 0;
@@ -62,11 +62,11 @@ export component BeaconSurvey inherits Window {
         }
     }
 
-    callback dispatch(x: length, y: length) => {
+    public function dispatch(x: length, y: length) {
         if root.started && !root.uploaded { root.position = Point2D.new(x, y); }
     }
 
-    callback arrive(id: string, station: string) => {
+    public function arrive(id: string, station: string) {
         let result = log.record(log.ticket, id, station, 1);
         if result == ObjectiveResult::Recorded && station == "west" { root.west-done = true; }
         if result == ObjectiveResult::Recorded && station == "east" { root.east-done = true; }

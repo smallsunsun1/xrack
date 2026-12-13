@@ -192,48 +192,48 @@ export component GridTurnGame inherits Window {
         triggered => { root.initialize(); }
     }
 
-    pure function walkable(cell: int) -> bool { Model.at(root.walls, cell, 1) == 0 }
-    pure function cost-to(cell: int) -> int { Model.at(root.reachable, cell, -1) }
-    pure function sight-at(cell: int) -> int { Model.at(root.sight-states, cell, 0) }
-    pure function tile-color(cell: int) -> color {
+    public pure function walkable(cell: int) -> bool { Model.at(root.walls, cell, 1) == 0 }
+    public pure function cost-to(cell: int) -> int { Model.at(root.reachable, cell, -1) }
+    public pure function sight-at(cell: int) -> int { Model.at(root.sight-states, cell, 0) }
+    public pure function tile-color(cell: int) -> color {
         let seen = root.sight-at(cell);
         root.fog-enabled && seen == 0 ? #162630 : root.fog-enabled && seen == 1 && root.cost-to(cell) <= 0
             ? (!root.walkable(cell) ? #263a45 : cell == root.relay-cell ? #305b51
                 : Model.at(root.costs, cell, 1) > 1 ? #584a3e : #2c464f) : root.board-color(cell)
     }
-    pure function board-color(cell: int) -> color {
+    public pure function board-color(cell: int) -> color {
         !root.walkable(cell) ? (cell == root.gate-cell ? #80513f : #293e49)
         : cell == root.switch-cell ? (root.cost-to(cell) > 0 ? #675b90 : #4e426b)
         : cell == root.relay-cell
             ? (root.cost-to(cell) > 0 ? #5aa477 : #3a715a) : root.cost-to(cell) > 0
             ? #397c82 : Model.at(root.costs, cell, 1) > 1 ? #6c5849 : #385866
     }
-    pure function position(cell: int, height: float) -> point3d {
+    public pure function position(cell: int, height: float) -> point3d {
         board.center(cell, height, Point3D.new(0, height, 0))
     }
-    pure function tile-x(cell: int) -> length { root.map-left + (cell % root.columns) * root.cell-size }
-    pure function tile-y(cell: int) -> length { root.map-top + (cell / root.columns) * root.cell-size }
-    pure function world-position(pose: GridRoutePose) -> point3d {
+    public pure function tile-x(cell: int) -> length { root.map-left + (cell % root.columns) * root.cell-size }
+    public pure function tile-y(cell: int) -> length { root.map-top + (cell / root.columns) * root.cell-size }
+    public pure function world-position(pose: GridRoutePose) -> point3d {
         let start = root.position(pose.from, 0.38);
         let target = root.position(pose.to, 0.38);
         Point3D.new(start.x + (target.x - start.x) * pose.progress, start.y,
             start.z + (target.z - start.z) * pose.progress)
     }
-    pure function map-position(pose: GridRoutePose) -> point2d {
+    public pure function map-position(pose: GridRoutePose) -> point2d {
         let at = root.world-position(pose);
         Point2D.new(root.map-left + (at.x + root.columns / 2.0 - 0.3125) * root.cell-size,
             root.map-top + (at.z + root.rows / 2.0 - 0.3125) * root.cell-size)
     }
 
-    callback initialize() -> bool => { root.stage-ready || root.select-scenario(0) }
+    public function initialize() -> bool { root.stage-ready || root.select-scenario(0) }
 
-    callback select-scenario(index: int) -> bool => {
+    public function select-scenario(index: int) -> bool {
         (index == 0 || (index == 1 && root.secondary-stage != ""))
             && root.import-scenario(index == 0 ? root.initial-stage-id : root.secondary-stage-id,
                 index == 0 ? root.initial-stage : root.secondary-stage)
     }
 
-    callback import-scenario(id: string, text: string) -> bool => {
+    public function import-scenario(id: string, text: string) -> bool {
         root.attempted-stage = true;
         let decoded = stage-codec.decode(text);
         let accepted = root.start-scenario(id, text, decoded, false);
@@ -244,7 +244,7 @@ export component GridTurnGame inherits Window {
         accepted
     }
 
-    callback start-scenario(id: string, text: string, decoded: GridTurnStage, replace-run: bool) -> bool => {
+    public function start-scenario(id: string, text: string, decoded: GridTurnStage, replace-run: bool) -> bool {
         let ready = (replace-run || !root.moving) && id != "" && Strings.trim(id) == id
             && decoded.issue == GridTurnStageIssue::Valid;
         let accepted = ready && (!root.stage-ready || turns.start(root.participants));
@@ -259,7 +259,7 @@ export component GridTurnGame inherits Window {
         accepted
     }
 
-    callback changes-rules(decoded: GridTurnStage) -> bool => {
+    public function changes-rules(decoded: GridTurnStage) -> bool {
         let current = root.stage;
         root.stage-rules-changed = decoded.pilot != current.pilot || decoded.scout != current.scout
             || decoded.signal != current.signal || decoded.gate != current.gate
@@ -273,7 +273,7 @@ export component GridTurnGame inherits Window {
         root.stage-rules-changed
     }
 
-    callback reload-stage(contents: string) -> bool => {
+    public function reload-stage(contents: string) -> bool {
         let decoded = stage-codec.decode(contents);
         let id = root.stage-ready ? root.scenario-id : root.initial-stage-id;
         let same-size = root.stage-ready && decoded.columns == root.stage.columns && decoded.rows == root.stage.rows;
@@ -299,7 +299,7 @@ export component GridTurnGame inherits Window {
         accepted
     }
 
-    callback apply-live-board(decoded: GridTurnStage, open: bool) => {
+    public function apply-live-board(decoded: GridTurnStage, open: bool) {
         if (root.winner == "Pilot" && root.pilot != decoded.signal)
             || (root.winner == "Scout" && root.scout != decoded.signal) {
             root.winner = "";
@@ -316,7 +316,7 @@ export component GridTurnGame inherits Window {
         root.record-history("Stage edited");
     }
 
-    callback prepare() => {
+    public function prepare() {
         if root.round == 0 && turns.start(root.participants) {
             root.refresh-maps();
             root.refresh-vision();
@@ -324,7 +324,7 @@ export component GridTurnGame inherits Window {
         }
     }
 
-    callback refresh-maps() => {
+    public function refresh-maps() {
         root.pilot-map = [];
         root.scout-map = [];
         for tile[cell] in root.walls {
@@ -333,7 +333,7 @@ export component GridTurnGame inherits Window {
         }
     }
 
-    callback refresh-vision() => {
+    public function refresh-vision() {
         let center = Point2D.new((root.pilot % root.columns + 0.5) * root.cell-size,
             (root.pilot / root.columns + 0.5) * root.cell-size);
         exploration.observe([TileSightSource2D { position: center, radius: root.cell-size * 3 }]);
@@ -345,28 +345,28 @@ export component GridTurnGame inherits Window {
         }
     }
 
-    callback set-fog(enabled: bool) => {
+    public function set-fog(enabled: bool) {
         root.refresh-vision();
         root.fog-enabled = enabled;
     }
 
-    callback rotate-view() => {
+    public function rotate-view() {
         root.alternate-view = !root.alternate-view;
         root.hovered-cell = -1;
     }
 
-    callback preview-cell(cell: int) => {
+    public function preview-cell(cell: int) {
         if root.round == 0 && Model.is-empty(root.pilot-map) { root.refresh-maps(); }
         root.hovered-cell = cell;
     }
 
-    pure function can-step(id: string, target: int) -> bool {
+    public pure function can-step(id: string, target: int) -> bool {
         root.winner == "" && root.active-id == id && root.walkable(target)
             && target != (id == "Pilot" ? root.scout : root.pilot)
             && root.points >= Model.at(root.costs, target, 1)
     }
 
-    callback commit-step(from: int, to: int) => {
+    public function commit-step(from: int, to: int) {
         turns.spend(turns.active.ticket, Model.at(root.costs, to, 1));
         let tile = Model.at(root.walls, from, 1);
         if root.active-id == "Pilot" {
@@ -379,7 +379,7 @@ export component GridTurnGame inherits Window {
         root.refresh-vision();
     }
 
-    callback reset-board() => {
+    public function reset-board() {
         root.stage-edit-pending = false;
         pilot-motion.cancel(); scout-motion.cancel();
         pilot-motion.place(root.stage.pilot); scout-motion.place(root.stage.scout);
@@ -394,7 +394,7 @@ export component GridTurnGame inherits Window {
         if root.round > 0 { history.begin(root.capture-save(), "First turn"); }
     }
 
-    callback reset() => {
+    public function reset() {
         if root.initialize() && turns.start(root.participants) {
             if root.live-scenario-id == root.scenario-id && root.live-stage-text != ""
                 && root.live-stage-text != root.stage-text {
@@ -411,7 +411,7 @@ export component GridTurnGame inherits Window {
     callback store-save(tokens: [string]) -> bool => { root.checkpoint = tokens; true }
     callback read-save() -> [string] => { root.checkpoint }
 
-    callback capture-save() -> [string] => {
+    public function capture-save() -> [string] {
         save-codec.encode([
             GameSaveSection { id: "board", tokens: ["turn-relay-2", root.pilot + "", root.scout + "",
                 root.winner, root.fog-enabled ? "1" : "0", root.alternate-view ? "1" : "0", root.scout-contact.cell + "",
@@ -422,7 +422,7 @@ export component GridTurnGame inherits Window {
         ])
     }
 
-    callback record-history(label: string) => {
+    public function record-history(label: string) {
         if root.history-idle {
             let snapshot-label = root.stage-edit-pending ? "Stage edited" : label;
             root.stage-edit-pending = false;
@@ -432,7 +432,7 @@ export component GridTurnGame inherits Window {
         }
     }
 
-    callback save-game() -> bool => {
+    public function save-game() -> bool {
         let ready = root.stage-ready && !root.moving;
         if ready { root.prepare(); }
         let saved = ready && root.store-save(root.capture-save());
@@ -440,11 +440,11 @@ export component GridTurnGame inherits Window {
         saved
     }
 
-    pure function matches-seat(saved: TurnParticipant, expected: TurnParticipant) -> bool {
+    public pure function matches-seat(saved: TurnParticipant, expected: TurnParticipant) -> bool {
         saved.id == expected.id && saved.initiative == expected.initiative && saved.action-points == expected.action-points
     }
 
-    pure function valid-roster(saved: TurnSaveState) -> bool {
+    public pure function valid-roster(saved: TurnSaveState) -> bool {
         let pilot = Model.at(saved.participants, 0, root.missing-seat);
         let scout = Model.at(saved.participants, 1, root.missing-seat);
         saved.valid && Model.count(saved.participants) == 2
@@ -452,11 +452,11 @@ export component GridTurnGame inherits Window {
             && root.matches-seat(scout.participant, Model.at(root.participants, 1, root.missing-participant))
     }
 
-    pure function saved-walkable(layout: GridTurnStage, cell: int, gate-open: bool) -> bool {
+    public pure function saved-walkable(layout: GridTurnStage, cell: int, gate-open: bool) -> bool {
         cell == layout.gate ? gate-open : Model.at(layout.tiles, cell, 1) == 0
     }
 
-    callback apply-save(tokens: [string]) -> bool => {
+    public function apply-save(tokens: [string]) -> bool {
         let bundle = save-codec.decode(tokens);
         let board = save-codec.section(bundle, "board");
         let scenario = save-codec.section(bundle, "scenario");
@@ -515,7 +515,7 @@ export component GridTurnGame inherits Window {
         restored
     }
 
-    callback continue-game() -> bool => {
+    public function continue-game() -> bool {
         let ready = !root.moving;
         let tokens = ready ? root.read-save() : root.checkpoint;
         let restored = ready && root.apply-save(tokens);
@@ -528,23 +528,23 @@ export component GridTurnGame inherits Window {
         restored
     }
 
-    callback undo-game() -> bool => {
+    public function undo-game() -> bool {
         let restored = root.can-undo && history.undo();
         if restored { root.save-status = "Rewound to " + history.label; }
         restored
     }
 
-    callback redo-game() -> bool => {
+    public function redo-game() -> bool {
         let restored = root.can-redo && history.redo();
         if restored { root.save-status = "Replayed " + history.label; }
         restored
     }
 
-    callback step-movement() -> bool => {
+    public function step-movement() -> bool {
         if pilot-motion.moving { pilot-motion.step() } else { scout-motion.step() }
     }
 
-    callback move-pilot(dx: int, dy: int) -> bool => {
+    public function move-pilot(dx: int, dy: int) -> bool {
         let cardinal = (dx == 1 || dx == -1) && dy == 0 || dx == 0 && (dy == 1 || dy == -1);
         let ready = cardinal && root.move-enabled;
         if ready { root.prepare(); }
@@ -555,16 +555,16 @@ export component GridTurnGame inherits Window {
         started
     }
 
-    pure function path-to(cell: int) -> [int] {
+    public pure function path-to(cell: int) -> [int] {
         let map = root.fog-enabled ? root.observed-map : root.pilot-map;
         root.cost-to(cell) > 0 ? Tiles2D.find-path(map, root.columns, root.pilot, cell, [1], false, root.costs) : root.empty-path
     }
 
-    pure function map-cell-at(point: point2d) -> int { Tiles2D.cell-index(root.walls, root.columns, root.cell-size, root.cell-size, point) }
-    pure function deck-cell-at(point: point2d) -> int { board.hit-cell(deck.hit(point)) }
-    pure function project-cell(cell: int) -> projectedpoint3d { deck.project(root.position(cell, 0.06)) }
+    public pure function map-cell-at(point: point2d) -> int { Tiles2D.cell-index(root.walls, root.columns, root.cell-size, root.cell-size, point) }
+    public pure function deck-cell-at(point: point2d) -> int { board.hit-cell(deck.hit(point)) }
+    public pure function project-cell(cell: int) -> projectedpoint3d { deck.project(root.position(cell, 0.06)) }
 
-    callback move-to(cell: int) -> bool => {
+    public function move-to(cell: int) -> bool {
         let ready = root.cost-to(cell) > 0;
         if ready { root.prepare(); }
         let started = ready && pilot-motion.follow(root.path-to(cell), root.columns);
@@ -572,11 +572,11 @@ export component GridTurnGame inherits Window {
         started
     }
 
-    callback move-on-deck(point: point2d) -> bool => {
+    public function move-on-deck(point: point2d) -> bool {
         root.move-enabled && root.move-to(root.deck-cell-at(point))
     }
 
-    callback claim(id: string) -> bool => {
+    public function claim(id: string) -> bool {
         let turn = turns.active;
         let cell = id == "Pilot" ? root.pilot : root.scout;
         let accepted = root.winner == "" && !root.moving && turn.participant.id == id && cell == root.relay-cell
@@ -588,12 +588,12 @@ export component GridTurnGame inherits Window {
         accepted
     }
 
-    callback end-pilot() -> bool => {
+    public function end-pilot() -> bool {
         root.prepare();
         root.pilot-active && !root.moving && turns.end(turns.active.ticket)
     }
 
-    callback jam() -> bool => {
+    public function jam() -> bool {
         let ready = root.jam-enabled;
         if ready { root.prepare(); }
         let accepted = ready && turns.schedule-budget(turns.active.ticket, "Scout",
@@ -602,7 +602,7 @@ export component GridTurnGame inherits Window {
         accepted
     }
 
-    callback charge() -> bool => {
+    public function charge() -> bool {
         let ready = root.charge-enabled;
         if ready { root.prepare(); }
         let accepted = ready && turns.schedule-budget(turns.active.ticket, "Pilot",
@@ -611,7 +611,7 @@ export component GridTurnGame inherits Window {
         accepted
     }
 
-    callback toggle-gate() -> bool => {
+    public function toggle-gate() -> bool {
         let opens = !root.gate-open;
         let changed = root.gate-enabled
             && terrain.apply([GridTerrainChange { cell: root.gate-cell, tile: opens ? 0 : 1 }]) == GridTerrainEdit::Applied;
@@ -624,7 +624,7 @@ export component GridTurnGame inherits Window {
         changed
     }
 
-    callback scout-step() -> bool => {
+    public function scout-step() -> bool {
         let turn = turns.active;
         let ready = root.winner == "" && !root.moving && turn.participant.id == "Scout";
         if ready {
@@ -642,7 +642,7 @@ export component GridTurnGame inherits Window {
         ready
     }
 
-    pure function jam-hint() -> string {
+    public pure function jam-hint() -> string {
         root.winner != "" ? "" : root.scout-jammed ? "Scout tagged · loses 1 AP next turn"
         : root.active-id == "Scout" && root.scout-visible && root.scout-plan.kind == GridTurnPlanKind::Move
             ? "Scout route · " + root.scout-plan.goal.id
