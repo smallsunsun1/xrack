@@ -58,7 +58,7 @@ export component BoxDemo inherits Window {
 
 ## Host objects and streaming
 
-[Ironwood](../examples/ironwood/README.md) runs a fixed-step battle in Rust.
+[Ironwood](../examples/ironwood/README.md) runs a fixed-step battle with the [Rust ECS](ecs.md).
 The host sends positions, poses and health to the generated component. The
 same camera projection drives both selection and the health overlays.
 

@@ -1,0 +1,60 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "studio_ui",
+    src = "studio.xr",
+    component = "Studio",
+)
+
+rust_library(
+    name = "studio",
+    srcs = ["lib.rs"],
+    edition = "2024",
+    deps = [
+        ":studio_ui",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-scene-import:xrack_scene_import",
+    ],
+)
+
+rust_binary(
+    name = "editor",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":studio",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:clap",
+    ],
+)
+
+rust_test(
+    name = "studio_test",
+    srcs = ["studio_test.rs"],
+    compile_data = ["studio.xr"],
+    edition = "2024",
+    deps = [
+        ":studio",
+        ":studio_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "gpu_test",
+    srcs = ["gpu_test.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":studio",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

@@ -46,6 +46,8 @@ impl Battle {
         match action {
             "sell" => self.hint = "左键选择一件物品出售  ·  再点出售可取消".into(),
             "combine" => self.combine(),
+            "buy-drum" if !self.classic => self.buy(Drum, 45),
+            "buy-return" if !self.classic => self.buy(Return, 70),
             "buy-red" => self.buy(Tonic, 25),
             "buy-blue" => self.buy(Dew, 20),
             "buy-fang" => self.buy(Fang, 80),
@@ -79,6 +81,8 @@ impl Battle {
         if let Some(item) = self.blue.heroes[self.active].bag[index].take() {
             let price = match item.relic {
                 Tonic | Dew => 10,
+                Drum => 20,
+                Return => 30,
                 Ember => 90,
                 Heart => 65,
                 _ => 35,
@@ -124,10 +128,7 @@ mod tests {
         game.trade("buy-fang");
         assert_eq!(game.blue.gold, 185);
         let id = game.hero().unwrap().id;
-        game.world
-            .get_mut(id)
-            .unwrap()
-            .set_local(Some(Pos(-14.5, 0.4).transform()));
+        *game.world.get_mut::<Pos>(id).unwrap() = Pos(-14.5, 0.4);
         game.trade("buy-fang");
         game.trade("buy-lens");
         game.blue.heroes[0].bag[2..].fill(Some(Item {
@@ -143,7 +144,11 @@ mod tests {
         game.blue.gold = 30;
         game.trade("combine");
         assert_eq!(
-            (game.blue.gold, game.blue.heroes[0].attack(), game.blue.heroes[0].sight()),
+            (
+                game.blue.gold,
+                game.blue.heroes[0].attack(),
+                game.blue.heroes[0].sight()
+            ),
             (0, 10, 0)
         );
         game.trade("sell");

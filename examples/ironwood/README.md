@@ -1,6 +1,10 @@
 # 铁木 · 暮岭围城 | Ironwood
 
-这是一场原创的即时战略遭遇战。西侧的蓝色主堡属于你。东侧的灰烬堡垒由两座尖塔守护，每摧毁一座都会削弱敌堡的减伤。摧毁敌堡获胜，自己的主堡被攻破则失败。
+这是原创的 1 对 1 即时战略遭遇战。玩家从西堡出发，电脑从东堡出发。摧毁对方主堡获胜。普通启动先进入自定义对局，选择战场、对手后按 Enter。对局中点右上角“对局”可以更改设置，按 Esc 返回原局，开始新对局才会重置战场。
+
+- **三桥河谷**中路开阔。**雾松林道**使用相同的河道和高地，增加阻挡视线和移动的密林，可以砍树开路。
+- **静态陪练**保留对方守军但不经营。**简单、普通、困难**改变决策频率、采集者目标和出征条件。双方起始均为 185 赤金、145 木材、6/9 人口，拥有主堡、哨塔、两名工匠、两名铁卫、一名星术师和守望者。双方主堡均有 600 生命，兵营、训练、科技、复苏和人口遵循相同约束。
+- 命令行可用 `--map ford|forest`、`--bot passive|easy|normal|hard` 跳过大厅。联机观战、指定种子与录像也会直接开始。未指定时选择三桥河谷和普通电脑。
 
 ```sh
 bazel run --config=fast-ui //examples/ironwood:play_live
@@ -22,7 +26,30 @@ bazel run //examples/ironwood:play -- --4k
 2. 按 **2** 选工匠，右键主堡西侧赤金矿。交付一趟后，按 **B → B** 选择兵营，在主堡东南的空地左键落地。施工需要 5 秒，其他工匠可以右键工地协建。
 3. 左键选中完工的兵营。按 **Y → L** 研究符文学。6 秒后按 **Esc** 返回兵营主卡，按 **L** 招募霜语者。可以在训练期间右键指定集结点。
 4. 按 **F2** 选中霜语者，按 **K → W** 学习星幕，再按 **W** 保护附近部队。按 **1** 选择全军，**Tab** 切换分组，或点击下方兵种头像。选择英雄分组后可以单独施法，移动时仍然整队行动。
-5. 按 **C** 找到低级营地，按 **A** 后点击营火。东堡每 35 秒尝试集结一次，出兵取决于经济和近期侦察到的防御。注意留兵守家。
+5. 按 **C** 找到低级营地，按 **A** 后点击营火。东堡派出已训练的部队，依据实际兵力、经济和侦察情况决定出征。注意留兵守家。
+
+## 边境规则与操作
+
+在「战场工坊 → 技能规则」修改两名英雄的 Q、W、R。每次调整 5 点法力或 1 秒冷却。法力范围 0–100，冷却范围 1–120 秒。带星号的技能使用地图覆盖值，点击还原可恢复默认。玩家与电脑读取同一份技能配置。
+
+- **编队**　Ctrl 或 Command 加 0–9 保存，按数字召回，快速连按定位。未设置 1、2 队时分别选择全军和工匠。左下角两个按钮始终选择全军和工匠。调试时 0 优先恢复碰撞半径。
+- **经济**　点击左上角空闲工匠逐个定位。选中工匠后右键受损的己方建筑，每 0.5 秒支付 1 木，最多恢复 8 点生命。木材耗尽时停止。采金收入按在场存活单位计算，训练队列和等待复苏者不计维护费。11 人及以下全额，12–17 人保留 80%，18 人起保留 60%。只影响工匠交金。
+- **战令**　F4 显示本方任务。交付四次金矿奖励 30 金，击败两个营地的最后一名守卫奖励 35 木，持续拥有至少一个据点 10 秒奖励 45 金。双方独立计数，各项只结算一次。
+- **背包**　Alt 加 1–6 使用物品。商店新增踏风鼓（45 金）和归城行印（70 金）。踏风鼓使附近 4 格内的友军加速 30%，持续 7 秒。归城需要原地引导 2 秒，最多带走身边 2.8 格内的 5 名友军。移动或眩晕会中断，成功后才消耗行印。
+
+### 兵种战技
+
+选中混编部队后，按 Tab 或点击兵种头像切换当前分组。Q 只对该组可行动的单位生效。
+
+| 兵种 | Q 指令 | 规则 |
+|---|---|---|
+| 铁卫 | 列盾 | 5 秒内普攻减伤 40%，移动速度降低 28%，冷却 15 秒 |
+| 星术师 | 净化 | 解除自身周围 3.2 格内友军的减速与眩晕，冷却 14 秒 |
+| 破阵者 | 震地 | 6 秒内攻击建筑增加 18 点基础伤害，冷却 18 秒 |
+| 林歌医师 | 启疗或停疗 | 默认自动治疗。每 3 秒为 3.6 格内生命比例最低的受伤友军恢复最多 18 点，要求视线畅通 |
+
+建筑受到非破阵者普通攻击时，先减少 20% 伤害，再结算防御。两方破阵者都保留针对建筑的克制。电脑采用守家、侦察和分波出击的优先顺序，开局要先支付费用、实际完成建造与训练，才会有可派出的新兵。
+
 
 ## 英雄与指令卡
 
@@ -35,11 +62,11 @@ bazel run //examples/ironwood:play -- --4k
 | E，被动 | 铁腕，每级普攻 +4 | 铁腕，每级普攻 +4 |
 | R，3 级可学 | 战吼，附近友军 10 秒内普攻 +12 | 极夜，附近可见敌军受 85 点伤害并冻结 3 秒 |
 
-每名在击败地点 7 格内的存活英雄独立获得经验。每 90 经验升一级，最高 5 级。每升一级获得 1 点技能点。按 K 再按对应键学习，普通技能的第二级和终极技能需英雄达到 3 级。终极技能需 60 法力，冷却 45 秒。两名英雄的法力、冷却、背包、等级、技能和 20 秒复苏计时分别保存。阵亡期间保留人口。按一次 F1 或 F2 选中对应英雄，再按一次定位。
+每名在击败地点 7 格内的存活英雄独立获得经验。每 90 经验升一级，新对局最高 10 级。每升一级获得 1 点技能点。按 K 再按对应键学习，普通技能的第二级和终极技能需英雄达到 3 级，普通技能第三级需英雄达到 5 级。终极技能需 60 法力，冷却 45 秒。两名英雄的法力、冷却、背包、等级、技能和 20 秒复苏计时分别保存。阵亡期间保留人口。按一次 F1 或 F2 选中对应英雄，再按一次定位。
 
 ## 探索暮岭
 
-开场已选中守望者。按 **N** 或点右上角探索进度，定位一个未控制的据点。右键小地图西北的 **?** 就能派他出发。小地图可以先看地形，移动镜头不会驱散迷雾。发现据点后，靠近中心 2.2 格以内，连续驻留 2 秒即可控制。周围 3.6 格内有敌军时进度会重置。东岸的两个据点有守军，建议先用 **1** 集结部队。
+开场已选中守望者。按 **N** 或点右上角探索进度，定位一个未控制的据点。右键小地图西北的 **?** 就能派他出发。小地图可以先看地形，移动镜头不会驱散迷雾。发现据点后，靠近中心 2.2 格以内，连续驻留 2 秒即可控制。周围 3.6 格内有敌军时进度会重置。两岸共有八个据点，电脑和玩家都能占领、反夺。商队奖励每处只发放一次。
 
 | 据点 | 收益 |
 | --- | --- |
@@ -54,15 +81,17 @@ bazel run //examples/ironwood:play -- --4k
 
 按 **C** 或单击右上角的营地计数，镜头会按难度轮看未清剿营地。小地图上绿、橙、红三个颜色分别表示一至三级。开局选中守望者，按 **C** 找到松烟坡，再按 **A** 左键点营火。战斗结束后按 **G**，守望者就会走到最近的已发现宝箱旁拾取物品。先去南风岗或月辉泉补给，再决定何时挑战岩王。
 
-七处高地都可以沿坡面登上去。爬坡会减速，过陡的地面不能建造。高地延伸视野，树冠与山脊遮挡视线。守望者或其他侦察单位靠近坡顶才能看清高处的敌人。哨塔和已控制的烽台可以越过部分树冠。砍掉树木后，穿过林地的视线随之改变。星落和霜环需要施法者亲自看清目标区域。
+八处高地都可以沿坡面登上去。爬坡会减速，过陡的地面不能建造。高地延伸视野，树冠与山脊遮挡视线。守望者或其他侦察单位靠近坡顶才能看清高处的敌人。哨塔和已控制的烽台可以越过部分树冠。砍掉树木后，穿过林地的视线随之改变。星落和霜环需要施法者亲自看清目标区域。
 
 野怪会攻击进入警戒范围的双方单位。引开野怪超过营地的追击范围，它们会返回出生地并恢复生命。击败最后一只野怪后，营地只结算一次。每次开局的掉落结果由主机种子决定，观战端沿用同一个种子。
 
 | 营地 | 驻守 | 随机装备池 |
 | --- | --- | --- |
-| 一级 · 松烟坡、南风岗 | 两只碎岩灵 | 月牙坠、岩纹甲、鹰眼石、踏风靴 |
-| 二级 · 鸦巢岭、月岩台 | 岩卫与两只碎岩灵 | 青藤心、岩纹甲、月牙坠、烬火印 |
-| 三级 · 赤石峰、残星顶 | 岩王、岩卫与两只碎岩灵 | 烬火印、青藤心 |
+| 一级 · 松烟坡、白杉坡 | 两只碎岩灵 | 月牙坠、岩纹甲、鹰眼石、踏风靴 |
+| 二级 · 南风岗、北风岗、残星顶、月岩台 | 岩卫与两只碎岩灵 | 青藤心、岩纹甲、月牙坠、烬火印 |
+| 三级 · 鸦巢岭、赤石峰 | 岩王、岩卫与两只碎岩灵 | 烬火印、青藤心 |
+
+营地按中心旋转配对，同局同一对的掉落内容相同，先后顺序不改变结果。夜间未进入战斗的野怪缩小警戒范围。二级岩卫可治疗附近受伤的同营守卫。三级岩王重踏前会在地面预警 1.2 秒，离开红圈可以躲避。击败首领或打断可取消蓄力。
 
 每处营地必掉一件装备。一、二级有 35% 的机会附带药剂，三级必掉一瓶。宝箱标签可以直接点击，选中守望者后也可以右键宝箱。守望者必须到达物品附近才能拾取。背包满时物品留在原地。离开后，小地图的金色方框会标出已发现的宝箱，可以再按 G 回去取。
 
@@ -79,15 +108,15 @@ bazel run //examples/ironwood:play -- --4k
 
 ## 出征与补给
 
-- **先夺视野**。守望者可以向友军发现的高地目标靠近。真正出手时仍需自身视线通畅。失去团队视野后只会前往最后看见的位置。
-- **切断补给**。东堡的采集者会采金、伐木并回城交货。灰烬卫士每人消耗 16 赤金和 3 木材，暮影术士每人消耗 24 赤金和 8 木材。敌军会花 25 赤金补充损失的采集者，断供可以削弱进攻。
+- **先夺视野**。英雄可以向友军发现的高地目标靠近。真正出手时仍需自身视线通畅。失去团队视野后只会前往最后看见的位置。
+- **切断补给**。东堡与玩家一样由工匠实际运回金木，建兵营、扩人口、排队训练。袭扰矿区、拆毁兵营可以切断生产，野怪和战斗赏金也能带来收入。
 - **昼夜轮换**。每 180 秒循环一次。第 60 秒开始入夜，第 80 秒进入黑夜，第 130 秒开始天亮，第 150 秒恢复白昼。深夜移动单位基础视野缩小 27%，主堡、哨塔和北岭烽台仍能照明，野怪主动警戒范围也会缩小。
 - **军需交易**。选中英雄按 V。主堡 5 格内或已控制的矿场前哨 3.5 格内可以交易。月牙坠和鹰眼石加 30 金可合成烬火印。点“出售物品”后左键点背包格出售，Esc 取消。
 - **排队行军**。选中队伍时，战场上的连点提示领队当前行进方向，数字表示排队目标的顺序。排队指令之间的连线仅显示意图，部队会在执行时按实际地形重新规划。建造和星落模式下，红框会提示当前落点不可用的原因。
 
 ## 指令和资源
 
-训练耗时 4 秒，入队时预占人口。选中生产建筑按 X 取消最后一项训练，返还费用。下表的费用按赤金和木材排列。
+除医师 6 秒和破阵者 7 秒外，训练耗时 4 秒，入队时预占人口。选中生产建筑按 X 取消最后一项训练，返还费用。下表的费用按赤金和木材排列。
 
 | 选中对象 | 按键 | 指令 | 赤金 | 木材 |
 | --- | --- | --- | ---: | ---: |
@@ -97,6 +126,7 @@ bazel run //examples/ironwood:play -- --4k
 | 工匠 | B → T | 哨塔 | 25 | 45 |
 | 兵营 | Q | 铁卫 | 40 | 10 |
 | 兵营 | W | 星术师 | 60 | 20 |
+| 兵营 | E | 林歌医师，需符文学 | 65 | 25 |
 | 兵营 | J | 破阵者，需重构 | 75 | 30 |
 | 兵营 | L | 霜语者，需符文学，全军限一名 | 120 | 40 |
 
@@ -110,7 +140,7 @@ bazel run //examples/ironwood:play -- --4k
 | L | 符文学 | 兵营 | 解锁霜语者 | 50 / 25 |
 | W | 灵泉 | 符文学 | 两名英雄自然回蓝速度翻倍 | 80 / 45 |
 
-步兵克制术师，术师克制重装，重装克制步兵。普通攻击顺向造成 125% 伤害，逆向 80%，重装攻击建筑为 150%，伤害取整后再结算防御。英雄和野怪不参与三类兵种之间的克制。东堡会从第三波起视资源和侦察情况派遣灰烬巨像。
+步兵克制术师，术师克制重装，重装克制步兵。普通攻击顺向造成 125% 伤害，逆向 80%，重装攻击建筑为 150%，伤害取整后再结算防御。英雄和野怪不参与三类兵种之间的克制。东堡研究重构之后也可以训练灰烬巨像。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -119,7 +149,7 @@ bazel run //examples/ironwood:play -- --4k
 | Shift + 右键 | 每个单位可追加 16 条指令，退格撤回最后一条 |
 | M / S / H / A / P | 移动 / 停止并清空队列 / 在射程内坚守 / 进攻 / 往返巡逻 |
 | 1 / 2 / Home | 全军 / 工匠 / 定位并选中主堡 |
-| Ctrl 或 Command + 3 至 9 | 保存编队，单按数字召回，连按两次定位队伍 |
+| Ctrl 或 Command + 0 至 9 | 保存编队，单按数字召回，连按两次定位队伍 |
 | C / N | 轮看营地 / 未控制据点 |
 | G | 英雄拾取最近的已发现宝箱，工匠指定采集点或工地 |
 | F | 选中主堡或兵营后设置集结点 |
@@ -128,7 +158,62 @@ bazel run //examples/ironwood:play -- --4k
 | 中键拖动、方向键、指针贴近战场边缘 | 平移镜头 |
 | I 或 F3 | 显示碰撞范围，用 [ 和 ] 调整所选半径，0 恢复 |
 | Esc / 空格 / O | 取消操作或返回主卡 / 暂停或继续 / 音效开关 |
-| 右上角“重开” | 立即开始新对局 |
+| 右上角“对局” | 暂停并选择对手或地图 |
+
+## 战场工坊
+
+在大厅选好地图和电脑难度，再打开左下角的「战场工坊」。试玩时点右上角「对局 → 战场工坊」可以回到原草稿。Esc 退出工坊，Enter 在当前草稿上开始一局新游戏。未保存的草稿只在本次运行中保留。
+
+| 操作 | 效果 |
+| --- | --- |
+| 选择 / 移动 | 点击查看对象编号和坐标，拖动部队、哨塔、据点、营地或资源。西岸与东岸自动旋转 180° 同步。 |
+| 种植树林 | 点击放置一棵树，拖动绘制一排树。整笔作为一步撤销。树木影响采集、遮挡和通行。 |
+| 放置金矿、补给宝箱 | 每次放置一对。英雄可用 G 拾取宝箱中的治疗药剂。 |
+| 营地升降级 | 点击营地在一至三级间循环。等级会改变守卫、技能和掉落。 |
+| 擦除资源 | 左键使用橡皮，或任意工具下右键点击或拖动。保留主堡附近必要的金矿和林木。 |
+| 路径检查 | 点击目的地从守望者出发，或拖动指定起点、终点。青色为可达路线，橙色为最接近目标的路线。 |
+| Z、Y、S | 撤销、重做、保存。保留最近 64 步操作。 |
+
+默认文件为 `~/.xrack/ironwood.tmj`。若该文件已经存在，请先「读取地图」再修改。读取前会提示确认是否替换未保存的草稿。文件被外部程序修改后保存会被拒绝，旧文件和当前草稿均保留。可以指定不同路径管理多张地图。
+
+```sh
+bazel run //examples/ironwood:play -- --edit-map "$HOME/forest.tmj" --map forest
+bazel run //examples/ironwood:play -- --map-file "$HOME/forest.tmj" --bot hard
+bazel run //examples/ironwood:play -- --map-file "$HOME/forest.tmj" --record "$HOME/forest.iw"
+```
+
+`--edit-map` 打开已有文件，路径不存在时从选定模板开始。已有地图优先。主堡位置固定。可在地形页修改高低、河道和桥面。路径检查以英雄半径和静态障碍为准，实际移动还会避让其他单位。录像、主机和观战期间不能从工坊替换战场。
+
+### 地形绘制
+
+进入「地形绘制」，选笔刷后点击或拖动画布。两侧的圆环显示作用范围。用加减键调整半径，最小 1 格，最大 5 格。右键沿笔迹逐渐恢复初始高度和原有地表。
+
+- 「抬高」「降低」每笔最多改变 0.3 格高度。「整平」以起笔高度为准。「平滑」按周围顶点的平均高度修整坡面。
+- 「河道」会阻止移动。用「桥面」连通两岸，确保桥宽足够容纳单位。桥上不能建造。水面和桥面沿用当前地形高度，建议先整平。
+- 「道路」使单位速度提高 18%，「岩石」降低 22%。「草地」和「赤土」以正常速度通行。
+- 每笔都会检查出生点、营地、资源和据点。阻断必要通路、淹没现有对象、坡度过陡或高度超出 −1 到 4 格的操作会整笔撤销。可以先挪走树木、留出过河口，再分段绘制。
+
+第一次有效地形编辑会把当前场地转换成 120 × 72 的高度和地表网格。编辑后的三维地形、坡度、遮挡、地图和点击选点共用这些数据。未绘制地形的地图仍使用原有场景模型。
+
+### 场景层级与预制资源
+
+1. 打开「预制资源」，将松林、矿场或补给站拖进画布。也可以选中资源，再点击地图连续放置。
+2. 创建自己的预制体时，先在「地图布置」放好树木、矿场、宝箱。点击「框选地图对象创建预制体」，拖框圈选未关联的资源。原对象成为第一个实例。每次放置会生成有独立对象 ID 的副本。
+3. 在「场景层级」点组名或成员，拖动调整位置，或用 X、Z 按钮每次微调 0.1 格。坐标按西岸显示。选中组名时整组移动，单个成员的局部修改以星号标记。
+4. 选中实例的成员后切回「预制资源」。点「应用到共享」更新共享定义，其他实例只跟随未覆盖的属性。「还原实例」会重置该组全部局部覆盖。「解除关联」保留原对象并解除该组关联。擦除关联成员也会拆散该组。
+
+当前层级包含实例和成员两层。主堡和双方编队仍受遭遇战规则约束。地图保存在一个文件内，游戏资产路径不会由外部地图指定。
+
+### 使用 Tiled
+
+使用有限正交地图，尺寸 60 × 36，每格 100 × 100 像素。单个对象图层从左上角开始，无偏移。用点对象的类指定玩法，位置以像素为单位。只需要编辑西半场，地图中心为 (3000, 1800)。点 ID 需要保持唯一，位置载入时取整。
+
+- 保留一个 `keep`、一个 `tower`、两个 `guard`、一个 `mystic`、两个 `worker` 和一个 `hero`。主堡坐标固定为 (1400, 1840)。
+- 四组营地可分别使用 `camp1`、`camp2` 或 `camp3`。四类据点 `beacon`、`spring`、`outpost` 和 `caravan` 各一个。
+- `wood`、`mine` 和 `chest` 可自由增减。单岸共计最多 256 个点。地图校验检查单位和野怪编队占地、双方资源、河道、边缘和通路。
+
+
+带有地形或预制体的地图含有 Tiled 字符串属性 `xrack.scene.v1`。用 Tiled 调整普通点时请保留该属性和点 ID。直接删除已关联的点会导致校验失败，请先在工坊解除关联。
 
 ## 录像、回放和续玩
 
@@ -138,7 +223,7 @@ bazel run //examples/ironwood:play -- --replay "$HOME/ironwood-614.iw"
 bazel run //examples/ironwood:play -- --resume "$HOME/ironwood-614.iw"
 ```
 
-录制只创建新文件，指定的文件已存在时会报错。回放按 20 Hz 重放种子和指令，暂停期间没有模拟步，停留时间会被跳过。续玩从开局顺序执行到末尾再交给玩家，长局的载入时间会增加。续玩不会继续写入原文件。录像和本机观战使用 IW06。旧版 IW05 的按键语义和对局规则不同，加载时会拒绝旧文件。
+录制只创建新文件，指定的文件已存在时会报错。回放按 20 Hz 重放种子和指令，暂停期间没有模拟步，停留时间会被跳过。续玩从开局顺序执行到末尾再交给玩家，长局的载入时间会增加。续玩不会继续写入原文件。新录像使用 IW10 规则头，随后使用 IW07、IW08 或 IW09 区分内置地图、点布局和扩展场景。旧 IW07–IW09 录像按旧版对局规则恢复。两种自定义模式都在开局指令前写入经校验的地图，回放、续玩和观战不依赖原始地图文件。旧版 IW06 的按键语义和对局规则不同，加载时会拒绝旧文件。
 
 ## 本机观战
 
@@ -149,21 +234,51 @@ bazel run //examples/ironwood:play -- --host 43170
 bazel run //examples/ironwood:play -- --watch 43170
 ```
 
-本机 TCP 使用 IW06 版本传输开局种子、玩家指令和固定步事件。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
+本机 TCP 支持 IW07、IW08 和 IW09。可在主机命令上追加 `--map-file "$HOME/forest.tmj"`，观战端自动收到自定义布局。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
+
+## 无界面模拟
+
+只改战斗、寻路、电脑或掉落时，可以直接运行同一套 Rust 模拟。这两个目标跳过界面生成、模型编译和窗口初始化。
+
+```sh
+bazel test //examples/ironwood:simulation_test
+bazel run //examples/ironwood:simulate -- --seed 514 --ticks 1200
+bazel run //examples/ironwood:simulate -- --map ford --export-map "$HOME/valley.tmj"
+bazel run //examples/ironwood:simulate -- --map-file "$HOME/valley.tmj" --ticks 0
+bazel run //examples/ironwood:simulate -- --map-file "$HOME/valley.tmj" --bot hard --ticks 2400
+bazel run //examples/ironwood:simulate -- --replay /绝对路径/match.iw
+```
+
+`--replay` 默认停在录像末尾，追加 `--ticks 100` 可以再推进 5 秒。暂停、设置对局和比赛结束时，模拟停止推进。
+
+[自研 ECS](../../docs/ecs.md) 分开存储单位、位置、状态、寻路和动画。所有单位都带位置，只有可移动单位才有路径和动画。行动按生成顺序执行，后行动的单位能看到前面单位的新位置。场景只投影可见单位，迷雾遮住的敌人继续参与模拟。
+
+`--export-map` 仅新建文件。`--ticks 0` 校验文件并完成初始布局。地图校验失败会输出错误并返回非零状态。
+
+### 用开局脚本检查节奏
+
+```sh
+bazel run //examples/ironwood:simulate -- --seed 42 --map ford --bot easy --opening march --ticks 620 --record "$HOME/company.iw"
+bazel run //examples/ironwood:play -- --resume "$HOME/company.iw"
+```
+
+`idle` 不下达玩家指令。`garrison` 和 `march` 都在第 0、175、350 步分配工匠、建造和采集，从第 360 步开始训练。第 1080 步选择守家或进攻。这些脚本针对内置地图，全部指令经过正常输入分发。输出中的首次出征、到家、伤害均以 20 Hz 的模拟步表示，0 表示尚未发生。仅用于固定条件下的对照。
 
 ## Implementation and tests
 
+- [maps.rs](maps.rs) converts Tiled points to mirrored gameplay objects. [workshop.rs](workshop.rs) owns the draft and preview ECS world. [atlas.rs](atlas.rs) draws the map, markers and route overlay.
+
 - [ironwood.xr](ironwood.xr) contains the camera, illustrated selection portraits, tactical map, HUD and input surface. [lib.rs](lib.rs) projects the simulation into those views and streams scenery cells.
 - [battle.rs](battle.rs) resolves the economy, projectiles, spells, raids and victory conditions at 20 Hz. [orders.rs](orders.rs) handles targeting, formation spacing and control groups.
-- [frontier.rs](frontier.rs) defines the 60 × 36 terrain, playable limits, three river crossings and four capturable sites. The camera uses a 15:8 elevation ratio and a default zoom of 0.86. The tactical map covers the full terrain and its frame excludes the top and bottom HUD.
-- [terrain.rs](terrain.rs) defines the seven hills. Keep the terrain meshes and the inverse camera projection aligned when changing hill profiles. [wilds.rs](wilds.rs) controls camp pursuit, loot rolls and the persistent hero inventory.
+- [frontier.rs](frontier.rs) defines the 60 × 36 terrain, playable limits, three river crossings and eight capturable sites. The camera uses a 15:8 elevation ratio and a default zoom of 0.86. The tactical map covers the full terrain and its frame excludes the top and bottom HUD.
+- [terrain.rs](terrain.rs) defines the eight hills. Keep the terrain meshes and the inverse camera projection aligned when changing hill profiles. [wilds.rs](wilds.rs) controls camp pursuit, loot rolls and the persistent hero inventory.
 - [director.rs](director.rs) manages red-side income and scout reports. [quartermaster.rs](quartermaster.rs) resolves hero trades. [heroes.rs](heroes.rs) stores per-hero progression. [commands.rs](commands.rs) derives the command card and handles its shortcuts. [doctrine.rs](doctrine.rs) defines the technology tree and unit matchups.
 - [Grid](../../crates/xrack-runtime/src/world/grid.rs) shares A* with tile maps and tests elevation along a sight line. Ironwood chooses the cell size, bridge clearance, observer height and canopy policy. [routing.rs](routing.rs) reserves slots on the destination bank and feeds squared travel distances into the runtime's formation assignment.
 - [vision.rs](vision.rs) keeps current sight and explored cells separate. [routing.rs](routing.rs) combines grid A* around fixed footprints with short-range steering around mobile units. Crowded passages can still require intermediate orders.
-- [link.rs](link.rs) transports local spectator events. The skirmish includes one map, one player faction and one scripted opponent.
+- [link.rs](link.rs) transports local spectator events. The skirmish includes two layouts with mirrored forces and a configurable opponent.
 
 ```sh
-bazel test --config=fast-ui //examples/ironwood:simulation_test //examples/ironwood:interaction_test
+bazel test --config=fast-ui //examples/ironwood:interaction_test
 bazel test --config=fast-ui //examples/ironwood:live_test //examples/ironwood:gpu_test
 ```
 

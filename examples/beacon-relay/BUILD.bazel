@@ -530,11 +530,6 @@ _SENTRY_SWEEP_SOURCES = _GAME2D_SOURCES + [
     "//crates/xrack:ui/tile_sight.xr",
 ]
 
-_GAME_MAZE_SOURCES = _TILE_STAGE_SOURCES + [
-    "//crates/xrack:ui/game_maze.xr",
-    "//crates/xrack:ui/game_random.xr",
-]
-
 _STAGE_OBJECT_SOURCES = _TILE_STAGE_SOURCES + [
     "//crates/xrack:ui/inventory.xr",
     "//crates/xrack:ui/stage_objects.xr",
@@ -997,7 +992,7 @@ xr_ui_library(
     name = "seed_labyrinth_ui",
     src = "seed-labyrinth.xr",
     assets = ["terrain-atlas.png"],
-    sources = _GAME_MAZE_SOURCES,
+    sources = _TILE_STAGE_SOURCES,
 )
 
 rust_binary(
@@ -2961,7 +2956,7 @@ rust_test(
     ],
     crate_root = "game_world_test.rs",
     data = depset(
-        _GAME_MAZE_SOURCES + _OUTPOST_ASSETS + _OUTPOST_SOURCES + _POCKET_PORT_ASSETS + _POCKET_PORT_SOURCES + _TILE_FABRIC_SOURCES + [
+        _TILE_STAGE_SOURCES + _OUTPOST_ASSETS + _OUTPOST_SOURCES + _POCKET_PORT_ASSETS + _POCKET_PORT_SOURCES + _TILE_FABRIC_SOURCES + [
             "terrain-atlas.png",
         ],
     ).to_list(),
@@ -2978,5 +2973,30 @@ rust_test(
         "//crates/xrack-scene-import:xrack_scene_import",
         "//crates/xrack-testing:xrack_testing",
         "@crates//:tempfile",
+    ],
+)
+
+_SHARED_RUNTIME_SOURCES = _GAME2D_SOURCES + [
+    "//crates/xrack:ui/animation_graph.xr",
+    "//crates/xrack:ui/health.xr",
+]
+
+xr_ui_library(
+    name = "shared_runtime_ui",
+    src = "shared-runtime.xr",
+    sources = _SHARED_RUNTIME_SOURCES,
+)
+
+rust_test(
+    name = "shared_runtime_test",
+    size = "medium",
+    srcs = ["shared_runtime_test.rs"],
+    compile_data = ["shared-runtime.xr"],
+    data = ["shared-runtime.xr"] + _SHARED_RUNTIME_SOURCES,
+    edition = "2024",
+    deps = [
+        ":shared_runtime_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
     ],
 )

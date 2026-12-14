@@ -16232,3 +16232,25 @@ fn projections_are_selected_by_the_receiver_declaration() {
     assert!(accepts("Model3D", "material", &Type::MeshMaterial3D));
     assert!(!accepts("Model3D", "material-slots", &Type::MeshMaterial3D));
 }
+
+#[test]
+fn native_calls_use_checked_nominal_adapters_for_aliased_records() {
+    let source = r#"
+        struct HealthAlias { protection: float, max-health: int, health: int, max-shield: int, shield: int }
+        export component Demo inherits Window {
+            private property <HealthAlias> empty;
+            public pure function spawn(value: int) -> HealthAlias {
+                Native.spawn-health(value, 3, root.empty)
+            }
+        }
+    "#;
+    let rust = compile(source, "adapter.xr")
+        .unwrap()
+        .rust
+        .to_string()
+        .replace(' ', "");
+    assert!(rust.contains("::native::game::spawn_health("));
+    assert!(rust.contains("::world::GameHealthState"));
+    assert!(!rust.contains("::world::bridge::evaluate"));
+    assert!(compile(&source.replace("shield: int", "shield: bool"), "invalid.xr").is_err());
+}

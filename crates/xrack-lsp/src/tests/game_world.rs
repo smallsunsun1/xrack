@@ -1032,3 +1032,36 @@ fn replay_mutations_are_rejected_in_pure_functions() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn loot_outcomes_check_every_payload_field_before_lowering() {
+    let source = r#"
+        enum Reward { Nothing, Item(string, int, int) }
+        enum Mode { WithReplacement, WithoutReplacement }
+        enum Result { InvalidTable, InvalidDraws, Overflow, Rolled }
+        struct Entry { weight: int, outcome: Reward }
+        struct Stack { id: string, count: int }
+        struct Roll { result: Result, rewards: [Stack], draws: int, empty: int }
+        struct Request { entries: [Entry], mode: Mode, draws: int, state: int }
+        struct Update { roll: Roll, state: int }
+        component Sample inherits Window {
+            public pure function roll(request: Request, empty: Update) -> Update {
+                Native.loot-roll(request, empty)
+            }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for wrong in [
+        "Item(string, int)",
+        "Item(int, string, int)",
+        "Item(string, int, bool)",
+        "Item(string, int, int, int)",
+    ] {
+        let text = source.replace("Item(string, int, int)", wrong);
+        assert!(
+            !analysis::analyze(URI, &text, None).diagnostics.is_empty(),
+            "{text}"
+        );
+    }
+}

@@ -1,5 +1,5 @@
-import { LadderRegion2D, MovingPlatform2D, PlatformTop2D, TileCharacter2D } from "game2d.xr";
-import { NavigationPoint3D, NavigationLink3D } from "game3d.xr";
+import { LadderRegion2D, TileCharacter2D, TrialInput } from "game2d.xr";
+import { NavigationPoint3D } from "game3d.xr";
 import { CharacterPortal2D, PortalMouth2D, PortalPassage2D, PortalTransit } from "physics_portal.xr";
 
 export struct PlatformLiftLink2D {
@@ -29,6 +29,41 @@ export struct PlatformRouteExclusions2D { lifts: [string], portals: [string] }
 export struct PlatformInput2D { horizontal: float, vertical: float, jump: bool, drop: bool }
 export enum PlatformPlanState2D { Idle, Planning, Ready, Unreachable, Cancelled, Invalidated }
 
+struct LiftOutcome {
+    board: int,
+    total: int,
+}
+struct LiftTrial {
+    start: point2d,
+    goal: point2d,
+    trip: PlatformLiftTrip2D,
+    ticks: int,
+    seconds: float,
+}
+struct PortalStart {
+    trip: PlatformPortalTrip2D,
+    position: point2d,
+    grounded: bool,
+    speed: length,
+    seconds: float,
+    ticks: int,
+}
+struct PortalProgress {
+    before: point2d,
+    position: point2d,
+    goal: point2d,
+    grounded: bool,
+    ticks: int,
+    limit: int,
+    transit: PortalTransit,
+    state: PlatformPortalState2D,
+}
+struct PortalTrial {
+    trip: PlatformPortalTrip2D,
+    seconds: float,
+    ticks: int,
+}
+
 export global PlatformRouteMotion2D {
     public pure function horizontal(position: point2d, target: length, speed: length, seconds: float) -> float {
         seconds > 0 && speed > 0px ? Math.clamp((target - position.x) / (speed * seconds), -1, 1) : 0
@@ -41,19 +76,20 @@ export global PlatformRouteMotion2D {
 
     public pure function input-at(position: point2d, destination: point2d, kind: PlatformLegKind2D,
                            profile: PlatformMotionProfile2D, seconds: float, tick: int) -> PlatformInput2D {
-        let climb = kind == PlatformLegKind2D::Climb;
+        let trial = root.trial(position, destination, kind, seconds, 1);
+        let controls = Native.motor-controls(trial, position, profile.speed, profile.climb-speed, tick,
+            PlatformInput2D { horizontal: 0, vertical: 0, jump: false, drop: false });
         let portal = match kind {
             Portal(_) => true,
             Walk => false, Jump => false, DoubleJump(_) => false, Climb => false, Drop => false, Lift(_) => false,
         };
-        let horizontal = climb || portal ? 0 : root.horizontal(position, destination.x, profile.speed, seconds);
-        let vertical = climb && seconds > 0 && profile.climb-speed > 0px
-            ? Math.clamp((destination.y - position.y) / (profile.climb-speed * seconds), -1, 1) : 0;
+        portal ? PlatformInput2D { horizontal: 0, ..controls } : controls
+    }
+
+    public pure function trial(start: point2d, goal: point2d, kind: PlatformLegKind2D, seconds: float, ticks: int) -> TrialInput {
         let arc = root.double-jump(kind);
-        let jump = tick == 0 && (kind == PlatformLegKind2D::Jump || arc.second-tick > 0)
-            || tick > 0 && tick == arc.second-tick;
-        PlatformInput2D { horizontal: horizontal, vertical: vertical,
-            jump: jump, drop: tick == 0 && kind == PlatformLegKind2D::Drop }
+        TrialInput { start: start, goal: goal, climb: kind == PlatformLegKind2D::Climb, drop: kind == PlatformLegKind2D::Drop,
+            jump: kind == PlatformLegKind2D::Jump, second: arc.second-tick, air-speed: arc.speed, seconds: seconds, ticks: ticks }
     }
 
     public pure function double-jump(kind: PlatformLegKind2D) -> PlatformDoubleJump2D {
@@ -69,18 +105,13 @@ export global PlatformRouteMotion2D {
     }
 
     public pure function platform-at(from: point2d, to: point2d, tick: int, travel-ticks: int) -> point2d {
-        let progress = Math.clamp(tick * 1.0 / Math.max(1, travel-ticks), 0, 1);
-        Point2D.new(from.x + (to.x - from.x) * progress, from.y + (to.y - from.y) * progress)
+        Native.lift-position(from, to, tick, travel-ticks)
     }
 
     public pure function lift-frame(trip: PlatformLiftTrip2D, destination: point2d, position: point2d,
                              tick: int, profile: PlatformMotionProfile2D, seconds: float) -> PlatformLiftFrame2D {
-        let travel = tick - trip.board-ticks;
-        let riding = travel >= 0 && travel < trip.travel-ticks;
-        let platform = root.platform-at(trip.departure, trip.arrival, travel + 1, trip.travel-ticks);
-        let target = travel < 0 ? trip.departure.x + trip.width / 2 : destination.x;
-        PlatformLiftFrame2D { platform: platform, horizontal: riding ? 0 : root.horizontal(position, target, profile.speed, seconds),
-            riding: riding }
+        Native.lift-frame(trip, destination, position, tick, profile.speed, seconds,
+            PlatformLiftFrame2D { platform: position, horizontal: 0, riding: false })
     }
 
     public pure function passenger(platform: point2d, width: length, body-height: length) -> point2d {
@@ -100,7 +131,6 @@ export component PlatformPortalMotion2D inherits Rectangle {
 
     private property <PlatformPortalTrip2D> trip;
     private property <float> direction;
-    private property <point2d> source <- root.trip.reversed ? root.trip.link.to : root.trip.link.from;
     private property <point2d> destination <- root.trip.reversed ? root.trip.link.from : root.trip.link.to;
     visible: false;
 
@@ -116,10 +146,6 @@ export component PlatformPortalMotion2D inherits Rectangle {
         transfer(passage) => { root.transfer(passage) }
     }
 
-    public pure function normal(angle: float) -> vector2d {
-        Transform2D.map-vector(Transform2D.rotation(angle), Vector2D.new(1px, 0px))
-    }
-
     public function stop() {
         root.state = PlatformPortalState2D::Idle;
         root.ticks = 0;
@@ -128,19 +154,12 @@ export component PlatformPortalMotion2D inherits Rectangle {
     public function begin(trip: PlatformPortalTrip2D) -> bool {
         root.stop();
         root.trip = trip;
-        let entry-normal = root.normal(gate.entrance.angle);
-        let exit-normal = root.normal(gate.exit.angle);
-        let front = (root.position.x - gate.entrance.center.x) * (entry-normal.x / 1px);
-        let ready = trip.link.enabled && trip.link.id != "" && (!trip.reversed || trip.link.two-way)
-            && root.grounded && PlatformRouteMotion2D.at(root.position, root.source)
-            && !PlatformRouteMotion2D.at(root.source, root.destination)
-            && Math.is-finite(front / 1px) && front > 0px
-            && Math.abs(entry-normal.y) <= 0.000001px && Math.abs(exit-normal.y) <= 0.000001px
-            && Math.is-finite(root.speed / 1px) && root.speed > 0px
-            && root.step-seconds >= 1.0 / 240 && root.step-seconds <= 1.0 / 20
-            && root.max-ticks >= 1 && root.max-ticks <= 240;
+        root.direction = Native.portal-start(PortalStart {
+            trip: trip, position: root.position, grounded: root.grounded,
+            speed: root.speed, seconds: root.step-seconds, ticks: root.max-ticks,
+        });
+        let ready = root.direction != 0;
         root.state = ready ? PlatformPortalState2D::Crossing : PlatformPortalState2D::Failed;
-        root.direction = entry-normal.x > 0px ? -1 : 1;
         let armed = ready && gate.arm(0);
         if !armed { root.state = PlatformPortalState2D::Failed; }
         armed
@@ -154,33 +173,31 @@ export component PlatformPortalMotion2D inherits Rectangle {
                 : PlatformRouteMotion2D.horizontal(before, root.destination.x, root.speed, root.step-seconds);
             root.step(steer);
             root.ticks += 1;
-            if crossing {
-                let transit = gate.observe(root.ticks);
-                if transit == PortalTransit::Forward {
-                    root.state = PlatformPortalState2D::Landing;
-                } else if transit == PortalTransit::Rejected || !root.grounded || PlatformRouteMotion2D.at(before, root.position) {
-                    root.state = PlatformPortalState2D::Failed;
-                }
-            }
-            if root.state == PlatformPortalState2D::Landing && root.grounded
-                && PlatformRouteMotion2D.at(root.position, root.destination) {
-                root.state = PlatformPortalState2D::Arrived;
-            } else if root.active && root.ticks >= root.max-ticks {
-                root.state = PlatformPortalState2D::Failed;
-            }
+            let transit = crossing ? gate.observe(root.ticks) : PortalTransit::NoCrossing;
+            root.state = Native.portal-progress(PortalProgress {
+                before: before, position: root.position, goal: root.destination, grounded: root.grounded,
+                ticks: root.ticks, limit: root.max-ticks, transit: transit, state: root.state,
+            }, PlatformPortalState2D::Idle);
         }
         root.state
     }
 }
 
-struct PlatformEdge2D { key: string, leg: PlatformLeg2D }
-struct PlatformAirPair2D { from: int, to: int, priority: int, tried: bool }
+struct PlatformInput {
+    ticket: int, start: int, goal: int, points: [NavigationPoint3D], width: length, height: length,
+    profile: PlatformMotionProfile2D, seconds: float, max-ticks: int, slopes: bool, double-jump: bool, air-speed: length,
+}
+struct PlatformCandidate {
+    from: int, to: int, walk: bool, climb: bool, drop: bool, jump: bool, double: bool, done: bool,
+}
+struct PlatformPath { found: bool, slots: [int], has-air: bool }
+struct PlatformAirStep { from: int, to: int, active: bool, done: bool }
 struct PlatformPlanSettings2D {
     map-columns: int, tile-width: length, tile-height: length, body-width: length, body-height: length,
     profile: PlatformMotionProfile2D, step-seconds: float, max-leg-ticks: int,
     double-jump-enabled: bool, air-jump-speed: length,
 }
-enum PlatformPlanPhase2D { Sampling, Linking, Lifts, Portals, AirReachability, AirLinks }
+enum PlatformPlanPhase2D { Sampling, Linking, Lifts, Portals, AirLinks }
 
 export component PlatformNavigator2D inherits Rectangle {
     in property <[int]> tiles;
@@ -244,34 +261,19 @@ export component PlatformNavigator2D inherits Rectangle {
     private property <int> rows <- Model.count(root.frozen-tiles) / Math.max(1, root.snapshot.map-columns);
     private property <vector2d> half <- Vector2D.new(root.snapshot.body-width / 2, root.snapshot.body-height / 2);
     private property <[NavigationPoint3D]> points;
-    private property <[NavigationLink3D]> links;
-    private property <[PlatformEdge2D]> edges;
-    private property <bool> has-portal-edge;
-    private property <[NavigationPoint3D]> cost-nodes;
-    private property <[NavigationLink3D]> cost-links;
-    private property <NavigationPoint3D> cost-origin: NavigationPoint3D { position: Point3D.new(0, 0, 0) };
-    private property <NavigationLink3D> missing-link;
+    private property <[PlatformLeg2D]> edges;
+    private property <PlatformCandidate> no-pair;
+    private property <PlatformPath> no-path;
+    private property <PlatformAirStep> air-pair;
     private property <[PlatformLeg2D]> route;
     private property <NavigationPoint3D> missing-point;
-    private property <PlatformEdge2D> missing-edge;
+    private property <PlatformLeg2D> missing-leg;
     private property <bool> found-tile;
     private property <int> stop-index;
-    private property <bool> probe-running;
-    private property <int> arrival-tick;
     private property <int> air-trial: 0;
     private property <int> best-air-tick: 0;
     private property <int> best-air-arrival: 0;
     private property <bool> reached-second-tick: false;
-    private property <bool> probe-double: false;
-    private property <length> probe-air-speed: 0px;
-    private property <[PlatformAirPair2D]> air-pairs;
-    private property <PlatformAirPair2D> no-air-pair;
-    private property <[int]> reachable;
-    private property <[int]> reach-queue;
-    private property <int> reach-cursor: 0;
-    private property <bool> probe-lift-active: false;
-    private property <length> probe-width: 0px;
-    private property <[PlatformTop2D]> no-platforms;
 
     visible: false;
     probe := TileCharacter2D {
@@ -279,21 +281,9 @@ export component PlatformNavigator2D inherits Rectangle {
         body-width <- root.snapshot.body-width; body-height <- root.snapshot.body-height; ladders <- root.frozen-ladders;
         blocking <- root.frozen-blocking; one-way <- root.frozen-one-way;
         rise-right <- root.frozen-rise-right; rise-left <- root.frozen-rise-left;
-        moving-platforms <- root.probe-lift-active ? [probe-lift.surface] : root.no-platforms;
         speed <- root.snapshot.profile.speed; climb-speed <- root.snapshot.profile.climb-speed; jump-speed <- root.snapshot.profile.jump-speed;
         gravity <- root.snapshot.profile.gravity; max-fall-speed <- root.snapshot.profile.max-fall-speed;
-        air-jumps <- root.probe-double ? 1 : 0;
-        air-jump-speed <- root.probe-air-speed;
     }
-    probe-lift := MovingPlatform2D { platform-id: "probe-lift"; platform-width <- root.probe-width; }
-    probe-portal := PlatformPortalMotion2D {
-        position <- probe.position; grounded <- probe.on-floor;
-        speed <- root.snapshot.profile.speed; step-seconds <- root.snapshot.step-seconds;
-        max-ticks <- root.snapshot.max-leg-ticks;
-        step(horizontal) => { probe.step-axis(root.snapshot.step-seconds, horizontal, 0, false); }
-        transfer(passage) => { probe.try-teleport(passage.arrival, passage.destination, Vector2D.new(0px, 0px)) }
-    }
-
     public pure function positive(value: length) -> bool { value > 0px && Math.is-finite(value / 1px) }
 
     public pure function configured() -> bool {
@@ -404,48 +394,9 @@ export component PlatformNavigator2D inherits Rectangle {
     }
 
     public function simulate(from: point2d, to: point2d, kind: PlatformLegKind2D) -> int {
-        let arc = PlatformRouteMotion2D.double-jump(kind);
-        let second = arc.second-tick;
-        root.probe-double = second > 0;
-        root.probe-air-speed = arc.speed;
-        let air-lift = root.probe-double ? root.jump-lift(root.probe-air-speed) : 0px;
-        root.reached-second-tick = false;
-        probe.teleport(from);
-        root.arrival-tick = 0;
-        root.probe-running = kind != PlatformLegKind2D::Drop || probe.drop-through();
-        for tick in root.snapshot.max-leg-ticks {
-            if root.probe-running {
-                let before = probe.position;
-                if tick > 0 && tick <= second && probe.on-floor {
-                    root.probe-running = false;
-                } else if tick == second && to.y < before.y - air-lift {
-                    root.reached-second-tick = true;
-                    root.probe-running = false;
-                } else {
-                    if tick == second { root.reached-second-tick = true; }
-                    let control = PlatformRouteMotion2D.input-at(before, to, kind,
-                        root.snapshot.profile, root.snapshot.step-seconds, tick);
-                    probe.step-axis(root.snapshot.step-seconds, control.horizontal, control.vertical, control.jump);
-                    let reached = PlatformRouteMotion2D.at(probe.position, to);
-                    if reached && kind == PlatformLegKind2D::Climb { probe.release-ladder(); }
-                    let too-low = root.probe-double
-                        ? probe.velocity.y >= 0px && probe.position.y > to.y + (tick < second ? air-lift : root.snapshot.body-height)
-                        : probe.position.y > Math.max(from.y, to.y) + root.snapshot.body-height;
-                    if reached && probe.on-floor {
-                        if !root.probe-double || probe.jump-count == 2 && probe.air-jump-count == 1 {
-                            root.arrival-tick = tick + 1;
-                        }
-                        root.probe-running = false;
-                    } else if PlatformRouteMotion2D.at(probe.position, before) && (probe.on-floor || kind == PlatformLegKind2D::Climb)
-                        || too-low
-                        || kind == PlatformLegKind2D::Walk && from.y == to.y && !probe.on-floor {
-                        root.probe-running = false;
-                    }
-                }
-            }
-        }
-        root.probe-double = false;
-        root.arrival-tick
+        let result = probe.predict(PlatformRouteMotion2D.trial(from, to, kind, root.snapshot.step-seconds, root.snapshot.max-leg-ticks));
+        root.reached-second-tick = result.reached;
+        result.arrival
     }
 
     public function connect(i: int, j: int, from: point2d, to: point2d, kind: PlatformLegKind2D) -> bool {
@@ -457,26 +408,14 @@ export component PlatformNavigator2D inherits Rectangle {
     }
 
     public function record-leg(i: int, j: int, from: point2d, leg: PlatformLeg2D) {
-        let key = Strings.format("{}:{}", i, j);
-        let existing = Model.index-of(root.edges, "key", key);
-        let previous = Model.at(root.edges, existing, root.missing-edge);
-        if existing < 0 || leg.ticks < previous.leg.ticks {
-            let travel = Math.hypot((from.x - leg.destination.x) / 1px, (from.y - leg.destination.y) / 1px);
-            let air-speed = root.snapshot.double-jump-enabled ? root.snapshot.air-jump-speed : 0px;
-            let vertical = Math.max(air-speed, Math.max(root.snapshot.profile.jump-speed,
-                Math.max(root.snapshot.profile.climb-speed, root.snapshot.profile.max-fall-speed)));
-            let scale = Math.hypot(root.snapshot.profile.speed / 1px, vertical / 1px);
-            let link = NavigationLink3D { from-node: i, to-node: j, enabled: true,
-                two-way: false, penalty: Math.max(0, leg.ticks * root.snapshot.step-seconds * scale - travel) };
-            let edge = PlatformEdge2D { key: key, leg: leg };
-            if existing < 0 {
-                Model.append(root.links, link);
-                Model.append(root.edges, edge);
-            } else {
-                Model.set(root.links, existing, link);
-                Model.set(root.edges, existing, edge);
-            }
-        }
+        let travel = Math.hypot((from.x - leg.destination.x) / 1px, (from.y - leg.destination.y) / 1px);
+        let portal = match leg.kind {
+            Portal(_) => true,
+            Walk => false, Jump => false, DoubleJump(_) => false, Climb => false, Drop => false, Lift(_) => false,
+        };
+        let slot = Native.platform-leg(root.ticket, i, j, leg.ticks, travel, portal);
+        if slot == Model.count(root.edges) { Model.append(root.edges, leg); }
+        else if slot >= 0 { Model.set(root.edges, slot, leg); }
     }
 
     public function excluded(id: string, ids: [string]) -> bool {
@@ -496,53 +435,21 @@ export component PlatformNavigator2D inherits Rectangle {
             && !root.excluded(link.id, root.excluded-lifts)
     }
 
-    public function approach-lift(to: point2d, support: string) -> int {
-        root.arrival-tick = 0;
-        root.probe-running = true;
-        for tick in root.snapshot.max-leg-ticks {
-            if root.probe-running {
-                let before = probe.position;
-                let steer = PlatformRouteMotion2D.horizontal(before, to.x, root.snapshot.profile.speed, root.snapshot.step-seconds);
-                probe.step-axis(root.snapshot.step-seconds, steer, 0, false);
-                if PlatformRouteMotion2D.at(probe.position, to) && probe.on-floor && probe.supporting-platform == support {
-                    root.arrival-tick = tick + 1;
-                    root.probe-running = false;
-                } else if PlatformRouteMotion2D.at(probe.position, before) || probe.position.y > to.y + root.snapshot.body-height {
-                    root.probe-running = false;
-                }
-            }
-        }
-        root.arrival-tick
-    }
-
+    private property <LiftOutcome> no-ride;
     public function connect-lift(i: int, j: int, link: PlatformLiftLink2D, reverse: bool) {
         let from = reverse ? link.to : link.from;
         let to = reverse ? link.from : link.to;
-        let departure = reverse ? link.to-platform : link.from-platform;
-        let arrival = reverse ? link.from-platform : link.to-platform;
-        probe.teleport(from);
-        probe-lift.teleport(departure);
-        root.probe-width = link.width;
-        root.probe-lift-active = true;
-        let board = root.approach-lift(PlatformRouteMotion2D.passenger(departure, link.width, root.snapshot.body-height), "probe-lift");
-        let trip = PlatformLiftTrip2D { id: link.id, departure: departure, arrival: arrival,
-            width: link.width, board-ticks: board, travel-ticks: link.travel-ticks };
-        root.probe-running = board > 0;
-        for tick in trip.travel-ticks {
-            if root.probe-running {
-                let frame = PlatformRouteMotion2D.lift-frame(trip, to, probe.position, board + tick,
-                    root.snapshot.profile, root.snapshot.step-seconds);
-                probe-lift.move-to(frame.platform);
-                probe.step-axis(root.snapshot.step-seconds, frame.horizontal, 0, false);
-                root.probe-running = probe.supporting-platform == "probe-lift" && PlatformRouteMotion2D.at(
-                    probe.position, PlatformRouteMotion2D.passenger(frame.platform, link.width, root.snapshot.body-height));
-            }
-        }
-        let exit = root.probe-running ? root.approach-lift(to, "") : 0;
-        root.probe-lift-active = false;
-        if exit > 0 {
-            root.record-leg(i, j, from, PlatformLeg2D { kind: PlatformLegKind2D::Lift(trip),
-                destination: to, ticks: board + trip.travel-ticks + exit });
+        let trip = PlatformLiftTrip2D { id: link.id, departure: reverse ? link.to-platform : link.from-platform,
+            arrival: reverse ? link.from-platform : link.to-platform, width: link.width,
+            board-ticks: 0, travel-ticks: link.travel-ticks };
+        let ride = Native.lift-trial(probe.config, root.frozen-tiles, LiftTrial {
+            start: from, goal: to, trip: trip, ticks: root.snapshot.max-leg-ticks, seconds: root.snapshot.step-seconds,
+        }, root.no-ride);
+        if ride.total > 0 {
+            let accepted = PlatformLiftTrip2D { board-ticks: ride.board, ..trip };
+            root.record-leg(i, j, from, PlatformLeg2D {
+                kind: PlatformLegKind2D::Lift(accepted), destination: to, ticks: ride.total,
+            });
         }
     }
 
@@ -566,16 +473,11 @@ export component PlatformNavigator2D inherits Rectangle {
     public function connect-portal(i: int, j: int, trip: PlatformPortalTrip2D) {
         let from = root.at-node(i);
         let to = root.at-node(j);
-        probe.teleport(from);
-        if probe-portal.begin(trip) {
-            for tick in root.snapshot.max-leg-ticks {
-                if probe-portal.active { probe-portal.advance(); }
-            }
-            if probe-portal.state == PlatformPortalState2D::Arrived {
-                root.has-portal-edge = true;
-                root.record-leg(i, j, from, PlatformLeg2D { kind: PlatformLegKind2D::Portal(trip),
-                    destination: to, ticks: probe-portal.ticks });
-            }
+        let ticks = Native.portal-trial(probe.config, root.frozen-tiles, PortalTrial {
+            trip: trip, seconds: root.snapshot.step-seconds, ticks: root.snapshot.max-leg-ticks,
+        });
+        if ticks > 0 {
+            root.record-leg(i, j, from, PlatformLeg2D { kind: PlatformLegKind2D::Portal(trip), destination: to, ticks: ticks });
         }
     }
 
@@ -593,62 +495,32 @@ export component PlatformNavigator2D inherits Rectangle {
         }
     }
 
-    public function path() -> [int] {
-        if root.has-portal-edge {
-            // Co-located graph nodes turn distance-plus-penalty into a pure tick cost.
-            root.cost-nodes = [];
-            root.cost-links = [];
-            for point in root.points { Model.append(root.cost-nodes, root.cost-origin); }
-            for edge[index] in root.edges {
-                let link = Model.at(root.links, index, root.missing-link);
-                Model.append(root.cost-links, NavigationLink3D { from-node: link.from-node, to-node: link.to-node,
-                    enabled: link.enabled, two-way: false, penalty: edge.leg.ticks * 1.0 });
-            }
-        }
-        let result = root.has-portal-edge ? Navigation3D.find-path(root.cost-nodes, root.cost-links, root.start, root.goal)
-            : Navigation3D.find-path(root.points, root.links, root.start, root.goal);
-        root.cost-nodes = [];
-        root.cost-links = [];
-        result
-    }
-
-    public function link-stops(i: int, j: int) {
+    private function link-stops(pair: PlatformCandidate) {
+        let i = pair.from;
+        let j = pair.to;
         let from = root.at-node(i);
         let to = root.at-node(j);
-        let dx = Math.abs(to.x - from.x);
-        let dy = to.y - from.y;
-        let seconds = root.snapshot.max-leg-ticks * root.snapshot.step-seconds;
-        let uphill = root.has-slopes && -dy <= root.snapshot.tile-height && dx > 0px;
-        let walk = dx <= root.snapshot.tile-width + 0.000001px && (dy == 0px || dx > 0px && (dy > 0px || uphill));
-        let climb = dx <= 0.000001px && dy != 0px && Math.abs(dy) <= root.snapshot.profile.climb-speed * seconds;
-        let drop = dy > 0px && dx <= root.snapshot.tile-width / 2 && dy <= root.snapshot.profile.max-fall-speed * seconds;
-        let linked = walk && root.connect(i, j, from, to, PlatformLegKind2D::Walk)
-            || climb && root.connect(i, j, from, to, PlatformLegKind2D::Climb)
-            || drop && root.connect(i, j, from, to, PlatformLegKind2D::Drop);
-        if !linked && root.snapshot.profile.jump-speed > 0px {
-            let lift = root.jump-lift(root.snapshot.profile.jump-speed);
-            if dx <= root.snapshot.profile.speed * seconds && dy <= root.snapshot.profile.max-fall-speed * seconds
-                && (dy != 0px || root.floor(Point2D.new((from.x + to.x) / 2, from.y)) < 0
-                    || !PlatformRouteMotion2D.at(Tiles2D.move-box(root.frozen-tiles, root.snapshot.map-columns, root.snapshot.tile-width, root.snapshot.tile-height,
-                        from, root.half, Vector2D.new(to.x - from.x, 0px), root.frozen-blocking,
-                        [], -1, root.frozen-rise-right, root.frozen-rise-left), to)) {
-                let single = dy >= -lift && root.connect(i, j, from, to, PlatformLegKind2D::Jump);
-                if !single && root.snapshot.double-jump-enabled && root.snapshot.max-leg-ticks > 1
-                    && dy >= -lift - root.jump-lift(root.snapshot.air-jump-speed) {
-                    let goal = root.at-node(root.goal);
-                    let remaining = Math.hypot((to.x - goal.x) / 1px, (to.y - goal.y) / 1px);
-                    let priority = Math.round(remaining * 1024 + Math.hypot(dx / 1px, dy / 1px));
-                    Model.append(root.air-pairs, PlatformAirPair2D { from: i, to: j, priority: priority, tried: false });
-                }
+        let linked = pair.walk && root.connect(i, j, from, to, PlatformLegKind2D::Walk)
+            || pair.climb && root.connect(i, j, from, to, PlatformLegKind2D::Climb)
+            || pair.drop && root.connect(i, j, from, to, PlatformLegKind2D::Drop);
+        if !linked && (pair.jump || pair.double) && (from.y != to.y
+            || root.floor(Point2D.new((from.x + to.x) / 2, from.y)) < 0
+            || !PlatformRouteMotion2D.at(Tiles2D.move-box(root.frozen-tiles, root.snapshot.map-columns,
+                root.snapshot.tile-width, root.snapshot.tile-height, from, root.half,
+                Vector2D.new(to.x - from.x, 0px), root.frozen-blocking, [], -1,
+                root.frozen-rise-right, root.frozen-rise-left), to)) {
+            let single = pair.jump && root.connect(i, j, from, to, PlatformLegKind2D::Jump);
+            if !single && pair.double && !Native.queue-air(root.ticket, i, j) {
+                root.plan-state = PlatformPlanState2D::Invalidated;
             }
         }
     }
 
     public pure function jump-lift(speed: length) -> length {
-        speed * (speed / root.snapshot.profile.gravity / 2 + root.snapshot.step-seconds)
+        Native.jump-lift(speed, root.snapshot.profile.gravity, root.snapshot.step-seconds)
     }
 
-    public function try-double-jump(pair: PlatformAirPair2D) {
+    private function try-double-jump(pair: PlatformAirStep) {
         let from = root.at-node(pair.from);
         let to = root.at-node(pair.to);
         let speed = root.snapshot.air-jump-speed;
@@ -664,52 +536,26 @@ export component PlatformNavigator2D inherits Rectangle {
         // this press, no later candidate can make an airborne second press.
         if !root.reached-second-tick || root.air-trial >= root.snapshot.max-leg-ticks
             || root.best-air-arrival > 0 && root.air-trial + 1 >= root.best-air-arrival {
-            Model.set(root.air-pairs, root.cursor, PlatformAirPair2D { tried: true, ..pair });
             if root.best-air-arrival > 0 {
                 let best = PlatformDoubleJump2D { second-tick: root.best-air-tick, speed: speed };
                 root.record-leg(pair.from, pair.to, from, PlatformLeg2D { kind: PlatformLegKind2D::DoubleJump(best),
                     destination: to, ticks: root.best-air-arrival });
-                root.mark-reachable(pair.to);
-                root.phase = PlatformPlanPhase2D::AirReachability;
             }
             root.air-trial = 0;
-            root.cursor += 1;
         }
     }
 
-    public pure function is-reachable(node: int) -> bool { Model.at(root.reachable, node, 0) == 1 }
-
-    public function mark-reachable(node: int) {
-        if !root.is-reachable(node) {
-            Model.set(root.reachable, node, 1);
-            Model.append(root.reach-queue, node);
-        }
-    }
-
-    public function explore-reachable() {
-        if root.is-reachable(root.goal) { root.finish-plan(); }
-        else if root.reach-cursor < Model.count(root.reach-queue) {
-            let current = Model.at(root.reach-queue, root.reach-cursor, -1);
-            for link in root.links {
-                if link.from-node == current { root.mark-reachable(link.to-node); }
-            }
-            root.reach-cursor += 1;
-        } else {
-            root.phase = PlatformPlanPhase2D::AirLinks;
-            root.cursor = 0;
-        }
-    }
-
-    public function work-air-link() {
-        if root.cursor >= Model.count(root.air-pairs) { root.finish-plan(); }
+    private function work-air-link() {
+        if root.air-trial > 0 { root.try-double-jump(root.air-pair); }
         else {
-            let pair = Model.at(root.air-pairs, root.cursor, root.no-air-pair);
-            if root.air-trial > 0 { root.try-double-jump(pair); }
-            else if !pair.tried && root.is-reachable(pair.from) && !root.is-reachable(pair.to) {
+            let pair = Native.platform-air(root.ticket, root.air-pair);
+            if pair.done { root.publish-route(Native.platform-path(root.ticket, root.no-path)); }
+            else if pair.active {
+                root.air-pair = pair;
                 root.air-trial = 1;
                 root.best-air-tick = 0;
                 root.best-air-arrival = 0;
-            } else { root.cursor += 1; }
+            }
         }
     }
 
@@ -755,10 +601,7 @@ export component PlatformNavigator2D inherits Rectangle {
 
     public function begin-plan-avoiding(from: point2d, destination: point2d, avoiding: PlatformRouteExclusions2D) -> int {
         root.points = [];
-        root.links = [];
         root.edges = [];
-        root.has-portal-edge = false;
-        root.air-pairs = [];
         root.route = [];
         root.start-position = from;
         root.cursor = 0;
@@ -780,38 +623,17 @@ export component PlatformNavigator2D inherits Rectangle {
         root.ticket
     }
 
-    public function publish-route(path: [int]) {
+    private function publish-route(path: PlatformPath) {
         if root.current-map() {
-            for from-index[index] in path {
-                if index + 1 < Model.count(path) {
-                    let key = Strings.format("{}:{}", from-index, Model.at(path, index + 1, -1));
-                    let edge = Model.at(root.edges, Model.index-of(root.edges, "key", key), root.missing-edge);
-                    Model.append(root.route, edge.leg);
-                }
-            }
-            root.plan-state = Model.is-empty(path) ? PlatformPlanState2D::Unreachable : PlatformPlanState2D::Ready;
+            for slot in path.slots { Model.append(root.route, Model.at(root.edges, slot, root.missing-leg)); }
+            root.plan-state = path.found ? PlatformPlanState2D::Ready : PlatformPlanState2D::Unreachable;
         } else { root.plan-state = PlatformPlanState2D::Invalidated; }
     }
 
-    public function finish-plan() {
-        root.publish-route(root.path());
-    }
-
-    public function finish-ordinary-links() {
-        let path = root.path();
-        if !Model.is-empty(path) || Model.is-empty(root.air-pairs) || !root.current-map() {
-            root.publish-route(path);
-        } else {
-            root.air-pairs = Model.sort-by(root.air-pairs, "priority", false);
-            // Expand the reachable set through ordinary edges, then only try
-            // extra jumps that can bring a new destination into that set.
-            root.reachable = [];
-            root.reach-queue = [];
-            root.reach-cursor = 0;
-            for slot in Model.count(root.points) { Model.append(root.reachable, 0); }
-            root.mark-reachable(root.start);
-            root.phase = PlatformPlanPhase2D::AirReachability;
-        }
+    private function finish-ordinary-links() {
+        let path = Native.platform-path(root.ticket, root.no-path);
+        if path.found || !path.has-air || !root.current-map() { root.publish-route(path); }
+        else { root.phase = PlatformPlanPhase2D::AirLinks; }
     }
 
     public function work-unit() {
@@ -823,19 +645,21 @@ export component PlatformNavigator2D inherits Rectangle {
                 root.sample-stop(index);
                 root.cursor += 1;
             } else {
-                root.phase = PlatformPlanPhase2D::Linking;
-                root.cursor = 0;
+                let installed = Native.begin-platform(PlatformInput {
+                    ticket: root.ticket, start: root.start, goal: root.goal, points: root.points,
+                    width: root.snapshot.tile-width, height: root.snapshot.tile-height, profile: root.snapshot.profile,
+                    seconds: root.snapshot.step-seconds, max-ticks: root.snapshot.max-leg-ticks,
+                    slopes: root.has-slopes, double-jump: root.snapshot.double-jump-enabled, air-speed: root.snapshot.air-jump-speed,
+                });
+                if installed { root.phase = PlatformPlanPhase2D::Linking; }
+                else { root.plan-state = PlatformPlanState2D::Unreachable; }
             }
         } else if root.phase == PlatformPlanPhase2D::Linking {
-            if index < count * count {
-                let from = index / count;
-                let to = index % count;
-                if from != to { root.link-stops(from, to); }
-                root.cursor += 1;
-            } else {
+            let pair = Native.platform-pair(root.ticket, root.no-pair);
+            if pair.done {
                 root.phase = PlatformPlanPhase2D::Lifts;
                 root.cursor = 0;
-            }
+            } else if pair.from >= 0 { root.link-stops(pair); }
         } else if root.phase == PlatformPlanPhase2D::Lifts {
             if index < Model.count(root.frozen-lifts) {
                 root.link-lift(index);
@@ -851,8 +675,7 @@ export component PlatformNavigator2D inherits Rectangle {
                 root.link-portal(index);
                 root.cursor += 1;
             } else { root.finish-ordinary-links(); }
-        } else if root.phase == PlatformPlanPhase2D::AirReachability { root.explore-reachable(); }
-        else { root.work-air-link(); }
+        } else { root.work-air-link(); }
     }
 
     public function advance-plan(ticket: int, budget: int) -> bool {

@@ -23,7 +23,7 @@ pub(crate) mod lightmap;
 #[doc(hidden)]
 pub mod material_shader;
 pub(crate) mod mesh;
-mod navigation;
+pub(crate) mod navigation;
 mod traffic;
 #[doc(hidden)]
 pub use navigation::{NavigationEdge3D, find_navigation_path, nearest_reachable_navigation_point};

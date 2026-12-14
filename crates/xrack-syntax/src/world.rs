@@ -492,14 +492,19 @@ pub fn check_layout(ty: &Type, expected: &str, schemas: &BTreeMap<&str, &RecordD
             };
         }
         macro_rules! payload {
-            ($name:ident {$first:ident, $($variant:ident($ty:ident)),+})=>{
+            ($name:ident { $($variant:ident $(($($slot:ident:$ty:ident),+))?),+ })=>{
                 if expected==stringify!($name){
                     let mut variants=schema.variants.iter();
-                    return variants.next().is_some_and(|v|v.name==stringify!($first) && v.shape==crate::ast::EnumShape::Unit && v.fields.is_empty())
-                        $(&&variants.next().is_some_and(|v|{
-                            v.name==stringify!($variant) && v.shape==crate::ast::EnumShape::Tuple
-                            && v.fields.len()==1 && check(&v.fields[0].ty,stringify!($ty),schemas,visited)
-                        }))+ &&variants.next().is_none();
+                    $(
+                        let Some(v)=variants.next() else{return false};
+                        let types:&[&str]=&[$($(stringify!($ty)),+)?];
+                        let shape=if types.is_empty(){crate::ast::EnumShape::Unit}else{crate::ast::EnumShape::Tuple};
+                        if v.name!=stringify!($variant)||v.shape!=shape||v.fields.len()!=types.len()
+                            || !v.fields.iter().zip(types).all(|(f,t)|check(&f.ty,t,schemas,visited)){
+                            return false;
+                        }
+                    )+
+                    return variants.next().is_none();
                 }
             };
         }

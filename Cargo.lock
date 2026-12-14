@@ -6147,6 +6147,8 @@ name = "xrack"
 version = "0.13.0"
 dependencies = [
  "xrack-assets",
+ "xrack-ecs",
+ "xrack-game",
  "xrack-interpreter",
  "xrack-layout",
  "xrack-pdf",
@@ -6220,6 +6222,23 @@ name = "xrack-core"
 version = "0.13.0"
 
 [[package]]
+name = "xrack-ecs"
+version = "0.13.0"
+dependencies = [
+ "xrack-macros",
+]
+
+[[package]]
+name = "xrack-game"
+version = "0.13.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xrack-ecs",
+ "xrack-runtime",
+]
+
+[[package]]
 name = "xrack-interpreter"
 version = "0.13.0"
 dependencies = [
@@ -6267,6 +6286,14 @@ dependencies = [
  "xrack-ir",
  "xrack-parser",
  "xrack-syntax",
+]
+
+[[package]]
+name = "xrack-macros"
+version = "0.13.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

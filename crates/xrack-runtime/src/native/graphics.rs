@@ -342,3 +342,116 @@ pub fn accept_point(
         && (total + segment).is_finite()
         && (!has_previous || segment > limit)
 }
+
+fn region(x: f64, y: f64, w: f64, h: f64) -> CanvasClip {
+    CanvasClip {
+        enabled: true,
+        x: Length(x),
+        y: Length(y),
+        width: Length(w),
+        height: Length(h),
+    }
+}
+pub fn dirty_union(a: CanvasClip, b: CanvasClip) -> CanvasClip {
+    let empty = |r: &CanvasClip| !r.enabled || (r.width.0 == 0. && r.height.0 == 0.);
+    if empty(&a) {
+        return b;
+    }
+    if empty(&b) {
+        return a;
+    }
+    let normalized = |r: CanvasClip| {
+        region(
+            min_float(r.x.0, r.x.0 + r.width.0),
+            min_float(r.y.0, r.y.0 + r.height.0),
+            r.width.0.abs(),
+            r.height.0.abs(),
+        )
+    };
+    clip(normalized(a), normalized(b), true)
+}
+pub fn pixel_region(x: f64, y: f64, width: f64, height: f64) -> CanvasImageRegion {
+    let round = |at: f64, extent: f64| {
+        let origin = crate::round_to_int(at);
+        let delta = if at.abs() >= 4503599627370496. {
+            0.
+        } else {
+            at - origin as f64
+        };
+        (origin, crate::round_to_int(extent + delta / 2.))
+    };
+    let (x, width) = round(x, width);
+    let (y, height) = round(y, height);
+    CanvasImageRegion {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+pub fn aligned(a: CanvasClip, width: Length, height: Length) -> CanvasClip {
+    if a.width.0 <= 0. || a.height.0 <= 0. || width.0 <= 0. || height.0 <= 0. {
+        return region(0., 0., 0., 0.);
+    }
+    let axis = |at: f64, len: f64, step: f64| {
+        let start = (at / step) as i64 as f64 * step;
+        let end = ((at + len) / step).ceil() as i64 as f64 * step;
+        (start, end - start)
+    };
+    let (x, w) = axis(a.x.0, a.width.0, width.0);
+    let (y, h) = axis(a.y.0, a.height.0, height.0);
+    region(x, y, w, h)
+}
+pub fn write_areas(tiles: CanvasClip, reused: CanvasClip, dirty: CanvasClip) -> CanvasPaintAreas {
+    let mut result = CanvasPaintAreas::default();
+    if tiles.width.0 <= 0. || tiles.height.0 <= 0. {
+        return result;
+    }
+    if reused.width.0 <= 0. || reused.height.0 <= 0. || tiles == dirty {
+        result.areas.push(tiles);
+        return result;
+    }
+    let (x, y, w, h) = (tiles.x.0, tiles.y.0, tiles.width.0, tiles.height.0);
+    let (u, v, r, b) = (
+        reused.x.0,
+        reused.y.0,
+        reused.x.0 + reused.width.0,
+        reused.y.0 + reused.height.0,
+    );
+    // The middle band excludes both horizontal strips. Each pixel is blended once.
+    result.areas = [
+        region(x, y, w, v - y),
+        region(x, b, w, y + h - b),
+        region(x, v, u - x, reused.height.0),
+        region(r, v, x + w - r, reused.height.0),
+        clip(reused, dirty, false),
+    ]
+    .into_iter()
+    .filter(|a| a.width.0 > 0. && a.height.0 > 0.)
+    .collect();
+    result
+}
+pub fn chart_bound(primary: f64, secondary: f64, fallback: f64, upper: bool) -> f64 {
+    match (primary.is_finite(), secondary.is_finite()) {
+        (true, true) if upper => max_float(primary, secondary),
+        (true, true) => min_float(primary, secondary),
+        (true, false) => primary,
+        (false, true) => secondary,
+        _ => fallback,
+    }
+}
+pub fn fraction(value: f64, minimum: f64, maximum: f64, clamped: bool) -> f64 {
+    if clamped && maximum <= minimum {
+        return 0.;
+    }
+    let ratio = (value - minimum) / (maximum - minimum);
+    if clamped {
+        clamp_float(ratio, -1024., 1024.)
+    } else {
+        ratio
+    }
+}
+pub fn fit(low: Point3D, high: Point3D) -> f64 {
+    let (x, y, z) = (high.x - low.x, high.y - low.y, high.z - low.z);
+    max_float(0.5, (x * x + y * y + z * z).sqrt() * 1.5)
+}

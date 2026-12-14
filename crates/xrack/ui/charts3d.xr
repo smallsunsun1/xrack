@@ -31,7 +31,7 @@ global ChartScale3D {
         Math.is-finite(value) && value >= axis.minimum && value <= axis.maximum
     }
     pure function fraction(axis: ChartAxis3D, value: float) -> float {
-        (value - axis.minimum) / (axis.maximum - axis.minimum)
+        Native.chart-fraction(value, axis.minimum, axis.maximum, false)
     }
     pure function tick-count(axis: ChartAxis3D) -> int {
         let count = Model.count(axis.labels);
@@ -149,8 +149,7 @@ component ChartPlot3D inherits Rectangle {
     private property <float> span-x <- root.plot-max.x - root.plot-min.x;
     private property <float> span-y <- root.plot-max.y - root.plot-min.y;
     private property <float> span-z <- root.plot-max.z - root.plot-min.z;
-    private property <float> fit-distance <- Math.max(0.5,
-        Math.sqrt(root.span-x * root.span-x + root.span-y * root.span-y + root.span-z * root.span-z) * 1.5);
+    private property <float> fit-distance <- Native.chart-fit(root.plot-min, root.plot-max);
     private property <AxisObject3D> axis-style <- AxisObject3D {
         id: "", mesh: "", x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
         scale-x: 1, scale-y: 1, scale-z: 1, color: root.axis-color, pickable: false,

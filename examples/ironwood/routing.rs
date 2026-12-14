@@ -1,24 +1,23 @@
 //! Route around static footprints, then steer past moving neighbours.
 use crate::battle::{Body, Pos};
-use crate::frontier::{BANK, LIMIT_X, LIMIT_Z, channel, dry_segment, landing, on_land};
+use crate::{
+    frontier::{BANK, LIMIT_X, LIMIT_Z, channel},
+    terrain::Ground,
+};
 use std::collections::VecDeque;
+use xrack_game::navigation::NavGrid;
 use xrack_runtime::native::navigation;
-use xrack_runtime::world::{Assignment, FormationScalar, grid::Grid};
+use xrack_runtime::world::{Assignment, FormationScalar};
 
 const W: usize = (2. * LIMIT_X / STEP + 0.5) as usize + 1;
 const H: usize = (2. * LIMIT_Z / STEP + 0.5) as usize + 1;
 const STEP: f64 = 0.4;
 
-fn point(i: usize) -> Pos {
-    Pos(
-        (i % W) as f64 * STEP - LIMIT_X,
-        (i / W) as f64 * STEP - LIMIT_Z,
-    )
-    .clamp()
+pub fn grid() -> Option<NavGrid> {
+    NavGrid::new([-LIMIT_X, -LIMIT_Z], [W, H], STEP)
 }
-fn cell(p: Pos) -> usize {
-    (((p.0 + LIMIT_X) / STEP).round() as usize).min(W - 1)
-        + W * (((p.1 + LIMIT_Z) / STEP).round() as usize).min(H - 1)
+fn pos([x, z]: [f64; 2]) -> Pos {
+    Pos(x, z).clamp()
 }
 
 fn segment(a: Pos, b: Pos, c: Pos) -> f64 {
@@ -27,45 +26,40 @@ fn segment(a: Pos, b: Pos, c: Pos) -> f64 {
     Pos(a.0 + t * dx, a.1 + t * dz).dist(c)
 }
 
-fn route(body: Body, goal: Pos, solid: &[&Body]) -> VecDeque<Pos> {
-    let source = cell(body.pos);
-    let end = cell(goal);
-    // Rasterise only the small area covered by each static footprint.
-    let mut blocked = vec![false; W * H];
+fn route(body: Body, goal: Pos, solid: &[&Body], ground: &Ground) -> VecDeque<Pos> {
+    let Some(mut nav) = grid() else {
+        return VecDeque::new();
+    };
     for b in solid {
-        let r = body.radius + b.radius + 0.04;
-        let lo = cell(Pos(b.pos.0 - r, b.pos.1 - r));
-        let hi = cell(Pos(b.pos.0 + r, b.pos.1 + r));
-        for z in lo / W..=hi / W {
-            for x in lo % W..=hi % W {
-                let i = x + z * W;
-                blocked[i] |= point(i).dist(b.pos) < r;
-            }
-        }
+        nav.block_disc([b.pos.0, b.pos.1], body.radius + b.radius + 0.04);
     }
-    let free = |i: usize| !blocked[i] && on_land(point(i), body.radius);
-    Grid::new(W, W * H)
-        .path_toward(source, end, free, |a, b| {
-            dry_segment(point(a), point(b), body.radius)
-        })
-        .into_iter()
-        .flatten()
-        .skip(1)
-        .map(point)
-        .collect()
+    nav.path_toward(
+        [body.pos.0, body.pos.1],
+        [goal.0, goal.1],
+        |p| ground.land(pos(p), body.radius),
+        |a, b| ground.cross(pos(a), pos(b), body.radius),
+    )
+    .into_iter()
+    .flatten()
+    .skip(1)
+    .map(pos)
+    .collect()
 }
 
 // Reserve distinct, reachable-width slots around the click before assigning
 // them. Squared distances preserve the ordering of the front and back ranks.
-pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
+pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) -> Vec<Pos> {
     let n = units.len();
     if n < 2 {
-        return units.iter().map(|u| landing(target, u.radius)).collect();
+        return units
+            .iter()
+            .map(|u| ground.landing(target, u.radius))
+            .collect();
     }
     let radius = units.iter().map(|u| u.radius).fold(0.0, f64::max);
     // Leave a passable aisle for late arrivals after the leading ranks stop.
     let pitch = 4. * radius + 0.16;
-    let center = landing(target, radius);
+    let center = ground.landing(target, radius);
     let cols = (n as f64).sqrt().ceil() as i32;
     let rows = (n as i32 + cols - 1) / cols;
     let mut slots = Vec::with_capacity(n);
@@ -91,13 +85,14 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
                     center.0 + (f64::from(col) - f64::from(cols - 1) * 0.5) * pitch,
                     center.1 + (f64::from(row) - f64::from(rows - 1) * 0.5) * pitch,
                 );
-                if side.abs() >= BANK + radius
+                if ground.0.is_none()
+                    && side.abs() >= BANK + radius
                     && (p.0 - channel(p.1)) * side.signum() < BANK + radius
                 {
                     continue;
                 }
                 if p == p.clamp()
-                    && on_land(p, radius)
+                    && ground.land(p, radius)
                     && fixed
                         .iter()
                         .all(|b| p.dist(b.pos) >= b.radius + radius + 0.04)
@@ -132,7 +127,7 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
     .collect()
 }
 
-#[derive(Clone, Default)]
+#[derive(xrack_ecs::Component, Default)]
 pub(crate) struct Route {
     goal: Option<Pos>,
     nodes: VecDeque<Pos>,
@@ -144,8 +139,15 @@ impl Route {
     pub fn waypoints(&self) -> impl Iterator<Item = Pos> + '_ {
         self.nodes.iter().copied()
     }
-    pub fn advance(&mut self, body: Body, dest: Pos, speed: f64, bodies: &[Body]) -> Pos {
-        let dest = landing(dest, body.radius);
+    pub fn advance(
+        &mut self,
+        body: Body,
+        dest: Pos,
+        speed: f64,
+        bodies: &[Body],
+        ground: &Ground,
+    ) -> Pos {
+        let dest = ground.landing(dest, body.radius);
         let distance = body.pos.dist(dest);
         let changed = self.goal.is_none_or(|p| p.dist(dest) > 0.7);
         if changed || distance + speed * 0.5 < self.best_distance {
@@ -173,7 +175,7 @@ impl Route {
             })
             .collect();
         let clear = |p: Pos| {
-            dry_segment(body.pos, p, body.radius)
+            ground.cross(body.pos, p, body.radius)
                 && solid
                     .iter()
                     .all(|b| segment(body.pos, p, b.pos) >= body.radius + b.radius - 0.001)
@@ -185,7 +187,7 @@ impl Route {
             self.nodes.clear();
             self.goal = Some(dest);
         } else if changed || replan || self.nodes.front().is_none_or(|&p| !clear(p)) {
-            self.nodes = route(body, dest, &solid);
+            self.nodes = route(body, dest, &solid, ground);
             self.goal = Some(dest);
         }
         // Skip grid corners when the swept footprint fits. Avoid walking
@@ -200,7 +202,7 @@ impl Route {
             let a = angle + offset;
             let p = Pos(body.pos.0 + a.cos() * step, body.pos.1 + a.sin() * step).clamp();
             if p != body.pos
-                && dry_segment(body.pos, p, body.radius)
+                && ground.cross(body.pos, p, body.radius)
                 && bodies.iter().all(|b| {
                     b.id == body.id
                         || p.dist(b.pos) >= body.radius + b.radius

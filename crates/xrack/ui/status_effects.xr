@@ -6,11 +6,7 @@ export struct EffectModifier { stat: string, add: float, multiplier: float }
 
 export global GameModifierMath {
     public pure function combine(previous: EffectModifier, modifier: EffectModifier, stacks: int) -> EffectModifier {
-        EffectModifier {
-            stat: modifier.stat,
-            add: previous.add + modifier.add * stacks,
-            multiplier: previous.multiplier * Math.pow(modifier.multiplier, stacks),
-        }
+        Native.combine-stats(previous, modifier, stacks, previous)
     }
 
     public pure function apply(base: float, modifier: EffectModifier) -> float {
@@ -25,21 +21,26 @@ export struct EffectSpec {
 export struct ActiveGameEffect { id: string, remaining: int, stacks: int, until-pulse: int, spec: EffectSpec }
 export struct EffectEvent { id: string, kind: EffectEventKind, stacks: int, amount: int }
 
+enum EffectOp { Apply, Remove, Tick, Clear }
+struct EffectCommand { op: EffectOp, id: string, matches: int, spec: EffectSpec }
+struct EffectRow { row: int, remaining: int, stacks: int, until-pulse: int }
+struct EffectUpdate {
+    outcome: EffectApply, added: ActiveGameEffect, updates: [EffectRow], removed: [int], events: [EffectEvent],
+    stats: [EffectModifier], rebuild: bool,
+}
+
 component EffectEngine inherits Rectangle {
     in property <[EffectSpec]> definitions;
     out property <[ActiveGameEffect]> active <- Model.filter(root.roster, "id", "");
 
     private property <[ActiveGameEffect]> roster;
     private property <[EffectModifier]> stats;
-    private property <[EffectModifier]> staged-stats;
-    private property <[EffectModifier]> staged-modifiers;
-    private property <[EffectEvent]> events;
+    private property <EffectCommand> blank;
+    private property <EffectUpdate> empty;
     private property <ActiveGameEffect> missing;
     private property <EffectSpec> missing-spec;
     private property <EffectModifier> neutral: EffectModifier { stat: "", add: 0, multiplier: 1 };
-    private property <bool> valid: false;
     private property <bool> busy: false;
-    private property <bool> expired: false;
 
     visible: false;
 
@@ -57,130 +58,45 @@ component EffectEngine inherits Rectangle {
         GameModifierMath.apply(base, root.modifier(id))
     }
 
-    private function rebuild-stats() {
-        root.staged-stats = [];
-        for entry in root.roster {
-            for modifier in entry.spec.modifiers {
-                let row = Model.index-of(root.staged-stats, "stat", modifier.stat);
-                let previous = Model.at(root.staged-stats, row, root.neutral);
-                let combined = GameModifierMath.combine(previous, modifier, entry.stacks);
-                if row >= 0 { Model.set(root.staged-stats, row, combined); }
-                else { Model.append(root.staged-stats, combined); }
-            }
-        }
-        root.stats = root.staged-stats;
-        root.staged-stats = [];
-    }
-
-    private function start(id: string) -> EffectApply {
-        let matches = Model.lookup(root.definitions, "id", id);
-        let count = Model.count(matches);
-        let spec = Model.at(matches, 0, root.missing-spec);
-        root.valid = count == 1 && spec.duration > 0 && spec.interval >= 0 && spec.interval <= spec.duration
-            && (spec.stacking != EffectStacking::StackAndRefresh || spec.max-stacks > 0);
-        root.staged-modifiers = [];
-        for entry in spec.modifiers {
-            if entry.stat == "" || !Math.is-finite(entry.add) || !Math.is-finite(entry.multiplier) || entry.multiplier < 0 {
-                root.valid = false;
-            }
-            if root.valid { Model.append(root.staged-modifiers, entry); }
-        }
-        if root.valid {
-            let snapshot = EffectSpec { modifiers: root.staged-modifiers, ..spec };
-            Model.append(root.roster, ActiveGameEffect {
-                id: id, spec: snapshot, remaining: spec.duration, until-pulse: spec.interval, stacks: 1,
-            });
-            root.rebuild-stats();
-            root.event.emit(EffectEvent { id: id, kind: EffectEventKind::Applied, stacks: 1, amount: 0 });
-        }
-        root.staged-modifiers = [];
-        root.valid ? EffectApply::Applied : count == 0 ? EffectApply::Unknown : EffectApply::Invalid
-    }
-
-    private function reapply(row: int) -> EffectApply {
-        let before = Model.at(root.roster, row, root.missing);
-        let stacks = before.spec.stacking == EffectStacking::StackAndRefresh && before.stacks < before.spec.max-stacks
-            ? before.stacks + 1 : before.stacks;
-        let stacked = stacks != before.stacks;
-        let refreshed = before.spec.stacking != EffectStacking::Ignore && before.remaining < before.spec.duration;
-        if stacked || refreshed {
-            Model.set(root.roster, row, ActiveGameEffect { stacks: stacks, remaining: before.spec.duration, ..before });
-            if stacked { root.rebuild-stats(); }
-            root.event.emit(EffectEvent {
-                id: before.id, stacks: stacks, amount: 0,
-                kind: stacked ? EffectEventKind::Stacked : EffectEventKind::Refreshed,
-            });
-        }
-        stacked ? EffectApply::Stacked : refreshed ? EffectApply::Refreshed : EffectApply::Ignored
-    }
-
-    private function apply-id(id: string) -> EffectApply {
-        let row = Model.index-of(root.roster, "id", id);
+    private function dispatch(command: EffectCommand) -> EffectUpdate {
         root.busy = true;
-        let result = row >= 0 ? root.reapply(row) : root.start(id);
+        let result = Native.effects(command, root.empty);
+        if command.op == EffectOp::Clear { Model.clear(root.roster); }
+        if result.added.id != "" { Model.append(root.roster, result.added); }
+        for delta in result.updates {
+            let entry = Model.at(root.roster, delta.row, root.missing);
+            Model.set(root.roster, delta.row, ActiveGameEffect {
+                remaining: delta.remaining, stacks: delta.stacks, until-pulse: delta.until-pulse, ..entry
+            });
+        }
+        for index in result.removed { Model.remove(root.roster, index); }
+        if result.rebuild { root.stats = result.stats; }
+        for info in result.events { root.event.emit(info); }
         root.busy = false;
         result
     }
 
     public function apply(id: string) -> EffectApply {
-        root.busy ? EffectApply::Busy : id == "" ? EffectApply::Invalid : root.apply-id(id)
+        if root.busy { return EffectApply::Busy; }
+        let matches = Model.lookup(root.definitions, "id", id);
+        let result = root.dispatch(EffectCommand {
+            op: EffectOp::Apply, id: id, matches: Model.count(matches), spec: Model.at(matches, 0, root.missing-spec),
+        });
+        result.outcome
     }
 
     public function remove(id: string) -> bool {
-        let row = Model.index-of(root.roster, "id", id);
-        let accepted = !root.busy && row >= 0;
-        if accepted {
-            root.busy = true;
-            let before = Model.at(root.roster, row, root.missing);
-            Model.remove(root.roster, row);
-            root.rebuild-stats();
-            root.event.emit(EffectEvent { id: id, stacks: before.stacks, amount: 0, kind: EffectEventKind::Removed });
-            root.busy = false;
-        }
-        accepted
+        if root.busy { return false; }
+        let result = root.dispatch(EffectCommand { op: EffectOp::Remove, id: id, ..root.blank });
+        !Model.is-empty(result.removed)
     }
 
     public function clear() {
-        if !root.busy {
-            Model.clear(root.roster);
-            root.stats = [];
-        }
+        if !root.busy { root.dispatch(EffectCommand { op: EffectOp::Clear, ..root.blank }); }
     }
 
     public function tick() {
-        let count = Model.count(root.roster);
-        if !root.busy && count > 0 {
-            root.busy = true;
-            root.expired = false;
-            for entry[row] in root.roster {
-                let remaining = entry.remaining - 1;
-                let pulse = entry.until-pulse == 1;
-                let next-pulse = pulse ? entry.spec.interval : Math.max(0, entry.until-pulse - 1);
-                if pulse {
-                    Model.append(root.events, EffectEvent {
-                        id: entry.id, stacks: entry.stacks, amount: entry.spec.pulse, kind: EffectEventKind::Pulse,
-                    });
-                }
-                if remaining == 0 {
-                    root.expired = true;
-                    Model.append(root.events, EffectEvent {
-                        id: entry.id, stacks: entry.stacks, amount: 0, kind: EffectEventKind::Expired,
-                    });
-                }
-                Model.set(root.roster, row, ActiveGameEffect { remaining: remaining, until-pulse: next-pulse, ..entry });
-            }
-            if root.expired {
-                for reverse in count {
-                    let row = count - reverse - 1;
-                    let entry = Model.at(root.roster, row, root.missing);
-                    if entry.remaining == 0 { Model.remove(root.roster, row); }
-                }
-                root.rebuild-stats();
-            }
-            for info in root.events { root.event.emit(info); }
-            Model.clear(root.events);
-            root.busy = false;
-        }
+        if !root.busy && !Model.is-empty(root.roster) { root.dispatch(EffectCommand { op: EffectOp::Tick, ..root.blank }); }
     }
 }
 

@@ -1,23 +1,32 @@
+mod atlas;
+mod workshop;
+use workshop::Workshop;
+mod skirmish;
+pub use skirmish::{Arena, Bot};
 mod battle;
 mod commands;
 mod director;
+mod realm;
+mod duel;
 mod doctrine;
 mod frontier;
 mod heroes;
 mod link;
+mod maps;
 mod orders;
 mod quartermaster;
 mod routing;
+mod tactics;
 mod terrain;
 mod vision;
 mod wilds;
 
-use battle::{Battle, Kind, Order, Pos};
-use ironwood_ui::Squad;
+use battle::{Battle, Kind, Order, Pos, Status};
 use ironwood_ui::{
     CampView, CardEntry, Effect, Figure, Guide, Ironwood, Landmark, Mark, PackSlot, Remnant,
     Treasure,
 };
+use ironwood_ui::{Squad, StudioRow};
 #[cfg(feature = "live-ui")]
 use ironwood_ui_live as ironwood_ui;
 use link::Event;
@@ -29,11 +38,37 @@ const CELL_SIZE: f64 = 5.;
 
 #[derive(Default)]
 struct Landscape {
+    map: vision::MapCache,
+    terrain: Option<std::sync::Arc<xrack_game::terrain::Terrain>>,
     cells: Option<TerrainStream<Vec<Figure>>>,
     view: Option<(Pos, f64)>,
 }
 impl Landscape {
     fn update(&mut self, game: &Battle, ui: &mut Ironwood) {
+        let current = &game.surface.0;
+        let same = match (&self.terrain, current) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let asset = match current.as_deref().map(atlas::mesh).transpose() {
+                Ok(asset) => asset,
+                Err(error) => {
+                    ui.set_hint(error.to_string());
+                    return;
+                }
+            };
+            ui.set_custom_ground(asset.is_some());
+            ui.set_ground_mesh(asset.unwrap_or_default());
+            self.terrain.clone_from(current);
+            self.cells = None;
+            self.view = None;
+        }
+        if let Some((veil, map)) = self.map.update(&game.blue.vision) {
+            ui.set_veil(veil);
+            ui.set_mini(map);
+        }
         let view = (game.pan, game.zoom);
         if self.view == Some(view) {
             return;
@@ -51,7 +86,7 @@ impl Landscape {
             .cells
             .get_or_insert_with(|| TerrainStream::new(128 * 1024));
         match cells.update(&keys, keys.len(), |cell| {
-            let props = scenery(cell);
+            let props = scenery(cell, &game.surface);
             let bytes = std::mem::size_of::<Vec<Figure>>()
                 + props.capacity() * std::mem::size_of::<Figure>();
             Ok((props, bytes))
@@ -67,17 +102,20 @@ impl Landscape {
     }
 }
 
-fn scenery(cell: TerrainCell) -> Vec<Figure> {
+fn scenery(cell: TerrainCell, surface: &terrain::Ground) -> Vec<Figure> {
     let mut props = Vec::new();
     let mut add = |kind, x: f64, z: f64, size, yaw| {
         if (x / CELL_SIZE).floor() as i64 != cell.x || (z / CELL_SIZE).floor() as i64 != cell.z {
+            return;
+        }
+        if surface.0.is_some() && !surface.land(Pos(x, z), 0.) {
             return;
         }
         props.push(Figure {
             kind,
             x,
             z,
-            altitude: terrain::elevation(Pos(x, z)),
+            altitude: surface.height(Pos(x, z)),
             size,
             yaw,
             clip: String::new(),
@@ -181,9 +219,7 @@ impl Battle {
         match order {
             Order::Move(p) | Order::AttackMove(p) | Order::Patrol(_, p) => Some(p),
             Order::Focus(id) | Order::Harvest(id) | Order::Build(id) | Order::Follow(id) => {
-                let node = self.world.get(id)?;
-                let p = node.local().origin();
-                let p = Pos(p.x, p.z);
+                let p = *self.world.get::<Pos>(id)?;
                 (!matches!(order, Order::Focus(_)) || self.blue.vision.sees(p)).then_some(p)
             }
             Order::Loot(id) => self.wilds.drops.iter().find(|d| d.id == id).map(|d| d.pos),
@@ -198,26 +234,25 @@ impl Battle {
         let lead = self
             .picked
             .iter()
-            .filter_map(|id| self.world.get(*id))
-            .filter(|node| node.component().kind.mobile())
-            .max_by_key(|n| {
-                (
-                    Some(n.component().kind) == focus,
-                    n.component().orders.len(),
-                )
-            });
-        if let Some(node) = lead {
-            let unit = node.component();
-            let p = node.local().origin();
-            let mut from = Pos(p.x, p.z);
+            .filter_map(|&id| {
+                Some((
+                    self.unit(id)?,
+                    *self.world.get::<Pos>(id)?,
+                    self.world.get::<routing::Route>(id)?,
+                ))
+            })
+            .max_by_key(|(unit, _, _)| (Some(unit.kind) == focus, unit.orders.len()));
+        if let Some((unit, mut from, route)) = lead {
             let mut budget = 60;
             for (i, order) in std::iter::once(&unit.order).chain(&unit.orders).enumerate() {
                 let Some(dest) = self.order_position(*order) else {
                     continue;
                 };
                 let hostile = matches!(order, Order::AttackMove(_) | Order::Focus(_));
-                let route = unit.route.waypoints().take_while(|_| {
-                    i == 0 && matches!(order, Order::Move(_) | Order::AttackMove(_))
+                let route = route.waypoints().take_while(|_| {
+                    !unit.reset_route && {
+                        i == 0 && matches!(order, Order::Move(_) | Order::AttackMove(_))
+                    }
                 });
                 for goal in route.chain(std::iter::once(dest)) {
                     let count = (from.dist(goal) * self.zoom * 3.).ceil() as usize;
@@ -301,17 +336,29 @@ impl Battle {
                     let t = (f64::from(f.age) / 9.).min(1.);
                     let sink = f64::from(f.age.saturating_sub(10)) / 8.;
                     Remnant {
-                        kind: f.kind as i64,
+                        kind: f.kind.base() as i64,
                         x: f.pos.0,
                         z: f.pos.1,
                         yaw: f.yaw,
                         size: f.kind.size(),
-                        floor: terrain::elevation(f.pos) + 0.16 * t - 0.72 * sink * sink,
+                        floor: self.surface.height(f.pos) + 0.16 * t - 0.72 * sink * sink,
                         tilt: -86. * t * t,
                     }
                 })
                 .collect(),
         );
+        // Keep all setup markers on the selected starting layout. The active
+        // match may be using a workshop map with relocated sites and camps.
+        let preview = self
+            .setup
+            .then(|| Battle::from_layout(0, self.choice.0, Bot::Passive, self.scenario.clone()));
+        let layout = preview.as_ref().unwrap_or(self);
+        if self.setup && (!ui.get_setup() || ui.get_arena_choice() != self.choice.0 as i64) {
+            ui.set_briefing(layout.blue.vision.briefing(&layout.bodies()));
+        }
+        ui.set_setup(self.setup);
+        ui.set_arena_choice(self.choice.0 as i64);
+        ui.set_bot_choice(self.choice.1 as i64);
         ui.set_paused(self.paused);
         ui.set_result(self.result.into());
         ui.set_debug(self.debug);
@@ -328,36 +375,53 @@ impl Battle {
             self.sites.len()
         ));
         ui.set_sites(
-            self.sites
+            layout
+                .sites
                 .iter()
                 .map(|s| Landmark {
                     x: s.pos.0,
                     z: s.pos.1,
-                    altitude: terrain::elevation(s.pos),
+                    altitude: self.surface.height(s.pos),
                     kind: s.place as i64,
                     known: s.known,
                     claimed: s.claimed(),
-                    progress: f64::from(s.held) / f64::from(frontier::Site::CAPTURE),
+                    rival: s.last_seen == Some(skirmish::Side::East),
+                    progress: if s.claimed() {
+                        1.
+                    } else if s.control.capturing == Some(skirmish::Side::West) {
+                        f64::from(s.control.held) / f64::from(frontier::Site::CAPTURE)
+                    } else {
+                        0.
+                    },
                     label: s.name.into(),
                 })
                 .collect(),
         );
         ui.set_hunt(format!(
-            "营地 {}/6    C",
+            "营地 {}/8    C",
             self.wilds.camps.iter().filter(|c| c.seen_cleared).count()
         ));
         ui.set_camps(
-            self.wilds
+            layout
+                .wilds
                 .camps
                 .iter()
                 .map(|c| CampView {
                     x: c.pos.0,
                     z: c.pos.1,
-                    altitude: terrain::elevation(c.pos),
+                    altitude: self.surface.height(c.pos),
                     tier: i64::from(c.tier),
                     known: c.known,
                     cleared: c.seen_cleared,
-                    label: format!("{}   ·   {}级", c.name, c.tier + 1),
+                    label: format!(
+                        "{} · {}",
+                        c.name,
+                        if c.dormant && self.blue.vision.sees(c.pos) {
+                            "休眠".into()
+                        } else {
+                            format!("{}级", c.tier + 1)
+                        }
+                    ),
                 })
                 .collect(),
         );
@@ -385,7 +449,7 @@ impl Battle {
                 .map(|d| Treasure {
                     x: d.pos.0,
                     z: d.pos.1,
-                    altitude: terrain::elevation(d.pos),
+                    altitude: self.surface.height(d.pos),
                     left: self.screen(d.pos).0 - 33.,
                     top: self.screen(d.pos).1 + 11.,
                     serial: i64::from(d.id),
@@ -399,7 +463,7 @@ impl Battle {
             self.hero()
                 .filter(|h| self.picked.contains(&h.id) && self.focused() == Some(h.kind))
                 .map_or_else(String::new, |h| {
-                    let height = terrain::elevation(h.pos);
+                    let height = self.surface.height(h.pos);
                     format!(
                         "{}   视野 {:.1}   减伤 {}",
                         if height > 1. {
@@ -426,15 +490,16 @@ impl Battle {
         ui.set_timber(i64::from(self.blue.stock));
         ui.set_gold(i64::from(self.blue.gold));
         ui.set_world_time(self.tick as f64 / 20.);
-        ui.set_veil(self.blue.vision.veil.clone());
-        ui.set_mini(self.blue.vision.map.clone());
         ui.set_hint(self.hint.clone());
-        ui.set_raid(format!(
-            "第 {} 波   ·   {} 秒后集结",
-            self.tick / director::PERIOD + 1,
-            (director::PERIOD - self.tick % director::PERIOD).div_ceil(20)
-        ));
-        ui.set_target(format!("攻破东堡    ◆    护盾 {} / 2", self.shields()));
+        ui.set_raid(format!("{}  ·  {}", self.arena.name(), self.bot.name()));
+        ui.set_modern(!self.classic);
+        ui.set_journal(self.journal);
+        ui.set_idle_count(self.idle_count() as i64);
+        let m = &self.blue.missions;
+        ui.set_upkeep(format!("采金 {}%", m.income));
+        ui.set_contracts(format!("矿车交付    {} / 4    ·    +30 金\n清剿营地    {} / 2    ·    +35 木\n连续驻守    {} / 10 秒    ·    +45 金",
+            m.deliveries.progress(),m.camps.progress(),m.control.progress()/20));
+        ui.set_target("攻破东堡".into());
         ui.set_mode(
             if self.blast {
                 "q"
@@ -461,6 +526,28 @@ impl Battle {
         let focus = self.focused();
         let hero_selected = focus.is_some_and(|k| k.hero_index().is_some());
         ui.set_hero_selected(hero_selected);
+        let states = self
+            .picked
+            .iter()
+            .filter_map(|&id| {
+                self.unit(id)
+                    .filter(|u| Some(u.kind) == focus)
+                    .and_then(|_| self.world.get::<Status>(id))
+            })
+            .collect::<Vec<_>>();
+        ui.set_conditions(
+            states
+                .iter()
+                .map(|s| s.effect_line())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default(),
+        );
+        let tactic_wait = states
+            .iter()
+            .map(|s| s.tactic_cd)
+            .min()
+            .unwrap_or_default()
+            .div_ceil(20);
         ui.set_frost(self.active == 1);
         ui.set_points(i64::from(self.profile().skill_points()));
         ui.set_command_title(match self.page {
@@ -478,6 +565,7 @@ impl Battle {
                         commands::Action::Skill(i) if i != 2 => {
                             self.profile().cooldowns[i.min(2)].div_ceil(20)
                         }
+                        commands::Action::Tactic if focus != Some(Kind::Mender) => tactic_wait,
                         _ => 0,
                     };
                     let badge = if cooldown > 0 {
@@ -517,9 +605,7 @@ impl Battle {
         for (i, kind) in heroes::ROLES.into_iter().enumerate() {
             let profile = &self.blue.heroes[i];
             let body = heroes.iter().find(|u| u.kind == kind);
-            let hp = body
-                .and_then(|b| self.world.get(b.id))
-                .map_or(0, |n| n.component().hp);
+            let hp = body.and_then(|b| self.unit(b.id)).map_or(0, |n| n.hp);
             let health = f64::from(hp) / f64::from(kind.max_hp());
             let mana = f64::from(profile.mana) / 100.;
             let title = if profile.revival > 0 {
@@ -577,8 +663,8 @@ impl Battle {
                     let members = self
                         .picked
                         .iter()
-                        .filter_map(|&id| self.world.get(id))
-                        .filter(|n| n.component().kind == kind);
+                        .filter_map(|&id| self.unit(id))
+                        .filter(|n| n.kind == kind);
                     let count = members.count();
                     Squad {
                         idx: i as i64,
@@ -593,10 +679,9 @@ impl Battle {
             Some(k) if k.hero_index().is_some() => {
                 let profile = self.profile();
                 let status = self
-                    .world
-                    .iter()
-                    .find(|(_, o)| o.component().kind == k)
-                    .map(|(_, node)| node.component());
+                    .units()
+                    .find(|(_, o)| o.kind == k)
+                    .and_then(|(id, _)| self.world.get::<Status>(id));
                 let note = match status {
                     Some(u) if u.ward_time > 0 => {
                         format!("护盾 {}   {}s", u.barrier, u.ward_time.div_ceil(20))
@@ -682,14 +767,17 @@ impl Battle {
         let selected: Vec<_> = self
             .picked
             .iter()
-            .filter_map(|&id| self.world.get(id))
-            .map(|n| n.component())
+            .filter_map(|&id| Some((id, self.unit(id)?)))
             .collect();
-        let primary = selected
+        let lead = selected
             .iter()
             .copied()
-            .find(|u| Some(u.kind) == focus)
+            .find(|(_, u)| Some(u.kind) == focus)
             .or_else(|| selected.first().copied());
+        let primary = lead.map(|(_, unit)| unit);
+        let inspired = lead
+            .and_then(|(id, _)| self.world.get::<Status>(id))
+            .is_some_and(|s| s.inspiration > 0);
         let rally = primary
             .and_then(|u| u.rally)
             .map(|p| self.screen(p))
@@ -710,15 +798,15 @@ impl Battle {
             ),
             None => "未选择单位".into(),
         });
-        let hp: i32 = selected.iter().map(|u| u.hp).sum();
-        let max: i32 = selected.iter().map(|u| u.kind.max_hp()).sum();
+        let hp: i32 = selected.iter().map(|(_, u)| u.hp).sum();
+        let max: i32 = selected.iter().map(|(_, u)| u.kind.max_hp()).sum();
         ui.set_hp(f64::from(hp) / f64::from(max.max(1)));
         ui.set_detail(match primary {
             Some(u) if self.debug => format!("碰撞半径   {:.2}", u.radius),
             Some(u) if selected.len() == 1 && u.kind.power() > 0 => format!(
                 "生命 {hp}/{max}   攻击 {}",
                 u.kind.power()
-                    + if u.inspiration > 0 { 12 } else { 0 }
+                    + if inspired { 12 } else { 0 }
                     + if u.kind.mobile() {
                         self.blue.academy.forge * 4
                     } else {
@@ -742,20 +830,20 @@ impl Battle {
                 let (k, t) = u.queue[0];
                 (
                     format!("训练{}   ·   队列 {}", k.name(), u.queue.len()),
-                    1. - t as f64 / 80.,
+                    1. - t as f64 / f64::from(self.training_ticks(k)),
                 )
             }
             Some(u) if u.kind == self.active_kind() => (
                 format!(
                     "法力 {}    经验 {}/90",
                     self.profile().mana,
-                    if self.level() == 5 {
+                    if self.level() == self.profile().max_level() {
                         90
                     } else {
                         self.profile().experience % 90
                     }
                 ),
-                if self.level() == 5 {
+                if self.level() == self.profile().max_level() {
                     1.
                 } else {
                     f64::from(self.profile().experience % 90) / 90.
@@ -810,8 +898,8 @@ impl Battle {
                 let z = bolt.from.1 + (bolt.to.1 - bolt.from.1) * t;
                 self.blue.vision.sees(Pos(x, z)).then_some(Effect {
                     x,
-                    altitude: terrain::elevation(bolt.from) * (1. - t)
-                        + terrain::elevation(bolt.to) * t,
+                    altitude: self.surface.height(bolt.from) * (1. - t)
+                        + self.surface.height(bolt.to) * t,
                     z: z - 0.64 - 1.4 * t * (1. - t),
                     radius: 0.11,
                     phase: 0.,
@@ -824,7 +912,7 @@ impl Battle {
             Effect {
                 x: fx.at.0,
                 z: fx.at.1,
-                altitude: terrain::elevation(fx.at),
+                altitude: self.surface.height(fx.at),
                 radius: (1. - (1. - phase).powi(5) * 0.6)
                     * if fx.ultimate {
                         4.8
@@ -843,13 +931,27 @@ impl Battle {
                 phase,
             }
         }));
+        effects.extend(
+            self.wilds
+                .camps
+                .iter()
+                .filter(|c| c.windup > 0 && self.blue.vision.sees(c.warning))
+                .map(|c| Effect {
+                    x: c.warning.0,
+                    z: c.warning.1,
+                    altitude: self.surface.height(c.warning),
+                    radius: 2.,
+                    kind: 5,
+                    phase: f64::from(c.windup) / 24.,
+                }),
+        );
         ui.set_effects(effects);
         ui.set_marks(
             self.numbers
                 .iter()
                 .map(|n| Mark {
                     x: n.pos.0,
-                    z: terrain::projected_z(n.pos),
+                    z: self.surface.depth(n.pos),
                     text: format!("{:+}", n.amount),
                     heal: n.amount > 0,
                     phase: n.age as f64 / 16.,
@@ -864,31 +966,41 @@ impl Battle {
         ui.set_beacon_x(ping.0);
         ui.set_beacon_y(ping.1);
         ui.set_glow(1.1 + (self.tick as f64 * 0.23).sin() * 0.35);
+        let frame = self.scene_frame();
+        let unit = self.world.lookup::<battle::Unit>();
+        let status = self.world.lookup::<Status>();
         ui.set_figures(
-            self.world
+            frame
+                .rows()
                 .iter()
-                .filter(|(_, node)| {
-                    let p = node.local().origin();
-                    let pos = Pos(p.x, p.z);
-                    let k = node.component().kind;
-                    k.friendly()
-                        || self.blue.vision.sees(pos)
-                        || (k.resource() && self.blue.vision.explored(pos))
-                })
-                .map(|(id, node)| {
-                    let pos = node.local().origin();
-                    let u = node.component();
-                    let k = u.kind;
+                .filter_map(|row| {
+                    let id = row.entity;
+                    let pos = row.instance.transform.origin();
+                    let k = row.instance.prefab;
+                    let u = unit(id)?;
+                    let effects = status(id);
+                    let animation = row.animation.unwrap_or_default();
                     let scale = 1. - u.remaining as f64 / 105.;
-                    Figure {
-                        kind: k as i64,
+                    Some(Figure {
+                        kind: if matches!(
+                            k,
+                            Kind::EastHall
+                                | Kind::EastCabin
+                                | Kind::Marshal
+                                | Kind::Seer
+                                | Kind::RedMender
+                        ) {
+                            k.base() as i64
+                        } else {
+                            k as i64
+                        },
                         x: pos.x,
                         z: pos.z,
                         altitude: pos.y,
                         size: k.size()
                             * scale
                             * if k == Kind::Wood {
-                                1.12 + 0.24 * (pos.x * 15.7 - pos.z * 2.71).sin()
+                                1.12 + 0.24 * (pos.x * 15.7 - pos.z * 2.71).abs().sin()
                             } else {
                                 1.
                             },
@@ -901,22 +1013,24 @@ impl Battle {
                         } else {
                             25.
                         },
-                        clip: if k.mobile() {
-                            u.motion.clip().into()
-                        } else {
-                            String::new()
-                        },
-                        phase: f64::from(u.phase) * 0.05,
+                        clip: animation.clip.into(),
+                        phase: animation.seconds(std::time::Duration::from_millis(50)),
                         radius: u.radius,
                         health: f64::from(u.hp) / f64::from(k.max_hp()),
                         height: k.height() * scale,
                         chosen: self.picked.contains(&id),
                         enemy: k.enemy(),
-                        flash: u.flash > 0,
-                        warded: u.barrier > 0,
-                        chilled: u.chill > 0,
-                        inspired: u.inspiration > 0,
-                    }
+                        flash: effects.is_some_and(|s| s.flash > 0),
+                        warded: effects.is_some_and(|s| {
+                            s.barrier > 0 || s.buffs.get(crate::tactics::Buff::Brace).is_some()
+                        }),
+                        chilled: effects.is_some_and(|s| s.chill > 0),
+                        inspired: effects.is_some_and(|s| {
+                            s.inspiration > 0
+                                || s.buffs.get(crate::tactics::Buff::Haste).is_some()
+                                || s.buffs.get(crate::tactics::Buff::Siege).is_some()
+                        }),
+                    })
                 })
                 .collect(),
         );
@@ -925,7 +1039,7 @@ impl Battle {
 
 /// The owner must outlive the event loop. Dropping it releases both signal slots.
 pub fn launch(uhd: bool) -> (Ironwood, SceneScope) {
-    launch_player(uhd, Battle::new(), None, None)
+    launch_player(uhd, Battle::new(), None, None, Workshop::default())
 }
 
 pub fn host(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
@@ -938,21 +1052,101 @@ pub fn play(
     seed: Option<u64>,
     record: Option<&std::path::Path>,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
-    let game = seed.map_or_else(Battle::new, Battle::seeded);
+    configured(uhd, port, seed, record, Arena::Ford, Bot::Normal)
+}
+
+pub fn lobby(uhd: bool) -> (Ironwood, SceneScope) {
+    let mut game = Battle::new();
+    game.setup = true;
+    launch_player(uhd, game, None, None, Workshop::default())
+}
+
+pub fn configured(
+    uhd: bool,
+    port: Option<u16>,
+    seed: Option<u64>,
+    record: Option<&std::path::Path>,
+    arena: Arena,
+    bot: Bot,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    start(uhd, port, record, seed, arena, bot, None)
+}
+
+pub fn custom(
+    uhd: bool,
+    port: Option<u16>,
+    seed: Option<u64>,
+    record: Option<&std::path::Path>,
+    path: &std::path::Path,
+    bot: Bot,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let mut file = xrack_game::map::MapFile::new(path);
+    let map = file.load(|_| Ok(()))?;
+    let scenario = maps::Scenario::new(map)?;
+    let editor = Workshop::loaded(file, scenario.map().clone());
+    start(
+        uhd,
+        port,
+        record,
+        seed,
+        Arena::Workshop,
+        bot,
+        Some((scenario, editor)),
+    )
+}
+
+pub fn edit_map(
+    uhd: bool,
+    path: std::path::PathBuf,
+    arena: Arena,
+    bot: Bot,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let editor = Workshop::open_file(path, arena)?;
+    let mut game = Battle::skirmish(Battle::new().wilds.seed, arena, bot);
+    game.setup = true;
+    Ok(launch_player(uhd, game, None, None, editor))
+}
+
+fn start(
+    uhd: bool,
+    port: Option<u16>,
+    record: Option<&std::path::Path>,
+    seed: Option<u64>,
+    arena: Arena,
+    bot: Bot,
+    custom: Option<(std::sync::Arc<maps::Scenario>, Workshop)>,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let (scenario, workshop) =
+        custom.map_or_else(|| (None, Workshop::default()), |(s, w)| (Some(s), w));
+    let mut game = seed.map_or_else(Battle::new, Battle::seeded);
+    game.scenario = scenario;
     let seed = game.wilds.seed;
-    let file = record
-        .map(|path| link::Tape::create(path, seed))
+    let mut file = record
+        .map(|path| link::Tape::create(path, seed, game.scenario.as_deref()))
         .transpose()?;
-    let feed = port.map(|port| link::serve(port, seed)).transpose()?;
-    Ok(launch_player(uhd, game, feed, file))
+    let feed = port
+        .map(|port| link::serve(port, seed, game.scenario.as_deref()))
+        .transpose()?;
+    if let Some(settings) = Event::input(
+        "match",
+        Pos(arena as u8 as f64, bot as u8 as f64),
+        Pos::default(),
+    ) {
+        if let Some(f) = &mut file {
+            settings.write(f)?;
+        }
+        if let Some(tx) = &feed {
+            tx.send(settings)
+                .map_err(|_| std::io::Error::other("spectator disconnected"))?;
+        }
+        settings.apply(&mut game);
+    }
+    Ok(launch_player(uhd, game, feed, file, workshop))
 }
 
 pub fn resume(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (mut game, mut tape) = link::Tape::open(path)?;
-    while let Some(event) = tape.next_event()? {
-        event.apply(&mut game);
-    }
-    Ok(launch_player(uhd, game, None, None))
+    let game = link::Tape::restore(path)?;
+    Ok(launch_player(uhd, game, None, None, Workshop::default()))
 }
 
 pub fn replay(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, SceneScope)> {
@@ -1004,6 +1198,7 @@ fn launch_player(
     mut game: Battle,
     feed: Option<std::sync::mpsc::SyncSender<Event>>,
     mut record: Option<std::fs::File>,
+    mut workshop: Workshop,
 ) -> (Ironwood, SceneScope) {
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
@@ -1026,36 +1221,64 @@ fn launch_player(
     let mut landscape = Landscape::default();
     landscape.update(&game, &mut ui);
     game.draw(&mut ui);
+    ui.set_edit_allowed(record.is_none() && feed.is_none());
+    if workshop.active() {
+        workshop.handle(
+            &mut ui,
+            &mut game,
+            "atelier",
+            Pos::default(),
+            Pos::default(),
+        );
+    }
     let mut feed = feed;
-    let apply = Rc::new(RefCell::new(move |ui: &mut Ironwood, event: Event| {
-        if let Some(file) = &mut record
-            && let Err(e) = event.write(file)
-        {
-            record = None;
-            eprintln!("Recording stopped: {e}");
-            game.hint = "录像写入失败，已停止录制".into();
-        }
-        if feed.as_ref().is_some_and(|tx| tx.try_send(event).is_err()) {
-            // Never omit an event and continue an already divergent replay.
-            feed = None;
-            eprintln!("Spectator disconnected. Continuing locally.");
-        }
-        event.apply(&mut game);
-        game.draw(ui);
-        landscape.update(&game, ui);
-    }));
+    let apply = Rc::new(RefCell::new(
+        move |ui: &mut Ironwood, input: Option<(&str, Pos, Pos)>| {
+            let event = match input {
+                None if workshop.active() => return,
+                None => Event::Step,
+                Some((code, a, p)) => {
+                    if workshop.handle(ui, &mut game, code, a, p) {
+                        if !workshop.active() {
+                            game.draw(ui);
+                            landscape.update(&game, ui);
+                        }
+                        return;
+                    }
+                    let Some(event) = Event::input(code, a, p) else {
+                        return;
+                    };
+                    event
+                }
+            };
+            if let Some(file) = &mut record
+                && let Err(e) = event.write(file)
+            {
+                record = None;
+                eprintln!("Recording stopped: {e}");
+                game.hint = "录像写入失败，已停止录制".into();
+            }
+            if feed.as_ref().is_some_and(|tx| tx.try_send(event).is_err()) {
+                // Never omit an event and continue an already divergent replay.
+                feed = None;
+                eprintln!("Spectator disconnected. Continuing locally.");
+            }
+            event.apply(&mut game);
+            game.draw(ui);
+            landscape.update(&game, ui);
+        },
+    ));
     let input = apply.clone();
     scope.keep(
         ui.issue()
             .connect_component(ui.as_weak(), move |ui, (code, x, y, tx, ty)| {
-                if let Some(event) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty)) {
-                    input.borrow_mut()(ui, event);
-                }
+                input.borrow_mut()(ui, Some((code, Pos(*x, *y), Pos(*tx, *ty))));
             }),
     );
-    scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
-        apply.borrow_mut()(ui, Event::Step)
-    }));
+    scope.keep(
+        ui.frame()
+            .connect_component(ui.as_weak(), move |ui, ()| apply.borrow_mut()(ui, None)),
+    );
     ui.set_playing(true);
     (ui, scope)
 }
@@ -1063,12 +1286,12 @@ fn launch_player(
 /// Read-only observer. The local clock drains network input even while the host
 /// has paused the match or is waiting on the results screen.
 pub fn watch(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (seed, rx) = link::watch(port)?;
+    let (game, rx) = link::watch(port)?;
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
     ui.set_spectator(true);
-    let state = RefCell::new((Battle::seeded(seed), Landscape::default()));
+    let state = RefCell::new((game, Landscape::default()));
     scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
         let mut state = state.borrow_mut();
         let (game, landscape) = &mut *state;

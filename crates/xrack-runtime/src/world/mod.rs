@@ -1,8 +1,8 @@
 //! Typed world transactions for native applications and XR components.
 //! Save files contain placement identities. Live slot tickets are local to one world.
 use crate::{
-    Length, PhysicsWorld3D, Point2D, Point3D, Quaternion3D, Transform2D, Transform3D, Vector2D,
-    Vector3D,
+    Brush, Color, Font, Image, ImageRendering, Length, PhysicsWorld3D, Point2D, Point3D,
+    Quaternion3D, TextureData2D, Transform2D, Transform3D, Vector2D, Vector3D,
 };
 use std::collections::{HashMap, HashSet};
 mod archive;
@@ -40,9 +40,12 @@ macro_rules! variants {
     };
 }
 macro_rules! payload {
-    ($name:ident {$first:ident, $($variant:ident($ty:ident)),+})=>{
-        #[derive(Clone,Debug,Default,PartialEq)]
-        pub enum $name { #[default] $first, $($variant($ty)),+ }
+    ($name:ident {$first:ident $(($($key:ident:$ty:ident),+))? $(, $variant:ident $(($($slot:ident:$field:ident),+))?)*})=>{
+        #[derive(Clone,Debug,PartialEq)]
+        pub enum $name { $first $(($($ty),+))? $(, $variant $(($($field),+))?)* }
+        impl Default for $name {
+            fn default()->Self {Self::$first $(($(<$ty>::default()),+))?}
+        }
     };
 }
 xrack_syntax::world_schema!(record, variants);

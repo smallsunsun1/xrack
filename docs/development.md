@@ -171,6 +171,8 @@ A source edit can run both generation actions. If a group's output stays byte-id
 
 ### Iterating on a large UI
 
+For [ECS simulation and replay](ecs.md), run `bazel test //examples/ironwood:simulation_test` or `bazel run //examples/ironwood:simulate -- --seed 514 --ticks 1200`. Both targets skip UI generation, meshes and the desktop renderer.
+
 Ironwood uses a [versioned asset pack](../tools/example_assets/README.md). Bazel downloads the pinned models and textures on demand. Run `bazel run //examples/ironwood:prepare_assets` once for direct file preview. The live target prepares these editor copies automatically.
 
 ```sh

@@ -1,4 +1,4 @@
-import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { GameSaveSection } from "game_save.xr";
 import { GameSceneTransition } from "scene_transition.xr";
 
 export struct GameRoom { id: string, title: string }
@@ -6,6 +6,22 @@ export struct GameRoomSnapshot { valid: bool, tokens: [string] }
 export struct GameRoomEntry { room: string, entrance: string, saved: bool, tokens: [string] }
 
 struct GameRoomArchive { valid: bool, room: string, entrance: string, rooms: [GameSaveSection] }
+
+struct RoomSwitch {
+    source: string,
+    target: string,
+    entrance: string,
+    departure: GameRoomSnapshot,
+    incoming: GameRoomArchive,
+    cached: [GameSaveSection],
+}
+struct RoomWrite {
+    entry: GameRoomEntry,
+    rooms: [GameSaveSection],
+}
+struct RoomList {
+    rooms: [GameRoom],
+}
 
 export component GameRoomTravel inherits GameSceneTransition {
     in property <string> world-id;
@@ -28,10 +44,8 @@ export component GameRoomTravel inherits GameSceneTransition {
     private property <GameRoomArchive> empty-archive;
     private property <string> destination-entrance;
     private property <bool> saving;
-    private property <bool> valid;
 
-    bundle := GameSaveCodec {}
-    rooms-codec := GameSaveCodec {}
+    private property <RoomWrite> empty-write;
 
     callback capture-room(room: string) -> GameRoomSnapshot => { GameRoomSnapshot { valid: true, tokens: [] } }
     pure callback valid-room-state(room: string, tokens: [string]) -> bool => { true }
@@ -72,24 +86,15 @@ export component GameRoomTravel inherits GameSceneTransition {
     }
 
     commit(target, ticket) => {
-        let previous = root.room;
-        let loading = root.incoming.valid;
-        let records = loading ? root.incoming.rooms : root.states;
-        let cached = Model.at(records, Model.index-of(records, "id", target), root.missing);
-        let saved = cached.id == target;
-        let valid = target == root.loading-room && root.has-room(target) && (!saved || root.valid-room-state(target, cached.tokens));
-        let applied = valid && root.apply-room(GameRoomEntry {
-            room: target, entrance: root.destination-entrance, saved: saved, tokens: root.copy-tokens(cached.tokens),
-        }, ticket);
+        let staged = Native.prepare-room(RoomSwitch {
+            source: root.room, target: target, entrance: root.destination-entrance,
+            departure: root.departure, incoming: root.incoming, cached: root.states,
+        }, root.empty-write);
+        let valid = target == root.loading-room && root.has-room(target)
+            && (!staged.entry.saved || root.valid-room-state(target, staged.entry.tokens));
+        let applied = valid && root.apply-room(staged.entry, ticket);
         if applied {
-            if loading {
-                root.states = records;
-            } else if previous != "" {
-                let index = Model.index-of(root.states, "id", previous);
-                let section = GameSaveSection { id: previous, tokens: root.departure.tokens };
-                if index >= 0 { Model.set(root.states, index, section); }
-                else { Model.append(root.states, section); }
-            }
+            root.states = staged.rooms;
             root.room = target;
             root.entrance = root.destination-entrance;
             root.visit-ticket = ticket;
@@ -117,30 +122,20 @@ export component GameRoomTravel inherits GameSceneTransition {
             }
             root.saving = false;
         }
-        let tokens = ready && !Model.is-empty(root.writing) ? bundle.encode([
-            GameSaveSection { id: "world", tokens: ["xrack-room-travel-1", root.world-id, root.room, root.entrance] },
-            GameSaveSection { id: "rooms", tokens: rooms-codec.encode(root.writing) },
-        ]) : root.missing.tokens;
+        let tokens = ready && !Model.is-empty(root.writing) ? Native.save-rooms(root.world-id,
+            GameRoomArchive { valid: true, room: root.room, entrance: root.entrance, rooms: root.writing })
+            : root.missing.tokens;
         if ready { root.writing = []; }
         tokens
     }
 
     public function decode-state(tokens: [string]) -> GameRoomArchive {
-        let outer = bundle.decode(tokens);
-        let world = bundle.section(outer, "world");
-        let records = bundle.section(outer, "rooms");
-        let rooms = rooms-codec.decode(records.tokens);
-        let room = Model.at(world.tokens, 2, "");
-        root.valid = outer.valid && Model.count(outer.sections) == 2 && Model.count(world.tokens) == 4
-            && Model.at(world.tokens, 0, "") == "xrack-room-travel-1" && root.world-id != ""
-            && Model.at(world.tokens, 1, "") == root.world-id && rooms.valid
-            && Model.index-of(rooms.sections, "id", room) >= 0;
-        if root.valid {
-            for state in rooms.sections {
-                if !root.has-room(state.id) || !root.valid-room-state(state.id, state.tokens) { root.valid = false; }
-            }
+        let decoded = Native.read-rooms(root.world-id, tokens, RoomList { rooms: root.rooms }, root.empty-archive);
+        let mut valid = decoded.valid;
+        for state in decoded.rooms {
+            if !root.valid-room-state(state.id, state.tokens) { valid = false; }
         }
-        GameRoomArchive { valid: root.valid, room: room, entrance: Model.at(world.tokens, 3, ""), rooms: rooms.sections }
+        GameRoomArchive { valid: valid, ..decoded }
     }
 
     public function load-state(tokens: [string]) -> int {

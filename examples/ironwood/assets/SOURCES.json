@@ -360,8 +360,8 @@
       "sha256": "02561c5c417c83b4de012e7517afe8138e1e94a56f8c8125fb4248105eb01939"
     },
     "relics.svg": {
-      "origin": "Original vector inventory atlas for six passive relics and two consumables.",
-      "sha256": "b8d2323c80cee5a1c3b3f6ba982adc26b0969e9f72fd6cd6686e9104fc0d8cca"
+      "origin": "Original vector inventory atlas for six passive relics and four consumables.",
+      "sha256": "01b5b45ffae3850da31c2a22167b5911e029db436bc23fdb51ce6ab0ae5f711f"
     },
     "clash.wav": {
       "origin": "Original Ironwood synthesized clash cue, additive partials and seeded noise. Mono PCM, 32 kHz. No third-party samples.",
@@ -378,6 +378,22 @@
     "tactics.svg": {
       "origin": "Original Ironwood vector command glyphs for movement, unit abilities, rallying, technology and hero skills.",
       "sha256": "0fb27128b815d827c5ab9fb8d717a637464cac4ff0961632fc25b672a489bad3"
+    },
+    "twin_crossings.glb": {
+      "origin": "Derived with examples/ironwood/mirror.py from the original Ironwood crossings.glb. Rotated west-bank geometry, no external art.",
+      "sha256": "75a04e3497a1b83585474c9240c506c938293b24867274cecb7bb04b23fdcc18"
+    },
+    "twin_ridge.glb": {
+      "origin": "Derived with examples/ironwood/mirror.py from the original Ironwood ridge.glb. Rotated west-bank geometry, no external art.",
+      "sha256": "fade0da81abbadf1074bc63b066c86ccc2fb3f290826f29dec3ba8d96318761d"
+    },
+    "twin_scree.glb": {
+      "origin": "Derived with examples/ironwood/mirror.py from the original Ironwood scree.glb. Rotated west-bank geometry, no external art.",
+      "sha256": "f15496f2c15cca108f56771e943925af6619f28356038f004721697519cd1ca1"
+    },
+    "twin_underbrush.glb": {
+      "origin": "Derived with examples/ironwood/mirror.py from the original Ironwood underbrush.glb. Rotated west-bank geometry, no external art.",
+      "sha256": "5157597d685a5439474969a85b33e2c3ae4cdac402dd09bee0b04107a848ce44"
     }
   }
 }

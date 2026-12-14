@@ -173,7 +173,7 @@ fn scout_from_the_tactical_map_lights_the_north_bridge() -> Result<(), Box<dyn s
         driver.advance_frame(std::time::Duration::from_millis(50));
     }
     assert!(driver.component().get_sites()[0].claimed);
-    assert!(driver.component().get_expedition().contains("1/4"));
+    assert!(driver.component().get_expedition().contains("1/8"));
     let mut view = weak.upgrade().ok_or("missing mounted scout")?;
     view.set_playing(false);
     let mut scene = PreviewScene::new(Box::new(view));
@@ -354,7 +354,14 @@ fn army_route_and_council_are_visible_in_the_mounted_battle()
 #[test]
 fn night_and_daylight_use_the_match_clock() -> Result<(), Box<dyn std::error::Error>> {
     use xrack_testing::{Size, UiDriver};
-    let (game, _session) = ironwood_game::play(false, None, Some(614), None)?;
+    let (game, _session) = ironwood_game::configured(
+        false,
+        None,
+        Some(614),
+        None,
+        ironwood_game::Arena::Ford,
+        ironwood_game::Bot::Passive,
+    )?;
     let weak = game.as_weak();
     let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
     assert_eq!(driver.component().get_season(), "白昼");
@@ -535,5 +542,126 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
             .any(|c| c.title == "星落" && c.ready)
     );
     capture("squad")?;
+    Ok(())
+}
+
+#[test]
+fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{Size, UiDriver};
+    let (game, _scope) = ironwood_game::lobby(false);
+    let weak = game.as_weak();
+    let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+    assert!(ui.component().get_setup());
+    ui.click("map-forest");
+    ui.click("bot-hard");
+    ui.advance_frame(std::time::Duration::from_millis(100));
+    assert_eq!(ui.component().get_world_time(), 0.);
+    assert_eq!(ui.component().get_bot_choice(), 3);
+    assert_eq!(ui.component().get_arena_choice(), 1);
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut capture = |name: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let mut scene = PreviewScene::new(Box::new(weak.upgrade().ok_or("lost setup")?));
+        scene.set_simulation_paused(true);
+        let frame = scene.render(&mut renderer)?;
+        assert_eq!(xrack_assets::decode_png(frame)?.size, [1280, 720]);
+        if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+            std::fs::write(format!("{path}/{name}.png"), frame)?;
+        }
+        Ok(())
+    };
+    capture("lobby")?;
+    ui.click("open-atelier");
+    assert!(ui.component().get_editing());
+    ui.click("atelier-grid");
+    ui.click("atelier-tree");
+    assert_eq!(ui.component().get_draft_tool(), 1);
+    capture("workshop")?;
+    ui.click("atelier-route");
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep};
+    for (phase, at) in [
+        (ContactPhase::Down, [355., 364.]),
+        (ContactPhase::Move, [620., 364.]),
+        (ContactPhase::Up, [620., 364.]),
+    ] {
+        ui.dispatch_pointer_event(PointerStep {
+            device: PointerDevice::Mouse,
+            contact: 1,
+            button: ContactButton::Primary,
+            phase,
+            at,
+        })?;
+    }
+    assert!(
+        ui.component().get_draft_detail().contains("路径长度"),
+        "{}",
+        ui.component().get_draft_note()
+    );
+    capture("workshop-route")?;
+    let stroke = |ui: &mut UiDriver<ironwood_ui::Ironwood>, a, b| -> Result<(), String> {
+        for (phase, at) in [
+            (ContactPhase::Down, a),
+            (ContactPhase::Move, b),
+            (ContactPhase::Up, b),
+        ] {
+            ui.dispatch_pointer_event(PointerStep {
+                device: PointerDevice::Mouse,
+                contact: 1,
+                button: ContactButton::Primary,
+                phase,
+                at,
+            })?;
+        }
+        assert!(
+            !ui.component().get_draft_error(),
+            "{}",
+            ui.component().get_draft_note()
+        );
+        Ok(())
+    };
+    ui.click("tab-terrain");
+    ui.click("brush-raise");
+    stroke(&mut ui, [330., 380.], [385., 363.])?;
+    ui.click("brush-road");
+    stroke(&mut ui, [271., 374.], [450., 373.])?;
+    ui.click("brush-water");
+    ui.click("radius-down");
+    ui.click("radius-down");
+    stroke(&mut ui, [435., 352.], [435., 379.])?;
+    ui.click("brush-bridge");
+    stroke(&mut ui, [410., 367.], [460., 367.])?;
+    capture("terrain-editor")?;
+    ui.click("tab-rules");
+    ui.click("cd-dec");
+    assert!(ui.component().get_studio_info().contains("8.0"));
+    capture("skill-editor")?;
+    ui.click("tab-assets");
+    stroke(&mut ui, [1080., 149.], [361., 369.])?;
+    capture("library")?;
+    ui.click("tab-tree");
+    capture("hierarchy")?;
+    ui.click("atelier-play");
+    assert!(ui.component().get_ground_mesh().is_loaded());
+    capture("terrain-game")?;
+    ui.click("key-r");
+    ui.click("open-atelier");
+    ui.click("atelier-back");
+    assert!(!ui.component().get_editing());
+    ui.click("map-forest");
+    ui.click("start-match");
+    assert!(!ui.component().get_setup());
+    assert!(ui.component().get_raid().contains("困难"));
+    assert_eq!(ui.component().get_treasury(), "6 / 9");
+    ui.advance_frame(std::time::Duration::from_millis(100));
+    capture("forest")?;
+    ui.click("key-contracts");
+    assert!(ui.component().get_journal());
+    assert!(ui.component().get_contracts().contains("矿车"));
+    capture("missions")?;
+    ui.click("key-contracts");
+    ui.click("idle-worker");
+    assert_eq!(ui.component().get_portrait(), 1);
     Ok(())
 }

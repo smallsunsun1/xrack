@@ -76,6 +76,9 @@ pub fn collect_markers(input: MarkerInput) -> MarkerOutput {
 
 /// Barycentric weights inside the triangle, nearest closed edge outside it.
 pub fn project_blend(face: BlendFace, x: f64, y: f64) -> BlendProjection {
+    project_face(&face, x, y)
+}
+pub(super) fn project_face(face: &BlendFace, x: f64, y: f64) -> BlendProjection {
     let dx = x - face.a.x;
     let dy = y - face.a.y;
     let b = (dx * (face.c.y - face.a.y) - dy * (face.c.x - face.a.x)) / face.determinant;
@@ -93,7 +96,7 @@ pub fn project_blend(face: BlendFace, x: f64, y: f64) -> BlendProjection {
         distance: f64::INFINITY,
         ..Default::default()
     };
-    let points = [face.a, face.b, face.c];
+    let points = [&face.a, &face.b, &face.c];
     for i in 0..3 {
         let j = (i + 1) % 3;
         let p = &points[i];
@@ -259,4 +262,73 @@ pub fn lead(speed: Length, limit: Length, ahead: f64) -> Length {
     } else {
         Length(0.)
     }
+}
+
+/// Visit parents before descendants while retaining declaration indices.
+/// Invalid parent references, names and cycles invalidate the entire pose.
+pub(super) fn order(bones: &[Bone2D]) -> Vec<i64> {
+    let mut names = std::collections::HashSet::new();
+    let mut children = vec![Vec::new(); bones.len()];
+    let mut order = Vec::with_capacity(bones.len());
+    for (i, bone) in bones.iter().enumerate() {
+        if bone.name.is_empty()
+            || !names.insert(&bone.name)
+            || !bone.angle.is_finite()
+            || !bone.anchor.x.0.is_finite()
+            || !bone.anchor.y.0.is_finite()
+        {
+            return vec![];
+        }
+        if bone.parent == -1 {
+            order.push(i as i64);
+        } else if let Ok(parent) = usize::try_from(bone.parent)
+            && let Some(row) = children.get_mut(parent)
+        {
+            row.push(i as i64);
+        } else {
+            return vec![];
+        }
+    }
+    for i in 0..bones.len() {
+        let Some(&parent) = order.get(i) else {
+            return vec![];
+        };
+        order.extend(children[parent as usize].iter().rev().copied());
+    }
+    order
+}
+
+pub(super) fn intervals(keys: &[BoneKey2D], order: &[i64], phase: f64) -> BoneIntervals {
+    if !(0.0..=1.).contains(&phase) {
+        return Default::default();
+    }
+    let mut rows = vec![
+        BoneInterval2D {
+            first: -1,
+            last: -1,
+            seen: -1
+        };
+        order.len()
+    ];
+    for (i, key) in keys.iter().enumerate() {
+        let Some(row) = usize::try_from(key.bone).ok().and_then(|i| rows.get_mut(i)) else {
+            return Default::default();
+        };
+        if !(0.0..=1.).contains(&key.phase)
+            || !key.angle.is_finite()
+            || !key.offset.x.0.is_finite()
+            || !key.offset.y.0.is_finite()
+            || row.seen >= 0 && keys[row.seen as usize].phase >= key.phase
+        {
+            return Default::default();
+        }
+        row.seen = i as i64;
+        if key.phase <= phase {
+            row.first = row.seen;
+        }
+        if key.phase >= phase && row.last < 0 {
+            row.last = row.seen;
+        }
+    }
+    BoneIntervals { rows }
 }

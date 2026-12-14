@@ -129,7 +129,11 @@ Each source write checks the live selections and recomputes those currently obse
 
 ### Use advanced controls from Rust
 
-The [flight telemetry example](../examples/rust-widgets/src/lib.rs) builds a split layout, button and interactive chart entirely in Rust. The SDK generator reads the bundled control definitions and sends the selected components through the regular AOT compiler. Application code and the compiled binary need no XR sources. The optional generation step needs a matching SDK.
+Use `xrack::ui` for native controls and `xrack::native` for [headless game logic](#reuse-game-and-graphics-logic-from-rust). Both are available directly from the `xrack` crate.
+
+For composite controls, select the SDK components your application uses. Bazel and Cargo compile those declarations and their dependencies into a Rust module in the build output directory. Keep the selection in source control and leave the generated module in the build directory.
+
+The [flight telemetry example](../examples/rust-widgets/src/lib.rs) builds a split layout, button and interactive chart entirely in Rust. The SDK generator reads the bundled control definitions and sends the selected components through the regular AOT compiler. Application code and the compiled binary need no XR sources. Generation requires a matching SDK at build time.
 
 **Bazel** can select components by their public names. The generated library exposes the selected controls, their record types and enums. A single invocation shares type identities across all selected components.
 
@@ -144,7 +148,7 @@ xr_widget_library(
 
 Add `:controls` and `//crates/xrack:xrack` to the Rust application's dependencies. Run the full example with `bazel run //examples/rust-widgets:play`.
 
-**Cargo** projects can put `xrack` in dependencies and the matching `xrack-build` in build dependencies. Select the SDK types in `build.rs`.
+**Cargo** projects use `xrack` as a dependency and the matching `xrack-build` as a build dependency. The published build helper includes the host compiler by default. Select the SDK types in `build.rs`. The generated module is written to Cargo’s `OUT_DIR`.
 
 ```rust
 fn main() -> std::io::Result<()> {
@@ -171,14 +175,7 @@ health.invoke_advance(0.5);
 - Construct stateful controls outside the view closure. Cloning a generated component handle shares its state. Use a new instance for a second independent placement. Pass `&control` to `child`, or use `control.view().id("plot").x(px(20))` for placement. A generated window can be passed directly to `xrack::run`.
 - Slot methods are generated from their declarations. For example, `panels.view().list(menu).detail(chart)` places native children inside `AdaptiveListDetail`. A component with `@children` accepts successive `.child(...)` calls. Parameterized repeated slots require a row delegate and are unsupported by this adapter.
 
-**Generate once** to build a plain Rust application with no build script or SDK on the consumer machine. From a checkout, generate a module into the application's source directory and declare `mod controls;` in Rust. The generated source refers to the `xrack` dependency by its standard crate name. Regenerate when changing SDK versions.
-
-```sh
-bazel build //crates/xrack-compiler:xrackc
-bazel-bin/crates/xrack-compiler/xrackc --emit widget-catalog crates/xrack/ui
-bazel-bin/crates/xrack-compiler/xrackc --emit rust-widgets crates/xrack/ui \
-    --rust-component GameHealth --rust-component LineChart -o /path/to/app/src/controls.rs
-```
+To list the available SDK controls in a checkout, build `//crates/xrack-compiler:xrackc` and run `bazel-bin/crates/xrack-compiler/xrackc --emit widget-catalog crates/xrack/ui`.
 
 For the [checkout Cargo example](../examples/rust-widgets/build.rs), run `XRACKC="$PWD/bazel-bin/crates/xrack-compiler/xrackc" cargo run --manifest-path examples/rust-widgets/Cargo.toml`. The checkout uses the local SDK. A custom SDK can set `XRACK_IMPORT_PATH` to the directory containing `xrack/ui`.
 
@@ -212,9 +209,61 @@ Keep long-lived state in your game or a view's captured state. A command handler
 | [racing](../crates/xrack-runtime/src/native/racing.rs) | Race recordings, gate comparisons, exact finish poses, binary search and archive validation |
 | [transition](../crates/xrack-runtime/src/native/transition.rs) | Phase changes and timing for scene and room switches |
 | [history](../crates/xrack-runtime/src/native/history.rs) | Bounded undo and redo with a cursor that moves only after the host accepts the restore |
-| [navigation](../crates/xrack-runtime/src/native/navigation.rs) | Formation assignment, grid reservations, crowd separation and navigation mesh paths |
-| [animation](../crates/xrack-runtime/src/native/animation.rs) | Clip traversal, ordered markers, blend weights, two-bone IK and camera following |
-| [graphics](../crates/xrack-runtime/src/native/graphics.rs) | Canvas path encoding, chart ticks, drag projections, transform gizmos and measurements |
+| [mesh](../crates/xrack-runtime/src/native/mesh.rs) | Triangle adjacency, spatial indexing, obstacle masks, ground probes and weighted route planning |
+| [navigation](../crates/xrack-runtime/src/native/navigation.rs) | Formation assignment, grid reservations, crowd separation and tile sweeps |
+| [platform](../crates/xrack-runtime/src/native/platform.rs) | Candidate pairs, motion trial costs and paths for a platform character |
+| [machine](../crates/xrack-runtime/src/native/machine.rs) | Hierarchical states, timers, transition selection and snapshot validation |
+| [maze](../crates/xrack-runtime/src/native/maze.rs), [level](../crates/xrack-runtime/src/native/level.rs), [stage](../crates/xrack-runtime/src/native/stage/codec.rs) | Seeded generation, text formats, marker validation, door projection, portal queries and layer edits |
+| [economy](../crates/xrack-runtime/src/native/economy.rs), [effects](../crates/xrack-runtime/src/native/effects.rs) | Loot, recipe batches, stat modifiers, timed stacks and ordered events |
+| [policy](../crates/xrack-runtime/src/native/policy.rs) | Turns, selection, chunk streaming and cooperative movement checkpoints |
+| [input](../crates/xrack-runtime/src/native/input.rs) | Gamepad bindings and input edges shared across devices |
+| [animation](../crates/xrack-runtime/src/native/animation.rs), [skeleton](../crates/xrack-runtime/src/native/skeleton.rs) | Clip markers, blend weights, inverse bind transforms, track sampling, pose corrections and two-bone IK |
+| [canvas](../crates/xrack-runtime/src/native/canvas.rs), [graphics](../crates/xrack-runtime/src/native/graphics.rs) | Per-context drawing state, path encoding, dirty regions, chart scales, projections and transform gizmos |
+
+Keep one `NavigationMesh` per independent world. Bake when the topology changes and call `refresh_obstacles` for moving blockers. The mesh keeps its spatial index across queries. A successful rebake or a change to the blocked faces invalidates previously sampled ground locations.
+
+```rust
+use xrack::{Point3D, Vector3D, native::mesh::NavigationMesh};
+use xrack::world::{MeshBake, NavigationPoint3D, NavigationTriangle3D};
+
+let vertices = [(0., 0.), (2., 0.), (0., 2.)].map(|(x, z)| NavigationPoint3D {
+    position: Point3D::new(x, 0., z),
+});
+let face = NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true };
+let mut mesh = NavigationMesh::default();
+assert!(mesh.bake(MeshBake::new(vertices.to_vec(), vec![face])).ok);
+let start = mesh.ground_location(Point3D::new(0.25, 0., 0.25), 0.01);
+assert!(mesh.allows_ground_step(&start, Vector3D::new(0.5, 0., 0.)));
+```
+
+For a skeleton, reuse the result of `skeleton::bind` while the bones and mask root are unchanged. Call `skeleton::sample` for each active track and pass the samples to `skeleton::solve`. The returned joints retain declaration order even when a child appears before its parent. For Canvas, keep one `canvas::CanvasStack` per drawing context. Saving captures the paint and clip state, leaving the current path and recorded drawing commands alone.
+
+For a headless character simulation, create one configuration, borrow the map and carry the state forward. The platform planner uses this same motor for ordinary legs, lifts and portals.
+
+```rust
+use xrack::{Length, Point2D, TileCells};
+use xrack::world::{MotorConfig, MotorInput, MotorState};
+
+let config = MotorConfig { map_columns: 3, ..MotorConfig::standard() };
+let cells = [0, 0, 0, 1, 1, 1];
+let motor = config.motor(TileCells::Slice(&cells));
+let start = MotorState::at(Point2D::new(Length(48.), Length(19.)));
+let frame = motor.advance(start, MotorInput {
+    seconds: 1.0 / 60.0, jump: true, ..Default::default()
+});
+assert!(frame.jumped);
+assert!(frame.state.velocity.y.0 < 0.);
+```
+
+| Module | State and rules shared with XR |
+| --- | --- |
+| [character](../crates/xrack-runtime/src/native/character.rs), [portal](../crates/xrack-runtime/src/native/portal.rs) | Sweeps, platform carry and inherited velocity, ladder grips, jump buffering, lift and portal prediction |
+| [blend](../crates/xrack-runtime/src/native/blend.rs) | Transition ordering, retained threshold tables, triangle sampling and validated replacement |
+| [rooms](../crates/xrack-runtime/src/native/rooms.rs), [tactics](../crates/xrack-runtime/src/native/tactics.rs) | Detached room transitions, room archives, weighted turn plans and saved board validation |
+| [particles](../crates/xrack-runtime/src/native/particles.rs), [motion](../crates/xrack-runtime/src/native/motion.rs) | Seeded emissions, expiry deltas, bounded steps and swept contact queries |
+| [gameplay](../crates/xrack-runtime/src/native/gameplay.rs) | Ability checks, effect durations and capped stacking shared with the optional ECS adapters |
+
+AOT calls registered `Native` functions with typed arguments. The generator derives conversion code for the record names used at each import site. The interpreter checks dynamic values against the same schema and calls the same Rust functions. Model inputs that require snapshots still copy their rows. Large tile maps passed as `IntRows` keep their model handle.
 
 For replay, own a `replay::GameReplay`, `replay::GameCommandReplay` or `audit::GameReplayAudit` per independent session. Send an operation with `apply` and read the returned status. Supply consistent rate, context and capacity fields on each request. Ordinary frame updates return only the current sample or batch. Request a snapshot when saving. An invalid load leaves the previous recording and cursor in place.
 

@@ -56,6 +56,32 @@ impl Grid {
         })
     }
 
+    /// Connected area with the same corner and edge tests as path_toward.
+    /// The caller validates the actual starting position before rounding it.
+    pub fn reachable(
+        self,
+        start: usize,
+        open: impl Fn(usize) -> bool,
+        cross: impl Fn(usize, usize) -> bool,
+    ) -> Vec<bool> {
+        let mut seen = vec![false; self.count];
+        if self.columns == 0 || start >= self.count {
+            return seen;
+        }
+        let mut queue = std::collections::VecDeque::from([start]);
+        seen[start] = true;
+        let pass = |[x, y]: [usize; 2]| open(y * self.columns + x);
+        while let Some(i) = queue.pop_front() {
+            for (j, _) in self.neighbors(i, true, &pass) {
+                if !seen[j] && cross(i, j) {
+                    seen[j] = true;
+                    queue.push_back(j);
+                }
+            }
+        }
+        seen
+    }
+
     /// Eight-way A* without diagonal corner cutting. Includes the start and
     /// the reachable cell closest to the requested goal in octile distance.
     /// Check the final index for exact arrival. The occupied start is allowed

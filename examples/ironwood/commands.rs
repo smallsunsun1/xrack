@@ -44,6 +44,7 @@ pub(crate) enum Action {
     Skill(usize),
     Shop,
     Pickup,
+    Tactic,
 }
 use Action::*;
 pub(crate) struct Command {
@@ -59,8 +60,8 @@ impl Battle {
     pub fn subgroups(&self) -> Vec<Kind> {
         let mut groups = Vec::new();
         for &id in &self.picked {
-            if let Some(node) = self.world.get(id) {
-                let kind = node.component().kind;
+            if let Some(node) = self.unit(id) {
+                let kind = node.kind;
                 if !groups.contains(&kind) {
                     groups.push(kind);
                 }
@@ -178,7 +179,7 @@ impl Battle {
         if kind.hero_index().is_some() && self.page == Page::Skills {
             for (i, key) in ["q", "w", "e", "r"].into_iter().enumerate() {
                 let (name, icon, detail) = self.skill_meta(i);
-                let limit = if i == 3 { 1 } else { 2 };
+                let limit = self.profile().max_rank(i);
                 add(
                     i,
                     key,
@@ -203,7 +204,11 @@ impl Battle {
                     key,
                     icon,
                     label,
-                    format!("{g} 金  {w} 木  ·  4 秒  ·  {}", k.matchup()),
+                    format!(
+                        "{g} 金  {w} 木  ·  {} 秒  ·  {}",
+                        self.training_ticks(k) / 20,
+                        k.matchup()
+                    ),
                     self.recruit_block(k),
                     Train(k),
                 );
@@ -215,6 +220,9 @@ impl Battle {
                 recruit(1, "w", 10, Mystic, "术师");
                 recruit(2, "j", 25, Breaker, "破阵");
                 recruit(3, "l", 27, Oracle, "霜语");
+                if !self.classic {
+                    recruit(6, "e", 8, Mender, "医师");
+                }
                 add(
                     4,
                     "y",
@@ -236,9 +244,8 @@ impl Battle {
             }
             add(8, "f", 24, "集结", "左键设置新兵集结点".into(), None, Rally);
             let empty = !self.picked.iter().any(|&id| {
-                self.world
-                    .get(id)
-                    .is_some_and(|n| n.component().kind == kind && !n.component().queue.is_empty())
+                self.unit(id)
+                    .is_some_and(|n| n.kind == kind && !n.queue.is_empty())
             });
             add(
                 11,
@@ -319,6 +326,33 @@ impl Battle {
                 Menu(Page::Build),
             );
         }
+        if !self.classic && matches!(kind, Guard | Mystic | Breaker | Mender) {
+            let units = self
+                .picked
+                .iter()
+                .filter(|&&id| self.unit(id).is_some_and(|u| u.kind == kind))
+                .filter_map(|&id| self.world.get::<crate::battle::Status>(id))
+                .collect::<Vec<_>>();
+            let (title, icon, detail) = match kind {
+                Guard => ("列盾", 18, "5 秒内普攻减伤 40%，移速降低 28%"),
+                Mystic => ("净化", 26, "清除周围 3.2 格友军的霜冻与眩晕"),
+                Breaker => ("震地", 25, "6 秒内对建筑额外造成 18 点基础伤害"),
+                _ if units.first().is_some_and(|s| s.manual) => {
+                    ("启疗", 8, "开启自动治疗，每 3 秒恢复 18 生命")
+                }
+                _ => ("停疗", 8, "停止自动治疗，优先治疗生命比例最低的友军"),
+            };
+            let disabled = kind != Mender && !units.iter().any(|s| s.tactic_cd == 0 && s.stun == 0);
+            add(
+                8,
+                "q",
+                icon,
+                title,
+                detail.into(),
+                disabled.then_some("冷却"),
+                Tactic,
+            );
+        }
         if kind.hero_index().is_some() {
             add(
                 5,
@@ -373,7 +407,7 @@ impl Battle {
                 };
                 let cost = match i {
                     0 | 1 => self.spell_cost(i == 1),
-                    3 => 60,
+                    3 => self.ability(self.active, 3).cost,
                     _ => 0,
                 };
                 let note = if cd > 0 {
@@ -383,8 +417,16 @@ impl Battle {
                 } else {
                     format!("{} 级  ·  {cost} 法力  ·  {detail}", h.rank(i))
                 };
+                let disabled = !self.classic
+                    && self.hero().is_none_or(|b| {
+                        self.world
+                            .get::<crate::battle::Status>(b.id)
+                            .is_none_or(|s| s.stun != 0 || s.recall.is_some())
+                    });
                 let blocked = if i == 2 {
                     Some("被动")
+                } else if disabled {
+                    Some("受控")
                 } else if cd > 0 {
                     Some("冷却")
                 } else if h.mana < cost {
@@ -467,6 +509,10 @@ impl Battle {
                         u.command(if hold { Order::Hold } else { Order::Halt });
                     }
                 }
+            }
+            Tactic => {
+                self.tactic();
+                return;
             }
             Pickup => {
                 self.pickup_nearest();
@@ -615,12 +661,24 @@ mod tests {
         assert!(b.profile().ultimate);
         assert_eq!(b.profile().mana, 40);
         let id = b.hero().unwrap().id;
-        assert_eq!(b.edit(id).unwrap().inspiration, 200);
+        assert_eq!(
+            b.world
+                .get::<crate::battle::Status>(id)
+                .unwrap()
+                .inspiration,
+            200
+        );
         b.blue.heroes[0].mana = 100;
         key(&mut b, "r");
         assert_eq!(b.profile().mana, 100);
         tick(&mut b, 200);
-        assert_eq!(b.edit(id).unwrap().inspiration, 0);
+        assert_eq!(
+            b.world
+                .get::<crate::battle::Status>(id)
+                .unwrap()
+                .inspiration,
+            0
+        );
         assert_eq!(b.profile().cooldowns[2], 700);
     }
 
@@ -660,6 +718,10 @@ mod tests {
         key(&mut b, "j");
         tick(&mut b, 160);
         assert_eq!(b.bodies().iter().filter(|v| v.kind == Oracle).count(), 1);
+        assert!(!b.bodies().iter().any(|v| v.kind == Breaker));
+        tick(&mut b, 59);
+        assert!(!b.bodies().iter().any(|v| v.kind == Breaker));
+        tick(&mut b, 1);
         assert!(b.bodies().iter().any(|v| v.kind == Breaker));
         assert!(b.recruit_block(Oracle).is_some());
     }

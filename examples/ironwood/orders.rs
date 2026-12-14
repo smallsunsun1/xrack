@@ -1,8 +1,7 @@
 use crate::battle::{Battle, Body, Kind::*, Order, Pos};
 use crate::commands::{Intent, Page};
-use crate::frontier::{HALF_X, HALF_Z, landing};
+use crate::frontier::{HALF_X, HALF_Z};
 use crate::routing::formation;
-use crate::terrain::{projected_z, unproject};
 
 // Logical pixels per world unit. The stage uses an orthographic camera
 // at (0, 30, 16), with a 16-unit vertical extent before zoom.
@@ -12,10 +11,10 @@ pub(crate) const HEIGHT: f64 = SCALE * 8. / 17.;
 const CENTER: Pos = Pos(640., 296.);
 
 impl Battle {
-    fn center(&mut self, at: Pos) {
+    pub fn center(&mut self, at: Pos) {
         self.pan = Pos(
             at.0,
-            projected_z(at) + (360. - CENTER.1) / (DEPTH * self.zoom),
+            self.surface.depth(at) + (360. - CENTER.1) / (DEPTH * self.zoom),
         );
     }
     fn zoom_at(&mut self, p: Pos, value: f64) {
@@ -26,12 +25,12 @@ impl Battle {
         self.pan.1 += at.1 - new.1;
     }
     pub fn ground(&self, p: Pos) -> Pos {
-        unproject(self.unproject(p)).clamp()
+        self.surface.unproject(self.unproject(p)).clamp()
     }
     pub fn screen(&self, p: Pos) -> Pos {
         Pos(
             640. + (p.0 - self.pan.0) * SCALE * self.zoom,
-            360. + (projected_z(p) - self.pan.1) * DEPTH * self.zoom,
+            360. + (self.surface.depth(p) - self.pan.1) * DEPTH * self.zoom,
         )
     }
     fn unproject(&self, p: Pos) -> Pos {
@@ -117,6 +116,13 @@ impl Battle {
         } else {
             self.pick(at, &bodies)
         };
+        let repair = !self.classic
+            && target.is_some_and(|b| {
+                b.kind.friendly()
+                    && !b.kind.mobile()
+                    && b.complete
+                    && self.unit(b.id).is_some_and(|u| u.hp < b.kind.max_hp())
+            });
         let follow = target.filter(|b| {
             intent == Intent::Normal
                 && !self.assault
@@ -134,18 +140,21 @@ impl Battle {
             })
             .copied()
             .collect();
-        if intent == Intent::Work && !target.is_some_and(|b| b.kind.resource() || !b.complete) {
+        if intent == Intent::Work
+            && !repair
+            && !target.is_some_and(|b| b.kind.resource() || !b.complete)
+        {
             self.hint = "请点选树木、矿场或未完工建筑".into();
             return;
         }
         if units.is_empty() {
             if let Some(id) = self.picked.iter().copied().find(|id| {
-                self.world
-                    .get(*id)
-                    .is_some_and(|n| matches!(n.component().kind, Keep | Hall))
+                self.unit(*id)
+                    .is_some_and(|n| matches!(n.kind, Keep | Hall))
             }) {
+                let rally = self.surface.landing(p, 0.43);
                 if let Some(u) = self.edit(id) {
-                    u.rally = Some(landing(p, 0.43));
+                    u.rally = Some(rally);
                 }
                 self.hint = "已设置新兵集结点".into();
                 self.marker = Some((p, self.tick + 30));
@@ -159,7 +168,7 @@ impl Battle {
         let goals = if follow.is_some() || target.is_some_and(|b| b.kind.hostile()) {
             vec![p; units.len()]
         } else {
-            formation(&units, p, &bodies)
+            formation(&units, p, &bodies, &self.surface)
         };
         if goals.is_empty() {
             self.hint = "附近无法展开队形，请换一处空地".into();
@@ -190,6 +199,10 @@ impl Battle {
                         "采集铁木"
                     };
                     Order::Harvest(b.id)
+                }
+                Some(b) if repair && u.kind == Worker => {
+                    text = "维修建筑";
+                    Order::Build(b.id)
                 }
                 Some(b) if !b.complete && u.kind == Worker => {
                     text = "协助建造";
@@ -250,13 +263,70 @@ impl Battle {
             return;
         }
         let code = code.to_ascii_lowercase();
+        let code = if self.classic {
+            match code.as_str() {
+                "all-army" => "1".to_string(),
+                "all-workers" => "2".to_string(),
+                _ => code,
+            }
+        } else {
+            code
+        };
+        if code == "configure" {
+            self.choice = (self.arena, self.bot);
+            self.setup = true;
+            return;
+        }
+        if code == "match" && self.tick == 0 {
+            if let Some((arena, bot)) = crate::skirmish::options(a)
+                && (arena != crate::skirmish::Arena::Workshop || self.scenario.is_some())
+            {
+                *self = Self::from_layout(self.wilds.seed, arena, bot, self.scenario.clone())
+                    .legacy(self.classic);
+            }
+            return;
+        }
+        if self.setup {
+            match code.as_str() {
+                "options" => {
+                    if let Some(choice) = crate::skirmish::options(a)
+                        && (choice.0 != crate::skirmish::Arena::Workshop || self.scenario.is_some())
+                    {
+                        self.choice = choice;
+                    }
+                }
+                "begin" | "enter" => {
+                    let seed = if self.tick == 0 {
+                        self.wilds.seed
+                    } else {
+                        self.wilds.roll()
+                    };
+                    *self = Self::from_layout(
+                        seed,
+                        self.choice.0,
+                        self.choice.1,
+                        self.scenario.clone(),
+                    )
+                    .legacy(self.classic);
+                }
+                "escape" | "close-setup" => self.setup = false,
+                _ => {}
+            }
+            return;
+        }
         let repeat = self
             .last_group
             .take()
             .filter(|(_, tick)| self.tick.saturating_sub(*tick) <= 7);
         match code.as_str() {
             "restart" => {
-                *self = Self::seeded(self.wilds.roll());
+                *self = Self::from_layout(
+                    self.wilds.roll(),
+                    self.arena,
+                    self.bot,
+                    self.scenario.clone(),
+                )
+                .legacy(self.classic);
                 return;
             }
             " " => {
@@ -279,6 +349,8 @@ impl Battle {
             return;
         }
         match code.as_str() {
+            "f4" if !self.classic => self.journal = !self.journal,
+            "idle-worker" if !self.classic => self.next_idle(),
             "f1" | "f2" => {
                 let i = usize::from(code == "f2");
                 let kind = crate::heroes::ROLES[i];
@@ -315,9 +387,8 @@ impl Battle {
                     self.hint = format!("当前分组 · {}  ·  Tab 切换", kind.name());
                 }
             }
-            "buy-red" | "buy-blue" | "buy-lens" | "buy-fang" | "combine" | "sell" => {
-                self.trade(&code)
-            }
+            "buy-red" | "buy-blue" | "buy-lens" | "buy-fang" | "buy-return" | "buy-drum"
+            | "combine" | "sell" => self.trade(&code),
             "escape" => {
                 self.training.open = false;
                 self.training.selling = false;
@@ -350,14 +421,21 @@ impl Battle {
                 };
                 self.command(target, code.ends_with("append"));
             }
-            "1" | "2" => {
+            "1" | "2" | "all-army" | "all-workers"
+                if self.classic
+                    || code.starts_with("all-")
+                    || self.groups[if code == "1" { 7 } else { 8 }].is_empty() =>
+            {
                 self.reset_mode();
                 self.picked = self
                     .bodies()
                     .into_iter()
                     .filter(|b| {
-                        if code == "1" {
-                            matches!(b.kind, Guard | Mystic | Champion | Oracle | Breaker)
+                        if code == "1" || code == "all-army" {
+                            matches!(
+                                b.kind,
+                                Guard | Mystic | Champion | Oracle | Breaker | Mender
+                            )
                         } else {
                             b.kind == Worker
                         }
@@ -365,20 +443,36 @@ impl Battle {
                     .map(|b| b.id)
                     .collect();
                 self.refresh_selection();
-                self.hint = if code == "1" {
+                self.hint = if code == "1" || code == "all-army" {
                     "全军待命  ·  按 A 后点击目的地，沿途迎敌"
                 } else {
                     "工匠待命  ·  右键采集，B 打开建造目录"
                 }
                 .into();
             }
-            "3" | "4" | "5" | "6" | "7" | "8" | "9" | "save3" | "save4" | "save5" | "save6"
-            | "save7" | "save8" | "save9" => {
-                let idx = usize::from(code.as_bytes()[code.len() - 1] - b'3');
+            "1" | "2" | "save1" | "save2" | "save0" | "0" | "3" | "4" | "5" | "6" | "7" | "8"
+            | "9" | "save3" | "save4" | "save5" | "save6" | "save7" | "save8" | "save9" => {
+                let n = usize::from(code.as_bytes()[code.len() - 1] - b'0');
+                if n == 0 && (self.debug || self.classic) {
+                    if code == "0" && self.debug {
+                        for id in self.picked.clone() {
+                            if let Some(u) = self.edit(id) {
+                                u.radius = u.kind.radius();
+                            }
+                        }
+                    }
+                    return;
+                }
+                let idx = match n {
+                    0 => 9,
+                    1 => 7,
+                    2 => 8,
+                    _ => n - 3,
+                };
                 self.reset_mode();
                 if code.starts_with("save") {
                     self.groups[idx].clone_from(&self.picked);
-                    self.hint = format!("已保存第 {} 队  ·  {} 个单位", idx + 3, self.picked.len());
+                    self.hint = format!("已保存第 {} 队  ·  {} 个单位", n, self.picked.len());
                 } else {
                     self.picked.clone_from(&self.groups[idx]);
                     self.refresh_selection();
@@ -386,10 +480,9 @@ impl Battle {
                         let mut center = Pos::default();
                         let mut count = 0.;
                         for id in &self.picked {
-                            if let Some(node) = self.world.get(*id) {
-                                let p = node.local().origin();
-                                center.0 += p.x;
-                                center.1 += p.z;
+                            if let Some(p) = self.world.get::<Pos>(*id) {
+                                center.0 += p.0;
+                                center.1 += p.1;
                                 count += 1.;
                             }
                         }
@@ -398,7 +491,7 @@ impl Battle {
                         }
                     }
                     self.last_group = Some((idx, self.tick));
-                    self.hint = format!("第 {} 队  ·  {} 个单位", idx + 3, self.picked.len());
+                    self.hint = format!("第 {} 队  ·  {} 个单位", n, self.picked.len());
                 }
             }
             "backspace" => {
@@ -490,7 +583,7 @@ impl Battle {
                 "arrowup" => self.pan.1 -= 0.85,
                 _ => self.pan.1 += 0.85,
             },
-            "[" | "]" | "0" if self.debug => {
+            "[" | "]" if self.debug => {
                 for id in self.picked.clone() {
                     if let Some(u) = self.edit(id) {
                         u.radius = match code.as_str() {
@@ -557,7 +650,9 @@ mod command_tests {
             .bodies()
             .into_iter()
             .find(|u| {
-                u.kind.neutral() && b.blue.vision.sees(u.pos) && !b.blue.vision.line(hero.pos, u.pos, false)
+                u.kind.neutral()
+                    && b.blue.vision.sees(u.pos)
+                    && !b.blue.vision.line(hero.pos, u.pos, false)
             })
             .unwrap();
         issue(&mut b, "c", Pos::default());
@@ -642,7 +737,7 @@ mod command_tests {
             assert_eq!(b.picked.len(), n as usize);
             for body in b.bodies().into_iter().filter(|u| b.picked.contains(&u.id)) {
                 assert!(body.pos.0 > 1.5, "{}: {:?}", n, body.pos);
-                assert_eq!(b.world.get(body.id).unwrap().component().order, Order::Idle);
+                assert_eq!(b.unit(body.id).unwrap().order, Order::Idle);
             }
         }
     }

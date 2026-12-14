@@ -1,0 +1,457 @@
+//! A headless sparse-set ECS. Entity handles are local to one World.
+//! Use explicit application keys for files and network messages.
+#![forbid(unsafe_code)]
+
+extern crate self as xrack_ecs;
+mod schedule;
+mod snapshot;
+mod storage;
+
+use std::{
+    any::{Any, TypeId, type_name},
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use storage::{Column, Erased};
+
+pub use schedule::{Commands, Execution, Schedule, ScheduleError};
+pub use snapshot::{RowId, Snapshot};
+#[cfg(feature = "derive")]
+pub use xrack_macros::{Component, Resource};
+
+pub trait Component: Send + Sync + 'static {
+    const FIELDS: &'static [Field] = &[];
+}
+pub trait Resource: Send + Sync + 'static {}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Field {
+    pub name: &'static str,
+    pub ty: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct ComponentInfo {
+    pub id: TypeId,
+    pub name: &'static str,
+    pub fields: &'static [Field],
+}
+
+impl ComponentInfo {
+    pub fn of<T: Component>() -> Self {
+        Self {
+            id: TypeId::of::<T>(),
+            name: type_name::<T>(),
+            fields: T::FIELDS,
+        }
+    }
+}
+
+/// Generations increase in creation order, even across recycled slots.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct Entity {
+    world: u64,
+    generation: u64,
+    slot: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Revision {
+    world: u64,
+    value: u64,
+}
+
+#[derive(Default)]
+struct Slot {
+    current: Option<Entity>,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// Packed columns for bulk work, plus a live list for order-sensitive logic.
+pub struct World {
+    id: u64,
+    generation: u64,
+    revision: u64,
+    structure: u64,
+    slots: Vec<Slot>,
+    free: Vec<usize>,
+    first: Option<usize>,
+    last: Option<usize>,
+    columns: HashMap<TypeId, Box<dyn Erased>>,
+    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .unwrap_or_else(|_| panic!("world IDs exhausted"));
+        Self {
+            id,
+            generation: 0,
+            revision: 0,
+            structure: 0,
+            slots: vec![],
+            free: vec![],
+            first: None,
+            last: None,
+            columns: HashMap::new(),
+            resources: HashMap::new(),
+        }
+    }
+}
+
+impl World {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.slots.len() - self.free.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn contains(&self, id: Entity) -> bool {
+        self.slots.get(id.slot).and_then(|slot| slot.current) == Some(id)
+    }
+    /// Stable creation order. Packed queries instead use dense storage order.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        let mut at = self.first;
+        std::iter::from_fn(move || {
+            let s = &self.slots[at?];
+            at = s.next;
+            s.current
+        })
+    }
+    /// This cursor covers entity lifetime and component writes. Resources
+    /// are not component columns and do not invalidate the cursor.
+    pub fn revision(&self) -> Revision {
+        Revision {
+            world: self.id,
+            value: self.revision,
+        }
+    }
+    /// True after spawning, despawning, adding or removing a component,
+    /// or when comparing with a different world.
+    pub fn structure_changed(&self, since: Revision) -> bool {
+        since.world != self.id || self.structure > since.value
+    }
+    fn advance(&mut self) -> u64 {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("revision exhausted"));
+        self.revision
+    }
+    /// Panics on duplicate component types. Use try_spawn for dynamic input.
+    pub fn spawn<B: Bundle>(&mut self, bundle: B) -> Entity {
+        self.try_spawn(bundle).unwrap_or_else(|err| panic!("{err}"))
+    }
+    pub fn try_spawn<B: Bundle>(&mut self, bundle: B) -> Result<Entity, DuplicateComponent> {
+        B::validate()?;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("entity generations exhausted"));
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(Slot::default());
+            self.slots.len() - 1
+        });
+        let id = Entity {
+            world: self.id,
+            generation: self.generation,
+            slot,
+        };
+        self.slots[slot] = Slot {
+            current: Some(id),
+            prev: self.last,
+            next: None,
+        };
+        if let Some(tail) = self.last {
+            self.slots[tail].next = Some(slot)
+        } else {
+            self.first = Some(slot)
+        }
+        self.last = Some(slot);
+        self.structure = self.advance();
+        bundle.attach(self, id);
+        Ok(id)
+    }
+    pub fn despawn(&mut self, id: Entity) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let slot = std::mem::take(&mut self.slots[id.slot]);
+        if let Some(i) = slot.prev {
+            self.slots[i].next = slot.next
+        } else {
+            self.first = slot.next
+        }
+        if let Some(i) = slot.next {
+            self.slots[i].prev = slot.prev
+        } else {
+            self.last = slot.prev
+        }
+        self.free.push(id.slot);
+        for column in self.columns.values_mut() {
+            column.erase(id)
+        }
+        self.structure = self.advance();
+        true
+    }
+    /// Drop entities and resources, invalidating all outstanding handles.
+    pub fn clear(&mut self) {
+        *self = Self::new();
+    }
+    fn column<T: Component>(&self) -> Option<&Column<T>> {
+        (self.columns.get(&TypeId::of::<T>())?.as_ref() as &dyn Any).downcast_ref()
+    }
+    fn column_mut<T: Component>(&mut self) -> Option<&mut Column<T>> {
+        (self.columns.get_mut(&TypeId::of::<T>())?.as_mut() as &mut dyn Any).downcast_mut()
+    }
+    /// Err returns the original value if the entity is stale or foreign.
+    pub fn insert<T: Component>(&mut self, id: Entity, value: T) -> Result<Option<T>, T> {
+        if !self.contains(id) {
+            return Err(value);
+        }
+        let revision = self.advance();
+        let column = self
+            .columns
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::<Column<T>>::default());
+        let Some(column) = (column.as_mut() as &mut dyn Any).downcast_mut::<Column<T>>() else {
+            unreachable!("column keyed by component type")
+        };
+        let previous = column.insert(id, value, revision);
+        if previous.is_none() {
+            self.structure = revision;
+        }
+        Ok(previous)
+    }
+    pub fn remove<T: Component>(&mut self, id: Entity) -> Option<T> {
+        let item = self.column_mut::<T>()?.remove(id)?;
+        self.structure = self.advance();
+        Some(item)
+    }
+    pub fn get<T: Component>(&self, id: Entity) -> Option<&T> {
+        self.column::<T>()?.get(id)
+    }
+    /// Resolve a column once for many random or creation-ordered reads.
+    pub fn lookup<'a, T: Component>(&'a self) -> impl Fn(Entity) -> Option<&'a T> + 'a {
+        let column = self.column::<T>();
+        move |id| column?.get(id)
+    }
+    pub fn ordered<T: Component>(&self) -> impl Iterator<Item = (Entity, &T)> {
+        let get = self.lookup::<T>();
+        self.entities().filter_map(move |id| Some((id, get(id)?)))
+    }
+    pub fn has<T: Component>(&self, id: Entity) -> bool {
+        self.get::<T>(id).is_some()
+    }
+    /// Mutable access counts as a change even if the value compares equal.
+    pub fn get_mut<T: Component>(&mut self, id: Entity) -> Option<&mut T> {
+        let revision = self.advance();
+        self.column_mut::<T>()?.get_mut(id, revision)
+    }
+    /// Borrow two different rows of the same column, preserving argument order.
+    pub fn get_two_mut<T: Component>(
+        &mut self,
+        first: Entity,
+        second: Entity,
+    ) -> Option<(&mut T, &mut T)> {
+        let revision = self.advance();
+        let column = self.column_mut::<T>()?;
+        let (i, j) = (column.index(first)?, column.index(second)?);
+        let [a, b] = column.data.get_disjoint_mut([i, j]).ok()?;
+        column.changed[i] = revision;
+        column.changed[j] = revision;
+        Some((a, b))
+    }
+    fn pair<A: Component, B: Component>(&mut self) -> Option<(&mut Column<A>, &mut Column<B>)> {
+        let (a, b) = (TypeId::of::<A>(), TypeId::of::<B>());
+        if a == b {
+            return None;
+        }
+        let [left, right] = self.columns.get_disjoint_mut([&a, &b]);
+        Some((
+            (left?.as_mut() as &mut dyn Any).downcast_mut()?,
+            (right?.as_mut() as &mut dyn Any).downcast_mut()?,
+        ))
+    }
+    /// The two types must be distinct. No aliased references are constructed.
+    pub fn get_pair_mut<A: Component, B: Component>(
+        &mut self,
+        id: Entity,
+    ) -> Option<(&mut A, &mut B)> {
+        let revision = self.advance();
+        let (a, b) = self.pair::<A, B>()?;
+        let (i, j) = (a.index(id)?, b.index(id)?);
+        a.changed[i] = revision;
+        b.changed[j] = revision;
+        Some((&mut a.data[i], &mut b.data[j]))
+    }
+    pub fn query<T: Component>(&self) -> impl Iterator<Item = (Entity, &T)> {
+        self.column::<T>().into_iter().flat_map(Column::iter)
+    }
+    pub fn query_mut<T: Component>(&mut self) -> impl Iterator<Item = (Entity, &mut T)> {
+        let revision = self.advance();
+        self.column_mut::<T>()
+            .into_iter()
+            .flat_map(Column::rows_mut)
+            .map(move |(id, (data, changed))| {
+                *changed = revision;
+                (id, data)
+            })
+    }
+    pub fn join<A: Component, B: Component>(&self) -> impl Iterator<Item = (Entity, &A, &B)> {
+        let second = self.column::<B>();
+        self.query::<A>()
+            .filter_map(move |(id, a)| Some((id, a, second?.get(id)?)))
+    }
+    /// Mutate the primary column while reading another, disjoint column.
+    /// Identical types have no valid rows.
+    pub fn join_mut<A: Component, B: Component>(
+        &mut self,
+    ) -> impl Iterator<Item = (Entity, &mut A, &B)> {
+        let revision = self.advance();
+        self.pair::<A, B>()
+            .into_iter()
+            .flat_map(move |(left, right)| {
+                let right = &*right;
+                left.rows_mut().filter_map(move |(id, (a, changed))| {
+                    let b = right.get(id)?;
+                    *changed = revision;
+                    Some((id, a, b))
+                })
+            })
+    }
+    /// Visit matches in A's dense order. The callback cannot retain either
+    /// write borrow across rows. Equal types are rejected without mutation.
+    pub fn for_each_pair_mut<A: Component, B: Component>(
+        &mut self,
+        mut visit: impl FnMut(Entity, &mut A, &mut B),
+    ) {
+        let revision = self.advance();
+        let Some((a, b)) = self.pair::<A, B>() else {
+            return;
+        };
+        for (id, (item, tick)) in a.rows_mut() {
+            if let Some(other) = b.get_mut(id, revision) {
+                *tick = revision;
+                visit(id, item, other);
+            }
+        }
+    }
+    pub fn without<A: Component, B: Component>(&self) -> impl Iterator<Item = (Entity, &A)> {
+        let second = self.column::<B>();
+        self.query::<A>()
+            .filter(move |(id, _)| second.is_none_or(|col| col.index(*id).is_none()))
+    }
+    fn since<T: Component>(
+        &self,
+        since: Revision,
+        added: bool,
+    ) -> impl Iterator<Item = (Entity, &T)> {
+        let value = if since.world == self.id {
+            since.value
+        } else {
+            0
+        };
+        self.column::<T>().into_iter().flat_map(move |col| {
+            let ticks = if added { &col.added } else { &col.changed };
+            col.iter()
+                .zip(ticks)
+                .filter_map(move |(row, &tick)| (tick > value).then_some(row))
+        })
+    }
+    pub fn added<T: Component>(&self, since: Revision) -> impl Iterator<Item = (Entity, &T)> {
+        self.since(since, true)
+    }
+    pub fn changed<T: Component>(&self, since: Revision) -> impl Iterator<Item = (Entity, &T)> {
+        self.since(since, false)
+    }
+    /// Sorted for reproducible inspector output. TypeId never goes on the wire.
+    pub fn inspect(&self, id: Entity) -> Vec<ComponentInfo> {
+        let mut info: Vec<_> = self.columns.values().filter_map(|c| c.info(id)).collect();
+        info.sort_by_key(|c| c.name);
+        info
+    }
+    pub fn insert_resource<T: Resource>(&mut self, value: T) -> Option<T> {
+        self.resources
+            .insert(TypeId::of::<T>(), Box::new(value))?
+            .downcast::<T>()
+            .ok()
+            .map(|item| *item)
+    }
+    pub fn resource<T: Resource>(&self) -> Option<&T> {
+        self.resources.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+    pub fn resource_mut<T: Resource>(&mut self) -> Option<&mut T> {
+        self.resources.get_mut(&TypeId::of::<T>())?.downcast_mut()
+    }
+    pub fn remove_resource<T: Resource>(&mut self) -> Option<T> {
+        self.resources
+            .remove(&TypeId::of::<T>())?
+            .downcast::<T>()
+            .ok()
+            .map(|item| *item)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DuplicateComponent(pub &'static str);
+impl std::fmt::Display for DuplicateComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "duplicate component {}", self.0)
+    }
+}
+impl std::error::Error for DuplicateComponent {}
+
+mod sealed {
+    pub trait Tuple {}
+}
+pub trait Bundle: sealed::Tuple + Send + 'static {
+    #[doc(hidden)]
+    fn validate() -> Result<(), DuplicateComponent>;
+    #[doc(hidden)]
+    fn attach(self, world: &mut World, id: Entity);
+}
+impl sealed::Tuple for () {}
+impl Bundle for () {
+    fn validate() -> Result<(), DuplicateComponent> {
+        Ok(())
+    }
+    fn attach(self, _: &mut World, _: Entity) {}
+}
+macro_rules! bundle {
+    ($($ty:ident: $index:tt),+) => {
+        impl<$($ty: Component),+> sealed::Tuple for ($($ty,)+) {}
+        impl<$($ty: Component),+> Bundle for ($($ty,)+) {
+            fn validate() -> Result<(), DuplicateComponent> {
+                let types = [$((TypeId::of::<$ty>(), type_name::<$ty>())),+];
+                for (i, &(key, name)) in types.iter().enumerate() {
+                    if types[..i].iter().any(|&(k, _)| k == key) {
+                        return Err(DuplicateComponent(name));
+                    }
+                }
+                Ok(())
+            }
+            fn attach(self, world: &mut World, id: Entity) {
+                $(let _ = world.insert(id, self.$index);)+
+            }
+        }
+    };
+}
+bundle!(A:0);
+bundle!(A:0,B:1);
+bundle!(A:0,B:1,C:2);
+bundle!(A:0,B:1,C:2,D:3);
+bundle!(A:0,B:1,C:2,D:3,E:4);
+bundle!(A:0,B:1,C:2,D:3,E:4,F:5);
+bundle!(A:0,B:1,C:2,D:3,E:4,F:5,G:6);
+bundle!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
+
+#[cfg(all(test, feature = "derive"))]
+mod tests;

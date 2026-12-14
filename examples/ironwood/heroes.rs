@@ -1,6 +1,7 @@
 //! Persistent hero state is keyed by role. Object handles expire on death.
 use crate::{
     battle::{Battle, Body, Kind},
+    skirmish::Side,
     wilds::{Item, Relic},
 };
 
@@ -8,6 +9,7 @@ pub(crate) const ROLES: [Kind; 2] = [Kind::Champion, Kind::Oracle];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hero {
+    pub classic: bool,
     pub mana: u32,
     pub experience: u32,
     pub cooldowns: [u32; 3],
@@ -20,6 +22,7 @@ pub(crate) struct Hero {
 impl Default for Hero {
     fn default() -> Self {
         Self {
+            classic: false,
             mana: 100,
             experience: 0,
             cooldowns: [0; 3],
@@ -30,9 +33,68 @@ impl Default for Hero {
         }
     }
 }
+pub const SKILLS: [(&str, &str, usize, usize); 6] = [
+    ("starfall", "守望者    Q   星落", 0, 0),
+    ("spring", "守望者    W   春潮", 0, 1),
+    ("rally", "守望者    R   战吼", 0, 3),
+    ("frost", "霜语者    Q   霜环", 1, 0),
+    ("ward", "霜语者    W   星幕", 1, 1),
+    ("winter", "霜语者    R   极夜", 1, 3),
+];
+pub fn spell(hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
+    let (cost, cooldown) = match (hero, slot) {
+        (0, 0) => (30, 180),
+        (0, 1) => (40, 300),
+        (1, 0) => (35, 220),
+        (1, 1) => (35, 280),
+        (_, 3) => (60, 900),
+        _ => (0, 0),
+    };
+    xrack_game::gameplay::Ability { cost, cooldown }
+}
+
 impl Hero {
+    pub fn max_rank(&self, i: usize) -> u8 {
+        if i == 3 {
+            1
+        } else if self.classic {
+            2
+        } else {
+            3
+        }
+    }
+    pub fn max_level(&self) -> u32 {
+        if self.classic { 5 } else { 10 }
+    }
+    pub fn learn_block(&self, i: usize) -> Option<&'static str> {
+        if i >= 4 || self.rank(i) >= self.max_rank(i) {
+            Some("已满级")
+        } else if (i == 3 || self.rank(i) == 1) && self.level() < 3 {
+            Some("需 3 级")
+        } else if self.rank(i) == 2 && self.level() < 5 {
+            Some("需 5 级")
+        } else if self.skill_points() == 0 {
+            Some("没有技能点")
+        } else {
+            None
+        }
+    }
+    pub fn can_learn(&self, i: usize) -> bool {
+        i < 4 && self.learn_block(i).is_none()
+    }
+    pub fn learn(&mut self, i: usize) {
+        if !self.can_learn(i) {
+            return;
+        }
+        if i == 3 {
+            self.ultimate = true;
+        } else {
+            self.ranks[i] += 1;
+        }
+    }
+
     pub fn level(&self) -> u32 {
-        (1 + self.experience / 90).min(5)
+        (1 + self.experience / 90).min(self.max_level())
     }
     pub fn count(&self, relic: Relic) -> usize {
         self.bag
@@ -48,7 +110,10 @@ impl Hero {
         (self.count(Relic::Fang) * 6 + self.count(Relic::Ember) * 10) as i32
     }
     pub fn bonus(&self) -> i32 {
-        (self.level() as i32 - 1) * 6 + self.attack() + i32::from(self.ranks[2]) * 4
+        (self.level().min(5) as i32 - 1) * 6
+            + self.level().saturating_sub(5) as i32 * 3
+            + self.attack()
+            + i32::from(self.ranks[2]) * 4
     }
     pub fn armor(&self) -> i32 {
         self.count(Relic::Hide) as i32 * 3
@@ -68,7 +133,7 @@ impl Hero {
 
 impl Kind {
     pub fn hero_index(self) -> Option<usize> {
-        match self {
+        match self.base() {
             Self::Champion => Some(0),
             Self::Oracle => Some(1),
             _ => None,
@@ -104,7 +169,7 @@ impl Battle {
         let mut selected = self
             .picked
             .iter()
-            .filter_map(|&id| self.world.get(id)?.component().kind.hero_index());
+            .filter_map(|&id| self.unit(id)?.kind.hero_index());
         if let Some(i) = selected.next()
             && selected.next().is_none()
         {
@@ -121,8 +186,19 @@ impl Battle {
     pub fn spell_name(&self, support: bool) -> &'static str {
         [["星落", "春潮"], ["霜环", "星幕"]][self.active][usize::from(support)]
     }
+    pub fn ability(&self, hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
+        if !self.classic
+            && self.arena == crate::skirmish::Arena::Workshop
+            && let Some(map) = &self.scenario
+            && let Some(&(name, _, _, _)) = SKILLS.iter().find(|s| s.2 == hero && s.3 == slot)
+            && let Some(ability) = map.map().scene.abilities.get(name)
+        {
+            return *ability;
+        }
+        spell(hero, slot)
+    }
     pub fn spell_cost(&self, support: bool) -> u32 {
-        [[30, 40], [35, 35]][self.active][usize::from(support)]
+        self.ability(self.active, usize::from(support)).cost
     }
     pub fn skill_meta(&self, i: usize) -> (&'static str, i64, &'static str) {
         match (self.active, i) {
@@ -136,26 +212,13 @@ impl Battle {
         }
     }
     pub fn learn_block(&self, i: usize) -> Option<&'static str> {
-        if self.profile().rank(i) >= if i == 3 { 1 } else { 2 } {
-            Some("已满级")
-        } else if (i == 3 || self.profile().rank(i) == 1) && self.level() < 3 {
-            Some("需 3 级")
-        } else if self.profile().skill_points() == 0 {
-            Some("没有技能点")
-        } else {
-            None
-        }
+        self.profile().learn_block(i)
     }
     pub fn learn(&mut self, i: usize) {
         if self.learn_block(i).is_some() {
             return;
         }
-        let h = &mut self.blue.heroes[self.active];
-        if i == 3 {
-            h.ultimate = true;
-        } else {
-            h.ranks[i] += 1;
-        }
+        self.blue.heroes[self.active].learn(i);
         self.hint = format!(
             "{}学会了 {} 级{}",
             self.hero_name(),
@@ -163,17 +226,18 @@ impl Battle {
             self.skill_meta(i).0
         );
     }
-    pub fn grant_experience(&mut self, fallen: Body, points: u32) {
+    pub fn grant_experience(&mut self, side: Side, fallen: Body, points: u32) {
         for b in self.bodies() {
-            let Some(i) = b.kind.hero_index() else {
-                continue;
-            };
-            if b.pos.dist(fallen.pos) > 7.
-                || !self.world.get(b.id).is_some_and(|n| n.component().hp > 0)
-            {
+            if !side.owns(b.kind) {
                 continue;
             }
-            let h = &mut self.blue.heroes[i];
+            let Some(i) = b.kind.base().hero_index() else {
+                continue;
+            };
+            if b.pos.dist(fallen.pos) > 7. || !self.unit(b.id).is_some_and(|n| n.hp > 0) {
+                continue;
+            }
+            let h = &mut self.faction_mut(side).heroes[i];
             let before = h.level();
             h.experience += points;
             let level = h.level();
@@ -182,7 +246,9 @@ impl Battle {
                 if let Some(unit) = self.edit(b.id) {
                     unit.hp = (unit.hp + 60).min(b.kind.max_hp());
                 }
-                self.hint = format!("{}提升至 {} 级 · 获得 1 技能点", b.kind.name(), level);
+                if side == Side::West {
+                    self.hint = format!("{}提升至 {} 级 · 获得 1 技能点", b.kind.name(), level);
+                }
             }
         }
     }

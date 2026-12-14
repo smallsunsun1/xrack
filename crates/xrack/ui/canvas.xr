@@ -22,6 +22,7 @@ export enum CanvasBlend {
 }
 
 export struct CanvasClip { enabled: bool, x: length, y: length, width: length, height: length }
+struct CanvasPaintAreas { areas: [CanvasClip] }
 export struct CanvasImageRegion { x: int, y: int, width: int, height: int }
 export struct CanvasSourceRegion { enabled: bool, x: float, y: float, width: float, height: float }
 export struct CanvasDash { length: length }
@@ -60,6 +61,7 @@ export struct CanvasStyle {
     shadow-color: color, shadow-blur: length, shadow-x: length, shadow-y: length,
 }
 
+struct DrawState { transform: transform2d, opacity: float, clip: CanvasClip, paths: [string], blend: CanvasBlend }
 export struct CanvasState {
     transform: transform2d, opacity: float, clip: CanvasClip, clip-paths: [string], blend: CanvasBlend,
     style: CanvasStyle, line-dash: [CanvasLineDash],
@@ -477,7 +479,8 @@ export component Canvas inherits Rectangle {
         style: root.default-style, line-dash: [],
     };
     private property <CanvasState> state: root.default-state;
-    private property <[CanvasState]> saved: [];
+    private property <int> depth: 0;
+    private property <DrawState> empty-draw;
     private property <[string]> clip-build: [];
     private property <string> path-data: "";
     private property <bool> path-transform-valid <- Transform2D.is-nonsingular(root.state.transform);
@@ -516,18 +519,16 @@ export component Canvas inherits Rectangle {
         }
     }
 
-    callback save() => { Model.append(root.saved, root.state); }
+    callback save() => { root.depth = Native.save-canvas(root.state); }
     callback restore() => {
-        let last = Model.count(root.saved) - 1;
-        if last >= 0 {
-            let restored = Model.at(root.saved, last, root.default-state);
-            root.state = restored;
-            Model.remove(root.saved, last);
+        if root.depth > 0 {
+            root.state = Native.restore-canvas(root.default-state);
+            root.depth -= 1;
         }
     }
     callback reset-state() => {
-        root.state = root.default-state;
-        Model.clear(root.saved);
+        root.state = Native.reset-canvas(root.default-state, root.default-state);
+        root.depth = 0;
     }
     callback reset() => {
         root.begin-path();
@@ -900,18 +901,16 @@ export component Canvas inherits Rectangle {
             && state.blend == CanvasBlend::SourceOver) {
             root.append-painted-command(command);
         } else {
-            root.clip-build = [];
-            for clip in state.clip-paths { Model.append(root.clip-build, clip); }
-            for clip in command.clip-paths { Model.append(root.clip-build, clip); }
+            let result = Native.compose-drawing(
+                DrawState { transform: command.transform, opacity: command.opacity, clip: command.clip,
+                    paths: command.clip-paths, blend: command.blend },
+                DrawState { transform: state.transform, opacity: state.opacity, clip: state.clip,
+                    paths: state.clip-paths, blend: state.blend },
+                root.empty-draw);
             root.append-painted-command(CanvasCommand {
-                transform: Transform2D.compose(command.transform, state.transform),
-                opacity: command.opacity * state.opacity,
-                clip: Canvas2D.intersect-clip(command.clip, state.clip),
-                clip-paths: root.clip-build,
-                blend: command.blend == CanvasBlend::Inherit ? state.blend : command.blend,
-                ..command
+                transform: result.transform, opacity: result.opacity, clip: result.clip,
+                clip-paths: result.paths, blend: result.blend, ..command
             });
-            root.clip-build = [];
         }
     }
     callback draw-image(command: CanvasCommand) => {
@@ -1375,17 +1374,7 @@ export component Canvas inherits Rectangle {
     callback paint-region(region: CanvasClip, elapsed-seconds: float, delta-seconds: float);
 
     pure function union-dirty-regions(first: CanvasClip, second: CanvasClip) -> CanvasClip {
-        let first-right = first.x + first.width;
-        let first-bottom = first.y + first.height;
-        let second-right = second.x + second.width;
-        let second-bottom = second.y + second.height;
-        let x = Math.min(Math.min(first.x, first-right), Math.min(second.x, second-right));
-        let y = Math.min(Math.min(first.y, first-bottom), Math.min(second.y, second-bottom));
-        let right = Math.max(Math.max(first.x, first-right), Math.max(second.x, second-right));
-        let bottom = Math.max(Math.max(first.y, first-bottom), Math.max(second.y, second-bottom));
-        if !first.enabled || (first.width == 0px && first.height == 0px) { second }
-        else if !second.enabled || (second.width == 0px && second.height == 0px) { first }
-        else { CanvasClip { enabled: true, x: x, y: y, width: right - x, height: bottom - y } }
+        Native.dirty-union(first, second, root.no-clip)
     }
 
     callback request-paint() => {
@@ -1421,16 +1410,10 @@ export component Canvas inherits Rectangle {
         && root.paint-tile-width >= 1px && root.paint-tile-height >= 1px
         && root.finite-point(root.paint-tile-width, root.paint-tile-height);
 
+    private property <CanvasImageRegion> no-region;
+    private property <CanvasPaintAreas> no-areas;
     pure function rounded-pixel-region(x: float, y: float, width: float, height: float) -> CanvasImageRegion {
-        let left = Math.round(x);
-        let top = Math.round(y);
-        // Binary64 has no fractional pixels past this point. In particular,
-        // a saturated integer origin should not change the requested extent.
-        let dx = if Math.abs(x) >= 4503599627370496 { 0.0 } else { x - left };
-        let dy = if Math.abs(y) >= 4503599627370496 { 0.0 } else { y - top };
-        CanvasImageRegion { x: left, y: top,
-            width: Math.round(width + dx / 2.0),
-            height: Math.round(height + dy / 2.0) }
+        Native.pixel-region(x, y, width, height, root.no-region)
     }
     pure function rounded-paint-region(dirty: CanvasClip) -> CanvasClip {
         let region = root.rounded-pixel-region(dirty.x / 1px, dirty.y / 1px, dirty.width / 1px, dirty.height / 1px);
@@ -1438,49 +1421,16 @@ export component Canvas inherits Rectangle {
             width: region.width * 1px, height: region.height * 1px }
     }
     pure function tile-aligned-region(area: CanvasClip, tile-width: length, tile-height: length) -> CanvasClip {
-        let tw = tile-width > 0px ? tile-width : 1px;
-        let th = tile-height > 0px ? tile-height : 1px;
-        // Keep negative viewport origins aligned toward the content.
-        let x0 = (area.x < 0px ? Math.ceil(area.x / tw) : Math.floor(area.x / tw)) * tw;
-        let y0 = (area.y < 0px ? Math.ceil(area.y / th) : Math.floor(area.y / th)) * th;
-        let x1 = Math.ceil((area.x + area.width) / tw) * tw;
-        let y1 = Math.ceil((area.y + area.height) / th) * th;
-        if area.width <= 0px || area.height <= 0px || tile-width <= 0px || tile-height <= 0px {
-            CanvasClip { enabled: true, ..root.no-clip }
-        } else {
-            CanvasClip { enabled: true, x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
-        }
+        Native.aligned-region(area, tile-width, tile-height, root.no-clip)
     }
 
     callback set-paint-write-areas(dirty: CanvasClip) => {
-        root.paint-write-areas = [];
         let tiles = root.raster-tiles;
         let visible-dirty = Canvas2D.intersect-clip(dirty, root.visible-content);
         let dirty-tiles = Canvas2D.intersect-clip(
             root.tile-aligned-region(visible-dirty, root.raster-tile-width, root.raster-tile-height), tiles);
-        let reused = root.reused-raster-tiles;
-        let reused-dirty = Canvas2D.intersect-clip(reused, dirty-tiles);
-        if tiles.width > 0px && tiles.height > 0px {
-            if reused.width <= 0px || reused.height <= 0px || dirty-tiles == tiles {
-                Model.append(root.paint-write-areas, tiles);
-            } else {
-                // New strips and dirty reused tiles are disjoint, so each
-                // pixel receives the command at most once even with blending.
-                let right = tiles.x + tiles.width;
-                let bottom = tiles.y + tiles.height;
-                let reused-right = reused.x + reused.width;
-                let reused-bottom = reused.y + reused.height;
-                for area in [
-                    CanvasClip { enabled: true, x: tiles.x, y: tiles.y, width: tiles.width, height: reused.y - tiles.y },
-                    CanvasClip { enabled: true, x: tiles.x, y: reused-bottom, width: tiles.width, height: bottom - reused-bottom },
-                    CanvasClip { enabled: true, x: tiles.x, y: reused.y, width: reused.x - tiles.x, height: reused.height },
-                    CanvasClip { enabled: true, x: reused-right, y: reused.y, width: right - reused-right, height: reused.height },
-                    reused-dirty,
-                ] {
-                    if area.width > 0px && area.height > 0px { Model.append(root.paint-write-areas, area); }
-                }
-            }
-        }
+        let result = Native.write-areas(tiles, root.reused-raster-tiles, dirty-tiles, root.no-areas);
+        root.paint-write-areas = result.areas;
     }
 
     callback dispatch-paint(elapsed: float, delta: float, continuous: bool) => {

@@ -12,8 +12,17 @@ export struct Joint2D {
 // and action tracks. A parent's correction carries its descendants with it.
 export struct JointRotation2D { bone: string, angle: float, weight: float }
 
-struct BindJoint2D { inverse: transform2d, masked: bool }
-struct BoneInterval2D { first: int, last: int, seen: int }
+struct BonesInput { bones: [Bone2D] }
+struct KeyTable { keys: [BoneKey2D] }
+struct BoundBone { bone: Bone2D, inverse: transform2d, masked: bool }
+struct SkeletonBind { order: [int], joints: [BoundBone] }
+struct BoneSample { offset: vector2d, angle: float, keyed: bool }
+struct BoneSamples { keys: [BoneSample] }
+struct PoseInput {
+    bind: SkeletonBind, motion: BoneSamples, overlay: BoneSamples,
+    rotations: [JointRotation2D], weight: float, mode: ActionBlend,
+}
+struct PoseOutput { joints: [Joint2D] }
 
 export component Skeleton2D inherits Object {
     in property <[Bone2D]> bones;
@@ -26,15 +35,16 @@ export component Skeleton2D inherits Object {
     in property <ActionBlend> mode: ActionBlend::Override;
 
     // Cache topology and inverse bind transforms independently of playback.
-    private property <[int]> order <- root.schedule();
-    private property <[BindJoint2D]> bind-pose <- root.bind();
-    private property <[BoneInterval2D]> base <- root.locate(root.motion, root.phase);
-    private property <[BoneInterval2D]> action <- root.locate(root.overlay, root.overlay-phase);
-    private property <Bone2D> no-bone;
+    private property <SkeletonBind> no-bind;
+    private property <BoneSamples> no-track;
+    private property <PoseOutput> no-pose;
     private property <Joint2D> missing;
-    private property <BindJoint2D> no-bind;
-    private property <BoneKey2D> rest;
-    private property <BoneInterval2D> empty: BoneInterval2D { first: -1, last: -1, seen: -1 };
+    private property <SkeletonBind> bind-pose <- Native.bind-skeleton(
+        BonesInput { bones: root.bones }, root.root-bone, root.no-bind);
+    private property <BoneSamples> base <- Native.sample-bones(
+        KeyTable { keys: root.motion }, root.bind-pose.order, root.phase, root.no-track);
+    private property <BoneSamples> action <- Native.sample-bones(
+        KeyTable { keys: root.overlay }, root.bind-pose.order, root.overlay-phase, root.no-track);
     private property <int> size <- Model.count(root.bones);
     in property <[JointRotation2D]> rotations;
     private property <[JointRotation2D]> no-rotations;
@@ -56,139 +66,12 @@ export component Skeleton2D inherits Object {
         BoneKey2D { bone: bone, phase: phase, angle: angle, offset: Vector2D.new(0px,0px) }
     }
 
-    // Child declarations can precede their parents. Each joint is visited
-    // once after its parent, and output indices retain declaration order.
-    private pure function schedule() -> [int] {
-        let mut order: [int] = [];
-        let mut heads: [int] = [];
-        let mut siblings: [int] = [];
-        for _ in root.size { Model.append(heads,-1); }
-        for bone[i] in root.bones {
-            if bone.parent < -1 || bone.parent >= root.size || bone.name == "" || root.index-of(bone.name) != i
-                || !Math.is-finite(bone.angle) || !Math.is-finite(bone.anchor.x / 1px)
-                || !Math.is-finite(bone.anchor.y / 1px) { return []; }
-            if bone.parent < 0 { Model.append(order,i); }
-            Model.append(siblings, Model.at(heads,bone.parent,-1));
-            if bone.parent >= 0 { Model.set(heads,bone.parent,i); }
-        }
-        for i in root.size {
-            if i >= Model.count(order) { return []; }
-            let mut child = Model.at(heads,Model.at(order,i,-1),-1);
-            for _ in root.size {
-                if child < 0 { break; }
-                Model.append(order, child);
-                child = Model.at(siblings, child, -1);
-            }
-        }
-        order
-    }
-
-    private pure function bind() -> [BindJoint2D] {
-        if Model.count(root.order) != root.size || root.root-bone != "" && root.index-of(root.root-bone) < 0 { return []; }
-        let mut result: [BindJoint2D] = [];
-        for _ in root.size { Model.append(result,root.no-bind); }
-        for index in root.order {
-            let bone = Model.at(root.bones,index,root.no-bone);
-            let owner = Model.at(result,bone.parent,root.no-bind);
-            let inverse = Transform2D.compose(Transform2D.translation(-bone.anchor.x,-bone.anchor.y),
-                Transform2D.rotation(-bone.angle));
-            Model.set(result, index, BindJoint2D {
-                inverse: bone.parent < 0 ? inverse : Transform2D.compose(owner.inverse, inverse),
-                masked: root.root-bone == "" || bone.name == root.root-bone || owner.masked,
-            });
-        }
-        result
-    }
-
-    // Keys for different bones may interleave. Each bone's times must
-    // increase strictly. Clamp outside the first and last keys.
-    private pure function locate(keys: [BoneKey2D], at: float) -> [BoneInterval2D] {
-        if at < 0 || at > 1 || !Math.is-finite(at) { return []; }
-        let mut result: [BoneInterval2D] = [];
-        for _ in root.size { Model.append(result,root.empty); }
-        for key[i] in keys {
-            if key.bone < 0 || key.bone >= root.size || key.phase < 0 || key.phase > 1
-                || !Math.is-finite(key.phase) || !Math.is-finite(key.angle)
-                || !Math.is-finite(key.offset.x / 1px) || !Math.is-finite(key.offset.y / 1px) { return []; }
-            let row = Model.at(result,key.bone,root.empty);
-            let previous = Model.at(keys,row.seen,root.rest);
-            if row.seen >= 0 && previous.phase >= key.phase { return []; }
-            Model.set(result,key.bone,BoneInterval2D {
-                first: key.phase <= at ? i : row.first,
-                last: key.phase >= at && row.last < 0 ? i : row.last,
-                seen: i,
-            });
-        }
-        result
-    }
-
-    private pure function mix(a: BoneKey2D, b: BoneKey2D, amount: float) -> BoneKey2D {
-        let delta = Math.mod(b.angle - a.angle,360.0);
-        let arc = delta > 180 ? delta - 360 : delta < -180 ? delta + 360 : delta;
-        BoneKey2D {
-            angle: a.angle + arc * amount,
-            offset: Vector2D.new(a.offset.x * (1 - amount) + b.offset.x * amount,
-                a.offset.y * (1 - amount) + b.offset.y * amount), ..a
-        }
-    }
-
-    private pure function sample(keys: [BoneKey2D], interval: BoneInterval2D, at: float) -> BoneKey2D {
-        if interval.first < 0 { return Model.at(keys, interval.last, root.rest); }
-        let a = Model.at(keys, interval.first, root.rest);
-        if interval.last < 0 || interval.last == interval.first { return a; }
-        let b = Model.at(keys, interval.last, root.rest);
-        root.mix(a,b,(at - a.phase) / (b.phase - a.phase))
-    }
-
-    private pure function local(index: int, masked: bool) -> BoneKey2D {
-        let a = root.sample(root.motion,Model.at(root.base,index,root.empty),root.phase);
-        if !masked || root.weight == 0 { return a; }
-        let row = Model.at(root.action,index,root.empty);
-        if row.seen < 0 && root.mode != ActionBlend::Blend { return a; }
-        let b = root.sample(root.overlay,row,root.overlay-phase);
-        if root.mode == ActionBlend::Additive {
-            return BoneKey2D { angle: a.angle + b.angle * root.weight,
-                offset: Vector2D.new(a.offset.x + b.offset.x * root.weight, a.offset.y + b.offset.y * root.weight), ..a };
-        }
-        root.mix(a,b,root.weight)
-    }
-
-    private pure function adjusted(pose: transform2d, name: string, rotations: [JointRotation2D]) -> transform2d {
-        let mut result = pose;
-        for edit in rotations {
-            if edit.bone != name || !(edit.weight > 0 && edit.weight <= 1) || !Math.is-finite(edit.angle) { continue; }
-            let axis = Transform2D.map-vector(result,Vector2D.new(1px,0px));
-            let angle = Math.to-degrees(Math.atan2(axis.y / 1px,axis.x / 1px));
-            let delta = Math.mod(edit.angle - angle,360.0);
-            let arc = delta > 180 ? delta - 360 : delta < -180 ? delta + 360 : delta;
-            result = Transform2D.compose(Transform2D.rotation(arc * edit.weight),result);
-        }
-        result
-    }
-
     private pure function solve(rotations: [JointRotation2D]) -> [Joint2D] {
-        if Model.count(root.bind-pose) != root.size || Model.count(root.base) != root.size
-            || root.weight < 0 || root.weight > 1 || !Math.is-finite(root.weight)
-            || root.weight > 0 && Model.count(root.action) != root.size { return []; }
-        let mut result: [Joint2D] = [];
-        for _ in root.size { Model.append(result,root.missing); }
-        for index in root.order {
-            let bone = Model.at(root.bones,index,root.no-bone);
-            let bind = Model.at(root.bind-pose,index,root.no-bind);
-            let key = root.local(index,bind.masked);
-            let local = Transform2D.compose(Transform2D.rotation(bone.angle + key.angle),
-                Transform2D.translation(bone.anchor.x + key.offset.x, bone.anchor.y + key.offset.y));
-            let owner = Model.at(result,bone.parent,root.missing);
-            let inherited = bone.parent < 0 ? local : Transform2D.compose(local,owner.transform);
-            let world = Model.is-empty(rotations) ? inherited : root.adjusted(inherited,bone.name,rotations);
-            let skin = Transform2D.compose(bind.inverse,world);
-            if !Transform2D.is-invertible(skin) { return []; }
-            Model.set(result,index,Joint2D {
-                valid: true, name: bone.name, parent: bone.parent, position: Transform2D.map-point(world,Point2D.new(0px,0px)),
-                transform: world, skin: skin,
-            });
-        }
-        result
+        let result = Native.solve-bones(PoseInput {
+            bind: root.bind-pose, motion: root.base, overlay: root.weight > 0 ? root.action : root.no-track,
+            rotations: rotations, weight: root.weight, mode: root.mode,
+        }, root.no-pose);
+        result.joints
     }
 
     // Two-influence skinning for points authored in bind space. Attach a

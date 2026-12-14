@@ -3,35 +3,24 @@ use super::*;
 #[test]
 fn game_maze_completes_typed_options_and_cross_module_generation() {
     let root = workspace_fixture("game-maze");
-    for (name, source) in [
-        (
-            "game_maze.xr",
-            include_str!("../../../xrack/ui/game_maze.xr"),
-        ),
-        (
-            "game_random.xr",
-            include_str!("../../../xrack/ui/game_random.xr"),
-        ),
-        (
-            "tile_level.xr",
-            include_str!("../../../xrack/ui/tile_level.xr"),
-        ),
-    ] {
-        std::fs::write(root.join(name), source).unwrap();
-    }
+    std::fs::write(
+        root.join("tile_level.xr"),
+        include_str!("../../../xrack/ui/tile_level.xr"),
+    )
+    .unwrap();
     let uri = workspace_file_uri(&root.join("app.xr"));
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
-            r#"import { GameMa| } from "game_maze.xr"; component App inherits Window {}"#,
+            r#"import { GameMa| } from "tile_level.xr"; component App inherits Window {}"#,
             "GameMaze",
         ),
         (
-            r#"import { MazeOptions as Options } from "game_maze.xr"; component App inherits Window { property <Options> options: Options { rooms-w| }; }"#,
+            r#"import { MazeOptions as Options } from "tile_level.xr"; component App inherits Window { property <Options> options: Options { rooms-w| }; }"#,
             "rooms-wide",
         ),
         (
-            r#"import { MazeIssue } from "game_maze.xr"; component App inherits Window { property <MazeIssue> issue: MazeIssue::Dim|; }"#,
+            r#"import { MazeIssue } from "tile_level.xr"; component App inherits Window { property <MazeIssue> issue: MazeIssue::Dim|; }"#,
             "Dimensions",
         ),
     ] {
@@ -41,7 +30,7 @@ fn game_maze_completes_typed_options_and_cross_module_generation() {
             "{source}: {items:?}"
         );
     }
-    let source = r#"import { GameMaze as Maze } from "game_maze.xr"; component App inherits Window { maze := Maze {} Button { clicked => { maze.generate("#;
+    let source = r#"import { GameMaze as Maze } from "tile_level.xr"; component App inherits Window { maze := Maze {} Button { clicked => { maze.generate("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     assert_eq!(
         help["signatures"][0]["label"],

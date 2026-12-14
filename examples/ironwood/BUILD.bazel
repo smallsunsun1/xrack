@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:example_assets.bzl", "example_asset_launcher", "example_assets")
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -7,7 +7,27 @@ _SOUNDS = glob(["assets/*.wav"])
 
 _LOCAL = glob(["assets/*.svg"]) + _SOUNDS
 
+py_binary(
+    name = "mirror",
+    srcs = ["mirror.py"],
+    python_version = "3.11",
+)
+
+_TERRAIN = ["ridge", "underbrush", "crossings", "scree"]
+
+[
+    genrule(
+        name = "twin_" + part,
+        srcs = ["@ironwood_assets//:assets/" + part + ".glb"],
+        outs = ["bundle/assets/twin_" + part + ".glb"],
+        cmd = "$(location :mirror) $(SRCS) $@",
+        tools = [":mirror"],
+    )
+    for part in _TERRAIN
+]
+
 _BUNDLE = example_assets(
+    derived_meshes = ["bundle/assets/twin_" + part + ".glb" for part in _TERRAIN],
     src = "ironwood.xr",
     images = [
         "assets/commands.png",
@@ -93,27 +113,36 @@ xr_ui_library(
     live_reload = True,
 )
 
-_GAME_SOURCES = [
-    "lib.rs",
+_SIM_SOURCES = [
     "battle.rs",
+    "tactics.rs",
     "director.rs",
+    "realm.rs",
+    "duel.rs",
     "commands.rs",
     "doctrine.rs",
     "heroes.rs",
     "frontier.rs",
     "link.rs",
+    "maps.rs",
     "orders.rs",
     "quartermaster.rs",
     "routing.rs",
+    "skirmish.rs",
     "vision.rs",
     "terrain.rs",
     "wilds.rs",
 ]
 
-_GAME_DEPS = [
-    "//crates/xrack-assets:xrack_assets",
+_SIM_DEPS = [
+    "//crates/xrack-ecs:xrack_ecs",
+    "//crates/xrack-game:xrack_game",
     "//crates/xrack-runtime:xrack_runtime",
 ]
+
+_GAME_SOURCES = ["atlas.rs", "lib.rs", "workshop.rs", "workshop/studio.rs"] + _SIM_SOURCES
+
+_GAME_DEPS = _SIM_DEPS + ["//crates/xrack-assets:xrack_assets"]
 
 _HOST_DEPS = [
     "//crates/xrack-platform-winit:xrack_platform_winit",
@@ -167,9 +196,17 @@ example_asset_launcher(
     executable = ":play_live_bin",
 )
 
+rust_binary(
+    name = "simulate",
+    srcs = ["headless.rs"] + _SIM_SOURCES,
+    crate_root = "headless.rs",
+    edition = "2024",
+    deps = _SIM_DEPS + ["@crates//:clap"],
+)
+
 rust_test(
     name = "simulation_test",
-    crate = ":ironwood_game",
+    crate = ":simulate",
 )
 
 rust_test(

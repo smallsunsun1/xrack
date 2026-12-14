@@ -70,6 +70,10 @@ pub fn run_desktop_with_frame_profile(
     xrack_platform_winit::run_desktop_with_frame_profile(options, setup)
 }
 
+#[cfg(feature = "ecs")]
+pub use xrack_ecs as ecs;
+#[cfg(feature = "game")]
+pub use xrack_game as game;
 pub use xrack_renderer_wgpu as renderer;
 pub use xrack_runtime as runtime;
 pub use xrack_runtime::*;

@@ -1,5 +1,5 @@
 {
-  "checksum": "f18b53623f26ee5bf3729ad07d54ea4ab32df71fd3bac060c3984ea886a8a849",
+  "checksum": "1887db946a51b06e11439c55246caa357bc9cf42d2e056ca48e75e8cc5bd89c4",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -30976,8 +30976,12 @@
       "version": "0.8.29"
     },
     "xrack 0.13.0": {
+      "build_script_attrs": {},
       "common_attrs": {
-        "edition": "2024"
+        "edition": "2024",
+        "extra_deps": [
+          ":build_script_build"
+        ]
       },
       "library_target_name": "xrack",
       "license": "MIT OR Apache-2.0",
@@ -30993,6 +30997,12 @@
           "Library": {
             "crate_name": "xrack",
             "crate_root": "src/lib.rs"
+          }
+        },
+        {
+          "BuildScript": {
+            "crate_name": "build_script_build",
+            "crate_root": "build.rs"
           }
         }
       ],
@@ -31183,6 +31193,66 @@
       ],
       "version": "0.13.0"
     },
+    "xrack-ecs 0.13.0": {
+      "common_attrs": {
+        "crate_features": [
+          "default",
+          "derive"
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "xrack_ecs",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-ecs",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrack_ecs",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.13.0"
+    },
+    "xrack-game 0.13.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "serde 1.0.229",
+            "target": "serde"
+          },
+          {
+            "id": "serde_json 1.0.154",
+            "target": "serde_json"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "xrack_game",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-game",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrack_game",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.13.0"
+    },
     "xrack-interpreter 0.13.0": {
       "common_attrs": {
         "crate_features": [
@@ -31323,6 +31393,39 @@
       "name": "xrack-lsp",
       "repository": null,
       "targets": [],
+      "version": "0.13.0"
+    },
+    "xrack-macros 0.13.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "quote 1.0.47",
+            "target": "quote"
+          },
+          {
+            "id": "syn 2.0.119",
+            "target": "syn"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "xrack_macros",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-macros",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "ProcMacro": {
+            "crate_name": "xrack_macros",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
       "version": "0.13.0"
     },
     "xrack-media 0.13.0": {
@@ -34280,6 +34383,7 @@
     "subtle 2.6.1",
     "svgtypes 0.16.2",
     "swash 0.2.10",
+    "syn 2.0.119",
     "tempfile 3.27.0",
     "texture2ddecoder 0.1.2",
     "thiserror 2.0.21",
@@ -34315,10 +34419,13 @@
     "xrack-codegen 0.13.0": "crates/xrack-codegen",
     "xrack-compiler 0.13.0": "crates/xrack-compiler",
     "xrack-core 0.13.0": "crates/xrack-core",
+    "xrack-ecs 0.13.0": "crates/xrack-ecs",
+    "xrack-game 0.13.0": "crates/xrack-game",
     "xrack-interpreter 0.13.0": "crates/xrack-interpreter",
     "xrack-ir 0.13.0": "crates/xrack-ir",
     "xrack-layout 0.13.0": "crates/xrack-layout",
     "xrack-lsp 0.13.0": "crates/xrack-lsp",
+    "xrack-macros 0.13.0": "crates/xrack-macros",
     "xrack-media 0.13.0": "crates/xrack-media",
     "xrack-media-bin-aarch64-apple-darwin 0.13.0": "bundles/media/aarch64-apple-darwin",
     "xrack-media-bin-aarch64-pc-windows-msvc 0.13.0": "bundles/media/aarch64-pc-windows-msvc",

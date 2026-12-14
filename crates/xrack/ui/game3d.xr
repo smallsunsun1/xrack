@@ -4,7 +4,20 @@ struct GameProbeShape3D { shape: string, size: vector3d }
 
 export enum ProjectileState3D { Ready, Flying, Impacted, Expired }
 
+struct FlightArc {
+    delta: vector3d,
+    distance: float,
+    velocity: vector3d,
+}
+struct Travel3D {
+    valid: bool,
+    arrived: bool,
+    position: point3d,
+    velocity: vector3d,
+}
+
 export component Projectile3D inherits Rectangle {
+    private property <FlightArc> empty-arc;
     in property <physicsworld3d> world;
     in property <vector3d> gravity: Vector3D.new(0, -9.81, 0);
     in property <float> radius: 0.1;
@@ -68,10 +81,9 @@ export component Projectile3D inherits Rectangle {
             let duration = Math.min(seconds, remaining);
             let velocity = root.velocity;
             let gravity = root.gravity;
-            let offset = Vector3D.new(duration * (velocity.x + gravity.x * duration / 2),
-                duration * (velocity.y + gravity.y * duration / 2),
-                duration * (velocity.z + gravity.z * duration / 2));
-            let distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
+            let arc = Native.arc-motion(velocity, gravity, duration, root.empty-arc);
+            let offset = arc.delta;
+            let distance = arc.distance;
             let start = root.position;
             if Math.is-finite(distance) && Math.is-finite(start.x + offset.x)
                 && Math.is-finite(start.y + offset.y) && Math.is-finite(start.z + offset.z) {
@@ -84,8 +96,8 @@ export component Projectile3D inherits Rectangle {
                 root.position = Point3D.new(start.x + offset.x * ratio, start.y + offset.y * ratio,
                     start.z + offset.z * ratio);
                 root.age = Math.min(root.flight-duration, root.age + travel);
-                root.velocity = Vector3D.new(velocity.x + gravity.x * travel, velocity.y + gravity.y * travel,
-                    velocity.z + gravity.z * travel);
+                let advanced = ratio == 1 ? arc : Native.arc-motion(velocity, gravity, travel, root.empty-arc);
+                root.velocity = advanced.velocity;
                 if contact.body > 0 {
                     root.hit = contact;
                     root.state = ProjectileState3D::Impacted;
@@ -414,6 +426,9 @@ struct NavigationGridSnapshot3D {
     cells: [int], points: [NavigationPoint3D], links: [NavigationLink3D],
 }
 
+struct GroundProbe { fraction: float }
+struct GroundProbes { samples: [GroundProbe] }
+
 export component NavigationGrid3D inherits Rectangle {
     in property <physicsworld3d> world;
     in property <point3d> origin;
@@ -554,18 +569,7 @@ export component NavigationGrid3D inherits Rectangle {
         floor.valid && Math.abs(floor.position.y - (a.y + (b.y - a.y) * t)) <= root.max-rise
     }
 
-    // Uneven endpoints shift the uniform probes away from the grid seams.
-    // Check every crossed boundary explicitly, in either direction.
-    public function check-crossings(a: point3d, b: point3d, start: float, finish: float) {
-        if root.supported && start != finish && Math.min(start, finish) >= 0 && Math.max(start, finish) <= 64 {
-            let low = Math.floor(Math.min(start, finish));
-            let high = Math.floor(Math.max(start, finish));
-            for i in high - low {
-                let t = (low + i + 1 - start) / (finish - start);
-                if root.supported && t > 0 && t < 1 { root.supported = root.supported-at(a, b, t); }
-            }
-        }
-    }
+    private property <GroundProbes> no-probes;
 
     public function traversable(a: point3d, b: point3d) -> bool {
         let dx = b.x - a.x;
@@ -575,11 +579,10 @@ export component NavigationGrid3D inherits Rectangle {
             && (length == 0 ? a.y == b.y : root.clear-leg(a, b));
         if root.supported && length > 0 {
             // A clear sweep alone would also cross a hole in the floor.
-            root.check-crossings(a, b, (a.x - root.origin.x) / root.cell-size, (b.x - root.origin.x) / root.cell-size);
-            root.check-crossings(a, b, (a.z - root.origin.z) / root.cell-size, (b.z - root.origin.z) / root.cell-size);
-            let intervals = 2 * Math.max(1, Math.ceil(length / root.cell-size));
-            for i in intervals - 1 {
-                if root.supported { root.supported = root.supported-at(a, b, (i + 1.0) / intervals); }
+            let points = Native.ground-probes(a, b, root.origin, root.cell-size, root.no-probes);
+            for sample in points.samples {
+                if !root.supported { break; }
+                root.supported = root.supported-at(a, b, sample.fraction);
             }
         }
         root.supported
@@ -698,10 +701,7 @@ export component NavigationAgent3D inherits Rectangle {
     }
 
     public pure function near-on-ground(actual: point3d, waypoint: point3d) -> bool {
-        let radius = Math.is-finite(root.reach-radius) ? Math.max(0, root.reach-radius) : 0.08;
-        let height = Math.is-finite(root.reach-height) ? Math.max(0, root.reach-height) : 0.18;
-        Math.hypot(actual.x - waypoint.x, actual.z - waypoint.z) <= radius
-            && Math.abs(actual.y - waypoint.y) <= height
+        Native.ground-near(actual, waypoint, root.reach-radius, root.reach-height)
     }
 
     signal reached(node: int);
@@ -725,6 +725,8 @@ export component NavigationAgent3D inherits Rectangle {
         valid
     }
 
+    private property <Travel3D> no-travel;
+
     public function step(seconds: float) {
         if root.next-node >= 0 && root.next-node < Model.count(root.points)
             && seconds > 0 && Math.is-finite(seconds) && root.speed > 0 && Math.is-finite(root.speed) {
@@ -732,21 +734,11 @@ export component NavigationAgent3D inherits Rectangle {
             let toward = root.next-node;
             let backtracking = root.returning || root.off-goal;
             let target = root.next-position;
-            let x = target.x - root.position.x;
-            let y = target.y - root.position.y;
-            let z = target.z - root.position.z;
-            let distance = Math.hypot(Math.hypot(x, y), z);
-            let travel = root.speed * seconds;
-            if Math.is-finite(distance) {
-                if travel >= distance {
-                    root.position = target;
-                    root.finish-leg(toward, backtracking);
-                } else {
-                    let factor = travel / distance;
-                    root.position = Point3D.new(root.position.x + x * factor, root.position.y + y * factor,
-                        root.position.z + z * factor);
-                    if !backtracking { root.leg = toward; }
-                }
+            let step = Native.travel-toward(root.position, target, root.speed, seconds, false, root.no-travel);
+            if step.valid {
+                root.position = step.position;
+                if step.arrived { root.finish-leg(toward, backtracking); }
+                else if !backtracking { root.leg = toward; }
             }
         }
     }
@@ -769,20 +761,15 @@ export component NavigationAgent3D inherits Rectangle {
         if root.finite-point(actual) { root.observe-ground(actual); }
         let toward = root.next-node;
         let waypoint = root.next-position;
-        let x = waypoint.x - actual.x;
-        let z = waypoint.z - actual.z;
-        let distance = Math.hypot(x, z);
-        let valid = toward >= 0 && toward < Model.count(root.points) && root.finite-point(actual)
-            && root.finite-point(waypoint) && Math.is-finite(distance)
-            && seconds > 0 && Math.is-finite(seconds) && root.speed > 0 && Math.is-finite(root.speed);
+        let step = Native.travel-toward(actual, waypoint, root.speed, seconds, true, root.no-travel);
+        let valid = toward >= 0 && toward < Model.count(root.points) && step.valid;
         if valid {
             let backtracking = root.returning || root.off-goal;
             root.observed-target = toward;
             root.observed-returning = backtracking;
             if !backtracking { root.leg = toward; }
         }
-        let speed = valid ? Math.min(root.speed, distance / seconds) : 0;
-        valid && distance > 0 ? Vector3D.new(x / distance * speed, 0, z / distance * speed) : Vector3D.new(0, 0, 0)
+        valid ? step.velocity : Vector3D.new(0, 0, 0)
     }
 }
 

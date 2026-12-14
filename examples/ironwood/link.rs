@@ -1,7 +1,11 @@
 //! Optional, one-way local spectator. Both processes start at tick zero and
 //! consume exactly the same ordered input and fixed-step events. No host
 //! handles, executable code or arbitrary-length payloads cross the socket.
-use crate::battle::{Battle, Pos};
+use crate::{
+    battle::{Battle, Pos},
+    maps::Scenario,
+    skirmish::{Arena, Bot},
+};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
@@ -10,6 +14,7 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender},
     time::Duration,
 };
+use xrack_game::map::{MAX_MAP_BYTES, WorldMap};
 
 const COMMANDS: &[&str] = &[
     "select",
@@ -78,6 +83,12 @@ const COMMANDS: &[&str] = &[
     "y",
     "subgroup",
     "restart",
+    "configure",
+    "options",
+    "match",
+    "begin",
+    "enter",
+    "close-setup",
     "tab",
     "f2",
     "buy-red",
@@ -88,8 +99,17 @@ const COMMANDS: &[&str] = &[
     "sell",
     "take",
     "backspace",
+    "f4",
+    "idle-worker",
+    "buy-drum",
+    "buy-return",
+    "save1",
+    "save2",
+    "save0",
+    "all-army",
+    "all-workers",
 ];
-const HELLO: &[u8; 4] = b"IW06";
+const HELLO: &[u8; 4] = b"IW07";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {
@@ -127,7 +147,7 @@ impl Event {
             }
         }
     }
-    fn read(r: &mut impl Read) -> io::Result<Self> {
+    pub(crate) fn read(r: &mut impl Read) -> io::Result<Self> {
         let mut tag = [0u8];
         r.read_exact(&mut tag)?;
         if tag[0] == 0 {
@@ -159,15 +179,48 @@ impl Event {
     }
 }
 
-fn header(w: &mut impl Write, seed: u64) -> io::Result<()> {
-    w.write_all(HELLO)?;
-    w.write_all(&seed.to_le_bytes())
+const CUSTOM: &[u8; 4] = b"IW08";
+// Older players understand point layers but would silently ignore terrain.
+// Give extended layouts a distinct protocol version.
+const SCENE: &[u8; 4] = b"IW09";
+fn format_for(map: &WorldMap) -> &'static [u8; 4] {
+    if map.scene.terrain.is_some()
+        || !map.scene.prefabs().is_empty()
+        || !map.scene.abilities.is_empty()
+    {
+        SCENE
+    } else {
+        CUSTOM
+    }
+}
+fn header(w: &mut impl Write, seed: u64, scenario: Option<&Scenario>) -> io::Result<()> {
+    w.write_all(scenario.map_or(HELLO, |s| format_for(s.map())))?;
+    w.write_all(&seed.to_le_bytes())?;
+    if let Some(map) = scenario {
+        let bytes = map.map().to_tiled()?;
+        w.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        w.write_all(&bytes)?;
+    }
+    Ok(())
 }
 
-fn read_header(r: &mut impl Read) -> io::Result<u64> {
-    let mut hello = [0; 4];
+const RULES: &[u8; 4] = b"IW10";
+fn match_header(w: &mut impl Write, seed: u64, scenario: Option<&Scenario>) -> io::Result<()> {
+    w.write_all(RULES)?;
+    header(w, seed, scenario)
+}
+
+fn read_header(r: &mut impl Read) -> io::Result<Battle> {
+    let mut hello = [0u8; 4];
     r.read_exact(&mut hello)?;
-    if &hello != HELLO {
+    let classic = &hello != RULES;
+    if !classic {
+        r.read_exact(&mut hello)?;
+    }
+    read_layout(r, hello).map(|game| game.legacy(classic))
+}
+fn read_layout(r: &mut impl Read, hello: [u8; 4]) -> io::Result<Battle> {
+    if &hello != HELLO && &hello != CUSTOM && &hello != SCENE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "incompatible Ironwood stream",
@@ -175,22 +228,57 @@ fn read_header(r: &mut impl Read) -> io::Result<u64> {
     }
     let mut seed = [0; 8];
     r.read_exact(&mut seed)?;
-    Ok(u64::from_le_bytes(seed))
+    let seed = u64::from_le_bytes(seed);
+    if &hello == HELLO {
+        return Ok(Battle::seeded(seed));
+    }
+    let mut length = [0; 4];
+    r.read_exact(&mut length)?;
+    let len = u32::from_le_bytes(length) as usize;
+    if len == 0 || len > MAX_MAP_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid map length",
+        ));
+    }
+    let mut bytes = vec![0; len];
+    r.read_exact(&mut bytes)?;
+    let map = WorldMap::from_tiled(&bytes)?;
+    if &hello != format_for(&map) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "layout and replay version disagree",
+        ));
+    }
+    let scenario = Scenario::new(map)?;
+    Ok(Battle::from_layout(
+        seed,
+        Arena::Workshop,
+        Bot::Normal,
+        Some(scenario),
+    ))
 }
 
 /// Use the spectator wire representation for both streaming playback and
 /// restoring at the end of a recording. A partial input is an error, even at EOF.
 pub(crate) struct Tape(BufReader<File>);
 impl Tape {
-    pub fn create(path: &Path, seed: u64) -> io::Result<File> {
+    pub fn create(path: &Path, seed: u64, scenario: Option<&Scenario>) -> io::Result<File> {
         let mut file = File::create_new(path)?;
-        header(&mut file, seed)?;
+        match_header(&mut file, seed, scenario)?;
         Ok(file)
     }
     pub fn open(path: &Path) -> io::Result<(Battle, Self)> {
         let mut file = BufReader::new(File::open(path)?);
-        let seed = read_header(&mut file)?;
-        Ok((Battle::seeded(seed), Self(file)))
+        let game = read_header(&mut file)?;
+        Ok((game, Self(file)))
+    }
+    pub fn restore(path: &Path) -> io::Result<Battle> {
+        let (mut game, mut tape) = Self::open(path)?;
+        while let Some(event) = tape.next_event()? {
+            event.apply(&mut game);
+        }
+        Ok(game)
     }
     pub fn next_event(&mut self) -> io::Result<Option<Event>> {
         if self.0.fill_buf()?.is_empty() {
@@ -200,7 +288,11 @@ impl Tape {
     }
 }
 
-pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
+pub(crate) fn serve(
+    port: u16,
+    seed: u64,
+    scenario: Option<&Scenario>,
+) -> io::Result<SyncSender<Event>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     eprintln!(
         "Waiting for an Ironwood spectator on {}",
@@ -209,7 +301,7 @@ pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
     let (mut stream, _) = listener.accept()?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    header(&mut stream, seed)?;
+    match_header(&mut stream, seed, scenario)?;
     let (tx, rx) = mpsc::sync_channel::<Event>(256);
     std::thread::Builder::new()
         .name("ironwood-feed".into())
@@ -222,10 +314,10 @@ pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
         })?;
     Ok(tx)
 }
-pub(crate) fn watch(port: u16) -> io::Result<(u64, Receiver<Event>)> {
+pub(crate) fn watch(port: u16) -> io::Result<(Battle, Receiver<Event>)> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let seed = read_header(&mut stream)?;
+    let game = read_header(&mut stream)?;
     stream.set_read_timeout(None)?;
     let (tx, rx) = mpsc::sync_channel(256);
     std::thread::Builder::new()
@@ -237,7 +329,7 @@ pub(crate) fn watch(port: u16) -> io::Result<(u64, Receiver<Event>)> {
                 }
             }
         })?;
-    Ok((seed, rx))
+    Ok((game, rx))
 }
 
 #[cfg(test)]
@@ -250,12 +342,12 @@ mod tests {
             std::process::id(),
             Battle::new().wilds.seed
         ));
-        let mut file = Tape::create(&path, 73)?;
+        let mut file = Tape::create(&path, 73, None)?;
         let input = Event::input("map-order", Pos::default(), Pos(-6., -1.)).unwrap();
         input.write(&mut file)?;
         Event::Step.write(&mut file)?;
         assert_eq!(
-            Tape::create(&path, 88).unwrap_err().kind(),
+            Tape::create(&path, 88, None).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         let (state, mut t) = Tape::open(&path)?;
@@ -271,8 +363,75 @@ mod tests {
         drop(t);
         drop(file);
         std::fs::remove_file(path)?;
-        assert!(read_header(&mut &b"IW05"[..]).is_err());
+        assert!(read_header(&mut &b"IW06"[..]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn extended_terrain_header_rejects_legacy_decoders() -> io::Result<()> {
+        let mut map = crate::maps::template(Arena::Ford)?;
+        map.scene.terrain = Some(crate::terrain::initial()?);
+        let scenario = Scenario::new(map)?;
+        let mut bytes = Vec::new();
+        header(&mut bytes, 42, Some(&scenario))?;
+        assert_eq!(&bytes[..4], SCENE);
+        let mut loaded = read_header(&mut bytes.as_slice())?;
+        assert_eq!(loaded.scenario.as_ref().unwrap().map(), scenario.map());
+        loaded.input("restart", Pos::default(), Pos::default());
+        assert!(loaded.surface.0.is_some());
+        bytes[..4].copy_from_slice(CUSTOM);
+        assert!(read_header(&mut bytes.as_slice()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn workshop_header_is_self_contained_and_bounded() -> io::Result<()> {
+        let mut map = crate::maps::template(Arena::Forest)?;
+        map.place("chest", crate::maps::pixel(Pos(-4., 0.)))?;
+        let scenario = Scenario::new(map)?;
+        let mut bytes = vec![];
+        header(&mut bytes, 42, Some(&scenario))?;
+        assert_eq!(&bytes[..4], CUSTOM);
+        let mut b = read_header(&mut bytes.as_slice())?;
+        assert_eq!(b.wilds.drops.len(), 2);
+        b.input("match", Pos(2., 3.), Pos::default());
+        assert_eq!(b.bot, Bot::Hard);
+        b.input("restart", Pos::default(), Pos::default());
+        assert_eq!(b.scenario.as_ref().unwrap().map(), scenario.map());
+        assert_eq!(b.wilds.drops.len(), 2);
+        let last = bytes.len() - 1;
+        assert!(read_header(&mut &bytes[..last]).is_err());
+        bytes[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_header(&mut bytes.as_slice()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn spectator_reads_the_custom_map_before_the_first_input() -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let mut map = crate::maps::template(Arena::Ford)?;
+        map.place("chest", crate::maps::pixel(Pos(-6., 0.)))?;
+        let scenario = Scenario::new(map.clone())?;
+        let host = std::thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            header(&mut stream, 213, Some(&scenario))?;
+            Event::input("match", Pos(2., 1.), Pos::default())
+                .unwrap()
+                .write(&mut stream)?;
+            Event::Step.write(&mut stream)
+        });
+        let (mut game, rx) = watch(port)?;
+        assert_eq!(game.scenario.as_ref().unwrap().map(), &map);
+        for _ in 0..2 {
+            rx.recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .apply(&mut game)
+        }
+        assert_eq!(game.tick, 1);
+        assert_eq!(game.bot, Bot::Easy);
+        assert_eq!(game.wilds.drops.len(), 2);
+        host.join().unwrap()
     }
 
     #[test]
@@ -298,6 +457,7 @@ mod tests {
         let count = events.len();
         let server = std::thread::spawn(move || -> io::Result<()> {
             let (mut stream, _) = listener.accept()?;
+            stream.write_all(RULES)?;
             stream.write_all(HELLO)?;
             stream.write_all(&seed.to_le_bytes())?;
             for event in events {
@@ -305,9 +465,8 @@ mod tests {
             }
             Ok(())
         });
-        let (received, rx) = watch(port)?;
-        assert_eq!(seed, received);
-        let mut client = Battle::seeded(received);
+        let (mut client, rx) = watch(port)?;
+        assert_eq!(seed, client.wilds.seed);
         for _ in 0..count {
             rx.recv_timeout(Duration::from_secs(3))
                 .unwrap()
@@ -319,8 +478,56 @@ mod tests {
         assert_eq!(client.blue.heroes[0].bag, host.blue.heroes[0].bag);
         assert_eq!(client.wilds.drops, host.wilds.drops);
         assert_eq!(client.wilds.seed, host.wilds.seed);
-        let positions = |g: &Battle| g.bodies().iter().map(|b| b.pos).collect::<Vec<_>>();
-        assert_eq!(positions(&host), positions(&client));
+        let state = |game: &Battle| {
+            game.world.snapshot(|id, key| {
+                use crate::battle::{Order, Status};
+                let unit = game.unit(id).unwrap();
+                let target = match unit.order {
+                    Order::Focus(t) | Order::Build(t) | Order::Harvest(t) | Order::Follow(t) => {
+                        key(t)
+                    }
+                    _ => None,
+                };
+                let effects = game.world.get::<Status>(id).map(|s| {
+                    (
+                        s.stun,
+                        s.chill,
+                        s.barrier,
+                        s.inspiration,
+                        s.flash,
+                        s.ward_time,
+                    )
+                });
+                (
+                    unit.kind,
+                    *game.world.get::<Pos>(id).unwrap(),
+                    unit.hp,
+                    unit.remaining,
+                    unit.yaw,
+                    target,
+                    effects,
+                    game.world.get::<xrack_game::AnimationState>(id).copied(),
+                )
+            })
+        };
+        assert_ne!(host.world.entities().next(), client.world.entities().next());
+        assert_eq!(state(&host), state(&client));
+        assert_eq!(host.blue.heroes, client.blue.heroes);
+        assert_eq!(host.red.heroes, client.red.heroes);
+        assert_eq!(
+            (
+                host.blue.gold,
+                host.blue.stock,
+                host.red.gold,
+                host.red.stock
+            ),
+            (
+                client.blue.gold,
+                client.blue.stock,
+                client.red.gold,
+                client.red.stock
+            )
+        );
         assert!(Event::read(&mut &[255][..]).is_err());
         assert!(Event::read(&mut &[1, 2][..]).is_err());
         Ok(())

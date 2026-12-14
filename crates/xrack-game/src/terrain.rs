@@ -1,0 +1,386 @@
+//! Centred XZ height fields. Authoring, sampling, rendering and swept
+//! clearance all share one grid. Heights and spacing are in centimetres.
+use serde::{Deserialize, Serialize};
+use std::io;
+use xrack_runtime::{
+    MeshAsset3D,
+    scene3d::{Mesh3D, MeshAlphaMode, MeshAsset, MeshMaterial, MeshPart, MeshTopology, MeshVertex},
+};
+
+pub type Point = [f64; 2];
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    Grass,
+    Earth,
+    Rock,
+    Road,
+    Water,
+    Bridge,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Brush<'a> {
+    Restore(&'a Terrain),
+    Raise(i16),
+    Flatten(i16),
+    Smooth,
+    Paint(Surface),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Samples {
+    size: [usize; 2],
+    spacing: u16,
+    heights: Vec<i16>,
+    surfaces: Vec<Surface>,
+}
+
+fn invalid(s: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, s)
+}
+fn cells([w, h]: [usize; 2], spacing: u16) -> io::Result<usize> {
+    let count = w.checked_mul(h).unwrap_or(0);
+    if spacing == 0 || !(1..=131_072).contains(&count) {
+        return Err(invalid("invalid terrain dimensions"));
+    }
+    Ok(count)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "Samples")]
+pub struct Terrain(Samples);
+impl TryFrom<Samples> for Terrain {
+    type Error = io::Error;
+    fn try_from(samples: Samples) -> io::Result<Self> {
+        let [w, h] = samples.size;
+        if cells(samples.size, samples.spacing)? != samples.surfaces.len()
+            || (w + 1) * (h + 1) != samples.heights.len()
+        {
+            return Err(invalid("incorrect terrain sample count"));
+        }
+        Ok(Self(samples))
+    }
+}
+
+fn distance([x, z]: Point, a: Point, b: Point) -> f64 {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz).max(f64::MIN_POSITIVE))
+        .clamp(0., 1.);
+    (x - a[0] - dx * t).hypot(z - a[1] - dz * t)
+}
+
+impl Terrain {
+    pub fn sample(
+        size: [usize; 2],
+        spacing_cm: u16,
+        mut height: impl FnMut(Point) -> i16,
+        mut material: impl FnMut(Point) -> Surface,
+    ) -> io::Result<Self> {
+        let [w, h] = size;
+        let count = cells(size, spacing_cm)?;
+        let mut terrain = Self(Samples {
+            size,
+            spacing: spacing_cm,
+            heights: Vec::with_capacity((w + 1) * (h + 1)),
+            surfaces: Vec::with_capacity(count),
+        });
+        for row in 0..=h {
+            for col in 0..=w {
+                let p = terrain.world(col as f64, row as f64);
+                terrain.0.heights.push(height(p));
+                if row < h && col < w {
+                    let center = terrain.world(col as f64 + 0.5, row as f64 + 0.5);
+                    terrain.0.surfaces.push(material(center));
+                }
+            }
+        }
+        Ok(terrain)
+    }
+    pub fn size(&self) -> [usize; 2] {
+        self.0.size
+    }
+    pub fn spacing(&self) -> f64 {
+        f64::from(self.0.spacing) / 100.
+    }
+    pub fn heights(&self) -> &[i16] {
+        &self.0.heights
+    }
+    pub fn surfaces(&self) -> &[Surface] {
+        &self.0.surfaces
+    }
+    pub fn symmetric(&self) -> bool {
+        self.heights().iter().eq(self.heights().iter().rev())
+            && self.surfaces().iter().eq(self.surfaces().iter().rev())
+    }
+    pub fn max_rise(&self) -> u16 {
+        let pitch = self.size()[0] + 1;
+        let mut peak = 0;
+        for (i, &v) in self.heights().iter().enumerate() {
+            if i % pitch != 0 {
+                peak = peak.max(v.abs_diff(self.heights()[i - 1]));
+            }
+            if i >= pitch {
+                peak = peak.max(v.abs_diff(self.heights()[i - pitch]));
+            }
+        }
+        peak
+    }
+    fn world(&self, x: f64, z: f64) -> Point {
+        [
+            (x - self.size()[0] as f64 * 0.5) * self.spacing(),
+            (z - self.size()[1] as f64 * 0.5) * self.spacing(),
+        ]
+    }
+    fn sample_coords(&self, [x, z]: Point) -> Point {
+        [
+            x / self.spacing() + self.size()[0] as f64 * 0.5,
+            z / self.spacing() + self.size()[1] as f64 * 0.5,
+        ]
+    }
+    fn vertex(&self, x: usize, z: usize) -> f64 {
+        f64::from(self.heights()[z * (self.size()[0] + 1) + x]) / 100.
+    }
+    fn cell(&self, p: Point) -> [usize; 2] {
+        let [x, z] = self.sample_coords(p);
+        [
+            (x as usize).min(self.size()[0] - 1),
+            (z as usize).min(self.size()[1] - 1),
+        ]
+    }
+    pub fn surface(&self, p: Point) -> Surface {
+        let [x, z] = self.cell(p);
+        self.surfaces()[z * self.size()[0] + x]
+    }
+    /// Evaluate the actual triangle at p, including the diagonal used by mesh().
+    pub fn elevation(&self, p: Point) -> f64 {
+        let [x, z] = self.cell(p);
+        let [u, v] = self.sample_coords(p);
+        let (u, v) = ((u - x as f64).clamp(0., 1.), (v - z as f64).clamp(0., 1.));
+        let b = self.vertex(x + 1, z);
+        let c = self.vertex(x, z + 1);
+        if u + v <= 1. {
+            self.vertex(x, z) * (1. - u - v) + u * b + v * c
+        } else {
+            self.vertex(x + 1, z + 1) * (u + v - 1.) + (1. - v) * b + (1. - u) * c
+        }
+    }
+
+    /// One stroke samples each affected point once. The optional rotational
+    /// copy shares the same falloff, including where the two halves overlap.
+    pub fn stroke(
+        &mut self,
+        a: Point,
+        b: Point,
+        radius: f64,
+        brush: Brush<'_>,
+        mirror: bool,
+    ) -> io::Result<()> {
+        if !a.into_iter().chain(b).all(f64::is_finite) || !radius.is_finite() || radius <= 0. {
+            return Err(invalid("invalid terrain stroke"));
+        }
+        let falloff = |p: Point| {
+            let mut d = distance(p, a, b);
+            if mirror {
+                d = d.min(distance([-p[0], -p[1]], a, b));
+            }
+            (1. - d / radius).clamp(0., 1.)
+        };
+        let [w, h] = self.size();
+        if let Brush::Restore(base) = brush {
+            if self.size() != base.size() || self.0.spacing != base.0.spacing {
+                return Err(invalid("different terrain size"));
+            }
+            for z in 0..h {
+                for x in 0..w {
+                    if falloff(self.world(x as f64 + 0.5, z as f64 + 0.5)) > 0. {
+                        self.0.surfaces[z * w + x] = base.0.surfaces[z * w + x];
+                    }
+                }
+            }
+        }
+        if let Brush::Paint(surface) = brush {
+            for z in 0..h {
+                for x in 0..w {
+                    if falloff(self.world(x as f64 + 0.5, z as f64 + 0.5)) > 0. {
+                        self.0.surfaces[z * w + x] = surface;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let source = self.0.heights.clone();
+        for z in 0..=h {
+            for x in 0..=w {
+                let t = falloff(self.world(x as f64, z as f64));
+                if t <= 0. {
+                    continue;
+                }
+                let weight = t * t * (3. - 2. * t);
+                let i = z * (w + 1) + x;
+                let old = f64::from(source[i]);
+                let target = match brush {
+                    Brush::Restore(base) => f64::from(base.heights()[i]),
+                    Brush::Raise(delta) => old + f64::from(delta),
+                    Brush::Flatten(level) => f64::from(level),
+                    Brush::Smooth => {
+                        let mut total = 0i32;
+                        let mut count = 0;
+                        for row in z.saturating_sub(1)..=(z + 1).min(h) {
+                            for col in x.saturating_sub(1)..=(x + 1).min(w) {
+                                total += i32::from(source[row * (w + 1) + col]);
+                                count += 1;
+                            }
+                        }
+                        f64::from(total) / f64::from(count)
+                    }
+                    Brush::Paint(_) => unreachable!(),
+                };
+                self.0.heights[i] = (old + (target - old) * weight).round() as i16;
+            }
+        }
+        Ok(())
+    }
+
+    /// Disc sweep against cells. Test the segment against two extended
+    /// rectangles and the four corner discs to prevent diagonal leakage.
+    pub fn clear(
+        &self,
+        a: Point,
+        b: Point,
+        radius: f64,
+        blocked: impl Fn(Surface) -> bool,
+    ) -> bool {
+        if !radius.is_finite() || radius < 0. || !a.into_iter().chain(b).all(f64::is_finite) {
+            return false;
+        }
+        let [lx, lz] = self.cell([a[0].min(b[0]) - radius, a[1].min(b[1]) - radius]);
+        let [hx, hz] = self.cell([a[0].max(b[0]) + radius, a[1].max(b[1]) + radius]);
+        let half = self.spacing() * 0.5;
+        for z in lz..=hz {
+            for x in lx..=hx {
+                if !blocked(self.surfaces()[z * self.size()[0] + x]) {
+                    continue;
+                }
+                let c = self.world(x as f64 + 0.5, z as f64 + 0.5);
+                let hit = |bounds: Point| {
+                    let (mut lo, mut hi) = (0f64, 1f64);
+                    for i in 0..2 {
+                        let d = b[i] - a[i];
+                        let p = c[i] - a[i];
+                        if d.abs() < 1e-12 {
+                            if p.abs() > bounds[i] {
+                                return false;
+                            }
+                        } else {
+                            let u = (p - bounds[i]) / d;
+                            let v = (p + bounds[i]) / d;
+                            lo = lo.max(u.min(v));
+                            hi = hi.min(u.max(v));
+                        }
+                    }
+                    lo <= hi
+                };
+                if hit([half + radius, half]) || hit([half, half + radius]) {
+                    return false;
+                }
+                for dx in [-half, half] {
+                    for dz in [-half, half] {
+                        if distance([c[0] + dx, c[1] + dz], a, b) <= radius {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Build an immutable vertex-coloured mesh once when publishing a level.
+    pub fn mesh(&self, paint: impl FnMut(Point, Surface) -> [f32; 3]) -> io::Result<MeshAsset3D> {
+        self.build_mesh(paint, None)
+    }
+
+    /// Align a top-down RGBA8 material map with the same XZ sample domain.
+    pub fn textured_mesh(&self, size: [u32; 2], rgba: Vec<u8>) -> io::Result<MeshAsset3D> {
+        use xrack_runtime::scene3d::{
+            MeshImage, MeshTexture, TextureFilter, TextureSampling, TextureTransform, TextureWrap,
+        };
+        let image = MeshImage::new(size, rgba).ok_or_else(|| invalid("invalid terrain texture"))?;
+        let texture = MeshTexture {
+            image: std::sync::Arc::new(image),
+            sampling: TextureSampling {
+                wrap: [TextureWrap::Clamp; 2],
+                min_filter: TextureFilter::Linear,
+                mag_filter: TextureFilter::Linear,
+                mip_filter: Some(TextureFilter::Linear),
+                max_anisotropy: 4,
+            },
+            uv_slot: 0,
+            transform: TextureTransform::IDENTITY,
+        };
+        self.build_mesh(|_, _| [1.; 3], Some(texture))
+    }
+
+    fn build_mesh(
+        &self,
+        mut paint: impl FnMut(Point, Surface) -> [f32; 3],
+        texture: Option<xrack_runtime::scene3d::MeshTexture>,
+    ) -> io::Result<MeshAsset3D> {
+        let [w, h] = self.size();
+        let mut vertices = Vec::with_capacity(w * h * 6);
+        for z in 0..h {
+            for x in 0..w {
+                let mat = self.surfaces()[x + z * w];
+                let corners = [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].map(|(i, j)| {
+                    let p = self.world(i as f64, j as f64);
+                    let [r, g, b] = paint(p, mat);
+                    let s = self.spacing() as f32;
+                    let dx = (self.vertex(i.saturating_sub(1), j) - self.vertex((i + 1).min(w), j))
+                        as f32;
+                    let dz = (self.vertex(i, j.saturating_sub(1)) - self.vertex(i, (j + 1).min(h)))
+                        as f32;
+                    let length = dx.hypot(2. * s).hypot(dz);
+                    MeshVertex {
+                        position: [p[0] as f32, self.vertex(i, j) as f32, p[1] as f32],
+                        normal: [dx / length, 2. * s / length, dz / length],
+                        uv: [i as f32 / w as f32, j as f32 / h as f32],
+                        uv1: [0.; 2],
+                        color: [r, g, b, 1.],
+                    }
+                });
+                vertices.extend([0, 2, 1, 1, 2, 3].map(|i| corners[i]));
+            }
+        }
+        let part = MeshPart {
+            lighting: Default::default(),
+            topology: MeshTopology::Triangles,
+            vertices: 0..vertices.len(),
+            material: 0,
+            volume_inverse: None,
+        };
+        let material = MeshMaterial {
+            point_size: 1.,
+            line_width: 1.,
+            opacity: 1.,
+            opacity_texture: None,
+            invert_opacity_map_value: false,
+            shader: None,
+            channels: Default::default(),
+            vertex_colors: true,
+            vertex_masks: Default::default(),
+            cull_mode: Default::default(),
+            depth_draw_mode: Default::default(),
+            blend_mode: Default::default(),
+            base_color: [1.; 4],
+            alpha_mode: MeshAlphaMode::Opaque,
+            base_texture: texture,
+            base_item: None,
+            pbr: None,
+        };
+        let mesh =
+            Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)?;
+        Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
+    }
+}

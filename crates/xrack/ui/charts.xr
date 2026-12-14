@@ -760,7 +760,7 @@ global ChartScale {
     }
 
     pure function fraction(value: float, minimum: float, maximum: float) -> float {
-        maximum > minimum ? Math.clamp((value - minimum) / (maximum - minimum), -1024, 1024) : 0
+        Native.chart-fraction(value, minimum, maximum, true)
     }
 
     pure function valid(point: ChartPoint) -> bool {
@@ -934,9 +934,7 @@ export component ComposedChart inherits ChartFrame {
     }
 
     pure function x-bound(primary: float, secondary: float, fallback: float, upper: bool) -> float {
-        if !Math.is-finite(primary) { Math.is-finite(secondary) ? secondary : fallback }
-        else if !Math.is-finite(secondary) { primary }
-        else { upper ? Math.max(primary, secondary) : Math.min(primary, secondary) }
+        Native.chart-bound(primary, secondary, fallback, upper)
     }
 
     pure function layer(index: int) -> ChartLayer {

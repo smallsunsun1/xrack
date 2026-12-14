@@ -7,6 +7,8 @@ export struct AbilityState { id: string, charges: int, recharge-in: int, spec: A
 export struct AbilityCast { ticket: int, id: string, target: AbilityTarget, remaining: int, duration: int, cost: int }
 export struct AbilityEvent { kind: AbilityEventKind, cast: AbilityCast }
 
+enum CastGate { Ready, Disabled, CoolingDown, Empty, Insufficient }
+
 component AbilityEngine inherits Rectangle {
     in property <[AbilitySpec]> definitions;
     in property <int> energy-capacity: 0;
@@ -79,15 +81,16 @@ component AbilityEngine inherits Rectangle {
 
     public pure function availability(id: string, target: AbilityTarget) -> AbilityUse {
         let slot = root.current(id);
-        !root.ready ? AbilityUse::Unconfigured
-            : slot.id == "" ? AbilityUse::Unknown
-            : root.busy || root.casting.ticket != 0 ? AbilityUse::Busy
-            : root.lockout > 0 ? AbilityUse::Locked
-            : slot.charges == 0 ? AbilityUse::NoCharge
-            : slot.spec.cost > root.available-energy ? AbilityUse::NoEnergy
-            : root.sequence >= 9223372036854775807 ? AbilityUse::Exhausted
-            : !root.target-valid(id, target) ? AbilityUse::InvalidTarget
-            : AbilityUse::Ready
+        if !root.ready { return AbilityUse::Unconfigured; }
+        if slot.id == "" { return AbilityUse::Unknown; }
+        let gate = Native.cast-gate(!root.busy && root.casting.ticket == 0, root.lockout,
+            slot.charges, root.available-energy, slot.spec.cost, CastGate::Ready);
+        match gate {
+            Disabled => AbilityUse::Busy, CoolingDown => AbilityUse::Locked,
+            Empty => AbilityUse::NoCharge, Insufficient => AbilityUse::NoEnergy,
+            Ready => root.sequence >= 9223372036854775807 ? AbilityUse::Exhausted
+                : !root.target-valid(id, target) ? AbilityUse::InvalidTarget : AbilityUse::Ready,
+        }
     }
 
     private function release(cast: AbilityCast) {

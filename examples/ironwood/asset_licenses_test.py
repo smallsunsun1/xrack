@@ -36,6 +36,10 @@ class AssetLicensesTest(unittest.TestCase):
                 continue
             if filename in {
                 "ridge.glb",
+                "twin_ridge.glb",
+                "twin_scree.glb",
+                "twin_crossings.glb",
+                "twin_underbrush.glb",
                 "clash.wav",
                 "fall.wav",
                 "horn.wav",

@@ -1,0 +1,29 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "xrack_ecs_core",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "xrack_ecs",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.13.0",
+    visibility = ["//visibility:public"],
+)
+
+rust_library(
+    name = "xrack_ecs",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["derive"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+    version = "0.13.0",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "ecs_test",
+    size = "small",
+    crate = ":xrack_ecs",
+    crate_features = ["derive"],
+)

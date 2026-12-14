@@ -21,6 +21,7 @@ mod input_events;
 mod instances;
 mod live;
 mod names;
+mod native;
 mod navigation;
 mod particles;
 mod ranges;
@@ -670,23 +671,28 @@ pub fn generate_with_asset_pack(
 
 // Reuse the live ABI only for records crossing a world intrinsic. Other
 // application records may contain resources with no host representation.
-fn world_operands(op: OperationRef<'_>, needed: &mut BTreeSet<String>) -> Result<(), String> {
+fn world_operands(
+    op: OperationRef<'_>,
+    needed: &mut BTreeSet<String>,
+    typed: &mut BTreeSet<(String, String)>,
+) -> Result<(), String> {
     if op.kind() == OperationKind::GeometryFunction
-        && op
-            .attribute("value")
-            .and_then(GeometryFunction::parse)
-            .is_some_and(|k| k.world_layouts().is_some())
+        && let Some(kind) = op.attribute("value").and_then(GeometryFunction::parse)
     {
-        for i in 0..op.operand_count() {
-            if let Some(v) = op.operand(i)
-                && let Type::Record(name) = v.xr_type()?
-            {
-                needed.insert(name.into());
+        if let GeometryFunction::Native(call) = kind {
+            native::collect(op, call, typed)?;
+        } else if kind.world_layouts().is_some() {
+            for i in 0..op.operand_count() {
+                if let Some(v) = op.operand(i)
+                    && let Type::Record(name) = v.xr_type()?
+                {
+                    needed.insert(name.into());
+                }
             }
         }
     }
     for child in op.children() {
-        world_operands(child, needed)?;
+        world_operands(child, needed, typed)?;
     }
     Ok(())
 }
@@ -982,8 +988,9 @@ fn generate_with_resources(
         path_names.insert(commands.as_str(), name);
     }
     let mut world_records = BTreeSet::new();
+    let mut typed = BTreeSet::new();
     for op in module.operations() {
-        world_operands(op, &mut world_records)?;
+        world_operands(op, &mut world_records, &mut typed)?;
     }
     let mut records = BTreeMap::new();
     let mut enum_types = BTreeMap::new();
@@ -1002,6 +1009,7 @@ fn generate_with_resources(
         }
         records.insert(name, fields);
     }
+    native::adapters(&mut out, typed, &records, &enum_types)?;
     if !world_records.is_empty() {
         let mut pending: Vec<_> = world_records.iter().cloned().collect();
         let mut mappings = TokenStream::new();

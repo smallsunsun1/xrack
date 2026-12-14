@@ -22,6 +22,9 @@ CRATES = (
     "xrack-core",
     "xrack-syntax",
     "xrack-runtime",
+    "xrack-macros",
+    "xrack-ecs",
+    "xrack-game",
     "xrack-assets",
     "xrack-layout",
     "xrack-testing",
@@ -39,6 +42,7 @@ CRATES = (
     "xrack-build",
 )
 BOOTSTRAP_CRATES = (
+    "xrack-macros", "xrack-ecs", "xrack-game",
     "xrack-core", "xrack-syntax", "xrack-runtime", "xrack-assets", "xrack-layout",
     "xrack-testing", "xrack-pdf", "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
 )

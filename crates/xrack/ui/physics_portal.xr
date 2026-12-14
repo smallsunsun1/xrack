@@ -4,6 +4,15 @@ export enum PortalTransit { NoCrossing, Forward, Reverse, Rejected }
 export struct PortalPassage2D { transit: PortalTransit, arrival: point2d, destination: point2d, angle: float }
 export struct PortalPassage3D { transit: PortalTransit, arrival: point3d, destination: point3d, rotation: quaternion3d }
 
+struct PortalSettings {
+    entrance: PortalMouth3D,
+    exit: PortalMouth3D,
+    enabled: bool,
+    two-way: bool,
+    margin: float,
+    offset: float,
+}
+
 component PortalTracker3D inherits Rectangle {
     in property <PortalMouth3D> entrance;
     in property <PortalMouth3D> exit;
@@ -12,97 +21,18 @@ component PortalTracker3D inherits Rectangle {
     in property <float> aperture-margin: 0;
     in property <float> exit-offset: 0.05;
 
-    private property <bool> armed;
-    private property <int> watched-step;
-    private property <PortalMouth3D> watched-entrance;
-    private property <PortalMouth3D> watched-exit;
-    private property <point3d> previous;
-    private property <quaternion3d> half-turn: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 180);
+    private property <PortalSettings> settings <- PortalSettings {
+        entrance: root.entrance, exit: root.exit, enabled: root.enabled, two-way: root.two-way,
+        margin: root.aperture-margin, offset: root.exit-offset,
+    };
     private property <PortalPassage3D> missed;
-
     visible: false;
 
-    private pure function finite(point: point3d) -> bool {
-        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
-    }
-
-    private pure function valid-mouth(mouth: PortalMouth3D) -> bool {
-        root.finite(mouth.center)
-            && Math.is-finite(mouth.width) && Math.is-finite(mouth.height)
-            && mouth.width * 0.5 > root.aperture-margin && mouth.height * 0.5 > root.aperture-margin
-    }
-
-    private pure function ready() -> bool {
-        root.enabled
-            && Math.is-finite(root.aperture-margin) && root.aperture-margin >= 0
-            && Math.is-finite(root.exit-offset) && root.exit-offset >= 0
-            && root.valid-mouth(root.entrance) && root.valid-mouth(root.exit)
-    }
-
-    private pure function local(mouth: PortalMouth3D, point: point3d) -> vector3d {
-        Quaternion3D.rotate(Quaternion3D.inverse(mouth.orientation),
-            Vector3D.new(point.x - mouth.center.x, point.y - mouth.center.y, point.z - mouth.center.z))
-    }
-
-    private pure function crossing-time(from: PortalMouth3D, to: PortalMouth3D, before: point3d, now: point3d) -> float {
-        let a = root.local(from, before);
-        let b = root.local(from, now);
-        let crosses = a.x > 0 && b.x <= 0;
-        let time = crosses ? a.x / (a.x - b.x) : -1;
-        let y = a.y + (b.y - a.y) * time;
-        let z = a.z + (b.z - a.z) * time;
-        crosses && Math.abs(y) <= Math.min(from.height, to.height) * 0.5 - root.aperture-margin
-            && Math.abs(z) <= Math.min(from.width, to.width) * 0.5 - root.aperture-margin
-            ? time : -1
-    }
-
-    private pure function landing(from: PortalMouth3D, to: PortalMouth3D, point: point3d) -> point3d {
-        let local = root.local(from, point);
-        let mapped = Quaternion3D.rotate(to.orientation,
-            Vector3D.new(-local.x + root.exit-offset, local.y, -local.z));
-        Point3D.new(to.center.x + mapped.x, to.center.y + mapped.y, to.center.z + mapped.z)
-    }
-
-    private pure function crossing-point(before: point3d, now: point3d, time: float) -> point3d {
-        Point3D.new(before.x + (now.x - before.x) * time,
-            before.y + (now.y - before.y) * time, before.z + (now.z - before.z) * time)
-    }
-
     public function arm(step: int, position: point3d) -> bool {
-        root.armed = step >= 0 && root.finite(position) && root.ready();
-        if root.armed {
-            root.watched-step = step;
-            root.watched-entrance = root.entrance;
-            root.watched-exit = root.exit;
-            root.previous = position;
-        }
-        root.armed
+        Native.arm-gate(root.settings, step, position)
     }
-
     public function sample(step: int, current: point3d) -> PortalPassage3D {
-        let entrance = root.entrance;
-        let exit = root.exit;
-        let ready = root.ready() && root.finite(current);
-        let same = root.armed && entrance == root.watched-entrance && exit == root.watched-exit;
-        let can-cross = ready && same && step > root.watched-step && step - root.watched-step == 1;
-        let before = root.previous;
-        let forward = can-cross ? root.crossing-time(entrance, exit, before, current) : -1;
-        let reverse = can-cross && root.two-way ? root.crossing-time(exit, entrance, before, current) : -1;
-        let returning = reverse >= 0 && (forward < 0 || reverse < forward);
-        let crossed = returning || forward >= 0;
-        if !ready || !same || step != root.watched-step {
-            root.arm(step, current);
-        }
-        let from = returning ? exit : entrance;
-        let to = returning ? entrance : exit;
-        crossed ? PortalPassage3D {
-            transit: returning ? PortalTransit::Reverse : PortalTransit::Forward,
-            arrival: root.landing(from, to, root.crossing-point(before, current, returning ? reverse : forward)),
-            destination: root.landing(from, to, current),
-            rotation: Quaternion3D.compose(
-                Quaternion3D.compose(Quaternion3D.inverse(from.orientation), root.half-turn),
-                to.orientation),
-        } : root.missed
+        Native.sample-gate(root.settings, step, current, root.missed)
     }
 }
 
@@ -165,14 +95,9 @@ component PlanarPortalFrame inherits Rectangle {
     out property <bool> valid <- Math.is-finite(root.entrance.angle) && Math.is-finite(root.exit.angle);
     visible: false;
 
+    private property <PortalMouth3D> empty-mouth;
     private pure function spatial-mouth(mouth: PortalMouth2D) -> PortalMouth3D {
-        PortalMouth3D {
-            center: Point3D.new(mouth.center.x / 100px, mouth.center.y / 100px, 0),
-            orientation: Quaternion3D.compose(
-                Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), 90),
-                Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), mouth.angle)),
-            width: mouth.aperture / 100px, height: 1 + 2 * (root.margin / 100px),
-        }
+        Native.spatial-mouth(mouth, root.margin, root.empty-mouth)
     }
 }
 

@@ -17,6 +17,36 @@ public interface XrackListener extends ParseTreeListener {
 	 */
 	void exitDocument(XrackParser.DocumentContext ctx);
 	/**
+	 * Enter a parse tree produced by {@link XrackParser#typeAlias}.
+	 * @param ctx the parse tree
+	 */
+	void enterTypeAlias(XrackParser.TypeAliasContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#typeAlias}.
+	 * @param ctx the parse tree
+	 */
+	void exitTypeAlias(XrackParser.TypeAliasContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#typeParameters}.
+	 * @param ctx the parse tree
+	 */
+	void enterTypeParameters(XrackParser.TypeParametersContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#typeParameters}.
+	 * @param ctx the parse tree
+	 */
+	void exitTypeParameters(XrackParser.TypeParametersContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#typeArguments}.
+	 * @param ctx the parse tree
+	 */
+	void enterTypeArguments(XrackParser.TypeArgumentsContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#typeArguments}.
+	 * @param ctx the parse tree
+	 */
+	void exitTypeArguments(XrackParser.TypeArgumentsContext ctx);
+	/**
 	 * Enter a parse tree produced by {@link XrackParser#importDecl}.
 	 * @param ctx the parse tree
 	 */
@@ -337,6 +367,26 @@ public interface XrackListener extends ParseTreeListener {
 	 */
 	void exitOneWayBinding(XrackParser.OneWayBindingContext ctx);
 	/**
+	 * Enter a parse tree produced by {@link XrackParser#changeHandler}.
+	 * @param ctx the parse tree
+	 */
+	void enterChangeHandler(XrackParser.ChangeHandlerContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#changeHandler}.
+	 * @param ctx the parse tree
+	 */
+	void exitChangeHandler(XrackParser.ChangeHandlerContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#signalSource}.
+	 * @param ctx the parse tree
+	 */
+	void enterSignalSource(XrackParser.SignalSourceContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#signalSource}.
+	 * @param ctx the parse tree
+	 */
+	void exitSignalSource(XrackParser.SignalSourceContext ctx);
+	/**
 	 * Enter a parse tree produced by {@link XrackParser#handler}.
 	 * @param ctx the parse tree
 	 */
@@ -357,6 +407,36 @@ public interface XrackListener extends ParseTreeListener {
 	 */
 	void exitStatement(XrackParser.StatementContext ctx);
 	/**
+	 * Enter a parse tree produced by {@link XrackParser#matchStatement}.
+	 * @param ctx the parse tree
+	 */
+	void enterMatchStatement(XrackParser.MatchStatementContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#matchStatement}.
+	 * @param ctx the parse tree
+	 */
+	void exitMatchStatement(XrackParser.MatchStatementContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#statementArm}.
+	 * @param ctx the parse tree
+	 */
+	void enterStatementArm(XrackParser.StatementArmContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#statementArm}.
+	 * @param ctx the parse tree
+	 */
+	void exitStatementArm(XrackParser.StatementArmContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#jumpStatement}.
+	 * @param ctx the parse tree
+	 */
+	void enterJumpStatement(XrackParser.JumpStatementContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#jumpStatement}.
+	 * @param ctx the parse tree
+	 */
+	void exitJumpStatement(XrackParser.JumpStatementContext ctx);
+	/**
 	 * Enter a parse tree produced by {@link XrackParser#letStatement}.
 	 * @param ctx the parse tree
 	 */
@@ -366,6 +446,16 @@ public interface XrackListener extends ParseTreeListener {
 	 * @param ctx the parse tree
 	 */
 	void exitLetStatement(XrackParser.LetStatementContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#mutableMarker}.
+	 * @param ctx the parse tree
+	 */
+	void enterMutableMarker(XrackParser.MutableMarkerContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#mutableMarker}.
+	 * @param ctx the parse tree
+	 */
+	void exitMutableMarker(XrackParser.MutableMarkerContext ctx);
 	/**
 	 * Enter a parse tree produced by {@link XrackParser#statementBlock}.
 	 * @param ctx the parse tree
@@ -456,6 +546,16 @@ public interface XrackListener extends ParseTreeListener {
 	 * @param ctx the parse tree
 	 */
 	void exitExpression(XrackParser.ExpressionContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#lambdaExpression}.
+	 * @param ctx the parse tree
+	 */
+	void enterLambdaExpression(XrackParser.LambdaExpressionContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#lambdaExpression}.
+	 * @param ctx the parse tree
+	 */
+	void exitLambdaExpression(XrackParser.LambdaExpressionContext ctx);
 	/**
 	 * Enter a parse tree produced by {@link XrackParser#conditional}.
 	 * @param ctx the parse tree
@@ -766,6 +866,16 @@ public interface XrackListener extends ParseTreeListener {
 	 * @param ctx the parse tree
 	 */
 	void exitParticleShapeUrl(XrackParser.ParticleShapeUrlContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#textFile}.
+	 * @param ctx the parse tree
+	 */
+	void enterTextFile(XrackParser.TextFileContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#textFile}.
+	 * @param ctx the parse tree
+	 */
+	void exitTextFile(XrackParser.TextFileContext ctx);
 	/**
 	 * Enter a parse tree produced by {@link XrackParser#imageSlice}.
 	 * @param ctx the parse tree

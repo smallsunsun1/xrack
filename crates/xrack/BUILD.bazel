@@ -56,3 +56,18 @@ rust_library(
     visibility = ["//visibility:public"],
     deps = _RUNTIME_DEPS + ["//crates/xrack-interpreter:xrack_interpreter"],
 )
+
+rust_library(
+    name = "xrack_with_game",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    crate_features = ["ecs", "game"] + _MEDIA_FEATURES,
+    crate_name = "xrack",
+    edition = "2024",
+    version = "0.13.0",
+    visibility = ["//visibility:public"],
+    deps = _RUNTIME_DEPS + [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+    ],
+)

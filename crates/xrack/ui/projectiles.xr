@@ -12,6 +12,20 @@ export struct GameProjectile {
     id: string, launch: ProjectileLaunch, position: point3d, target-position: point3d, remaining: float,
 }
 
+struct FlightSegment {
+    valid: bool,
+    end: point3d,
+    goal: point3d,
+    duration: float,
+    travel: float,
+    impact: bool,
+}
+struct FlightUpdate {
+    projectile: GameProjectile,
+    blocked: bool,
+    ended: bool,
+}
+
 export component GameProjectiles inherits Rectangle {
     in property <int> capacity: 128;
     out property <[GameProjectile]> projectiles <- Model.filter(root.active, "id", "");
@@ -32,35 +46,11 @@ export component GameProjectiles inherits Rectangle {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    public pure function stretch(start: point3d, finish: point3d, fraction: float) -> point3d {
-        Point3D.new(
-            start.x * (1 - fraction) + finish.x * fraction,
-            start.y * (1 - fraction) + finish.y * fraction,
-            start.z * (1 - fraction) + finish.z * fraction
-        )
-    }
-
-    public pure function offset(a: point3d, b: point3d) -> vector3d {
-        Vector3D.new(a.x - b.x, a.y - b.y, a.z - b.z)
-    }
-
-    public pure function magnitude(vector: vector3d) -> float {
-        Math.hypot(Math.hypot(vector.x, vector.y), vector.z)
-    }
+    private property <FlightSegment> no-segment;
+    private property <FlightUpdate> no-update;
 
     public pure function contact(start: vector3d, finish: vector3d, radius: float) -> float {
-        // Work in a normalized relative coordinate frame to keep the quadratic bounded.
-        let scale = Math.max(radius, Math.max(root.magnitude(start), root.magnitude(finish)));
-        let a = Vector3D.new(start.x / scale, start.y / scale, start.z / scale);
-        let move = Vector3D.new(finish.x / scale - a.x, finish.y / scale - a.y, finish.z / scale - a.z);
-        let r = radius / scale;
-        let c = Vector3D.dot(a, a) - r * r;
-        let b = Vector3D.dot(a, move);
-        let speed-squared = Vector3D.dot(move, move);
-        let discriminant = b * b - speed-squared * c;
-        let divisor = discriminant >= 0 ? -b + Math.sqrt(discriminant) : 0;
-        let entry = divisor > 0 ? c / divisor : -1;
-        c <= 0 ? 0 : b < 0 && entry >= 0 && entry <= 1 ? entry : -1
+        Native.relative-contact(start, finish, radius)
     }
 
     public function launch(spec: ProjectileLaunch) -> string {
@@ -96,43 +86,20 @@ export component GameProjectiles inherits Rectangle {
                         Model.remove(root.active, row);
                         root.expired.emit(projectile, ProjectileEnd::TargetLost);
                     } else {
-                        let duration = Math.min(seconds, projectile.remaining);
-                        let goal = root.stretch(projectile.target-position, current.position, duration / seconds);
-                        let heading = root.offset(goal, projectile.position);
-                        let distance = root.magnitude(heading);
-                        let travel-distance = spec.speed * duration;
-                        let start = projectile.position;
-                        let finish = distance > 0 ? Point3D.new(
-                            start.x + heading.x / distance * travel-distance,
-                            start.y + heading.y / distance * travel-distance,
-                            start.z + heading.z / distance * travel-distance
-                        ) : start;
-                        let relative-from = root.offset(projectile.position, projectile.target-position);
-                        let relative-to = root.offset(finish, goal);
-                        if !Math.is-finite(distance) || !root.valid-position(finish)
-                            || !Math.is-finite(root.magnitude(relative-from)) || !Math.is-finite(root.magnitude(relative-to)) {
+                        let segment = Native.flight-segment(projectile, current.position, seconds, root.no-segment);
+                        if !segment.valid {
                             Model.remove(root.active, row);
                             root.expired.emit(projectile, ProjectileEnd::InvalidMotion);
                         } else {
-                            let contact = root.contact(relative-from, relative-to, spec.impact-radius);
-                            let travel = contact >= 0 ? contact : 1;
-                            let end = root.stretch(projectile.position, finish, travel);
-                            let obstacle = root.obstruction(projectile.position, end, spec);
-                            let blocked = obstacle >= 0 && obstacle <= 1;
-                            let elapsed-fraction = travel * (blocked ? obstacle : 1);
-                            let moved = GameProjectile {
-                                position: blocked ? root.stretch(projectile.position, end, obstacle) : end,
-                                target-position: root.stretch(projectile.target-position, goal, elapsed-fraction),
-                                remaining: Math.max(0, projectile.remaining - duration * elapsed-fraction),
-                                ..projectile
-                            };
-                            if blocked || contact >= 0 || moved.remaining == 0 {
+                            let obstacle = root.obstruction(projectile.position, segment.end, spec);
+                            let update = Native.flight-result(projectile, segment, obstacle, root.no-update);
+                            if update.ended {
                                 Model.remove(root.active, row);
-                                if blocked { root.expired.emit(moved, ProjectileEnd::Blocked); }
-                                else if contact >= 0 { root.impacted.emit(moved); }
-                                else { root.expired.emit(moved, ProjectileEnd::TimedOut); }
+                                if update.blocked { root.expired.emit(update.projectile, ProjectileEnd::Blocked); }
+                                else if segment.impact { root.impacted.emit(update.projectile); }
+                                else { root.expired.emit(update.projectile, ProjectileEnd::TimedOut); }
                             } else {
-                                Model.set(root.active, row, moved);
+                                Model.set(root.active, row, update.projectile);
                             }
                         }
                     }

@@ -1,8 +1,12 @@
 //! Visibility used by picking, combat, scene projection and the tactical map.
 use crate::battle::{Body, Kind, Pos};
 use crate::frontier::{BANK, HALF_X, HALF_Z, Place, Site, channel, on_land};
+use crate::skirmish::Side;
 use crate::terrain::{elevation, unproject};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+};
 use xrack_runtime::{Image, LoadedImage};
 
 const W: usize = (2. * HALF_X * SCALE) as usize;
@@ -26,18 +30,56 @@ fn point(i: usize) -> Pos {
 
 pub(crate) struct Vision {
     heights: Vec<f64>,
+    custom: Option<(crate::terrain::Ground, std::sync::OnceLock<Cartography>)>,
     canopy: Vec<bool>,
     trees: Vec<usize>,
     // Cells lit by an observer are reused until it moves or a tree falls.
     footprints: BTreeMap<Observer, Vec<(usize, u8)>>,
+    pub percent: usize,
+    light: Arc<Vec<u8>>,
+    charted: Vec<bool>,
+}
+
+// Immutable projection data shared by all matches. Never built by the simulator.
+struct Cartography {
     fog_index: Vec<usize>,
     terrain: Vec<([u8; 3], u8)>,
-    pub percent: usize,
-    light: Vec<u8>,
-    charted: Vec<bool>,
-    pub veil: Image,
-    pub map: Image,
 }
+static MAP: LazyLock<Cartography> = LazyLock::new(|| Cartography {
+    fog_index: (0..SIZE)
+        .map(|i| Vision::index(unproject(point(i))))
+        .collect(),
+    terrain: (0..SIZE)
+        .map(|i| {
+            let (x, z) = (
+                (i % W) as f64 / SCALE - HALF_X,
+                (i / W) as f64 / SCALE - HALF_Z,
+            );
+            let grain = (x * 3.2 + z).sin() * (z * 2.4 - x).cos();
+            let shadow = (grain * 6.0 + 10.0) as u8;
+
+            let road = (z - x.signum() + x * 0.17 - (x * 0.34).sin() * 0.9).abs() < 1.0;
+            let color = if x.abs() > 28.6 || z.abs() > 16.6 {
+                [29, 42, 40]
+            } else if !on_land(Pos(x, z), 0.) {
+                [50, 128, 165]
+            } else if (x - channel(z)).abs() < BANK
+                || road
+                || ((z.abs() - 10.).abs() < 0.5 && x.abs() < 10.)
+            {
+                [165, 128, 74]
+            } else if elevation(point(i)) > 0.45 {
+                [151, 139, 89]
+            } else if x > 4. {
+                [107, 85, 68]
+            } else {
+                [77, 113, 72]
+            };
+            let relief = 0.94 + grain * 0.14 + 0.10 * (x * 14.7 + z * 7.35).cos();
+            (color.map(|c| (f64::from(c) * relief) as u8), shadow)
+        })
+        .collect(),
+});
 
 fn image(data: Vec<u8>) -> Image {
     LoadedImage::from_rgba8([W as u32, H as u32], data)
@@ -49,51 +91,43 @@ impl Default for Vision {
     fn default() -> Self {
         Self {
             percent: 0,
+            custom: None,
             heights: (0..SIZE).map(|i| elevation(point(i))).collect(),
             canopy: vec![false; SIZE],
             trees: Vec::new(),
             footprints: BTreeMap::new(),
-            fog_index: (0..SIZE)
-                .map(|i| Self::index(unproject(point(i))))
-                .collect(),
-            terrain: (0..SIZE)
-                .map(|i| {
-                    let (x, z) = (
-                        (i % W) as f64 / SCALE - HALF_X,
-                        (i / W) as f64 / SCALE - HALF_Z,
-                    );
-                    let grain = (x * 3.2 + z).sin() * (z * 2.4 - x).cos();
-                    let shadow = (grain * 6.0 + 10.0) as u8;
-
-                    let road = (z + 1. + x * 0.17 - (x * 0.34).sin() * 0.9).abs() < 1.0;
-                    let color = if x.abs() > 28.6 || z.abs() > 16.6 {
-                        [29, 42, 40]
-                    } else if !on_land(Pos(x, z), 0.) {
-                        [50, 128, 165]
-                    } else if (x - channel(z)).abs() < BANK
-                        || road
-                        || ((z.abs() - 10.).abs() < 0.5 && x.abs() < 10.)
-                    {
-                        [165, 128, 74]
-                    } else if elevation(point(i)) > 0.45 {
-                        [151, 139, 89]
-                    } else if x > 4. {
-                        [107, 85, 68]
-                    } else {
-                        [77, 113, 72]
-                    };
-                    let relief = 0.94 + grain * 0.14 + 0.10 * (x * 14.7 + z * 7.35).cos();
-                    (color.map(|c| (f64::from(c) * relief) as u8), shadow)
-                })
-                .collect(),
-            light: vec![0; SIZE],
+            light: Arc::new(vec![0; SIZE]),
             charted: vec![false; SIZE],
-            veil: Image::default(),
-            map: Image::default(),
         }
     }
 }
 impl Vision {
+    pub fn use_ground(&mut self, ground: &crate::terrain::Ground) {
+        self.heights = (0..SIZE).map(|i| ground.height(point(i))).collect();
+        self.footprints.clear();
+        self.custom = Some((ground.clone(), Default::default()));
+    }
+    fn cartography(&self) -> &Cartography {
+        let Some((ground, cached)) = &self.custom else {
+            return &MAP;
+        };
+        let Some(terrain) = ground.0.as_ref() else {
+            return &MAP;
+        };
+        cached.get_or_init(|| Cartography {
+            fog_index: (0..SIZE)
+                .map(|i| Self::index(ground.unproject(point(i))))
+                .collect(),
+            terrain: (0..SIZE)
+                .map(|i| {
+                    let Pos(x, z) = point(i);
+                    let color = crate::terrain::palette(terrain.surface([x, z]));
+                    let shade = 0.92 + self.heights[i] * 0.055 + (x * 5. + z * 3.).sin() * 0.035;
+                    (color.map(|v| (f64::from(v) * shade) as u8), 10)
+                })
+                .collect(),
+        })
+    }
     fn index(p: Pos) -> usize {
         let x = ((p.0 + HALF_X) * SCALE) as usize;
         let y = ((p.1 + HALF_Z) * SCALE) as usize;
@@ -143,6 +177,17 @@ impl Vision {
     }
 
     pub fn update(&mut self, bodies: &[Body], sites: &[Site], extra_sight: [usize; 2], night: f64) {
+        self.update_for(Side::West, bodies, sites, extra_sight, night)
+    }
+
+    pub fn update_for(
+        &mut self,
+        side: Side,
+        bodies: &[Body],
+        sites: &[Site],
+        extra_sight: [usize; 2],
+        night: f64,
+    ) {
         let trees: Vec<_> = bodies
             .iter()
             .filter(|b| b.kind == Kind::Wood)
@@ -165,11 +210,11 @@ impl Vision {
         }
         let units = bodies
             .iter()
-            .filter(|b| b.kind.friendly() && b.complete)
+            .filter(|b| side.owns(b.kind) && b.complete)
             .map(|b| {
                 (
                     b.pos,
-                    match b.kind {
+                    match b.kind.base() {
                         Kind::Keep => 10.4,
                         Kind::Tower => 8.8,
                         Kind::Champion => 8.8 + extra_sight[0] as f64,
@@ -177,12 +222,12 @@ impl Vision {
                         Kind::Worker => 5.,
                         _ => 6.,
                     },
-                    matches!(b.kind, Kind::Tower | Kind::Keep),
+                    matches!(b.kind.base(), Kind::Tower | Kind::Keep),
                 )
             });
         let beacons = sites
             .iter()
-            .filter(|s| s.claimed() && s.place == Place::Beacon)
+            .filter(|s| s.controlled_by(side) && s.place == Place::Beacon)
             .map(|s| (s.pos, 11.5, true));
         let mut active = BTreeMap::new();
         let mut brightness = vec![0u8; SIZE];
@@ -207,22 +252,46 @@ impl Vision {
             active.insert(observer, cells);
         }
         self.footprints = active;
-        if self.light == brightness {
+        if *self.light == brightness {
             return;
         }
-        self.light = brightness;
+        for (known, &light) in self.charted.iter_mut().zip(&brightness) {
+            *known |= light >= 96;
+        }
+        self.percent = self.charted.iter().filter(|&&v| v).count() * 100 / SIZE;
+        self.light = Arc::new(brightness);
+    }
+}
+
+// A new projection is only needed if the visibility mask changed. Holding a
+// weak reference distinguishes the same tick in two successive matches.
+#[derive(Default)]
+pub(crate) struct MapCache(std::sync::Weak<Vec<u8>>);
+impl MapCache {
+    pub fn update(&mut self, vision: &Vision) -> Option<(Image, Image)> {
+        let current = Arc::downgrade(&vision.light);
+        if self.0.ptr_eq(&current) {
+            return None;
+        }
+        self.0 = current;
+        Some(vision.textures())
+    }
+}
+
+impl Vision {
+    fn textures(&self) -> (Image, Image) {
+        let map_data = self.cartography();
         let mut fog = Vec::with_capacity(SIZE * 4);
         let mut map = Vec::with_capacity(SIZE * 4);
         for (i, &level) in self.light.iter().enumerate() {
-            self.charted[i] |= level >= 96;
-            let (color, shadow) = self.terrain[i];
+            let (color, shadow) = map_data.terrain[i];
             let shade = if self.charted[i] {
                 0.53 + f64::from(level) * 0.0018
             } else {
                 0.26
             };
             // Map pixels are top down. The veil follows the projected slope.
-            let j = self.fog_index[i];
+            let j = map_data.fog_index[i];
             let level = self.light[j];
             let alpha = if self.charted[j] || level >= 96 {
                 (255 - level) as u16 * 132 / 255
@@ -234,7 +303,6 @@ impl Vision {
             map.extend(color.map(|c| (f64::from(c) * shade) as u8));
             map.push(255);
         }
-        self.percent = self.charted.iter().filter(|&&v| v).count() * 100 / SIZE;
         // Feather only the overlay. Picking, attacks and the minimap all
         // keep the same unfiltered line-of-sight threshold.
         let mut row = vec![0u16; SIZE];
@@ -252,8 +320,7 @@ impl Vision {
                         as u8;
             }
         }
-        self.veil = image(fog);
-        self.map = image(map);
+        (image(fog), image(map))
     }
 }
 
@@ -263,6 +330,16 @@ mod tests {
     use crate::battle::Battle;
     use crate::terrain::projected_z;
 
+    #[test]
+    fn map_projection_is_cached_until_visibility_changes_or_the_match_restarts() {
+        let mut cache = MapCache::default();
+        let game = Battle::seeded(44);
+        assert!(cache.update(&game.blue.vision).is_some());
+        assert!(cache.update(&game.blue.vision).is_none());
+        drop(game);
+        let restarted = Battle::seeded(44);
+        assert!(cache.update(&restarted.blue.vision).is_some());
+    }
     #[test]
     fn elevation_changes_visibility_and_targeting_round_trips_on_slopes() {
         let mut v = Vision::default();
@@ -319,5 +396,43 @@ mod tests {
         assert!(v.sees(target));
         v.update(&[scout, tree], &[], [0; 2], 0.);
         assert!(!v.sees(target) && v.explored(target));
+    }
+}
+
+impl Vision {
+    /// Strategic preview from the starting layout. Never render live hidden
+    /// opponents into the setup screen when it is opened during a match.
+    pub fn briefing(&self, bodies: &[Body]) -> Image {
+        let mut pixels = Vec::with_capacity(SIZE * 4);
+        for (i, (color, _)) in self.cartography().terrain.iter().enumerate() {
+            let mut c = *color;
+            if self.canopy[i] {
+                c = [32, 65, 46];
+            }
+            pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        for b in bodies {
+            let (radius, rgb): (usize, [u8; 3]) = match b.kind {
+                Kind::Mine => (3, [255, 206, 66]),
+                Kind::Keep => (5, [97, 204, 255]),
+                Kind::Citadel => (5, [246, 88, 69]),
+                _ => continue,
+            };
+            let i = Self::index(b.pos);
+            for d in 0..=2 * radius {
+                for e in 0..=2 * radius {
+                    let dist = d.abs_diff(radius) + e.abs_diff(radius);
+                    if dist <= radius {
+                        let j = 4 * (i + (d + e * W) - radius * (1 + W));
+                        pixels[j..j + 3].copy_from_slice(if dist == radius {
+                            &[20, 20, 20]
+                        } else {
+                            &rgb
+                        });
+                    }
+                }
+            }
+        }
+        image(pixels)
     }
 }

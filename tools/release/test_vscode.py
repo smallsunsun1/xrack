@@ -43,6 +43,7 @@ def verify_game_starter(package: Path, directory: Path, suffix: str) -> None:
         )
     )
     for name, module in {
+        "GameMaze": "tile_level.xr",
         "GameWorldCodec": "game_world.xr",
         "GameSpawnSaveCodec": "spawn_bodies.xr",
         "ChunkWorldSaveCodec": "chunk_stream.xr",
@@ -167,7 +168,6 @@ def main() -> None:
             "share/xrack/ui/platform_stage_objects.xr",
             "share/xrack/ui/split_screen.xr",
             "share/xrack/ui/adaptive_list_detail.xr",
-            "share/xrack/ui/game_maze.xr",
             "share/xrack/ui/physics_grab.xr",
             "share/xrack/ui/race_course.xr",
             "share/xrack/ui/race_driver.xr",

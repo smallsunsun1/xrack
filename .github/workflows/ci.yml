@@ -66,6 +66,7 @@ jobs:
           renderer=(-p xrack-painter -p xrack-renderer-wgpu)
           if [[ ! -f crates/xrack-painter/Cargo.toml ]]; then renderer=(-p xrack-renderer-femtovg); fi
           cargo test --release --locked -p xrack-build \
+            -p xrack-macros -p xrack-ecs -p xrack-game \
             -p xrack-core -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
             "${renderer[@]}" -p xrack-platform-winit -p xrack
       - name: Verify publishable crates
@@ -76,6 +77,7 @@ jobs:
           renderer=(-p xrack-pdf -p xrack-painter -p xrack-renderer-wgpu)
           if [[ ! -f crates/xrack-painter/Cargo.toml ]]; then renderer=(-p xrack-renderer-femtovg); fi
           cargo package --locked \
+            -p xrack-macros -p xrack-ecs -p xrack-game \
             -p xrack-syntax -p xrack-core -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
             "${renderer[@]}"
       - name: Upload Cargo packages

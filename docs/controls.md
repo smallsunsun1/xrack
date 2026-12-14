@@ -1371,6 +1371,8 @@ Both solvers expose `valid` for the chain, `applied` for active correction and `
 
 `Tiles2D.contact-cell(tiles, columns, tile-width, tile-height, center, half-size, face, blocking)` Query is just a block that is attached to the specified face of the box, returns the line priority index, returns `-1` without contact. For example, check the floor below the foot with `Vector2D.new(0px, 1px)` and the box can also be searched when it is static. Angular dots alone do not touch.
 
+The [Rust character motor](cargo.md#reuse-game-and-graphics-logic-from-rust) also drives `TileCharacter2D`. Read `config: MotorConfig` to inspect its movement settings. Call `predict(input: TrialInput) -> TrialResult` for a bounded trial of 1–240 ticks on the current map. A zero `arrival` means the goal was not reached. A trial leaves the displayed character and its signals untouched. A real step publishes the new state before emitting jump or landing events.
+
 Import from `xrack/ui/game2d.xr` `TileCharacter2D` the same `tiles`, `map-columns`, `tile-width` and `tile-height` binding to roles and `TileMap2D`. `position` is the center of the box in the local coordinates of the map. Configure the collision box with `body-width`, `body-height` and directly add sub-element to the drawing role. `blocking` Default is `[1]`.
 
 Call in `GameClock.step` `actor.step(delta, horizontal, jump)`. `horizontal` Yes. `-1` Present. `1`, which is the current step at the time of the jump to press the event. `jump` Import `true`. The values `speed`, `jump-speed` and `max-fall-speed` are pixels per second and `gravity` are pixels per second square.
@@ -2735,6 +2737,8 @@ Open [Blend Space Relay](../examples/relay-outpost/animation-relay.xr) in Live P
 
 #### AnimationBlendSpace2D and AnimationBlendPose3D
 
+The 1D and 2D blend spaces retain their validated tables per instance. A failed `configure` leaves the last accepted samples available. At a shared triangle edge the earlier declared face wins. The host still controls which clips can play through `playable(state: AnimationState) -> bool` on `GameAnimationGraph`.
+
 Use `AnimationBlendSpace2D` when two inputs, such as forward speed and strafe speed, choose a pose. A single normalized phase drives a dominant 2D sprite clip, a three-way 3D pose and one set of contact events. The two axes are unitless. They can describe movement in either a flat game or a 3D world.
 
 ```xr
@@ -3220,11 +3224,11 @@ In **Cover Relay**, click **Start** to observe a courier whose head remains visi
 
 #### Triangular navigation grid NavigationMesh3D
 
-Import from `xrack/ui/navigation_mesh.xr` `NavigationMesh3D` and `NavigationTriangle3D` and from `xrack/ui/game3d.xr` `NavigationPoint3D`. `vertices` contains the coordinates of the world, `triangles` with indices `a`, `b`, `c` and `enabled` markings from zero to declare that it is feasible to walk on the surface. The adjacent index returns two vertex indices. The grid is at XZ for the ground, Y for the height, and supports the plane, the ramp and the separate floor.
+Import `NavigationMesh3D` and `NavigationTriangle3D` from `xrack/ui/navigation_mesh.xr` and `NavigationPoint3D` from `xrack/ui/game3d.xr`. Set `vertices` to world positions and use zero-based vertex indices in each triangle. XZ is the ground plane and Y is height. Adjacent triangles share two vertex indices.
 
-Call `bake() -> bool` to generate an adjacent relationship. `max-slope` in degrees, default 45°. The steeper side and the defunct side are removed from the area where it is feasible. `min-portal-width` Filters narrow common borders by world unit. Index error, degradation or illegal co-marine pass `issue` It is reported that the last valid grid will continue to be used. After all areas are closed, the rebaking will submit an empty grid and report `Empty`.
+Call `bake() -> bool` after changing geometry or links. The mesh skips disabled faces and slopes steeper than `max-slope` (45° by default). Set `min-portal-width` to exclude narrow edges. Invalid indices, degenerate faces and non-manifold edges report an `issue` and preserve the last valid mesh. A successful bake with no walkable faces reports `Empty`.
 
-`locate(point: point3d, tolerance: float) -> NavigationLocation3D` Project positions to the surface within a given three-dimensional distance. `plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D` Returns whether the route, the triangulation index and the world coordinates route point have been found. The path will remove the excess bypass within the selected corridor and insert a point of height on the side when you cross. Routes represent role centres, and physical collisions and dynamic barriers can still be handled by role controllers.
+Use `locate(point: point3d, tolerance: float) -> NavigationLocation3D` for the nearest surface in 3D. Use `ground-location(point: point3d, tolerance: float) -> NavigationGroundLocation3D` for a vertical probe and `allows-ground-step(origin: NavigationGroundLocation3D, displacement: vector3d) -> bool` for horizontal movement. Resample the origin after a revision change. `plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D` returns the face corridor, world-space waypoints and explicit traversals. See [the shared Rust implementation and example](cargo.md#reuse-game-and-graphics-logic-from-rust).
 
 Use `NavigationPathFollower3D.follow(points) -> bool` to load the route from the starting point and call `advance(seconds)` in a fixed step. `speed` Using world units per second, the remaining steps can continue to cross multiple route points. Ties `position` to a 3D model or projects its XZ mass to a 2D small map.
 
@@ -7147,7 +7151,7 @@ Open **Map editor…** in Grid Defense, click the grid to place or remove the wa
 
 #### Seed maze GameMaze
 
-Import `GameMaze`, `MazeOptions`, `MazeResult` and `MazeIssue` from `xrack/ui/game_maze.xr`. Call `generate(options: MazeOptions) -> MazeResult` Generation Standard `TileLevel`, which can be passed to `TileWorld3D.apply` or add a level tag to pass `TileStage3D.apply`. Ties the same `cells` level to `TileMap2D` to display both maps, 3D walls and collisions.
+Import `GameMaze`, `MazeOptions`, `MazeResult` and `MazeIssue` from `xrack/ui/tile_level.xr`. Call `generate(options: MazeOptions) -> MazeResult` Generation Standard `TileLevel`, which can be passed to `TileWorld3D.apply` or add a level tag to pass `TileStage3D.apply`. Ties the same `cells` level to `TileMap2D` to display both maps, 3D walls and collisions.
 
 ```xr
 generator := GameMaze {}
@@ -7166,7 +7170,7 @@ Room width support 2 to 24, output grid sizes `2 * rooms-wide + 1` and `2 * room
 
 The exit is in the room from the entrance, at the shortest distance possible. `route` gives the complete entry route to the export route, and `dead-ends` lists an index of rooms with only one way out, which can be used to place incentives or collections. Invalid size or shortcut returns `MazeIssue::Dimensions` and `MazeIssue::Shortcuts` respectively, resulting in empty levels.
 
-**Seed Labyrinth** Supports the exchange of seeds, switch shortcuts, displaying routes, and clicking on the map to arrange for a car to find a road. Click **Drive to exit** to see the cars on both sides arriving at the exit along the same route. Run `bazel run --config=vsix //examples/beacon-relay:play_seed_labyrinth`, or open an example preview for VS Code. [Generator Source](../crates/xrack/ui/game_maze.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/seed-labyrinth.xr)
+**Seed Labyrinth** Supports the exchange of seeds, switch shortcuts, displaying routes, and clicking on the map to arrange for a car to find a road. Click **Drive to exit** to see the cars on both sides arriving at the exit along the same route. Run `bazel run --config=vsix //examples/beacon-relay:play_seed_labyrinth`, or open an example preview for VS Code. [Generator Source](../crates/xrack/ui/tile_level.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/seed-labyrinth.xr)
 
 #### Partition Loading and Status Retain GameChunkStream
 

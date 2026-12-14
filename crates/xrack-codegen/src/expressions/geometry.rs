@@ -24,14 +24,14 @@ impl<'a> Generator<'a> {
         use GeometryFunction::*;
         // Keep this match exhaustive. Operand shape checks belong to the domain emitters.
         match kind {
-            Native(op) if op.signature().direct() => {
-                let signature = op.signature();
-                let module = crate::ident(signature.module);
-                let method = crate::ident(signature.function);
-                Ok(quote!(::xrack_runtime::native::#module::#method(#(#args),*)))
-            }
-            Native(_) | SpawnApply | SpawnInspect | SpawnBodies | SpawnSensors | WorldApply
-            | WorldQuery | WorldEncode | WorldDecode | BundleEncode | BundleDecode => {
+            Native(call) => Ok(crate::native::call(
+                call,
+                &args,
+                context.receiver,
+                &value_type(op)?,
+            )),
+            SpawnApply | SpawnInspect | SpawnBodies | SpawnSensors | WorldApply | WorldQuery
+            | WorldEncode | WorldDecode | BundleEncode | BundleDecode => {
                 let receiver = context.receiver;
                 let values = args
                     .iter()
@@ -50,16 +50,8 @@ impl<'a> Generator<'a> {
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                let operation = match kind {
-                    Native(call) => {
-                        let name = quote::format_ident!("{call:?}");
-                        quote!(::xrack_runtime::world::bridge::GeometryFunction::Native(::xrack_runtime::world::bridge::NativeOp::#name))
-                    }
-                    _ => {
-                        let method = quote::format_ident!("{kind:?}");
-                        quote!(::xrack_runtime::world::bridge::GeometryFunction::#method)
-                    }
-                };
+                let method = quote::format_ident!("{kind:?}");
+                let operation = quote!(::xrack_runtime::world::bridge::GeometryFunction::#method);
                 let result = match value_type(op)? {
                     Type::Record(name) => {
                         let ident = crate::ident(&name);

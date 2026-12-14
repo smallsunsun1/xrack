@@ -77,7 +77,6 @@ rust_test(
         "//crates/xrack:ui/game_controls.xr",
         "//crates/xrack:ui/game3d.xr",
         "//crates/xrack:ui/game_loot.xr",
-        "//crates/xrack:ui/game_maze.xr",
         "//crates/xrack:ui/game_random.xr",
         "//crates/xrack:ui/game_run.xr",
         "//crates/xrack:ui/game_save.xr",

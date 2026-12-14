@@ -1,0 +1,48 @@
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { AnimationBlendPoint1D, AnimationBlendSpace1D } from "../../crates/xrack/ui/animation_graph.xr";
+
+export component SharedRuntimeProbe inherits Window {
+    actor := TileCharacter2D {
+        map-columns: 8;
+        tiles: [0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 1,1,1,1,1,1,1,1];
+        body-width: 12px;
+        body-height: 16px;
+        jump-speed: 156px;
+    }
+    blend := AnimationBlendSpace1D {}
+    health := GameHealth { spawn-health: 1000000; hit-protection: 0; }
+
+    public function prepare() -> bool {
+        let mut points: [AnimationBlendPoint1D] = [];
+        for i in 64 {
+            Model.append(points, AnimationBlendPoint1D { threshold: i * 1.0, clip: "step" + i, cycle-seconds: 1 + i / 100.0 });
+        }
+        blend.configure(points)
+    }
+
+    public function sample(count: int, task: int) -> int {
+        let mut checksum = 0;
+        if task == 0 {
+            actor.teleport(Point2D.new(64px, 56px));
+            for i in count {
+                actor.step-axis(1.0 / 60, i % 48 < 24 ? 1 : -1, 0, i % 48 == 2);
+                checksum += Math.floor(actor.position.x / 1px) + Math.floor(actor.position.y / 1px) + actor.jump-count;
+            }
+        } else if task == 1 {
+            blend.phase = 0;
+            for i in count {
+                let ok = blend.advance((i * 17 % 63) + 0.25, 1.0 / 60);
+                let pose = blend.sample;
+                checksum += ok ? Math.floor(10000 * pose.phase) + Math.floor(1000 * pose.cycle-seconds) : -1;
+            }
+        } else {
+            health.respawn();
+            for i in count {
+                let report = health.apply-damage(1 + i % 3, DamageMode::ShieldFirst, "probe");
+                checksum += report.remaining.health;
+            }
+        }
+        checksum
+    }
+}

@@ -3,11 +3,13 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_python//python:defs.bzl", "py_binary")
 
-def example_assets(src, repository, meshes, images, local):
+def example_assets(src, repository, meshes, images, local, derived_meshes = []):
     """Return an input tree with the same relative paths as the editor checkout.
 
     Only downloaded files come from the pinned repository. Each output has
     one input so UI edits cannot invalidate the split mesh compilation.
+    Derived meshes are generated next to the staged assets and materialized
+    by the same verified editor launcher as the original meshes.
     """
     remote = meshes + images
     for path in [src] + local + remote:
@@ -19,10 +21,10 @@ def example_assets(src, repository, meshes, images, local):
 
     return struct(
         src = "bundle/" + src,
-        meshes = ["bundle/" + path for path in meshes],
+        meshes = ["bundle/" + path for path in meshes] + derived_meshes,
         images = ["bundle/" + path for path in images],
         local = ["bundle/" + path for path in local],
-        downloads = ["bundle/" + path for path in remote],
+        downloads = ["bundle/" + path for path in remote] + derived_meshes,
     )
 
 def example_asset_launcher(name, bundle, src, executable = None):

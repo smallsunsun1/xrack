@@ -8,6 +8,8 @@ repository.workspace = true
 description = "Declarative native UI for Rust with XRack"
 
 [dependencies]
+xrack-ecs = { workspace = true, optional = true }
+xrack-game = { workspace = true, optional = true }
 xrack-runtime.workspace = true
 xrack-platform-winit.workspace = true
 xrack-layout.workspace = true
@@ -20,6 +22,8 @@ xrack-interpreter = { workspace = true, optional = true, features = ["bundled"] 
 xrack-syntax.workspace = true
 
 [features]
+ecs = ["dep:xrack-ecs"]
+game = ["ecs", "dep:xrack-game"]
 media = ["xrack-platform-winit/media"]
 interpreter = ["dep:xrack-interpreter"]
 live-reload = ["interpreter", "xrack-interpreter/live-reload"]

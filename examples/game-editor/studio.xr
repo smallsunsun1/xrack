@@ -1,0 +1,161 @@
+export struct Entry { slot: int, key: int, label: string, chosen: bool }
+export struct Marker { class-id: int, label: string, x: float, z: float, tint: color, chosen: bool, model: meshasset3d, file: bool, scale: float, ox: float, oz: float, oy: float }
+component Tool inherits Button {
+    in property <string> title;
+    in property <bool> active: false;
+    signal run();
+    width: 98px; height: 34px; border-radius: 5px; border-width: 1px; padding: 0px;
+    border-color <- root.active ? #71d9be : #38454e;
+    background <- self.pressed ? #28524e : root.active ? #20433f : #202b34;
+    text <- root.title; clicked => { root.run.emit(); }
+    ButtonContent { Text { width: 100%; height: 100%; vertical-alignment: center; horizontal-alignment: center;
+        text <- root.title; color <- root.active ? #94f2d7 : #c9d6df; font-weight: 580; font-size: 13px; } }
+}
+component RowItem inherits Rectangle {
+    in property <Entry> entry;
+    signal pick(inside: bool, dx: float, dy: float);
+    x: 12px; y <- 53px + root.entry.slot * 32px; width: 194px; height: 30px; border-radius: 4px;
+    background <- root.entry.chosen ? #224744 : sensor.hovered ? #23323d : #161f27;
+    Rectangle { x: 0px; y: 6px; height: 18px; width: 3px; background <- root.entry.chosen ? #77e1bd : #30404b; }
+    Text { x: 11px; width: 178px; height: 30px; vertical-alignment: center; font-size: 12px;
+        text <- root.entry.label; color <- root.entry.chosen ? #8bf1d1 : #c0cdd7; }
+    sensor := HoverHandler { width: 100%; height: 100%;
+        hit := TouchArea { width: 100%; height: 100%; accessible-name <- root.entry.label;
+            pointer-event(e) => { if e.kind == PointerEventKind.up { root.pick.emit(e.inside,e.x / 1px,e.y / 1px); } }
+        }
+    }
+}
+
+export component Studio inherits Window {
+    width: 1200px; height: 740px; background: #0e151b; title: "XRack Game Editor";
+    in property <string> file-name;
+    in property <string> notice;
+    in property <string> inspector;
+    in property <string> status;
+    in property <string> pages;
+    in property <string> tools-page;
+    in property <bool> failed;
+    in property <bool> preview;
+    in property <bool> linking;
+    in property <bool> dirty;
+    in property <[Entry]> tree;
+    in property <[Entry]> library;
+    in property <[Marker]> points;
+    in property <float> span-x: 36;
+    in property <float> span-z: 24;
+    in property <meshasset3d> terrain;
+    in property <bool> has-terrain;
+    in property <float> ground-x: 1;
+    in property <float> ground-z: 1;
+    out property <string> command;
+    private property <length> start-x;
+    private property <length> start-y;
+    private property <float> fit <- Math.min(root.content-width / 1200px,root.content-height / 740px);
+    signal issue(action: string, a: float, b: float, c: float, d: float);
+    function send(action: string,a: float,b: float,c: float,d: float){
+        root.command=action; root.issue.emit(action,a,b,c,d);
+    }
+    function action(name: string){ root.send(name,0,0,0,0); }
+    mounted => { keys.focus(); }
+    keys := FocusScope { width: 100%; height: 100%;
+        capture-key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.meta {
+                if e.key == "z" || e.key == "Z" { root.action(e.modifiers.shift ? "redo" : "undo"); }
+                if e.key == "s" || e.key == "S" { root.action("save"); }
+            }
+            if e.key == "Escape" {root.action("cancel");}
+            accept
+        }
+        Rectangle { width: 1200px; height: 740px; background: #0e151b;
+            transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation(
+                (root.content-width - 1200px * root.fit)/2,(root.content-height - 740px * root.fit)/2));
+            Rectangle { width: 1200px; height: 65px; background: #18222a; }
+            Text { x: 22px; y: 17px; text: "XRack"; font-size: 23px; font-weight: 800; color: #88eed0; }
+            Text { x: 104px; y: 25px; text: "GAME EDITOR"; font-size: 12px; font-weight: 700; color: #c5d5de; }
+            Text { x: 263px; y: 22px; width: 428px; height: 24px; font-size: 15px; color: #f0f5f9; text <- (root.dirty ? "●   " : "") + root.file-name; }
+            undo := Tool { x: 715px; y: 16px; title: "撤销"; run => {root.action("undo");} }
+            redo := Tool { x: 822px; y: 16px; title: "重做"; run => {root.action("redo");} }
+            reload := Tool { x: 929px; y: 16px; title: "重新加载"; run => {root.action("load");} }
+            save := Tool { x: 1036px; y: 16px; width: 142px; title: "保存地图"; active: true; run => {root.action("save");} }
+            Rectangle { x: 12px; y: 78px; width: 218px; height: 597px; background: #161f27; border-radius: 7px;
+                Text { x: 16px; y: 15px; text: "场景层级"; color: #e3edf5; font-weight: 680; font-size: 16px; }
+                for node in root.tree : RowItem { entry <- node; pick(inside,dx,dy) => {if inside {root.send("select",node.key,0,0,0);}} }
+                prev := Tool { x: 12px; y: 548px; width: 52px; title: "‹"; run => {root.action("prev");} }
+                Text { x: 65px; y: 556px; width: 89px; text <- root.pages; font-size: 13px; horizontal-alignment: center; color: #aac0ce; }
+                next := Tool { x: 154px; y: 548px; width: 52px; title: "›"; run => {root.action("next");} }
+            }
+            Text { x: 248px; y: 90px; width: 450px; height: 22px; text <- root.status; font-size: 14px; color: #aac0ce; }
+            flat := Tool { x: 740px; y: 83px; title: "2D 布局"; active <- !root.preview; run => {root.action("flat");} }
+            model := Tool { x: 848px; y: 83px; title: "3D 预览"; active <- root.preview; run => {root.action("model");} }
+            Rectangle { x: 240px; y: 130px; width: 720px; height: 480px; background: #111922; clip: true;
+                Rectangle { x <- (36 - root.span-x)*10px; y <- (24 - root.span-z)*10px;
+                    width <- root.span-x * 20px; height <- root.span-z*20px; background: #1b3036; border-color: #577682; border-width: 1px; }
+                for i in 36 : Rectangle { x <- i * 20px; width: 1px; height: 480px; background: #a4c9d211; }
+                for i in 24 : Rectangle { y <- i * 20px; width: 720px; height: 1px; background: #a4c9d211; }
+                for m in root.points : Rectangle {
+                    x <- (m.x+18)*20px - 7px; y <- (m.z+12)*20px - 7px;
+                    width: 14px; height: 14px; border-radius: 7px; background <- m.tint;
+                    border-width: 2px; border-color <- m.chosen ? #ffffff : #0d171f;
+                }
+                for m in root.points : Text { x <- (m.x+18)*20px+10px; y <- (m.z+12)*20px - 8px; width: 104px; height: 16px; font-size: 11px; color: #d6e6ef; text <- m.label; }
+                view := SceneView3D { width: 720px; height: 480px; visible <- root.preview;
+                    camera: "eye"; scene-background: #1a2532; ambient-intensity: 0.78; shadows: true; multisampling: true;
+                    eye := Camera3D { position: Point3D.new(0,32,24); look-at-point: Point3D.new(0,0,0); orthographic-height: 26; }
+                    Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
+                        orientation: Quaternion3D.look-rotation(Vector3D.new(0.6,-1,0.5)); }
+                    Model3D { visible <- !root.has-terrain; mesh: "primitive:box"; color: #374e50;
+                        position: Point3D.new(0,-0.12,0); scale <- Vector3D.new(root.span-x,0.22,root.span-z); }
+                    Model3D { visible <- root.has-terrain; mesh-asset <- root.terrain; scale <- Vector3D.new(root.ground-x,1,root.ground-z); }
+                    for m in root.points : Model3D {
+                        mesh <- m.file ? "" : m.class-id == 2 ? "primitive:sphere" : "primitive:box"; mesh-asset <- m.model;
+                        color <- m.file ? #ffffff : m.class-id == 1 ? #765033 : m.tint;
+                        position <- Point3D.new(m.x+m.ox,m.oy,m.z+m.oz);
+                        scale <- m.class-id == 1 ? Vector3D.new(0.24,1.25,0.24) : m.class-id == 4 ? Vector3D.new(2.4,1.4,1.9) : Vector3D.new(m.scale,m.scale,m.scale);
+                    }
+                    for m in root.points : Model3D {
+                        visible <- m.class-id == 1 || m.class-id == 4;
+                        mesh <- m.class-id == 1 ? "primitive:sphere" : "primitive:box"; color <- m.class-id == 1 ? m.tint : #b35239;
+                        position <- Point3D.new(m.x,m.oy+1.1,m.z);
+                        scale <- m.class-id == 1 ? Vector3D.new(1.4,1.9,1.4) : Vector3D.new(2.8,0.60,2.2);
+                    }
+                }
+                board := TouchArea { width: 100%; height: 100%; enabled <- !root.preview;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down { keys.focus();root.start-x=e.x;root.start-y=e.y; }
+                        if e.kind == PointerEventKind.up && e.inside {root.send("canvas",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);}
+                    }
+                }
+            }
+            prefab := Tool { x: 245px; y: 623px; width: 150px; title: "子树创建预制体"; run=>{root.action("prefab");} }
+            apply-group := Tool { x: 405px; y: 623px; title: "应用共享"; run=>{root.action("apply");} }
+            revert := Tool { x: 513px; y: 623px; title: "还原实例"; run=>{root.action("revert");} }
+            unlink := Tool { x: 621px; y: 623px; title: "解除关联"; run=>{root.action("unlink");} }
+            Text { x: 740px; y: 631px; width: 217px; text: "拖动子树  ·  Esc 取消"; color: #90abbc; font-size: 13px; }
+            Rectangle { x: 970px; y: 78px; width: 218px; height: 597px; background: #161f27; border-radius: 7px;
+                Text { x: 14px; y: 14px; font-size: 16px; font-weight: 680; text: "资源库"; color: #e3edf5; }
+                asset-prev := Tool { x: 96px; y: 10px; width: 36px; title: "‹"; run => {root.action("asset-prev");} }
+                Text { x: 134px; y: 19px; width: 36px; font-size: 11px; text <- root.tools-page; color: #90abbc; horizontal-alignment: center; }
+                asset-next := Tool { x: 172px; y: 10px; width: 36px; title: "›"; run => {root.action("asset-next");} }
+                for asset in root.library : RowItem { entry <- asset; pick(inside,dx,dy) => {
+                    if inside {root.send("asset",asset.key,0,0,0);}
+                    else {root.send("drop",asset.key,0,742+dx,1+asset.slot*32+dy);}
+                } }
+                Rectangle { x: 12px; y: 287px; width: 194px; height: 1px; background: #344653; }
+                Text { x: 14px; y: 301px; font-size: 16px; font-weight: 680; text: "属性"; color: #e3edf5; }
+                Text { x: 15px; y: 336px; width: 188px; height: 78px; wrap: word-wrap; font-size: 13px; text <- root.inspector; color: #93e5d0; }
+                left := Tool { x: 11px; y: 411px; width: 47px; title: "X −"; run => {root.send("move",-1,0,0,0);} }
+                right := Tool { x: 61px; y: 411px; width: 47px; title: "X +"; run => {root.send("move",1,0,0,0);} }
+                upward := Tool { x: 111px; y: 411px; width: 47px; title: "Z −"; run => {root.send("move",0,-1,0,0);} }
+                downward := Tool { x: 161px; y: 411px; width: 47px; title: "Z +"; run => {root.send("move",0,1,0,0);} }
+                attach := Tool { x: 11px; y: 456px; width: 94px; title: "设置父级"; active <- root.linking; run => {root.action("attach");} }
+                detach := Tool { x: 112px; y: 456px; width: 94px; title: "移到根级"; run => {root.action("detach");} }
+                copy-item := Tool { x: 11px; y: 502px; width: 94px; title: "复制"; run => {root.action("copy");} }
+                delete-item := Tool { x: 112px; y: 502px; width: 94px; title: "删除"; run => {root.action("delete");} }
+                cancel := Tool { x: 11px; y: 548px; width: 195px; title: "取消当前操作"; run => {root.action("cancel");} }
+            }
+            Rectangle { x: 12px; y: 687px; width: 1176px; height: 41px; background: #18232b; border-radius: 6px;
+                Text { x: 16px; height: 41px; width: 1140px; vertical-alignment: center; font-size: 13px; color <- root.failed ? #ffa18a : #a0dcce; text <- root.notice; }
+            }
+        }
+    }
+}

@@ -13,6 +13,23 @@ export struct AnimationRequest {
     state: string, clip: string, ticket: int, looping: bool, rate: float, blend: float,
 }
 
+struct GraphEdges {
+    states: [AnimationState],
+    edges: [AnimationTransition],
+    current: string,
+    on: AnimationTransitionOn,
+}
+struct GraphChoice {
+    index: int,
+    state: AnimationState,
+    priority: int,
+    specific: bool,
+    blend: float,
+}
+struct GraphOptions {
+    choices: [GraphChoice],
+}
+
 export component GameAnimationGraph inherits Rectangle {
     in property <[AnimationState]> states;
     in property <[AnimationTransition]> transitions;
@@ -27,10 +44,8 @@ export component GameAnimationGraph inherits Rectangle {
 
     private property <AnimationRequest> empty-playback;
     private property <AnimationState> missing;
-    private property <AnimationState> chosen;
-    private property <AnimationTransition> empty-edge;
-    private property <AnimationTransition> best-edge;
-    private property <int> best-index;
+    private property <GraphOptions> no-options;
+    private property <GraphChoice> empty-choice;
     private property <int> sequence: 0;
 
     visible: false;
@@ -90,24 +105,14 @@ export component GameAnimationGraph inherits Rectangle {
     }
 
     private function resolve(on: AnimationTransitionOn) -> bool {
-        root.best-edge = root.empty-edge;
-        root.chosen = root.missing;
-        let current = root.playback.state;
-        for edge[index] in root.transitions {
-            let from-current = edge.from == current;
-            let prefer = root.chosen.id == "" || edge.priority > root.best-edge.priority
-                || (edge.priority == root.best-edge.priority && from-current && root.best-edge.from != current);
-            if edge.enabled && prefer && (edge.from == "" || from-current) && root.matches(edge.on, on)
-                && edge.blend >= 0 && Math.is-finite(edge.blend) {
-                let state = root.named(edge.to);
-                if root.usable(state) {
-                    root.best-index = index;
-                    root.best-edge = edge;
-                    root.chosen = state;
-                }
-            }
+        let options = Native.animation-choices(GraphEdges {
+            states: root.states, edges: root.transitions, current: root.playback.state, on: on,
+        }, root.no-options);
+        let mut best = root.empty-choice;
+        for candidate in options.choices {
+            if Native.animation-prefers(candidate, best) && root.playable(candidate.state) { best = candidate; }
         }
-        root.chosen.id != "" && root.commit(root.chosen, root.best-edge.blend, root.best-index)
+        best.state.id != "" && root.commit(best.state, best.blend, best.index)
     }
 
     public function signal(name: string) -> bool {
@@ -139,6 +144,9 @@ struct AnimationBlendInterval1D {
     from: AnimationBlendPoint1D, to: AnimationBlendPoint1D, weight: float,
 }
 
+struct BlendLine {
+    points: [AnimationBlendPoint1D],
+}
 export component AnimationBlendSpace1D inherits Rectangle {
     in property <[AnimationPhaseMarker1D]> markers;
     in-out property <float> phase: 0;
@@ -148,15 +156,11 @@ export component AnimationBlendSpace1D inherits Rectangle {
     out property <bool> markers-truncated: false;
     signal marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
 
-    private property <[AnimationBlendPoint1D]> points;
-    private property <[AnimationBlendPoint1D]> staged;
-    private property <AnimationBlendPoint1D> previous;
-    private property <AnimationBlendPoint1D> missing-point;
-    private property <AnimationBlendPoint1D> left;
-    private property <AnimationBlendPoint1D> right;
+    private property <bool> configured;
+    private property <AnimationBlendInterval1D> empty-interval;
+    private property <AnimationBlendSample1D> empty-pose;
     private property <AnimationBlendInterval1D> active;
     private property <AnimationPhaseMarker1D> missing-marker;
-    private property <bool> accepted;
     private property <bool> advancing;
     private property <bool> replaced;
 
@@ -171,57 +175,25 @@ export component AnimationBlendSpace1D inherits Rectangle {
     }
 
     public function configure(points: [AnimationBlendPoint1D]) -> bool {
-        root.staged = [];
-        root.previous = root.missing-point;
-        root.accepted = Model.count(points) > 0;
-        for point in points {
-            let ordered = root.previous.clip == "" || (point.threshold > root.previous.threshold
-                && Math.is-finite(point.threshold - root.previous.threshold));
-            if root.accepted && ordered && Math.is-finite(point.threshold) && point.clip != ""
-                && point.cycle-seconds > 0 && Math.is-finite(point.cycle-seconds) {
-                Model.append(root.staged, point);
-                root.previous = point;
-            } else { root.accepted = false; }
-        }
-        if root.accepted {
-            root.points = root.staged;
+        let ok = Native.configure-line(BlendLine { points: points });
+        if ok {
+            root.configured = true;
             root.active = root.interval-at(root.axis);
             root.replaced = true;
         }
-        root.accepted
+        ok
     }
 
     public function interval-at(value: float) -> AnimationBlendInterval1D {
-        let first = Model.at(root.points, 0, root.missing-point);
-        root.left = first;
-        root.right = first;
-        for point in root.points {
-            if point.threshold <= value {
-                root.left = point;
-                root.right = point;
-            } else if value > root.left.threshold && root.left.threshold == root.right.threshold {
-                root.right = point;
-            }
-        }
-        let span = root.right.threshold - root.left.threshold;
-        let weight = span > 0 ? Math.clamp((value - root.left.threshold) / span, 0, 1) : 0;
-        AnimationBlendInterval1D { from: root.left, to: root.right, weight: weight }
+        Native.sample-line(value, root.empty-interval)
     }
 
     public pure function read-sample(interval: AnimationBlendInterval1D) -> AnimationBlendSample1D {
-        let low = interval.from.cycle-seconds;
-        let high = interval.to.cycle-seconds;
-        let weight = interval.weight;
-        let duration = Math.clamp(low * (1 - weight) + high * weight, Math.min(low, high), Math.max(low, high));
-        AnimationBlendSample1D {
-            from-clip: interval.from.clip, to-clip: weight > 0 ? interval.to.clip : "",
-            weight: weight, phase: Math.is-finite(root.phase) ? Math.mod(root.phase, 1) : 0,
-            cycle-seconds: duration,
-        }
+        Native.line-pose(interval, root.phase, root.empty-pose)
     }
 
     public function advance(axis: float, seconds: float) -> bool {
-        let ready = !root.advancing && Model.count(root.points) > 0
+        let ready = !root.advancing && root.configured
             && Math.is-finite(axis) && Math.is-finite(seconds);
         let interval = ready && axis != root.axis ? root.interval-at(axis) : root.active;
         let sample = root.read-sample(interval);
@@ -276,6 +248,10 @@ struct BlendFace {
 }
 struct BlendProjection { a: float, b: float, c: float, distance: float }
 
+struct BlendPlane {
+    points: [AnimationBlendPoint2D],
+    triangles: [AnimationBlendTriangle2D],
+}
 export component AnimationBlendSpace2D inherits Rectangle {
     in property <[AnimationPhaseMarker1D]> markers;
     in-out property <float> phase: 0;
@@ -288,16 +264,10 @@ export component AnimationBlendSpace2D inherits Rectangle {
     out property <bool> markers-truncated: false;
     signal marker-reached(marker: AnimationPhaseMarker1D, reverse: bool);
 
-    private property <[BlendFace]> faces;
-    private property <[BlendFace]> staged;
-    private property <AnimationBlendPoint2D> missing;
     private property <AnimationPhaseMarker1D> missing-marker;
     private property <AnimationBlendSample2D> pose;
-    private property <AnimationBlendSample2D> candidate;
     private property <AnimationBlendSample2D> invalid;
     private property <AnimationBlendStep2D> empty-step;
-    private property <float> distance;
-    private property <bool> accepted;
     private property <bool> advancing;
     private property <bool> replaced;
 
@@ -311,90 +281,23 @@ export component AnimationBlendSpace2D inherits Rectangle {
         }
     }
 
-    public pure function valid-point(p: AnimationBlendPoint2D) -> bool {
-        p.clip != "" && Math.is-finite(p.x) && Math.is-finite(p.y)
-            && p.cycle-seconds > 0 && Math.is-finite(p.cycle-seconds)
-    }
-
-    public pure function edge-size(p: AnimationBlendPoint2D, q: AnimationBlendPoint2D) -> float {
-        let dx = q.x - p.x;
-        let dy = q.y - p.y;
-        dx * dx + dy * dy
-    }
-
     public function configure(points: [AnimationBlendPoint2D], triangles: [AnimationBlendTriangle2D]) -> bool {
-        let count = Model.count(points);
-        root.accepted = count >= 3 && !Model.is-empty(triangles);
-        root.staged = [];
-        for point in points {
-            if !root.valid-point(point) { root.accepted = false; }
-        }
-        for face in triangles {
-            let low = Math.min(face.a, Math.min(face.b, face.c));
-            let high = Math.max(face.a, Math.max(face.b, face.c));
-            if root.accepted && low >= 0 && high < count && face.a != face.b && face.a != face.c && face.b != face.c {
-                let middle = face.a + face.b + face.c - low - high;
-                let a = Model.at(points, low, root.missing);
-                let b = Model.at(points, middle, root.missing);
-                let c = Model.at(points, high, root.missing);
-                let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                let span = Math.max(root.edge-size(a, b), Math.max(root.edge-size(b, c), root.edge-size(c, a)));
-                if Math.is-finite(det) && Math.is-finite(span) && Math.abs(det) > span * 0.000000000001 {
-                    Model.append(root.staged, BlendFace { a: a, b: b, c: c, determinant: det });
-                } else { root.accepted = false; }
-            } else { root.accepted = false; }
-        }
-        let next = root.accepted ? root.locate(root.staged, root.axis-x, root.axis-y) : root.invalid;
+        let next = Native.configure-plane(BlendPlane { points: points, triangles: triangles },
+            root.axis-x, root.axis-y, root.invalid);
         if next.valid {
-            root.faces = root.staged;
             root.pose = next;
             root.last-step = root.empty-step;
             root.markers-truncated = false;
             root.replaced = true;
         }
-        root.staged = [];
         next.valid
-    }
-
-    private property <BlendProjection> empty-projection;
-    public pure function project(face: BlendFace, x: float, y: float) -> BlendProjection {
-        Native.project-blend(face, x, y, root.empty-projection)
-    }
-
-    public pure function mix(face: BlendFace, w: BlendProjection, index: int) -> AnimationBlendSample2D {
-        let duration = w.a * face.a.cycle-seconds + w.b * face.b.cycle-seconds + w.c * face.c.cycle-seconds;
-        let dominant = w.a >= w.b && w.a >= w.c ? face.a.clip : w.b >= w.c ? face.b.clip : face.c.clip;
-        AnimationBlendSample2D {
-            valid: duration > 0 && Math.is-finite(duration), triangle: index,
-            x: w.a * face.a.x + w.b * face.b.x + w.c * face.c.x,
-            y: w.a * face.a.y + w.b * face.b.y + w.c * face.c.y,
-            clip-a: face.a.clip, clip-b: face.b.clip, clip-c: face.c.clip,
-            // Projection onto clockwise faces can produce signed zero at a seam.
-            weight-a: Math.abs(w.a), weight-b: Math.abs(w.b), weight-c: Math.abs(w.c), dominant-clip: dominant,
-            phase: 0, cycle-seconds: duration,
-        }
-    }
-
-    public function locate(faces: [BlendFace], x: float, y: float) -> AnimationBlendSample2D {
-        root.distance = -1;
-        root.candidate = root.invalid;
-        for face[index] in faces {
-            if root.distance != 0 {
-                let w = root.project(face, x, y);
-                if Math.is-finite(w.distance) && (root.distance < 0 || w.distance < root.distance) {
-                    root.distance = w.distance;
-                    root.candidate = root.mix(face, w, index);
-                }
-            }
-        }
-        root.candidate
     }
 
     public function advance(x: float, y: float, seconds: float) -> bool {
         let ready = !root.advancing && root.pose.valid && Math.is-finite(x)
             && Math.is-finite(y) && Math.is-finite(seconds);
         let moved = x != root.axis-x || y != root.axis-y;
-        let pose = ready && moved ? root.locate(root.faces, x, y) : root.pose;
+        let pose = ready && moved ? Native.sample-plane(x, y, root.invalid) : root.pose;
         let travel = ready && pose.valid ? seconds / pose.cycle-seconds : 0;
         let valid = ready && pose.valid && Math.is-finite(travel);
         if valid {

@@ -5,6 +5,18 @@ struct Options {
     /// Render at 3840 by 2160 in full screen.
     #[arg(long = "4k")]
     uhd: bool,
+    /// Skip setup and choose a computer. Passive leaves the opposing base idle.
+    #[arg(long,value_parser=["passive","easy","normal","hard"],conflicts_with_all=["watch","resume","replay"])]
+    bot: Option<String>,
+    /// Choose a layout for the skirmish.
+    #[arg(long,value_parser=["ford","forest"],conflicts_with_all=["watch","resume","replay"])]
+    map: Option<String>,
+    /// Start a match with a validated Tiled map. Supports recording and hosting.
+    #[arg(long,conflicts_with_all=["map","watch","resume","replay","edit_map"])]
+    map_file: Option<std::path::PathBuf>,
+    /// Open a Tiled file in the workshop, or start a new draft at this path.
+    #[arg(long,conflicts_with_all=["watch","resume","replay","record","host","seed"])]
+    edit_map: Option<std::path::PathBuf>,
     /// Wait for a single spectator on the loopback interface before starting.
     #[arg(long, conflicts_with = "watch")]
     host: Option<u16>,
@@ -33,13 +45,49 @@ fn main() -> Result<(), String> {
         ironwood_game::resume(options.uhd, &path)
     } else if let Some(port) = options.watch {
         ironwood_game::watch(options.uhd, port)
+    } else if options.host.is_none()
+        && options.record.is_none()
+        && options.seed.is_none()
+        && options.bot.is_none()
+        && options.map.is_none()
+        && options.map_file.is_none()
+        && options.edit_map.is_none()
+    {
+        Ok(ironwood_game::lobby(options.uhd))
     } else {
-        ironwood_game::play(
-            options.uhd,
-            options.host,
-            options.seed,
-            options.record.as_deref(),
-        )
+        use ironwood_game::{Arena, Bot};
+        let arena = if options.map.as_deref() == Some("forest") {
+            Arena::Forest
+        } else {
+            Arena::Ford
+        };
+        let bot = match options.bot.as_deref() {
+            Some("passive") => Bot::Passive,
+            Some("easy") => Bot::Easy,
+            Some("hard") => Bot::Hard,
+            _ => Bot::Normal,
+        };
+        if let Some(path) = options.edit_map {
+            ironwood_game::edit_map(options.uhd, path, arena, bot)
+        } else if let Some(path) = options.map_file {
+            ironwood_game::custom(
+                options.uhd,
+                options.host,
+                options.seed,
+                options.record.as_deref(),
+                &path,
+                bot,
+            )
+        } else {
+            ironwood_game::configured(
+                options.uhd,
+                options.host,
+                options.seed,
+                options.record.as_deref(),
+                arena,
+                bot,
+            )
+        }
     }
     .map_err(|e| e.to_string())?;
     xrack_platform_winit::run(ui)

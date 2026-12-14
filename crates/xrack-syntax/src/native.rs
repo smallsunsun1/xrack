@@ -69,6 +69,121 @@ macro_rules! native_calls {
         Turn "turn" navigation::turn(velocity:Vector3D,angle:f64) -> Vector3D "Turn a planar steering velocity in degrees.";
         Separated "separated" navigation::separated(actor:PlanarCrowdActor,velocity:Vector3D,peer:PlanarCrowdActor,other:Vector3D,seconds:f64,margin:f64) -> bool "Test swept clearance over the prediction interval.";
         Area "area" navigation::area(a:Point3D,b:Point3D,c:Point3D) -> f64 "Oriented double area in the XZ plane.";
+        Maze "generate-maze" maze::generate(options:MazeOptions) -> MazeResult @MazeResult "Generate a reproducible tile maze, dead ends and route.";
+        BakeMesh "bake-mesh" mesh::bake(input:MeshBake) -> MeshStatus @MeshStatus using NavigationMesh "Validate and atomically install a compiled navigation mesh on this component.";
+        MeshObstacles "refresh-mesh" mesh::refresh(input:MeshObstacles) -> MeshStatus @MeshStatus using NavigationMesh "Update obstacle coverage without resending mesh geometry.";
+        LocateMesh "locate-mesh" mesh::locate(point:Point3D,tolerance:f64) -> NavigationLocation3D @NavigationLocation3D using NavigationMesh "Project a point onto the nearest open face.";
+        GroundMesh "ground-mesh" mesh::ground(point:Point3D,tolerance:f64) -> NavigationGroundLocation3D @NavigationGroundLocation3D using NavigationMesh "Resolve a vertical ground sample and its mesh revision.";
+        StepMesh "step-mesh" mesh::step(origin:NavigationGroundLocation3D,displacement:Vector3D) -> bool using NavigationMesh "Validate a horizontal segment on the current mesh.";
+        PlanMesh "plan-mesh" mesh::plan(start:Point3D,goal:Point3D,tolerance:f64,avoiding:StringList,partial:bool) -> NavigationPlan3D @NavigationPlan3D using NavigationMesh "Plan a full or partial route using the retained graph and per-query exclusions.";
+        BeginPlatform "begin-platform" platform::begin(input:PlatformInput) -> bool using PlatformGraph "Install the stop positions for one platform planning ticket.";
+        PlatformPair "platform-pair" platform::next_pair(ticket:i64) -> PlatformCandidate @PlatformCandidate using PlatformGraph "Return the next pair that can reach a physical trial.";
+        PlatformLeg "platform-leg" platform::record(ticket:i64,from:i64,to:i64,ticks:i64,travel:f64,portal:bool) -> i64 using PlatformGraph "Store the fastest leg and return its stable slot.";
+        PlatformPath "platform-path" platform::path(ticket:i64) -> PlatformPath @PlatformPath using PlatformGraph "Resolve the selected leg slots and prepare optional air traversal.";
+        QueueAir "queue-air" platform::queue_air(ticket:i64,from:i64,to:i64) -> bool using PlatformGraph "Defer a possible double jump for the current ticket.";
+        PlatformAir "platform-air" platform::next_air(ticket:i64) -> PlatformAirStep @PlatformAirStep using PlatformGraph "Expand one reachable stop or select an airborne trial.";
+        JumpLift "jump-lift" platform::jump_lift(speed:Length,gravity:Length,seconds:f64) -> Length "Maximum ascent including the discrete first tick.";
+        StateStart "state-start" machine::start(definition:StateDefinition,initial:String) -> StateUpdate @StateUpdate using Machine "Validate and install a hierarchical state graph.";
+        StateCandidates "state-candidates" machine::candidates(event:String,tick:i64) -> StateChoices @StateChoices using Machine "List eligible transitions in declaration order for lazy guard evaluation.";
+        StateEnter "state-enter" machine::enter(index:i64,tick:i64) -> StateUpdate @StateUpdate using Machine "Enter a validated path and retain shared ancestor ages.";
+        StateStop "state-stop" machine::stop(ticket:i64) -> StateUpdate @StateUpdate using Machine "Stop the matching state-machine run.";
+        StateRestore "state-restore" machine::restore(input:StateDefinition,state:StateMachineSnapshot,commit:bool) -> StateUpdate @StateUpdate using Machine "Validate or restore a typed path without replaying effects.";
+        StateEncode "encode-machine" machine::encode(key:String,state:StateMachineSnapshot) -> StringList "Serialize state-machine ticks and path.";
+        StateDecode "decode-machine" machine::decode(key:String,tokens:StringList) -> StateMachineSnapshot @StateMachineSnapshot "Check the version, key and monotonic visit times.";
+        LootRoll "loot-roll" economy::roll(input:LootRequest) -> LootUpdate @LootUpdate "Sample a weighted table and commit the new stream state only on success.";
+        PrepareCraft "prepare-craft" economy::stage(recipe:CraftRecipe,batches:i64) -> CraftDraft @CraftDraft "Scale ingredients and products with checked counts and reserve unique tools.";
+        EncodeLayers "encode-layers" stage::encode(columns:i64,layers:StageLayers) -> String "Serialize layer cells and transforms in row order.";
+        CheckLayers "check-layers" stage::check(size:i64,layers:StageLayers) -> TileStageIssue @TileStageIssue "Validate dimensions, cells and layer IDs.";
+        LayerPaint "paint-layer" stage::paint(size:i64,brush:TileStageLayerBrush,before:TileStageLayer) -> PaintResult @PaintResult "Validate an edit before replacing the affected layer.";
+        RouteInputs "stage-route-inputs" stage::inputs(markers:StageMarkers,opened:StageMarkers) -> TileStageRouteInputs @TileStageRouteInputs "Resolve unopened doors and their switch cells.";
+        TurnNext "advance-turn" policy::turn(input:TurnSchedule) -> TurnNext @TurnNext "Select the next participant, consume effects and saturate the turn budget.";
+        Selection "select-units" policy::selection(request:SelectionRequest) -> SelectionChange @SelectionChange using SelectionIndex "Validate roster identifiers and prune groups while preserving selection order.";
+        ChunkChanges "chunk-changes" policy::chunks(input:ChunkWindow) -> ChunkChanges @ChunkChanges "Find cancellations, evictions and candidates in focus-first ring order.";
+        OrderGoals "order-goals" policy::goals(input:TrafficGoals) -> OrderedGoals @OrderedGoals "Align unique reroute goals to the current traffic order.";
+        EncodeTraffic "encode-traffic" policy::encode_traffic(header:StringList,saved:TrafficCheckpoint) -> StringList "Write an ordered fixed-width traffic checkpoint.";
+        DecodeTraffic "decode-traffic" policy::decode_traffic(tokens:StringList,offset:i64) -> TrafficCheckpoint @TrafficCheckpoint "Decode a bounded traffic section.";
+        ApplyEffects "effects" effects::update(command:EffectCommand) -> EffectUpdate @EffectUpdate using Effects "Advance active effects, preserving pulse and expiration order.";
+        CombineStats "combine-stats" effects::combine(previous:EffectModifier,modifier:EffectModifier,stacks:i64) -> EffectModifier @EffectModifier "Combine additive and multiplicative modifiers.";
+        Mixer "mix-input" input::mix(op:MixerOp,source:GameInputSource) -> MixerOutput @MixerOutput using Mixer "Merge up to 32 input devices, preserving edge transitions.";
+        PadButtons "map-pad-buttons" input::buttons(data:PadBindings,buttons:i64,muted:i64) -> i64 "Fold active gamepad bindings into an action mask.";
+        NormalizeAxis "normalize-axis" input::normalize(axis:Vector3D,dead:f64) -> Vector3D "Apply a radial dead zone and bound vector length.";
+        DirtyUnion "dirty-union" graphics::dirty_union(first:CanvasClip,second:CanvasClip) -> CanvasClip @CanvasClip "Combine signed dirty rectangles without discarding reflected extents.";
+        PixelRegion "pixel-region" graphics::pixel_region(x:f64,y:f64,width:f64,height:f64) -> CanvasImageRegion @CanvasImageRegion "Round the pixel origin and adjust the requested extents.";
+        AlignedRegion "aligned-region" graphics::aligned(area:CanvasClip,width:Length,height:Length) -> CanvasClip @CanvasClip "Align dirty area to raster tiles, including negative viewport origins.";
+        WriteAreas "write-areas" graphics::write_areas(tiles:CanvasClip,reused:CanvasClip,dirty:CanvasClip) -> CanvasPaintAreas @CanvasPaintAreas "Split reused and newly exposed Canvas strips without overlapping writes.";
+        ChartBound "chart-bound" graphics::chart_bound(primary:f64,secondary:f64,fallback:f64,upper:bool) -> f64 "Resolve a bound from two series with finite fallbacks.";
+        ChartFraction "chart-fraction" graphics::fraction(value:f64,minimum:f64,maximum:f64,clamped:bool) -> f64 "Convert a chart coordinate to its domain fraction.";
+        ChartFit "chart-fit" graphics::fit(low:Point3D,high:Point3D) -> f64 "Fit a chart camera to the 3D data box.";
+        CrowdClear "crowd-clear" navigation::clear_map(input:TileSweep,tiles:IntRows,blocking:IntList) -> bool "Sweep a circular footprint over the visible tile range without copying the map.";
+        TileInterval "tile-interval" navigation::interval(start:f64,travel:f64,low:f64,high:f64) -> TileCrowdInterval @TileCrowdInterval "Get the open time interval of an axis sweep.";
+        GroundProbes "ground-probes" navigation::ground_probes(a:Point3D,b:Point3D,origin:Point3D,size:f64) -> GroundProbes @GroundProbes "Plan floor probes at grid seams and regular intervals.";
+        GroundNear "ground-near" navigation::ground_near(a:Point3D,b:Point3D,radius:f64,height:f64) -> bool "Check horizontal and vertical reach independently.";
+        PadAxis "pad-axis" input::movement(stick:Vector3D,buttons:i64,mode:GamepadMovement,dpad:bool,dead:f64) -> Vector3D "Resolve gamepad axis mapping with dead zone and d-pad fallback.";
+        SaveCanvas "save-canvas" canvas::save(state:CanvasState) -> i64 using CanvasStack "Push a detached context state and return its depth.";
+        RestoreCanvas "restore-canvas" canvas::restore() -> CanvasState @CanvasState using CanvasStack "Pop the last context state.";
+        ResetCanvas "reset-canvas" canvas::reset(state:CanvasState) -> CanvasState @CanvasState using CanvasStack "Clear saved state and return the default context.";
+        ComposeDrawing "compose-drawing" canvas::compose(command:DrawState,state:DrawState) -> DrawState @DrawState "Compose a draw transform, opacity, clips and blend override.";
+        BindSkeleton "bind-skeleton" skeleton::bind(bones:BonesInput,root:String) -> SkeletonBind @SkeletonBind "Compute parent order, inverse bind transforms and overlay masks.";
+        SampleBones "sample-bones" skeleton::sample(input:KeyTable,order:IntList,phase:f64) -> BoneSamples @BoneSamples "Sample a validated track for every bone.";
+        SolveBones "solve-bones" skeleton::solve(input:PoseInput) -> PoseOutput @PoseOutput "Compose the pose with overlays and ordered absolute rotation corrections.";
+        DecodeLevel "decode-level" level::decode(text:String,capacity:i64,required:bool) -> TileLevelDocument @TileLevelDocument "Read a rectangular tile grid and validate endpoints and connectivity.";
+        EncodeLevel "encode-level" level::encode(level:TileLevel,capacity:i64,required:bool) -> String "Encode a validated grid using the canonical tile spellings.";
+        DecodeStage "decode-stage" stage::decode_stage(text:String,settings:StageSettings) -> TileStageDocument @TileStageDocument "Validate map, marker and layer sections with source lines.";
+        EncodeStage "encode-stage" stage::encode_stage(stage:TileStage,settings:StageSettings) -> String "Validate and encode map and marker sections.";
+        ValidateMarkers "validate-markers" stage::validate_markers(stage:TileStage,limit:i64) -> TileStageIssue @TileStageIssue "Validate marker references before publishing a staged edit.";
+        StageToken "stage-token" stage::token(value:String) -> bool "Check a marker token without splitting it.";
+        StagePortals "stage-portals" stage::portals(stage:TileStage,limit:i64) -> IntList "Index doors, portal sources and destinations for path queries.";
+        StageStatus "stage-status" stage::route_status(stage:TileStage,limit:i64) -> i64 "Check reachability using the shared tile path solver.";
+        StageKind "stage-kind" stage::marker_kind(name:String) -> TileMarkerKind @TileMarkerKind "Decode a marker keyword.";
+        StageSpelling "stage-spelling" stage::marker_spelling(kind:TileMarkerKind) -> String "Encode a marker keyword.";
+        MarkerIssue "marker-issue" stage::marker_issue(level:TileLevel,marker:TileStageMarker) -> TileStageIssue @TileStageIssue "Check one marker on the given grid.";
+        PortalDestination "portal-destination" stage::destination(markers:StageMarkers,source:TileStageMarker) -> TileStageMarker @TileStageMarker "Look up a portal destination by id.";
+        PortalAt "portal-at" stage::portal_at(stage:TileStage,cell:i64) -> TileStagePortal @TileStagePortal "Find the first valid portal at a cell.";
+        ProjectDoors "project-doors" stage::project(stage:TileStage,opened:StageMarkers) -> TileStage @TileStage "Project closed doors onto a detached collision grid.";
+        EncodeTurns "encode-turns" policy::encode_turns(state:TurnSaveState) -> StringList "Serialize the turn roster and active budget in authored order.";
+        DecodeTurns "decode-turns" policy::decode_turns(tokens:StringList) -> TurnSaveState @TurnSaveState "Check turn and effect identities and reject truncated or trailing fields.";
+        MotorStep "motor-step" character::step(config:MotorConfig,tiles:IntRows,state:MotorState,input:MotorInput) -> MotorFrame @MotorFrame "Advance a platform character and collect its contact events.";
+        MotorTrial "motor-trial" character::trial(config:MotorConfig,tiles:IntRows,input:TrialInput) -> TrialResult @TrialResult "Predict a complete walk, drop, climb, jump or double jump with the same character integrator.";
+        MotorDrop "motor-drop" character::drop_through(config:MotorConfig,tiles:IntRows,state:MotorState) -> MotorState @MotorState "Pass through the current one-way surface.";
+        MotorRelease "motor-release" character::release(state:MotorState,factor:f64) -> MotorState @MotorState "Shorten an open or buffered jump.";
+        MotorControls "motor-controls" character::controls(input:TrialInput,position:Point2D,speed:Length,climb_speed:Length,tick:i64) -> PlatformInput2D @PlatformInput2D "Compute the same steering inputs during planning and playback.";
+        GraphCandidates "animation-choices" blend::choices(input:GraphEdges) -> GraphOptions @GraphOptions "Filter transitions in declaration order before evaluating playable callbacks.";
+        GraphWins "animation-prefers" blend::prefers(candidate:GraphChoice,previous:GraphChoice) -> bool "Compare edge priority and prefer an exact source over a wildcard.";
+        LineSetup "configure-line" blend::line(input:BlendLine) -> bool using Line "Commit a strictly increasing animation threshold table.";
+        LineSample "sample-line" blend::interval(axis:f64) -> AnimationBlendInterval1D @AnimationBlendInterval1D using Line "Find the clip interval by binary search.";
+        LinePose "line-pose" blend::pose(input:AnimationBlendInterval1D,phase:f64) -> AnimationBlendSample1D @AnimationBlendSample1D "Interpolate a clip duration and wrap the cycle phase.";
+        PlaneSetup "configure-plane" blend::plane(input:BlendPlane,x:f64,y:f64) -> AnimationBlendSample2D @AnimationBlendSample2D using Plane "Validate blend triangles before replacing the active set.";
+        PlaneSample "sample-plane" blend::locate(x:f64,y:f64) -> AnimationBlendSample2D @AnimationBlendSample2D using Plane "Find the best animation triangle with stable seam ordering.";
+        CastGate "cast-gate" gameplay::check(enabled:bool,remaining:i64,charges:i64,energy:i64,cost:i64) -> CastGate @CastGate "Check ability gates before consulting the game target callback.";
+        RoomPrepare "prepare-room" rooms::prepare(input:RoomSwitch) -> RoomWrite @RoomWrite "Stage a detached room and its departure save for the host to accept.";
+        RoomEncode "save-rooms" rooms::encode(world:String,archive:GameRoomArchive) -> StringList "Serialize room snapshots with a world identifier.";
+        RoomDecode "read-rooms" rooms::decode(world:String,tokens:StringList,known:RoomList) -> GameRoomArchive @GameRoomArchive "Read the room archive without publishing a partial restore.";
+        RouteController "route-controller" input::route(input:PadRoute) -> PadUpdate @PadUpdate using PlayerRouter "Assign devices and suppress held buttons until released.";
+        ButtonIntersection "held-intersection" input::intersection(a:i64,b:i64) -> i64 "Keep common gamepad buttons.";
+        TurnPlan "turn-plan" tactics::plan(map:TurnMap,tiles:IntRows,costs:IntRows) -> GridTurnPlan @GridTurnPlan "Plan a weighted move and truncate it to this turn's budget.";
+        BoardRules "different-board" tactics::different(a:GridTurnStage,b:GridTurnStage) -> bool "Determine whether a staged edit changes tactical rules.";
+        BoardRestore "read-board" tactics::read(tokens:StringList,stage:GridTurnStage) -> SavedBoard @SavedBoard "Validate legacy and current tactical snapshots.";
+        CanStep "can-step" tactics::can_step(actor:String,active:String,winner:String,vacant:bool,points:i64,cost:i64) -> bool "Validate a turn step before the movement callback.";
+        EmitParticles "emit-particles" particles::apply(input:ParticleCommand) -> ParticleChange @ParticleChange using Emitter "Advance retained particles and return only birth and expiry deltas.";
+        ResetParticles "reset-particles" particles::reset() -> bool using Emitter "Reset the emission clock and serial sequence.";
+        ValidParticles "valid-particles" particles::valid(at:Point2D,style:ParticleStyle2D) -> bool "Check particle style and source coordinates.";
+        ParticleSample "particle-noise" particles::sample(seed:i64,index:i64,channel:i64) -> f64 "Deterministic particle variation.";
+        ParticleBirth "particle-birth" particles::birth(at:Point2D,style:ParticleStyle2D,born:f64,index:i64,seed:i64) -> ParticleBirth2D @ParticleBirth2D "Create one seeded particle.";
+        FlightContact "relative-contact" motion::contact(start:Vector3D,finish:Vector3D,radius:f64) -> f64 "Find relative sphere contact over one movement segment.";
+        FlightSweep "flight-segment" motion::segment(current:GameProjectile,target:Point3D,seconds:f64) -> FlightSegment @FlightSegment "Prepare one swept segment for a host collision query.";
+        FlightResolve "flight-result" motion::resolve(current:GameProjectile,segment:FlightSegment,obstacle:f64) -> FlightUpdate @FlightUpdate "Clip movement at the first blocking surface.";
+        FlightArc "arc-motion" motion::arc(velocity:Vector3D,gravity:Vector3D,seconds:f64) -> FlightArc @FlightArc "Integrate a fixed acceleration for a bounded time step.";
+        Travel "travel-toward" motion::travel(start:Point3D,goal:Point3D,speed:f64,seconds:f64,planar:bool) -> Travel3D @Travel3D "Move to a waypoint without overshooting it.";
+        LiftPosition "lift-position" character::lift_position(start:Point2D,goal:Point2D,tick:i64,ticks:i64) -> Point2D "Sample the lift surface at a tick.";
+        LiftFrame "lift-frame" character::lift_frame(trip:PlatformLiftTrip2D,goal:Point2D,position:Point2D,tick:i64,speed:Length,seconds:f64) -> PlatformLiftFrame2D @PlatformLiftFrame2D "Sample the lift and passenger controls together.";
+        LiftTrial "lift-trial" character::lift(config:MotorConfig,tiles:IntRows,input:LiftTrial) -> LiftOutcome @LiftOutcome "Simulate boarding, riding and leaving a lift.";
+        SpatialMouth "spatial-mouth" portal::mouth(input:PortalMouth2D,margin:Length) -> PortalMouth3D @PortalMouth3D "Convert a planar opening into world coordinates.";
+        ArmGate "arm-gate" portal::arm(settings:PortalSettings,tick:i64,position:Point3D) -> bool using Tracker "Start observing an enabled opening.";
+        SampleGate "sample-gate" portal::sample(settings:PortalSettings,tick:i64,position:Point3D) -> PortalPassage3D @PortalPassage3D using Tracker "Detect crossings between consecutive steps.";
+        PortalStart "portal-start" portal::direction(input:PortalStart) -> f64 "Validate portal traversal and choose the initial direction.";
+        PortalProgress "portal-progress" portal::progress(input:PortalProgress) -> PlatformPortalState2D @PlatformPortalState2D "Advance a portal traversal and check the landing deadline.";
+        PortalTrial "portal-trial" portal::trial(config:MotorConfig,tiles:IntRows,input:PortalTrial) -> i64 "Predict the traversal with the player motor and portal tracker.";
+        TeleportClear "teleport-clear" character::clear(config:MotorConfig,tiles:IntRows,input:TeleportPlan) -> bool "Validate both endpoints and the swept exit path.";
         OnFace "on-face" navigation::on_face(face:MeshFace3D,point:Point3D) -> Point3D "Closest point on a walkable mesh triangle.";
         Intersects "intersects" navigation::intersects(face:MeshFace3D,obstacle:MeshObstacleBox3D) -> bool "Test a triangle against an obstacle box.";
         Pull "pull" navigation::pull(corridor:MeshCorridor) -> MeshPath @MeshPath "Smooth an ordered portal corridor while following the mesh surface.";
@@ -139,7 +254,7 @@ macro_rules! define_types {
 define_types! { i64=>Int "int", f64=>Float "float", bool=>Bool "bool", String=>String "string",
     Length=>Length "length", Point2D=>Point2D "point2d", Point3D=>Point3D "point3d",
     Vector2D=>Vector2D "vector2d", Vector3D=>Vector3D "vector3d", Quaternion3D=>Quaternion3D "quaternion3d",
-    Color=>Color "color", IntList=>IntList "[int]", StringList=>StringList "[string]"
+    Color=>Color "color", IntList=>IntList "[int]", IntRows=>IntList "[int]", StringList=>StringList "[string]"
 }
 macro_rules! operation_name {
     ($name:literal) => {
@@ -169,7 +284,7 @@ macro_rules! catalog {
                 mutates:!stringify!($($service)?).is_empty(),
                 module:stringify!($module), function:stringify!($method),
                 layouts:&[$(layout!($ty),)* $(stringify!($out),)?],
-                template:if result!($ret).is_some(){None}else{Some([$(stringify!($arg)),*].len())},
+                template:if result!($ret).is_some(){None}else{Some((&[$(stringify!($arg)),*] as &[&str]).len())},
                 result:result!($ret),
                 declaration: Function {
                     namespace:"Native",member:$name,

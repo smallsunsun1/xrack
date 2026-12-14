@@ -56,18 +56,26 @@ pub fn find_navigation_path(
         return vec![start as i64].into();
     }
     let graph = navigation_graph(&nodes, links);
-    let (costs, from) = visit_routes(&graph, start, Some(goal));
+    let (costs, from) = visit_routes(graph.len(), start, Some(goal), |i| graph[i].iter().copied());
+    path_to(&costs, &from, start, goal)
+        .into_iter()
+        .map(|id| id as i64)
+        .collect::<Vec<_>>()
+        .into()
+}
+
+pub(crate) fn path_to(costs: &[f64], from: &[usize], start: usize, goal: usize) -> Vec<usize> {
     if !costs[goal].is_finite() {
-        return VecModel::default();
+        return Vec::new();
     }
-    let mut path = vec![goal as i64];
+    let mut path = vec![goal];
     let mut cursor = goal;
     while cursor != start {
         cursor = from[cursor];
-        path.push(cursor as i64);
+        path.push(cursor);
     }
     path.reverse();
-    path.into()
+    path
 }
 
 /// Select the nearest point reachable from the start through authored links.
@@ -87,7 +95,7 @@ pub fn nearest_reachable_navigation_point(
         return -1;
     };
     let graph = navigation_graph(&nodes, links);
-    let (costs, _) = visit_routes(&graph, start, None);
+    let (costs, _) = visit_routes(graph.len(), start, None, |i| graph[i].iter().copied());
     nodes
         .into_iter()
         .zip(costs)
@@ -147,17 +155,20 @@ fn navigation_graph(
     graph
 }
 
-fn visit_routes(
-    graph: &[Vec<(usize, f64)>],
+// Row iteration lets a baked mesh filter obstacles and add query endpoints
+// while using exactly the same shortest-path and tie-breaking policy.
+pub(crate) fn visit_routes<I: IntoIterator<Item = (usize, f64)>>(
+    count: usize,
     start: usize,
     goal: Option<usize>,
+    outgoing: impl Fn(usize) -> I,
 ) -> (Vec<f64>, Vec<usize>) {
     let mut pending = BinaryHeap::from([Visit {
         node: start,
         cost: 0.0,
     }]);
-    let mut best = vec![f64::INFINITY; graph.len()];
-    let mut from = vec![start; graph.len()];
+    let mut best = vec![f64::INFINITY; count];
+    let mut from = vec![start; count];
     best[start] = 0.0;
     while let Some(Visit { node, cost }) = pending.pop() {
         if cost > best[node] {
@@ -166,7 +177,7 @@ fn visit_routes(
         if Some(node) == goal {
             break;
         }
-        for &(next, weight) in &graph[node] {
+        for (next, weight) in outgoing(node) {
             let cost = cost + weight;
             if cost < best[next] {
                 from[next] = node;

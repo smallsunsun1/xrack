@@ -453,3 +453,502 @@ fn transition_stops_at_signal_boundaries_and_preserves_partial_cover_on_cancel()
     t.ticket = i64::MAX;
     assert_eq!(start(t.clone(), "other".into(), 1., 0., 2.), t);
 }
+
+#[test]
+fn mesh_rejects_bad_replacements_keeps_the_old_graph_and_invalidates_stale_ground() {
+    use super::mesh::NavigationMesh;
+    let points = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)].map(|(x, z)| NavigationPoint3D {
+        position: Point3D::new(x, 0., z),
+    });
+    let input = MeshBake::new(
+        points.to_vec(),
+        vec![
+            NavigationTriangle3D {
+                a: 0,
+                b: 1,
+                c: 2,
+                enabled: true,
+            },
+            NavigationTriangle3D {
+                a: 2,
+                b: 1,
+                c: 3,
+                enabled: true,
+            },
+        ],
+    );
+    let mut mesh = NavigationMesh::default();
+    let mut other = NavigationMesh::default();
+    assert!(mesh.bake(input.clone()).ok);
+    assert!(other.bake(input.clone()).ok);
+    let p = Point3D::new(0.25, 0., 0.25);
+    let motion = Vector3D::new(0.5, 0., 0.5);
+    let origin = mesh.ground_location(p, 0.);
+    assert!(origin.valid);
+    assert_eq!(mesh.ground_location(Point3D::new(0.5, 0., 0.5), 0.).face, 0);
+    let mut broken = input.clone();
+    broken.triangles[0].a = i64::MAX;
+    let failed = mesh.bake(broken);
+    assert!(!failed.ok);
+    assert_eq!(failed.issue, NavigationMeshIssue::InvalidTriangle);
+    assert_eq!(failed.revision, origin.revision);
+    assert!(mesh.allows_ground_step(&origin, motion));
+    let mut mask = input.obstacles.clone();
+    mask.obstacles.push(NavigationMeshObstacle3D {
+        center: p,
+        size: Vector3D::new(0.1, 0.1, 0.1),
+        enabled: true,
+    });
+    let changed = mesh.refresh_obstacles(mask.clone());
+    assert_eq!(changed.blocked_face_count, 1);
+    assert_ne!(changed.revision, origin.revision);
+    mask.obstacles[0].center.x += 0.02;
+    assert_eq!(
+        mesh.refresh_obstacles(mask.clone()).revision,
+        changed.revision
+    );
+    mask.padding = f64::NAN;
+    assert!(!mesh.refresh_obstacles(mask).ok);
+    assert!(!mesh.ground_location(p, 0.).valid);
+    assert!(other.ground_location(p, 0.).valid);
+    assert!(mesh.refresh_obstacles(input.obstacles).ok);
+    assert!(!mesh.allows_ground_step(&origin, motion));
+    assert!(mesh.allows_ground_step(&mesh.ground_location(p, 0.), motion));
+}
+
+#[test]
+fn platform_tickets_reject_stale_trials_and_keep_the_fastest_leg_slot() {
+    use super::platform::{PlatformGraph, begin, path, record};
+    let mut graph = PlatformGraph::default();
+    let mut input = PlatformInput {
+        start: 0,
+        goal: 1,
+        ticket: 1,
+        points: vec![NavigationPoint3D::default(); 2],
+        ..Default::default()
+    };
+    assert!(begin(&mut graph, input.clone()));
+    assert_eq!(record(&mut graph, 1, 0, 1, 5, 1., false), 0);
+    assert_eq!(record(&mut graph, 1, 0, 1, 4, 1., false), 0);
+    assert_eq!(record(&mut graph, 1, 0, 1, 7, 1., false), -1);
+    assert_eq!(path(&mut graph, 1).slots, [0]);
+    input.ticket = 2;
+    assert!(begin(&mut graph, input));
+    assert_eq!(record(&mut graph, 1, 0, 1, 3, 1., false), -1);
+    assert!(!path(&mut graph, 2).found);
+}
+
+#[test]
+fn shared_actions_release_only_when_the_last_device_disconnects() {
+    let mut mixer = super::input::Mixer::default();
+    for name in ["keyboard", "pad"] {
+        let mut source = GameInputSource {
+            id: name.into(),
+            ..Default::default()
+        };
+        source.input.held = 2;
+        source.input.pressed = 2;
+        source.input.movement = Vector3D::new(1., 0., 0.);
+        assert!(mixer.submit(source));
+        assert_eq!(
+            mixer.consume().pressed,
+            if name == "keyboard" { 2 } else { 0 }
+        );
+    }
+    assert!(mixer.disconnect("keyboard", false));
+    let frame = mixer.consume();
+    assert_eq!((frame.held, frame.released), (2, 0));
+    assert!(mixer.disconnect("pad", false));
+    assert_eq!(mixer.consume().released, 2);
+    assert_eq!(mixer.consume().released, 0);
+}
+
+#[test]
+fn effect_events_follow_insertion_order_even_when_two_rows_expire_together() {
+    use super::effects::{Effects, update};
+    use EffectEventKind::{Expired, Pulse};
+    let mut effects = Effects::default();
+    for id in ["b", "a"] {
+        let spec = EffectSpec {
+            id: id.into(),
+            duration: 1,
+            interval: 1,
+            max_stacks: 1,
+            ..Default::default()
+        };
+        let result = update(
+            &mut effects,
+            EffectCommand {
+                op: EffectOp::Apply,
+                id: id.into(),
+                matches: 1,
+                spec,
+            },
+        );
+        assert_eq!(result.outcome, EffectApply::Applied);
+    }
+    let tick = update(
+        &mut effects,
+        EffectCommand {
+            op: EffectOp::Tick,
+            ..Default::default()
+        },
+    );
+    let events = tick
+        .events
+        .iter()
+        .map(|e| (e.id.as_str(), e.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        [("b", Pulse), ("b", Expired), ("a", Pulse), ("a", Expired)]
+    );
+    assert_eq!(tick.removed, [1, 0]);
+    assert!(effects.active().is_empty());
+}
+
+#[test]
+fn stage_documents_preserve_source_lines_and_do_not_publish_half_a_map() {
+    use super::stage::{decode_stage, encode_stage};
+    let settings = StageSettings {
+        cells: 32,
+        markers: 4,
+        require_route: true,
+    };
+    let text = "S . G\r\n[markers]\r\n// note\r\nspawn hero 1 0";
+    let doc = decode_stage(text.into(), settings.clone());
+    assert_eq!(doc.issue, TileStageIssue::Valid);
+    assert_eq!(
+        encode_stage(doc.stage, settings.clone()),
+        "S . G\n[markers]\nspawn hero 1 0"
+    );
+    let invalid = decode_stage(format!("{text}\r\nwaypoint hero 2 0"), settings);
+    assert_eq!(
+        (invalid.issue, invalid.line),
+        (TileStageIssue::DuplicateId, 5)
+    );
+    assert!(invalid.stage.level.cells.is_empty());
+    assert!(invalid.stage.markers.is_empty());
+}
+
+#[test]
+fn canvas_contexts_are_independent_and_draw_clips_keep_their_order() {
+    use super::canvas::{CanvasStack, compose, reset, restore, save};
+    let mut stack = CanvasStack::default();
+    let state = CanvasState {
+        opacity: 0.6,
+        clip_paths: vec!["path".into()],
+        ..Default::default()
+    };
+    assert_eq!(save(&mut stack, state.clone()), 1);
+    assert_eq!(save(&mut stack, CanvasState::default()), 2);
+    assert_eq!(restore(&mut CanvasStack::default()), CanvasState::default());
+    assert_eq!(restore(&mut stack), CanvasState::default());
+    assert_eq!(restore(&mut stack), state);
+    save(&mut stack, state.clone());
+    reset(&mut stack, CanvasState::default());
+    assert_eq!(restore(&mut stack), CanvasState::default());
+    let out = compose(
+        DrawState {
+            paths: vec!["local".into()],
+            opacity: 0.5,
+            blend: CanvasBlend::Inherit,
+            ..Default::default()
+        },
+        DrawState {
+            paths: state.clip_paths,
+            opacity: state.opacity,
+            blend: CanvasBlend::Screen,
+            ..Default::default()
+        },
+    );
+    assert_eq!(out.paths, ["path", "local"]);
+    assert_eq!(out.opacity, 0.3);
+    assert_eq!(out.blend, CanvasBlend::Screen);
+}
+
+#[test]
+fn skeleton_solves_parents_first_and_rejects_a_forged_schedule() {
+    use super::skeleton::{bind, sample, solve};
+    let rig = bind(
+        BonesInput {
+            bones: vec![
+                Bone2D {
+                    name: "child".into(),
+                    parent: 1,
+                    anchor: Point2D::new(Length(2.), Length(0.)),
+                    angle: 0.,
+                },
+                Bone2D {
+                    name: "root".into(),
+                    parent: -1,
+                    ..Default::default()
+                },
+            ],
+        },
+        "child".into(),
+    );
+    assert_eq!(rig.order, [1, 0]);
+    let motion = sample(
+        KeyTable {
+            keys: vec![
+                BoneKey2D {
+                    bone: 1,
+                    phase: 0.,
+                    angle: 350.,
+                    ..Default::default()
+                },
+                BoneKey2D {
+                    bone: 1,
+                    phase: 1.,
+                    angle: 10.,
+                    ..Default::default()
+                },
+            ],
+        },
+        rig.order.clone(),
+        0.5,
+    );
+    assert_eq!(motion.keys[1].angle, 360.);
+    let mut input = PoseInput {
+        bind: rig,
+        motion,
+        rotations: vec![
+            JointRotation2D {
+                bone: "root".into(),
+                angle: 90.,
+                weight: 1.,
+            },
+            JointRotation2D {
+                bone: "root".into(),
+                angle: 0.,
+                weight: 0.5,
+            },
+        ],
+        ..Default::default()
+    };
+    let out = solve(input.clone());
+    assert_eq!(out.joints.len(), 2);
+    let child = out.joints[0].position;
+    assert!((child.x.0 - 2_f64.sqrt()).abs() < 1e-9 && (child.y.0 - 2_f64.sqrt()).abs() < 1e-9);
+    input.bind.order.reverse();
+    assert!(solve(input).joints.is_empty());
+}
+
+#[test]
+fn overflowing_loot_does_not_publish_rewards_or_advance_the_stream() {
+    let request = LootRequest {
+        entries: vec![LootEntry {
+            weight: 1,
+            outcome: LootOutcome::Item("ore".into(), i64::MAX, i64::MAX),
+        }],
+        mode: LootDrawMode::WithReplacement,
+        draws: 2,
+        state: 47,
+    };
+    let rejected = super::economy::roll(request);
+    assert_eq!(rejected.state, 47);
+    assert_eq!(rejected.roll.result, LootResult::Overflow);
+    assert!(rejected.roll.rewards.is_empty());
+}
+
+#[test]
+fn turn_archive_checks_lengths_duplicates_and_the_active_seat_before_publishing() {
+    use super::policy::{decode_turns, encode_turns};
+    let saved = "game-turns-1 3 hero 6 4 1 hero -1 4 4 2 haste 3 1 slow -1 2"
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let recovered = decode_turns(saved.clone());
+    assert!(recovered.valid);
+    assert_eq!(encode_turns(recovered), saved);
+    for n in 0..saved.len() {
+        assert!(!decode_turns(saved[..n].to_vec()).valid);
+    }
+    for (i, token) in [
+        (4, "7"),
+        (5, "9223372036854775807"),
+        (9, "3"),
+        (10, "9223372036854775807"),
+        (14, "haste"),
+    ] {
+        let mut broken = saved.clone();
+        broken[i] = token.into();
+        let rejected = decode_turns(broken);
+        assert!(!rejected.valid && rejected.participants.is_empty());
+    }
+    let mut trailing = saved;
+    trailing.push("!".into());
+    assert!(!decode_turns(trailing).valid);
+}
+
+#[test]
+fn motor_prediction_returns_the_actual_first_arrival() {
+    use super::character::{controls, trial};
+    let c = MotorConfig {
+        map_columns: 8,
+        body_height: Length(16.),
+        body_width: Length(12.),
+        speed: Length(120.),
+        ..MotorConfig::standard()
+    };
+    let mut cells = vec![0; 16];
+    cells.extend([1; 8]);
+    let m = c.motor(crate::TileCells::Slice(&cells));
+    let start = Point2D::new(Length(64.), Length(56.));
+    let goal = Point2D::new(Length(112.), Length(56.));
+    let input = TrialInput {
+        start,
+        goal,
+        second: -1,
+        seconds: 1. / 60.,
+        ticks: 80,
+        ..Default::default()
+    };
+    let result = trial(c.clone(), cells.clone().into(), input.clone());
+    assert_eq!(result.arrival, 24);
+    let mut s = MotorState::at(start);
+    for tick in 0..result.arrival {
+        assert_ne!(s.position, goal);
+        let cmd = controls(input.clone(), s.position, c.speed, c.climb_speed, tick);
+        s = m
+            .advance(
+                s,
+                MotorInput {
+                    seconds: input.seconds,
+                    horizontal: cmd.horizontal,
+                    ..Default::default()
+                },
+            )
+            .state;
+    }
+    assert_eq!(s.position, goal);
+    assert!(m.grounded(&s));
+}
+#[test]
+fn blend_keeps_the_previous_thresholds_after_a_failed_reconfiguration() {
+    use super::blend::{Line, interval, line};
+    let mut table = Line::default();
+    let key = |threshold| AnimationBlendPoint1D {
+        threshold,
+        clip: "clip".into(),
+        cycle_seconds: 1.,
+    };
+    assert!(line(
+        &mut table,
+        BlendLine {
+            points: vec![key(-1.), key(1.)]
+        }
+    ));
+    assert!(!line(
+        &mut table,
+        BlendLine {
+            points: vec![key(2.), key(2.)]
+        }
+    ));
+    assert_eq!(interval(&mut table, 0.).weight, 0.5);
+    assert_eq!(interval(&mut table, 1.).weight, 0.);
+}
+
+#[test]
+fn repeated_or_skipped_portal_ticks_never_replay_a_transfer() {
+    use super::portal::{Tracker, arm, sample};
+    let mut tracker = Tracker::default();
+    let before = Point3D::new(1., 0., 0.);
+    let after = Point3D::new(-1., 0., 0.);
+    let mouth = |x| PortalMouth3D {
+        center: Point3D::new(x, 0., 0.),
+        width: 2.,
+        height: 2.,
+        orientation: crate::Quaternion3D::IDENTITY,
+    };
+    let g = PortalSettings {
+        enabled: true,
+        entrance: mouth(0.),
+        exit: mouth(10.),
+        ..Default::default()
+    };
+    assert!(arm(&mut tracker, g.clone(), 3, before));
+    assert_eq!(
+        sample(&mut tracker, g.clone(), 3, after).transit,
+        PortalTransit::NoCrossing
+    );
+    let pass = sample(&mut tracker, g.clone(), 4, after);
+    assert_eq!(pass.transit, PortalTransit::Forward);
+    assert!((pass.destination.x - 11.).abs() < 1e-9);
+    assert_eq!(
+        sample(&mut tracker, g.clone(), 4, before).transit,
+        PortalTransit::NoCrossing
+    );
+    assert!(arm(&mut tracker, g.clone(), 6, before));
+    assert_eq!(
+        sample(&mut tracker, g, 8, after).transit,
+        PortalTransit::NoCrossing
+    );
+}
+#[test]
+fn room_candidates_are_detached_and_bound_to_the_saved_world() {
+    use super::rooms::{decode, encode, prepare};
+    let section = GameSaveSection {
+        id: "hall".into(),
+        tokens: vec!["before".into()],
+    };
+    let archive = GameRoomArchive {
+        valid: true,
+        room: "hall".into(),
+        entrance: "entry".into(),
+        rooms: vec![section.clone()],
+    };
+    let rooms = RoomList {
+        rooms: vec![GameRoom {
+            id: "hall".into(),
+            ..Default::default()
+        }],
+    };
+    let saved = encode("story".into(), archive.clone());
+    assert_eq!(
+        decode("story".into(), saved.clone(), rooms.clone()),
+        archive
+    );
+    assert!(!decode("another".into(), saved, rooms).valid);
+    let mut next = prepare(RoomSwitch {
+        target: "hall".into(),
+        incoming: archive,
+        ..Default::default()
+    });
+    next.entry.tokens.clear();
+    assert_eq!(next.rooms, [section]);
+}
+#[test]
+fn player_reassignment_mutes_held_keys_and_releases_before_connecting() {
+    use super::input::{PlayerRouter, route};
+    let mut r = PlayerRouter::default();
+    let sample = |buttons| PadRoute {
+        op: PadRouteOp::Submit,
+        limit: 2,
+        join: 256,
+        snapshot: GamepadSnapshot {
+            connected: true,
+            device: 7,
+            buttons,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(route(&mut r, sample(0)).accepted);
+    assert_eq!(route(&mut r, sample(256)).deliver, 1);
+    let swap = route(
+        &mut r,
+        PadRoute {
+            op: PadRouteOp::Assign,
+            device: 7,
+            player: 2,
+            limit: 2,
+            ..Default::default()
+        },
+    );
+    assert_eq!((swap.disconnect, swap.deliver), (1, 2));
+    assert_eq!(route(&mut r, sample(257)).output.buttons, 1);
+    assert_eq!(route(&mut r, sample(0)).output.buttons, 0);
+    assert_eq!(route(&mut r, sample(256)).output.buttons, 256);
+}

@@ -1,0 +1,15 @@
+[package]
+name = "xrack-ecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Safe sparse-set entities, queries and simulation schedules for XRack"
+
+[features]
+default = ["derive"]
+derive = ["dep:xrack-macros"]
+
+[dependencies]
+xrack-macros = { workspace = true, optional = true }

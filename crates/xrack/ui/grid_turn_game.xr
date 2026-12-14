@@ -9,6 +9,17 @@ import { GridTurnGoal, GridTurnPlan, GridTurnPlanKind, GridTurnPlanner } from "g
 import { GridTurnStage, GridTurnStageCodec, GridTurnStageIssue } from "grid_turn_stage.xr";
 import { GridContactMemory, GridSightContact, GridSightEntity, TileExploration2D, TileSightSource2D } from "tile_exploration.xr";
 
+struct SavedBoard {
+    valid: bool,
+    pilot: int,
+    scout: int,
+    winner: string,
+    fog: bool,
+    view: bool,
+    last: int,
+    open: bool,
+}
+
 export component GridTurnGame inherits Window {
     title: "XRack · Turn Grid"; width: 794px; height: 449px; background: #132029;
 
@@ -60,7 +71,6 @@ export component GridTurnGame inherits Window {
     private property <string> stage-text;
     private property <string> live-stage-text;
     private property <string> live-scenario-id;
-    private property <bool> stage-rules-changed;
     private property <bool> stage-edit-pending;
     private property <bool> attempted-stage: false;
     private property <bool> stage-ready <- root.scenario-id != "";
@@ -260,17 +270,7 @@ export component GridTurnGame inherits Window {
     }
 
     public function changes-rules(decoded: GridTurnStage) -> bool {
-        let current = root.stage;
-        root.stage-rules-changed = decoded.pilot != current.pilot || decoded.scout != current.scout
-            || decoded.signal != current.signal || decoded.gate != current.gate
-            || decoded.switch-cell != current.switch-cell;
-        for tile[cell] in decoded.tiles {
-            if !root.stage-rules-changed {
-                root.stage-rules-changed = tile != Model.at(current.tiles, cell, -1)
-                    || Model.at(decoded.costs, cell, -1) != Model.at(current.costs, cell, -1);
-            }
-        }
-        root.stage-rules-changed
+        Native.different-board(root.stage, decoded)
     }
 
     public function reload-stage(contents: string) -> bool {
@@ -361,9 +361,9 @@ export component GridTurnGame inherits Window {
     }
 
     public pure function can-step(id: string, target: int) -> bool {
-        root.winner == "" && root.active-id == id && root.walkable(target)
-            && target != (id == "Pilot" ? root.scout : root.pilot)
-            && root.points >= Model.at(root.costs, target, 1)
+        Native.can-step(id, root.active-id, root.winner,
+            root.walkable(target) && target != (id == "Pilot" ? root.scout : root.pilot),
+            root.points, Model.at(root.costs, target, 1))
     }
 
     public function commit-step(from: int, to: int) {
@@ -456,6 +456,8 @@ export component GridTurnGame inherits Window {
         cell == layout.gate ? gate-open : Model.at(layout.tiles, cell, 1) == 0
     }
 
+    private property <SavedBoard> empty-board;
+
     public function apply-save(tokens: [string]) -> bool {
         let bundle = save-codec.decode(tokens);
         let board = save-codec.section(bundle, "board");
@@ -466,25 +468,14 @@ export component GridTurnGame inherits Window {
         let id = legacy-scenario ? root.initial-stage-id : Model.at(scenario.tokens, 0, "");
         let stage-text = legacy-scenario ? root.initial-stage : Model.at(scenario.tokens, 1, "");
         let layout = stage-codec.decode(stage-text);
-        let pilot = Strings.to-int(Model.at(board.tokens, 1, ""), -1);
-        let scout = Strings.to-int(Model.at(board.tokens, 2, ""), -1);
-        let winner = Model.at(board.tokens, 3, "");
-        let fog = Model.at(board.tokens, 4, "");
-        let view = Model.at(board.tokens, 5, "");
-        let last = Strings.to-int(Model.at(board.tokens, 6, ""), -2);
-        let version = Model.at(board.tokens, 0, "");
-        let count = Model.count(board.tokens);
-        let old = version == "turn-relay-1" && count == 7;
-        let gate = old ? "0" : Model.at(board.tokens, 7, "");
-        let open = gate == "1";
-        let valid-scenario = id != "" && Strings.trim(id) == id && (legacy-scenario || Model.count(scenario.tokens) == 2)
-            && layout.issue == GridTurnStageIssue::Valid;
-        let valid-board = bundle.valid && valid-scenario && (old || (version == "turn-relay-2" && count == 8))
-            && (gate == "0" || (open && layout.gate >= 0))
-            && root.saved-walkable(layout, pilot, open) && root.saved-walkable(layout, scout, open) && pilot != scout
-            && (last == -1 || (root.saved-walkable(layout, last, true) && last != pilot))
-            && (fog == "0" || fog == "1") && (view == "0" || view == "1")
-            && (winner == "" || (winner == "Pilot" && pilot == layout.signal) || (winner == "Scout" && scout == layout.signal));
+        let parsed = Native.read-board(board.tokens, layout, root.empty-board);
+        let pilot = parsed.pilot;
+        let scout = parsed.scout;
+        let winner = parsed.winner;
+        let last = parsed.last;
+        let open = parsed.open;
+        let valid-board = bundle.valid && parsed.valid && id != "" && Strings.trim(id) == id
+            && (legacy-scenario || Model.count(scenario.tokens) == 2) && layout.issue == GridTurnStageIssue::Valid;
         let saved-turn = turns.inspect-state(schedule.tokens);
         root.checked-stage = layout;
         let restored = !root.moving && valid-board && root.valid-roster(saved-turn)
@@ -501,8 +492,8 @@ export component GridTurnGame inherits Window {
             scout-motion.place(scout);
             root.winner = winner;
             root.scout-plan = root.no-plan;
-            root.fog-enabled = fog == "1";
-            root.alternate-view = view == "1";
+            root.fog-enabled = parsed.fog;
+            root.alternate-view = parsed.view;
             root.hovered-cell = -1;
             terrain.reset();
             if open { terrain.apply([GridTerrainChange { cell: root.gate-cell, tile: 0 }]); }

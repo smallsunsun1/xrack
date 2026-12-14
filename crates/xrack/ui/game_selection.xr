@@ -2,6 +2,9 @@ export struct SelectableUnit { id: string, enabled: bool }
 export struct SelectedUnit { id: string }
 export struct SelectionGroup { name: string, members: [SelectedUnit] }
 
+struct SelectionRequest { sync: bool, roster: [SelectableUnit], groups: [SelectionGroup], ids: [string] }
+struct SelectionChange { valid: bool, selected: [SelectedUnit], groups: [SelectionGroup], roster: [SelectableUnit] }
+
 export component GameSelection inherits Rectangle {
     out property <[SelectedUnit]> selection <- root.selected;
     out property <[string]> ids;
@@ -9,7 +12,7 @@ export component GameSelection inherits Rectangle {
     out property <[SelectionGroup]> groups;
 
     private property <[SelectableUnit]> roster;
-    private property <[SelectableUnit]> roster-draft;
+    private property <SelectionChange> empty-change;
     private property <[SelectedUnit]> desired;
     private property <[string]> string-draft;
     private property <SelectableUnit> no-unit;
@@ -17,7 +20,6 @@ export component GameSelection inherits Rectangle {
     private property <SelectionGroup> no-group;
     private property <SelectedUnit> lead <- Model.at(root.selected, 0, root.no-selection);
     private property <[SelectedUnit]> selected;
-    private property <bool> valid-roster;
     private property <bool> changed-selection;
     private property <bool> delivering;
 
@@ -65,55 +67,28 @@ export component GameSelection inherits Rectangle {
     }
 
     public function commit(ids: [string]) -> bool {
-        let accepted = !root.delivering;
-        if accepted {
-            root.desired = [];
-            for id in ids {
-                if root.selectable(id) && Model.index-of(root.desired, "id", id) < 0 {
-                    Model.append(root.desired, SelectedUnit { id: id });
-                }
-            }
-            root.publish(root.desired);
-            root.desired = [];
-        }
-        accepted
-    }
-
-    public function prepare-roster(units: [SelectableUnit]) -> bool {
-        root.roster-draft = [];
-        root.valid-roster = true;
-        for unit in units {
-            if root.valid-roster {
-                root.valid-roster = unit.id != "" && Model.index-of(root.roster-draft, "id", unit.id) < 0;
-                if root.valid-roster { Model.append(root.roster-draft, unit); }
-            }
-        }
-        root.valid-roster
-    }
-
-    public function prune-groups() {
-        for row in Model.count(root.groups) {
-            let group = Model.at(root.groups, row, root.no-group);
-            root.desired = [];
-            for member in group.members {
-                if root.selectable(member.id) { Model.append(root.desired, member); }
-            }
-            if Model.count(root.desired) != Model.count(group.members) {
-                Model.set(root.groups, row, SelectionGroup { name: group.name, members: root.desired });
-            }
-        }
-        root.desired = [];
+        if root.delivering { return false; }
+        let result = Native.select-units(SelectionRequest {
+            sync: false, roster: [], groups: [], ids: ids,
+        }, root.empty-change);
+        root.publish(result.selected);
+        result.valid
     }
 
     public function sync-roster(units: [SelectableUnit]) -> bool {
-        let accepted = !root.delivering && root.prepare-roster(units);
-        if accepted {
-            root.roster = root.roster-draft;
-            root.prune-groups();
-            root.commit(root.ids);
+        if root.delivering { return false; }
+        let result = Native.select-units(SelectionRequest {
+            sync: true, roster: units, groups: root.groups, ids: root.ids,
+        }, root.empty-change);
+        if result.valid {
+            root.roster = result.roster;
+            for group[row] in result.groups {
+                let old = Model.at(root.groups, row, root.no-group);
+                if Model.count(group.members) != Model.count(old.members) { Model.set(root.groups, row, group); }
+            }
+            root.publish(result.selected);
         }
-        if !root.delivering { root.roster-draft = []; }
-        accepted
+        result.valid
     }
 
     public function save-group(name: string) -> bool {

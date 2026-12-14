@@ -87,6 +87,8 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     generated.set_pack(slots);
     generated.set_hero_selected(true);
     live.set("hero-selected", Value::Bool(true))?;
+    generated.set_modern(true);
+    live.set("modern", Value::Bool(true))?;
     let (mounted, _mount) = ironwood_game::launch(false);
     let entries = mounted.get_commands();
     let commands = entries
@@ -180,17 +182,55 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     for code in ["c", "n", "1", "2", "z"] {
         a.click(&format!("key-{code}"));
         b.click(&format!("key-{code}"));
-        assert_eq!(a.component().get_last_order(), code);
-        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+        let expected = match code {
+            "1" => "all-army",
+            "2" => "all-workers",
+            _ => code,
+        };
+        assert_eq!(a.component().get_last_order(), expected);
+        assert_eq!(live.get("last-order")?, Value::String(expected.into()));
     }
     for code in [
-        "buy-red", "buy-blue", "buy-fang", "buy-lens", "combine", "sell",
+        "buy-return",
+        "buy-drum",
+        "buy-red",
+        "buy-blue",
+        "buy-fang",
+        "buy-lens",
+        "combine",
+        "sell",
     ] {
         a.click(code);
         b.click(code);
         assert_eq!(a.component().get_last_order(), code);
         assert_eq!(live.get("last-order")?, Value::String(code.into()));
     }
+    for n in ["1", "2", "0"] {
+        let group = KeyEvent {
+            key: n.into(),
+            modifiers: xrack_runtime::KeyModifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        a.dispatch_focus_key(&group, true);
+        b.dispatch_focus_key(&group, true);
+        assert_eq!(a.component().get_last_order(), format!("save{n}"));
+        assert_eq!(live.get("last-order")?, Value::String(format!("save{n}")));
+    }
+    let use_item = KeyEvent {
+        key: "6".into(),
+        modifiers: xrack_runtime::KeyModifiers {
+            alt: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    a.dispatch_focus_key(&use_item, true);
+    b.dispatch_focus_key(&use_item, true);
+    assert_eq!(live.get("last-order")?, Value::String("use".into()));
+    assert_eq!(a.component().get_last_order(), "use");
     a.click("key-audio");
     b.click("key-audio");
     assert!(a.component().get_quiet());
@@ -225,6 +265,54 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         assert_eq!(live.get("last-order")?, Value::String(order.into()));
         assert_eq!(a.component().get_target_x(), 0.);
         assert_eq!(live.get("target-y")?, Value::Float(0.));
+    }
+    a.update(|app| {
+        app.set_setup(true);
+        app.set_editing(true);
+    });
+    b.update(|app| {
+        app.set("setup", Value::Bool(true)).unwrap();
+        app.set("editing", Value::Bool(true)).unwrap();
+    });
+    for (id, code) in [
+        ("atelier-tree", "atlas-wood"),
+        ("atelier-mine", "atlas-mine"),
+        ("atelier-undo", "atlas-undo"),
+        ("atelier-play", "atlas-play"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+    }
+    for (button, code) in [
+        (ContactButton::Primary, "atlas-stroke"),
+        (ContactButton::Secondary, "atlas-erase"),
+    ] {
+        gesture(&mut a, button, [370., 364.], [430., 364.])?;
+        gesture(&mut b, button, [370., 364.], [430., 364.])?;
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+        assert_eq!(a.component().get_target_x(), 390.);
+        assert_eq!(live.get("target-x")?, Value::Float(390.));
+        assert_eq!(live.get("target-y")?, Value::Float(270.));
+    }
+    for (id, tab, action, code) in [
+        ("tab-terrain", 1, "brush-bridge", "atlas-brush"),
+        ("tab-tree", 2, "nudge-left", "atlas-nudge"),
+        ("tab-assets", 3, "studio-capture", "atlas-capture"),
+        ("tab-rules", 4, "mana-inc", "atlas-ability"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_last_order(), "atlas-tab");
+        assert_eq!(live.get("last-order")?, Value::String("atlas-tab".into()));
+        a.update(|app| app.set_draft_tab(tab));
+        b.update(|app| app.set("draft-tab", Value::Int(tab)).unwrap());
+        a.click(action);
+        b.click(action);
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
     }
     assert_eq!(live.take_error(), None);
     Ok(())
@@ -427,6 +515,230 @@ fn replay_and_resume_restore_the_same_units_without_overwriting_the_recording()
     assert_eq!(replay.component().get_figures(), units);
     assert_eq!(replay.component().get_world_time(), frames);
     drop(replay);
+    assert_eq!(&fs::read(&file)?[..8], b"IW10IW07");
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        fs::copy(&file, format!("{dir}/march.iw"))?;
+    }
     fs::remove_file(file)?;
+    Ok(())
+}
+
+#[test]
+fn workshop_gestures_save_play_resume_and_guard_external_edits()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ironwood_game::{Arena, Bot};
+    use std::{fs, time::Duration};
+    let map = std::env::temp_dir().join(format!("ironwood-edit-{}.tmj", std::process::id()));
+    let tape = map.with_extension("iw");
+    let (game, session) = ironwood_game::edit_map(false, map.clone(), Arena::Ford, Bot::Hard)?;
+    let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+    let original = ui.component().get_draft_counts();
+    ui.click("atelier-route");
+    gesture(&mut ui, ContactButton::Primary, [400., 406.], [580., 406.])?;
+    assert!(
+        !ui.component().get_draft_error(),
+        "{}",
+        ui.component().get_draft_note()
+    );
+    assert!(ui.component().get_draft_detail().contains("路径长度"));
+    assert!(!ui.component().get_can_undo());
+    assert!(ui.component().get_editing());
+    ui.click("atelier-tree");
+    gesture(&mut ui, ContactButton::Primary, [370., 364.], [430., 364.])?;
+    assert!(
+        ui.component().get_can_undo(),
+        "{}",
+        ui.component().get_draft_note()
+    );
+    assert_ne!(ui.component().get_draft_counts(), original);
+    ui.click("atelier-undo");
+    assert_eq!(ui.component().get_draft_counts(), original);
+    assert!(ui.component().get_can_redo());
+    ui.click("atelier-redo");
+    ui.click("atelier-undo");
+    ui.click("atelier-mine");
+    gesture(&mut ui, ContactButton::Primary, [490., 445.], [490., 445.])?;
+    assert!(ui.component().get_draft_error());
+    assert_eq!(ui.component().get_draft_counts(), original);
+    ui.click("atelier-chest");
+    gesture(&mut ui, ContactButton::Primary, [400., 364.], [400., 364.])?;
+    assert!(
+        ui.component().get_draft_counts().contains("宝箱 2"),
+        "{}",
+        ui.component().get_draft_note()
+    );
+    ui.click("atelier-save");
+    let saved = fs::read(&map)?;
+    ui.click("atelier-undo");
+    ui.click("atelier-load");
+    ui.click("atelier-load");
+    assert!(ui.component().get_draft_counts().contains("宝箱 2"));
+    assert!(!ui.component().get_can_undo());
+    fs::write(&map, b"external edit")?;
+    ui.click("atelier-save");
+    assert!(ui.component().get_draft_error());
+    assert_eq!(fs::read(&map)?, b"external edit");
+    ui.click("atelier-load");
+    assert!(ui.component().get_draft_error());
+    assert!(ui.component().get_draft_counts().contains("宝箱 2"));
+    fs::write(&map, saved)?;
+    ui.click("atelier-play");
+    assert!(!ui.component().get_setup());
+    assert!(ui.component().get_raid().contains("工坊"));
+    assert!(ui.component().get_raid().contains("困难"));
+    assert!(!ui.component().get_treasures().is_empty());
+    assert!(ui.advance_tick());
+    assert_eq!(ui.component().get_world_time(), 0.05);
+    ui.click("key-r");
+    ui.click("open-atelier");
+    assert!(ui.component().get_draft_counts().contains("宝箱 2"));
+    drop(ui);
+    drop(session);
+    let (host, connection) =
+        ironwood_game::custom(false, None, Some(79), Some(&tape), &map, Bot::Hard)?;
+    assert!(!host.get_edit_allowed());
+    let mut player = UiDriver::headless(host, Size::new(1280., 720.));
+    for _ in 0..80 {
+        player.advance_frame(Duration::from_millis(50));
+    }
+    let figures = player.component().get_figures();
+    let items = player.component().get_treasures();
+    drop(player);
+    drop(connection);
+    fs::remove_file(&map)?;
+    let (restored, _scope) = ironwood_game::resume(false, &tape)?;
+    assert_eq!(figures, restored.get_figures());
+    assert_eq!(items, restored.get_treasures());
+    assert_eq!(restored.get_bot_choice(), 3);
+    fs::remove_file(tape)?;
+    Ok(())
+}
+
+#[test]
+fn scene_assets_and_painted_ground_survive_save_load_and_play()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ironwood_game::{Arena, Bot};
+    let path = std::env::temp_dir().join(format!("ironwood-studio-{}.tmj", std::process::id()));
+    let (app, session) = ironwood_game::edit_map(false, path.clone(), Arena::Ford, Bot::Normal)?;
+    let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
+    ui.click("tab-assets");
+    assert_eq!(ui.component().get_draft_tab(), 3);
+    assert_eq!(ui.component().get_studio_list().len(), 3);
+    let drag = |ui: &mut UiDriver<Ironwood>, a, p| -> Result<(), String> {
+        gesture(ui, ContactButton::Primary, a, p)?;
+        assert!(
+            !ui.component().get_draft_error(),
+            "{}",
+            ui.component().get_draft_note()
+        );
+        Ok(())
+    };
+    drag(&mut ui, [1080., 149.], [400., 364.])?;
+    assert_eq!(ui.component().get_last_order(), "atlas-drop");
+    assert!(ui.component().get_can_undo());
+    ui.click("tab-tree");
+    assert!(ui.component().get_studio_list()[0].group);
+    assert!(ui.component().get_group_move());
+    ui.click("nudge-right");
+    assert!(!ui.component().get_draft_error());
+    ui.click("move-group");
+    assert!(!ui.component().get_group_move());
+    ui.click("nudge-left");
+    assert!(
+        ui.component().get_studio_info().contains('*'),
+        "{}",
+        ui.component().get_studio_info()
+    );
+    ui.click("tab-assets");
+    ui.click("studio-revert");
+    ui.click("tab-tree");
+    assert!(!ui.component().get_studio_info().contains('*'));
+    ui.click("tab-objects");
+    ui.click("atelier-chest");
+    drag(&mut ui, [355., 364.], [355., 364.])?;
+    ui.click("tab-assets");
+    ui.click("studio-capture");
+    drag(&mut ui, [342., 352.], [367., 380.])?;
+    assert_eq!(ui.component().get_studio_list().len(), 4);
+    drag(&mut ui, [355., 398.], [355., 398.])?;
+    assert!(ui.component().get_draft_counts().contains("宝箱 4"));
+    ui.click("tab-rules");
+    ui.click("mana-inc");
+    ui.click("cd-dec");
+    assert!(ui.component().get_studio_info().contains("35"));
+    assert!(ui.component().get_studio_info().contains("8.0"));
+    ui.click("tab-terrain");
+    ui.click("brush-raise");
+    drag(&mut ui, [330., 380.], [330., 380.])?;
+    ui.click("brush-road");
+    drag(&mut ui, [310., 367.], [430., 367.])?;
+    ui.click("brush-water");
+    gesture(&mut ui, ContactButton::Primary, [250., 370.], [250., 370.])?;
+    assert!(ui.component().get_draft_error());
+    ui.click("atelier-save");
+    assert!(
+        !ui.component().get_draft_error(),
+        "{}",
+        ui.component().get_draft_note()
+    );
+    let bytes = std::fs::read(&path)?;
+    let map_text = std::str::from_utf8(&bytes)?;
+    assert!(map_text.contains("xrack.scene.v1") && map_text.contains("starfall"));
+    ui.click("atelier-load");
+    ui.click("atelier-play");
+    assert!(ui.component().get_custom_ground());
+    assert!(ui.component().get_ground_mesh().is_loaded());
+    let figures = ui.component().get_figures();
+    assert!(figures.iter().any(|f| f.kind == 11 && f.altitude > 0.2));
+    assert!(ui.advance_tick());
+    drop(ui);
+    drop(session);
+    let tape = path.with_extension("iw");
+    let (reopened, recording) =
+        ironwood_game::custom(false, None, Some(812), Some(&tape), &path, Bot::Normal)?;
+    assert_eq!(reopened.get_figures(), figures);
+    assert!(reopened.get_ground_mesh().is_loaded());
+    let mut player = UiDriver::headless(reopened, Size::new(1280., 720.));
+    gesture(
+        &mut player,
+        ContactButton::Secondary,
+        [446., 347.],
+        [446., 347.],
+    )?;
+    for _ in 0..100 {
+        assert!(player.advance_tick());
+    }
+    let result = player.component().get_figures();
+    let duration = player.component().get_world_time();
+    drop(player);
+    drop(recording);
+    assert_eq!(&std::fs::read(&tape)?[..8], b"IW10IW09");
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(&path, format!("{dir}/studio.tmj"))?;
+        std::fs::copy(&tape, format!("{dir}/studio.iw"))?;
+    }
+    std::fs::remove_file(path)?;
+    let (restored, _scope) = ironwood_game::resume(false, &tape)?;
+    assert_eq!(restored.get_figures(), result);
+    assert_eq!(restored.get_world_time(), duration);
+    assert!(restored.get_ground_mesh().is_loaded());
+    let mut resumed = UiDriver::headless(restored, Size::new(1280., 720.));
+    for key in ["k", "q", "Escape"] {
+        resumed.dispatch_focus_key(
+            &KeyEvent {
+                key: key.into(),
+                ..Default::default()
+            },
+            true,
+        );
+    }
+    assert!(
+        resumed
+            .component()
+            .get_commands()
+            .iter()
+            .any(|cmd| cmd.key == "q" && cmd.note.contains("35"))
+    );
+    std::fs::remove_file(tape)?;
     Ok(())
 }

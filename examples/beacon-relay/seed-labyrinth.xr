@@ -1,4 +1,4 @@
-import { GameMaze, MazeIssue, MazeOptions } from "../../crates/xrack/ui/game_maze.xr";
+import { GameMaze, MazeIssue, MazeOptions } from "../../crates/xrack/ui/tile_level.xr";
 import { TileMarkerKind, TileStage, TileStage3D, TileStageEdit, TileStageMarker }
     from "../../crates/xrack/ui/tile_stage.xr";
 

@@ -30,6 +30,23 @@ scalar!(f64, Float);
 scalar!(bool, Bool);
 scalar!(String, String);
 scalar!(crate::Color, Color);
+scalar!(Transform2D, Transform2D);
+scalar!(Font, Font);
+scalar!(ImageRendering, ImageRendering);
+scalar!(Brush, Brush);
+scalar!(TextureData2D, TextureData2D);
+impl Wire for Image {
+    fn read(value: &Value) -> Option<Self> {
+        match value {
+            Value::Image(image) => Some(image.clone()),
+            Value::ImageAsset(asset) => Some(asset.clone().into()),
+            _ => None,
+        }
+    }
+    fn write(self, _: &str, _: &Lookup<'_>) -> Option<Value> {
+        Some(Value::Image(self))
+    }
+}
 scalar!(Point2D, Point2D);
 scalar!(Point3D, Point3D);
 scalar!(Quaternion3D, Quaternion3D);
@@ -116,28 +133,31 @@ macro_rules! variants {
         }
     }
 }
+// Tuple field names in the schema follow ast::tuple_field. Require the
+// exact arity even when a raw IR client bypasses semantic analysis.
 macro_rules! payload {
-    ($name:ident {$first:ident, $($variant:ident($ty:ident)),+})=>{
+    ($name:ident { $($variant:ident $(($($slot:ident:$ty:ident),+))?),+ })=>{
         impl NativeRecord for $name {}
-        impl Wire for $name{
+        impl Wire for $name {
             fn read(input:&Value)->Option<Self> {
                 let Value::Record(row)=input else{return None};
-                #[repr(i64)] enum Tag { $first, $($variant),+ }
+                #[repr(i64)] enum Tag { $($variant),+ }
                 let tag=i64::read(row.field(xrack_syntax::ast::ENUM_TAG_FIELD)?)?;
                 match tag {
-                    v if v==Tag::$first as i64 && row.fields().len()==1=>Some(Self::$first),
-                    $(v if v==Tag::$variant as i64 && row.fields().len()==2=>
-                        Some(Self::$variant(<$ty as Wire>::read(row.field("_0")?)?)),)+
+                    $(v if v==Tag::$variant as i64 => {
+                        let keys:&[&str]=&[$($(stringify!($slot)),+)?];
+                        if row.fields().len()!=keys.len()+1{return None}
+                        Some(Self::$variant $(($(<$ty as Wire>::read(row.field(stringify!($slot))?)?),+))?)
+                    },)+
                     _=>None,
                 }
             }
             fn write(self,kind:&str,lookup:&Lookup<'_>)->Option<Value>{
-                #[repr(i64)] enum Tag { $first, $($variant),+ }
+                #[repr(i64)] enum Tag { $($variant),+ }
                 let mut fields=std::collections::BTreeMap::new();
                 let tag=match self {
-                    Self::$first=>Tag::$first,
-                    $(Self::$variant(value)=>{
-                        fields.insert("_0".to_owned(),value.write("",lookup)?);
+                    $(Self::$variant $(($($slot),+))?=>{
+                        $($(fields.insert(stringify!($slot).to_owned(),$slot.write("",lookup)?);)+)?
                         Tag::$variant
                     }),+
                 };
@@ -180,13 +200,62 @@ pub use xrack_syntax::native::NativeOp;
 // Scalar-only calls go directly to the Rust function in generated code.
 // The interpreter and nominal record adapters use these checked conversions.
 type IntList = Vec<i64>;
+// Spatial queries only read a small part of a tile model. Clone the model
+// handle instead of materializing a snapshot of every cell for each actor.
+type IntRows = crate::VecModel<i64>;
+impl Wire for IntRows {
+    fn read(value: &Value) -> Option<Self> {
+        match value {
+            Value::IntModel(model) => Some(model.clone()),
+            Value::IntList(rows) => Some(rows.clone().into()),
+            _ => None,
+        }
+    }
+    fn write(self, _: &str, _: &Lookup<'_>) -> Option<Value> {
+        Some(Value::IntModel(self))
+    }
+}
 type StringList = Vec<String>;
+// A component usually has one service, but several typed functions may act on
+// it. Keep storage local to ComponentLifetime, allocate only the first time a
+// service is used, and release the registry borrow before dispatch.
+#[derive(Default)]
+pub(crate) struct NativeServices {
+    instances: std::cell::RefCell<Vec<std::rc::Rc<dyn std::any::Any>>>,
+}
+
+impl NativeServices {
+    fn get<T: Default + 'static>(&self) -> Option<std::rc::Rc<std::cell::RefCell<T>>> {
+        use std::{cell::RefCell, rc::Rc};
+        let mut slots = self.instances.try_borrow_mut().ok()?;
+        if let Some(slot) = slots.iter().find(|slot| slot.is::<RefCell<T>>()) {
+            return slot.clone().downcast().ok();
+        }
+        let service = Rc::new(RefCell::new(T::default()));
+        slots.push(service.clone());
+        Some(service)
+    }
+}
+
+impl crate::ComponentLifetime {
+    /// Borrow only after evaluating all user arguments, as the interpreter does.
+    #[doc(hidden)]
+    pub fn with_native<T: Default + 'static, R: Default>(
+        &self,
+        apply: impl FnOnce(&mut T) -> R,
+    ) -> R {
+        let Some(slot) = self.services.get_or_init(Default::default).get::<T>() else {
+            return R::default();
+        };
+        let Ok(mut state) = slot.try_borrow_mut() else {
+            return R::default();
+        };
+        apply(&mut state)
+    }
+}
+
 macro_rules! call_native {
     ($($variant:ident $name:literal $module:ident::$method:ident($($arg:ident:$ty:ident),*) -> $ret:ident $(@$out:ident)? $(using $service:ident)? $doc:literal;)+)=>{
-        #[derive(Default)]
-        pub(crate) struct NativeServices {
-            $($( $method: std::cell::RefCell<crate::native::$module::$service>, )?)+
-        }
         fn invoke(op:NativeOp,args:&[Value],lookup:&Lookup<'_>,lifetime:&crate::ComponentLifetime)->Option<Value>{
             let (data,layout)=if op.signature().template.is_some(){
                 let (Value::Record(layout),data)=args.split_last()? else{return None;};
@@ -195,8 +264,10 @@ macro_rules! call_native {
             match op {
                 $(NativeOp::$variant=>{
                     let [$($arg),*]=data else{return None;};
+                    $(let service = lifetime.services.get_or_init(Default::default)
+                        .get::<crate::native::$module::$service>()?;)?
                     let output:$ret=crate::native::$module::$method(
-                        $(&mut *lifetime.services.get_or_init(Default::default).$method.try_borrow_mut().ok()? as &mut crate::native::$module::$service,)?
+                        $(&mut *service.try_borrow_mut().ok()? as &mut crate::native::$module::$service,)?
                         $(<$ty as Wire>::read($arg)?),*
                     );
                     output.write(layout,lookup)

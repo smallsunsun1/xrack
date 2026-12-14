@@ -212,14 +212,14 @@ pub fn separated(
     (x + dx * at).hypot(z + dz * at) >= x.hypot(z).min(radii + margin) * 0.999999999999
 }
 
-fn diff(a: Point3D, b: Point3D) -> Vector3D {
+pub(super) fn diff(a: Point3D, b: Point3D) -> Vector3D {
     Vector3D::new(a.x - b.x, a.y - b.y, a.z - b.z)
 }
-fn squared(a: Point3D, b: Point3D) -> f64 {
+pub(super) fn squared(a: Point3D, b: Point3D) -> f64 {
     let d = diff(a, b);
     d.dot(d)
 }
-fn at(a: Point3D, b: Point3D, t: f64) -> Point3D {
+pub(super) fn at(a: Point3D, b: Point3D, t: f64) -> Point3D {
     Point3D::new(
         a.x + (b.x - a.x) * t,
         a.y + (b.y - a.y) * t,
@@ -231,6 +231,9 @@ pub fn area(a: Point3D, b: Point3D, c: Point3D) -> f64 {
 }
 
 pub fn on_face(face: MeshFace3D, p: Point3D) -> Point3D {
+    project_face(&face, p)
+}
+pub(super) fn project_face(face: &MeshFace3D, p: Point3D) -> Point3D {
     let normal = face.normal;
     let offset = diff(p, face.a).dot(normal) / face.normal_squared;
     let q = Point3D::new(
@@ -258,6 +261,9 @@ pub fn on_face(face: MeshFace3D, p: Point3D) -> Point3D {
 
 /// Separating axis test after rejecting boxes outside the triangle bounds.
 pub fn intersects(face: MeshFace3D, obstacle: MeshObstacleBox3D) -> bool {
+    intersects_box(&face, &obstacle)
+}
+pub(super) fn intersects_box(face: &MeshFace3D, obstacle: &MeshObstacleBox3D) -> bool {
     let (p, h) = (obstacle.center, obstacle.half);
     if !(face.lower.x < p.x + h.x
         && face.upper.x > p.x - h.x
@@ -397,4 +403,90 @@ pub fn pull(mut corridor: MeshCorridor) -> MeshPath {
         add(b);
     }
     MeshPath { points }
+}
+
+pub fn interval(start: f64, travel: f64, low: f64, high: f64) -> TileCrowdInterval {
+    let (enter, leave) = if travel > 0. {
+        ((low - start) / travel, (high - start) / travel)
+    } else if travel < 0. {
+        ((high - start) / travel, (low - start) / travel)
+    } else if start > low && start < high {
+        (0., 1.)
+    } else {
+        (1., 0.)
+    };
+    TileCrowdInterval { enter, leave }
+}
+pub fn clear_map(input: TileSweep, tiles: crate::VecModel<i64>, blocking: Vec<i64>) -> bool {
+    let (w, h) = (input.width.0, input.height.0);
+    let p = input.position;
+    let (dx, dy) = (
+        input.velocity.x * input.seconds,
+        input.velocity.z * input.seconds,
+    );
+    let (x, y) = (p.x + dx, p.z + dy);
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    if tiles.is_empty() {
+        return true;
+    }
+    if !(w > 0. && h > 0. && input.columns > 0) {
+        return false;
+    }
+    let r = input.radius;
+    let Some(grid) = crate::TileGrid::new(crate::TileCells::Model(&tiles), input.columns) else {
+        return false;
+    };
+    let [cols, rows] = grid.size();
+    let range = |start: f64, end: f64, unit: f64, n: usize| {
+        let low = ((start.min(end) - r) / unit).floor() as usize;
+        let high = ((start.max(end) + r) / unit).floor() as i64;
+        low..(high.saturating_add(1).max(0) as usize).min(n)
+    };
+    let columns = range(p.x, x, w, cols);
+    for row in range(p.z, y, h, rows) {
+        let v = interval(p.z, dy, row as f64 * h - r, (row + 1) as f64 * h + r);
+        for col in columns.clone() {
+            if grid
+                .tile([col, row])
+                .is_none_or(|cell| cell < 0 || !blocking.contains(&cell))
+            {
+                continue;
+            }
+            let u = interval(p.x, dx, col as f64 * w - r, (col + 1) as f64 * w + r);
+            if u.enter.max(v.enter).max(0.) < u.leave.min(v.leave).min(1.) {
+                return false;
+            }
+        }
+    }
+    true
+}
+pub fn ground_probes(a: Point3D, b: Point3D, origin: Point3D, size: f64) -> GroundProbes {
+    let mut result = GroundProbes::default();
+    let cells = (b.x - a.x).hypot(b.z - a.z) / size;
+    if !cells.is_finite() || size <= 0. || cells > 64_f64.hypot(64.) {
+        return result;
+    }
+    for (l, r, base) in [(a.x, b.x, origin.x), (a.z, b.z, origin.z)] {
+        let (start, end) = ((l - base) / size, (r - base) / size);
+        if start == end || start.min(end) < 0. || start.max(end) > 64. {
+            continue;
+        }
+        for i in start.min(end).floor() as i64..start.max(end).floor() as i64 {
+            let f = ((i + 1) as f64 - start) / (end - start);
+            if f > 0. && f < 1. {
+                result.samples.push(GroundProbe { fraction: f });
+            }
+        }
+    }
+    let steps = 2 * (cells.ceil() as i64).max(1);
+    result.samples.extend((1..steps).map(|i| GroundProbe {
+        fraction: i as f64 / steps as f64,
+    }));
+    result
+}
+pub fn ground_near(a: Point3D, b: Point3D, radius: f64, height: f64) -> bool {
+    let range = |v: f64, fallback| if v.is_finite() { v.max(0.) } else { fallback };
+    (a.x - b.x).hypot(a.z - b.z) <= range(radius, 0.08) && (a.y - b.y).abs() <= range(height, 0.18)
 }

@@ -126,7 +126,9 @@ fn strong_handles_share_changes_and_independent_constructors_do_not() {
     });
     let report = player.invoke_apply_damage(20, DamageMode::ShieldFirst, "test".into());
     assert_eq!(health.get_state(), report.remaining);
-    assert_eq!(health.get_state().health, 75);
+    let native: xrack::world::GameHealthState = report.remaining.into();
+    assert_eq!(native.health, 75);
+    assert_eq!(native.health, health.get_state().health);
     assert_eq!(received.get(), 1);
     assert_eq!(GameHealth::new().get_state().health, 100);
     assert!(GameInput::new().invoke_has(6, 2));

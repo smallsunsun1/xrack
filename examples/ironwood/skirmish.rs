@@ -2,11 +2,14 @@
 //! origin preserves the river bends, all three crossings and the hills.
 use crate::{
     battle::{
-        Battle, Faction,
+        Battle,
         Kind::{self, *},
         Pos,
     },
+    doctrine::Academy,
     frontier::HOME,
+    heroes::Hero,
+    vision::Vision,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,7 @@ pub enum Arena {
     #[default]
     Ford,
     Forest,
+    Workshop,
 }
 impl Arena {
     pub const ALL: [Self; 2] = [Self::Ford, Self::Forest];
@@ -40,6 +44,7 @@ impl Arena {
         match self {
             Self::Ford => "三桥河谷",
             Self::Forest => "雾松林道",
+            Self::Workshop => "工坊地图",
         }
     }
 }
@@ -65,6 +70,7 @@ impl Side {
         match self {
             Self::West => base.base(),
             Self::East => match base.base() {
+                Mender => RedMender,
                 Guard => Raider,
                 Mystic => Wraith,
                 Worker => Forager,
@@ -92,6 +98,7 @@ impl Kind {
     // the same canonical unit type, including sight, cost and combat stats.
     pub fn base(self) -> Self {
         match self {
+            RedMender => Mender,
             Raider => Guard,
             Wraith => Mystic,
             Forager => Worker,
@@ -116,6 +123,45 @@ impl Kind {
     }
 }
 
+pub(crate) struct Faction {
+    pub missions: crate::tactics::Missions,
+    pub stock: i32,
+    pub gold: i32,
+    pub heroes: [Hero; 2],
+    pub academy: Academy,
+    pub vision: Vision,
+}
+impl Default for Faction {
+    fn default() -> Self {
+        Self {
+            gold: 185,
+            stock: 145,
+            missions: Default::default(),
+            heroes: Default::default(),
+            academy: Default::default(),
+            vision: Default::default(),
+        }
+    }
+}
+impl Faction {
+    pub fn afford(&self, kind: Kind) -> bool {
+        let (wood, gold) = kind.cost();
+        self.stock >= wood && self.gold >= gold
+    }
+    pub fn pay(&mut self, kind: Kind) -> bool {
+        if !self.afford(kind) {
+            return false;
+        }
+        let (wood, gold) = kind.cost();
+        self.stock -= wood;
+        self.gold -= gold;
+        true
+    }
+    pub fn reserved(&self) -> usize {
+        self.heroes.iter().filter(|h| h.revival > 0).count()
+    }
+}
+
 impl Battle {
     pub fn faction(&self, s: Side) -> &Faction {
         match s {
@@ -130,21 +176,19 @@ impl Battle {
         }
     }
     pub fn population_for(&self, side: Side) -> usize {
-        self.world
-            .iter()
-            .filter(|(_, n)| side.owns(n.component().kind))
-            .map(|(_, n)| usize::from(n.component().kind.mobile()) + n.component().queue.len())
+        self.units()
+            .filter(|(_, n)| side.owns(n.kind))
+            .map(|(_, n)| usize::from(n.kind.mobile()) + n.queue.len())
             .sum()
     }
     pub fn capacity_for(&self, side: Side) -> usize {
         let cabins = self
-            .world
-            .iter()
-            .filter(|(_, o)| o.component().kind == side.unit(Cabin) && o.component().remaining == 0)
+            .units()
+            .filter(|(_, o)| o.kind == side.unit(Cabin) && o.remaining == 0)
             .count();
         (9 + 5 * cabins).min(24)
     }
-    pub fn populate_map(&mut self) {
+    pub fn western_layout(&self) -> Vec<(Kind, Pos)> {
         let mut west = vec![
             (Keep, HOME),
             (Tower, Pos(-13.8, -2.7)),
@@ -238,17 +282,36 @@ impl Battle {
             }
         }
         let mut trees = Vec::new();
+        let mut layout = vec![];
         for (kind, p) in west {
             if kind == Wood {
                 if !crate::frontier::on_land(p, Wood.radius())
                     || trees.iter().any(|q| p.dist(*q) < 0.92)
-                    || self.wilds.camps.iter().any(|c| c.pos.dist(p) < 2.4)
-                    || self.sites.iter().any(|s| s.pos.dist(p) < 1.55)
+                    || Side::ALL.iter().any(|side| {
+                        // Camps and sites are authored in world space, so also
+                        // check the rotated tree before accepting the pair.
+                        let pos = side.position(p);
+                        self.wilds.camps.iter().any(|c| c.pos.dist(pos) < 2.4)
+                            || self.sites.iter().any(|s| s.pos.dist(pos) < 1.55)
+                    })
                 {
                     continue;
                 }
                 trees.push(p);
             }
+            layout.push((kind, p));
+        }
+        layout
+    }
+    pub fn populate_map(&mut self) {
+        let layout = if self.arena == Arena::Workshop
+            && let Some(map) = self.scenario.clone()
+        {
+            map.populate(self)
+        } else {
+            self.western_layout()
+        };
+        for (kind, p) in layout {
             for side in Side::ALL {
                 let id = self.spawn(side.unit(kind), side.position(p));
                 if kind == Champion && side == Side::West {
@@ -257,5 +320,107 @@ impl Battle {
             }
         }
         self.populate();
+    }
+}
+
+pub(crate) fn options(p: Pos) -> Option<(Arena, Bot)> {
+    if p.0 < 0. || p.1 < 0. || p.0.fract() != 0. || p.1.fract() != 0. {
+        return None;
+    }
+    Some((
+        if p.0 == 2. {
+            Arena::Workshop
+        } else {
+            *Arena::ALL.get(p.0 as usize)?
+        },
+        *Bot::ALL.get(p.1 as usize)?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_sides_start_with_local_vision_and_separate_balances() {
+        for arena in Arena::ALL {
+            let mut game = Battle::skirmish(23, arena, Bot::Normal);
+            for side in Side::ALL {
+                assert!(game.faction(side).vision.sees(side.home()));
+                assert_eq!(
+                    game.bodies()
+                        .iter()
+                        .filter(|unit| unit.kind == side.unit(Keep))
+                        .count(),
+                    1
+                );
+            }
+            let gold = game.blue.gold;
+            game.red.gold = 0;
+            assert_eq!(game.blue.gold, gold);
+            assert!(!game.red.afford(Worker));
+        }
+    }
+}
+
+#[cfg(test)]
+mod rules_tests {
+    use super::*;
+    #[test]
+    fn settings_are_transactional_and_recorded() {
+        use crate::link::Event;
+        let mut b = Battle::seeded(45);
+        let send = |game: &mut Battle, code: &str, p: Pos| {
+            let mut wire = vec![];
+            Event::input(code, p, Pos::default())
+                .unwrap()
+                .write(&mut wire)
+                .unwrap();
+            Event::read(&mut wire.as_slice()).unwrap().apply(game);
+        };
+        send(&mut b, "configure", Pos::default());
+        send(&mut b, "options", Pos(1., 3.));
+        b.step();
+        assert_eq!(b.tick, 0);
+        assert_eq!(b.bot, Bot::Normal);
+        send(&mut b, "begin", Pos::default());
+        assert_eq!((b.arena, b.bot), (Arena::Forest, Bot::Hard));
+        b.step();
+        assert_eq!(b.tick, 1);
+        send(&mut b, "configure", Pos::default());
+        send(&mut b, "options", Pos(0., 0.));
+        send(&mut b, "escape", Pos::default());
+        assert_eq!((b.arena, b.bot, b.tick), (Arena::Forest, Bot::Hard, 1));
+    }
+    #[test]
+    fn both_sides_pay_the_same_price_and_wait_for_the_same_completion_tick() {
+        let mut b = Battle::skirmish(2, Arena::Ford, Bot::Passive);
+        for side in Side::ALL {
+            b.train_for(side, Worker).unwrap();
+            assert_eq!(b.faction(side).gold, 160);
+            assert_eq!(b.population_for(side), 7);
+        }
+        for _ in 0..79 {
+            b.step();
+        }
+        for side in Side::ALL {
+            assert_eq!(
+                b.bodies()
+                    .iter()
+                    .filter(|v| v.kind == side.unit(Worker))
+                    .count(),
+                2
+            );
+        }
+        b.step();
+        for side in Side::ALL {
+            assert_eq!(
+                b.bodies()
+                    .iter()
+                    .filter(|v| v.kind == side.unit(Worker))
+                    .count(),
+                3
+            );
+        }
     }
 }

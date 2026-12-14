@@ -4,6 +4,7 @@ use crate::battle::{
     Battle,
     Kind::{self, *},
 };
+use crate::skirmish::Side;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Study {
@@ -76,39 +77,51 @@ impl Academy {
 
 impl Battle {
     pub fn has_hall(&self) -> bool {
-        self.world
-            .iter()
-            .any(|(_, o)| o.component().kind == Hall && o.component().remaining == 0)
+        self.has_hall_for(Side::West)
+    }
+    fn has_hall_for(&self, side: Side) -> bool {
+        self.units()
+            .any(|(_, o)| o.kind == side.unit(Hall) && o.remaining == 0)
     }
     pub fn study_block(&self, s: Study) -> Option<&'static str> {
-        if self.blue.academy.finished(s) {
+        self.study_block_for(Side::West, s)
+    }
+    pub fn study_block_for(&self, side: Side, s: Study) -> Option<&'static str> {
+        let faction = self.faction(side);
+        if faction.academy.finished(s) {
             return Some("已完成");
         }
-        if self.blue.academy.project.is_some() {
+        if faction.academy.project.is_some() {
             return Some("研究中");
         }
-        if !self.has_hall() {
+        if !self.has_hall_for(side) {
             return Some("需要兵营");
         }
         match s {
-            Plates if self.blue.academy.forge == 0 => return Some("先研究锻造"),
-            Engines if !self.blue.academy.plates => return Some("先研究列阵"),
-            Wellspring if !self.blue.academy.runes => return Some("先研究符文学"),
+            Plates if faction.academy.forge == 0 => return Some("先研究锻造"),
+            Engines if !faction.academy.plates => return Some("先研究列阵"),
+            Wellspring if !faction.academy.runes => return Some("先研究符文学"),
             _ => {}
         }
         let (gold, timber, _) = s.cost();
-        (self.blue.gold < gold || self.blue.stock < timber).then_some("资源不足")
+        (faction.gold < gold || faction.stock < timber).then_some("资源不足")
     }
-    pub fn study(&mut self, s: Study) {
-        if let Some(reason) = self.study_block(s) {
-            self.hint = format!("{}  ·  {reason}", s.name());
-            return;
+    pub fn study_for(&mut self, side: Side, s: Study) -> Result<(), &'static str> {
+        if let Some(reason) = self.study_block_for(side, s) {
+            return Err(reason);
         }
         let (gold, timber, ticks) = s.cost();
-        self.blue.gold -= gold;
-        self.blue.stock -= timber;
-        self.blue.academy.project = Some((s, ticks));
-        self.hint = format!("正在研究{}  ·  {} 秒", s.name(), ticks / 20);
+        let state = self.faction_mut(side);
+        state.gold -= gold;
+        state.stock -= timber;
+        state.academy.project = Some((s, ticks));
+        Ok(())
+    }
+    pub fn study(&mut self, s: Study) {
+        self.hint = match self.study_for(Side::West, s) {
+            Ok(()) => format!("正在研究{}  ·  {} 秒", s.name(), s.cost().2 / 20),
+            Err(reason) => format!("{} · {reason}", s.name()),
+        };
     }
     pub fn cancel_study(&mut self) {
         if let Some((s, _)) = self.blue.academy.project.take() {
@@ -118,19 +131,23 @@ impl Battle {
             self.hint = format!("已取消{}  ·  费用已返还", s.name());
         }
     }
-    pub fn study_tick(&mut self) {
-        let Some((s, left)) = self.blue.academy.project else {
+    pub fn study_tick(&mut self, side: Side) {
+        let Some((s, left)) = self.faction(side).academy.project else {
             return;
         };
-        if !self.has_hall() {
+        if !self.has_hall_for(side) {
             return;
         }
+        let academy = &mut self.faction_mut(side).academy;
         if left > 1 {
-            self.blue.academy.project = Some((s, left - 1));
+            academy.project = Some((s, left - 1));
             return;
         }
-        self.blue.academy.project = None;
-        self.blue.academy.complete(s);
+        academy.project = None;
+        academy.complete(s);
+        if side != Side::West {
+            return;
+        }
         self.hint = match s {
             Forge => format!(
                 "锻造 {} 级  ·  部队攻击 +{}",
@@ -144,34 +161,43 @@ impl Battle {
         };
     }
     pub fn oracle_waiting(&self) -> bool {
-        self.world
-            .iter()
-            .any(|(_, n)| n.component().queue.iter().any(|(k, _)| *k == Oracle))
+        self.oracle_waiting_for(Side::West)
+    }
+    fn oracle_waiting_for(&self, side: Side) -> bool {
+        self.units()
+            .any(|(_, n)| n.queue.iter().any(|(k, _)| *k == side.unit(Oracle)))
     }
     pub fn recruit_block(&self, kind: Kind) -> Option<&'static str> {
+        self.recruit_block_for(Side::West, kind)
+    }
+    pub fn recruit_block_for(&self, side: Side, kind: Kind) -> Option<&'static str> {
+        let faction = self.faction(side);
         if kind == Oracle {
-            if self.blue.heroes[1].revival > 0
-                || self.world.iter().any(|(_, n)| n.component().kind == Oracle)
+            if faction.heroes[1].revival > 0
+                || self.units().any(|(_, n)| n.kind == side.unit(Oracle))
             {
                 return Some("已招募");
             }
-            if self.oracle_waiting() {
+            if self.oracle_waiting_for(side) {
                 return Some("正在训练");
             }
         }
-        if kind != Worker && !self.has_hall() {
+        if kind != Worker && !self.has_hall_for(side) {
             return Some("需要兵营");
         }
-        if kind == Oracle && !self.blue.academy.runes {
+        if kind == Oracle && !faction.academy.runes {
             return Some("需要符文学");
         }
-        if kind == Breaker && !self.blue.academy.engines {
+        if kind == Mender && (self.classic || !faction.academy.runes) {
+            return Some("需要符文学");
+        }
+        if kind == Breaker && !faction.academy.engines {
             return Some("需要重构");
         }
-        if self.population() + self.reserved() >= self.capacity() {
+        if self.population_for(side) + faction.reserved() >= self.capacity_for(side) {
             return Some("人口不足");
         }
-        if !self.afford(kind) {
+        if !faction.afford(kind) {
             return Some("资源不足");
         }
         None
@@ -189,9 +215,9 @@ enum Arm {
 
 impl Kind {
     fn arm(self) -> Arm {
-        match self {
+        match self.base() {
             Guard | Raider => Arm::Line,
-            Mystic | Wraith => Arm::Arcane,
+            Mystic | Wraith | Mender => Arm::Arcane,
             Breaker | Crusher => Arm::Heavy,
             Hall | Cabin | Tower | Keep | Citadel | Spire => Arm::Structure,
             _ => Arm::Other,

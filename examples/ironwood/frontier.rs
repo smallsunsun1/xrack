@@ -1,4 +1,5 @@
-//! World-space rules shared by navigation, fog, camera and economy.
+use crate::skirmish::Side;
+// World-space rules shared by navigation, fog, camera and economy.
 use crate::battle::{Battle, Body, Pos};
 
 pub(crate) const HALF_X: f64 = 30.;
@@ -103,34 +104,41 @@ pub(crate) struct Site {
     pub pos: Pos,
     pub name: &'static str,
     pub known: bool,
-    pub held: u32,
+    pub control: xrack_game::objectives::ControlPoint<Side>,
+    pub last_seen: Option<Side>,
 }
 
 impl Site {
     pub const CAPTURE: u32 = 40;
-    pub fn map() -> [Self; 4] {
+    pub fn map() -> [Self; 8] {
         use Place::*;
-        [
-            (Beacon, Pos(-7.4, -10.8), "北岭烽台"),
-            (Spring, Pos(-8.2, 10.65), "月辉泉"),
-            (Outpost, Pos(7.5, -10.6), "矿场前哨"),
-            (Caravan, Pos(9., 10.8), "失落商队"),
-        ]
-        .map(|(place, pos, name)| Self {
-            place,
-            pos,
-            name,
-            known: false,
-            held: 0,
+        let half = [
+            (Beacon, Pos(-7.4, -10.8), "北岭烽台", "南岭烽台"),
+            (Spring, Pos(-8.2, 10.65), "西岸月辉泉", "东岸月辉泉"),
+            (Outpost, Pos(13., -13.7), "北矿前哨", "南矿前哨"),
+            (Caravan, Pos(4.1, 7.1), "南桥商队", "北桥商队"),
+        ];
+        std::array::from_fn(|i| {
+            let (place, pos, west, east) = half[i % 4];
+            Self {
+                place,
+                pos: Side::ALL[i / 4].position(pos),
+                name: if i < 4 { west } else { east },
+                known: false,
+                control: Default::default(),
+                last_seen: None,
+            }
         })
     }
-    pub fn claimed(self) -> bool {
-        self.held == Self::CAPTURE
+    pub fn controlled_by(self, side: Side) -> bool {
+        self.control.owner == Some(side)
     }
-
+    pub fn claimed(self) -> bool {
+        self.controlled_by(Side::West)
+    }
     pub fn benefit(self) -> &'static str {
         match self.place {
-            Place::Beacon => "持续照亮北桥",
+            Place::Beacon => "持续照亮附近的桥头",
             Place::Spring => "附近恢复生命和法力",
             Place::Outpost => "工匠就近交付资源",
             Place::Caravan => "赤金 +120  木材 +80",
@@ -139,13 +147,24 @@ impl Site {
 }
 
 impl Battle {
-    pub fn explore(&mut self, bodies: &[Body]) {
+    fn refresh_sight(&mut self, bodies: &[Body]) {
+        let night = self.night();
         self.blue.vision.update(
             bodies,
             &self.sites,
             self.blue.heroes.each_ref().map(|h| h.sight()),
-            self.night(),
+            night,
         );
+        self.red.vision.update_for(
+            Side::East,
+            bodies,
+            &self.sites,
+            self.red.heroes.each_ref().map(|h| h.sight()),
+            night,
+        );
+    }
+    pub fn explore(&mut self, bodies: &[Body]) {
+        self.refresh_sight(bodies);
         // Ground items are static until this hero retrieves them. A
         // remembered chest is a valid destination even outside live sight.
         for d in &mut self.wilds.drops {
@@ -157,65 +176,70 @@ impl Battle {
                 camp.seen_cleared = camp.alive == 0;
             }
         }
+        let mut changed = false;
         for i in 0..self.sites.len() {
             let site = &mut self.sites[i];
-            if !site.known && self.blue.vision.sees(site.pos) {
-                site.known = true;
-                self.hint = format!(
-                    "发现{}  ·  清敌后驻留 2 秒  ·  {}",
-                    site.name,
-                    site.benefit()
-                );
-            }
-            if !site.claimed() {
-                let present = site.known
-                    && bodies.iter().any(|b| {
-                        b.kind.friendly() && b.kind.mobile() && b.pos.dist(site.pos) <= 2.2
-                    });
-                let contested = bodies
-                    .iter()
-                    .any(|b| b.kind.hostile() && b.pos.dist(site.pos) < 3.6);
-                if !present || contested {
-                    site.held = 0;
-                    continue;
-                }
-                site.held += 1;
-                if !site.claimed() {
-                    continue;
-                }
-                self.hint = format!("已控制{}  ·  {}", site.name, site.benefit());
-                if site.place == Place::Caravan {
-                    self.blue.gold += 120;
-                    self.blue.stock += 80;
-                }
-                if site.place == Place::Beacon {
-                    self.blue.vision.update(
-                        bodies,
-                        &self.sites,
-                        self.blue.heroes.each_ref().map(|h| h.sight()),
-                        self.night(),
+            if self.blue.vision.sees(site.pos) {
+                site.last_seen = site.control.owner;
+                if !site.known {
+                    site.known = true;
+                    self.hint = format!(
+                        "发现{}  ·  清敌后驻留 2 秒  ·  {}",
+                        site.name,
+                        site.benefit()
                     );
                 }
             }
+            let capturing = Side::ALL.into_iter().find(|&side| {
+                !site.controlled_by(side)
+                    && bodies.iter().any(|b| {
+                        side.owns(b.kind) && b.kind.mobile() && b.pos.dist(site.pos) <= 2.2
+                    })
+                    && !bodies.iter().any(|b| {
+                        !side.owns(b.kind) && !b.kind.resource() && b.pos.dist(site.pos) < 3.6
+                    })
+            });
+            if let Some(event) = site.control.advance(capturing, Site::CAPTURE) {
+                let side = event.owner;
+                let previous = event.previous;
+                if side == Side::West
+                    || previous == Some(Side::West)
+                    || self.blue.vision.sees(site.pos)
+                {
+                    site.last_seen = Some(side);
+                    self.hint = if side == Side::West {
+                        format!("已控制{}  ·  {}", site.name, site.benefit())
+                    } else {
+                        format!("东堡夺取了{}", site.name)
+                    };
+                }
+                changed |= site.place == Place::Beacon;
+                if site.place == Place::Caravan && event.first {
+                    let state = self.faction_mut(side);
+                    state.gold += 120;
+                    state.stock += 80;
+                }
+            }
+        }
+        if changed {
+            self.refresh_sight(bodies);
         }
         if self.tick.is_multiple_of(20) {
-            let Some(spring) = self
-                .sites
-                .iter()
-                .find(|s| s.place == Place::Spring && s.claimed())
-                .copied()
-            else {
-                return;
-            };
-            for b in bodies
-                .iter()
-                .filter(|b| b.kind.friendly() && b.kind.mobile() && b.pos.dist(spring.pos) <= 3.5)
-            {
+            for b in bodies.iter().filter(|b| b.kind.mobile()) {
+                let Some(side) = b.kind.side() else {
+                    continue;
+                };
+                if !self.sites.iter().any(|s| {
+                    s.place == Place::Spring && s.controlled_by(side) && b.pos.dist(s.pos) <= 3.5
+                }) {
+                    continue;
+                }
                 if let Some(u) = self.edit(b.id) {
                     u.hp = (u.hp + 12).min(b.kind.max_hp());
-                    if let Some(i) = b.kind.hero_index() {
-                        self.blue.heroes[i].mana = (self.blue.heroes[i].mana + 8).min(100);
-                    }
+                }
+                if let Some(i) = b.kind.hero_index() {
+                    let h = &mut self.faction_mut(side).heroes[i];
+                    h.mana = (h.mana + 8).min(100);
                 }
             }
         }
@@ -267,7 +291,13 @@ mod tests {
         assert!(!dry_segment(Pos(0., 0.), Pos(0., 10.), body.radius));
         let mut crossed = false;
         for _ in 0..190 {
-            let pos = route.advance(scout, goal, 0.115, &[scout]);
+            let pos = route.advance(
+                scout,
+                goal,
+                0.115,
+                &[scout],
+                &crate::terrain::Ground::default(),
+            );
             assert!(on_land(pos, body.radius));
             if (pos.0 - channel(pos.1)).abs() < BANK {
                 assert!((pos.1 + 10.).abs() < 1.8);
@@ -300,9 +330,9 @@ mod tests {
         for _ in 0..39 {
             b.explore(&[hero]);
         }
-        assert_eq!(b.sites[3].held, 39);
+        assert_eq!(b.sites[3].control.held, 39);
         b.explore(&[hero, guard]);
-        assert_eq!(b.sites[3].held, 0);
+        assert_eq!(b.sites[3].control.held, 0);
         for _ in 0..39 {
             b.explore(&[hero]);
         }
@@ -319,13 +349,16 @@ mod tests {
         let mut hero = b.hero().unwrap();
         b.blue.heroes[0].mana = 40;
         b.edit(hero.id).unwrap().hp = 40;
-        b.sites[1].held = Site::CAPTURE;
+        b.sites[1].control.owner = Some(Side::West);
         b.tick = 20;
         b.explore(&[hero]);
         assert_eq!(b.blue.heroes[0].mana, 40);
         hero.pos = b.sites[1].pos;
         b.explore(&[hero]);
-        assert_eq!((b.blue.heroes[0].mana, b.edit(hero.id).unwrap().hp), (48, 52));
+        assert_eq!(
+            (b.blue.heroes[0].mana, b.edit(hero.id).unwrap().hp),
+            (48, 52)
+        );
 
         let mut worker = b
             .bodies()
@@ -347,10 +380,7 @@ mod tests {
         unit.cargo = 20;
         unit.gold_cargo = true;
         let gold = b.blue.gold;
-        b.world
-            .get_mut(worker.id)
-            .unwrap()
-            .set_local(Some(worker.pos.transform()));
+        *b.world.get_mut::<Pos>(worker.id).unwrap() = worker.pos;
         b.step();
         assert_eq!(b.blue.gold, gold + 20);
     }

@@ -7,6 +7,10 @@ export struct ChunkPlan {
     accepted: bool, requests: [ChunkTicket], cancelled: [ChunkTicket], evicted: [ChunkTicket],
 }
 
+struct ChunkWindow {
+    center: ChunkCoordinate, radius: int, retain: int, pending: [ChunkTicket], loaded: [ChunkTicket], budget: int, maximum: int,
+}
+struct ChunkChanges { cancel: [int], evict: [int], candidates: [ChunkCoordinate], budget: int }
 struct ChunkPosition { column: float, row: float }
 
 export component GameChunkStream inherits Rectangle {
@@ -26,6 +30,7 @@ export component GameChunkStream inherits Rectangle {
         key: "", coordinate: ChunkCoordinate { column: 0, row: 0 }, ticket: 0,
     };
     private property <CheckpointSnapshot> no-checkpoint;
+    private property <ChunkChanges> no-changes;
     private property <int> last-ticket: 0;
     private property <[ChunkTicket]> requests;
     private property <[ChunkTicket]> cancelled;
@@ -84,47 +89,25 @@ export component GameChunkStream inherits Rectangle {
         let accepted = root.valid-focus(position);
         if accepted {
             root.center = ChunkCoordinate { column: Math.floor(position.column), row: Math.floor(position.row) };
-            let queued = Model.count(root.pending);
-            for offset in queued {
-                let index = queued - offset - 1;
-                let work = Model.at(root.pending, index, root.missing);
-                if root.distance(root.center, work.coordinate) > root.load-radius {
-                    Model.append(root.cancelled, work);
-                    Model.remove(root.pending, index);
-                }
+            let changes = Native.chunk-changes(ChunkWindow {
+                center: root.center, radius: root.load-radius, retain: root.retain-radius,
+                pending: root.pending, loaded: root.loaded, budget: root.request-budget, maximum: root.max-pending,
+            }, root.no-changes);
+            for index in changes.cancel {
+                Model.append(root.cancelled, Model.at(root.pending, index, root.missing));
+                Model.remove(root.pending, index);
             }
-            let loaded = Model.count(root.loaded);
-            for offset in loaded {
-                let index = loaded - offset - 1;
-                let area = Model.at(root.loaded, index, root.missing);
-                if root.distance(root.center, area.coordinate) > root.retain-radius {
-                    Model.append(root.evicted, area);
-                    Model.remove(root.loaded, index);
-                }
+            for index in changes.evict {
+                Model.append(root.evicted, Model.at(root.loaded, index, root.missing));
+                Model.remove(root.loaded, index);
             }
-
-            let budget = Math.max(0, Math.min(root.request-budget, root.max-pending - Model.count(root.pending)));
-            if budget > 0 {
-                // Scan concentric square rings so the focus chunk is requested first.
-                for ring in root.load-radius + 1 {
-                    for row in ring * 2 + 1 {
-                        for column in ring * 2 + 1 {
-                            let dx = column - ring;
-                            let dy = row - ring;
-                            if Math.max(Math.abs(dx), Math.abs(dy)) == ring && Model.count(root.requests) < budget
-                                && root.last-ticket < 9223372036854775807 {
-                                let coordinate = ChunkCoordinate { column: root.center.column + dx, row: root.center.row + dy };
-                                let key = root.key(coordinate);
-                                if Model.index-of(root.pending, "key", key) < 0 && Model.index-of(root.loaded, "key", key) < 0
-                                    && root.can-request(coordinate) {
-                                    root.last-ticket += 1;
-                                    let work = ChunkTicket { key: key, coordinate: coordinate, ticket: root.last-ticket };
-                                    Model.append(root.pending, work);
-                                    Model.append(root.requests, work);
-                                }
-                            }
-                        }
-                    }
+            for coordinate in changes.candidates {
+                if Model.count(root.requests) >= changes.budget || root.last-ticket == 9223372036854775807 { break; }
+                if root.can-request(coordinate) {
+                    root.last-ticket += 1;
+                    let work = ChunkTicket { key: root.key(coordinate), coordinate: coordinate, ticket: root.last-ticket };
+                    Model.append(root.pending, work);
+                    Model.append(root.requests, work);
                 }
             }
         }
