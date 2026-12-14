@@ -2,8 +2,8 @@
 //! Rust builder. Its caller observes the resolved children, so a leaf update
 //! invalidates composition along its path without running ancestor builders.
 use super::{
-    App, Element, Frame, Identity, ItemKind, Mounted, MountedItemId, Node, Property, Rc, RefCell,
-    View, WindowRegistrations, is_clock,
+    App, Bindings, Element, Frame, Identity, ItemKind, Mount, Mounted, MountedItemId, Node,
+    Property, Rc, RefCell, View, WindowRegistrations, is_clock,
 };
 
 #[derive(Default)]
@@ -37,14 +37,60 @@ enum Source {
         parent: Option<MountedItemId>,
         branch: Rc<Branch>,
     },
-    Spatial(Box<Spatial>),
+    Node(Box<BoundNode>),
 }
 
-// A 3D projection consumes and augments its authored tree. Subscribe it to
-// its own children so an unrelated overlay edit never reprojects the scene.
-struct Spatial {
+// A projection may consume authored properties or children. Retain those
+// inputs separately from the published result, just as for static 3D views.
+pub(super) enum Projection {
+    Plain,
+    Spatial,
+    List(Rc<Mount>),
+    Clock(Rc<Mount>),
+}
+
+impl Projection {
+    pub(super) fn native(kind: ItemKind, mount: &Rc<Mount>) -> Self {
+        match kind {
+            ItemKind::SceneView3D => Self::Spatial,
+            ItemKind::StandardListView => Self::List(mount.clone()),
+            kind if is_clock(kind) => {
+                // TimerQueue breaks deadline ties by slot ID. Allocate the
+                // slot in mount order, even for deferred registrations.
+                mount.clock(kind);
+                Self::Clock(mount.clone())
+            }
+            _ => Self::Plain,
+        }
+    }
+
+    pub(super) fn apply(&self, app: &App, node: &mut Node, window: &mut WindowRegistrations) {
+        match self {
+            Self::Plain => {}
+            Self::Spatial => app.prepare_spatial(node),
+            Self::Clock(mount) => mount.register(node, window),
+            Self::List(mount) => mount.project_list(node),
+        }
+    }
+}
+
+struct BoundNode {
     authored: Template,
+    bindings: Bindings,
+    projection: Projection,
     output: Property<(Node, WindowRegistrations)>,
+}
+
+impl BoundNode {
+    fn resolve(&self, app: &App) -> (Node, WindowRegistrations) {
+        let sole_source =
+            self.authored.patches.is_empty() && matches!(self.projection, Projection::Plain);
+        self.bindings
+            .apply(&mut self.authored.root.borrow_mut(), sole_source);
+        let (mut node, mut window) = self.authored.compose(app);
+        self.projection.apply(app, &mut node, &mut window);
+        (node, window)
+    }
 }
 
 impl Source {
@@ -53,11 +99,7 @@ impl Source {
             Self::View { branch, parent } => branch
                 .output
                 .get_shared(|| branch.scope.render(app, *parent, &*branch.view.render)),
-            Self::Spatial(scene) => scene.output.get_shared(|| {
-                let (mut node, window) = scene.authored.compose(app);
-                app.prepare_spatial(&mut node);
-                (node, window)
-            }),
+            Self::Node(bound) => bound.output.get_shared(|| bound.resolve(app)),
         }
     }
 }
@@ -129,7 +171,14 @@ impl Frame<'_> {
         });
     }
 
-    pub(super) fn defer_spatial(&mut self, node: Node, start: usize, timers_before: usize) {
+    pub(super) fn defer_node(
+        &mut self,
+        node: Node,
+        bindings: Bindings,
+        projection: Projection,
+        start: usize,
+        timers_before: usize,
+    ) -> Node {
         let mut patches = self.patches.split_off(start);
         for patch in &mut patches {
             patch.path.drain(..self.path.len());
@@ -142,7 +191,9 @@ impl Frame<'_> {
         self.patches.push(Patch {
             path: self.path.clone(),
             timers_before,
-            source: Source::Spatial(Box::new(Spatial {
+            source: Source::Node(Box::new(BoundNode {
+                bindings,
+                projection,
                 authored: Template {
                     root: RefCell::new(node),
                     window,
@@ -151,6 +202,7 @@ impl Frame<'_> {
                 output: Property::default(),
             })),
         });
+        Node::new(ItemKind::Empty, None)
     }
 }
 

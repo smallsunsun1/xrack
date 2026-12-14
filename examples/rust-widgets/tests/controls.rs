@@ -10,14 +10,26 @@ fn native_children_of_named_slots_keep_their_handlers_and_refresh_the_chart() {
     let previous = driver.node("trend").mounted_item().unwrap().id();
     let heading = driver.node("heading").clone();
     let chart = driver.node("trend").clone();
+    let action = driver.node("impact").clone();
     driver.click("impact");
     assert!(heading.shares_storage_with(driver.node("heading")));
+    assert!(action.shares_storage_with(driver.node("impact")));
     assert!(!chart.shares_storage_with(driver.node("trend")));
     assert_ne!(driver.node("hull").text("text"), Some("100%"));
     assert_eq!(driver.node("trend").mounted_item().unwrap().id(), previous);
     for _ in 0..14 {
+        if driver.node("impact").text("text") == Some("Reset hull") {
+            break;
+        }
         driver.click("impact");
     }
+    let reset = driver.node("impact");
+    assert_eq!(reset.text("text"), Some("Reset hull"));
+    assert!(!action.shares_storage_with(reset));
+    assert_eq!(action.mounted_item(), reset.mounted_item());
+    driver.click("impact");
+    assert_eq!(driver.node("hull").text("text"), Some("100%"));
+    assert_eq!(driver.node("impact").text("text"), Some("Simulate impact"));
     assert!(!driver.node("trend").children.is_empty());
 }
 
@@ -307,14 +319,21 @@ fn mounted_aot_inside_a_view_updates_independently_and_keeps_routes() {
         .split_at(px(640))
         .build();
     pages.invoke_show_detail();
+    let offset = State::new(px(0));
+    let message = State::new("selected");
+    let (x, text) = (offset.clone(), message.clone());
+    let placements = Rc::new(Cell::new(0));
+    let builds = placements.clone();
     let mounted = pages.clone();
     let region = view(move || {
+        builds.update(|n| n + 1);
         mounted
             .view()
             .id("detail-host")
+            .x(&x)
             .width(px(390))
             .height(px(460))
-            .detail(Text::new().text("selected"))
+            .detail(Text::new().id("slot-label").text(&text))
     });
     let mut ui = UiDriver::headless(
         app(move || {
@@ -327,6 +346,15 @@ fn mounted_aot_inside_a_view_updates_independently_and_keeps_routes() {
         Size::new(390., 460.),
     );
     let before = ui.node("detail-host").clone();
+    ui.update(|_| {
+        offset.set(px(3));
+        message.set("moved");
+    });
+    assert_eq!(ui.node("detail-host").length("x"), Some(3.));
+    assert_eq!(ui.node("slot-label").text("text"), Some("moved"));
+    assert_eq!(before.length("x"), Some(0.));
+    assert_eq!(placements.get(), 1);
+    assert_eq!(before.mounted_item(), ui.node("detail-host").mounted_item());
     ui.click("back-button");
     assert!(!pages.get_detail_open());
     ui.update(|_| pages.invoke_show_detail());

@@ -1,4 +1,4 @@
-use super::{Content, Element, View, Window, component_view::Route, events::Listeners};
+use super::{Bindings, Content, Element, View, Window, component_view::Route, events::Listeners};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -81,6 +81,21 @@ impl Mount {
         self.listeners.borrow().handlers.contains_key(event)
     }
 
+    fn clock(&self, kind: ItemKind) -> &Clock {
+        self.timer.get_or_init(|| {
+            Box::new(Clock {
+                slot: if kind == ItemKind::Timer {
+                    TimerSlot::default()
+                } else {
+                    TimerSlot::frame()
+                },
+                finished: ChangeSignal::default(),
+                completed: Cell::default(),
+                config: Cell::default(),
+            })
+        })
+    }
+
     fn register(self: &Rc<Self>, node: &Node, window: &mut WindowRegistrations) {
         let kind = node.kind;
         let running = node.boolean("running", false);
@@ -107,18 +122,7 @@ impl Mount {
         };
         // A declarative running(true) on a one-shot timer is an initial
         // request. Rebuilding an unrelated part of the window must not restart it.
-        let clock = self.timer.get_or_init(|| {
-            Box::new(Clock {
-                slot: if kind == ItemKind::Timer {
-                    TimerSlot::default()
-                } else {
-                    TimerSlot::frame()
-                },
-                finished: ChangeSignal::default(),
-                completed: Cell::default(),
-                config: Cell::default(),
-            })
-        });
+        let clock = self.clock(kind);
         if config != clock.completed.get() {
             clock.completed.set(None);
         } else if config.is_some() {
@@ -171,6 +175,42 @@ impl Mount {
         }));
     }
 
+    fn project_list(self: &Rc<Self>, node: &mut Node) {
+        use xrack_runtime::{
+            ListMetrics, ListModel, ListRowLocator, ListRowRenderer, standard_list_rows,
+        };
+        if let Some(Value::StringModel(rows)) = node.properties.remove("model") {
+            node.list = Some(ListMetrics {
+                row_count: rows.row_count(),
+                first_row: 0,
+            });
+            node.standard_list_stamp = Some(ListModel::structure_stamp(&rows));
+            node.set_row_locator(Some(ListRowLocator::new(Rc::new(rows.clone()))));
+            self.rows.replace(Some(rows));
+        } else {
+            self.rows.take();
+            node.list = Some(ListMetrics::default());
+        }
+        if node.list_row_renderer().is_none() {
+            let weak = Rc::downgrade(self);
+            node.set_list_row_renderer(ListRowRenderer::with_columns_and_stamp(
+                move |range, _, stamp| {
+                    let Some(owner) = weak.upgrade() else {
+                        return vec![];
+                    };
+                    let rows = owner.rows.borrow();
+                    let Some(rows) = rows.as_ref() else {
+                        return vec![];
+                    };
+                    if stamp.is_some_and(|stamp| stamp != ListModel::structure_stamp(rows)) {
+                        return vec![];
+                    }
+                    standard_list_rows(rows, range, |text| text)
+                },
+            ));
+        }
+    }
+
     fn install(self: &Rc<Self>, node: &mut Node, focusable: bool) {
         node.set_item_mount(&self.items, "self");
         if focusable {
@@ -214,41 +254,6 @@ impl Mount {
                 self.scale_rotate.get_or_init(Default::default).clone(),
             )),
             _ => {}
-        }
-        if node.kind == ItemKind::StandardListView {
-            use xrack_runtime::{
-                ListMetrics, ListModel, ListRowLocator, ListRowRenderer, standard_list_rows,
-            };
-            if let Some(Value::StringModel(rows)) = node.properties.remove("model") {
-                node.list = Some(ListMetrics {
-                    row_count: rows.row_count(),
-                    first_row: 0,
-                });
-                node.standard_list_stamp = Some(ListModel::structure_stamp(&rows));
-                node.set_row_locator(Some(ListRowLocator::new(Rc::new(rows.clone()))));
-                self.rows.replace(Some(rows));
-            } else {
-                self.rows.take();
-                node.list = Some(ListMetrics::default());
-            }
-            if node.list_row_renderer().is_none() {
-                let weak = Rc::downgrade(self);
-                node.set_list_row_renderer(ListRowRenderer::with_columns_and_stamp(
-                    move |range, _, stamp| {
-                        let Some(owner) = weak.upgrade() else {
-                            return vec![];
-                        };
-                        let rows = owner.rows.borrow();
-                        let Some(rows) = rows.as_ref() else {
-                            return vec![];
-                        };
-                        if stamp.is_some_and(|stamp| stamp != ListModel::structure_stamp(rows)) {
-                            return vec![];
-                        }
-                        standard_list_rows(rows, range, |text| text)
-                    },
-                ));
-            }
         }
         if node.kind == ItemKind::Area2D {
             let weak = Rc::downgrade(self);
@@ -372,11 +377,10 @@ impl Frame<'_> {
             } else {
                 index
             };
-            let clock = is_clock(child.node.kind);
             self.path.push(node.children.len());
             let rendered = self.build(child, id, order);
             self.path.pop();
-            if !clock {
+            if !is_clock(rendered.kind) {
                 node.children.push(rendered);
             }
         }
@@ -393,9 +397,12 @@ impl Frame<'_> {
             focusable,
             viewport,
             listeners,
+            bindings,
             children,
             content,
         } = element;
+        let start = self.patches.len();
+        let timers = self.window.timers.len();
         if let Some(content) = content {
             let content = match *content {
                 Content::View(view) => {
@@ -438,6 +445,9 @@ impl Frame<'_> {
                 self.append_children(target, owner, children);
                 self.path.truncate(depth);
             }
+            if !bindings.is_empty() {
+                return self.defer_node(node, bindings, scope::Projection::Plain, start, timers);
+            }
             return node;
         }
         // Native views provide no static size proof. Do not promote an embedded
@@ -477,27 +487,23 @@ impl Frame<'_> {
             });
             node.set_viewport_handle(handle);
         }
-        mount.register(&node, &mut self.window);
+        let projection = scope::Projection::native(node.kind, &mount);
         let id = node.mounted_item().map(|m| m.id());
         if let Some(id) = id {
             self.app.slots.borrow_mut().insert(id, mount.clone());
             self.next.slots.push(id);
         }
         self.next.mounts.insert(key, mount);
-        let start = self.patches.len();
-        let timers = self.window.timers.len();
         self.append_children(&mut node, id, children);
-        if node.kind == ItemKind::SceneView3D {
-            if self.patches.len() == start {
-                self.app.prepare_spatial(&mut node);
-            } else {
-                self.defer_spatial(node, start, timers);
-                return Node::new(ItemKind::Empty, None);
-            }
-        }
         if node.kind == ItemKind::RangeSlider {
             node.add_range_thumbs();
         }
+        if !bindings.is_empty()
+            || (node.kind == ItemKind::SceneView3D && self.patches.len() != start)
+        {
+            return self.defer_node(node, bindings, projection, start, timers);
+        }
+        projection.apply(self.app, &mut node, &mut self.window);
         node
     }
 }

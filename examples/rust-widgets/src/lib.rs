@@ -56,8 +56,11 @@ pub fn dashboard() -> App {
         .build();
     // Keep the AOT layout and its headings mounted while the two slots update.
     let trend = view(move || chart.view().id("trend").x(px(14)).y(px(94)));
-    let sidebar = view(move || {
-        let hp = health.get_state().health;
+    // The same sample drives the native readouts and the generated chart.
+    // The button label only changes when the hull crosses zero.
+    let hp = history.select(|samples| samples.last().copied().unwrap_or(100));
+    let alive = history.select(|samples| samples.last().copied().unwrap_or(100) > 0);
+    let impact = move || {
         let (damage, random, samples) = (health.clone(), rng.clone(), history.clone());
         let action = move || {
             let mut model = damage.clone();
@@ -78,6 +81,22 @@ pub fn dashboard() -> App {
                 }
             });
         };
+        Button::new()
+            .id("impact")
+            .x(px(22))
+            .y(px(260))
+            .width(px(178))
+            .height(px(48))
+            .text(alive.map(|alive| {
+                if *alive {
+                    "Simulate impact"
+                } else {
+                    "Reset hull"
+                }
+            }))
+            .on_clicked(action)
+    };
+    let sidebar = move || {
         Rectangle::new()
             .width(px(224))
             .height(px(360))
@@ -99,7 +118,7 @@ pub fn dashboard() -> App {
                     .y(px(90))
                     .width(px(190))
                     .height(px(76))
-                    .text(format!("{hp}%"))
+                    .text(hp.map(|value| format!("{value}%")))
                     .font_size(px(52))
                     .font_weight(650)
                     .color(Color(0xffffffff)),
@@ -124,27 +143,16 @@ pub fn dashboard() -> App {
                     .background(Color(0x28425bff))
                     .child(
                         Rectangle::new()
-                            .width(px(hp as f64 * 1.76))
+                            .width(hp.map(|value| px(*value as f64 * 1.76)))
                             .height(px(5))
                             .border_radius(px(2))
-                            .background(Color(if hp < 25 { 0xff988aff } else { 0x7de4caff })),
+                            .background(hp.map(|value| {
+                                Color(if *value < 25 { 0xff988aff } else { 0x7de4caff })
+                            })),
                     ),
             )
-            .child(
-                Button::new()
-                    .id("impact")
-                    .x(px(22))
-                    .y(px(260))
-                    .width(px(178))
-                    .height(px(48))
-                    .text(if hp > 0 {
-                        "Simulate impact"
-                    } else {
-                        "Reset hull"
-                    })
-                    .on_clicked(action),
-            )
-    });
+            .child(impact())
+    };
     app(move || {
         Window::new()
             .width(px(820))
@@ -157,7 +165,7 @@ pub fn dashboard() -> App {
                     .id("panels")
                     .width(px(820))
                     .height(px(360))
-                    .list(sidebar.clone())
+                    .list(sidebar())
                     .detail(
                         Text::new()
                             .x(px(38))

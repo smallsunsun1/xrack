@@ -549,7 +549,10 @@ impl ChangeSignal {
         })
     }
 
-    pub(crate) fn has_observers(&self) -> bool {
+    /// Whether a live binding or input observer currently reads this signal.
+    /// Reading this flag does not create a dependency.
+    #[doc(hidden)]
+    pub fn has_observers(&self) -> bool {
         let address = Rc::as_ptr(&self.0);
         let downstream = self.0.dependents.borrow();
         let Dependents::Bindings(links) = &*downstream else {

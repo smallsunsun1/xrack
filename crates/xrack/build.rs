@@ -93,6 +93,7 @@ fn prepared_scene_property(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn property(
+    inputs: &mut BTreeSet<String>,
     out: &mut String,
     kind: ItemKind,
     p: &xrack_syntax::item_schema::PropertyDecl,
@@ -104,12 +105,6 @@ fn property(
     };
     let name = p.name;
     let method = ident(name);
-    if kind == ItemKind::StandardListView && name == "model" {
-        return writeln!(
-            out,
-            "pub fn model(self, rows: impl Into<::xrack_runtime::VecModel<::std::string::String>>) -> Self {{ self.set(\"model\", Value::StringModel(rows.into())) }}"
-        );
-    }
     if name == "initial-focus" {
         return writeln!(
             out,
@@ -119,54 +114,71 @@ fn property(
     let native = native(&ty);
     // Record-backed XR inputs have prepared, shared runtime representations.
     // Rust callers can supply them directly without serializing a record list.
-    if matches!(ty, Type::Record(_) | Type::RecordList(_))
+    let prepared;
+    let (arg, encode, convert) = if kind == ItemKind::StandardListView && name == "model" {
+        (
+            "::xrack_runtime::VecModel<::std::string::String>",
+            "Value::StringModel",
+            true,
+        )
+    } else if matches!(ty, Type::Record(_) | Type::RecordList(_))
         && let Some((inner, variant)) = prepared_scene_property(name)
     {
-        writeln!(
-            out,
-            "pub fn {method}(self, value: impl Into<::std::sync::Arc<{inner}>>) -> Self {{ self.set({name:?}, Value::{variant}(value.into())) }}"
-        )?;
-        return Ok(());
-    }
-    let (arg, value) = match &ty {
-        Type::String => (
-            "impl Into<::std::string::String>",
-            "Value::String(value.into())",
-        ),
-        Type::Brush => ("impl IntoBrush", "Value::from(value.into_brush())"),
-        Type::RecordList(_) if name == "skin-joints" => (
-            "impl Into<::std::sync::Arc<[::xrack_runtime::scene3d::SceneSkinJoint]>>",
-            "Value::SpatialSkinJoints(Some(value.into()))",
-        ),
-        Type::RecordList(_) if name == "path-points" => (
-            "::xrack_runtime::scene3d::ScenePathPoints",
-            "Value::ScenePathPoints(value)",
-        ),
-        Type::Record(_) if name == "random-instances" => (
-            "::xrack_runtime::scene3d::SceneRandomInstances",
-            "Value::InstanceTable3D(::xrack_runtime::InstanceTable3D::from_random(value))",
-        ),
-        Type::Record(_) if name == "render-models" => (
-            "::xrack_runtime::scene3d::effect::CaptureModels",
-            "Value::SceneRenderModels(value)",
-        ),
-        Type::Record(_) if name == "material" => (
-            "::std::sync::Arc<::xrack_runtime::scene3d::SceneMaterial>",
-            "Value::SpatialMaterial(Some(value))",
-        ),
-        Type::Record(_) if name == "geometry" => (
-            "::xrack_runtime::scene3d::SpatialGeometry",
-            "Value::SpatialGeometry(Some(value))",
-        ),
-        Type::Record(_) => (native.as_str(), "Value::Record(value)"),
-        Type::RecordList(_) => (native.as_str(), "Value::RecordList(value)"),
-        Type::IntList => (native.as_str(), "Value::IntList(value)"),
-        Type::DateList => (native.as_str(), "Value::DateList(value)"),
-        _ => (native.as_str(), "Value::from(value)"),
+        prepared = (
+            format!("::std::sync::Arc<{inner}>"),
+            format!("Value::{variant}"),
+        );
+        (prepared.0.as_str(), prepared.1.as_str(), true)
+    } else {
+        match &ty {
+            Type::String => (native.as_str(), "Value::String", true),
+            Type::RecordList(_) if name == "skin-joints" => (
+                "::std::sync::Arc<[::xrack_runtime::scene3d::SceneSkinJoint]>",
+                "|v| Value::SpatialSkinJoints(Some(v))",
+                true,
+            ),
+            Type::RecordList(_) if name == "path-points" => (
+                "::xrack_runtime::scene3d::ScenePathPoints",
+                "Value::ScenePathPoints",
+                false,
+            ),
+            Type::Record(_) if name == "random-instances" => (
+                "::xrack_runtime::scene3d::SceneRandomInstances",
+                "|v| Value::InstanceTable3D(::xrack_runtime::InstanceTable3D::from_random(v))",
+                false,
+            ),
+            Type::Record(_) if name == "render-models" => (
+                "::xrack_runtime::scene3d::effect::CaptureModels",
+                "Value::SceneRenderModels",
+                false,
+            ),
+            Type::Record(_) if name == "material" => (
+                "::std::sync::Arc<::xrack_runtime::scene3d::SceneMaterial>",
+                "|v| Value::SpatialMaterial(Some(v))",
+                false,
+            ),
+            Type::Record(_) if name == "geometry" => (
+                "::xrack_runtime::scene3d::SpatialGeometry",
+                "|v| Value::SpatialGeometry(Some(v))",
+                false,
+            ),
+            Type::Record(_) => (native.as_str(), "Value::Record", false),
+            Type::RecordList(_) => (native.as_str(), "Value::RecordList", false),
+            Type::IntList => (native.as_str(), "Value::IntList", false),
+            Type::DateList => (native.as_str(), "Value::DateList", false),
+            _ => (native.as_str(), "Value::from", false),
+        }
     };
+    inputs.insert(if ty == Type::Brush {
+        format!("property_input!({arg}, IntoBrush, IntoBrush::into_brush);")
+    } else if convert {
+        format!("property_input!({arg}, Into<{arg}>, Into::into);")
+    } else {
+        format!("property_input!({arg});")
+    });
     writeln!(
         out,
-        "pub fn {method}(self, value: {arg}) -> Self {{ self.set({name:?}, {value}) }}"
+        "pub fn {method}(self, value: impl IntoBinding<{arg}>) -> Self {{ self.set({name:?}, value, {encode}) }}"
     )?;
     // Generate links only for writes delivered by the Rust input adapter.
     if p.access == Access::TwoWay
@@ -191,7 +203,7 @@ fn property(
         )
     {
         writeln!(out, "pub fn bind_{method}(self, state: &State<{native}>) -> Self {{
-            self.{method}(state.get()).link({name:?},state,|v| match v {{ Value::{ty:?}(x) => Some(x), _ => None }})
+            self.{method}(state).link({name:?},state,|v| match v {{ Value::{ty:?}(x) => Some(x), _ => None }})
         }}")?;
     }
     Ok(())
@@ -315,6 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = String::new();
     let mut count = 0;
     let mut setters = 0;
+    let mut inputs = BTreeSet::new();
     for kind in ItemKind::language_items() {
         let ty = kind.name();
         writeln!(out, "pub type {ty} = Widget<kinds::{ty}>;")?;
@@ -322,7 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut seen = BTreeSet::new();
         for p in kind.declaration().properties() {
             if p.bindable() && p.is_visual_binding() && seen.insert(p.name) {
-                property(&mut out, kind, p)?;
+                property(&mut inputs, &mut out, kind, p)?;
                 setters += 1;
             }
         }
@@ -362,6 +375,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     writeln!(out, "}}")?;
     let dest = PathBuf::from(env::var("OUT_DIR")?).join("widgets.rs");
+    fs::write(
+        dest.with_file_name("inputs.rs"),
+        inputs.into_iter().collect::<Vec<_>>().join("\n"),
+    )?;
     fs::write(dest, out)?;
     Ok(())
 }

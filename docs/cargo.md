@@ -22,54 +22,110 @@ fn main() -> Result<(), String> {
         Window::new().width(px(260)).height(px(88)).child(
             Button::new().id("counter")
                 .x(px(20)).y(px(20)).width(px(220)).height(px(48))
-                .text(format!("Count = {}", count.get()))
+                .text(count.map(|n| format!("Count = {n}")))
                 .on_clicked(count.action(|n| *n += 1))
         )
     }).run()
 }
 ```
 
-- Create state outside the view. Reads in the view subscribe to changes. The runtime caches the resulting scene until a dependency changes, then runs the view again. Keep the view free of side effects. Use `read` for non-cloneable worlds and `update` for changes. Finish a borrow before accessing the same state again.
+- Create state outside the view. Pass a state reference to a setter for a direct subscription or use `map` to compute a property. Keep the view free of side effects. Use `read` for non-cloneable worlds and `update` for changes. Finish a borrow before accessing the same state again.
 - Compose typed widgets with `child` or `children`. Factor out functions returning a widget or `Element` for mixed children. Give movable siblings unique, stable `id` values. Unnamed siblings use their position as identity.
-- Use `bind_text(&query)`, `bind_checked(&flag)` or `bind_value(&volume)` for editable controls. A setter such as `text(query.get())` supplies a one-way value. Assign changes from callbacks when the application owns the update policy.
+- Use `bind_text(&query)`, `bind_checked(&flag)` or `bind_value(&volume)` for editable controls. A setter such as `text(&query)` reads the state without writing back. Assign changes from callbacks when the application owns the update policy.
 - Pass a persistent `xrack::VecModel<String>` to `StandardListView::model` to render rows on demand. The runtime checks model order before committing a selection.
 - Use `GameClock::new().running(true).steps_per_second(60).on_step(...)` for fixed steps. Its arguments are step seconds, elapsed seconds and tick number. Use `Camera2D` and `Area2D` for overlap events. The [tests](../examples/rust-native/tests/native.rs) cover input routing, collision transitions, clock lifetime and replaying the game.
 - Compose a `SceneView3D` from `Node3D` and `Model3D`. Attach `GeometryHandle::for_scene_view(false)` with `observe` and query `scene_view().pick(point)` in local coordinates after layout. Use `App::with_scene_assets` for prepared meshes, environments and textures. Rust and the DSL share the same resource types and scene preparation.
-- `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. By default a dependency change reruns the root builder. Place independently changing content in a child `view` to narrow that work. Its nodes use the shared [update rules](architecture.md#update-plans-and-cache-ownership). Changing a rectangle's background can publish a new scene while retaining the layout. Component instances placed with `.view()` keep the update plans from their own backend. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
+- `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. A state change wakes the property or builder that read the value. Its nodes use the shared [update rules](architecture.md#update-plans-and-cache-ownership). Changing a rectangle's background can publish a new scene while retaining the layout. Component instances placed with `.view()` keep the update plans from their own backend. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
+
+### Bind a property
+
+Choose the smallest part of the UI that depends on a value. For a single property, use the ordinary typed setter.
+
+| Rust expression | What updates |
+| --- | --- |
+| `.text("Ready")` | The builder sets a constant. |
+| `.text(&title)` | A `State<String>` or `Selection<String>` supplies text. XRack retains a handle. |
+| `.text(count.map(i32::to_string))` | The property computes its next string on demand. |
+| `.bind_text(&title)` | The editor also writes user edits to the state. |
+| `.text(title.get())` | The enclosing builder reads the current title and runs again on changes. |
+
+If several inputs determine one property, combine them with `binding(move || ...)`. Only values read on the active branch trigger a refresh. Create the expression once and clone it when placing it in a reusable builder.
+
+```rust
+use xrack::ui::{app, binding, State, Text, Window};
+
+let online = State::new(true);
+let user = State::new(String::from("Alex"));
+let status = binding(move || {
+    if online.get() { format!("Hello, {}", user.get()) } else { "Offline".into() }
+});
+let window = app(move || Window::new().child(Text::new().text(status.clone())));
+```
+
+`map` borrows its input and returns an owned value. Use it with non-cloneable state too. A mapped expression can read other states. Keep it free of side effects. Assigning the same property again replaces its earlier binding, including any write-back. The initial focus handle is a mount setting and stays static. A helper wrapping a setter can take `impl IntoBinding<String>` to accept both constant and reactive text.
 
 ### Update a Rust subtree independently
 
-Use `xrack::ui::view` for a part of a window that changes more often than its surroundings. Read the state inside the child closure. A status change here runs the text builder and reuses the button and its handler.
+Use `state.view(...)` when the value changes the child structure. A view can return `Element` for branches with different widget types. Use `xrack::ui::view(move || ...)` to read several sources or to isolate a generated component.
 
 ```rust
-use xrack::ui::{app, px, view, Button, State, Text, Window};
+use xrack::ui::{app, Button, Element, State, Text, Window};
 
 fn main() -> Result<(), String> {
-    let count = State::new(0_i32);
-    let value = count.clone();
-    let status = view(move || {
-        Text::new()
-            .id("count")
-            .width(px(140))
-            .height(px(28))
-            .text(value.get().to_string())
+    let expanded = State::new(false);
+    let details = expanded.view(|open| -> Element {
+        if *open {
+            Text::new().text("Details").into()
+        } else {
+            Button::new().text("Collapsed").into()
+        }
     });
-    app(move || {
-        Window::new()
-            .width(px(200))
-            .height(px(100))
-            .child(status.clone())
-            .child(Button::new().y(px(40)).text("Add")
-                .on_clicked(count.action(|n| *n += 1)))
-    }).run()
+    app(move || Window::new()
+        .child(details.clone())
+        .child(Button::new().y(xrack::ui::px(48)).text("Toggle")
+            .on_clicked(expanded.action(|open| *open = !*open))))
+        .run()
 }
 ```
 
 - A view adds no layout or accessibility node. The returned widget keeps its own `id`. Only dependencies read by the current branch are retained. Reading the same state in the parent subscribes the parent too.
 - Create a view once and place a clone to reuse its result across parent changes. An inline `view(move || ...)` is also independent when only child state changes. When the parent supplies a new closure, XRack evaluates it again to pick up changed captures and event handlers.
 - Give movable siblings stable, unique placement keys with `view(move || ...).key(row_id)`. Within the same mounted parent, the key preserves the subtree through a reorder. Unkeyed placements follow sibling positions. Removing a view drops its subscriptions, mounts and event routes.
-- Use a separate state handle for independently changing data. Reading different fields through the same `State<T>` subscribes both readers to the whole value. A resize or an intrinsic size change can still invalidate parent layout.
+- Use separate state handles or `State::select` to isolate updates within a shared value. A resize or an intrinsic size change can still invalidate parent layout.
 - For an AOT widget, construct the component once and use `view(move || chart.view())`. The [flight dashboard](../examples/rust-widgets/src/lib.rs) places a reactive native sidebar and an AOT chart in two slots. The regular MLIR update plan remains in effect inside the chart.
+
+### Subscribe to a field or a derived value
+
+Keep related data in one `State<T>` when several fields change together. Create a `Selection<U>` once, then pass a reference to a setter or map the selected value. In this example, changing only the position does not invalidate the health label.
+
+```rust
+use xrack::ui::{app, px, Button, State, Text, Window};
+
+struct Player {
+    health: u32,
+    position: i32,
+}
+
+fn main() -> Result<(), String> {
+    let player = State::new(Player { health: 100, position: 0 });
+    let health = player.select(|p| p.health);
+
+    app(move || {
+        Window::new()
+            .child(Text::new().text(health.map(|hp| format!("HP {hp}"))))
+            .child(Button::new().y(px(40)).text("Move")
+                .on_clicked(player.action(|p| p.position += 1)))
+            .child(Button::new().y(px(96)).text("Recover")
+                .on_clicked(player.action(|p| p.health += 1)))
+    }).run()
+}
+```
+
+`State::get` and `State::read` subscribe to the entire value. `select` subscribes to the result of a pure function. It accepts a field, tuple or expression such as `player.select(|p| p.health > 0)`. Cloning a selection shares its computation. The selected value must implement `PartialEq`. Use `selection.read(|value| ...)` for non-cloneable results. `selection.get()` clones only the result. Write through the original state.
+
+Each source write checks the live selections and recomputes those currently observed. Unchanged results do not wake subscribers. Combine related edits in one `State::update` to avoid intermediate notifications. Select small owned snapshots. Avoid expensive scans, side effects, reads from other states and handles that can change internally without a source update. If two fields have different owners or significantly different write rates, separate state handles can be cheaper.
+
+[Phase Lock](../examples/rust-native/src/lib.rs) uses a single game state for the 3D world, score and cursor. The [flight dashboard](../examples/rust-widgets/src/lib.rs) refreshes the plot for each new sample and changes its action button only when the hull crosses zero.
 
 ### Use advanced controls from Rust
 

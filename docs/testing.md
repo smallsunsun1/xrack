@@ -234,7 +234,7 @@ bazel test -c opt //examples/rust-native:subviews_test --nocache_test_results \
   --test_arg=--nocapture --test_output=all
 ```
 
-The timing probe keeps 512 labels and changes one fixed-size readout. It compares the full builder with a child view for 30 warm-up and 300 measured updates per path. The printed arrays contain elapsed nanoseconds for `UiDriver::update`, including headless preparation. Both paths verify the new values and the identity of the reused layout. For a separate offscreen pixel check on a GPU host, replace the test name with `local_frames_match_full_rebuilds_pixel_for_pixel`.
+The timing probe keeps 512 labels and changes one fixed-size readout. It compares the full builder, a child view and a mapped property for 30 warm-up and 300 measured updates per path. The printed arrays contain elapsed nanoseconds for `UiDriver::update`, including headless preparation. All three paths verify the new values and the identity of the reused layout. For a separate offscreen pixel check on a GPU host, replace the test name with `local_frames_match_full_rebuilds_pixel_for_pixel`.
 
 ### Property lookup
 

@@ -13,6 +13,8 @@ pub struct View {
 }
 
 /// Track state reads inside this function separately from the parent view.
+/// Use this when child structure changes. A single changing property can
+/// take a state reference or a mapped value directly.
 /// Create it outside the parent and place a clone to retain it even across
 /// parent edits. A new closure refreshes captured values and listeners.
 ///
@@ -48,6 +50,7 @@ impl From<View> for Element {
             focusable: false,
             viewport: false,
             listeners: Default::default(),
+            bindings: Default::default(),
             children: Vec::new(),
             content: Some(Box::new(Content::View(view))),
         }

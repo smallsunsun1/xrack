@@ -31,6 +31,28 @@ fn play_to_completion_and_restart() {
 }
 
 #[test]
+fn game_ticks_leave_score_button_and_input_mounts_untouched() {
+    let mut ui = UiDriver::headless(game(), Size::new(800., 448.));
+    let score = ui.node("score").clone();
+    let button = ui.node("lock").clone();
+    let field = ui.node("playfield").clone();
+    let cursor = ui.bounds("cursor");
+    let tower = ui.node("tower").clone();
+    for _ in 0..42 {
+        assert!(ui.advance_tick());
+        assert!(score.shares_storage_with(ui.node("score")));
+        assert!(button.shares_storage_with(ui.node("lock")));
+        assert!(field.shares_storage_with(ui.node("playfield")));
+    }
+    assert!(!tower.shares_storage_with(ui.node("tower")));
+    assert_ne!(cursor.x, ui.bounds("cursor").x);
+    ui.click("lock");
+    assert_eq!(ui.node("score").text("text"), Some("1  /  4    LOCKED"));
+    assert_eq!(score.text("text"), Some("0  /  4    LOCKED"));
+    assert_eq!(button.mounted_item(), ui.node("lock").mounted_item());
+}
+
+#[test]
 fn edit_and_toggle() {
     let text = State::new(String::new());
     let checked = State::new(false);

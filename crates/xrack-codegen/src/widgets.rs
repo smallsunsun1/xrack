@@ -182,7 +182,7 @@ pub fn widget_extensions(
             });
             let dimensions=["x","y","width","height"].map(|key|{
                 let method=ident(key);
-                quote!(pub fn #method(mut self,value: ::xrack::Length)->Self{self.0=self.0.#method(value);self})
+                quote!(pub fn #method(mut self,value: impl ::xrack::ui::IntoBinding<::xrack::Length>)->Self{self.0=self.0.#method(value);self})
             });
             out.extend(quote!{
                 #[must_use]

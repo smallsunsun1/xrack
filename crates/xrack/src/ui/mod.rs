@@ -5,20 +5,23 @@
 //! use xrack::ui::{app, Button, State, Window, px};
 //! let count = State::new(0);
 //! app(move || Window::new().width(px(240)).height(px(80)).child(
-//!     Button::new().text(format!("Clicks: {}", count.get()))
+//!     Button::new().text(count.map(|n| format!("Clicks: {n}")))
 //!         .on_clicked(count.action(|n| *n += 1))
 //! )).run()?;
 //! # Ok::<(), String>(())
 //! ```
 mod application;
+mod binding;
 mod component_view;
 mod events;
 mod state;
 mod view;
 
 pub use application::{App, WindowRoot, app};
+use binding::Bindings;
+pub use binding::{Binding, IntoBinding, binding};
 pub use component_view::ComponentView;
-pub use state::State;
+pub use state::{Selection, State};
 pub use view::{View, view};
 pub use xrack_runtime::scene3d::SceneAssets;
 pub use xrack_runtime::{
@@ -69,6 +72,7 @@ pub struct Element {
     viewport: bool,
     children: Vec<Self>,
     listeners: Listeners,
+    bindings: Bindings,
     content: Option<Box<Content>>,
 }
 
@@ -98,6 +102,7 @@ impl<K: Kind> Widget<K> {
                 viewport: K::VIEWPORT,
                 children: Vec::new(),
                 listeners: Listeners::default(),
+                bindings: Bindings::default(),
                 content: None,
             },
             marker: PhantomData,
@@ -129,12 +134,24 @@ impl<K: Kind> Widget<K> {
         self
     }
     /// Escape hatch for prepared resources and low-level runtime extensions.
+    /// This sees static values before reactive reads run. Setting a property
+    /// here replaces a previous binding or two-way link on that property.
     pub fn configure(mut self, configure: impl FnOnce(&mut Node)) -> Self {
         configure(&mut self.element.node);
+        self.element
+            .bindings
+            .configured(&self.element.node, &mut self.element.listeners);
         self
     }
-    fn set(mut self, name: &'static str, value: Value) -> Self {
-        self.element.node.set_property(name, value);
+    fn set<T: 'static>(
+        mut self,
+        name: &'static str,
+        value: impl IntoBinding<T>,
+        encode: fn(T) -> Value,
+    ) -> Self {
+        self.element
+            .bindings
+            .set(&mut self.element.node, name, value, encode);
         self.element.listeners.writers.remove(name);
         self
     }

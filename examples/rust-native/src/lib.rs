@@ -97,16 +97,26 @@ impl Game {
             .children(layers)
     }
 
-    fn controls(&self, state: &State<Game>) -> Rectangle {
-        let ready = self.finished();
-        let cue = if ready {
-            "Stack aligned. Play again?"
-        } else if self.missed {
-            "Missed it. Try the next pass."
-        } else {
-            "Tap when the cursor is in the zone."
-        };
-        let position = if ready { 0. } else { self.offset() };
+    fn controls(state: &State<Game>, finished: &Selection<bool>) -> Rectangle {
+        let level = state.select(|g| g.level);
+        let position = state.select(|g| if g.finished() { 0. } else { g.offset() });
+        let cue = state.select(|g| {
+            if g.finished() {
+                "Stack aligned. Play again?"
+            } else if g.missed {
+                "Missed it. Try the next pass."
+            } else {
+                "Tap when the cursor is in the zone."
+            }
+        });
+        let cursor = Rectangle::new()
+            .id("cursor")
+            .x(position.map(|x| px(137. + 140. * x)))
+            .y(px(-8))
+            .width(px(6))
+            .height(px(24))
+            .border_radius(px(3))
+            .background(WHITE);
         Rectangle::new()
             .x(px(408))
             .y(px(32))
@@ -116,14 +126,14 @@ impl Game {
             .background(Color(0x1a2033ff))
             .child(label(35, 12, 700, MINT, "ORBIT    /    01"))
             .child(label(73, 40, 750, WHITE, "Phase Lock"))
-            .child(label(140, 16, 500, DIM, cue))
+            .child(label(140, 16, 500, DIM, &cue))
             .child(
                 label(
                     192,
                     14,
                     600,
                     WHITE,
-                    format!("{}  /  {LEVELS}    LOCKED", self.level),
+                    level.map(|n| format!("{n}  /  {LEVELS}    LOCKED")),
                 )
                 .id("score"),
             )
@@ -142,16 +152,7 @@ impl Game {
                             .height(px(8))
                             .background(MINT),
                     )
-                    .child(
-                        Rectangle::new()
-                            .id("cursor")
-                            .x(px(137. + 140. * position))
-                            .y(px(-8))
-                            .width(px(6))
-                            .height(px(24))
-                            .border_radius(px(3))
-                            .background(WHITE),
-                    ),
+                    .child(cursor),
             )
             .child(
                 Button::new()
@@ -160,7 +161,7 @@ impl Game {
                     .y(px(296))
                     .width(px(280))
                     .height(px(52))
-                    .text(if ready { "Play again" } else { "Lock plate" })
+                    .text(finished.map(|ready| if *ready { "Play again" } else { "Lock plate" }))
                     .background(MINT)
                     .color(INK)
                     .font_weight(700)
@@ -171,7 +172,7 @@ impl Game {
     }
 }
 
-fn label(y: i32, size: i32, weight: i64, color: Color, text: impl Into<String>) -> Text {
+fn label(y: i32, size: i32, weight: i64, color: Color, text: impl IntoBinding<String>) -> Text {
     Text::new()
         .x(px(40))
         .y(px(y))
@@ -186,41 +187,44 @@ fn label(y: i32, size: i32, weight: i64, color: Color, text: impl Into<String>) 
 pub fn game() -> App {
     let state = State::new(Game::default());
     let board = GeometryHandle::for_scene_view(false);
+    // Most ticks move the cursor and the tower without changing the score,
+    // message, controls or the clock's running state.
+    let finished = state.select(Game::finished);
+    let geometry = board.clone();
+    let tower = state.view(move |game| game.tower().observe(&geometry));
     app(move || {
-        state.read(|game| {
-            let clock = state.clone();
-            let click = state.clone();
-            let target = board.clone();
-            Window::new()
-                .title("Phase Lock")
-                .width(px(800))
-                .height(px(448))
-                .resizable(false)
-                .background(INK)
-                .child(
-                    GameClock::new()
-                        .running(!game.finished())
-                        .steps_per_second(60)
-                        .on_step(move |dt, _, _| clock.update(|g| g.step(dt))),
-                )
-                .child(game.tower().observe(&board))
-                .child(
-                    TouchArea::new()
-                        .id("playfield")
-                        .width(px(416))
-                        .height(px(448))
-                        .on_pointer_event(move |event| {
-                            if event.kind == PointerEventKind::Down
-                                && !target
-                                    .scene_view()
-                                    .pick(Point2D::new(event.x, event.y))
-                                    .is_empty()
-                            {
-                                click.update(Game::tap);
-                            }
-                        }),
-                )
-                .child(game.controls(&state))
-        })
+        let clock = state.clone();
+        let click = state.clone();
+        let target = board.clone();
+        Window::new()
+            .title("Phase Lock")
+            .width(px(800))
+            .height(px(448))
+            .resizable(false)
+            .background(INK)
+            .child(
+                GameClock::new()
+                    .running(finished.map(|done| !done))
+                    .steps_per_second(60)
+                    .on_step(move |dt, _, _| clock.update(|g| g.step(dt))),
+            )
+            .child(tower.clone())
+            .child(
+                TouchArea::new()
+                    .id("playfield")
+                    .width(px(416))
+                    .height(px(448))
+                    .on_pointer_event(move |event| {
+                        if event.kind == PointerEventKind::Down
+                            && !target
+                                .scene_view()
+                                .pick(Point2D::new(event.x, event.y))
+                                .is_empty()
+                        {
+                            click.update(Game::tap);
+                        }
+                    }),
+            )
+            .child(Game::controls(&state, &finished))
     })
 }
