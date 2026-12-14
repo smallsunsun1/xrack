@@ -67,6 +67,16 @@ export component TraceTable inherits Window {
 
 export component PropertyEffectProbe inherits Window {
     in-out property <int> phase: 0;
+    property <bool> active: false;
+    toggle := Button {
+        x: 200px; y: 16px; width: 120px; height: 36px;
+        text: "Toggle";
+        clicked => { root.active = !root.active; }
+    }
+    caption := Text {
+        x: 200px; y: 60px; width: 160px; height: 32px;
+        text <- root.active ? "Active" : "Idle";
+    }
     view := SceneView3D {
         width <- root.phase >= 4 ? 180px : 120px;
         height <- 80px;

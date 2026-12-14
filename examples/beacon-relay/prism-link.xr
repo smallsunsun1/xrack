@@ -1,6 +1,6 @@
 import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSlot,
     GameSpawnSnapshot, GameSpawnSnapshotRow, SpawnExitReason } from "../../crates/xrack/ui/spawn_pool.xr";
-import { GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
+import { GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_bodies.xr";
 
 import { PrismPiece, PrismTile, ArcBadge, SunBadge, NovaBadge, ArcFocus, SunFocus, NovaFocus } from "prism-pieces.xr";
 

@@ -8,6 +8,7 @@ namespace xrack::dialect::verification {
 enum class PropertyEffect {
   Layout, Paint, Accessibility, FixedText, FixedImage, WindowLayer
 };
+bool supportsFixedChildren(ElementOp element);
 PropertyEffect intrinsicEffect(ElementOp element, llvm::StringRef name);
 
 bool validDelegate(ItemKind base, llvm::StringRef alias);

@@ -3,8 +3,10 @@
 //! handles, executable code or arbitrary-length payloads cross the socket.
 use crate::battle::{Battle, Pos};
 use std::{
-    io::{self, Read, Write},
+    fs::File,
+    io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
+    path::Path,
     sync::mpsc::{self, Receiver, SyncSender},
     time::Duration,
 };
@@ -69,9 +71,25 @@ const COMMANDS: &[&str] = &[
     "g",
     "use",
     "drop",
+    "v",
+    "k",
+    "l",
+    "j",
+    "y",
+    "subgroup",
+    "restart",
+    "tab",
+    "f2",
+    "buy-red",
+    "buy-blue",
+    "buy-lens",
+    "buy-fang",
+    "combine",
+    "sell",
     "take",
+    "backspace",
 ];
-const HELLO: &[u8; 4] = b"IW04";
+const HELLO: &[u8; 4] = b"IW06";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {
@@ -91,13 +109,18 @@ impl Event {
             Self::Input(code, a, p) => game.input(COMMANDS[usize::from(code)], a, p),
         }
     }
-    fn write(self, w: &mut impl Write) -> io::Result<()> {
+    pub fn write(self, w: &mut impl Write) -> io::Result<()> {
         match self {
             Self::Step => w.write_all(&[0]),
             Self::Input(code, a, p) => {
                 let mut data = [0u8; 33];
                 data[0] = code + 1;
-                for (chunk, v) in data[1..].chunks_exact_mut(8).zip([a.0, a.1, p.0, p.1]) {
+                for (chunk, v) in data[1..]
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .zip([a.0, a.1, p.0, p.1])
+                {
                     chunk.copy_from_slice(&v.to_le_bytes());
                 }
                 w.write_all(&data)
@@ -136,6 +159,47 @@ impl Event {
     }
 }
 
+fn header(w: &mut impl Write, seed: u64) -> io::Result<()> {
+    w.write_all(HELLO)?;
+    w.write_all(&seed.to_le_bytes())
+}
+
+fn read_header(r: &mut impl Read) -> io::Result<u64> {
+    let mut hello = [0; 4];
+    r.read_exact(&mut hello)?;
+    if &hello != HELLO {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incompatible Ironwood stream",
+        ));
+    }
+    let mut seed = [0; 8];
+    r.read_exact(&mut seed)?;
+    Ok(u64::from_le_bytes(seed))
+}
+
+/// Use the spectator wire representation for both streaming playback and
+/// restoring at the end of a recording. A partial input is an error, even at EOF.
+pub(crate) struct Tape(BufReader<File>);
+impl Tape {
+    pub fn create(path: &Path, seed: u64) -> io::Result<File> {
+        let mut file = File::create_new(path)?;
+        header(&mut file, seed)?;
+        Ok(file)
+    }
+    pub fn open(path: &Path) -> io::Result<(Battle, Self)> {
+        let mut file = BufReader::new(File::open(path)?);
+        let seed = read_header(&mut file)?;
+        Ok((Battle::seeded(seed), Self(file)))
+    }
+    pub fn next_event(&mut self) -> io::Result<Option<Event>> {
+        if self.0.fill_buf()?.is_empty() {
+            return Ok(None);
+        }
+        Event::read(&mut self.0).map(Some)
+    }
+}
+
 pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     eprintln!(
@@ -145,8 +209,7 @@ pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
     let (mut stream, _) = listener.accept()?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    stream.write_all(HELLO)?;
-    stream.write_all(&seed.to_le_bytes())?;
+    header(&mut stream, seed)?;
     let (tx, rx) = mpsc::sync_channel::<Event>(256);
     std::thread::Builder::new()
         .name("ironwood-feed".into())
@@ -162,16 +225,7 @@ pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
 pub(crate) fn watch(port: u16) -> io::Result<(u64, Receiver<Event>)> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut hello = [0u8; 4];
-    stream.read_exact(&mut hello)?;
-    if &hello != HELLO {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "incompatible spectator feed",
-        ));
-    }
-    let mut seed = [0; 8];
-    stream.read_exact(&mut seed)?;
+    let seed = read_header(&mut stream)?;
     stream.set_read_timeout(None)?;
     let (tx, rx) = mpsc::sync_channel(256);
     std::thread::Builder::new()
@@ -183,12 +237,44 @@ pub(crate) fn watch(port: u16) -> io::Result<(u64, Receiver<Event>)> {
                 }
             }
         })?;
-    Ok((u64::from_le_bytes(seed), rx))
+    Ok((seed, rx))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn command_files_round_trip_refuse_overwrite_and_reject_truncated_inputs() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "ironwood-{}-{}.iw",
+            std::process::id(),
+            Battle::new().wilds.seed
+        ));
+        let mut file = Tape::create(&path, 73)?;
+        let input = Event::input("map-order", Pos::default(), Pos(-6., -1.)).unwrap();
+        input.write(&mut file)?;
+        Event::Step.write(&mut file)?;
+        assert_eq!(
+            Tape::create(&path, 88).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let (state, mut t) = Tape::open(&path)?;
+        assert_eq!(state.wilds.seed, 73);
+        assert_eq!(t.next_event()?, Some(input));
+        assert_eq!(t.next_event()?, Some(Event::Step));
+        assert_eq!(t.next_event()?, None);
+        file.write_all(&[1, 0, 0])?;
+        assert_eq!(
+            t.next_event().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        drop(t);
+        drop(file);
+        std::fs::remove_file(path)?;
+        assert!(read_header(&mut &b"IW05"[..]).is_err());
+        Ok(())
+    }
+
     #[test]
     fn spectator_replays_the_same_march_over_loopback() -> io::Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -198,7 +284,7 @@ mod tests {
         events.extend([Event::Step; 38]);
         // Restart and hunt so the wire test crosses a seed change, rolls
         // a real drop, then issues a hero inventory command.
-        for code in ["r", "c", "a"] {
+        for code in ["restart", "c", "a"] {
             events.push(Event::input(code, Pos::default(), Pos::default()).unwrap());
         }
         events.push(Event::input("map-order", Pos::default(), Pos(-14., -8.9)).unwrap());
@@ -229,8 +315,8 @@ mod tests {
         }
         server.join().unwrap()?;
         assert_eq!(client.tick, 380);
-        assert!(host.wilds.bag[0].is_some());
-        assert_eq!(client.wilds.bag, host.wilds.bag);
+        assert!(host.blue.heroes[0].bag[0].is_some());
+        assert_eq!(client.blue.heroes[0].bag, host.blue.heroes[0].bag);
         assert_eq!(client.wilds.drops, host.wilds.drops);
         assert_eq!(client.wilds.seed, host.wilds.seed);
         let positions = |g: &Battle| g.bodies().iter().map(|b| b.pos).collect::<Vec<_>>();

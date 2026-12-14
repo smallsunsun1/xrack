@@ -131,24 +131,12 @@ fn chunk_world_save_completes_archive_bindings_and_encode_signature() {
     let root = workspace_fixture("chunk-save");
     for (name, source) in [
         (
-            "chunk_save.xr",
-            include_str!("../../../xrack/ui/chunk_save.xr"),
+            "chunk_stream.xr",
+            include_str!("../../../xrack/ui/chunk_stream.xr"),
         ),
         (
             "checkpoints.xr",
             include_str!("../../../xrack/ui/checkpoints.xr"),
-        ),
-        (
-            "game_save.xr",
-            include_str!("../../../xrack/ui/game_save.xr"),
-        ),
-        (
-            "inventory.xr",
-            include_str!("../../../xrack/ui/inventory.xr"),
-        ),
-        (
-            "objectives.xr",
-            include_str!("../../../xrack/ui/objectives.xr"),
         ),
     ] {
         std::fs::write(root.join(name), source).unwrap();
@@ -157,11 +145,11 @@ fn chunk_world_save_completes_archive_bindings_and_encode_signature() {
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
-            r#"import { ChunkWorldSaveC| } from "chunk_save.xr"; component App inherits Window {}"#,
+            r#"import { ChunkWorldSaveC| } from "chunk_stream.xr"; component App inherits Window {}"#,
             "ChunkWorldSaveCodec",
         ),
         (
-            r#"import { ChunkWorldSave as Save } from "chunk_save.xr"; component App inherits Window { property <Save> state: Save { check| }; }"#,
+            r#"import { ChunkWorldSave as Save } from "chunk_stream.xr"; component App inherits Window { property <Save> state: Save { check| }; }"#,
             "checkpoints",
         ),
     ] {
@@ -171,7 +159,7 @@ fn chunk_world_save_completes_archive_bindings_and_encode_signature() {
             "{source}: {items:?}"
         );
     }
-    let source = r#"import { ChunkWorldSaveCodec as Archive } from "chunk_save.xr"; component App inherits Window { codec := Archive {} Button { clicked => { codec.encode("#;
+    let source = r#"import { ChunkWorldSaveCodec as Archive } from "chunk_stream.xr"; component App inherits Window { codec := Archive {} Button { clicked => { codec.encode("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     assert_eq!(
         help["signatures"][0]["label"],
@@ -431,10 +419,6 @@ fn world_completion_resolves_imported_prefabs_and_filters_parts_by_placement() {
         (
             "game_world.xr",
             include_str!("../../../xrack/ui/game_world.xr"),
-        ),
-        (
-            "world_save.xr",
-            include_str!("../../../xrack/ui/world_save.xr"),
         ),
         (
             "spawn_pool.xr",

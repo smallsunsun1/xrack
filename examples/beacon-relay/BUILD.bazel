@@ -22,7 +22,6 @@ _PHYSICS_PORTAL_SOURCES = _GAME2D_SOURCES + ["//crates/xrack:ui/physics_portal.x
 _TURN_RELAY_SOURCES = [
     "//crates/xrack:ui/canvas.xr",
     "//crates/xrack:ui/checkpoints.xr",
-    "//crates/xrack:ui/game_history.xr",
     "//crates/xrack:ui/game_save.xr",
     "//crates/xrack:ui/game_turns.xr",
     "//crates/xrack:ui/grid_board3d.xr",
@@ -62,7 +61,6 @@ rust_binary(
 
 _REWIND_RELAY_SOURCES = [
     "//crates/xrack:ui/checkpoints.xr",
-    "//crates/xrack:ui/game_history.xr",
     "//crates/xrack:ui/grid_traffic.xr",
 ]
 
@@ -366,10 +364,9 @@ _PHYSICS_GRAB = "//crates/xrack:ui/physics_grab.xr"
 
 _GAME_CIRCUIT = "//crates/xrack:ui/game_circuit.xr"
 
-_CHUNK_STREAM_SOURCES = _GAME_SAVE_SOURCES + [
+_CHUNK_STREAM_SOURCES = [
     "//crates/xrack:ui/checkpoints.xr",
     "//crates/xrack:ui/chunk_mesh.xr",
-    "//crates/xrack:ui/chunk_save.xr",
     "//crates/xrack:ui/chunk_stream.xr",
     "//crates/xrack:ui/chunk_walker.xr",
 ]
@@ -403,7 +400,6 @@ _DRIFT_YARD_SOURCES = _SPAWN_POOL_SOURCES + _REPLAY_AUDIT_SOURCES + [
     "//crates/xrack:ui/physics_motion.xr",
     "//crates/xrack:ui/replay.xr",
     "//crates/xrack:ui/spawn_bodies.xr",
-    "//crates/xrack:ui/spawn_save.xr",
 ]
 
 _TILE_WORLD_SOURCES = [
@@ -1867,14 +1863,10 @@ exports_files(
     visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
 )
 
-_ORBIT_YARD_SOURCES = _ENTITY_HANGAR_SOURCES + _GAME_SAVE_SOURCES + [
-    "//crates/xrack:ui/spawn_save.xr",
-]
-
 xr_ui_library(
     name = "orbit_yard_ui",
     src = "orbit-yard.xr",
-    sources = _ORBIT_YARD_SOURCES,
+    sources = _ENTITY_HANGAR_SOURCES,
 )
 
 rust_binary(
@@ -1890,7 +1882,7 @@ rust_binary(
 
 genrule(
     name = "orbit_yard_playthrough_source",
-    srcs = _ORBIT_YARD_SOURCES + ["orbit-yard.xr", "orbit-yard.xrtest"],
+    srcs = _ENTITY_HANGAR_SOURCES + ["orbit-yard.xr", "orbit-yard.xrtest"],
     outs = ["orbit_yard_playthrough.rs"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location orbit-yard.xrtest) -o $@",
     tools = ["//crates/xrack-compiler:xrackc"],
@@ -1912,9 +1904,8 @@ exports_files(
     visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
 )
 
-_PRISM_LINK_SOURCES = _ENTITY_HANGAR_SOURCES + _GAME_SAVE_SOURCES + [
+_PRISM_LINK_SOURCES = _ENTITY_HANGAR_SOURCES + [
     "prism-pieces.xr",
-    "//crates/xrack:ui/spawn_save.xr",
 ]
 
 xr_ui_library(
@@ -1976,7 +1967,7 @@ rust_test(
 xr_ui_library(
     name = "spawn_tree_probe_ui",
     src = "spawn-tree-probe.xr",
-    sources = _ORBIT_YARD_SOURCES,
+    sources = _ENTITY_HANGAR_SOURCES,
 )
 
 rust_test(
@@ -1984,7 +1975,7 @@ rust_test(
     size = "medium",
     srcs = ["orbit_yard_gpu_test.rs"],
     compile_data = ["orbit-yard.xr"],
-    data = _ORBIT_YARD_SOURCES,
+    data = _ENTITY_HANGAR_SOURCES,
     edition = "2024",
     tags = ["manual"],
     deps = [
@@ -2360,7 +2351,6 @@ rust_test(
 
 _POCKET_PORT_SOURCES = _ROOM_TRAVEL_SOURCES + _SPAWN_POOL_SOURCES + [
     "//crates/xrack:ui/game_world.xr",
-    "//crates/xrack:ui/world_save.xr",
     "port-kit.xr",
 ]
 _POCKET_PORT_ASSETS = ["courier.gltf"]
@@ -2846,7 +2836,7 @@ rust_test(
     ],
     crate_root = "game_spawning_test.rs",
     data = depset(
-        _ENTITY_HANGAR_SOURCES + _ORBIT_YARD_SOURCES,
+        _ENTITY_HANGAR_SOURCES,
     ).to_list(),
     edition = "2024",
     deps = [

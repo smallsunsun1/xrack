@@ -157,9 +157,19 @@ Use `xrackc --emit ui-test-rust` to generate a Rust test for the same steps. The
 
 ## Frame preparation and layout regressions
 
-`FrameCache` Output `PreparedFrame` containing final scenes, corresponding layouts, logical visuals and intergenerationalizations. Desktops, previews and `UiDriver::prepared_frame()` read layouts from this result. The virtual view is configured to calculate the visible rows and columns, and then requests the commissioning content and places it in the same frame. Events, visualization and virtualization services are held by the example of components and frames are used for invalid bindings. The window takes `PreparedFrame::window_effects()` the registration of the current frame, and the old frame cannot continue with the scheduling effects after the component or replacement registration has been released.
+`FrameCache` publishes a `PreparedFrame` with the current scene, its matching geometry, the viewport and a generation number. Drawing, hit testing and accessibility consume this same frame. Virtual views use the measured viewport to request visible rows and columns during preparation. The window schedules effects from the current frame while their registrations remain live.
 
-The Attach performance panel reports the direct reuse of layouts, the recalculating of transformations and croppings with original dimensions, and the reprogramming. The virtual view will be reprepared when the base scene changes, as the visible line content can depend on the component state. `prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends` Validates scrolled editing, redrawing, rotation and column width changes with the same table scene, and then compares the whole new layout with the hit result.
+Inspect `UiDriver::prepared_frame().preparation()` for the work performed and `.reason()` for its primary cause. The Attach panel presents window-wide reason counts alongside compiler decisions for the selected element. These are also available through `update_profile::measure` and the live inspector's `layoutReasons`.
+
+| Work | Reasons |
+| --- | --- |
+| Direct reuse | `Unchanged` for identical scene inputs, `CompatibleScene` for a new scene with reusable geometry |
+| Reprojection | `Position` for the window child fast path, `Reprojection` for other changes that preserve measurements |
+| Layout | `Initial`, `Viewport`, `Interaction`, `HostGeometry`, `Typography`, `Dependency`, `DerivedScene` or `SceneGeometry` |
+
+A changed base scene can require rebuilding derived content even after a paint-only edit. The table test `prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends` compares incremental layout and hit testing with fresh results while scrolling, editing, repainting, rotating and resizing columns.
+
+Run `bazel test //tests:ui_scenario_test //tests:mlir_pass_test //examples/rust-native:native_test` to exercise the boundary. The scenario test generates a second Rust fixture from verified, unoptimized MLIR. It runs the same viewport updates and clicks through raw and optimized AOT and interpreter paths. The four paths also scroll a 10,000-row table, edit a visible cell, insert a row and resolve the original row by key. Only the optimized paths receive compiler proofs. The native test changes a background, accessible name, fixed caption and width using Rust state.
 
 <a name="帧性能分析"></a>
 
@@ -214,6 +224,17 @@ Select `PresentationProfile::PresentedAndGpu` to collect Metal GPU additionally 
 The report 's operator selector uses the same ID to display the result of the click service, the callback, the Tokio waiting and computing, the UI writing back and the submission and presentation of the frame. Apply `action_trace::timing()` to bring the operator to the background task, and `TimingKind` to record the background and UI writing back. Platform to write Metal Drawable `presentedTime` to `.timeline.csv` and return the result with frame numbers. It is only when there is support for original feedback that the report shows that it is time-consuming to click to show results. The two collections are aligned in Perfetto by clicking on their first article and are located in two process groups.
 
 ## Run repository benchmarks
+
+### Native Rust view updates
+
+```sh
+bazel test //examples/rust-native:subviews_test //examples/rust-widgets:widgets_test
+bazel test -c opt //examples/rust-native:subviews_test --nocache_test_results \
+  --test_arg=--ignored --test_arg=--exact --test_arg=time_local_status_updates \
+  --test_arg=--nocapture --test_output=all
+```
+
+The timing probe keeps 512 labels and changes one fixed-size readout. It compares the full builder with a child view for 30 warm-up and 300 measured updates per path. The printed arrays contain elapsed nanoseconds for `UiDriver::update`, including headless preparation. Both paths verify the new values and the identity of the reused layout. For a separate offscreen pixel check on a GPU host, replace the test name with `local_frames_match_full_rebuilds_pixel_for_pixel`.
 
 ### Property lookup
 

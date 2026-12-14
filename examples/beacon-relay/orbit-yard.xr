@@ -1,8 +1,8 @@
 import { GameSpawnPool, GameSpawnPose, GameSpawnHandle, GameSpawnRequest, GameSpawnSlot,
     GameSpawnSnapshot, GameSpawnSnapshotRow } from "../../crates/xrack/ui/spawn_pool.xr";
-import { GameSpawnBodies, GameSpawnBodyMotion, GameSpawnBodyProfile, SpawnBodyShape }
+import { GameSpawnBodies, GameSpawnBodyMotion, GameSpawnBodyProfile, SpawnBodyShape,
+    GameSpawnSaveCodec, GameSpawnSave, GameSpawnMotionSection }
     from "../../crates/xrack/ui/spawn_bodies.xr";
-import { GameSpawnSaveCodec, GameSpawnSave, GameSpawnMotionSection } from "../../crates/xrack/ui/spawn_save.xr";
 
 struct YardLight { unlit: bool }
 

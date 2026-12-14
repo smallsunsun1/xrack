@@ -1,6 +1,5 @@
-import { ChunkCoordinate, ChunkFocus, ChunkTicket, ChunkPlan, GameChunkStream } from "../../crates/xrack/ui/chunk_stream.xr";
+import { ChunkCoordinate, ChunkFocus, ChunkTicket, ChunkPlan, GameChunkStream, ChunkWorldSaveCodec } from "../../crates/xrack/ui/chunk_stream.xr";
 import { ChunkMeshResult, ChunkMeshSlot3D } from "../../crates/xrack/ui/chunk_mesh.xr";
-import { ChunkWorldSaveCodec } from "../../crates/xrack/ui/chunk_save.xr";
 import { ChunkWalker3D } from "../../crates/xrack/ui/chunk_walker.xr";
 import { SceneNavigationGrid3D } from "../../crates/xrack/ui/scene_navigation.xr";
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";

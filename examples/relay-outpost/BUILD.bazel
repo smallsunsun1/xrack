@@ -1226,9 +1226,7 @@ _RACE_COURSE_SOURCES = ["//crates/xrack:ui/race_course.xr"]
 
 _RACE_GHOST_SOURCES = _RACE_COURSE_SOURCES + ["//crates/xrack:ui/race_ghost.xr"]
 
-_GHOST_ARCHIVE_SOURCES = _RACE_GHOST_SOURCES + ["//crates/xrack:ui/race_ghost_archive.xr"]
-
-_RACE_DRIVER_SOURCES = _GHOST_ARCHIVE_SOURCES + ["//crates/xrack:ui/race_driver.xr"]
+_RACE_DRIVER_SOURCES = _RACE_GHOST_SOURCES + ["//crates/xrack:ui/race_driver.xr"]
 
 _ROVER_RELAY_SOURCES = _RACE_DRIVER_SOURCES + ["//crates/xrack:ui/vehicle3d.xr"]
 
@@ -1313,7 +1311,7 @@ rust_test(
 xr_ui_library(
     name = "race_ghost_probe_ui",
     src = "race-ghost-probe.xr",
-    sources = _GHOST_ARCHIVE_SOURCES,
+    sources = _RACE_GHOST_SOURCES,
 )
 
 xr_ui_library(
@@ -2307,7 +2305,7 @@ rust_test(
     ],
     crate_root = "game_racing_test.rs",
     data = depset(
-        _GHOST_ARCHIVE_SOURCES + _RACE_COURSE_SOURCES + _ROVER_RELAY_SOURCES + [
+        _RACE_GHOST_SOURCES + _RACE_COURSE_SOURCES + _ROVER_RELAY_SOURCES + [
             "//crates/xrack:ui/race_driver.xr",
         ],
     ).to_list(),
@@ -2319,6 +2317,7 @@ rust_test(
         ":rover_relay_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
         "//examples/beacon-relay:checkpoint_storage",
         "@crates//:tempfile",
     ],

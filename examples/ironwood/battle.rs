@@ -1,4 +1,8 @@
 use crate::frontier::{BANK, HOME, LIMIT_X, LIMIT_Z, Place, Site, channel, on_land};
+use crate::{
+    doctrine::Academy,
+    heroes::{Hero, ROLES},
+};
 use crate::{routing::Route, vision::Vision};
 use crate::{
     terrain,
@@ -52,13 +56,21 @@ pub(crate) enum Kind {
     Wisp,
     Golem,
     Titan,
+    Forager,
+    Oracle,
+    Breaker,
+    Crusher,
 }
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
+            Oracle => "霁雪 · 霜语者",
+            Breaker => "破阵者",
+            Crusher => "灰烬巨像",
             Guard => "铁卫",
             Worker => "工匠",
+            Forager => "灰烬采集者",
             Mystic => "星术师",
             Raider => "灰烬卫士",
             Wraith => "暮影术士",
@@ -77,13 +89,15 @@ impl Kind {
         }
     }
     pub fn mobile(self) -> bool {
-        self <= Wraith || self == Champion || self.neutral()
+        self <= Wraith
+            || matches!(self, Champion | Forager | Oracle | Breaker | Crusher)
+            || self.neutral()
     }
     pub fn resource(self) -> bool {
         matches!(self, Wood | Mine)
     }
     pub fn enemy(self) -> bool {
-        matches!(self, Raider | Wraith | Citadel | Spire)
+        matches!(self, Raider | Wraith | Citadel | Spire | Forager | Crusher)
     }
     pub fn neutral(self) -> bool {
         matches!(self, Wisp | Golem | Titan)
@@ -96,13 +110,15 @@ impl Kind {
     }
     pub fn size(self) -> f64 {
         match self {
+            Oracle => 0.91,
+            Breaker | Crusher => 0.83,
             Wisp => 0.68,
             Golem => 0.84,
             Titan => 1.02,
             Champion => 0.88,
             Mine => 1.58,
             Cabin => 1.48,
-            Worker => 0.60,
+            Worker | Forager => 0.60,
             Guard => 0.68,
             Mystic | Wraith => 0.69,
             Raider => 0.68,
@@ -125,6 +141,8 @@ impl Kind {
     }
     pub fn radius(self) -> f64 {
         match self {
+            Oracle => 0.4,
+            Breaker | Crusher => 0.5,
             Wisp => 0.39,
             Golem => 0.51,
             Titan => 0.63,
@@ -139,6 +157,9 @@ impl Kind {
     }
     pub fn max_hp(self) -> i32 {
         match self {
+            Oracle => 185,
+            Breaker => 205,
+            Crusher => 145,
             Wisp => 63,
             Golem => 158,
             Titan => 320,
@@ -152,7 +173,7 @@ impl Kind {
             Spire => 225,
             Guard => 130,
             Mystic => 82,
-            Worker => 64,
+            Worker | Forager => 64,
             Wraith => 60,
             Raider => 80,
             Wood => 250,
@@ -160,6 +181,9 @@ impl Kind {
     }
     pub fn power(self) -> i32 {
         match self {
+            Oracle => 24,
+            Breaker => 25,
+            Crusher => 16,
             Wisp => 8,
             Golem => 17,
             Titan => 29,
@@ -174,8 +198,10 @@ impl Kind {
             _ => 0,
         }
     }
-    fn reach(self) -> f64 {
+    pub fn reach(self) -> f64 {
         match self {
+            Oracle => 4.2,
+            Breaker | Crusher => 0.85,
             Mystic | Wraith => 3.6,
             Champion => 0.76,
             Golem => 0.84,
@@ -187,6 +213,8 @@ impl Kind {
     // Timber, gold. Reservations and refunds always operate on the pair.
     pub fn cost(self) -> (i32, i32) {
         match self {
+            Oracle => (40, 120),
+            Breaker => (30, 75),
             Worker => (0, 25),
             Guard => (10, 40),
             Mystic => (20, 60),
@@ -201,6 +229,9 @@ impl Kind {
 pub(crate) enum Order {
     Idle,
     Halt,
+    Hold,
+    Patrol(Pos, Pos),
+    Follow(Id),
     Move(Pos),
     AttackMove(Pos),
     Focus(Id),
@@ -244,7 +275,11 @@ pub(crate) struct Unit {
     pub orders: VecDeque<Order>,
     pub rally: Option<Pos>,
     pub stun: u32,
-    route: Route,
+    pub chill: u32,
+    pub inspiration: u32,
+    pub barrier: i32,
+    pub ward_time: u32,
+    pub route: Route,
     pursuit: Option<Pos>,
     pub flash: u32,
     pub queue: VecDeque<(Kind, u32)>,
@@ -270,6 +305,10 @@ impl Unit {
             orders: VecDeque::new(),
             rally: None,
             stun: 0,
+            inspiration: 0,
+            chill: 0,
+            barrier: 0,
+            ward_time: 0,
             route: Route::default(),
             pursuit: None,
             flash: 0,
@@ -316,14 +355,16 @@ impl Unit {
         };
         match self.order {
             Order::Focus(id) => bodies.iter().find(|b| b.id == id && known(b)).copied(),
-            Order::Idle | Order::AttackMove(_) if self.kind.power() > 0 && self.kind != Worker => {
+            Order::Idle | Order::Hold | Order::Patrol(..) | Order::AttackMove(_)
+                if self.kind.power() > 0 && self.kind != Worker =>
+            {
                 bodies
                     .iter()
                     .filter(|b| {
                         body.pos.dist(b.pos)
                             <= b.radius
-                                + if self.kind.mobile() {
-                                    3.4
+                                + if self.kind.mobile() && self.order != Order::Hold {
+                                    3.4_f64.max(self.kind.reach())
                                 } else {
                                     self.kind.reach()
                                 }
@@ -354,7 +395,7 @@ impl Unit {
                     hits.push(Strike {
                         target: id,
                         source: body.id,
-                        damage: self.kind.power() + bonus,
+                        damage: self.kind.versus(v.kind, self.kind.power() + bonus),
                         from: body.pos,
                         to: v.pos,
                         flight: if self.kind.reach() > 2. { 7 } else { 0 },
@@ -397,6 +438,8 @@ pub(crate) struct Pulse {
     pub at: Pos,
     pub age: u32,
     pub heal: bool,
+    pub frost: bool,
+    pub ultimate: bool,
 }
 
 pub(crate) struct CombatText {
@@ -405,28 +448,73 @@ pub(crate) struct CombatText {
     pub age: u32,
 }
 
+pub(crate) struct Fallen {
+    pub pos: Pos,
+    pub kind: Kind,
+    pub yaw: f64,
+    pub age: u32,
+}
+
+pub(crate) struct Faction {
+    pub stock: i32,
+    pub gold: i32,
+    pub heroes: [Hero; 2],
+    pub academy: Academy,
+    pub vision: Vision,
+}
+impl Default for Faction {
+    fn default() -> Self {
+        Self {
+            gold: 185,
+            stock: 145,
+            heroes: Default::default(),
+            academy: Default::default(),
+            vision: Default::default(),
+        }
+    }
+}
+impl Faction {
+    pub fn afford(&self, kind: Kind) -> bool {
+        let (wood, gold) = kind.cost();
+        self.stock >= wood && self.gold >= gold
+    }
+    pub fn pay(&mut self, kind: Kind) -> bool {
+        if !self.afford(kind) {
+            return false;
+        }
+        let (wood, gold) = kind.cost();
+        self.stock -= wood;
+        self.gold -= gold;
+        true
+    }
+    pub fn reserved(&self) -> usize {
+        self.heroes.iter().filter(|h| h.revival > 0).count()
+    }
+}
+
 pub(crate) struct Battle {
     pub numbers: Vec<CombatText>,
-    pub gold: i32,
-    pub vision: Vision,
+    pub fallen: Vec<Fallen>,
+    pub horn: bool,
+    pub blue: Faction,
     pub wilds: Wilds,
+    pub commander: crate::director::Commander,
+    pub training: crate::quartermaster::Training,
     pub sites: [Site; 4],
     pub next_site: usize,
-    pub mana: u32,
-    pub experience: u32,
-    pub cooldowns: [u32; 2],
-    pub revival: u32,
+    pub active: usize,
+    pub page: crate::commands::Page,
+    pub focus: Option<Kind>,
+    pub intent: crate::commands::Intent,
     pub blast: bool,
     pub bolts: Vec<Strike>,
     pub pulses: Vec<Pulse>,
     pub groups: [Vec<Id>; 7],
-    pub tier: i32,
-    pub research: u32,
+    pub last_group: Option<(usize, u32)>,
     pub world: GameWorld3D<Unit>,
     templates: BTreeMap<Kind, Rc<Prefab3D<Unit>>>,
     pub picked: Vec<Id>,
     pub tick: u32,
-    pub stock: i32,
     pub result: &'static str,
     pub hint: String,
     pub paused: bool,
@@ -445,28 +533,29 @@ impl Battle {
     pub fn seeded(seed: u64) -> Self {
         let mut b = Self {
             wilds: Wilds::new(seed),
-            gold: 185,
-            vision: Vision::default(),
+            commander: Default::default(),
+            training: Default::default(),
+            blue: Faction::default(),
             sites: Site::map(),
             next_site: 0,
-            mana: 100,
-            experience: 0,
-            cooldowns: [0; 2],
-            revival: 0,
+            active: 0,
+            page: Default::default(),
+            focus: None,
+            intent: Default::default(),
             blast: false,
             bolts: vec![],
             pulses: vec![],
             numbers: vec![],
+            fallen: vec![],
+            horn: false,
             groups: Default::default(),
-            tier: 0,
-            research: 0,
+            last_group: None,
             world: GameWorld3D::default(),
             templates: BTreeMap::new(),
             picked: vec![],
             tick: 0,
-            stock: 145,
             result: "",
-            hint: "右键小地图问号派英雄探路  ·  按 2 选工匠，右键采矿或伐木".into(),
+            hint: "按 K 学习首个技能  ·  右键移动  ·  按 2 选工匠采矿".into(),
             paused: false,
             debug: false,
             pan: Pos(-12.65, 1.88),
@@ -478,7 +567,11 @@ impl Battle {
         for (k, x, z) in [
             (Keep, -16.0, 0.4),
             (Tower, -13.8, -2.7),
-            (Citadel, 19.4, -2.6),
+            (
+                Citadel,
+                crate::director::STRONGHOLD.0,
+                crate::director::STRONGHOLD.1,
+            ),
             (Spire, 16.2, 0.5),
             (Guard, -12.4, 0.4),
             (Guard, -12.25, 2.2),
@@ -594,6 +687,7 @@ impl Battle {
                 b.spawn(Wood, Pos(x + dx, z + dz));
             }
         }
+        b.start_economy();
         b.populate();
         b.explore(&b.bodies());
         b
@@ -621,7 +715,8 @@ impl Battle {
                     kind: u.kind,
                     radius: u.radius,
                     complete: u.remaining == 0,
-                    stationary: !u.kind.mobile() || matches!(u.order, Order::Idle | Order::Halt),
+                    stationary: !u.kind.mobile()
+                        || matches!(u.order, Order::Idle | Order::Halt | Order::Hold),
                 }
             })
             .collect()
@@ -647,29 +742,23 @@ impl Battle {
         .min(24)
     }
     pub fn level(&self) -> u32 {
-        (1 + self.experience / 90).min(5)
-    }
-    pub fn hero(&self) -> Option<Body> {
-        self.bodies().into_iter().find(|b| b.kind == Champion)
+        self.profile().level()
     }
     pub fn afford(&self, k: Kind) -> bool {
-        let (wood, gold) = k.cost();
-        self.stock >= wood && self.gold >= gold
+        self.blue.afford(k)
     }
     fn pay(&mut self, k: Kind) -> bool {
-        let (wood, gold) = k.cost();
-        if !self.afford(k) {
-            self.hint = format!("{}需要 {} 木材、{} 赤金", k.name(), wood, gold);
-            return false;
+        if self.blue.pay(k) {
+            return true;
         }
-        self.stock -= wood;
-        self.gold -= gold;
-        true
+        let (wood, gold) = k.cost();
+        self.hint = format!("{}需要 {} 木材、{} 赤金", k.name(), wood, gold);
+        false
     }
     pub fn train(&mut self, kind: Kind) {
         let source = if kind == Worker { Keep } else { Hall };
-        if self.population() + usize::from(self.revival > 0) >= self.capacity() {
-            self.hint = "人口不足，按 F 建造民居（每座增加 5 人）".into();
+        if let Some(reason) = self.recruit_block(kind) {
+            self.hint = format!("{}  ·  {reason}", kind.name());
             return;
         }
         let site = self
@@ -695,40 +784,23 @@ impl Battle {
         );
     }
     pub fn cancel_training(&mut self) {
+        let focus = self.focused();
         let id = self.picked.iter().copied().find(|id| {
-            self.world
-                .get(*id)
-                .is_some_and(|o| !o.component().queue.is_empty())
+            self.world.get(*id).is_some_and(|o| {
+                Some(o.component().kind) == focus && !o.component().queue.is_empty()
+            })
         });
         if let Some((k, _)) = id.and_then(|key| self.edit(key)?.queue.pop_back()) {
             let (w, g) = k.cost();
-            self.stock += w;
-            self.gold += g;
+            self.blue.stock += w;
+            self.blue.gold += g;
             self.hint = format!("已取消{}训练，返还 {} 木材、{} 赤金", k.name(), w, g);
         } else {
             self.hint = "先选中正在训练单位的建筑".into();
         }
     }
-    pub fn research(&mut self) {
-        if self.tier >= 3 || self.research > 0 {
-            self.hint = "锻造已满级或正在研究".into();
-            return;
-        }
-        if !self.bodies().iter().any(|b| b.kind == Hall && b.complete) {
-            self.hint = "需要先建成兵营".into();
-            return;
-        }
-        if self.stock < 35 || self.gold < 65 {
-            self.hint = "需要 35 木材、65 赤金".into();
-            return;
-        }
-        self.stock -= 35;
-        self.gold -= 65;
-        self.research = 200;
-        self.hint = "锻造研究中，完成后部队攻击力提高 4 点".into();
-    }
     pub fn clear_site(&self, kind: Kind, pos: Pos) -> bool {
-        self.vision.sees(pos)
+        self.blue.vision.sees(pos)
             && terrain::flat(pos, kind.radius())
             && self
                 .wilds
@@ -752,9 +824,24 @@ impl Battle {
                 .iter()
                 .all(|b| b.pos.dist(pos) >= kind.radius() + b.radius + 0.12)
     }
+    pub fn build_error(&self, kind: Kind, pos: Pos) -> Option<&'static str> {
+        if !self.blue.vision.sees(pos) {
+            Some("需要己方视野")
+        } else if !terrain::flat(pos, kind.radius()) {
+            Some("坡度过大")
+        } else if !self.clear_site(kind, pos) {
+            Some("避开河道、营地、资源和单位")
+        } else if !self.afford(kind) {
+            Some("资源不足")
+        } else if !self.world.iter().any(|(_, n)| n.component().kind == Worker) {
+            Some("需要工匠")
+        } else {
+            None
+        }
+    }
     pub fn build(&mut self, kind: Kind, pos: Pos) {
-        if !self.clear_site(kind, pos) {
-            self.hint = "请选择视野内的空地，避开单位和资源点".into();
+        if let Some(message) = self.build_error(kind, pos) {
+            self.hint = message.into();
             return;
         }
         let Some(worker) = self
@@ -772,7 +859,7 @@ impl Battle {
                 )
             })
         else {
-            self.hint = "按 W 招募工匠".into();
+            self.hint = "选中主堡后按 W 招募工匠".into();
             return;
         };
         if !self.pay(kind) {
@@ -793,8 +880,20 @@ impl Battle {
     fn execute(&mut self, u: &mut Unit, body: Body, bodies: &[Body]) -> (Motion, Option<Pos>) {
         u.windup = None;
         match u.order {
+            Order::Follow(id) => {
+                if let Some(leader) = bodies.iter().find(|v| v.id == id) {
+                    if body.pos.dist(leader.pos) > leader.radius + u.radius + 0.82 {
+                        return (Motion::Rest, Some(leader.pos));
+                    }
+                    if !u.orders.is_empty() {
+                        u.order = Order::Idle;
+                    }
+                } else {
+                    u.order = Order::Idle;
+                }
+            }
             Order::Loot(id) => {
-                if self.pickup(id, body.pos) {
+                if self.pickup(id, body) {
                     u.order = Order::Idle;
                 } else {
                     return (
@@ -803,7 +902,7 @@ impl Battle {
                     );
                 }
             }
-            Order::Move(p) | Order::AttackMove(p) => {
+            Order::Move(p) | Order::AttackMove(p) | Order::Patrol(_, p) => {
                 if body.pos.dist(p) < 0.16
                     || bodies.iter().any(|b| {
                         b.stationary
@@ -812,7 +911,14 @@ impl Battle {
                             && body.pos.dist(b.pos) < b.radius + body.radius + 0.14
                     })
                 {
-                    u.order = Order::Idle;
+                    u.order = match u.order {
+                        Order::Patrol(start, end)
+                            if u.orders.is_empty() && start.dist(end) > 0.3 =>
+                        {
+                            Order::Patrol(end, start)
+                        }
+                        _ => Order::Idle,
+                    };
                 } else {
                     return (Motion::Rest, Some(p));
                 }
@@ -825,16 +931,19 @@ impl Battle {
                 };
             }
             Order::Harvest(id) | Order::Build(id) => {
+                let red = u.kind == Forager;
+                let depot = if red { Citadel } else { Keep };
                 let deposit = matches!(u.order, Order::Harvest(_)) && u.cargo > 0;
                 let dst = bodies
                     .iter()
-                    .find(|b| if deposit { b.kind == Keep } else { b.id == id });
+                    .find(|b| if deposit { b.kind == depot } else { b.id == id });
                 if let Some(v) = dst {
                     let (pos, radius) = self
                         .sites
                         .iter()
                         .find(|s| {
                             deposit
+                                && !red
                                 && s.place == Place::Outpost
                                 && s.claimed()
                                 && s.pos.dist(body.pos) < v.pos.dist(body.pos)
@@ -845,11 +954,13 @@ impl Battle {
                         return (Motion::Rest, Some(pos));
                     }
                     if deposit {
-                        if u.gold_cargo {
-                            self.gold += u.cargo;
-                        } else {
-                            self.stock += u.cargo;
-                        }
+                        let treasury = match (red, u.gold_cargo) {
+                            (true, true) => &mut self.commander.gold,
+                            (true, false) => &mut self.commander.timber,
+                            (false, true) => &mut self.blue.gold,
+                            (false, false) => &mut self.blue.stock,
+                        };
+                        *treasury += u.cargo;
                         u.cargo = 0;
                     } else if matches!(u.order, Order::Harvest(_)) {
                         u.working += 1;
@@ -883,46 +994,140 @@ impl Battle {
         (Motion::Rest, None)
     }
 
+    pub fn spell_error(&self, at: Pos) -> Option<&'static str> {
+        let Some(hero) = self.hero() else {
+            return Some("英雄正在复苏");
+        };
+        if at.dist(hero.pos) > 6. {
+            Some("超出 6 格射程")
+        } else if !self.blue.vision.sees(at) || !self.blue.vision.line(hero.pos, at, false) {
+            Some("视线受阻")
+        } else {
+            None
+        }
+    }
+    pub fn ultimate(&mut self) {
+        let Some(hero) = self.hero() else {
+            return;
+        };
+        if self.paused
+            || !self.profile().ultimate
+            || self.profile().mana < 60
+            || self.profile().cooldowns[2] > 0
+        {
+            return;
+        }
+        self.blue.heroes[self.active].mana -= 60;
+        self.blue.heroes[self.active].cooldowns[2] = 900;
+        let frost = hero.kind == Oracle;
+        for b in self.bodies() {
+            if b.pos.dist(hero.pos) > 4.8 || !b.kind.mobile() {
+                continue;
+            }
+            if frost
+                && b.kind.hostile()
+                && self.blue.vision.sees(b.pos)
+                && self.blue.vision.line(hero.pos, b.pos, false)
+            {
+                if let Some(unit) = self.edit(b.id) {
+                    unit.hp -= 85;
+                    unit.stun = 60;
+                    unit.windup = None;
+                    unit.last_friendly = true;
+                    unit.flash = 4;
+                }
+                self.numbers.push(CombatText {
+                    pos: b.pos,
+                    amount: -85,
+                    age: 0,
+                });
+            } else if !frost
+                && b.kind.friendly()
+                && let Some(unit) = self.edit(b.id)
+            {
+                unit.inspiration = 200;
+            }
+        }
+        self.pulses.push(Pulse {
+            at: hero.pos,
+            age: 0,
+            heal: !frost,
+            frost,
+            ultimate: true,
+        });
+        self.hint = self.skill_meta(3).2.into();
+        self.retire();
+    }
     pub fn cast(&mut self, at: Pos, heal: bool) {
         let Some(hero) = self.hero() else {
-            self.hint = "守望者正在复苏".into();
+            self.hint = "英雄正在复苏".into();
             self.blast = false;
             return;
         };
         let slot = usize::from(heal);
-        let cost = if heal { 40 } else { 30 };
-        if self.paused || self.mana < cost || self.cooldowns[slot] > 0 {
+        if self.profile().rank(slot) == 0 {
+            self.hint = "按 K 学习英雄技能".into();
+            return;
+        }
+        let cost = self.spell_cost(heal);
+        let frost = self.active_kind() == Oracle;
+        if self.paused || self.profile().mana < cost || self.profile().cooldowns[slot] > 0 {
             self.hint = "请检查暂停状态、法力和技能冷却".into();
             self.blast = false;
             return;
         }
         let at = if heal { hero.pos } else { at };
-        if at.dist(hero.pos) > 6. || !self.vision.sees(at) || !self.vision.line(hero.pos, at, false)
-        {
-            self.hint = "星落只能施放在英雄 6 格内的可见区域".into();
+        if !heal && let Some(reason) = self.spell_error(at) {
+            self.hint = format!("{}  ·  {reason}", self.spell_name(false));
             return;
         }
         self.blast = false;
-        self.mana -= cost;
-        self.cooldowns[slot] = if heal { 300 } else { 180 };
-        let level = self.level() as i32;
-        let magic = self.wilds.count(Relic::Ember) as i32 * 20;
-        self.pulses.push(Pulse { at, age: 0, heal });
+        let h = &mut self.blue.heroes[self.active];
+        h.mana -= cost;
+        h.cooldowns[slot] = match (frost, heal) {
+            (false, false) => 180,
+            (false, true) => 300,
+            (true, false) => 220,
+            (true, true) => 280,
+        };
+        let level = h.level() as i32;
+        let magic =
+            20 * h.count(Relic::Ember) as i32 + 16 * i32::from(h.ranks[0].saturating_sub(1));
+        let restoration = 45 + level * 10 + i32::from(h.ranks[1].saturating_sub(1)) * 18;
+        self.pulses.push(Pulse {
+            at,
+            age: 0,
+            heal,
+            frost,
+            ultimate: false,
+        });
         for b in self.bodies() {
             if b.pos.dist(at) > if heal { 3.6 } else { 2.4 } || !b.kind.mobile() {
                 continue;
             }
-            if !heal && (!self.vision.sees(b.pos) || !self.vision.line(hero.pos, b.pos, false)) {
+            if !heal
+                && (!self.blue.vision.sees(b.pos) || !self.blue.vision.line(hero.pos, b.pos, false))
+            {
                 continue;
             }
             if let Some(u) = self.edit(b.id) {
                 let before = u.hp;
                 if heal && u.kind.friendly() {
-                    u.hp = (u.hp + 45 + level * 10).min(u.kind.max_hp());
+                    if frost {
+                        u.barrier = u.barrier.max(restoration);
+                        u.ward_time = 120;
+                    } else {
+                        u.hp = (u.hp + restoration).min(u.kind.max_hp());
+                    }
                 } else if !heal && u.kind.hostile() {
-                    u.hp -= 42 + level * 12 + magic;
+                    if frost {
+                        u.hp -= 30 + level * 10 + magic;
+                        u.chill = 80;
+                    } else {
+                        u.hp -= 42 + level * 12 + magic;
+                        u.stun = 22;
+                    }
                     u.last_friendly = true;
-                    u.stun = 22;
                     u.windup = None;
                     u.flash = 4;
                 }
@@ -932,7 +1137,7 @@ impl Battle {
                 {
                     self.wilds.camps[index].quarry = Some(hero.id);
                 }
-                if amount != 0 && self.vision.sees(b.pos) {
+                if amount != 0 && self.blue.vision.sees(b.pos) {
                     self.numbers.push(CombatText {
                         pos: b.pos,
                         amount,
@@ -941,10 +1146,11 @@ impl Battle {
                 }
             }
         }
-        self.hint = if heal {
-            "春潮 · 附近部队恢复生命"
-        } else {
-            "星落 · 区域受击，敌军短暂眩晕"
+        self.hint = match (frost, heal) {
+            (false, true) => "春潮 · 附近部队恢复生命",
+            (false, false) => "星落 · 区域受击，敌军短暂眩晕",
+            (true, true) => "星幕 · 附近友军获得 6 秒护盾",
+            (true, false) => "霜环 · 区域伤害，移动减速 4 秒",
         }
         .into();
         self.retire();
@@ -956,7 +1162,6 @@ impl Battle {
             .count()
     }
     fn retire(&mut self) {
-        let hero = self.hero();
         let dead: Vec<_> = self
             .bodies()
             .into_iter()
@@ -968,46 +1173,57 @@ impl Battle {
             };
             let den = unit.den;
             let credited = unit.last_friendly;
+            if b.kind.mobile() && self.blue.vision.sees(b.pos) {
+                self.fallen.push(Fallen {
+                    pos: b.pos,
+                    kind: b.kind,
+                    yaw: unit.yaw,
+                    age: 0,
+                });
+            }
             self.world.despawn(b.id);
+            let selected = self.picked.contains(&b.id);
             self.picked.retain(|key| *key != b.id);
+            if selected
+                && !self.picked.iter().any(|id| {
+                    self.world
+                        .get(*id)
+                        .is_some_and(|node| Some(node.component().kind) == self.focus)
+                })
+            {
+                self.refresh_selection();
+            }
             for group in &mut self.groups {
                 group.retain(|key| *key != b.id);
             }
             match b.kind {
-                Champion => {
-                    self.revival = 400;
-                    self.blast = false;
-                    self.hint = "守望者将在 20 秒后于主堡复苏".into();
+                Champion | Oracle => {
+                    if let Some(i) = b.kind.hero_index() {
+                        self.blue.heroes[i].revival = 400;
+                        if self.active == i {
+                            self.blast = false;
+                            self.training.selling = false;
+                        }
+                    }
+                    self.hint = format!("{}将在 20 秒后复苏", b.kind.name());
                 }
                 Citadel => self.result = "暮岭大捷",
                 Keep => self.result = "主堡陷落",
-                Raider | Wraith | Spire | Wisp | Golem | Titan if credited => {
-                    self.gold += match b.kind {
+                Raider | Wraith | Spire | Wisp | Golem | Titan | Forager | Crusher if credited => {
+                    self.blue.gold += match b.kind {
                         Spire => 50,
                         Wisp => 10,
                         Golem => 22,
                         Titan => 50,
                         _ => 12,
                     };
-                    if let Some(hero) = hero.filter(|h| h.pos.dist(b.pos) <= 7.) {
-                        let before = self.level();
-                        self.experience += match b.kind {
-                            Spire | Golem => 60,
-                            Titan => 90,
-                            Wisp => 25,
-                            _ => 30,
-                        };
-                        if self.level() > before {
-                            self.mana = 100;
-                            if let Some(u) = self.edit(hero.id) {
-                                u.hp = (u.hp + 60).min(Champion.max_hp());
-                            }
-                            self.hint = format!(
-                                "守望者提升至 {} 级 · 回满法力，攻击与技能增强",
-                                self.level()
-                            );
-                        }
-                    }
+                    let points = match b.kind {
+                        Spire | Golem | Crusher => 60,
+                        Titan => 90,
+                        Wisp => 25,
+                        _ => 30,
+                    };
+                    self.grant_experience(b, points);
                     if b.kind == Spire {
                         self.hint = format!("尖塔失守，敌堡剩余 {} 层护盾", self.shields());
                     }
@@ -1019,16 +1235,43 @@ impl Battle {
             }
         }
     }
+    // One cycle takes three minutes. Visibility and lighting follow the
+    // same clock on the host, during playback and for spectators.
+    pub fn night(&self) -> f64 {
+        let second = f64::from(self.tick % 3600) / 20.;
+        ((second - 60.) / 20.)
+            .min((150. - second) / 20.)
+            .clamp(0., 1.)
+    }
     pub fn step(&mut self) {
         if self.paused || !self.result.is_empty() {
             return;
         }
         self.tick += 1;
-        for cd in &mut self.cooldowns {
-            *cd = cd.saturating_sub(1);
-        }
-        if self.tick.is_multiple_of(8) {
-            self.mana = (self.mana + 1).min(100);
+        self.horn = false;
+        self.fallen.retain_mut(|fall| {
+            fall.age += 1;
+            fall.age < 18
+        });
+        for (i, kind) in ROLES.into_iter().enumerate() {
+            let h = &mut self.blue.heroes[i];
+            for cd in &mut h.cooldowns {
+                *cd = cd.saturating_sub(1);
+            }
+            if self
+                .tick
+                .is_multiple_of(if self.blue.academy.wellspring { 4 } else { 8 })
+            {
+                h.mana = (h.mana + 1).min(100);
+            }
+            if h.revival > 0 {
+                h.revival -= 1;
+                if h.revival == 0 {
+                    h.mana = 100;
+                    self.spawn(kind, free_point(HOME, 1.9, &self.bodies()));
+                    self.hint = format!("{}已复苏 · 按 F{} 定位", kind.name(), i + 1);
+                }
+            }
         }
         self.numbers.retain_mut(|note| {
             note.age += 1;
@@ -1038,49 +1281,8 @@ impl Battle {
             fx.age += 1;
             fx.age < 14
         });
-        if self.research > 0 {
-            self.research -= 1;
-            if self.research == 0 {
-                self.tier += 1;
-                self.hint = format!("锻造 {} 级 · 部队攻击力增加 {}", self.tier, self.tier * 4);
-            }
-        }
-        if self.revival > 0 {
-            self.revival -= 1;
-            if self.revival == 0 {
-                self.spawn(Champion, free_point(HOME, 1.9, &self.bodies()));
-                self.mana = 100;
-                self.hint = "守望者已复苏，按 F1 切换至英雄".into();
-            }
-        }
-        if self.tick.is_multiple_of(700) {
-            let wave = self.tick / 700;
-            let alive = self
-                .world
-                .iter()
-                .filter(|(_, o)| o.component().kind.enemy() && o.component().kind.mobile())
-                .count();
-            for i in 0..(3 + wave).min(9).min(32usize.saturating_sub(alive) as u32) {
-                let id = self.spawn(
-                    if i % 3 == 1 { Wraith } else { Raider },
-                    Pos(17.6 + (i % 5) as f64 * 0.88, -1. + (i / 5) as f64 * 0.86),
-                );
-                if let Some(u) = self.edit(id) {
-                    // Spread the front rank across the deck, with a second
-                    // waypoint on the far bank before turning toward the keep.
-                    let lane = [10., 0., -10.][(wave % 3) as usize];
-                    let z = lane + (f64::from(i % 3) - 1.) * 0.86;
-                    u.command(Order::AttackMove(Pos(2.4, z)));
-                    u.enqueue(Order::AttackMove(Pos(-2.4, z)));
-                    u.enqueue(Order::AttackMove(HOME));
-                }
-            }
-            self.hint = format!(
-                "第 {} 波灰烬军团正沿{}逼近",
-                wave,
-                ["南桥", "中桥", "北桥"][(wave % 3) as usize]
-            );
-        }
+        self.study_tick();
+        self.command_enemy();
         let mut bodies = self.bodies();
         self.alert_camps(&bodies);
         let mut hits = std::mem::take(&mut self.bolts);
@@ -1090,7 +1292,6 @@ impl Battle {
                 bolt.to = b.pos;
             }
         }
-        let level = self.level() as i32;
         let mut recruits = vec![];
         for i in 0..bodies.len() {
             let body = bodies[i];
@@ -1102,6 +1303,12 @@ impl Battle {
             }
             let mut u = n.component().clone();
             u.flash = u.flash.saturating_sub(1);
+            u.inspiration = u.inspiration.saturating_sub(1);
+            u.chill = u.chill.saturating_sub(1);
+            u.ward_time = u.ward_time.saturating_sub(1);
+            if u.ward_time == 0 {
+                u.barrier = 0;
+            }
             u.cooldown = u.cooldown.saturating_sub(1);
             if !body.complete || u.hp <= 0 || u.stun > 0 {
                 u.stun = u.stun.saturating_sub(1);
@@ -1111,7 +1318,7 @@ impl Battle {
                 }
                 continue;
             }
-            if matches!(u.order, Order::Idle)
+            if matches!(u.order, Order::Idle | Order::Hold | Order::Halt)
                 && let Some(next) = u.orders.pop_front()
             {
                 u.start(next);
@@ -1124,15 +1331,18 @@ impl Battle {
                 }
             }
             let mut next = body.pos;
-            if u.kind == Champion && self.tick.is_multiple_of(20) {
-                u.hp = (u.hp + 6 * self.wilds.count(Relic::Heart) as i32).min(Champion.max_hp());
+            let profile = u.kind.hero_index().map(|i| &self.blue.heroes[i]);
+            if let Some(h) = profile
+                && self.tick.is_multiple_of(20)
+            {
+                u.hp = (u.hp + 6 * h.count(Relic::Heart) as i32).min(u.kind.max_hp());
             }
             let (mut motion, goal) = if let Some((index, home)) = u.den {
                 let camp = self.wilds.camps[index];
                 if let Some(&target) = bodies.iter().find(|b| {
                     Some(b.id) == camp.quarry
                         && b.pos.dist(camp.pos) <= 5.8
-                        && self.vision.line(body.pos, b.pos, false)
+                        && self.blue.vision.line(body.pos, b.pos, false)
                 }) {
                     u.attack(body, target, &mut hits, 0)
                 } else {
@@ -1142,24 +1352,21 @@ impl Battle {
                     }
                     (Motion::Rest, (body.pos.dist(home) > 0.18).then_some(home))
                 }
-            } else if let Some(target) = u.target(body, &bodies, &self.vision) {
+            } else if let Some(target) = u.target(body, &bodies, &self.blue.vision) {
                 u.pursuit = Some(target.pos);
                 let bonus = if u.kind.enemy() {
                     (self.tick / 1400).min(12) as i32
                 } else if u.kind.mobile() {
-                    self.tier * 4
-                        + if u.kind == Champion {
-                            (level - 1) * 6 + self.wilds.attack()
-                        } else {
-                            0
-                        }
+                    self.blue.academy.forge * 4
+                        + profile.map_or(0, Hero::bonus)
+                        + if u.inspiration > 0 { 12 } else { 0 }
                 } else {
                     0
                 };
                 // Shared sight is enough to pursue. The attacker still needs
                 // its own clear shot, including during the strike wind-up.
                 if matches!(u.order, Order::Focus(_))
-                    && !self.vision.line(body.pos, target.pos, false)
+                    && !self.blue.vision.line(body.pos, target.pos, false)
                 {
                     u.windup = None;
                     (Motion::Rest, Some(target.pos))
@@ -1172,15 +1379,18 @@ impl Battle {
             if let Some(dest) = goal.filter(|_| u.kind.mobile()) {
                 let base = if u.kind.neutral() {
                     0.085
+                } else if matches!(u.kind, Breaker | Crusher) {
+                    0.078
                 } else if u.kind.enemy() {
                     0.079
-                } else if u.kind == Champion {
-                    0.115 * (1. + 0.15 * self.wilds.count(Relic::Boots) as f64)
+                } else if let Some(i) = u.kind.hero_index() {
+                    0.115 * (1. + 0.15 * self.blue.heroes[i].count(Relic::Boots) as f64)
                 } else {
                     0.115
                 };
                 let rise = (terrain::elevation(dest) - terrain::elevation(body.pos)).max(0.);
-                let speed = base / (1. + 0.35 * (rise / body.pos.dist(dest).max(0.1)).min(1.));
+                let speed = (if u.chill > 0 { base * 0.5 } else { base })
+                    / (1. + 0.35 * (rise / body.pos.dist(dest).max(0.1)).min(1.));
                 next = u.route.advance(body, dest, speed, &bodies);
                 if next != body.pos {
                     u.yaw = facing(body.pos, next);
@@ -1199,6 +1409,9 @@ impl Battle {
         for (kind, origin, radius, rally) in recruits {
             let pos = free_point(origin, radius, &self.bodies());
             let id = self.spawn(kind, pos);
+            if kind == Oracle {
+                self.hint = "霜语者加入战团 · 按 F2 选中".into();
+            }
             if let Some(p) = rally
                 && let Some(u) = self.edit(id)
             {
@@ -1212,30 +1425,39 @@ impl Battle {
                 self.bolts.push(hit);
                 continue;
             }
-            let armor = self.wilds.count(Relic::Hide) as i32 * 3;
+            let Some(node) = self.world.get(hit.target) else {
+                continue;
+            };
+            let kind = node.component().kind;
+            let armor = self.blue.academy.defense(kind)
+                + kind.hero_index().map_or(0, |i| self.blue.heroes[i].armor());
             if let Some(target) = self.edit(hit.target) {
-                let damage = if target.kind == Citadel {
+                let raw = if kind == Citadel {
                     hit.damage / (1 + shields as i32 * 2)
-                } else if target.kind == Champion {
-                    hit.damage - armor
                 } else {
-                    hit.damage
+                    hit.damage - armor
                 };
+                let absorbed = target.barrier.min(raw.max(1));
+                target.barrier -= absorbed;
+                let damage = raw.max(1) - absorbed;
+                target.flash = 3;
+                if damage == 0 {
+                    continue;
+                }
                 if target.hp <= 0 {
                     continue;
                 }
                 target.last_friendly = !hit.enemy;
-                target.hp -= damage.max(1);
-                target.flash = 3;
+                target.hp -= damage;
                 let (_, amount) = impacts.entry(hit.target).or_insert((hit.to, 0));
-                *amount -= damage.max(1);
+                *amount -= damage;
                 if let Some((index, _)) = target.den {
                     self.wilds.camps[index].quarry = Some(hit.source);
                 }
             }
         }
         for (_, (pos, amount)) in impacts {
-            if self.vision.sees(pos) {
+            if self.blue.vision.sees(pos) {
                 self.numbers.push(CombatText {
                     pos,
                     amount,
@@ -1312,8 +1534,9 @@ mod tests {
         let grove = first(&b, Wood).pos;
         click(&mut b, "order", grove);
         tick(&mut b, 145);
-        assert!(b.stock > 145, "{}", b.stock);
+        assert!(b.blue.stock > 145, "{}", b.blue.stock);
         let site = Pos(-11.3, 3.9);
+        click(&mut b, "b", site);
         click(&mut b, "b", site);
         click(&mut b, "select", site);
         tick(&mut b, 210);
@@ -1324,9 +1547,9 @@ mod tests {
         tick(&mut b, 121);
         assert_eq!(b.bodies().iter().filter(|v| v.kind == Guard).count(), 3);
         let old = b.world.get(first(&b, Hall).id).unwrap().scope.token();
-        click(&mut b, "r", site);
+        click(&mut b, "restart", site);
         assert!(!old.is_alive());
-        assert_eq!(b.stock, 145);
+        assert_eq!(b.blue.stock, 145);
     }
     #[test]
     fn a_company_can_finish_and_the_clock_freezes() {
@@ -1343,12 +1566,15 @@ mod tests {
             click(&mut b, "order", point);
         }
         for (key, site) in [("b", Pos(-11.3, 4.2)), ("f", Pos(-14.1, 4.3))] {
+            click(&mut b, "b", site);
             click(&mut b, key, site);
             click(&mut b, "select", site);
             tick(&mut b, 175);
             click(&mut b, "order", mine);
         }
         assert!(first(&b, Hall).complete && first(&b, Cabin).complete);
+        let hall = first(&b, Hall).pos;
+        click(&mut b, "select", hall);
         for _ in 0..15 {
             if b.population() >= 13 {
                 break;
@@ -1358,6 +1584,7 @@ mod tests {
         }
         click(&mut b, "1", mine);
         assert!(b.picked.len() >= 7);
+        b.learn(1);
         let east = Pos(17., -2.);
         click(&mut b, "a", east);
         click(&mut b, "select", east);
@@ -1366,16 +1593,23 @@ mod tests {
                 break;
             }
             if let Some(hero) = b.hero() {
-                if b.cooldowns[1] == 0 {
-                    click(&mut b, "d", hero.pos);
+                if b.blue.heroes[0].cooldowns[1] == 0 {
+                    click(&mut b, "w", hero.pos);
                 }
-                if b.cooldowns[0] == 0
+                if b.blue.heroes[0].cooldowns[0] == 0
                     && let Some(v) = b
                         .bodies()
                         .into_iter()
                         .find(|v| v.kind.enemy() && v.kind.mobile() && v.pos.dist(hero.pos) < 5.)
                 {
-                    click(&mut b, "e", v.pos);
+                    if b.profile().rank(0) == 0 {
+                        b.learn(0);
+                    }
+                    if b.profile().rank(0) == 0 {
+                        tick(&mut b, 20);
+                        continue;
+                    }
+                    click(&mut b, "q", v.pos);
                     click(&mut b, "select", v.pos);
                 }
             }
@@ -1393,21 +1627,21 @@ mod tests {
         let mine = first(&b, Mine);
         b.picked = vec![worker.id];
         click(&mut b, "order", mine.pos);
-        let initial = b.gold;
+        let initial = b.blue.gold;
         tick(&mut b, 190);
-        assert!(b.gold > initial);
+        assert!(b.blue.gold > initial);
         let keep = first(&b, Keep);
         b.picked = vec![keep.id];
         let goal = Pos(-13.5, -0.7);
         click(&mut b, "order", goal);
-        let gold = b.gold;
+        let gold = b.blue.gold;
         for _ in 0..5 {
             click(&mut b, "w", goal);
         }
         assert_eq!(b.population(), b.capacity());
-        assert_eq!(b.gold, gold - 75);
+        assert_eq!(b.blue.gold, gold - 75);
         click(&mut b, "x", goal);
-        assert_eq!(b.gold, gold - 50);
+        assert_eq!(b.blue.gold, gold - 50);
         tick(&mut b, 80);
         let newest = b
             .bodies()
@@ -1425,7 +1659,7 @@ mod tests {
         let mut b = Battle::new();
         let target = first(&b, Raider);
         let hero = first(&b, Champion);
-        assert!(!b.vision.sees(target.pos));
+        assert!(!b.blue.vision.sees(target.pos));
         click(&mut b, "order", target.pos);
         assert!(matches!(b.edit(hero.id).unwrap().order, Order::Move(_)));
         b.world
@@ -1433,7 +1667,7 @@ mod tests {
             .unwrap()
             .set_local(Some(Pos(7., -1.).transform()));
         b.step();
-        assert!(b.vision.sees(target.pos));
+        assert!(b.blue.vision.sees(target.pos));
         click(&mut b, "order", target.pos);
         assert!(matches!(b.edit(hero.id).unwrap().order, Order::Focus(_)));
         b.world
@@ -1441,8 +1675,8 @@ mod tests {
             .unwrap()
             .set_local(Some(hero.pos.transform()));
         b.step();
-        assert!(!b.vision.sees(target.pos));
-        assert!(b.vision.explored(target.pos));
+        assert!(!b.blue.vision.sees(target.pos));
+        assert!(b.blue.vision.explored(target.pos));
         b.step();
         assert!(!matches!(b.edit(hero.id).unwrap().order, Order::Focus(_)));
     }
@@ -1450,24 +1684,26 @@ mod tests {
     fn hero_spells_respect_range_and_cooldown_and_preserve_level_after_revival() {
         let mut b = Battle::new();
         let hero = first(&b, Champion);
+        b.blue.heroes[0].ranks[0] = 1;
         b.cast(Pos(12., 0.), false);
-        assert_eq!(b.mana, 100);
+        assert_eq!(b.blue.heroes[0].mana, 100);
         for i in 0..3 {
             let id = b.spawn(Raider, Pos(hero.pos.0 + 1., hero.pos.1 + i as f64 * 0.4));
             b.edit(id).unwrap().hp = 20;
         }
         b.cast(hero.pos, false);
         assert_eq!(b.level(), 2);
-        assert_eq!(b.mana, 100);
+        assert_eq!(b.blue.heroes[0].mana, 100);
         b.cast(hero.pos, false);
-        assert_eq!(b.mana, 100);
+        assert_eq!(b.blue.heroes[0].mana, 100);
         b.edit(hero.id).unwrap().hp = 60;
+        b.blue.heroes[0].ranks[1] = 1;
         b.cast(hero.pos, true);
-        assert_eq!(b.mana, 60);
+        assert_eq!(b.blue.heroes[0].mana, 60);
         assert_eq!(b.edit(hero.id).unwrap().hp, 125);
         b.edit(hero.id).unwrap().hp = 0;
         b.step();
-        assert_eq!(b.revival, 400);
+        assert_eq!(b.blue.heroes[0].revival, 400);
         assert!(b.hero().is_none());
         tick(&mut b, 400);
         assert_ne!(b.hero().unwrap().id, hero.id);

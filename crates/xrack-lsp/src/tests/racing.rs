@@ -159,10 +159,6 @@ fn race_ghost_archive_completes_the_codec_and_restore_record() {
             "race_ghost.xr",
             include_str!("../../../xrack/ui/race_ghost.xr"),
         ),
-        (
-            "race_ghost_archive.xr",
-            include_str!("../../../xrack/ui/race_ghost_archive.xr"),
-        ),
     ] {
         std::fs::write(root.join(name), source).unwrap();
     }
@@ -170,7 +166,7 @@ fn race_ghost_archive_completes_the_codec_and_restore_record() {
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
-            r#"import { RaceGhostArch| } from "race_ghost_archive.xr"; component App inherits Window {}"#,
+            r#"import { RaceGhostArch| } from "race_ghost.xr"; component App inherits Window {}"#,
             "RaceGhostArchiveCodec",
         ),
         (
@@ -178,7 +174,7 @@ fn race_ghost_archive_completes_the_codec_and_restore_record() {
             "splits",
         ),
         (
-            r#"import { RaceGhostArchive as Archive } from "race_ghost_archive.xr"; component App inherits Window { property <Archive> save; property <int> frames <- Model.count(root.save.recording.fra|); }"#,
+            r#"import { RaceGhostArchive as Archive } from "race_ghost.xr"; component App inherits Window { property <Archive> save; property <int> frames <- Model.count(root.save.recording.fra|); }"#,
             "frames",
         ),
     ] {
@@ -188,7 +184,7 @@ fn race_ghost_archive_completes_the_codec_and_restore_record() {
             "{source}: {items:?}"
         );
     }
-    let source = r#"import { RaceGhostArchiveCodec as Codec } from "race_ghost_archive.xr"; component App inherits Window { archive := Codec {} Button { clicked => { archive.decode("#;
+    let source = r#"import { RaceGhostArchiveCodec as Codec } from "race_ghost.xr"; component App inherits Window { archive := Codec {} Button { clicked => { archive.decode("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     assert_eq!(
         help["signatures"][0]["label"],

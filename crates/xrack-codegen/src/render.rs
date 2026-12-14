@@ -480,6 +480,13 @@ impl<'a> Generator<'a> {
                 let #action_enabled = #name.boolean("enabled", true);
             });
         }
+        let update_plan = element.element_update_plan(self.use_visual_plan);
+        if update_plan != ::xrack_runtime::UpdatePlan::NONE {
+            let bits = update_plan.bits();
+            out.extend(
+                quote!(#name.apply_update_plan(::xrack_runtime::UpdatePlan::from_bits(#bits));),
+            );
+        }
         let record_combo = self.record_combos.get(key);
         for binding in element.children_of(binding_op) {
             let id = binding.require_property_id()?;
@@ -896,9 +903,6 @@ impl<'a> Generator<'a> {
                 out.extend(quote!(#name.set_instance_layout_property(#storage_key, #value);));
             } else {
                 out.extend(quote!(#name.set_property(#storage_key, #value);));
-            }
-            if self.use_visual_plan && binding.update_effect().can_reuse_layout() {
-                out.extend(quote!(#name.mark_paint_only(#storage_key);));
             }
             if self.use_visual_plan && binding.has_precompiled_path() {
                 let commands: String =

@@ -302,6 +302,9 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
             "layoutReuses": sample.layout_reuses,
             "layoutDirectReuses": sample.layout_direct_reuses,
             "layoutReprojections": sample.layout_reprojections,
+            "layoutReasons": sample.layout_reasons.into_iter().map(|(reason, count)| json!({
+                "reason": format!("{reason:?}"), "count": count
+            })).collect::<Vec<_>>(),
             "materializedRows": sample.materialized_rows,
             "cpuMicros": sample.cpu_micros,
             "modelRowsScanned": sample.model_rows_scanned,

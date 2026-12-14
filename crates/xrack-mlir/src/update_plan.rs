@@ -39,6 +39,7 @@ fn collect(
     };
     let decisions: Vec<_> = [
         ("xr.update_effect", "updateEffect"),
+        ("xr.layout_guard", "layoutGuard"),
         ("xr.row_scene_cache", "rowSceneCache"),
         ("xr.static_subtree", "staticSubtree"),
         ("xr.static_subtree_group", "staticSubtreeGroup"),

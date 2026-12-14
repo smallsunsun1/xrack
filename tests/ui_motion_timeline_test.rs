@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use trace_capture::{Capture, events_json};
 use tracing_subscriber::{filter::filter_fn, prelude::*};
 use xrack_interpreter::Program;
-use xrack_layout::{Interaction, Size, layout};
+use xrack_layout::{FrameReason, Interaction, Size, layout};
 use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
     Component, Node, SceneTransition,
@@ -52,7 +52,11 @@ fn sample(start: &Node, end: &Node, mut report: Option<(&mut Renderer, &Buffer)>
                 tracing::debug!(target: TARGET, event = "motion_interpolated", wall_micros = micros(start));
                 let mut prepared = None;
                 update_profile::measure(|| {
-                    update_profile::layout(false);
+                    update_profile::layout(if ms == 0 {
+                        FrameReason::Initial
+                    } else {
+                        FrameReason::SceneGeometry
+                    });
                     prepared = Some(renderer.layout_with_input(&scene, viewport, &input));
                 });
                 let start = Instant::now();

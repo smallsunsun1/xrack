@@ -36,7 +36,7 @@ impl Relic {
             Hide => "每次受击减伤 3",
             Lens => "视野 +2 格",
             Boots => "移速 +15%",
-            Ember => "攻击 +10，星落伤害 +20",
+            Ember => "攻击 +10，Q 伤害 +20",
             Heart => "每秒回复 6 生命",
             Tonic => "使用后回复 100 生命",
             Dew => "使用后回复 60 法力",
@@ -69,7 +69,6 @@ pub(crate) struct Camp {
 pub(crate) struct Wilds {
     pub camps: [Camp; 6],
     pub drops: Vec<Drop>,
-    pub bag: [Option<Item>; 6],
     pub next: usize,
     pub seed: u64,
     serial: u32,
@@ -79,7 +78,6 @@ impl Wilds {
         Self {
             seed,
             serial: 0,
-            bag: [None; 6],
             drops: vec![],
             next: 0,
             camps: [
@@ -108,19 +106,6 @@ impl Wilds {
         n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb);
         n ^ (n >> 31)
-    }
-    pub fn count(&self, r: Relic) -> usize {
-        self.bag
-            .iter()
-            .flatten()
-            .filter(|item| item.relic == r)
-            .count()
-    }
-    pub fn sight(&self) -> usize {
-        self.count(Lens) * 2
-    }
-    pub fn attack(&self) -> i32 {
-        (self.count(Fang) * 6 + self.count(Ember) * 10) as i32
     }
     pub fn leave(&mut self, item: Item, pos: Pos) {
         self.serial += 1;
@@ -177,6 +162,7 @@ impl Battle {
         }
     }
     pub fn alert_camps(&mut self, bodies: &[Body]) {
+        let range = 3.6 - self.night() * 1.1;
         for camp in &mut self.wilds.camps {
             if camp.alive == 0 {
                 continue;
@@ -185,14 +171,14 @@ impl Battle {
                 !b.kind.neutral()
                     && !b.kind.resource()
                     && b.pos.dist(camp.pos) <= 5.8
-                    && self.vision.line(camp.pos, b.pos, false)
+                    && self.blue.vision.line(camp.pos, b.pos, false)
             };
             if bodies.iter().any(|b| Some(b.id) == camp.quarry && valid(b)) {
                 continue;
             }
             camp.quarry = bodies
                 .iter()
-                .filter(|b| valid(b) && b.pos.dist(camp.pos) <= 3.6)
+                .filter(|b| valid(b) && b.pos.dist(camp.pos) <= range)
                 .min_by_key(|b| (b.pos.dist(camp.pos) * 100.) as u32)
                 .map(|b| b.id);
         }
@@ -201,10 +187,10 @@ impl Battle {
         let camp = &mut self.wilds.camps[index];
         camp.alive -= 1;
         if camp.alive == 0 {
-            camp.seen_cleared = self.vision.sees(camp.pos);
+            camp.seen_cleared = self.blue.vision.sees(camp.pos);
             let camp = *camp;
             let item = self.wilds.spoils(camp);
-            if self.vision.sees(camp.pos) {
+            if self.blue.vision.sees(camp.pos) {
                 self.hint = format!(
                     "{}已肃清  ·  {}  ·  G 或右键拾取",
                     camp.name,
@@ -213,14 +199,18 @@ impl Battle {
             }
         }
     }
-    pub fn pickup(&mut self, id: u32, pos: Pos) -> bool {
+    pub fn pickup(&mut self, id: u32, actor: Body) -> bool {
+        let Some(owner) = actor.kind.hero_index() else {
+            return true;
+        };
+        let pos = actor.pos;
         let Some(i) = self.wilds.drops.iter().position(|d| d.id == id) else {
             return true;
         };
         if self.wilds.drops[i].pos.dist(pos) > 1.28 {
             return false;
         }
-        let Some(slot) = self.wilds.bag.iter_mut().find(|v| v.is_none()) else {
+        let Some(slot) = self.blue.heroes[owner].bag.iter_mut().find(|v| v.is_none()) else {
             self.hint = "背包已满  ·  右键物品放下，腾出空格后按 G 拾取".into();
             return true;
         };
@@ -235,28 +225,28 @@ impl Battle {
     }
     pub fn recover(&mut self, id: u32, queue: bool) {
         let Some(hero) = self.hero() else {
-            self.hint = "守望者复苏后才能拾取".into();
+            self.hint = "英雄复苏后才能拾取".into();
             return;
         };
         let Some(drop) = self
             .wilds
             .drops
             .iter()
-            .find(|d| d.id == id && (d.known || self.vision.sees(d.pos)))
+            .find(|d| d.id == id && (d.known || self.blue.vision.sees(d.pos)))
             .copied()
         else {
             return;
         };
-        if self.wilds.bag.iter().all(Option::is_some) {
+        if self.blue.heroes[self.active].bag.iter().all(Option::is_some) {
             self.hint = "背包已满  ·  右键物品放下".into();
             return;
         }
-        self.hint = format!("守望者前往拾取{}", drop.item.relic.name());
+        self.hint = format!("{}前往拾取{}", self.hero_name(), drop.item.relic.name());
         self.marker = Some((drop.pos, self.tick + 20));
         if let Some(unit) = self.edit(hero.id) {
             if queue {
                 if !unit.enqueue(Order::Loot(id)) {
-                    self.hint = "守望者队列已满  ·  未追加拾取".into();
+                    self.hint = "英雄队列已满  ·  未追加拾取".into();
                 }
             } else {
                 unit.command(Order::Loot(id));
@@ -264,15 +254,19 @@ impl Battle {
         }
     }
     pub fn use_slot(&mut self, index: usize, discard: bool) {
-        let Some(item) = self.wilds.bag.get(index).copied().flatten() else {
+        let Some(item) = self.blue.heroes[self.active].bag.get(index).copied().flatten() else {
             self.hint = "空格  ·  清剿营地后按 G 拾取战利品".into();
             return;
         };
         let Some(hero) = self.hero() else {
-            self.hint = "守望者正在复苏".into();
+            self.hint = "英雄正在复苏".into();
             return;
         };
         if self.paused {
+            return;
+        }
+        if self.training.selling && !discard {
+            self.sell_slot(index);
             return;
         }
         if discard {
@@ -285,7 +279,7 @@ impl Battle {
                 })
                 .find(|p| {
                     crate::frontier::dry_segment(hero.pos, *p, 0.15)
-                        && self.vision.sees(*p)
+                        && self.blue.vision.sees(*p)
                         && bodies.iter().all(|b| p.dist(b.pos) > b.radius + 0.22)
                         && self.wilds.drops.iter().all(|d| p.dist(d.pos) > 1.05)
                 })
@@ -298,18 +292,18 @@ impl Battle {
                     let Some(unit) = self.edit(hero.id) else {
                         return;
                     };
-                    if unit.hp >= Kind::Champion.max_hp() {
+                    if unit.hp >= hero.kind.max_hp() {
                         self.hint = "生命已满".into();
                         return;
                     }
-                    unit.hp = (unit.hp + 100).min(Kind::Champion.max_hp());
+                    unit.hp = (unit.hp + 100).min(hero.kind.max_hp());
                 }
                 Dew => {
-                    if self.mana == 100 {
+                    if self.blue.heroes[self.active].mana == 100 {
                         self.hint = "法力已满".into();
                         return;
                     }
-                    self.mana = (self.mana + 60).min(100);
+                    self.blue.heroes[self.active].mana = (self.blue.heroes[self.active].mana + 60).min(100);
                 }
                 _ => {
                     self.hint = format!(
@@ -322,7 +316,7 @@ impl Battle {
             }
             self.hint = format!("使用了{}", item.relic.name());
         }
-        self.wilds.bag[index] = None;
+        self.blue.heroes[self.active].bag[index] = None;
     }
 }
 
@@ -354,28 +348,28 @@ mod tests {
                 b.hero().map(|h| h.pos),
                 b.hint
             );
-            assert_eq!(b.gold, 205);
-            assert_eq!(b.experience, 50);
+            assert_eq!(b.blue.gold, 205);
+            assert_eq!(b.blue.heroes[0].experience, 50);
             assert!(!b.wilds.drops.is_empty());
             let drops = b.wilds.drops.clone();
             tick(&mut b, 30);
             assert_eq!(b.wilds.drops, drops);
             order(&mut b, "g");
             tick(&mut b, 60);
-            assert!(b.wilds.bag[0].is_some());
-            let item = b.wilds.bag[0];
+            assert!(b.blue.heroes[0].bag[0].is_some());
+            let item = b.blue.heroes[0].bag[0];
             order(&mut b, "drop");
-            assert!(b.wilds.bag[0].is_none());
+            assert!(b.blue.heroes[0].bag[0].is_none());
             let d = b.wilds.drops.last().unwrap().id;
             b.input("take", Pos(f64::from(d), 0.), Pos::default());
             tick(&mut b, 2);
-            assert_eq!(b.wilds.bag[0], item);
+            assert_eq!(b.blue.heroes[0].bag[0], item);
             b.edit(b.hero().unwrap().id).unwrap().hp = 0;
             tick(&mut b, 402);
             assert!(b.hero().is_some());
-            assert_eq!(b.wilds.bag[0], item);
-            order(&mut b, "r");
-            assert_eq!(b.wilds.bag, [None; 6]);
+            assert_eq!(b.blue.heroes[0].bag[0], item);
+            order(&mut b, "restart");
+            assert_eq!(b.blue.heroes[0].bag, [None; 6]);
             assert!(b.wilds.drops.is_empty());
             drops
         };
@@ -390,7 +384,7 @@ mod tests {
             relic: Tonic,
             tier: 0,
         };
-        b.wilds.bag = [Some(potion); 6];
+        b.blue.heroes[0].bag = [Some(potion); 6];
         b.wilds.leave(
             Item {
                 relic: Fang,
@@ -401,24 +395,24 @@ mod tests {
         order(&mut b, "g");
         order(&mut b, "use");
         assert_eq!(b.wilds.drops.len(), 1);
-        assert!(b.wilds.bag[0].is_some());
+        assert!(b.blue.heroes[0].bag[0].is_some());
         b.edit(hero.id).unwrap().hp = 80;
         order(&mut b, "use");
         assert_eq!(b.edit(hero.id).unwrap().hp, 180);
-        assert!(b.wilds.bag[0].is_none());
+        assert!(b.blue.heroes[0].bag[0].is_none());
         order(&mut b, "g");
         b.step();
-        assert_eq!(b.wilds.attack(), 6);
+        assert_eq!(b.blue.heroes[0].attack(), 6);
         assert!(b.wilds.drops.is_empty());
-        b.wilds.bag[2] = Some(Item {
+        b.blue.heroes[0].bag[2] = Some(Item {
             relic: Dew,
             tier: 0,
         });
-        b.mana = 12;
+        b.blue.heroes[0].mana = 12;
         b.input("use", Pos(2., 0.), Pos::default());
-        assert_eq!(b.mana, 72);
-        assert!(b.wilds.bag[2].is_none());
-        b.wilds.bag[1] = Some(Item {
+        assert_eq!(b.blue.heroes[0].mana, 72);
+        assert!(b.blue.heroes[0].bag[2].is_none());
+        b.blue.heroes[0].bag[1] = Some(Item {
             relic: Heart,
             tier: 1,
         });
@@ -473,8 +467,8 @@ mod encounters {
     fn last_hits_do_not_pay_the_player_for_an_opponents_clear() {
         let mut b = Battle::seeded(2);
         let camp = b.wilds.camps[5];
-        assert!(!b.vision.sees(camp.pos));
-        let initial = (b.gold, b.experience);
+        assert!(!b.blue.vision.sees(camp.pos));
+        let initial = (b.blue.gold, b.blue.heroes[0].experience);
         for body in b.bodies() {
             if let Some(unit) = b.edit(body.id)
                 && matches!(unit.den, Some((5, _)))
@@ -483,7 +477,7 @@ mod encounters {
             }
         }
         b.step();
-        assert_eq!(initial, (b.gold, b.experience));
+        assert_eq!(initial, (b.blue.gold, b.blue.heroes[0].experience));
         assert_eq!(b.wilds.drops.len(), 2);
         assert!(!b.wilds.camps[5].seen_cleared);
         let hero = b.hero().unwrap();
@@ -545,13 +539,13 @@ mod encounters {
             .unwrap()
             .set_local(Some(hero.pos.transform()));
         b.step();
-        assert!(!b.vision.sees(pos));
+        assert!(!b.blue.vision.sees(pos));
         b.input("g", Pos::default(), Pos::default());
         assert!(matches!(b.edit(hero.id).unwrap().order, Order::Loot(_)));
         for _ in 0..240 {
             b.step();
         }
-        assert_eq!(b.wilds.attack(), 10);
+        assert_eq!(b.blue.heroes[0].attack(), 10);
     }
 
     #[test]
@@ -559,7 +553,7 @@ mod encounters {
         fn damage(armored: bool) -> i32 {
             let mut b = Battle::seeded(23);
             let hero = b.hero().unwrap();
-            b.wilds.bag[0] = Some(Item {
+            b.blue.heroes[0].bag[0] = Some(Item {
                 relic: Hide,
                 tier: 1,
             });

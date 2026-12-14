@@ -1,6 +1,5 @@
 import { RaceSplit } from "../../crates/xrack/ui/race_course.xr";
-import { RaceGhost2D, RaceGhost3D, RaceGhostPose2D, RaceGhostPose3D } from "../../crates/xrack/ui/race_ghost.xr";
-import { RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost_archive.xr";
+import { RaceGhost2D, RaceGhost3D, RaceGhostPose2D, RaceGhostPose3D, RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost.xr";
 
 export component RaceGhostProbe inherits Window {
     in-out property <int> capacity: 65536;

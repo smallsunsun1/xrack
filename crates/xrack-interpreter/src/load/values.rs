@@ -4,8 +4,8 @@ use super::{
     default_combo_edit_text, invalid, unsupported,
 };
 use crate::{
-    Binding, Control, ImageAsset, LiteralProperties, Rc, RecordList, RecordSchemas, RecordValue,
-    Result, Value, ValueType, Visual,
+    Binding, Control, ImageAsset, Rc, RecordList, RecordSchemas, RecordValue, Result, Value,
+    ValueType, Visual,
 };
 use xrack_syntax::property::PropertyId as Prop;
 
@@ -124,7 +124,7 @@ pub(super) fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
 pub(super) fn prepare_literal_properties(
     visual: &Visual,
     bindings: &mut [Binding],
-) -> Option<Box<LiteralProperties>> {
+) -> Option<Box<xrack_runtime::NodeProperties>> {
     let Visual::Builtin(
         ItemKind::Window
         | ItemKind::ApplicationWindow
@@ -185,19 +185,12 @@ pub(super) fn prepare_literal_properties(
         return None;
     }
     // Keep the original bindings available for property reads and inspection.
-    let mut paint_only = Vec::new();
     for binding in bindings {
         if values.contains_key(binding.id) {
             binding.prepared_literal = true;
-            if binding.paint_only {
-                paint_only.push(binding.id);
-            }
         }
     }
-    Some(Box::new(LiteralProperties {
-        values,
-        paint_only: paint_only.into_boxed_slice(),
-    }))
+    Some(Box::new(values))
 }
 
 pub(super) fn literal(op: Op<'_>, ty: &Type, spelling: &str) -> Result<Value> {

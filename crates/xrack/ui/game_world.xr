@@ -418,3 +418,9 @@ export component GameWorld inherits Rectangle {
         root.dispatch(WorldRequest { op: WorldOp::Advance, ..root.blank })
     }
 }
+
+export component GameWorldCodec inherits Object {
+    private property <WorldSnapshot> empty;
+    public function encode(snapshot: WorldSnapshot) -> [string] { WorldRuntime.encode(snapshot) }
+    public function decode(tokens: [string]) -> WorldSnapshot { WorldRuntime.decode(tokens, root.empty) }
+}

@@ -11,16 +11,36 @@ struct Options {
     /// Watch a local match from its first tick.
     #[arg(long)]
     watch: Option<u16>,
+    /// Start a reproducible match with this seed.
+    #[arg(long,conflicts_with_all=["watch","resume","replay"])]
+    seed: Option<u64>,
+    /// Create a new command recording without overwriting an existing file.
+    #[arg(long,conflicts_with_all=["watch","resume","replay"])]
+    record: Option<std::path::PathBuf>,
+    /// Play a recording at the simulation rate.
+    #[arg(long,conflicts_with_all=["watch","host","resume"])]
+    replay: Option<std::path::PathBuf>,
+    /// Rebuild a match up to the final recorded event and take control.
+    #[arg(long,conflicts_with_all=["watch","host"])]
+    resume: Option<std::path::PathBuf>,
 }
 
 fn main() -> Result<(), String> {
     let options = Options::parse();
-    let (ui, _session) = if let Some(port) = options.host {
-        ironwood_game::host(options.uhd, port).map_err(|e| e.to_string())?
+    let (ui, _session) = if let Some(path) = options.replay {
+        ironwood_game::replay(options.uhd, &path)
+    } else if let Some(path) = options.resume {
+        ironwood_game::resume(options.uhd, &path)
     } else if let Some(port) = options.watch {
-        ironwood_game::watch(options.uhd, port).map_err(|e| e.to_string())?
+        ironwood_game::watch(options.uhd, port)
     } else {
-        ironwood_game::launch(options.uhd)
-    };
+        ironwood_game::play(
+            options.uhd,
+            options.host,
+            options.seed,
+            options.record.as_deref(),
+        )
+    }
+    .map_err(|e| e.to_string())?;
     xrack_platform_winit::run(ui)
 }

@@ -8,7 +8,7 @@ pub const VIEWPORT: Size = Size::new(640.0, 360.0);
 pub const ROW_COUNT: usize = 10_000;
 pub const GRID: &str = "grid";
 
-fn rows() -> Vec<String> {
+pub(super) fn rows() -> Vec<String> {
     (0..ROW_COUNT)
         .map(|index| format!("Device {index:05}"))
         .collect()

@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 122;
+pub const CODEGEN_ABI_VERSION: u32 = 123;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -13,6 +13,7 @@ mod node_changes;
 mod node_properties;
 pub use node_changes::NodeChanges;
 pub use node_properties::{NodeProperties, PropertyKey};
+pub use xrack_syntax::item_schema::UpdatePlan;
 pub use xrack_syntax::property::PropertyId;
 mod component;
 mod controls;
@@ -2208,7 +2209,7 @@ pub struct NodeData {
     pub row_key: Option<RowKey>,
     #[doc(hidden)]
     pub row_scope: u64,
-    paint_only: node_changes::LayoutHints,
+    update_plan: UpdatePlan,
     static_paint_order: Option<ScenePlanSlice<usize>>,
     precompiled_path: Option<&'static StaticVectorPath>,
     loaded_path: Option<LoadedVectorPath>,
@@ -2476,7 +2477,7 @@ impl NodeData {
             loaded_path: _,
             media_frame: _,
             owned_id: _,
-            paint_only: _,
+            update_plan: _,
             precompiled_path: _,
             properties: _,
             row_key: _,
@@ -2701,7 +2702,7 @@ impl Node {
             media_frame: None,
             row_key: None,
             row_scope: 0,
-            paint_only: Default::default(),
+            update_plan: UpdatePlan::NONE,
             static_paint_order: None,
             precompiled_path: None,
             loaded_path: None,
@@ -3086,39 +3087,39 @@ impl Node {
     #[doc(hidden)]
     #[inline]
     pub fn same_frame_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, false, false)
+        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, false, None)
     }
 
     /// Compare a subtree after its parent has resolved the root's position.
     /// Child positions and all layout-affecting inputs remain significant.
     #[doc(hidden)]
     pub fn same_local_layout_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, true, false)
+        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, true, None)
     }
 
     #[doc(hidden)]
     pub fn same_local_layout_inputs_at_node(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.same_own_layout_inputs(other, true, false, false)
+        self.shares_storage_with(other) || self.same_own_layout_inputs(other, true, false, None)
     }
 
     #[doc(hidden)]
     pub fn same_measurement_inputs_at_node(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.same_own_layout_inputs(other, false, true, false)
+        self.shares_storage_with(other) || self.same_own_layout_inputs(other, false, true, None)
     }
 
     #[doc(hidden)]
     pub fn same_measurement_inputs_as_child(&self, other: &Self, parent: &Self) -> bool {
         self.shares_storage_with(other)
-            || self.same_own_layout_inputs(other, false, true, parent.fixed_text_children())
+            || self.same_own_layout_inputs(other, false, true, Some(parent.kind))
     }
 
     fn compare_distinct_layout_inputs(
         &self,
         other: &Self,
         local: bool,
-        fixed_text_child: bool,
+        parent: Option<ItemKind>,
     ) -> bool {
-        if !self.same_own_layout_inputs(other, local, false, fixed_text_child)
+        if !self.same_own_layout_inputs(other, local, false, parent)
             || self.children.len() != other.children.len()
         {
             return false;
@@ -3126,39 +3127,13 @@ impl Node {
         if self.children.is_empty() {
             return true;
         }
-        let fixed_text_children = self.fixed_text_children();
-        let window = matches!(self.kind, ItemKind::Window | ItemKind::ApplicationWindow);
         self.children
             .iter()
             .zip(&other.children)
             .all(|(child, other)| {
                 child.shares_storage_with(other)
-                    || ((!window
-                        || child.scene_view_render_mode().window_layer()
-                            == other.scene_view_render_mode().window_layer())
-                        && child.compare_distinct_layout_inputs(other, false, fixed_text_children))
+                    || child.compare_distinct_layout_inputs(other, false, Some(self.kind))
             })
-    }
-
-    fn fixed_text_children(&self) -> bool {
-        // These parents measure children with the standard fixed-size rules.
-        // Keep specialized controls on their existing invalidation paths.
-        matches!(
-            self.kind,
-            ItemKind::Window
-                | ItemKind::ApplicationWindow
-                | ItemKind::Rectangle
-                | ItemKind::Pane
-                | ItemKind::ControlFrame
-                | ItemKind::HorizontalLayout
-                | ItemKind::VerticalLayout
-                | ItemKind::HorizontalBox
-                | ItemKind::VerticalBox
-                | ItemKind::GridLayout
-                | ItemKind::FlexboxLayout
-                | ItemKind::FlowLayout
-                | ItemKind::Row
-        )
     }
 
     /// Compare this node's paint inputs. Descendants are tracked separately.
@@ -3212,8 +3187,8 @@ impl Node {
             return false;
         }
         let accessible = self
-            .paint_only
-            .allows(other.paint_only, PropertyEffect::Accessibility);
+            .shared_update_plan(other)
+            .permits(PropertyEffect::Accessibility);
         self.properties.all_pairs(&other.properties, |key, a, b| {
             !keep(key)
                 || a == b

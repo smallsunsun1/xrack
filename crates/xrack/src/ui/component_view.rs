@@ -76,7 +76,7 @@ impl From<ComponentView> for Element {
             viewport: false,
             listeners: Listeners::default(),
             children: Vec::new(),
-            content: Some(Box::new(view.content)),
+            content: Some(Box::new(super::Content::Component(view.content))),
         }
     }
 }

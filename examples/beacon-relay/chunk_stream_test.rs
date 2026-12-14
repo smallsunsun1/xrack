@@ -13,7 +13,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[test]
 fn archive_keeps_planar_spawn_coordinates_typed() -> TestResult {
     let source = r#"
-        import { ChunkWorldSaveCodec } from "../../crates/xrack/ui/chunk_save.xr";
+        import { ChunkWorldSaveCodec } from "../../crates/xrack/ui/chunk_stream.xr";
         import { CheckpointSnapshot, CheckpointSpawn } from "../../crates/xrack/ui/checkpoints.xr";
         export component PlanarSaveProbe inherits Rectangle {
             codec := ChunkWorldSaveCodec {}
@@ -59,9 +59,13 @@ fn restoring_a_player_on_a_loaded_edge_waits_for_the_adjacent_sector() -> TestRe
     let saved_x = original.native.component().get_player().x;
     assert!((4.0..4.18).contains(&saved_x));
     let tokens = original.export_save()?;
+    let archive = xrack_runtime::world::ChunkWorldSave::decode("outpost-traverse-1", &tokens)
+        .ok_or("the native chunk decoder rejected the exported world")?;
+    let repacked = archive.encode("outpost-traverse-1");
+    assert_eq!(repacked, tokens);
 
     let mut restored = Both::open()?;
-    restored.import_save(&tokens, true)?;
+    restored.import_save(&repacked, true)?;
     restored.complete(true)?;
     assert!(restored.native.component().get_center_ready());
     assert!(!restored.native.component().get_player_ready());

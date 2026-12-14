@@ -478,6 +478,7 @@ impl<'m> Loader<'m> {
             static_subtree: static_subtree
                 .then(|| static_cache(op.static_subtree_group(), &self.assets.subtrees)),
             fixed_instance_placement,
+            update_plan: op.element_update_plan(self.use_visual_plan),
             literal_properties,
             static_hidden,
             bindings,
@@ -895,8 +896,6 @@ impl<'m> Loader<'m> {
                         id,
                         expression,
                         prepared_literal: false,
-                        paint_only: self.use_visual_plan
-                            && child.update_effect().can_reuse_layout(),
                         vector_path,
                     });
                 }

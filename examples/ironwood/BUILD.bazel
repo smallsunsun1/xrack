@@ -1,17 +1,57 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:example_assets.bzl", "example_asset_launcher", "example_assets")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
-_MESH_ASSETS = glob(["assets/*.glb"]) + [
-    "assets/ground.png",
-    "assets/hexagons_medieval.png",
-]
-_IMAGES = glob(["assets/*.svg"]) + [
-    "assets/commands.png",
-    "assets/iron.png",
-    "assets/portraits.png",
-]
-_ASSETS = _MESH_ASSETS + _IMAGES
+_SOUNDS = glob(["assets/*.wav"])
+
+_LOCAL = glob(["assets/*.svg"]) + _SOUNDS
+
+_BUNDLE = example_assets(
+    src = "ironwood.xr",
+    images = [
+        "assets/commands.png",
+        "assets/iron.png",
+        "assets/portraits.png",
+    ],
+    local = _LOCAL,
+    meshes = [
+        "assets/Barbarian.glb",
+        "assets/Knight.glb",
+        "assets/Mage.glb",
+        "assets/Skeleton_Mage.glb",
+        "assets/Skeleton_Warrior.glb",
+        "assets/beacon.glb",
+        "assets/building_barracks_blue.glb",
+        "assets/building_blacksmith_blue.glb",
+        "assets/building_castle_blue.glb",
+        "assets/building_castle_red.glb",
+        "assets/building_home_A_blue.glb",
+        "assets/building_tower_A_blue.glb",
+        "assets/building_tower_A_red.glb",
+        "assets/caravan.glb",
+        "assets/crossings.glb",
+        "assets/fir.glb",
+        "assets/hearth.glb",
+        "assets/mountain_A_grass_trees.glb",
+        "assets/outpost.glb",
+        "assets/pine.glb",
+        "assets/reliquary.glb",
+        "assets/ridge.glb",
+        "assets/rock_single_B.glb",
+        "assets/scree.glb",
+        "assets/spring.glb",
+        "assets/tree_single_A.glb",
+        "assets/tree_single_B.glb",
+        "assets/underbrush.glb",
+        "assets/warden.glb",
+        "assets/ground.png",
+        "assets/hexagons_medieval.png",
+    ],
+    repository = "@ironwood_assets",
+)
+
+_ASSETS = _BUNDLE.meshes + _BUNDLE.images + _BUNDLE.local
 
 _NOTICES = [
     "ART.md",
@@ -25,21 +65,30 @@ py_test(
     name = "asset_licenses_test",
     size = "small",
     srcs = ["asset_licenses_test.py"],
-    data = ["ART.md", "CREDITS.md"] + glob(["assets/**"]),
+    data = [
+        "ART.md",
+        "CREDITS.md",
+    ] + _BUNDLE.downloads + glob(
+        ["assets/**"],
+        exclude = [
+            "assets/*.glb",
+            "assets/*.png",
+        ],
+    ),
     python_version = "3.11",
 )
 
 xr_ui_library(
     name = "ironwood_ui",
-    src = "ironwood.xr",
-    assets = _IMAGES,
+    src = _BUNDLE.src,
+    assets = _BUNDLE.images + _BUNDLE.local,
     component = "Ironwood",
-    mesh_assets = _MESH_ASSETS,
+    mesh_assets = _BUNDLE.meshes,
 )
 
 xr_ui_library(
     name = "ironwood_ui_live",
-    src = "ironwood.xr",
+    src = _BUNDLE.src,
     assets = _ASSETS,
     live_reload = True,
 )
@@ -47,9 +96,14 @@ xr_ui_library(
 _GAME_SOURCES = [
     "lib.rs",
     "battle.rs",
+    "director.rs",
+    "commands.rs",
+    "doctrine.rs",
+    "heroes.rs",
     "frontier.rs",
     "link.rs",
     "orders.rs",
+    "quartermaster.rs",
     "routing.rs",
     "vision.rs",
     "terrain.rs",
@@ -87,17 +141,30 @@ rust_library(
 rust_binary(
     name = "play",
     srcs = ["main.rs"],
-    data = _NOTICES,
+    data = _NOTICES + _SOUNDS,
     edition = "2024",
     deps = _HOST_DEPS + [":ironwood_game"],
 )
 
 rust_binary(
-    name = "play_live",
+    name = "play_live_bin",
     srcs = ["main.rs"],
-    data = _NOTICES + _ASSETS + ["ironwood.xr"],
+    data = _NOTICES + _LOCAL + ["ironwood.xr"],
     edition = "2024",
     deps = _HOST_DEPS + [":ironwood_game_live"],
+)
+
+example_asset_launcher(
+    name = "prepare_assets",
+    src = "ironwood.xr",
+    bundle = _BUNDLE,
+)
+
+example_asset_launcher(
+    name = "play_live",
+    src = "ironwood.xr",
+    bundle = _BUNDLE,
+    executable = ":play_live_bin",
 )
 
 rust_test(
@@ -108,16 +175,16 @@ rust_test(
 rust_test(
     name = "interaction_test",
     srcs = ["interaction_test.rs"],
-    edition = "2024",
     compile_data = ["ironwood.xr"],
     data = _ASSETS + [
-        "ironwood.xr",
+        _BUNDLE.src,
         "ironwood_ui.rs",
         "ironwood_ui.rs.bin",
         "ironwood_ui.rs.meshes.json",
         "ironwood_ui_meshes.rs",
         "ironwood_ui_meshes.rs.bin",
     ],
+    edition = "2024",
     deps = [
         ":ironwood_game",
         ":ironwood_ui",
@@ -136,6 +203,7 @@ rust_test(
     tags = ["manual"],
     deps = [
         ":ironwood_game",
+        ":ironwood_ui",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-testing:xrack_testing",
@@ -147,7 +215,7 @@ rust_test(
 rust_test(
     name = "live_test",
     srcs = ["live_test.rs"],
-    data = _ASSETS + ["ironwood.xr"],
+    data = _ASSETS + [_BUNDLE.src],
     edition = "2024",
     deps = [
         ":ironwood_game_live",

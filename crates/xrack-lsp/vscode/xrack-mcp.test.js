@@ -28,7 +28,8 @@ test('MCP queries, waits for and interacts with the live session', {
         version: 1, sourceVersions,
         recording: { version: 1, steps: [{ type: 'click', id: 'submit' }] },
         updatePlan: { pipelineApplied: true, entries: [{ element: 'submit', decisions: { updateEffect: 'paint' } }] },
-        updates: [{ id: 1, layoutRuns: 0, layoutReuses: 1 }],
+        updates: [{ id: 1, layoutRuns: 0, layoutReuses: 1,
+            layoutReasons: [{ reason: 'CompatibleScene', count: 1 }] }],
         properties: [{ name: 'query', kind: 'String', value: 'xr' }],
         tree: { nodes: [{ key: 'root', parent: null, source: { file: source, line: 1 } }] },
         trace: { generation: 3, captureValues: true, frames: [
@@ -74,6 +75,8 @@ test('MCP queries, waits for and interacts with the live session', {
     const profile = await call('get_update_profile', { session: id, element: 'submit' });
     assert.equal(profile.structuredContent.plan.entries[0].decisions.updateEffect, 'paint');
     assert.equal(profile.structuredContent.updates[0].layoutReuses, 1);
+    assert.deepEqual(profile.structuredContent.updates[0].layoutReasons,
+        [{ reason: 'CompatibleScene', count: 1 }]);
     const wait = await call('wait_for_property', { session: id, property: 'query', equals: 'xr' });
     assert.equal(wait.structuredContent.matched, true);
     const unsatisfied = await call('wait_for_property', { session: id, property: 'query', equals: false, timeoutMs: 1 });

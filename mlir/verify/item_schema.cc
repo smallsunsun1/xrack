@@ -31,6 +31,7 @@ struct Event {
 struct Interface {
   const char *name;
   unsigned fieldStart, fields, eventStart, events;
+  bool fixedChildren;
   const Field *property(llvm::StringRef name) const;
   const Event *event(llvm::StringRef name) const;
 };
@@ -184,6 +185,12 @@ LogicalResult badSignature(HandlerOp handler, const Interface &item,
   return failure();
 }
 } // namespace
+
+bool supportsFixedChildren(ElementOp element) {
+  const auto *item =
+      findInterface(element.getItemKind(), element.getDelegate().value_or(""));
+  return item && item->fixedChildren;
+}
 
 PropertyEffect intrinsicEffect(ElementOp element, llvm::StringRef name) {
   const auto *item =

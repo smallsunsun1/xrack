@@ -1,6 +1,12 @@
 export enum SceneTransitionPhase { Idle, Covering, Loading, Revealing }
 export enum SceneTransitionResult { Shown, Failed, TimedOut, Cancelled }
 
+struct SceneTransition {
+    phase: SceneTransitionPhase, target: string, ticket: int, opacity: float,
+    cover: float, reveal: float, timeout: float, elapsed: float, reveal-from: float,
+    outcome: SceneTransitionResult,
+}
+
 component TransitionClock inherits Rectangle {
     in property <bool> advancing: false;
     signal step(seconds: float);
@@ -19,19 +25,14 @@ export component GameSceneTransition inherits Rectangle {
     in property <float> load-timeout: 5;
     in property <brush> curtain: #0c1723;
 
-    out property <SceneTransitionPhase> phase: SceneTransitionPhase::Idle;
+    out property <SceneTransitionPhase> phase <- root.transition.phase;
     out property <bool> busy <- root.phase != SceneTransitionPhase::Idle;
-    out property <string> target: "";
-    out property <int> ticket: 0;
-    out property <float> curtain-opacity: 0;
+    out property <string> target <- root.transition.target;
+    out property <int> ticket <- root.transition.ticket;
+    out property <float> curtain-opacity <- root.transition.opacity;
 
-    private property <float> cover-time: 0;
-    private property <float> reveal-time: 0;
-    private property <float> timeout: 0;
-    private property <float> elapsed: 0;
-    private property <float> reveal-from: 0;
+    private property <SceneTransition> transition;
     private property <bool> committing: false;
-    private property <SceneTransitionResult> outcome: SceneTransitionResult::Failed;
 
     signal covered(target: string, ticket: int);
     callback commit(target: string, ticket: int) -> bool => { true }
@@ -55,31 +56,23 @@ export component GameSceneTransition inherits Rectangle {
         visible <- root.curtain-opacity > 0;
     }
 
-    public pure function duration(seconds: float) -> float { Math.is-finite(seconds) ? Math.max(0, seconds) : 0 }
-
     public function request(target: string) -> int {
-        let valid = target != "" && !root.busy && root.ticket < 9223372036854775807;
-        if valid {
-            root.cover-time = root.duration(root.cover-seconds);
-            root.reveal-time = root.duration(root.reveal-seconds);
-            root.timeout = root.duration(root.load-timeout);
-            root.ticket += 1;
-            root.target = target;
-            root.curtain-opacity = 0;
-            root.elapsed = 0;
-            root.phase = SceneTransitionPhase::Covering;
-        }
-        valid ? root.ticket : 0
+        let previous = root.ticket;
+        let next = Native.start-transition(root.transition, target, root.cover-seconds,
+            root.reveal-seconds, root.load-timeout, root.transition);
+        if next.ticket != previous { root.transition = next; }
+        next.ticket != previous ? next.ticket : 0
     }
 
-    public function settle(result: SceneTransitionResult) {
+    private function reveal(next: SceneTransition) {
         root.committing = true;
-        root.outcome = result;
-        root.reveal-from = root.curtain-opacity;
-        root.elapsed = 0;
-        root.phase = SceneTransitionPhase::Revealing;
-        root.settled.emit(root.target, root.ticket, result);
+        root.transition = next;
+        root.settled.emit(next.target, next.ticket, next.outcome);
         root.committing = false;
+    }
+
+    private function settle(result: SceneTransitionResult) {
+        root.reveal(Native.settle-transition(root.transition, result, root.transition));
     }
 
     public function ready(ticket: int) -> bool {
@@ -106,28 +99,21 @@ export component GameSceneTransition inherits Rectangle {
     }
 
     public function advance(seconds: float) {
-        if !root.committing && Math.is-finite(seconds) && seconds >= 0 {
-            if root.phase == SceneTransitionPhase::Covering {
-                root.elapsed = Math.min(root.cover-time, root.elapsed + seconds);
-                root.curtain-opacity = root.cover-time > 0 ? root.elapsed / root.cover-time : 1;
-                if root.elapsed >= root.cover-time {
-                    root.elapsed = 0;
-                    root.phase = SceneTransitionPhase::Loading;
-                    root.covered.emit(root.target, root.ticket);
-                }
-            } else if root.phase == SceneTransitionPhase::Loading && root.timeout > 0 {
-                root.elapsed = Math.min(root.timeout, root.elapsed + seconds);
-                if root.elapsed >= root.timeout { root.settle(SceneTransitionResult::TimedOut); }
-            } else if root.phase == SceneTransitionPhase::Revealing {
-                root.elapsed = Math.min(root.reveal-time, root.elapsed + seconds);
-                root.curtain-opacity = root.reveal-time > 0 ? root.reveal-from * (1 - root.elapsed / root.reveal-time) : 0;
-                if root.elapsed >= root.reveal-time {
-                    let shown = root.target;
-                    let ticket = root.ticket;
-                    let result = root.outcome;
-                    root.target = "";
-                    root.phase = SceneTransitionPhase::Idle;
-                    root.finished.emit(shown, ticket, result);
+        if !root.committing && root.busy {
+            let previous = root.transition;
+            let next = Native.advance-transition(previous, seconds, previous);
+            if previous.phase != next.phase && next.phase == SceneTransitionPhase::Revealing {
+                root.reveal(next);
+            } else {
+                // A covered handler may immediately acknowledge its ticket.
+                // A finished handler may start another trip.
+                root.transition = next;
+                if previous.phase != next.phase {
+                    if next.phase == SceneTransitionPhase::Loading {
+                        root.covered.emit(next.target, next.ticket);
+                    } else if next.phase == SceneTransitionPhase::Idle {
+                        root.finished.emit(previous.target, previous.ticket, previous.outcome);
+                    }
                 }
             }
         }

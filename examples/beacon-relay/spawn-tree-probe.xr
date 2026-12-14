@@ -1,7 +1,6 @@
 import { GameSpawnPool, GameSpawnHandle, GameSpawnPose, GameSpawnRequest, GameSpawnSnapshot, GameSpawnSlot }
     from "../../crates/xrack/ui/spawn_pool.xr";
-import { GameSpawnBodies, GameSpawnBodyProfile } from "../../crates/xrack/ui/spawn_bodies.xr";
-import { GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
+import { GameSpawnBodies, GameSpawnBodyProfile, GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_bodies.xr";
 
 export component SpawnTreeProbe inherits Window {
     pool := GameSpawnPool {}

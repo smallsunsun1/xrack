@@ -6,7 +6,7 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
@@ -107,13 +107,7 @@ fn apply_positions(layout: &mut LayoutNode, changes: &[(Vec<usize>, Rect)]) {
     }
 }
 
-/// Work performed by the layout cache to prepare a frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FramePreparation {
-    Reused,
-    Reprojected,
-    LaidOut,
-}
+pub use xrack_runtime::update_profile::{FramePreparation, FrameReason};
 
 /// The final scene and geometry for one frame.
 ///
@@ -126,7 +120,7 @@ pub struct PreparedFrame {
     layout: Rc<LayoutNode>,
     viewport: Size,
     generation: u64,
-    preparation: FramePreparation,
+    reason: FrameReason,
     uses_base_scene: bool,
     mounted_paths: Rc<OnceCell<MountedPaths>>,
 }
@@ -384,7 +378,12 @@ impl PreparedFrame {
     }
 
     pub fn preparation(&self) -> FramePreparation {
-        self.preparation
+        self.reason.preparation()
+    }
+
+    /// Primary reason for this frame's layout decision.
+    pub fn reason(&self) -> FrameReason {
+        self.reason
     }
 
     /// Whether preparation used the base tree without creating a derived scene.
@@ -399,6 +398,7 @@ impl PreparedFrame {
 pub struct FrameCache {
     input: Option<FrameInput>,
     input_changed: ChangeSignal,
+    invalidation: Cell<Option<FrameReason>>,
     prepared: Property<(Option<Rc<Node>>, Rc<LayoutNode>)>,
     uses_base_scene: bool,
     typography: Option<Weak<()>>,
@@ -414,6 +414,7 @@ pub struct FrameCache {
 impl FrameCache {
     /// Invalidate layout when host geometry changes outside the scene or input state.
     pub fn invalidate_geometry(&self) {
+        self.invalidation.set(Some(FrameReason::HostGeometry));
         self.input_changed.notify();
     }
 
@@ -426,6 +427,7 @@ impl FrameCache {
         };
         if !same {
             self.typography = revision;
+            self.invalidation.set(Some(FrameReason::Typography));
             self.input_changed.notify();
         }
     }
@@ -533,6 +535,17 @@ impl FrameCache {
                     .map(|(path, reveal)| (path.as_slice(), *reveal))
                     == drawer_preview
         });
+        // Record the cause while the old frame is available. Do not rescan
+        // the scene for diagnostics. A changed viewport precedes input changes.
+        let invalidation = self.invalidation.take();
+        let miss = match self.input.as_ref() {
+            None => FrameReason::Initial,
+            Some(last) if last.viewport != viewport => FrameReason::Viewport,
+            _ if !same_geometry_inputs => FrameReason::Interaction,
+            _ if self.prepared.is_dirty() => invalidation.unwrap_or(FrameReason::Dependency),
+            _ if !self.uses_base_scene => FrameReason::DerivedScene,
+            _ => FrameReason::SceneGeometry,
+        };
         let mut projection = None;
         let mut projected_positions = false;
         if same_geometry_inputs && let Some(last) = &mut self.input {
@@ -631,16 +644,14 @@ impl FrameCache {
             ((!self.uses_base_scene).then_some(prepared), Rc::new(layout))
         });
         self.layout = Rc::downgrade(&layout);
-        let preparation = if reused {
-            xrack_runtime::update_profile::layout(true);
-            FramePreparation::Reused
-        } else if projected {
-            xrack_runtime::update_profile::layout_reprojected();
-            FramePreparation::Reprojected
-        } else {
-            xrack_runtime::update_profile::layout(false);
-            FramePreparation::LaidOut
+        let reason = match (reused, projected) {
+            (true, _) if changed_scene => FrameReason::CompatibleScene,
+            (true, _) => FrameReason::Unchanged,
+            (_, true) if projected_positions => FrameReason::Position,
+            (_, true) => FrameReason::Reprojection,
+            _ => miss,
         };
+        xrack_runtime::update_profile::layout(reason);
         if changed_scene || !reused {
             static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
             self.generation = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
@@ -666,7 +677,7 @@ impl FrameCache {
             layout,
             viewport,
             generation: self.generation,
-            preparation,
+            reason,
             uses_base_scene,
             mounted_paths: self.mounted_paths.clone(),
         }
@@ -801,6 +812,9 @@ mod tests {
         };
         let first = cache.prepare(base.clone(), size, &input, resolve);
         assert_eq!(first.preparation(), FramePreparation::LaidOut);
+        assert_eq!(first.reason(), FrameReason::Initial);
+        let idle = cache.prepare(base.clone(), size, &input, |_| panic!("unchanged"));
+        assert_eq!(idle.reason(), FrameReason::Unchanged);
 
         Rc::make_mut(&mut base).children[0]
             .properties
@@ -809,6 +823,7 @@ mod tests {
         let profile = update_profile::measure(|| {
             let next = cache.prepare(base.clone(), size, &input, |_| panic!("paint only"));
             paint_generation = next.generation();
+            assert_eq!(next.reason(), FrameReason::CompatibleScene);
             assert_eq!(next.preparation(), FramePreparation::Reused);
             assert!(Rc::ptr_eq(next.parts().1, first.parts().1));
             assert!(next.generation() > first.generation());
@@ -829,6 +844,7 @@ mod tests {
         let profile = update_profile::measure(|| {
             let next = cache.prepare(base.clone(), size, &input, |_| panic!("transform only"));
             assert_eq!(next.preparation(), FramePreparation::Reprojected);
+            assert_eq!(next.reason(), FrameReason::Reprojection);
             assert_eq!(next.parts().1.as_ref(), &resolve(base.clone()).1);
             assert!(next.generation() > paint_generation);
         })
@@ -849,6 +865,7 @@ mod tests {
         let profile = update_profile::measure(|| {
             let next = cache.prepare(base.clone(), size, &input, resolve);
             assert_eq!(next.preparation(), FramePreparation::LaidOut);
+            assert_eq!(next.reason(), FrameReason::SceneGeometry);
             assert_eq!(next.parts().1.as_ref(), &resolve(base.clone()).1);
         })
         .unwrap();
@@ -860,6 +877,33 @@ mod tests {
             ),
             (0, 0, 1)
         );
+    }
+
+    #[test]
+    fn frame_reasons_cover_external_and_reactive_invalidations() {
+        let mut cache = FrameCache::default();
+        let input = Interaction::default();
+        let scene = Rc::new(Node::new("Window", None));
+        let changed = ChangeSignal::default();
+        let prepare = |cache: &mut FrameCache, width| {
+            let viewport = Size::new(width, 90.);
+            cache
+                .prepare(scene.clone(), viewport, &input, |scene| {
+                    changed.track();
+                    let layout = layout_with_input(&scene, viewport, &mut Metrics, &input);
+                    (scene, layout)
+                })
+                .reason()
+        };
+        assert_eq!(prepare(&mut cache, 120.), FrameReason::Initial);
+        cache.invalidate_geometry();
+        assert_eq!(prepare(&mut cache, 120.), FrameReason::HostGeometry);
+        cache.update_typography(Some(Rc::new(())));
+        assert_eq!(prepare(&mut cache, 120.), FrameReason::Typography);
+        changed.notify();
+        assert_eq!(prepare(&mut cache, 120.), FrameReason::Dependency);
+        assert_eq!(prepare(&mut cache, 140.), FrameReason::Viewport);
+        assert_eq!(prepare(&mut cache, 140.), FrameReason::Unchanged);
     }
 
     #[test]

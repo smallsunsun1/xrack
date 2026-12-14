@@ -274,6 +274,11 @@
             ];
             content.append(element('p', 'Latest window update #' + sample.id));
             content.append(element('p', summary.join(' · ')));
+            if (sample.layoutReasons?.length) {
+                const reasons = sample.layoutReasons.map(({ reason, count }) =>
+                    reason.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() + ' × ' + count);
+                content.append(element('p', 'Layout decisions · ' + reasons.join(', ')));
+            }
             const view = sample.viewRows?.find(view => view.id === node?.name);
             if (view) content.append(element('p', node.name + ' · ' + view.rows + ' rows materialized'));
             const reads = sample.visualBindingReads?.filter(read => read.id === node?.name) ?? [];

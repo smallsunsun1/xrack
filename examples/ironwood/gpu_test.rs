@@ -1,3 +1,23 @@
+fn card(
+    driver: &mut xrack_testing::UiDriver<ironwood_ui::Ironwood>,
+    index: u8,
+) -> Result<(), String> {
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep};
+    for phase in [ContactPhase::Down, ContactPhase::Up] {
+        driver.dispatch_pointer_event(PointerStep {
+            contact: 1,
+            device: PointerDevice::Mouse,
+            button: ContactButton::Primary,
+            phase,
+            at: [
+                951. + 89. * f32::from(index % 4),
+                583. + 49. * f32::from(index / 4),
+            ],
+        })?;
+    }
+    Ok(())
+}
+
 use std::time::Instant;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
 
@@ -66,8 +86,10 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     let weak = game.as_weak();
     let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
     assert!(!driver.component().get_figures().iter().any(|f| f.enemy));
+    card(&mut driver, 7)?;
+    card(&mut driver, 0)?;
     driver.click("key-1");
-    driver.click("key-a");
+    card(&mut driver, 3)?;
     for phase in [ContactPhase::Down, ContactPhase::Up] {
         driver.dispatch_pointer_event(PointerStep {
             contact: 1,
@@ -87,8 +109,9 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     assert!(hero.x > 0.);
     assert!(figures.iter().any(|f| f.enemy));
     driver.click("hero-select");
+    driver.click("hero-select");
     driver.click("key-z");
-    driver.click("key-e");
+    card(&mut driver, 8)?;
     let x = 640.
         + (hero.x - driver.component().get_pan_x() + 0.65) * 45. * driver.component().get_zoom();
     let y = 360.
@@ -198,7 +221,7 @@ fn raid_a_hill_pick_up_the_chest_and_put_the_relic_back() -> Result<(), Box<dyn 
     };
     driver.click("key-z");
     driver.click("key-c");
-    driver.click("key-a");
+    card(&mut driver, 3)?;
     let mut click = |at, button| -> Result<(), String> {
         for phase in [ContactPhase::Down, ContactPhase::Up] {
             driver.dispatch_pointer_event(PointerStep {
@@ -235,7 +258,7 @@ fn raid_a_hill_pick_up_the_chest_and_put_the_relic_back() -> Result<(), Box<dyn 
     );
     assert!(!driver.component().get_treasures().is_empty());
     draw("treasure")?;
-    driver.click("key-g");
+    card(&mut driver, 5)?;
     for _ in 0..50 {
         driver.advance_frame(delta);
     }
@@ -248,7 +271,7 @@ fn raid_a_hill_pick_up_the_chest_and_put_the_relic_back() -> Result<(), Box<dyn 
             device: PointerDevice::Mouse,
             button: ContactButton::Secondary,
             phase,
-            at: [38., 145.],
+            at: [801., 589.],
         })?;
     }
     assert_eq!(driver.component().get_last_order(), "drop");
@@ -278,5 +301,239 @@ fn raid_a_hill_pick_up_the_chest_and_put_the_relic_back() -> Result<(), Box<dyn 
         driver.advance_frame(delta);
     }
     assert_eq!(driver.component().get_pack()[0].icon, first);
+    Ok(())
+}
+
+#[test]
+fn army_route_and_council_are_visible_in_the_mounted_battle()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
+    let (game, _session) = ironwood_game::launch(false);
+    let weak = game.as_weak();
+    let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+    card(&mut ui, 6)?;
+    assert!(ui.component().get_council());
+    ui.click("buy-red");
+    assert_eq!(ui.component().get_gold(), 185);
+    for phase in [ContactPhase::Down, ContactPhase::Up] {
+        ui.dispatch_pointer_event(PointerStep {
+            contact: 1,
+            device: PointerDevice::Mouse,
+            button: ContactButton::Secondary,
+            phase,
+            at: [566., 328.],
+        })?;
+    }
+    assert!(!ui.component().get_guides().is_empty());
+    for _ in 0..48 {
+        ui.advance_frame(std::time::Duration::from_millis(50));
+    }
+    assert!(ui.component().get_market());
+    for action in ["buy-fang", "buy-lens", "combine"] {
+        ui.click(action);
+    }
+    assert_eq!(ui.component().get_gold(), 0);
+    assert_eq!(ui.component().get_pack()[0].icon, 4);
+    assert!(ui.component().get_detail().contains("37"));
+    let mut view = weak.upgrade().ok_or("lost council window")?;
+    view.set_playing(false);
+    let mut scene = PreviewScene::new(Box::new(view));
+    scene.set_simulation_paused(true);
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let frame = scene.render(&mut gpu)?;
+    assert_eq!(xrack_assets::decode_png(frame)?.size, [1280, 720]);
+    if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{path}/council.png"), frame)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn night_and_daylight_use_the_match_clock() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{Size, UiDriver};
+    let (game, _session) = ironwood_game::play(false, None, Some(614), None)?;
+    let weak = game.as_weak();
+    let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
+    assert_eq!(driver.component().get_season(), "白昼");
+    driver.click("key-audio");
+    for _ in 0..1630 {
+        driver.advance_frame(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(driver.component().get_season(), "夜幕");
+    assert_eq!(driver.component().get_darkness(), 1.);
+    let mut night = weak.upgrade().ok_or("missing night view")?;
+    night.set_playing(false);
+    let mut scene = PreviewScene::new(Box::new(night));
+    scene.set_simulation_paused(true);
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let frame = scene.render(&mut gpu)?.to_vec();
+    if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{path}/night.png"), &frame)?;
+    }
+    let mut same_scene = weak.upgrade().ok_or("lost lighting view")?;
+    same_scene.set_darkness(0.);
+    let lit = scene.render(&mut gpu)?;
+    let brightness = |bytes: &[u8]| -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(xrack_assets::decode_png(bytes)?
+            .rgba
+            .chunks_exact(4)
+            .skip(160 * 1280)
+            .take(295 * 1280)
+            .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+            .sum())
+    };
+    assert!(brightness(&frame)? < brightness(lit)?);
+    Ok(())
+}
+
+#[test]
+fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
+    let (game, _session) = ironwood_game::play(false, None, Some(614), None)?;
+    let weak = game.as_weak();
+    let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut capture = |name: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let mut scene = PreviewScene::new(Box::new(weak.upgrade().ok_or("lost battle")?));
+        scene.set_simulation_paused(true);
+        let frame = scene.render(&mut renderer)?;
+        assert_eq!(xrack_assets::decode_png(frame)?.size, [1280, 720]);
+        if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+            std::fs::write(format!("{path}/{name}.png"), frame)?;
+            if name == "oracle" {
+                let mut view = weak.upgrade().ok_or("missing high-resolution view")?;
+                view.set_uhd(true);
+                scene.advance_at(&mut renderer, Instant::now());
+                let uhd = scene.draw_prepared_scaled(&mut renderer, 3.)?;
+                assert_eq!(xrack_assets::decode_png(uhd)?.size, [3840, 2160]);
+                std::fs::write(format!("{path}/oracle-4K.png"), uhd)?;
+                view.set_uhd(false);
+            }
+        }
+        Ok(())
+    };
+    let pointer = |ui: &mut UiDriver<ironwood_ui::Ironwood>, button, at| -> Result<(), String> {
+        for phase in [ContactPhase::Down, ContactPhase::Up] {
+            ui.dispatch_pointer_event(PointerStep {
+                contact: 1,
+                device: PointerDevice::Mouse,
+                button,
+                phase,
+                at,
+            })?;
+        }
+        Ok(())
+    };
+    let advance = |ui: &mut UiDriver<ironwood_ui::Ironwood>, ticks| {
+        for _ in 0..ticks {
+            ui.advance_frame(std::time::Duration::from_millis(50));
+        }
+    };
+    let names = |ui: &UiDriver<ironwood_ui::Ironwood>| {
+        ui.component()
+            .get_commands()
+            .into_iter()
+            .map(|c| c.title)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !names(&ui)
+            .iter()
+            .any(|s| matches!(s.as_str(), "工匠" | "建造" | "兵营" | "锻造"))
+    );
+    card(&mut ui, 7)?;
+    assert_eq!(ui.component().get_command_title(), "技能点   1");
+    capture("skills")?;
+    card(&mut ui, 0)?;
+    assert_eq!(ui.component().get_points(), 0);
+    ui.click("key-2");
+    assert!(!ui.component().get_hero_selected());
+    assert!(names(&ui).contains(&"建造".into()));
+    pointer(&mut ui, ContactButton::Secondary, [342., 296.])?;
+    advance(&mut ui, 190);
+    assert!(ui.component().get_gold() >= 205);
+    card(&mut ui, 7)?;
+    assert_eq!(ui.component().get_command_title(), "建造目录");
+    capture("build")?;
+    card(&mut ui, 0)?;
+    pointer(&mut ui, ContactButton::Primary, [692., 429.])?;
+    advance(&mut ui, 190);
+    pointer(&mut ui, ContactButton::Primary, [692., 405.])?;
+    assert_eq!(
+        ui.component().get_portrait(),
+        7,
+        "{}",
+        ui.component().get_hint()
+    );
+    assert!(names(&ui).contains(&"科技".into()));
+    capture("barracks")?;
+    card(&mut ui, 4)?;
+    capture("research")?;
+    card(&mut ui, 4)?;
+    advance(&mut ui, 125);
+    assert!(
+        ui.component().get_hint().contains("符文学"),
+        "{}",
+        ui.component().get_hint()
+    );
+    card(&mut ui, 11)?;
+    card(&mut ui, 3)?;
+    advance(&mut ui, 90);
+    assert!(
+        ui.component().get_has_companion(),
+        "{}",
+        ui.component().get_hint()
+    );
+    ui.click("companion-select");
+    assert!(ui.component().get_frost());
+    assert_eq!(ui.component().get_portrait(), 18);
+    card(&mut ui, 7)?;
+    card(&mut ui, 1)?;
+    card(&mut ui, 9)?;
+    advance(&mut ui, 3);
+    assert!(
+        ui.component()
+            .get_figures()
+            .iter()
+            .any(|f| f.kind == 18 && f.warded)
+    );
+    assert_eq!(ui.component().get_energy(), 1.);
+    assert!(ui.component().get_mana_two() < 0.7);
+    capture("oracle")?;
+    ui.click("key-1");
+    assert!(ui.component().get_mixed());
+    let count = ui
+        .component()
+        .get_figures()
+        .iter()
+        .filter(|f| f.chosen)
+        .count();
+    pointer(&mut ui, ContactButton::Primary, [645., 630.])?;
+    assert!(!ui.component().get_frost());
+    assert_eq!(
+        ui.component()
+            .get_figures()
+            .iter()
+            .filter(|f| f.chosen)
+            .count(),
+        count
+    );
+    assert!(
+        ui.component()
+            .get_commands()
+            .iter()
+            .any(|c| c.title == "星落" && c.ready)
+    );
+    capture("squad")?;
     Ok(())
 }

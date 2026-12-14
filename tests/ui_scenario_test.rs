@@ -134,6 +134,16 @@ fn exercise_table<C: Component>(
     Ok(row)
 }
 
+fn probe_module(planned: bool) -> Result<xrack_compiler::mlir::Module, Box<dyn std::error::Error>> {
+    let mut doc = xrack_compiler::parse(include_str!("table_workload.xr"))
+        .map_err(|errors| format!("{errors:?}"))?;
+    xrack_compiler::select_components(&mut doc, &["PropertyEffectProbe", "TableWorkload"])?;
+    let module = xrack_compiler::mlir::lower_module(&doc, "table_workload.xr")
+        .map_err(|errors| format!("{errors:?}"))?;
+    module.verify()?;
+    Ok(if planned { module.optimize()? } else { module })
+}
+
 #[test]
 fn scroll_update_and_edit_the_same_row_on_both_backends() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -141,6 +151,18 @@ fn scroll_update_and_edit_the_same_row_on_both_backends() -> Result<(), Box<dyn 
     let compiled_row = exercise_table(compiled, model)?;
     let (instance, model) = interpreted()?;
     assert_eq!(exercise_table(instance, model)?, compiled_row);
+
+    let mut raw = unplanned_probe_ui::TableWorkload::new();
+    raw.set_records(table_workload::rows());
+    let model = raw.model_records();
+    assert_eq!(exercise_table(raw, model)?, compiled_row);
+    let program = xrack_interpreter::Program::from_module(&probe_module(false)?)?;
+    let raw = program.create("TableWorkload")?;
+    let model = raw.string_model("records")?;
+    for row in table_workload::rows() {
+        model.push(row);
+    }
+    assert_eq!(exercise_table(raw, model)?, compiled_row);
     Ok(())
 }
 
@@ -327,7 +349,7 @@ fn action_trace_keeps_source_row_and_result_across_backends()
 fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dyn std::error::Error>>
 {
     use xrack_runtime::{Value, update_profile};
-    fn check<C: Component>(component: C, mut advance: impl FnMut(&mut C, i64)) {
+    fn check<C: Component>(planned: bool, component: C, mut advance: impl FnMut(&mut C, i64)) {
         let mut ui = UiDriver::headless(component, VIEWPORT);
         for phase in 1..=5 {
             let before = ui.node("view").clone();
@@ -335,15 +357,22 @@ fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dy
             let sample = update_profile::measure(|| ui.update(|c| advance(c, phase))).unwrap();
             let view = ui.node("view");
             let delta = before.changes_to(view);
-            assert_eq!(delta.measure, phase == 4, "phase {phase}");
+            // Raw inputs have no compiler proofs. Both modes must still publish
+            // identical properties and geometry, including accessibility-only edits.
+            let reuse = planned && phase != 4;
+            assert_eq!(delta.measure, !reuse, "phase {phase}");
             assert_eq!(delta.accessibility, phase == 5);
             assert_eq!(delta.paint, phase != 5);
             assert_eq!(
                 std::rc::Rc::ptr_eq(&layout, ui.prepared_frame().layout()),
-                phase != 4
+                reuse
             );
-            assert_eq!(sample.layout_runs, usize::from(phase == 4));
-            assert_eq!(sample.layout_direct_reuses, usize::from(phase != 4));
+            assert_eq!(sample.layout_runs, usize::from(!reuse));
+            assert_eq!(
+                sample.layout_reasons,
+                vec![(ui.prepared_frame().reason(), 1)]
+            );
+            assert_eq!(sample.layout_direct_reuses, usize::from(reuse));
             assert_eq!(
                 view.properties.get("render-scale"),
                 Some(&Value::Float(0.5))
@@ -365,15 +394,39 @@ fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dy
                 Some(if phase == 5 { "after" } else { "before" })
             );
         }
+        // Exercise hit testing and callback routing after both a resize and
+        // an accessibility-only edit. A fixed text box keeps its geometry.
+        let status = ui.node("caption").clone();
+        let bounds = ui.bounds("caption");
+        assert_eq!(status.text("text"), Some("Idle"));
+        ui.click("toggle");
+        assert_eq!(ui.node("caption").text("text"), Some("Active"));
+        assert_eq!(ui.bounds("caption"), bounds);
+        assert_eq!(status.changes_to(ui.node("caption")).measure, !planned);
+        ui.click("toggle");
+        assert_eq!(ui.node("caption").text("text"), Some("Idle"));
     }
     check(
+        false,
+        unplanned_probe_ui::PropertyEffectProbe::new(),
+        |app, n| app.set_phase(n),
+    );
+    check(
+        true,
         table_workload_probes::PropertyEffectProbe::new(),
         |app, n| app.set_phase(n),
     );
-    let source = include_str!("table_workload.xr");
-    let module = xrack_compiler::compile(source, "table_workload.xr")?;
-    let app = xrack_interpreter::load_mlir(&module.mlir)?.create("PropertyEffectProbe")?;
-    check(app, |app, n| app.set("phase", Value::Int(n)).unwrap());
+    for planned in [false, true] {
+        let module = probe_module(planned)?;
+        let app =
+            xrack_interpreter::Program::from_module(&module)?.create("PropertyEffectProbe")?;
+        check(planned, app, |app, n| {
+            app.set("phase", Value::Int(n)).unwrap()
+        });
+    }
+    let built = xrack_compiler::compile(include_str!("table_workload.xr"), "table_workload.xr")?;
+    let app = xrack_interpreter::load_mlir(&built.mlir)?.create("PropertyEffectProbe")?;
+    check(true, app, |app, n| app.set("phase", Value::Int(n)).unwrap());
     Ok(())
 }
 

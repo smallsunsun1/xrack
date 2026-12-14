@@ -24,7 +24,9 @@ use engine::{anchors, clip, flow, frame, frame_projection, geometry, grid, linea
 pub use file_drop::{FileDragInput, FileDropScope, FileDropTargets, TextDrop};
 pub use focus_observers::{FocusDelivery, FocusObservers};
 #[doc(hidden)]
-pub use frame::{FrameCache, FrameItem, FramePreparation, FrameRequestOutcome, PreparedFrame};
+pub use frame::{
+    FrameCache, FrameItem, FramePreparation, FrameReason, FrameRequestOutcome, PreparedFrame,
+};
 pub use geometry::{Point, Rect, Size};
 
 #[doc(hidden)]

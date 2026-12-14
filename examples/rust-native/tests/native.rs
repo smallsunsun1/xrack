@@ -402,3 +402,55 @@ fn slider_rechecks_limits_before_committing() {
     assert!(app.adjust_range_at(&app.render_shared(), &[0], RangeAction::SetFraction(0.5)));
     assert_eq!(value.get(), 100.);
 }
+
+#[test]
+fn native_properties_reuse_layout_without_skipping_the_new_scene() {
+    use xrack::layout::FrameReason;
+    let phase = State::new(0);
+    let current = phase.clone();
+    let view = app(move || {
+        let step = current.get();
+        Window::new().child(
+            Rectangle::new()
+                .id("panel")
+                .width(px(if step >= 3 { 130 } else { 80 }))
+                .height(px(48))
+                .background(if step == 0 {
+                    Color(0x223344ff)
+                } else {
+                    Color(0x112233ff)
+                })
+                .configure(|node| {
+                    node.set_property(
+                        "accessible-name",
+                        Value::String(if step >= 2 { "updated" } else { "panel" }.into()),
+                    );
+                })
+                .child(
+                    Text::new()
+                        .id("status")
+                        .width(px(70))
+                        .height(px(20))
+                        .text(format!("Step {step}")),
+                ),
+        )
+    });
+    let mut ui = UiDriver::headless(view, Size::new(300., 160.));
+    let first_layout = ui.prepared_frame().layout().clone();
+    let original = ui.node("panel").clone();
+    ui.update(|_| phase.set(1));
+    let painted = ui.node("panel").clone();
+    let delta = original.changes_to(&painted);
+    assert!(delta.paint && !delta.measure);
+    assert_eq!(ui.node("status").text("text"), Some("Step 1"));
+    assert!(Rc::ptr_eq(&first_layout, ui.prepared_frame().layout()));
+    ui.update(|_| phase.set(2));
+    let delta = painted.changes_to(ui.node("panel"));
+    assert!(delta.accessibility && !delta.paint && !delta.measure);
+    assert_eq!(ui.node("panel").text("accessible-name"), Some("updated"));
+    assert_eq!(ui.prepared_frame().reason(), FrameReason::CompatibleScene);
+    assert!(Rc::ptr_eq(&first_layout, ui.prepared_frame().layout()));
+    ui.update(|_| phase.set(3));
+    assert_eq!(ui.bounds("panel").width, 130.);
+    assert!(!Rc::ptr_eq(&first_layout, ui.prepared_frame().layout()));
+}

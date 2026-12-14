@@ -35,7 +35,41 @@ fn main() -> Result<(), String> {
 - Pass a persistent `xrack::VecModel<String>` to `StandardListView::model` to render rows on demand. The runtime checks model order before committing a selection.
 - Use `GameClock::new().running(true).steps_per_second(60).on_step(...)` for fixed steps. Its arguments are step seconds, elapsed seconds and tick number. Use `Camera2D` and `Area2D` for overlap events. The [tests](../examples/rust-native/tests/native.rs) cover input routing, collision transitions, clock lifetime and replaying the game.
 - Compose a `SceneView3D` from `Node3D` and `Model3D`. Attach `GeometryHandle::for_scene_view(false)` with `observe` and query `scene_view().pick(point)` in local coordinates after layout. Use `App::with_scene_assets` for prepared meshes, environments and textures. Rust and the DSL share the same resource types and scene preparation.
-- `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. The native API currently rebuilds the view as a unit. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
+- `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. By default a dependency change reruns the root builder. Place independently changing content in a child `view` to narrow that work. Its nodes use the shared [update rules](architecture.md#update-plans-and-cache-ownership). Changing a rectangle's background can publish a new scene while retaining the layout. Component instances placed with `.view()` keep the update plans from their own backend. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
+
+### Update a Rust subtree independently
+
+Use `xrack::ui::view` for a part of a window that changes more often than its surroundings. Read the state inside the child closure. A status change here runs the text builder and reuses the button and its handler.
+
+```rust
+use xrack::ui::{app, px, view, Button, State, Text, Window};
+
+fn main() -> Result<(), String> {
+    let count = State::new(0_i32);
+    let value = count.clone();
+    let status = view(move || {
+        Text::new()
+            .id("count")
+            .width(px(140))
+            .height(px(28))
+            .text(value.get().to_string())
+    });
+    app(move || {
+        Window::new()
+            .width(px(200))
+            .height(px(100))
+            .child(status.clone())
+            .child(Button::new().y(px(40)).text("Add")
+                .on_clicked(count.action(|n| *n += 1)))
+    }).run()
+}
+```
+
+- A view adds no layout or accessibility node. The returned widget keeps its own `id`. Only dependencies read by the current branch are retained. Reading the same state in the parent subscribes the parent too.
+- Create a view once and place a clone to reuse its result across parent changes. An inline `view(move || ...)` is also independent when only child state changes. When the parent supplies a new closure, XRack evaluates it again to pick up changed captures and event handlers.
+- Give movable siblings stable, unique placement keys with `view(move || ...).key(row_id)`. Within the same mounted parent, the key preserves the subtree through a reorder. Unkeyed placements follow sibling positions. Removing a view drops its subscriptions, mounts and event routes.
+- Use a separate state handle for independently changing data. Reading different fields through the same `State<T>` subscribes both readers to the whole value. A resize or an intrinsic size change can still invalidate parent layout.
+- For an AOT widget, construct the component once and use `view(move || chart.view())`. The [flight dashboard](../examples/rust-widgets/src/lib.rs) places a reactive native sidebar and an AOT chart in two slots. The regular MLIR update plan remains in effect inside the chart.
 
 ### Use advanced controls from Rust
 
@@ -118,11 +152,33 @@ Keep long-lived state in your game or a view's captured state. A command handler
 | [game](../crates/xrack-runtime/src/native/game.rs) | Random streams, time limits, scheduled commands, health, inventory transactions and objectives |
 | [replay](../crates/xrack-runtime/src/native/replay.rs) | Input runs, command playback, branches, command text and checkpoint fields |
 | [audit](../crates/xrack-runtime/src/native/audit.rs) | Replay comparison, versioned archives and validation against `ArchiveLimits::STANDARD` |
+| [archive](../crates/xrack-runtime/src/native/archive.rs) | Chunk and spawn saves with version and section checks |
+| [racing](../crates/xrack-runtime/src/native/racing.rs) | Race recordings, gate comparisons, exact finish poses, binary search and archive validation |
+| [transition](../crates/xrack-runtime/src/native/transition.rs) | Phase changes and timing for scene and room switches |
+| [history](../crates/xrack-runtime/src/native/history.rs) | Bounded undo and redo with a cursor that moves only after the host accepts the restore |
 | [navigation](../crates/xrack-runtime/src/native/navigation.rs) | Formation assignment, grid reservations, crowd separation and navigation mesh paths |
 | [animation](../crates/xrack-runtime/src/native/animation.rs) | Clip traversal, ordered markers, blend weights, two-bone IK and camera following |
 | [graphics](../crates/xrack-runtime/src/native/graphics.rs) | Canvas path encoding, chart ticks, drag projections, transform gizmos and measurements |
 
 For replay, own a `replay::GameReplay`, `replay::GameCommandReplay` or `audit::GameReplayAudit` per independent session. Send an operation with `apply` and read the returned status. Supply consistent rate, context and capacity fields on each request. Ordinary frame updates return only the current sample or batch. Request a snapshot when saving. An invalid load leaves the previous recording and cursor in place.
+
+For plain Rust undo and redo, `xrack::native::history::History<T>` accepts the application's own snapshot type. A failed apply leaves the cursor unchanged. A new edit after undo removes the old redo branch.
+
+```rust
+use xrack::native::history::History;
+
+let mut undo = History::default();
+undo.begin(12, "Start");
+assert!(undo.record(17, "Move", 64));
+let mut position = 17;
+assert!(undo.undo(|saved| {
+    position = *saved;
+    true
+}));
+assert_eq!(position, 12);
+```
+
+SDK widget selection uses public names. The codec and history names remain unchanged in `xrack_build::widgets` and `xr_widget_library`. For XR imports, select `GameWorldCodec` from `game_world.xr`, `GameSpawnSaveCodec` from `spawn_bodies.xr`, `ChunkWorldSaveCodec` from `chunk_stream.xr`, `RaceGhostArchiveCodec` from `race_ghost.xr`, and both history components from `checkpoints.xr`.
 
 ## Use XRack in a Cargo project
 

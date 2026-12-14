@@ -288,10 +288,6 @@ fn spawn_save_offers_typed_scene_archive_signatures() {
     let root = workspace_fixture("spawn-save");
     for (name, source) in [
         (
-            "spawn_save.xr",
-            include_str!("../../../xrack/ui/spawn_save.xr"),
-        ),
-        (
             "spawn_pool.xr",
             include_str!("../../../xrack/ui/spawn_pool.xr"),
         ),
@@ -303,18 +299,6 @@ fn spawn_save_offers_typed_scene_archive_signatures() {
             "physics_motion.xr",
             include_str!("../../../xrack/ui/physics_motion.xr"),
         ),
-        (
-            "game_save.xr",
-            include_str!("../../../xrack/ui/game_save.xr"),
-        ),
-        (
-            "inventory.xr",
-            include_str!("../../../xrack/ui/inventory.xr"),
-        ),
-        (
-            "objectives.xr",
-            include_str!("../../../xrack/ui/objectives.xr"),
-        ),
     ] {
         std::fs::write(root.join(name), source).unwrap();
     }
@@ -322,18 +306,18 @@ fn spawn_save_offers_typed_scene_archive_signatures() {
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
-            r#"import { GameSpawnSaveC| } from "spawn_save.xr"; component App inherits Window {}"#,
+            r#"import { GameSpawnSaveC| } from "spawn_bodies.xr"; component App inherits Window {}"#,
             "GameSpawnSaveCodec",
         ),
         (
-            r#"import { GameSpawnSave as Save } from "spawn_save.xr"; component App inherits Window { property <Save> saved: Save { wor| }; }"#,
+            r#"import { GameSpawnSave as Save } from "spawn_bodies.xr"; component App inherits Window { property <Save> saved: Save { wor| }; }"#,
             "worlds",
         ),
     ] {
         let items = complete_in(source, Some(&workspace));
         assert!(items.iter().any(|item| item["label"] == label), "{items:?}");
     }
-    let source = r#"import { GameSpawnSaveCodec as Codec } from "spawn_save.xr"; component App inherits Window { archive := Codec {} callback load() => { archive.decode("#;
+    let source = r#"import { GameSpawnSaveCodec as Codec } from "spawn_bodies.xr"; component App inherits Window { archive := Codec {} callback load() => { archive.decode("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     assert_eq!(
         help["signatures"][0]["label"],

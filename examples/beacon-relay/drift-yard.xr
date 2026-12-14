@@ -1,8 +1,8 @@
 import { GameSpawnPool, GameSpawnHandle, GameSpawnPose, GameSpawnRequest, GameSpawnSlot }
     from "../../crates/xrack/ui/spawn_pool.xr";
-import { GameSpawnBodies, GameSpawnBodyProfile, SpawnBodyShape }
+import { GameSpawnMotionSection, GameSpawnSave, GameSpawnSaveCodec,
+    GameSpawnBodies, GameSpawnBodyProfile, SpawnBodyShape }
     from "../../crates/xrack/ui/spawn_bodies.xr";
-import { GameSpawnMotionSection, GameSpawnSave, GameSpawnSaveCodec } from "../../crates/xrack/ui/spawn_save.xr";
 import { GameCheckpointReplay } from "../../crates/xrack/ui/checkpoint_replay.xr";
 import { CheckpointField, CheckpointValue } from "../../crates/xrack/ui/checkpoints.xr";
 import { CommandReplayMode, GameCommand, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";

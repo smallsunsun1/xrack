@@ -113,3 +113,64 @@ export component CheckpointFieldCodec inherits Rectangle {
         result.fields
     }
 }
+
+enum HistoryOp { BeginState, RecordState, BeginSave, RecordSave, Seek, Complete, Clear }
+struct HistoryInput {
+    op: HistoryOp, state: CheckpointSnapshot, tokens: [string], label: string, capacity: int, index: int, applied: bool,
+}
+struct HistoryStatus { count: int, index: int, label: string }
+struct HistoryOutput { ok: bool, status: HistoryStatus, state: CheckpointSnapshot, tokens: [string] }
+
+component HistoryJournal inherits Object {
+    in property <int> capacity: 64;
+    out property <int> count <- root.status.count;
+    out property <int> index <- root.count == 0 ? -1 : root.status.index;
+    out property <bool> can-undo <- root.index > 0;
+    out property <bool> can-redo <- root.index >= 0 && root.index < root.count - 1;
+    out property <string> label <- root.status.label;
+
+    private property <HistoryStatus> status;
+    private property <HistoryInput> blank;
+    private property <HistoryOutput> empty;
+    callback restore-entry(state: CheckpointSnapshot, tokens: [string]) -> bool => { false }
+
+    private function dispatch(input: HistoryInput) -> bool {
+        let result = Native.history(HistoryInput { capacity: root.capacity, ..input }, root.empty);
+        if result.ok { root.status = result.status; }
+        result.ok
+    }
+
+    public function seek(index: int) -> bool {
+        let target = Native.history(HistoryInput { op: HistoryOp::Seek, index: index, ..root.blank }, root.empty);
+        if !target.ok { return false; }
+        let applied = root.restore-entry(target.state, target.tokens);
+        root.dispatch(HistoryInput { op: HistoryOp::Complete, applied: applied, ..root.blank })
+    }
+    public function undo() -> bool { root.can-undo && root.seek(root.index - 1) }
+    public function redo() -> bool { root.can-redo && root.seek(root.index + 1) }
+    public function clear() { root.dispatch(HistoryInput { op: HistoryOp::Clear, ..root.blank }); }
+}
+
+export component GameStateHistory inherits HistoryJournal {
+    callback apply(state: CheckpointSnapshot) -> bool => { false }
+    restore-entry(state, tokens) => { root.apply(state) }
+
+    public function begin(state: CheckpointSnapshot, label: string) -> bool {
+        root.dispatch(HistoryInput { op: HistoryOp::BeginState, state: state, label: label, ..root.blank })
+    }
+    public function record(state: CheckpointSnapshot, label: string) -> bool {
+        root.dispatch(HistoryInput { op: HistoryOp::RecordState, state: state, label: label, ..root.blank })
+    }
+}
+
+export component GameSaveHistory inherits HistoryJournal {
+    callback apply(tokens: [string]) -> bool => { false }
+    restore-entry(state, tokens) => { root.apply(tokens) }
+
+    public function begin(tokens: [string], label: string) -> bool {
+        root.dispatch(HistoryInput { op: HistoryOp::BeginSave, tokens: tokens, label: label, ..root.blank })
+    }
+    public function record(tokens: [string], label: string) -> bool {
+        root.dispatch(HistoryInput { op: HistoryOp::RecordSave, tokens: tokens, label: label, ..root.blank })
+    }
+}

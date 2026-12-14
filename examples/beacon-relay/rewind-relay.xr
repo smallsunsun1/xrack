@@ -1,6 +1,5 @@
-import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue }
+import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue, GameStateHistory }
     from "../../crates/xrack/ui/checkpoints.xr";
-import { GameStateHistory } from "../../crates/xrack/ui/game_history.xr";
 import { GridMove, GridMoveIntent, GridMoveStatus, GridTraffic } from "../../crates/xrack/ui/grid_traffic.xr";
 
 struct CargoBoard { pilot: int, crate-a: int, crate-b: int, steps: int }

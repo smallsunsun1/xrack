@@ -362,19 +362,12 @@ impl Instance {
         let mut canvas_request_commands = None;
         let mut canvas_request_sources = None;
         let mut canvas_image_requests = None;
+        node.apply_update_plan(element.update_plan);
         if let Some(literals) = &element.literal_properties {
             if node.properties.is_empty() {
-                node.properties.clone_from(&literals.values);
+                node.properties.clone_from(literals);
             } else {
-                node.set_properties(
-                    literals
-                        .values
-                        .entries()
-                        .map(|(key, value)| (key, value.clone())),
-                );
-            }
-            for &id in &literals.paint_only {
-                node.mark_paint_only(id);
+                node.set_properties(literals.entries().map(|(key, value)| (key, value.clone())));
             }
         }
         for binding in &element.bindings {
@@ -735,9 +728,6 @@ impl Instance {
                     node.set_property(id, scene_value(value));
                 }
                 Plan::Wheel => unreachable!("wheel models are resolved before value evaluation"),
-            }
-            if binding.paint_only {
-                node.mark_paint_only(id);
             }
             if let Some(path) = &binding.vector_path {
                 node.set_loaded_vector_path(path.clone());

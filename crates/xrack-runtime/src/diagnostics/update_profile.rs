@@ -4,6 +4,49 @@ use std::{cell::RefCell, time::Instant};
 const MAX_VIEWS: usize = 24;
 const MAX_BINDINGS: usize = 48;
 
+/// Work performed by the layout cache to prepare a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramePreparation {
+    Reused,
+    Reprojected,
+    LaidOut,
+}
+
+/// One decisive reason per prepared frame. Layout owns the decision;
+/// runtime tracing only records it when profiling is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameReason {
+    Unchanged,
+    CompatibleScene,
+    Position,
+    Reprojection,
+    Initial,
+    Viewport,
+    Interaction,
+    HostGeometry,
+    Typography,
+    Dependency,
+    DerivedScene,
+    SceneGeometry,
+}
+
+impl FrameReason {
+    pub fn preparation(self) -> FramePreparation {
+        match self {
+            Self::Unchanged | Self::CompatibleScene => FramePreparation::Reused,
+            Self::Position | Self::Reprojection => FramePreparation::Reprojected,
+            Self::Initial
+            | Self::Viewport
+            | Self::Interaction
+            | Self::HostGeometry
+            | Self::Typography
+            | Self::Dependency
+            | Self::DerivedScene
+            | Self::SceneGeometry => FramePreparation::LaidOut,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UpdateSample {
     pub property_evaluations: usize,
@@ -13,6 +56,7 @@ pub struct UpdateSample {
     pub layout_reuses: usize,
     pub layout_direct_reuses: usize,
     pub layout_reprojections: usize,
+    pub layout_reasons: Vec<(FrameReason, usize)>,
     pub materialized_rows: usize,
     pub model_rows_scanned: usize,
     pub model_rows_cloned: usize,
@@ -67,6 +111,7 @@ pub fn measure(update: impl FnOnce()) -> Option<UpdateSample> {
             layout_reuses = sample.layout_reuses as u64,
             layout_direct_reuses = sample.layout_direct_reuses as u64,
             layout_reprojections = sample.layout_reprojections as u64,
+            layout_reasons = ?sample.layout_reasons,
             materialized_rows = sample.materialized_rows as u64,
             scene_projections_built = sample.scene_projections_built as u64,
             scene_projection_cache_hits = sample.scene_projection_cache_hits as u64,
@@ -97,21 +142,28 @@ pub(crate) fn property(evaluated: bool) {
     });
 }
 
-pub fn layout(reused: bool) {
+pub fn layout(reason: FrameReason) {
     count(|sample| {
-        if reused {
-            sample.layout_reuses += 1;
-            sample.layout_direct_reuses += 1;
-        } else {
-            sample.layout_runs += 1;
+        match reason.preparation() {
+            FramePreparation::Reused => {
+                sample.layout_reuses += 1;
+                sample.layout_direct_reuses += 1;
+            }
+            FramePreparation::Reprojected => {
+                sample.layout_reuses += 1;
+                sample.layout_reprojections += 1;
+            }
+            FramePreparation::LaidOut => sample.layout_runs += 1,
         }
-    });
-}
-
-pub fn layout_reprojected() {
-    count(|sample| {
-        sample.layout_reuses += 1;
-        sample.layout_reprojections += 1;
+        if let Some((_, count)) = sample
+            .layout_reasons
+            .iter_mut()
+            .find(|(seen, _)| *seen == reason)
+        {
+            *count += 1;
+        } else {
+            sample.layout_reasons.push((reason, 1));
+        }
     });
 }
 

@@ -245,8 +245,7 @@ class BindingTest(unittest.TestCase):
     def test_packaged_race_ghost_replays_the_finished_pose(self) -> None:
         source = """
             import { RaceSplit } from "xrack/ui/race_course.xr";
-            import { RaceGhost2D, RaceGhostPose2D } from "xrack/ui/race_ghost.xr";
-            import { RaceGhostArchiveCodec } from "xrack/ui/race_ghost_archive.xr";
+            import { RaceGhost2D, RaceGhostPose2D, RaceGhostArchiveCodec } from "xrack/ui/race_ghost.xr";
 
             export component Sprint inherits Window {
                 out property <float> position-x <- ghost.pose.position.x / 1px;

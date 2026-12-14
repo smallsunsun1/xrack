@@ -35,6 +35,23 @@ def verify_game_starter(package: Path, directory: Path, suffix: str) -> None:
         )
     root = directory / "extension"
     compiler = root / "server" / f"xrackc{suffix}"
+    catalog = json.loads(
+        subprocess.check_output(
+            (compiler, "--emit", "widget-catalog", root / "share" / "xrack" / "ui"),
+            cwd=directory,
+            timeout=60,
+        )
+    )
+    for name, module in {
+        "GameWorldCodec": "game_world.xr",
+        "GameSpawnSaveCodec": "spawn_bodies.xr",
+        "ChunkWorldSaveCodec": "chunk_stream.xr",
+        "RaceGhostArchiveCodec": "race_ghost.xr",
+        "GameSaveHistory": "checkpoints.xr",
+        "GameStateHistory": "checkpoints.xr",
+    }.items():
+        if catalog.get(name) != module:
+            raise ValueError(f"{package}: expected {name} in {module}")
     for game in (
         "switchyard",
         "lane-shift",
@@ -146,7 +163,6 @@ def main() -> None:
             "share/xrack/ui/skeleton2d.xr",
             "share/xrack/ui/foot_ik.xr",
             "share/xrack/ui/character_animation.xr",
-            "share/xrack/ui/spawn_save.xr",
             "share/xrack/ui/platform_stage_player.xr",
             "share/xrack/ui/platform_stage_objects.xr",
             "share/xrack/ui/split_screen.xr",
@@ -156,11 +172,9 @@ def main() -> None:
             "share/xrack/ui/race_course.xr",
             "share/xrack/ui/race_driver.xr",
             "share/xrack/ui/race_ghost.xr",
-            "share/xrack/ui/race_ghost_archive.xr",
             "share/xrack/ui/vehicle3d.xr",
             "share/xrack/ui/game_circuit.xr",
             "share/xrack/ui/chunk_mesh.xr",
-            "share/xrack/ui/chunk_save.xr",
             "share/xrack/ui/chunk_stream.xr",
             "share/xrack/ui/chunk_walker.xr",
             "share/xrack/ui/scene_navigation.xr",
@@ -271,7 +285,6 @@ def main() -> None:
             "templates/pocket-port/port-kit.xr",
             "templates/pocket-port/courier.gltf",
             "share/xrack/ui/game_world.xr",
-            "share/xrack/ui/world_save.xr",
             "clip-editor.js",
             "media/clip-editor.js",
             "media/clip-schedule.js",
@@ -332,7 +345,6 @@ def main() -> None:
             "share/xrack/ui/cooperative_grid.xr",
             "share/xrack/ui/cooperative_motion.xr",
             "share/xrack/ui/cooperative_navigation.xr",
-            "share/xrack/ui/game_history.xr",
             "share/xrack/ui/game_turns.xr",
             "share/xrack/ui/grid_route.xr",
             "share/xrack/ui/grid_targeting.xr",

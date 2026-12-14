@@ -142,7 +142,7 @@ impl Vision {
         cells
     }
 
-    pub fn update(&mut self, bodies: &[Body], sites: &[Site], extra_sight: usize) {
+    pub fn update(&mut self, bodies: &[Body], sites: &[Site], extra_sight: [usize; 2], night: f64) {
         let trees: Vec<_> = bodies
             .iter()
             .filter(|b| b.kind == Kind::Wood)
@@ -172,7 +172,8 @@ impl Vision {
                     match b.kind {
                         Kind::Keep => 10.4,
                         Kind::Tower => 8.8,
-                        Kind::Champion => 8.8 + extra_sight as f64,
+                        Kind::Champion => 8.8 + extra_sight[0] as f64,
+                        Kind::Oracle => 8.8 + extra_sight[1] as f64,
                         Kind::Worker => 5.,
                         _ => 6.,
                     },
@@ -187,6 +188,7 @@ impl Vision {
         let mut brightness = vec![0u8; SIZE];
         for (p, r, raised) in units.chain(beacons) {
             let cell = Self::index(p);
+            let r = if raised { r } else { r * (1. - 0.27 * night) };
             let observer = Observer {
                 cell,
                 radius: ((r + self.heights[cell] * 0.8) * SCALE).round() as usize,
@@ -269,10 +271,10 @@ mod tests {
         let summit = Pos(-24.2, -10.8);
         let foot = Pos(-24.2, -5.3);
         scout.pos = foot;
-        v.update(&[scout], &[], 0);
+        v.update(&[scout], &[], [0; 2], 0.);
         assert!(!v.sees(summit));
         scout.pos = summit;
-        v.update(&[scout], &[], 0);
+        v.update(&[scout], &[], [0; 2], 0.);
         assert!(v.sees(foot));
         assert!(v.sees(Pos(-24.2, -1.6)));
         for camp in game.wilds.camps {
@@ -281,6 +283,21 @@ mod tests {
                 assert!(unproject(Pos(p.0, projected_z(p))).dist(p) < 1e-5);
             }
         }
+    }
+
+    #[test]
+    fn night_contracts_mobile_sight_but_towers_keep_their_range() {
+        let game = Battle::seeded(7);
+        let mut vision = Vision::default();
+        let mut scout = game.hero().unwrap();
+        let edge = Pos(scout.pos.0 + 7., scout.pos.1);
+        vision.update(&[scout], &[], [0; 2], 0.);
+        assert!(vision.sees(edge));
+        vision.update(&[scout], &[], [0; 2], 1.);
+        assert!(!vision.sees(edge) && vision.explored(edge));
+        scout.kind = Kind::Tower;
+        vision.update(&[scout], &[], [0; 2], 1.);
+        assert!(vision.sees(edge));
     }
 
     #[test]
@@ -295,12 +312,12 @@ mod tests {
             ..scout
         };
         let target = Pos(-3., 0.);
-        v.update(&[scout, tree], &[], 0);
+        v.update(&[scout, tree], &[], [0; 2], 0.);
         assert!(v.sees(tree.pos));
         assert!(!v.sees(target) && !v.line(scout.pos, target, false));
-        v.update(&[scout], &[], 0);
+        v.update(&[scout], &[], [0; 2], 0.);
         assert!(v.sees(target));
-        v.update(&[scout, tree], &[], 0);
+        v.update(&[scout, tree], &[], [0; 2], 0.);
         assert!(!v.sees(target) && v.explored(target));
     }
 }

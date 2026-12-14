@@ -110,6 +110,7 @@ std::optional<int> knownWindowLayer(Value value) {
 /// only attach discardable hints, so each can preserve these facts.
 struct SceneAnalysis {
   llvm::DenseSet<Operation *> paintOnly;
+  llvm::DenseSet<Operation *> windowLayer;
   llvm::DenseSet<Operation *> accessibilityOnly;
   llvm::DenseSet<Operation *> cachedDefaults;
   llvm::DenseSet<Operation *> inlineDefaults;
@@ -123,10 +124,11 @@ struct SceneAnalysis {
         return;
       using verification::PropertyEffect;
       auto effect = verification::intrinsicEffect(element, binding.getName());
-      if (effect == PropertyEffect::Paint ||
-          (effect == PropertyEffect::WindowLayer &&
-           knownWindowLayer(binding.getInput()).has_value()))
+      if (effect == PropertyEffect::Paint)
         paintOnly.insert(binding);
+      if (effect == PropertyEffect::WindowLayer &&
+          knownWindowLayer(binding.getInput()).has_value())
+        windowLayer.insert(binding);
       if (effect == PropertyEffect::Accessibility)
         accessibilityOnly.insert(binding);
     });
@@ -347,10 +349,15 @@ struct PlanUpdateEffects : impl::XrPlanUpdateEffectsBase<PlanUpdateEffects> {
     MarkerChanges markers;
     const auto &analysis = getAnalysis<SceneAnalysis>();
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
+    auto guard = StringAttr::get(&getContext(), "xr.layout_guard");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](BindOp binding) {
       markers.clear(binding, name);
-      if (analysis.paintOnly.contains(binding))
+      markers.clear(binding, guard);
+      if (analysis.windowLayer.contains(binding)) {
+        markers.set(binding, name, paint);
+        markers.set(binding, guard, StringAttr::get(&getContext(), "window-layer"));
+      } else if (analysis.paintOnly.contains(binding))
         markers.set(binding, name, paint);
       else if (analysis.accessibilityOnly.contains(binding))
         markers.set(binding, name,
@@ -376,16 +383,7 @@ struct PlanUpdateEffects : impl::XrPlanUpdateEffectsBase<PlanUpdateEffects> {
 
 bool fixedVisualBox(ElementOp element) {
   auto parent = dyn_cast_or_null<ElementOp>(element->getParentOp());
-  if (!parent ||
-      !llvm::is_contained(
-          std::initializer_list<ItemKind>{
-              ItemKind::Window, ItemKind::ApplicationWindow,
-              ItemKind::Rectangle, ItemKind::Pane, ItemKind::ControlFrame,
-              ItemKind::HorizontalLayout, ItemKind::VerticalLayout,
-              ItemKind::HorizontalBox, ItemKind::VerticalBox,
-              ItemKind::GridLayout, ItemKind::FlexboxLayout,
-              ItemKind::FlowLayout, ItemKind::Row},
-          parent.getItemKind()))
+  if (!parent || !verification::supportsFixedChildren(parent))
     return false;
 
   bool width = false, height = false;
@@ -413,6 +411,7 @@ struct PlanFixedTextUpdates
   void runOnOperation() override {
     MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
+    auto guard = StringAttr::get(&getContext(), "xr.layout_guard");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](ElementOp element) {
       for (auto binding : element.getBody().front().getOps<BindOp>()) {
@@ -420,8 +419,11 @@ struct PlanFixedTextUpdates
             verification::PropertyEffect::FixedText)
           continue;
         markers.clear(binding, name);
-        if (!binding.getInput().getDefiningOp<LiteralOp>() && fixedVisualBox(element))
+        markers.clear(binding, guard);
+        if (!binding.getInput().getDefiningOp<LiteralOp>() && fixedVisualBox(element)) {
           markers.set(binding, name, paint);
+          markers.set(binding, guard, StringAttr::get(&getContext(), "fixed-text"));
+        }
       }
     });
     if (markers.unchanged())
@@ -434,6 +436,7 @@ struct PlanFixedImageUpdates
   void runOnOperation() override {
     MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
+    auto guard = StringAttr::get(&getContext(), "xr.layout_guard");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](BindOp binding) {
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
@@ -442,8 +445,11 @@ struct PlanFixedImageUpdates
               verification::PropertyEffect::FixedImage)
         return;
       markers.clear(binding, name);
-      if (!binding.getInput().getDefiningOp<ImageUrlOp>() && fixedVisualBox(element))
+      markers.clear(binding, guard);
+      if (!binding.getInput().getDefiningOp<ImageUrlOp>() && fixedVisualBox(element)) {
         markers.set(binding, name, paint);
+        markers.set(binding, guard, StringAttr::get(&getContext(), "fixed-image"));
+      }
     });
     if (markers.unchanged())
       markAllAnalysesPreserved();

@@ -277,3 +277,179 @@ fn clip_union_includes_both_extents_and_intersection_never_inverts() {
         rect(8., 2., 0., 1.)
     );
 }
+
+#[test]
+fn chunk_archives_are_atomic_and_preserve_section_order_and_spawn_types() {
+    let checkpoint = |id: &str| CheckpointSnapshot {
+        id: id.into(),
+        spawn: CheckpointSpawn::Unset,
+        fields: sample(0).fields,
+    };
+    for spawn in [
+        CheckpointSpawn::At2D(Point2D::new(Length(-0.5), Length(72.25))),
+        CheckpointSpawn::At3D(Point3D::new(4., 0.5, -12.)),
+    ] {
+        let save = ChunkWorldSave {
+            valid: true,
+            spawn,
+            checkpoints: vec![checkpoint("7:1"), checkpoint("-3:2")],
+        };
+        let tokens = save.clone().encode("world/1");
+        assert_eq!(
+            ChunkWorldSave::decode("world/1", &tokens),
+            Some(save.clone())
+        );
+        assert!(ChunkWorldSave::decode("other", &tokens).is_none());
+        for end in 0..tokens.len() {
+            assert!(ChunkWorldSave::decode("world/1", &tokens[..end]).is_none());
+        }
+        let mut copy = save.clone();
+        copy.checkpoints.push(checkpoint("7:1"));
+        assert!(copy.encode("world/1").is_empty());
+        let mut bad = tokens;
+        let index = bad.iter().position(|s| s == "chunk:-3:2").unwrap();
+        bad[index] = "chunk:wrong".into();
+        assert_eq!(
+            super::archive::decode_chunks("world/1".into(), bad),
+            ChunkWorldSave::default()
+        );
+        let mut large = save;
+        large.checkpoints[0].fields = (0..65)
+            .map(|key| CheckpointField {
+                key: key.to_string(),
+                value: CheckpointValue::Count(key),
+            })
+            .collect();
+        assert!(large.clone().encode("world/1").is_empty());
+        large.checkpoints[0].fields.pop();
+        assert!(!large.encode("world/1").is_empty());
+    }
+    assert_eq!(
+        super::archive::decode_spawn("world".into(), vec![]).selected_slot,
+        -1
+    );
+}
+
+#[test]
+fn legacy_ghost_tokens_survive_teleports_and_invalid_loads_leave_pending_frames_alone() {
+    use super::racing::RaceGhost;
+    let raw = [
+        "xrack-race-ghost-1",
+        "ridge",
+        "3",
+        "1",
+        "0 0 0 0 0 0 0 1 0",
+        "1 12 0 0 0 0 0 1 1",
+        "2 16 0 0 0 0 0 1 0",
+        "Finish · 山脊",
+        "1 2 2 1 1",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let tape = RaceGhostRecording::decode("ridge", &raw).unwrap();
+    assert_eq!(tape.encode("ridge"), raw);
+    let mut runner = RaceGhost::default();
+    assert!(runner.restore(tape.clone(), 3, true));
+    for (time, x) in [(1.5, 14.), (0.9, 0.), (1., 12.), (4., 16.)] {
+        assert!(runner.seek(time));
+        assert_eq!(runner.status().pose.position.x, x);
+    }
+    assert!(runner.begin(Default::default(), 2));
+    let mut spatial = tape.clone();
+    spatial.frames[1].pose.position.y = 3.;
+    assert!(!runner.restore(spatial, 3, true));
+    assert!(!runner.restore(tape.clone(), 2, false));
+    assert_eq!(runner.best(), &tape);
+    assert!(runner.status().recording);
+    assert!(runner.capture(RaceGhostFrame {
+        time: 1.,
+        ..Default::default()
+    }));
+    assert!(!runner.capture(RaceGhostFrame {
+        time: 2.,
+        ..Default::default()
+    }));
+    assert!(!runner.status().recording);
+    assert_eq!(runner.best(), &tape);
+    for (index, replacement) in [
+        (1, "other"),
+        (2, "9223372036854775807"),
+        (3, "0"),
+        (4, "0 0 0 0 0 0 0 0 0"),
+        (5, "1 NaN 0 0 0 0 0 1 1"),
+        (6, "1 16 0 0 0 0 0 1 0"),
+        (7, ""),
+        (8, "1 2 2 1 0"),
+        (8, "1 1.5 1.5 1 1"),
+    ] {
+        let mut bad = raw.clone();
+        bad[index] = replacement.into();
+        assert!(
+            RaceGhostRecording::decode("ridge", &bad).is_none(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn race_ghost_trims_finish_and_keeps_best_if_gate_order_changes() {
+    use super::racing::RaceGhost;
+    let mut ghost = RaceGhost::default();
+    for (gate, finish) in [("A", 1.5), ("B", 1.), ("A", 1.7)] {
+        assert!(ghost.begin(Default::default(), 3));
+        for time in [1., 2.] {
+            let pose = RaceGhostPose3D {
+                position: Point3D::new(time * 10., 0., 0.),
+                ..Default::default()
+            };
+            assert!(ghost.capture(RaceGhostFrame {
+                time,
+                pose,
+                cut: false
+            }));
+        }
+        assert!(ghost.mark(RaceSplit {
+            gate: gate.into(),
+            lap: 1,
+            elapsed: finish,
+            lap_time: finish,
+            lap_ended: true,
+            finished: true
+        }));
+        assert_eq!(ghost.status().best_time, 1.5);
+        assert!(ghost.seek(9.));
+        assert_eq!(ghost.status().pose.position.x, 15.);
+    }
+    assert!(ghost.status().gap.available);
+    assert!((ghost.status().gap.seconds - 0.2).abs() < 1e-10);
+}
+
+#[test]
+fn transition_stops_at_signal_boundaries_and_preserves_partial_cover_on_cancel() {
+    use super::transition::{advance, settle, start};
+    use SceneTransitionPhase as Phase;
+    use SceneTransitionResult as Outcome;
+    let mut t = start(Default::default(), "dock".into(), 1., 0.5, 2.);
+    assert_eq!(t.ticket, 1);
+    assert_eq!(advance(t.clone(), f64::NAN), t);
+    assert_eq!(start(t.clone(), "other".into(), 0., 0., 0.), t);
+    t = advance(t, 0.5);
+    t = settle(t, Outcome::Cancelled);
+    assert_eq!(advance(t.clone(), 0.25).opacity, 0.25);
+    t = advance(t, 0.5);
+    assert_eq!(t.phase, Phase::Idle);
+    t = start(t, "ridge".into(), 0., 0., 2.);
+    assert_eq!(t.ticket, 2);
+    t = advance(t, 10.);
+    assert_eq!(t.phase, Phase::Loading);
+    assert_eq!(t.opacity, 1.);
+    t = advance(t, 2.);
+    assert_eq!(t.phase, Phase::Revealing);
+    assert_eq!(t.outcome, Outcome::TimedOut);
+    t = advance(t, 0.);
+    assert_eq!(t.phase, Phase::Idle);
+    assert!(t.target.is_empty());
+    assert_eq!(t.opacity, 0.);
+    t.ticket = i64::MAX;
+    assert_eq!(start(t.clone(), "other".into(), 1., 0., 2.), t);
+}

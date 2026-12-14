@@ -50,7 +50,7 @@ fn animated_scene_uses_one_decoder_and_a_compile_time_pack() -> std::io::Result<
 
 #[test]
 fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Error>> {
-    const PATH: &str = "examples/ironwood/ironwood.xr";
+    const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
     let preview =
         xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
     let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
@@ -85,6 +85,36 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         Value::RecordList(xrack_runtime::RecordList::new("PackSlot", records)),
     )?;
     generated.set_pack(slots);
+    generated.set_hero_selected(true);
+    live.set("hero-selected", Value::Bool(true))?;
+    let (mounted, _mount) = ironwood_game::launch(false);
+    let entries = mounted.get_commands();
+    let commands = entries
+        .iter()
+        .map(|entry| {
+            xrack_runtime::RecordValue::new(
+                "CardEntry",
+                [
+                    ("slot".into(), Value::Int(entry.slot)),
+                    ("icon".into(), Value::Int(entry.icon)),
+                    ("ready".into(), Value::Bool(entry.ready)),
+                    ("key".into(), Value::String(entry.key.clone())),
+                    ("title".into(), Value::String(entry.title.clone())),
+                    ("cap".into(), Value::String(entry.cap.clone())),
+                    ("badge".into(), Value::String(entry.badge.clone())),
+                    ("note".into(), Value::String(entry.note.clone())),
+                ]
+                .into(),
+            )
+        })
+        .collect();
+    live.set(
+        "commands",
+        Value::RecordList(xrack_runtime::RecordList::new("CardEntry", commands)),
+    )?;
+    generated.set_commands(entries.clone());
+    generated.set_council(true);
+    live.set("council", Value::Bool(true))?;
     let mut a = UiDriver::headless(generated, size);
     let mut b = UiDriver::headless(live.clone(), size);
     for (button, code) in [
@@ -132,20 +162,39 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         (ContactButton::Primary, "use"),
         (ContactButton::Secondary, "drop"),
     ] {
-        gesture(&mut a, button, [99., 145.], [99., 145.])?;
-        gesture(&mut b, button, [99., 145.], [99., 145.])?;
+        gesture(&mut a, button, [801., 589.], [801., 589.])?;
+        gesture(&mut b, button, [801., 589.], [801., 589.])?;
         assert_eq!(a.component().get_last_order(), code);
         assert_eq!(live.get("last-order")?, Value::String(code.into()));
     }
-    for code in [
-        "c", "g", "n", "1", "2", "w", "b", "q", "a", "s", "p", "z", "f", "e", "d", "u", "x", "m",
-        "t",
-    ] {
+    for entry in entries {
+        let p = [
+            951. + 89. * (entry.slot % 4) as f32,
+            583. + 49. * (entry.slot / 4) as f32,
+        ];
+        gesture(&mut a, ContactButton::Primary, p, p)?;
+        gesture(&mut b, ContactButton::Primary, p, p)?;
+        assert_eq!(a.component().get_last_order(), entry.key);
+        assert_eq!(live.get("last-order")?, Value::String(entry.key));
+    }
+    for code in ["c", "n", "1", "2", "z"] {
         a.click(&format!("key-{code}"));
         b.click(&format!("key-{code}"));
         assert_eq!(a.component().get_last_order(), code);
         assert_eq!(live.get("last-order")?, Value::String(code.into()));
     }
+    for code in [
+        "buy-red", "buy-blue", "buy-fang", "buy-lens", "combine", "sell",
+    ] {
+        a.click(code);
+        b.click(code);
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+    }
+    a.click("key-audio");
+    b.click("key-audio");
+    assert!(a.component().get_quiet());
+    assert_eq!(live.get("quiet")?, Value::Bool(true));
     let event = KeyEvent {
         key: "t".into(),
         ..Default::default()
@@ -210,7 +259,12 @@ fn mounted_host_follows_a_right_click_and_stops() -> Result<(), String> {
         .unwrap()
         .x;
     assert!(moved > start);
-    ui.click("key-s");
+    gesture(
+        &mut ui,
+        ContactButton::Primary,
+        [1040., 583.],
+        [1040., 583.],
+    )?;
     ui.advance_frame(std::time::Duration::from_millis(100));
     assert_eq!(
         ui.component()
@@ -234,7 +288,7 @@ fn component_edits_leave_mesh_requests_and_unrelated_entries_unchanged()
             title: "Night"; SceneView3D { Model3D { mesh: @mesh-url("assets/Knight.glb"); } }
         }
     "#;
-    let entry = "examples/ironwood/ironwood.xr";
+    let entry = "examples/ironwood/bundle/ironwood.xr";
     let compile = |text: &str, name: &str| -> Result<_, Box<dyn std::error::Error>> {
         let mut doc = xrack_compiler::parse(text).map_err(|e| format!("{e:?}"))?;
         xrack_compiler::select_component(&mut doc, name)?;
@@ -275,7 +329,9 @@ fn live_resource_cache_rechecks_external_inputs_and_evicts_unused_assets()
     .join(format!("ironwood-inputs-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     for asset in ["tree_single_A.glb", "hexagons_medieval.png", "orders.svg"] {
-        fs::copy(format!("examples/ironwood/assets/{asset}"), dir.join(asset))?;
+        // The cache test edits private copies. Bazel's staged inputs are read-only.
+        let bytes = fs::read(format!("examples/ironwood/bundle/assets/{asset}"))?;
+        fs::write(dir.join(asset), bytes)?;
     }
     let entry = dir.join("test.xr");
     let source = r#"export component Map inherits Window {
@@ -313,5 +369,64 @@ fn live_resource_cache_rechecks_external_inputs_and_evicts_unused_assets()
     xrack_resources::resolve_cached(&blank.module, &entry, &mut cache)?;
     resolve(&mut cache)?;
     assert_eq!((cache.reused_meshes(), cache.reused_images()), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn replay_and_resume_restore_the_same_units_without_overwriting_the_recording()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, time::Duration};
+    let file = std::env::temp_dir().join(format!("ironwood-{}.iw", std::process::id()));
+    let size = Size::new(1280., 720.);
+    let tick = Duration::from_millis(50);
+    let (game, connection) = ironwood_game::play(false, None, Some(614), Some(&file))?;
+    let mut host = UiDriver::headless(game, size);
+    host.click("key-c");
+    gesture(
+        &mut host,
+        ContactButton::Primary,
+        [1218., 583.],
+        [1218., 583.],
+    )?;
+    gesture(
+        &mut host,
+        ContactButton::Secondary,
+        [79., 599.],
+        [79., 599.],
+    )?;
+    for _ in 0..320 {
+        host.advance_frame(tick);
+    }
+    gesture(
+        &mut host,
+        ContactButton::Primary,
+        [1040., 632.],
+        [1040., 632.],
+    )?;
+    for _ in 0..48 {
+        host.advance_frame(tick);
+    }
+    let pack = host.component().get_pack();
+    let units = host.component().get_figures();
+    let frames = host.component().get_world_time();
+    assert!(pack[0].icon >= 0);
+    drop(host);
+    drop(connection);
+    let (resumed, _session) = ironwood_game::resume(false, &file)?;
+    assert_eq!(resumed.get_pack(), pack);
+    assert_eq!(resumed.get_figures(), units);
+    assert_eq!(resumed.get_world_time(), frames);
+    let (game, _playback) = ironwood_game::replay(false, &file)?;
+    let mut replay = UiDriver::headless(game, size);
+    assert!(replay.component().get_spectator());
+    for _ in 0..385 {
+        replay.advance_frame(tick);
+    }
+    assert!(!replay.component().get_playing());
+    assert_eq!(replay.component().get_pack(), pack);
+    assert_eq!(replay.component().get_figures(), units);
+    assert_eq!(replay.component().get_world_time(), frames);
+    drop(replay);
+    fs::remove_file(file)?;
     Ok(())
 }

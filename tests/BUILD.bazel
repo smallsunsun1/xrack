@@ -1,5 +1,5 @@
 load(":ci_suites.bzl", "xrack_test_suites")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_groups", "xr_ui_library", "xr_ui_test")
 
 rust_library(
@@ -731,6 +731,32 @@ xr_ui_groups(
     },
 )
 
+rust_binary(
+    name = "unplanned_probe_codegen",
+    testonly = True,
+    srcs = ["unplanned_probe.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack-compiler:xrack_compiler"],
+)
+
+genrule(
+    name = "unplanned_probe_source",
+    testonly = True,
+    srcs = ["table_workload.xr"],
+    outs = ["unplanned_probe_ui.rs"],
+    cmd = '"$(execpath :unplanned_probe_codegen)" "$<" > "$@"',
+    tools = [":unplanned_probe_codegen"],
+)
+
+rust_library(
+    name = "unplanned_probe_ui",
+    testonly = True,
+    srcs = ["unplanned_probe_ui.rs"],
+    edition = "2024",
+    tags = ["no-clippy"],
+    deps = ["//crates/xrack-runtime:xrack_runtime"],
+)
+
 rust_test(
     name = "ui_scenario_test",
     size = "small",
@@ -744,6 +770,7 @@ rust_test(
     deps = [
         ":table_workload_probes",
         ":table_workload_ui",
+        ":unplanned_probe_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",

@@ -6603,7 +6603,7 @@ Give each placement a unique world-wide ID. Define a prefab with one root part w
 - `count` counts mounted parts. Iterate `part-count` with `part-at(index)` and `handle-at(index)` to include dormant and removed parts. `revision` changes once per committed mutation. `visit` advances on successful start, entry or restore.
 - Signals `exited(entity: WorldEntity)`, `entered(entity: WorldEntity)` and `changed(previous: string, current: string)` observe committed state, in that order. Nested writes are rejected while `busy` is true. Invalid definitions or failed staging keep the old room live. Read `status: WorldStatus` for the cause. The active part budget `capacity` defaults to 256. Incoming and outgoing parts share a pool of up to 2,048 slots during staging.
 
-Use `snapshot() -> WorldSnapshot` and `restore(saved: WorldSnapshot) -> bool` for an in-memory checkpoint. For a file, import `GameWorldCodec` from `xrack/ui/world_save.xr`. Pass `encode(world.snapshot())` to the save system and `decode(tokens)` to `world.restore`. The archive includes runtime placements, local poses, dynamic velocities, values and string payloads. Restore validates the definitions and mounts fresh handles. Bump `world-id` when changing the meaning of saved fields. [World implementation](../crates/xrack/ui/game_world.xr) · [Archive format](../crates/xrack/ui/world_save.xr) · [Playthrough](../examples/beacon-relay/pocket-port.xrtest)
+Use `snapshot() -> WorldSnapshot` and `restore(saved: WorldSnapshot) -> bool` for an in-memory checkpoint. For a file, import `GameWorldCodec` from `xrack/ui/game_world.xr`. Pass `encode(world.snapshot())` to the save system and `decode(tokens)` to `world.restore`. The archive includes runtime placements, local poses, dynamic velocities, values and string payloads. Restore validates the definitions and mounts fresh handles. Bump `world-id` when changing the meaning of saved fields. [World implementation](../crates/xrack/ui/game_world.xr) · [Archive format](../crates/xrack/ui/game_world.xr) · [Playthrough](../examples/beacon-relay/pocket-port.xrtest)
 
 #### GameWorldSpace and editable placements
 
@@ -6877,7 +6877,7 @@ The pool emits `spawned(entity: GameSpawnSlot)` in request order after committin
 
 Use `snapshot() -> GameSpawnSnapshot` to copy the tick, rows, free-slot order and queued releases. Empty rows have an empty kind and zero deadline. Live rows have a zero deadline or a deadline later than the pool tick. When constructing a snapshot manually, supply `queued: []` if no releases are pending and `parents: []` for a flat pool. Each queued slot must be unique and occupied. `restore(state: GameSpawnSnapshot) -> bool` validates before writing, retains overlapping row keys and issues fresh tickets for live slots. It remaps the queued slots to those tickets and fires `restored()` once. Spawn and exit effects stay silent during restore. Save selections by slot and resolve them with `handle-at` afterward.
 
-`GameSpawnSaveCodec` in `xrack/ui/spawn_save.xr` keeps the `spawn-pool-1` and `spawn-pool-2` formats for flat pools without and with queued releases respectively. With parent links, it writes `spawn-pool-3` with a queue count, queued slot indices and a parent table. Malformed queues or parent tables fail validation. Use [Buoy Pool](../examples/beacon-relay/buoy-pool.xr) for sensors and [Drift Yard](../examples/beacon-relay/drift-yard.xr) for rigid bodies and motion snapshots.
+`GameSpawnSaveCodec` in `xrack/ui/spawn_bodies.xr` keeps the `spawn-pool-1` and `spawn-pool-2` formats for flat pools without and with queued releases respectively. With parent links, it writes `spawn-pool-3` with a queue count, queued slot indices and a parent table. Malformed queues or parent tables fail validation. Use [Buoy Pool](../examples/beacon-relay/buoy-pool.xr) for sensors and [Drift Yard](../examples/beacon-relay/drift-yard.xr) for rigid bodies and motion snapshots.
 
 #### Parent and child entities
 
@@ -7060,11 +7060,11 @@ In **Rig Hangar**, open the gate, step once and choose **Save motion**. Unload t
 
 #### Persistent checkpoints for pooled bodies
 
-Import `GameSpawnSaveCodec` and `GameSpawnMotionSection` from `xrack/ui/spawn_save.xr`. Call `encode(key, pool, selected-slot, worlds)` with a scene key, a pool snapshot and the named motion lists captured from its physics worlds. Use `-1` for no selection. The returned `[string]` archive carries a versioned pool section and one motion section per world. It records slot order, free slots, remaining lifetimes, positions, quaternions and both velocities. Each motion row identifies an entity by slot and kind so it can be restored onto a new runtime body.
+Import `GameSpawnSaveCodec` and `GameSpawnMotionSection` from `xrack/ui/spawn_bodies.xr`. Call `encode(key, pool, selected-slot, worlds)` with a scene key, a pool snapshot and the named motion lists captured from its physics worlds. Use `-1` for no selection. The returned `[string]` archive carries a versioned pool section and one motion section per world. It records slot order, free slots, remaining lifetimes, positions, quaternions and both velocities. Each motion row identifies an entity by slot and kind so it can be restored onto a new runtime body.
 
 `decode(key, tokens) -> GameSpawnSave` validates the scene key, version, pool structure, motion roster, numeric ranges and quaternions before the application changes the live world. With a valid archive, load its `pool` into `GameSpawnPool`, synchronize each `GameSpawnBodies` group, then restore the motion list returned by `world(save, id)`. The host controls where the tokens are stored.
 
-Run **Drift Yard** with a save file to continue in a fresh process. **Save** replaces the checkpoint file after writing it successfully, and the next launch loads it before opening the window. VS Code preview keeps its checkpoint in memory. [Save codec](../crates/xrack/ui/spawn_save.xr) · [Drift Yard example](../examples/beacon-relay/drift-yard.xr)
+Run **Drift Yard** with a save file to continue in a fresh process. **Save** replaces the checkpoint file after writing it successfully, and the next launch loads it before opening the window. VS Code preview keeps its checkpoint in memory. [Save codec](../crates/xrack/ui/spawn_bodies.xr) · [Drift Yard example](../examples/beacon-relay/drift-yard.xr)
 
 ```sh
 bazel run --config=vsix //examples/beacon-relay:play_drift_yard -- --save-file ./drift-yard-save.json
@@ -7211,11 +7211,13 @@ You can also click on the left map. The role is bypassed by the marked road, wit
 
 <a name="分区世界存档-chunkworldsavecodec"></a>
 
-#### Division World Archive ChunkWorldSaveCodec
+#### Chunk world saves with ChunkWorldSaveCodec
 
-`xrack/ui/chunk_save.xr` Medium `ChunkWorldSaveCodec` The world's I.D., `CheckpointSpawn::At2D` or `At3D` Player Positions and Divisions `CheckpointSnapshot` Writes the existing game archive format. `decode(world, tokens)` Verify Version and World ID, return the archive that can be validated for application. `GameChunkStream.restore(checkpoints, focus)` Batch verification of partition coordinates and fields before replacing snapshots and returning to the old cancellation and unloading form. Then call `plan(focus)` to start a new load for the archive position. New loading instruments continue to increase, and backfilling of old missions will be rejected.
+Import `ChunkWorldSaveCodec` and `ChunkWorldSave` from `xrack/ui/chunk_stream.xr`. Use `encode(world, spawn, checkpoints)` with an `At2D` or `At3D` spawn. Each checkpoint needs a distinct ID and at most 64 fields. The codec uses the same versioned section format as the Rust `ChunkWorldSave` type.
 
-**Outpost Traverse** The role will be put back when the section at the archived location is loaded and the hatch of the section will be restored. Native window `--save-file PATH` to read and write to JSON archive. Click **Save world** to save, restarting the same command will automatically read. VS Code preview toolbars **Open Game Save…** and **Save Game…** use the same file format. [Archiving Component](../crates/xrack/ui/chunk_save.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/outpost-traverse.xr)
+Check `decode(world, tokens).valid` before using the decoded spawn or checkpoints. The decoder rejects a different world, duplicate sections, invalid coordinates in the spawn or inconsistent section IDs. A failed decode returns no partial checkpoints. Call `GameChunkStream.restore(checkpoints, focus)` to validate chunk coordinates, cancel previous requests and replace resident state. Then call `plan(focus)` to start new loads. Completions bearing stale tickets are rejected.
+
+In [Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr), **Save world** writes a JSON save file when the application was launched with `--save-file PATH`. The next launch restores the player position and hatch state. VS Code preview uses the same format for **Open Game Save…** and **Save Game…**.
 
 ```sh
 bazel run --config=vsix //examples/beacon-relay:play_outpost_traverse -- --save-file outpost.save.json
@@ -7580,14 +7582,14 @@ Run `bazel run //examples/beacon-relay:play_checkpoint_courier`, or open an exam
 
 #### Undo and redo for game states
 
-Import `GameStateHistory` from `xrack/ui/game_history.xr` to keep an in-memory history of typed `CheckpointSnapshot` values. Use `begin(state, label)` for the initial state, then `record(state, label)` for each committed move or simulation step you want to revisit. Snapshots can use `CheckpointSpawn::Unset` when only the fields are needed.
+Import `GameStateHistory` from `xrack/ui/checkpoints.xr` to keep an in-memory history of typed `CheckpointSnapshot` values. Use `begin(state, label)` for the initial state, then `record(state, label)` for each committed move or simulation step you want to revisit. Snapshots can use `CheckpointSpawn::Unset` when only the fields are needed.
 
 - Read `count`, `index`, `label`, `can-undo`, and `can-redo` to build controls. `undo()`, `redo()`, and zero-based `seek(index: int) -> bool` call `apply(state: CheckpointSnapshot) -> bool`. Validate the full snapshot before updating the game in `apply`. Returning false preserves the history cursor.
 - The history copies field models on recording and again on restore. Recording after a rewind replaces the old redo branch. `capacity` limits how many recent states are kept, including the current state, and is applied on the next successful record. A new `begin` starts a fresh history.
 
-In **Rewind Relay**, use the arrow keys to push two crates onto their pads. Undo and redo restore the pilot, both crates, and the move count in both views. Rewind and make a different move to branch the history. Run `bazel run --config=vsix //examples/beacon-relay:play_rewind_relay` or open the example in VS Code. [Rewind Relay example](../examples/beacon-relay/rewind-relay.xr) · [Component source](../crates/xrack/ui/game_history.xr)
+In **Rewind Relay**, use the arrow keys to push two crates onto their pads. Undo and redo restore the pilot, both crates, and the move count in both views. Rewind and make a different move to branch the history. Run `bazel run --config=vsix //examples/beacon-relay:play_rewind_relay` or open the example in VS Code. [Rewind Relay example](../examples/beacon-relay/rewind-relay.xr) · [Component source](../crates/xrack/ui/checkpoints.xr)
 
-`GameSaveHistory` in the same module accepts the versioned `[string]` archives used by `GameSaveCodec`. Call `begin(tokens, label)` and `record(tokens, label)` at settled game states. Implement `apply(tokens: [string]) -> bool` with the same validation and restore logic used for disk saves. It exposes the same cursor and undo/redo behavior. Call `clear()` to drop the current in-memory history.
+`GameSaveHistory` in the same module accepts the versioned `[string]` archives used by `GameSaveCodec`. Call `begin(tokens, label)` and `record(tokens, label)` at settled game states. Implement `apply(tokens: [string]) -> bool` with the same validation and restore logic used for disk saves. The Rust journal stores the original token sequence directly. A rejected restore keeps the previous cursor, and edits during the callback are rejected. Call `clear()` to drop the current in-memory history.
 
 In **Turn Relay**, Undo and Redo restore positions, action points, pending effects and fog knowledge together. Completed moves and skills each form one step. Passing the turn and waiting for the scout to finish forms a single step, and the buttons are disabled during automatic play and in-flight movement. A loaded checkpoint starts a fresh history when the board is ready for player input. [Turn Relay example](../examples/beacon-relay/turn-relay.xr)
 
@@ -7647,19 +7649,21 @@ Import `GameRun` and `RunLoadResult` from `xrack/ui/game_run.xr`. Set `levels` a
 bazel run //examples/beacon-relay:play_crossing_archive -- --save-file ./crossing-archive.json
 ```
 
-#### GameSceneTransion
+#### GameSceneTransition
 
-Import `GameSceneTransition`, `SceneTransitionPhase` and `SceneTransitionResult` from `xrack/ui/scene_transition.xr`. Put `Loader` or level view into the component and suspend the input of the internal control during the switch. The parent component can bind the game clock `running` to `!transition.busy`. The default is driven by frame clock. Replay and test to set `automatic: false` and re-use `advance(seconds)` driver. Use it. `cover-seconds`, `reveal-seconds` and `curtain` Configure masks, `load-timeout` Set to 0 for the seconds to wait for the new level.
+Import `GameSceneTransition`, `SceneTransitionPhase` and `SceneTransitionResult` from `xrack/ui/scene_transition.xr`. Place the loader or level view inside the transition. It blocks child input while `busy` is true. Bind the game clock to `!transition.busy` to pause simulation during the switch.
 
-| Interface | Usage |
+The component uses a frame clock by default. For replay or testing, set `automatic: false` and call `advance(seconds)`. Each call advances one phase at most. A new request captures the current cover and reveal durations and load timeout. Set `load-timeout` to zero to wait indefinitely. Rust drives the same timeline through [the transition module](../crates/xrack-runtime/src/native/transition.rs).
+
+| Interface | Behavior |
 | --- | --- |
-| `request(target) -> int` | Start the transfer and return the paper. returns 0 when the target is empty or has already been transferred. |
-| `covered(target, ticket)` | The mask is activated once it reaches total opacity. Handle this signal to start loading and keep the ticket. |
-| `ready(ticket)`, `fail(ticket)` | Confirms in `Loader.loaded()` that the new instance has been mounted, or that the loading of the `fail` report has failed. Old instruments and processed requests are rejected. |
-| `commit(target, ticket) -> bool` | Following receipt of a valid confirmation of readiness, submit a level switch after the mask. Returns `false` will be handled by failure. |
-| `cancel(ticket)` | Cancels the current request while it is out or awaiting reading. |
-| `settled(target, ticket, result)` | Emitted once on success, failure, timeout or cancellation. Use the result to release temporary loading state. |
-| `finished(target, ticket, result)` | The mask exits and resumes the input and triggers. But here's the focus for the current Loader. |
+| `request(target) -> int` | Returns a positive ticket, or zero for an empty target, an active transition or an exhausted counter. |
+| `covered(target, ticket)` | Fires after the curtain reaches full opacity. The handler may start a load or acknowledge the ticket immediately. |
+| `ready(ticket)`, `fail(ticket)` | Accept the current ticket during loading. Stale or repeated replies return false. |
+| `commit(target, ticket) -> bool` | Installs the new level while the curtain is opaque. Returning false marks the request as failed. |
+| `cancel(ticket)` | Cancels an active cover or load and begins revealing from the current opacity. |
+| `settled(target, ticket, result)` | Fires once on success, failure, timeout or cancellation. |
+| `finished(target, ticket, result)` | Fires after the curtain clears and child input resumes. A handler may request another transition. |
 
 #### Revisitable rooms and world saves
 
@@ -8112,7 +8116,7 @@ Import `RaceGhost2D`, `RaceGhost3D`, their pose records, and `RaceGhostGap` from
 | `seek(time)` | Reads the best run at any elapsed time, using linear position and shortest-path orientation interpolation. After the finish it holds the final pose. Check `has-pose` to show the ghost. |
 | `cancel()` and `clear()` | Cancel the current recording or clear the entire ghost state. Use `clear()` when track geometry or race rules change. |
 
-The fastest completed attempt with matching checkpoints replaces the best run. Its final pose is trimmed to the precise finish time. The recorder keeps up to `max-frames`, default 65,536. Reaching the limit cancels that recording and preserves the previous best. For disk saves, pass `snapshot() -> RaceGhostRecording` to `RaceGhostArchiveCodec.encode(track-key, recording)` from `xrack/ui/race_ghost_archive.xr`. Give each track and rules revision a distinct key. The matching `decode(track-key, tokens)` checks the format and key and returns a typed recording. Call the ghost's `restore(recording)` to check frame order, finite poses, splits and the precise finish before replacing state. A rejected import preserves the current recording and best run. The standard game-save file transports archives as JSON arrays of strings with a 1 MiB cap.
+The fastest completed attempt with matching checkpoints replaces the best run. Its final pose is trimmed to the precise finish time. The recorder keeps up to `max-frames`, default 65,536. Reaching the limit cancels that recording and preserves the previous best. For disk saves, pass `snapshot() -> RaceGhostRecording` to `RaceGhostArchiveCodec.encode(track-key, recording)` from `xrack/ui/race_ghost.xr`. Give each track and rules revision a distinct key. The matching `decode(track-key, tokens)` checks the format, key, frame order, finite poses, gate sequence and exact finish. Then call `restore(recording)` to enforce the local frame limit and, for 2D playback, planar poses. Seeking performs a binary search in the Rust recorder. A cut holds the previous pose until the exact cut time. A rejected import preserves the current recording and best run. The standard game-save file transports archives as JSON arrays of strings with a 1 MiB cap.
 
 Finish once and restart **Switchback Sprint** or **Rover Relay**. The blue ghost follows the best route while you play, and the HUD shows your time difference at each gate. **Best ghost** toggles its drawing. In VS Code, use **Save Game…** and **Open Game Save…** to carry the ghost across previews. The native examples accept an optional `--save-file PATH` after `bazel run //examples/relay-outpost:play_switchback_sprint --` or `bazel run //examples/relay-outpost:play_rover_relay --`. They read the prior ghost on startup and replace the file atomically when you set a new best. [Ghost component](../crates/xrack/ui/race_ghost.xr) · [2D playthrough](../examples/relay-outpost/switchback-sprint.xrtest) · [3D playthrough](../examples/relay-outpost/rover-relay.xrtest)
 

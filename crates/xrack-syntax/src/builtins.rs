@@ -7348,9 +7348,7 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         GeometryFunction::BundleDecode,
         &[
             Parameter::with_type("tokens: [string]", &Type::StringList),
-            Parameter::new(
-                "empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload",
-            ),
+            Parameter::new("empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload"),
         ],
         "Decode and validate a save payload using the supplied record layout.",
     ),

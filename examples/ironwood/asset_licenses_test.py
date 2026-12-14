@@ -36,6 +36,9 @@ class AssetLicensesTest(unittest.TestCase):
                 continue
             if filename in {
                 "ridge.glb",
+                "clash.wav",
+                "fall.wav",
+                "horn.wav",
                 "scree.glb",
                 "hearth.glb",
                 "reliquary.glb",
@@ -50,6 +53,7 @@ class AssetLicensesTest(unittest.TestCase):
                 "fir.glb",
                 "underbrush.glb",
                 "orders.svg",
+                "tactics.svg",
                 "starfall.svg",
                 "chassis.svg",
             }:
@@ -65,10 +69,14 @@ class AssetLicensesTest(unittest.TestCase):
             for path in assets.rglob("*")
             if path.is_file()
         }
-        self.assertEqual(present, {"SOURCES.json", *expected})
+        downloaded = ROOT / "bundle" / "assets"
+        packed = {p.name for p in downloaded.glob("*") if p.is_file()}
+        self.assertFalse(packed & present)
+        self.assertEqual(present | packed, {"SOURCES.json", *expected})
         for name, digest in expected.items():
             with self.subTest(file=name):
-                actual: str = hashlib.sha256((assets / name).read_bytes()).hexdigest()
+                root = downloaded if name in packed else assets
+                actual: str = hashlib.sha256((root / name).read_bytes()).hexdigest()
                 self.assertEqual(
                     actual, digest, f"review source and license for {name}"
                 )

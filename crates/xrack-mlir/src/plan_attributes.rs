@@ -1,6 +1,7 @@
 //! Metadata emitted by the native planning passes. An absent or unfamiliar
 //! update effect must take the normal dependency and layout checks.
-use crate::OperationRef;
+use crate::{OperationKind, OperationRef};
+use xrack_syntax::item_schema::{PropertyEffect, UpdatePlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateEffect {
@@ -22,6 +23,56 @@ impl OperationRef<'_> {
             Some("accessibility") => UpdateEffect::Accessibility,
             _ => UpdateEffect::Unspecified,
         }
+    }
+
+    /// Decode trusted planning metadata once per element, before either
+    /// backend specializes or folds literal bindings. An unknown guard or a
+    /// marker for the wrong declaration cannot grant a layout exemption.
+    pub fn element_update_plan(self, planned: bool) -> UpdatePlan {
+        if !planned || self.kind() != OperationKind::Element {
+            return UpdatePlan::NONE;
+        }
+        let Some(kind) = self.item_kind() else {
+            return UpdatePlan::NONE;
+        };
+        let mut plan = UpdatePlan::NONE;
+        for binding in self.children_of(OperationKind::Bind) {
+            let effect = binding.update_effect();
+            if effect == UpdateEffect::Unspecified {
+                continue;
+            }
+            let Some(id) = binding.property_id() else {
+                continue;
+            };
+            let rule = id.effect(kind);
+            if matches!(
+                (rule, effect, binding.attribute("xr.layout_guard")),
+                (PropertyEffect::Paint, UpdateEffect::Paint, None)
+                    | (
+                        PropertyEffect::Accessibility,
+                        UpdateEffect::Accessibility,
+                        None
+                    )
+                    | (
+                        PropertyEffect::FixedText,
+                        UpdateEffect::Paint,
+                        Some("fixed-text")
+                    )
+                    | (
+                        PropertyEffect::FixedImage,
+                        UpdateEffect::Paint,
+                        Some("fixed-image")
+                    )
+                    | (
+                        PropertyEffect::WindowLayer,
+                        UpdateEffect::Paint,
+                        Some("window-layer")
+                    )
+            ) {
+                plan = plan.with(rule);
+            }
+        }
+        plan
     }
 
     pub fn is_static_subtree(self) -> bool {

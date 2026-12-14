@@ -35,7 +35,29 @@ The scalar table in `bindings/host/types.json` supplies generated Rust, Python, 
 
 `Value::MeshNode3D` keeps names, paths and transforms behind an `Arc` to reduce the size of every `Value`. The frozen Python wrapper shares this allocation with the interpreter. Cloning the handle adds an atomic reference count operation. Cloning a `Box` would copy the node and its strings. A UI-only `Rc` would require a separate owned copy at the Python boundary. The overall `Value` still includes UI-thread models and stays on the UI thread.
 
-Construct a dynamic value with `Value::from(node)`. AOT getters continue to return owned `MeshNode3D` values. Rebuild generated Rust against codegen ABI 122.
+Construct a dynamic value with `Value::from(node)`. AOT getters continue to return owned `MeshNode3D` values. Rebuild generated Rust against codegen ABI 123.
+
+### Update plans and cache ownership
+
+The [item schema](../crates/xrack-syntax/src/item_schema.rs) declares the strongest allowed effect of each intrinsic property. The native MLIR verifier tables are generated from those declarations, including the parent kinds that measure fixed-size children independently of their contents.
+
+| Layer | Responsibility |
+| --- | --- |
+| MLIR | Prove facts about the authored binding and its surroundings. A verified update can carry `xr.update_effect` and a conditional `xr.layout_guard`. |
+| AOT and interpreter | Decode the same one-byte [UpdatePlan](../crates/xrack-mlir/src/plan_attributes.rs) per element during Rust generation or program loading. Folded literals and evaluated values share that plan. |
+| Rust views | Use unconditional declared paint and accessibility rules. Embedded generated components retain their own plans, mounted identities, events and registrations. |
+| Runtime | Track reactive reads. Compare actual changes with [NodeChanges](../crates/xrack-runtime/src/node_changes.rs), including measurement, transform, clipping, input, paint and accessibility. Only permissions shared by both snapshots apply. |
+| Layout | Check the viewport, interaction and observed dependencies. Choose direct reuse, reprojection or layout, then publish the matching scene and geometry as one frame. |
+
+The plan holds permissions for property families. Each changed key must independently match its declaration. A fixed text proof still requires plain text and valid dimensions on both snapshots, and a specialized parent can veto reuse. An image with no size proof can still retain geometry if the runtime establishes matching intrinsic dimensions. The runtime checks actual window layers even after a host overrides the compiled render mode. Missing or unknown metadata takes the runtime checks. A plan never skips publishing a changed value.
+
+Reactive subscriptions and cached values belong to the runtime. The layout cache owns prepared geometry and virtualized content. Neither backend retains a second layout cache. See [frame diagnostics and parity tests](testing.md#frame-preparation-and-layout-regressions).
+
+### Native Rust view boundaries
+
+A [native view](cargo.md#update-a-rust-subtree-independently) has a local builder and a composed scene. Both use runtime `Property` tracking. The local builder reads only the state needed to create its own widgets. Its [template](../crates/xrack/src/ui/application/scope.rs) records insertion paths and timer order for deferred children. The enclosing scene observes each immediate child's output. An edit therefore invalidates the child and the composition of its ancestors while unrelated builders stay cached.
+
+Composition checks the direct child placements of each affected scope and uses copy-on-write along changed paths. It does not rerun clean child builders. The cost still depends on the immediate view count and the width of copied child arrays. 3D projections subscribe to their own authored children before preparing a viewport. Timers stay in declaration order and are filtered out of the published visual tree. Native views preserve embedded component routing and share the same `Node`, `UpdatePlan` and `FrameCache` as the rest of XRack.
 
 A change to an element binding usually crosses three stages. The following entry points keep the order of those stages visible.
 

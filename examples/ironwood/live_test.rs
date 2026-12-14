@@ -20,7 +20,7 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
         )
         .join(format!("ironwood-live-{}", std::process::id()));
         fs::create_dir_all(root.join("assets"))?;
-        for file in fs::read_dir("examples/ironwood/assets")? {
+        for file in fs::read_dir("examples/ironwood/bundle/assets")? {
             let file = file?;
             if file.path().is_file() {
                 fs::write(
@@ -30,7 +30,7 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
             }
         }
         let path = root.join("ironwood.xr");
-        fs::write(&path, fs::read("examples/ironwood/ironwood.xr")?)?;
+        fs::write(&path, fs::read("examples/ironwood/bundle/ironwood.xr")?)?;
         let status = Command::new(std::env::current_exe()?)
             .env(CHILD, "1")
             .env("XRACK_LIVE_FILE", path)
@@ -47,14 +47,21 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
     })?;
     let (game, _session) = ironwood_game::launch(false);
     let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
-    ui.click("key-w");
+    ui.click("key-base");
+    ui.dispatch_focus_key(
+        &xrack_runtime::KeyEvent {
+            key: "w".into(),
+            ..Default::default()
+        },
+        true,
+    );
     assert_eq!(ui.component().get_gold(), 160);
     let generation = ui.component().source_generation();
     let original = fs::read_to_string(&path)?;
-    let original_x = ui.bounds("key-w").x;
+    let original_x = ui.bounds("key-base").x;
     let edit = original.replace(
-        "key-w := OrderKey { x: 993px;",
-        "key-w := OrderKey { x: 990px;",
+        "key-base := CouncilKey { x: 128px;",
+        "key-base := CouncilKey { x: 125px;",
     );
     assert_ne!(original, edit);
     let start = Instant::now();
@@ -70,8 +77,15 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
     assert_eq!(ui.component().get_gold(), 160);
     assert!(!ui.component().get_figures().is_empty());
     ui.advance_frame(Duration::from_millis(50));
-    assert_eq!(ui.bounds("key-w").x, original_x - 3.);
-    ui.click("key-w");
+    assert_eq!(ui.bounds("key-base").x, original_x - 3.);
+    ui.click("key-base");
+    ui.dispatch_focus_key(
+        &xrack_runtime::KeyEvent {
+            key: "w".into(),
+            ..Default::default()
+        },
+        true,
+    );
     assert_eq!(ui.component().get_gold(), 135);
     assert_eq!(ui.component().get_last_order(), "w");
     // Change only an image. Binary resources must not be read as .xr sources.

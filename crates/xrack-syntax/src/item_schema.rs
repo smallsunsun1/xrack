@@ -55,6 +55,82 @@ pub enum PropertyEffect {
     WindowLayer,
 }
 
+impl ItemKind {
+    pub const fn supports_fixed_children(self) -> bool {
+        // These parents measure children with the standard fixed-size rules.
+        // Keep specialized controls on their existing invalidation paths.
+        matches!(
+            self,
+            ItemKind::Window
+                | ItemKind::ApplicationWindow
+                | ItemKind::Rectangle
+                | ItemKind::Pane
+                | ItemKind::ControlFrame
+                | ItemKind::HorizontalLayout
+                | ItemKind::VerticalLayout
+                | ItemKind::HorizontalBox
+                | ItemKind::VerticalBox
+                | ItemKind::GridLayout
+                | ItemKind::FlexboxLayout
+                | ItemKind::FlowLayout
+                | ItemKind::Row
+        )
+    }
+}
+
+/// Permissions to skip work for *declared* property families on one item.
+/// A plan is a compact set of proofs, never a summary of actual changes.
+/// Both snapshots and the current geometry context must still agree.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct UpdatePlan(u8);
+
+impl UpdatePlan {
+    pub const NONE: Self = Self(0);
+
+    /// Native builders know the declaration but cannot prove constant dimensions.
+    pub const NATIVE: Self = Self::NONE
+        .with(PropertyEffect::Paint)
+        .with(PropertyEffect::Accessibility);
+
+    const fn bit(effect: PropertyEffect) -> u8 {
+        match effect {
+            PropertyEffect::Layout => 0,
+            PropertyEffect::Paint => 1,
+            PropertyEffect::Accessibility => 2,
+            PropertyEffect::FixedText => 4,
+            PropertyEffect::FixedImage => 8,
+            PropertyEffect::WindowLayer => 16,
+        }
+    }
+
+    pub const fn with(self, effect: PropertyEffect) -> Self {
+        Self(self.0 | Self::bit(effect))
+    }
+
+    pub const fn permits(self, effect: PropertyEffect) -> bool {
+        self.0 & Self::bit(effect) != 0
+    }
+
+    pub const fn shared(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Encoded in generated Rust. Changes to this representation require an ABI bump.
+    #[doc(hidden)]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    #[doc(hidden)]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+}
+
 /// How a visual binding becomes runtime data. Resolved once at codegen or
 /// interpreter load time, independently of change tracking and evaluation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,6 +1,5 @@
 import { RaceCourse2D, RaceGate2D } from "../../crates/xrack/ui/race_course.xr";
-import { RaceGhost2D, RaceGhostPose2D } from "../../crates/xrack/ui/race_ghost.xr";
-import { RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost_archive.xr";
+import { RaceGhost2D, RaceGhostPose2D, RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost.xr";
 import { RaceDriver2D, RaceDriverWaypoint2D } from "../../crates/xrack/ui/race_driver.xr";
 
 struct SprintKey { action: string, key: string }

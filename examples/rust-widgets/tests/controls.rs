@@ -8,7 +8,11 @@ fn native_children_of_named_slots_keep_their_handlers_and_refresh_the_chart() {
     let mut driver = UiDriver::headless(dashboard(), Size::new(820., 360.));
     assert_eq!(driver.node("hull").text("text"), Some("100%"));
     let previous = driver.node("trend").mounted_item().unwrap().id();
+    let heading = driver.node("heading").clone();
+    let chart = driver.node("trend").clone();
     driver.click("impact");
+    assert!(heading.shares_storage_with(driver.node("heading")));
+    assert!(!chart.shares_storage_with(driver.node("trend")));
     assert_ne!(driver.node("hull").text("text"), Some("100%"));
     assert_eq!(driver.node("trend").mounted_item().unwrap().id(), previous);
     for _ in 0..14 {
@@ -292,4 +296,43 @@ fn render_dashboard() -> Result<(), String> {
         "missing dashboard content ({dark}, {chart})"
     );
     Ok(())
+}
+
+#[test]
+fn mounted_aot_inside_a_view_updates_independently_and_keeps_routes() {
+    let root_reads = Rc::new(Cell::new(0));
+    let calls = root_reads.clone();
+    let mut pages = AdaptiveListDetail::builder()
+        .viewport_width(px(390))
+        .split_at(px(640))
+        .build();
+    pages.invoke_show_detail();
+    let mounted = pages.clone();
+    let region = view(move || {
+        mounted
+            .view()
+            .id("detail-host")
+            .width(px(390))
+            .height(px(460))
+            .detail(Text::new().text("selected"))
+    });
+    let mut ui = UiDriver::headless(
+        app(move || {
+            calls.update(|n| n + 1);
+            Window::new()
+                .width(px(390))
+                .height(px(460))
+                .child(region.clone())
+        }),
+        Size::new(390., 460.),
+    );
+    let before = ui.node("detail-host").clone();
+    ui.click("back-button");
+    assert!(!pages.get_detail_open());
+    ui.update(|_| pages.invoke_show_detail());
+    assert!(pages.get_detail_open());
+    assert_eq!(root_reads.get(), 1);
+    assert_eq!(before.mounted_item(), ui.node("detail-host").mounted_item());
+    ui.click("back-button");
+    assert!(!pages.get_detail_open());
 }

@@ -1026,7 +1026,8 @@ struct Element {
     paint_plan: Option<Arc<[usize]>>,
     static_subtree: Option<StaticCache<Node>>,
     fixed_instance_placement: bool,
-    literal_properties: Option<Box<LiteralProperties>>,
+    update_plan: xrack_runtime::UpdatePlan,
+    literal_properties: Option<Box<xrack_runtime::NodeProperties>>,
     static_hidden: bool,
     bindings: Vec<Binding>,
     read_only_bindings: BTreeSet<&'static str>,
@@ -1098,16 +1099,10 @@ enum Visual {
     },
 }
 
-struct LiteralProperties {
-    values: xrack_runtime::NodeProperties,
-    paint_only: Box<[xrack_syntax::property::PropertyId]>,
-}
-
 struct Binding {
     plan: xrack_syntax::item_schema::BindingPlan,
     id: xrack_syntax::property::PropertyId,
     expression: Expr,
-    paint_only: bool,
     prepared_literal: bool,
     vector_path: Option<LoadedVectorPath>,
 }

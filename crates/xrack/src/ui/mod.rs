@@ -14,10 +14,12 @@ mod application;
 mod component_view;
 mod events;
 mod state;
+mod view;
 
 pub use application::{App, WindowRoot, app};
 pub use component_view::ComponentView;
 pub use state::State;
+pub use view::{View, view};
 pub use xrack_runtime::scene3d::SceneAssets;
 pub use xrack_runtime::{
     Brush, Color, EventResult, FocusHandle, GeometryHandle, Length, Point2D, Point3D,
@@ -55,6 +57,11 @@ pub trait Kind {
     const DELEGATE: bool;
 }
 
+enum Content {
+    Component(component_view::Content),
+    View(View),
+}
+
 /// Erased only at the point where heterogeneous children enter the same list.
 pub struct Element {
     node: Node,
@@ -62,7 +69,7 @@ pub struct Element {
     viewport: bool,
     children: Vec<Self>,
     listeners: Listeners,
-    content: Option<Box<component_view::Content>>,
+    content: Option<Box<Content>>,
 }
 
 /// A typed builder. Property methods are specific to the kind of this widget.

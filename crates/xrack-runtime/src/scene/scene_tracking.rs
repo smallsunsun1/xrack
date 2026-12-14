@@ -135,7 +135,7 @@ impl SceneIndex {
     fn visit(
         &mut self,
         node: &Node,
-        parent: Option<(SceneNodeId, bool)>,
+        parent: Option<(SceneNodeId, ItemKind)>,
         slot: Slot,
         path: &mut Vec<usize>,
         previous: &mut BTreeMap<(Option<SceneNodeId>, Slot), Entry>,
@@ -144,14 +144,14 @@ impl SceneIndex {
         if node.kind == ItemKind::Empty {
             return;
         }
-        let fixed_text_child = parent.is_some_and(|(_, fixed_text)| fixed_text);
+        let parent_kind = parent.map(|(_, kind)| kind);
         let parent = parent.map(|(id, _)| id);
         let ordinal = path.last().copied().unwrap_or_default();
         let id = match previous.remove(&(parent, slot.clone())) {
             Some(old) if same_slot(&old.scene, node) => {
                 changes.moved += usize::from(ordinal != old.ordinal);
                 changes.reused_rows += usize::from(old.pooled && matches!(slot, Slot::Row(..)));
-                compare(&old.scene, node, fixed_text_child, changes);
+                compare(&old.scene, node, parent_kind, changes);
                 old.id
             }
             old => {
@@ -175,7 +175,7 @@ impl SceneIndex {
         }
         let mut occurrences = BTreeMap::new();
         let mut names = BTreeMap::new();
-        let parent = Some((id, node.fixed_text_children()));
+        let parent = Some((id, node.kind));
         for (index, child) in node.materialized_children() {
             let slot = if let Some(mount) = child.loader_mount() {
                 Slot::Mount(mount.key)
@@ -206,8 +206,8 @@ fn same_slot(old: &Node, new: &Node) -> bool {
         && old.loader_mount() == new.loader_mount()
 }
 
-fn compare(old: &Node, new: &Node, fixed_text_child: bool, changes: &mut SceneChanges) {
-    let delta = old.changes_as_child(new, fixed_text_child);
+fn compare(old: &Node, new: &Node, parent_kind: Option<ItemKind>, changes: &mut SceneChanges) {
+    let delta = old.changes_as_child(new, parent_kind);
     changes.measure += usize::from(delta.measure);
     changes.transform += usize::from(delta.transform);
     changes.clip += usize::from(delta.clip);

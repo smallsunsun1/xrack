@@ -1,4 +1,4 @@
-import { GameSpawnHandle, GameSpawnSlot } from "spawn_pool.xr";
+import { GameSpawnHandle, GameSpawnSlot, GameSpawnSnapshot } from "spawn_pool.xr";
 import { RigidBodyMotion3D } from "physics_motion.xr";
 
 export enum SpawnBodyShape { Sphere, Box, Capsule }
@@ -131,5 +131,30 @@ export component GameSpawnBodies inherits Rectangle {
         }
         root.delivering = false;
         count
+    }
+}
+
+export struct GameSpawnMotionSection { id: string, bodies: [GameSpawnBodyMotion] }
+export struct GameSpawnSave {
+    valid: bool, selected-slot: int, pool: GameSpawnSnapshot, worlds: [GameSpawnMotionSection],
+}
+
+export component GameSpawnSaveCodec inherits Object {
+    private property <GameSpawnMotionSection> missing;
+    private property <GameSpawnSave> empty;
+
+    public pure function world(save: GameSpawnSave, id: string) -> GameSpawnMotionSection {
+        Model.at(save.worlds, Model.index-of(save.worlds, "id", id), root.missing)
+    }
+
+    public function encode(key: string, pool: GameSpawnSnapshot, selected-slot: int,
+        worlds: [GameSpawnMotionSection]) -> [string] {
+        Native.encode-spawn(key, GameSpawnSave {
+            valid: true, selected-slot: selected-slot, pool: pool, worlds: worlds,
+        })
+    }
+
+    public function decode(key: string, tokens: [string]) -> GameSpawnSave {
+        Native.decode-spawn(key, tokens, root.empty)
     }
 }

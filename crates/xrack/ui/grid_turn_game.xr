@@ -1,4 +1,4 @@
-import { GameSaveHistory } from "game_history.xr";
+import { GameSaveHistory } from "checkpoints.xr";
 import { GameSaveCodec, GameSaveSection } from "game_save.xr";
 import { GameTurns, TurnBudgetEffect, TurnParticipant, TurnSavedParticipant, TurnSaveState } from "game_turns.xr";
 import { GridBoard3D } from "grid_board3d.xr";

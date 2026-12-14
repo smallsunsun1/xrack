@@ -340,6 +340,15 @@ use_repo(crate, "terminal_crates")
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# Example data is fetched only for targets that use it.
+http_archive(
+    name = "ironwood_assets",
+    urls = ["https://github.com/smallsunsun1/xrack-assets/releases/download/ironwood-v1/ironwood-v1.zip"],
+    sha256 = "568036ced087fc7a787aa40d7ae85e1713538c99bd0132d4124d38ecadc87e5b",
+    build_file_content = 'exports_files(glob(["assets/*.glb", "assets/*.png"]))',
+)
+
 http_archive(
     name = "miniaudio",
     urls = ["https://codeload.github.com/mackron/miniaudio/tar.gz/refs/tags/0.11.26"],

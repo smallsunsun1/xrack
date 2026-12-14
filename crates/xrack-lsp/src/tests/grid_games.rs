@@ -301,27 +301,20 @@ fn grid_contact_memory_completes_the_contact_and_snapshot_types() {
 #[test]
 fn game_save_history_completes_archive_callbacks_and_navigation() {
     let root = workspace_fixture("game-save-history");
-    for (name, source) in [
-        (
-            "game_history.xr",
-            include_str!("../../../xrack/ui/game_history.xr"),
-        ),
-        (
-            "checkpoints.xr",
-            include_str!("../../../xrack/ui/checkpoints.xr"),
-        ),
-    ] {
-        std::fs::write(root.join(name), source).unwrap();
-    }
+    std::fs::write(
+        root.join("checkpoints.xr"),
+        include_str!("../../../xrack/ui/checkpoints.xr"),
+    )
+    .unwrap();
     let uri = workspace_file_uri(&root.join("app.xr"));
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
-            r#"import { GameSaveHis| } from "game_history.xr"; component App inherits Window {}"#,
+            r#"import { GameSaveHis| } from "checkpoints.xr"; component App inherits Window {}"#,
             "GameSaveHistory",
         ),
         (
-            r#"import { GameSaveHistory as Timeline } from "game_history.xr"; component App inherits Window { timeline := Timeline {} property <bool> redo <- timeline.can-re|; }"#,
+            r#"import { GameSaveHistory as Timeline } from "checkpoints.xr"; component App inherits Window { timeline := Timeline {} property <bool> redo <- timeline.can-re|; }"#,
             "can-redo",
         ),
     ] {
@@ -331,7 +324,7 @@ fn game_save_history_completes_archive_callbacks_and_navigation() {
             "{source}: {items:?}"
         );
     }
-    let source = r#"import { GameSaveHistory } from "game_history.xr"; component App inherits Window { timeline := GameSaveHistory {} Button { clicked => { timeline.record("#;
+    let source = r#"import { GameSaveHistory } from "checkpoints.xr"; component App inherits Window { timeline := GameSaveHistory {} Button { clicked => { timeline.record("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     assert_eq!(
         help["signatures"][0]["label"],
@@ -343,31 +336,24 @@ fn game_save_history_completes_archive_callbacks_and_navigation() {
 #[test]
 fn game_state_history_completes_restore_fields_and_seek() {
     let root = workspace_fixture("game-state-history");
-    for (name, source) in [
-        (
-            "game_history.xr",
-            include_str!("../../../xrack/ui/game_history.xr"),
-        ),
-        (
-            "checkpoints.xr",
-            include_str!("../../../xrack/ui/checkpoints.xr"),
-        ),
-    ] {
-        std::fs::write(root.join(name), source).unwrap();
-    }
+    std::fs::write(
+        root.join("checkpoints.xr"),
+        include_str!("../../../xrack/ui/checkpoints.xr"),
+    )
+    .unwrap();
     let uri = workspace_file_uri(&root.join("app.xr"));
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
         (
-            r#"import { GameStateHist| } from "game_history.xr"; component App inherits Window {}"#,
+            r#"import { GameStateHist| } from "checkpoints.xr"; component App inherits Window {}"#,
             "GameStateHistory",
         ),
         (
-            r#"import { GameStateHistory as History } from "game_history.xr"; component App inherits Window { journal := History {} property <bool> ready <- journal.can-re|; }"#,
+            r#"import { GameStateHistory as History } from "checkpoints.xr"; component App inherits Window { journal := History {} property <bool> ready <- journal.can-re|; }"#,
             "can-redo",
         ),
         (
-            r#"import { GameStateHistory as History } from "game_history.xr"; component App inherits Window { History { apply(snapshot) => { let fields = snapshot.fie|; true } } }"#,
+            r#"import { GameStateHistory as History } from "checkpoints.xr"; component App inherits Window { History { apply(snapshot) => { let fields = snapshot.fie|; true } } }"#,
             "fields",
         ),
     ] {
@@ -377,7 +363,7 @@ fn game_state_history_completes_restore_fields_and_seek() {
             "{source}: {items:?}"
         );
     }
-    let source = r#"import { GameStateHistory as History } from "game_history.xr"; component App inherits Window { journal := History {} Button { clicked => { journal.seek("#;
+    let source = r#"import { GameStateHistory as History } from "checkpoints.xr"; component App inherits Window { journal := History {} Button { clicked => { journal.seek("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     assert_eq!(help["signatures"][0]["label"], "seek(index: int) -> bool");
     std::fs::remove_dir_all(root).unwrap();

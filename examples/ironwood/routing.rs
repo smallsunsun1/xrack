@@ -1,6 +1,6 @@
 //! Route around static footprints, then steer past moving neighbours.
 use crate::battle::{Body, Pos};
-use crate::frontier::{LIMIT_X, LIMIT_Z, dry_segment, landing, on_land};
+use crate::frontier::{BANK, LIMIT_X, LIMIT_Z, channel, dry_segment, landing, on_land};
 use std::collections::VecDeque;
 use xrack_runtime::native::navigation;
 use xrack_runtime::world::{Assignment, FormationScalar, grid::Grid};
@@ -63,7 +63,8 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
         return units.iter().map(|u| landing(target, u.radius)).collect();
     }
     let radius = units.iter().map(|u| u.radius).fold(0.0, f64::max);
-    let pitch = (2. * radius + 0.14).max(0.96);
+    // Leave a passable aisle for late arrivals after the leading ranks stop.
+    let pitch = 4. * radius + 0.16;
     let center = landing(target, radius);
     let cols = (n as f64).sqrt().ceil() as i32;
     let rows = (n as i32 + cols - 1) / cols;
@@ -72,7 +73,10 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
         .iter()
         .filter(|b| b.stationary && !units.iter().any(|u| u.id == b.id))
         .collect();
-    'rings: for ring in 0..=8 {
+    // Never send the last rank back across a river bend to fill a
+    // blocked cell. Prefer nearby openings on the destination bank.
+    let side = center.0 - channel(center.1);
+    for ring in 0..=8 {
         for row in -ring..rows + ring {
             for col in -ring..cols + ring {
                 if ring > 0
@@ -87,6 +91,11 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
                     center.0 + (f64::from(col) - f64::from(cols - 1) * 0.5) * pitch,
                     center.1 + (f64::from(row) - f64::from(rows - 1) * 0.5) * pitch,
                 );
+                if side.abs() >= BANK + radius
+                    && (p.0 - channel(p.1)) * side.signum() < BANK + radius
+                {
+                    continue;
+                }
                 if p == p.clamp()
                     && on_land(p, radius)
                     && fixed
@@ -94,11 +103,13 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
                         .all(|b| p.dist(b.pos) >= b.radius + radius + 0.04)
                 {
                     slots.push(p);
-                    if slots.len() == n {
-                        break 'rings;
-                    }
                 }
             }
+        }
+        if slots.len() >= n {
+            slots.sort_by(|a, b| a.dist(center).total_cmp(&b.dist(center)));
+            slots.truncate(n);
+            break;
         }
     }
     if slots.len() != n {
@@ -125,14 +136,41 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
 pub(crate) struct Route {
     goal: Option<Pos>,
     nodes: VecDeque<Pos>,
-    blocked: u8,
+    stalled: u8,
+    best_distance: f64,
+    detour: u8,
 }
 impl Route {
+    pub fn waypoints(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.nodes.iter().copied()
+    }
     pub fn advance(&mut self, body: Body, dest: Pos, speed: f64, bodies: &[Body]) -> Pos {
         let dest = landing(dest, body.radius);
+        let distance = body.pos.dist(dest);
+        let changed = self.goal.is_none_or(|p| p.dist(dest) > 0.7);
+        if changed || distance + speed * 0.5 < self.best_distance {
+            self.best_distance = distance;
+            self.stalled = 0;
+        } else {
+            self.stalled = self.stalled.saturating_add(1);
+        }
+        // Sliding sideways can keep an agent "moving" indefinitely. If it
+        // stops closing distance, plan around the other movers temporarily.
+        let replan = self.stalled >= 12;
+        if replan {
+            self.detour = 16;
+            self.stalled = 0;
+            self.best_distance = distance;
+        } else {
+            self.detour = self.detour.saturating_sub(1);
+        }
         let solid: Vec<_> = bodies
             .iter()
-            .filter(|b| b.stationary && b.id != body.id && b.pos.dist(dest) > b.radius)
+            .filter(|b| {
+                b.id != body.id
+                    && b.pos.dist(dest) > b.radius
+                    && (b.stationary || (self.detour > 0 && b.pos.dist(body.pos) < 3.6))
+            })
             .collect();
         let clear = |p: Pos| {
             dry_segment(body.pos, p, body.radius)
@@ -140,18 +178,19 @@ impl Route {
                     .iter()
                     .all(|b| segment(body.pos, p, b.pos) >= body.radius + b.radius - 0.001)
         };
-        let direct = clear(dest);
-        if direct {
+        while self.nodes.front().is_some_and(|p| p.dist(body.pos) < 0.16) {
+            self.nodes.pop_front();
+        }
+        if clear(dest) {
             self.nodes.clear();
-        } else if self.goal.is_none_or(|p| p.dist(dest) > 0.7)
-            || self.blocked >= 8
-            || self.nodes.front().is_none_or(|&p| !clear(p))
-        {
+            self.goal = Some(dest);
+        } else if changed || replan || self.nodes.front().is_none_or(|&p| !clear(p)) {
             self.nodes = route(body, dest, &solid);
             self.goal = Some(dest);
-            self.blocked = 0;
         }
-        while self.nodes.front().is_some_and(|p| p.dist(body.pos) < 0.16) {
+        // Skip grid corners when the swept footprint fits. Avoid walking
+        // back to the rounded source cell after a new route is computed.
+        while self.nodes.get(1).is_some_and(|&p| clear(p)) {
             self.nodes.pop_front();
         }
         let target = self.nodes.front().copied().unwrap_or(dest);
@@ -168,11 +207,9 @@ impl Route {
                         || p.dist(b.pos) > body.pos.dist(b.pos)
                 })
             {
-                self.blocked = 0;
                 return p;
             }
         }
-        self.blocked = self.blocked.saturating_add(1);
         body.pos
     }
 }

@@ -10,10 +10,14 @@ use crate::{
 #[macro_export]
 macro_rules! native_calls {
     ($emit:ident) => { $emit! {
+        StartTransition "start-transition" transition::start(state:SceneTransition,target:String,cover:f64,reveal:f64,timeout:f64) -> SceneTransition @SceneTransition "Start an idle scene transition with a fresh ticket and frozen durations.";
+        AdvanceTransition "advance-transition" transition::advance(state:SceneTransition,seconds:f64) -> SceneTransition @SceneTransition "Advance one phase and stop at its signal boundary.";
+        SettleTransition "settle-transition" transition::settle(state:SceneTransition,outcome:SceneTransitionResult) -> SceneTransition @SceneTransition "Start revealing at the current opacity.";
         EncodeSpawn "encode-spawn" archive::encode_spawn(key:String,save:GameSpawnSave) -> StringList "Encode logical pool slots and their named motion sections.";
         DecodeSpawn "decode-spawn" archive::decode_spawn(key:String,tokens:StringList) -> GameSpawnSave @GameSpawnSave "Validate the pool key, slot references and motion sections.";
         EncodeChunks "encode-chunks" archive::encode_chunks(world:String,save:ChunkWorldSave) -> StringList "Save the spawn and the ordered chunk checkpoints.";
         DecodeChunks "decode-chunks" archive::decode_chunks(world:String,tokens:StringList) -> ChunkWorldSave @ChunkWorldSave "Validate the world and every chunk before publishing any of them.";
+        History "history" history::control_history(input:HistoryInput) -> HistoryOutput @HistoryOutput using GameHistory "Store a bounded undo branch or stage a detached restore until the host accepts it.";
         Ghost "race-ghost" racing::control_ghost(request:GhostInput) -> GhostOutput @GhostOutput using RaceGhost "Record, compare or seek an independent race ghost.";
         EncodeGhost "encode-ghost" racing::encode_ghost(key:String,recording:RaceGhostRecording) -> StringList "Write a bounded race-ghost archive.";
         DecodeGhost "decode-ghost" racing::decode_ghost(key:String,tokens:StringList) -> RaceGhostArchive @RaceGhostArchive "Validate a complete race recording for the selected course.";

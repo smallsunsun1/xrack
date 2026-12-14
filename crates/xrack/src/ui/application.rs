@@ -1,4 +1,4 @@
-use super::{Element, Window, component_view::Route, events::Listeners};
+use super::{Content, Element, View, Window, component_view::Route, events::Listeners};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -6,7 +6,7 @@ use std::{
 };
 use xrack_runtime::scene3d::{SceneAssets, TextureAsset3D};
 use xrack_runtime::{
-    FocusHandle, ItemKind, ItemMounts, KeyPhase, MountedItemId, Node, PointerHandle,
+    ChangeSignal, FocusHandle, ItemKind, ItemMounts, KeyPhase, MountedItemId, Node, PointerHandle,
     PointerHitTest, Property, TimerConfig, TimerSlot, Value, WindowRegistrations,
     scene3d::PhysicsEventData,
 };
@@ -26,7 +26,8 @@ pub struct App {
     view: Box<dyn Fn() -> Element>,
     scene: Property<Node>,
     assets: SceneAssets,
-    mounts: RefCell<HashMap<Identity, Rc<Mount>>>,
+    assets_changed: ChangeSignal,
+    root: Scope,
     slots: RefCell<HashMap<MountedItemId, Rc<Mount>>>,
     pub(super) routes: RefCell<HashMap<MountedItemId, Route>>,
 }
@@ -52,7 +53,12 @@ pub(super) struct Mount {
     scale_rotate: std::cell::OnceCell<xrack_runtime::ScaleRotateHandle>,
     pub listeners: RefCell<Rc<Listeners>>,
     rows: RefCell<Option<xrack_runtime::VecModel<String>>>,
-    timer: std::cell::OnceCell<TimerSlot>,
+    timer: std::cell::OnceCell<Box<Clock>>,
+}
+
+struct Clock {
+    slot: TimerSlot,
+    finished: ChangeSignal,
     config: Cell<Option<TimerConfig>>,
     completed: Cell<Option<TimerConfig>>,
 }
@@ -101,36 +107,45 @@ impl Mount {
         };
         // A declarative running(true) on a one-shot timer is an initial
         // request. Rebuilding an unrelated part of the window must not restart it.
-        if config != self.completed.get() {
-            self.completed.set(None);
+        let clock = self.timer.get_or_init(|| {
+            Box::new(Clock {
+                slot: if kind == ItemKind::Timer {
+                    TimerSlot::default()
+                } else {
+                    TimerSlot::frame()
+                },
+                finished: ChangeSignal::default(),
+                completed: Cell::default(),
+                config: Cell::default(),
+            })
+        });
+        if config != clock.completed.get() {
+            clock.completed.set(None);
         } else if config.is_some() {
             return;
         }
-        self.config.set(config);
+        clock.config.set(config);
         let Some(config) = config else {
             return;
         };
-        let slot = self.timer.get_or_init(|| {
-            if kind == ItemKind::Timer {
-                TimerSlot::default()
-            } else {
-                TimerSlot::frame()
-            }
-        });
+        // Completion must retire a cached running(true) registration even
+        // when the callback only changes state in a different view.
+        clock.finished.track();
         let weak = Rc::downgrade(self);
-        window.timers.push(slot.register(config, move |tick| {
+        window.timers.push(clock.slot.register(config, move |tick| {
             let Some(owner) = weak.upgrade() else {
                 return false;
             };
             let Some(timer) = owner.timer.get() else {
                 return false;
             };
-            timer.deliver(
+            timer.slot.deliver(
                 &tick,
-                || owner.config.get(),
+                || timer.config.get(),
                 || {
-                    owner.completed.set(Some(config));
-                    owner.config.set(None);
+                    timer.completed.set(Some(config));
+                    timer.config.set(None);
+                    timer.finished.notify();
                     owner.write("running", Value::Bool(false));
                 },
                 || {
@@ -314,13 +329,31 @@ fn slot_path(node: &Node, name: &str, path: &mut Vec<usize>) -> bool {
     false
 }
 
-struct Frame<'a> {
-    assets: &'a SceneAssets,
-    old: HashMap<Identity, Rc<Mount>>,
+mod scope;
+use scope::{Branch, Patch, Scope};
+
+#[derive(Default)]
+struct Mounted {
     mounts: HashMap<Identity, Rc<Mount>>,
-    slots: HashMap<MountedItemId, Rc<Mount>>,
-    routes: HashMap<MountedItemId, Route>,
+    branches: HashMap<Identity, Rc<Branch>>,
+    slots: Vec<MountedItemId>,
+    routes: Vec<(MountedItemId, Route)>,
+}
+
+struct Frame<'a> {
+    app: &'a App,
+    old: Mounted,
+    next: Mounted,
+    path: Vec<usize>,
+    patches: Vec<Patch>,
     window: WindowRegistrations,
+}
+
+fn is_clock(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::GameClock | ItemKind::FrameAnimation | ItemKind::Timer
+    )
 }
 
 impl Frame<'_> {
@@ -339,11 +372,10 @@ impl Frame<'_> {
             } else {
                 index
             };
-            let clock = matches!(
-                child.node.kind,
-                ItemKind::GameClock | ItemKind::FrameAnimation | ItemKind::Timer
-            );
+            let clock = is_clock(child.node.kind);
+            self.path.push(node.children.len());
             let rendered = self.build(child, id, order);
+            self.path.pop();
             if !clock {
                 node.children.push(rendered);
             }
@@ -365,11 +397,23 @@ impl Frame<'_> {
             content,
         } = element;
         if let Some(content) = content {
+            let content = match *content {
+                Content::View(view) => {
+                    self.place_view(view, parent, occurrence);
+                    // This private slot is replaced before the scene is published.
+                    return node;
+                }
+                Content::Component(component) => component,
+            };
             // AOT already owns the item mounts and registrations for this subtree.
             // Preserve them, including the identities used for stale input checks.
             let root = node.mounted_item().map(|m| m.id());
             if let Some(id) = root {
-                self.routes.insert(id, content.route);
+                self.app
+                    .routes
+                    .borrow_mut()
+                    .insert(id, content.route.clone());
+                self.next.routes.push((id, content.route));
             }
             let placements = content
                 .slots
@@ -383,16 +427,22 @@ impl Frame<'_> {
                 // Only mutate the branch containing the slot. Other AOT nodes
                 // may be shared with cached geometry or earlier frames.
                 let Some(target) = path
-                    .into_iter()
-                    .try_fold(&mut node, |target, index| target.child_at_mut(index))
+                    .iter()
+                    .try_fold(&mut node, |target, &index| target.child_at_mut(index))
                 else {
                     continue;
                 };
                 let owner = target.mounted_item().map(|m| m.id()).or(root);
+                let depth = self.path.len();
+                self.path.extend(path);
                 self.append_children(target, owner, children);
+                self.path.truncate(depth);
             }
             return node;
         }
+        // Native views provide no static size proof. Do not promote an embedded
+        // component's plan: its backend owns that subtree and its registrations.
+        node.apply_update_plan(xrack_runtime::UpdatePlan::NATIVE);
         let key = Identity {
             parent,
             kind: node.kind,
@@ -402,6 +452,7 @@ impl Frame<'_> {
         let supplied = node.focus_handle();
         let mount = self
             .old
+            .mounts
             .remove(&key)
             .filter(|m| supplied.as_ref().is_none_or(|handle| handle == &m.focus))
             .unwrap_or_else(|| {
@@ -429,29 +480,20 @@ impl Frame<'_> {
         mount.register(&node, &mut self.window);
         let id = node.mounted_item().map(|m| m.id());
         if let Some(id) = id {
-            self.slots.insert(id, mount.clone());
+            self.app.slots.borrow_mut().insert(id, mount.clone());
+            self.next.slots.push(id);
         }
-        self.mounts.insert(key, mount);
+        self.next.mounts.insert(key, mount);
+        let start = self.patches.len();
+        let timers = self.window.timers.len();
         self.append_children(&mut node, id, children);
         if node.kind == ItemKind::SceneView3D {
-            let environment = |key: &str| self.assets.environments.get(key).cloned();
-            let texture = |key: &str| self.assets.textures.get(key).cloned();
-            for name in ["environment", "skybox-source"] {
-                if let Some(key) = node.text(name) {
-                    let probe = environment(key);
-                    node.set_property(name, Value::SceneEnvironment(probe));
-                }
+            if self.patches.len() == start {
+                self.app.prepare_spatial(&mut node);
+            } else {
+                self.defer_spatial(node, start, timers);
+                return Node::new(ItemKind::Empty, None);
             }
-            if let Some(key) = node.text("skybox-texture") {
-                let sky = texture(key).and_then(TextureAsset3D::into_cubemap);
-                node.set_property("skybox-texture", Value::SceneCubemap(sky));
-            }
-            node.apply_scene_environment_settings(environment, texture);
-            node.prepare_spatial_view(
-                false,
-                |key| self.assets.meshes.get(key).cloned(),
-                (environment, texture),
-            );
         }
         if node.kind == ItemKind::RangeSlider {
             node.add_range_thumbs();
@@ -461,12 +503,35 @@ impl Frame<'_> {
 }
 
 impl App {
+    fn prepare_spatial(&self, node: &mut Node) {
+        self.assets_changed.track();
+        let environment = |key: &str| self.assets.environments.get(key).cloned();
+        let texture = |key: &str| self.assets.textures.get(key).cloned();
+        for name in ["environment", "skybox-source"] {
+            if let Some(key) = node.text(name) {
+                let probe = environment(key);
+                node.set_property(name, Value::SceneEnvironment(probe));
+            }
+        }
+        if let Some(key) = node.text("skybox-texture") {
+            let sky = texture(key).and_then(TextureAsset3D::into_cubemap);
+            node.set_property("skybox-texture", Value::SceneCubemap(sky));
+        }
+        node.apply_scene_environment_settings(environment, texture);
+        node.prepare_spatial_view(
+            false,
+            |key| self.assets.meshes.get(key).cloned(),
+            (environment, texture),
+        );
+    }
+
     pub(super) fn new(view: impl Fn() -> Element + 'static) -> Self {
         Self {
             view: Box::new(view),
             assets: SceneAssets::default(),
+            assets_changed: ChangeSignal::default(),
             scene: Property::default(),
-            mounts: RefCell::default(),
+            root: Scope::default(),
             slots: RefCell::default(),
             routes: RefCell::default(),
         }
@@ -474,7 +539,7 @@ impl App {
     /// Supply named meshes, environments and textures for SceneView3D.
     pub fn with_scene_assets(mut self, assets: SceneAssets) -> Self {
         self.assets = assets;
-        self.scene = Property::default();
+        self.assets_changed.notify();
         self
     }
     pub fn run(self) -> Result<(), String> {
@@ -482,20 +547,8 @@ impl App {
     }
     pub(super) fn current(&self) -> Rc<Node> {
         self.scene.get_shared(|| {
-            let element = (self.view)();
-            let mut frame = Frame {
-                assets: &self.assets,
-                old: self.mounts.take(),
-                mounts: HashMap::new(),
-                slots: HashMap::new(),
-                routes: HashMap::new(),
-                window: WindowRegistrations::default(),
-            };
-            let mut node = frame.build(element, None, 0);
-            node.set_window_registrations(frame.window);
-            self.mounts.replace(frame.mounts);
-            self.slots.replace(frame.slots);
-            self.routes.replace(frame.routes);
+            let (mut node, window) = self.root.render(self, None, &self.view);
+            node.set_window_registrations(window);
             node
         })
     }

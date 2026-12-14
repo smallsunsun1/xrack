@@ -274,7 +274,7 @@ pub(super) fn fields_ok(fields: &[CheckpointField]) -> bool {
         .all(|f| !f.key.is_empty() && seen.insert(&f.key) && value_ok(&f.value))
 }
 
-fn checkpoint_ok(snapshot: &CheckpointSnapshot, required: bool) -> bool {
+pub(super) fn checkpoint_ok(snapshot: &CheckpointSnapshot, required: bool) -> bool {
     let spawn = match snapshot.spawn {
         CheckpointSpawn::Unset => !required,
         CheckpointSpawn::At2D(p) => finite2(p),

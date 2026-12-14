@@ -1,5 +1,6 @@
 use crate::battle::{Battle, Body, Kind::*, Order, Pos};
-use crate::frontier::{HALF_X, HALF_Z, HOME, landing};
+use crate::commands::{Intent, Page};
+use crate::frontier::{HALF_X, HALF_Z, landing};
 use crate::routing::formation;
 use crate::terrain::{projected_z, unproject};
 
@@ -24,7 +25,7 @@ impl Battle {
         self.pan.0 += at.0 - new.0;
         self.pan.1 += at.1 - new.1;
     }
-    fn ground(&self, p: Pos) -> Pos {
+    pub fn ground(&self, p: Pos) -> Pos {
         unproject(self.unproject(p)).clamp()
     }
     pub fn screen(&self, p: Pos) -> Pos {
@@ -44,8 +45,8 @@ impl Battle {
             .iter()
             .filter(|b| {
                 b.kind.friendly()
-                    || self.vision.sees(b.pos)
-                    || b.kind.resource() && self.vision.explored(b.pos)
+                    || self.blue.vision.sees(b.pos)
+                    || b.kind.resource() && self.blue.vision.explored(b.pos)
             })
             .filter_map(|b| {
                 let foot = self.screen(b.pos);
@@ -94,13 +95,15 @@ impl Battle {
         .into();
     }
     fn command(&mut self, p: Pos, queue: bool) {
-        if !self.assault
+        let intent = std::mem::take(&mut self.intent);
+        if intent == Intent::Normal
+            && !self.assault
             && self.hero().is_some_and(|h| self.picked.contains(&h.id))
             && let Some(id) = self
                 .wilds
                 .drops
                 .iter()
-                .filter(|d| (d.known || self.vision.sees(d.pos)) && d.pos.dist(p) < 0.85)
+                .filter(|d| (d.known || self.blue.vision.sees(d.pos)) && d.pos.dist(p) < 0.85)
                 .min_by_key(|d| (d.pos.dist(p) * 100.) as i32)
                 .map(|d| d.id)
         {
@@ -109,12 +112,32 @@ impl Battle {
         }
         let at = self.screen(p);
         let bodies = self.bodies();
-        let target = self.pick(at, &bodies);
+        let target = if matches!(intent, Intent::Move | Intent::Patrol) {
+            None
+        } else {
+            self.pick(at, &bodies)
+        };
+        let follow = target.filter(|b| {
+            intent == Intent::Normal
+                && !self.assault
+                && b.kind.friendly()
+                && b.kind.mobile()
+                && !self.picked.contains(&b.id)
+        });
         let units: Vec<Body> = bodies
             .iter()
-            .filter(|b| self.picked.contains(&b.id) && b.kind.mobile() && b.kind.friendly())
+            .filter(|b| {
+                self.picked.contains(&b.id)
+                    && b.kind.mobile()
+                    && b.kind.friendly()
+                    && (intent != Intent::Work || b.kind == Worker)
+            })
             .copied()
             .collect();
+        if intent == Intent::Work && !target.is_some_and(|b| b.kind.resource() || !b.complete) {
+            self.hint = "请点选树木、矿场或未完工建筑".into();
+            return;
+        }
         if units.is_empty() {
             if let Some(id) = self.picked.iter().copied().find(|id| {
                 self.world
@@ -133,7 +156,7 @@ impl Battle {
         }
         let attack = std::mem::take(&mut self.assault);
         let mut text = if attack { "进攻移动" } else { "移动" };
-        let goals = if target.is_some_and(|b| b.kind.hostile()) {
+        let goals = if follow.is_some() || target.is_some_and(|b| b.kind.hostile()) {
             vec![p; units.len()]
         } else {
             formation(&units, p, &bodies)
@@ -148,6 +171,14 @@ impl Battle {
                 continue;
             };
             let order = match target {
+                _ if intent == Intent::Patrol => {
+                    text = "巡逻";
+                    Order::Patrol(body.pos, goal)
+                }
+                Some(b) if follow.is_some() => {
+                    text = "跟随";
+                    Order::Follow(b.id)
+                }
                 Some(b) if b.kind.hostile() => {
                     text = "集中攻击";
                     Order::Focus(b.id)
@@ -191,7 +222,25 @@ impl Battle {
         };
     }
 
-    fn reset_mode(&mut self) {
+    pub fn pickup_nearest(&mut self) {
+        let Some(hero) = self.hero() else {
+            return;
+        };
+        if let Some(d) = self
+            .wilds
+            .drops
+            .iter()
+            .filter(|d| d.known || self.blue.vision.sees(d.pos))
+            .min_by_key(|d| (d.pos.dist(hero.pos) * 100.) as i32)
+        {
+            self.recover(d.id, false);
+        } else {
+            self.hint = "还未发现战利品  ·  C 查看营地".into();
+        }
+    }
+    pub fn reset_mode(&mut self) {
+        self.intent = Intent::Normal;
+        self.page = Page::Main;
         self.pending = None;
         self.assault = false;
         self.blast = false;
@@ -201,12 +250,16 @@ impl Battle {
             return;
         }
         let code = code.to_ascii_lowercase();
+        let repeat = self
+            .last_group
+            .take()
+            .filter(|(_, tick)| self.tick.saturating_sub(*tick) <= 7);
         match code.as_str() {
-            "r" => {
+            "restart" => {
                 *self = Self::seeded(self.wilds.roll());
                 return;
             }
-            "p" | " " => {
+            " " => {
                 self.paused = !self.paused;
                 return;
             }
@@ -226,50 +279,48 @@ impl Battle {
             return;
         }
         match code.as_str() {
-            "b" | "t" | "f" => {
-                self.reset_mode();
-                let k = match code.as_str() {
-                    "b" => Hall,
-                    "t" => Tower,
-                    _ => Cabin,
-                };
-                if !self.afford(k) {
-                    let (w, g) = k.cost();
-                    self.hint = format!("{}需要 {} 木材、{} 赤金", k.name(), w, g);
-                    return;
-                }
-                self.pending = Some(k);
-                self.hint = format!("放置{}  ·  左键确认，右键或 Esc 取消", k.name());
-            }
-            "a" => {
-                self.reset_mode();
-                self.assault = true;
-                self.hint = "选择进攻目的地，途中自动迎敌".into();
-            }
-            "e" => {
-                self.reset_mode();
-                if self.hero().is_none() || self.cooldowns[0] > 0 || self.mana < 30 || self.paused {
-                    self.hint = "星落暂不可用，请检查法力、冷却和英雄状态".into();
-                } else {
-                    self.blast = true;
-                    self.hint = "星落  ·  左键选择目标区域，右键取消".into();
-                }
-            }
-            "d" => {
-                self.reset_mode();
-                self.cast(Pos::default(), true);
-            }
-            "f1" | "h" => {
-                self.reset_mode();
-                if let Some(hero) = self.hero() {
+            "f1" | "f2" => {
+                let i = usize::from(code == "f2");
+                let kind = crate::heroes::ROLES[i];
+                if let Some(hero) = self.bodies().into_iter().find(|v| v.kind == kind) {
+                    let locate = self.picked.as_slice() == [hero.id];
                     self.picked = vec![hero.id];
-                    self.center(hero.pos);
-                    self.hint = "守望者  ·  E 星落  ·  D 春潮".into();
+                    self.focus_group(kind);
+                    if locate {
+                        self.center(hero.pos);
+                    }
+                    self.hint = format!("{} · K 学习技能，连按两次定位", kind.name());
+                } else {
+                    self.hint = if self.blue.heroes[i].revival > 0 {
+                        format!("{}正在复苏", kind.name())
+                    } else {
+                        if self.oracle_waiting() {
+                            "霜语者正在训练".into()
+                        } else {
+                            "先选兵营研究符文学，再按 L 招募霜语者".into()
+                        }
+                    };
                 }
             }
-            "u" => self.research(),
-            "x" => self.cancel_training(),
+            "subgroup" if a.0 >= 0. && a.0.fract() == 0. => {
+                if let Some(&kind) = self.subgroups().get(a.0 as usize) {
+                    self.focus_group(kind);
+                }
+            }
+            "tab" => {
+                let groups = self.subgroups();
+                if let Some(i) = groups.iter().position(|&kind| Some(kind) == self.focused()) {
+                    let kind = groups[(i + 1) % groups.len()];
+                    self.focus_group(kind);
+                    self.hint = format!("当前分组 · {}  ·  Tab 切换", kind.name());
+                }
+            }
+            "buy-red" | "buy-blue" | "buy-lens" | "buy-fang" | "combine" | "sell" => {
+                self.trade(&code)
+            }
             "escape" => {
+                self.training.open = false;
+                self.training.selling = false;
                 self.reset_mode();
                 self.hint = "已取消".into();
             }
@@ -279,14 +330,15 @@ impl Battle {
                     self.cast(target, false);
                 } else if let Some(k) = self.pending {
                     self.build(k, target);
-                } else if self.assault {
+                } else if self.assault || self.intent != Intent::Normal {
                     self.command(target, code == "extend");
                 } else {
                     self.select(a, p, code == "extend");
+                    self.refresh_selection();
                 }
             }
             "order" | "append" | "map-order" | "map-append" => {
-                if self.pending.is_some() || self.blast {
+                if self.pending.is_some() || self.blast || self.page != Page::Main {
                     self.reset_mode();
                     self.hint = "已取消".into();
                     return;
@@ -305,17 +357,18 @@ impl Battle {
                     .into_iter()
                     .filter(|b| {
                         if code == "1" {
-                            matches!(b.kind, Guard | Mystic | Champion)
+                            matches!(b.kind, Guard | Mystic | Champion | Oracle | Breaker)
                         } else {
                             b.kind == Worker
                         }
                     })
                     .map(|b| b.id)
                     .collect();
+                self.refresh_selection();
                 self.hint = if code == "1" {
                     "全军待命  ·  按 A 后点击目的地，沿途迎敌"
                 } else {
-                    "工匠待命  ·  右键金矿或树林采集，B / F / T 建造"
+                    "工匠待命  ·  右键采集，B 打开建造目录"
                 }
                 .into();
             }
@@ -328,40 +381,51 @@ impl Battle {
                     self.hint = format!("已保存第 {} 队  ·  {} 个单位", idx + 3, self.picked.len());
                 } else {
                     self.picked.clone_from(&self.groups[idx]);
+                    self.refresh_selection();
+                    if repeat.is_some_and(|(slot, _)| slot == idx) && !self.picked.is_empty() {
+                        let mut center = Pos::default();
+                        let mut count = 0.;
+                        for id in &self.picked {
+                            if let Some(node) = self.world.get(*id) {
+                                let p = node.local().origin();
+                                center.0 += p.x;
+                                center.1 += p.z;
+                                count += 1.;
+                            }
+                        }
+                        if count > 0. {
+                            self.center(Pos(center.0 / count, center.1 / count));
+                        }
+                    }
+                    self.last_group = Some((idx, self.tick));
                     self.hint = format!("第 {} 队  ·  {} 个单位", idx + 3, self.picked.len());
                 }
             }
-            "s" => {
-                self.reset_mode();
+            "backspace" => {
+                let mut undone = 0;
                 for id in self.picked.clone() {
-                    if let Some(u) = self.edit(id).filter(|u| u.kind.mobile()) {
-                        u.command(Order::Halt);
+                    if self
+                        .edit(id)
+                        .is_some_and(|unit| unit.orders.pop_back().is_some())
+                    {
+                        undone += 1;
                     }
                 }
-                self.hint = "原地待命  ·  已清空指令队列并停止自动攻击".into();
+                self.hint = if undone == 0 {
+                    "没有待执行的指令".into()
+                } else {
+                    format!("已撤回 {} 人的最后一条排队指令", undone)
+                };
             }
-            "w" => self.train(Worker),
-            "q" => self.train(Guard),
-            "m" => self.train(Mystic),
-            "use" | "drop" if (0.0..6.0).contains(&a.0) && a.0.fract() == 0. => {
+            "use" | "drop"
+                if self.focused().is_some_and(|k| k.hero_index().is_some())
+                    && (0.0..6.0).contains(&a.0)
+                    && a.0.fract() == 0. =>
+            {
                 self.use_slot(a.0 as usize, code == "drop")
             }
-            "take" => self.recover(a.0 as u32, false),
-            "g" => {
-                let Some(hero) = self.hero() else {
-                    return;
-                };
-                if let Some(d) = self
-                    .wilds
-                    .drops
-                    .iter()
-                    .filter(|d| d.known || self.vision.sees(d.pos))
-                    .min_by_key(|d| (d.pos.dist(hero.pos) * 100.) as i32)
-                {
-                    self.recover(d.id, false);
-                } else {
-                    self.hint = "还未发现战利品  ·  C 查看营地".into();
-                }
+            "take" if self.focused().is_some_and(|k| k.hero_index().is_some()) => {
+                self.recover(a.0 as u32, false)
             }
             "c" => {
                 for _ in 0..self.wilds.camps.len() {
@@ -381,7 +445,13 @@ impl Battle {
                 }
             }
             "map" => self.center(p),
-            "home" => self.center(HOME),
+            "home" => {
+                if let Some(keep) = self.bodies().into_iter().find(|b| b.kind == Keep) {
+                    self.picked = vec![keep.id];
+                    self.refresh_selection();
+                    self.center(keep.pos);
+                }
+            }
             "n" => {
                 for _ in 0..self.sites.len() {
                     let site = self.sites[self.next_site];
@@ -431,7 +501,7 @@ impl Battle {
                     }
                 }
             }
-            _ => {}
+            _ => self.invoke(&code),
         }
         let dx = HALF_X - 640. / (SCALE * self.zoom);
         let top = -HALF_Z + (360. - 49.) / (DEPTH * self.zoom);
@@ -468,5 +538,112 @@ mod camera_tests {
         assert!(game.unproject(Pos(1280., 544.)).dist(Pos(HALF_X, HALF_Z)) < 1e-8);
         game.input("map", Pos::default(), Pos(-30., -18.));
         assert!(game.unproject(Pos(0., 49.)).dist(Pos(-HALF_X, -HALF_Z)) < 1e-8);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    fn issue(game: &mut Battle, key: &str, p: Pos) {
+        game.input(key, Pos::default(), p);
+    }
+
+    #[test]
+    fn focus_climbs_towards_a_scouted_camp_and_waits_for_personal_sight() {
+        let mut b = Battle::seeded(1);
+        let hero = b.hero().unwrap();
+        let target = b
+            .bodies()
+            .into_iter()
+            .find(|u| {
+                u.kind.neutral() && b.blue.vision.sees(u.pos) && !b.blue.vision.line(hero.pos, u.pos, false)
+            })
+            .unwrap();
+        issue(&mut b, "c", Pos::default());
+        let p = b.screen(target.pos);
+        issue(&mut b, "order", p);
+        assert_eq!(b.edit(hero.id).unwrap().order, Order::Focus(target.id));
+        b.step();
+        assert_ne!(b.hero().unwrap().pos, hero.pos);
+        assert_eq!(b.edit(target.id).unwrap().hp, target.kind.max_hp());
+        for _ in 0..170 {
+            b.step();
+        }
+        assert!(b.hero().unwrap().pos.dist(hero.pos) > 5.);
+        assert!(
+            b.edit(target.id)
+                .is_none_or(|u| u.hp < target.kind.max_hp())
+        );
+    }
+
+    #[test]
+    fn full_queues_report_individual_rejections_and_preserve_the_oldest_order() {
+        let mut b = Battle::seeded(1);
+        let hero = b.hero().unwrap().id;
+        issue(&mut b, "map-order", Pos(-5., 0.));
+        for i in 0..16 {
+            issue(&mut b, "map-append", Pos(-5. + 0.1 * i as f64, 0.));
+        }
+        let before = b.edit(hero).unwrap().orders.clone();
+        issue(&mut b, "map-append", Pos(0., 0.));
+        assert!(b.hint.contains("未追加"));
+        assert_eq!(b.edit(hero).unwrap().orders, before);
+        issue(&mut b, "1", Pos::default());
+        issue(&mut b, "map-append", Pos(4., 0.));
+        assert!(b.hint.contains("3 人追加") && b.hint.contains("1 人队列已满"));
+        assert_eq!(b.edit(hero).unwrap().orders, before);
+        issue(&mut b, "backspace", Pos::default());
+        assert_eq!(b.edit(hero).unwrap().orders.len(), 15);
+        assert_eq!(b.edit(hero).unwrap().orders.front(), before.front());
+    }
+
+    #[test]
+    fn repeated_group_recall_centers_only_on_the_second_press() {
+        let mut b = Battle::seeded(11);
+        issue(&mut b, "save4", Pos::default());
+        issue(&mut b, "map", Pos(10., 0.));
+        let before = b.pan;
+        issue(&mut b, "4", Pos::default());
+        assert_eq!(b.pan, before);
+        issue(&mut b, "4", Pos::default());
+        assert!(b.screen(b.hero().unwrap().pos).dist(CENTER) < 0.01);
+    }
+
+    #[test]
+    fn formations_cross_the_bridge_without_changing_banks_or_losing_orders() {
+        for n in [12, 18, 24] {
+            let mut b = Battle::seeded(77);
+            b.picked.clear();
+            for body in b.bodies().into_iter().filter(|v| v.kind.mobile()) {
+                b.world.despawn(body.id);
+            }
+            for i in 0..n {
+                let id = b.spawn(Guard, Pos(-7. + f64::from(i / 4), -1.5 + f64::from(i % 4)));
+                b.picked.push(id);
+            }
+            issue(&mut b, "map-order", Pos(5., 0.));
+            for _ in 0..200 {
+                b.step();
+                let units: Vec<_> = b
+                    .bodies()
+                    .into_iter()
+                    .filter(|u| b.picked.contains(&u.id))
+                    .collect();
+                for (i, u) in units.iter().enumerate() {
+                    assert!(crate::frontier::on_land(u.pos, u.radius));
+                    assert!(
+                        units[..i]
+                            .iter()
+                            .all(|other| other.pos.dist(u.pos) + 1e-6 >= other.radius + u.radius)
+                    );
+                }
+            }
+            assert_eq!(b.picked.len(), n as usize);
+            for body in b.bodies().into_iter().filter(|u| b.picked.contains(&u.id)) {
+                assert!(body.pos.0 > 1.5, "{}: {:?}", n, body.pos);
+                assert_eq!(b.world.get(body.id).unwrap().component().order, Order::Idle);
+            }
+        }
     }
 }

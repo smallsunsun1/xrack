@@ -20,6 +20,10 @@
 
 ### Ironwood 新美术
 
+- `tactics.svg` 是为四列三行指令卡绘制的原创矢量图标，包含移动、坚守、巡逻、学习、集结、重装和英雄技能等命令。霜语者使用本示例现有的法师骨骼，重装单位使用自制岩灵模型，阵营和状态通过着色区分。
+
+- `clash.wav`、`fall.wav` 和 `horn.wav` 是原创的短音效，使用正弦波、包络和带种子的噪声合成，均为 32 kHz 单声道 PCM，没有引入第三方采样。
+
 - 七处坡地的高度来自 `terrain.rs`，地表、林下植被、桥头小径和 `scree.glb` 的碎石层按同一组参数生成。`hearth.glb` 是篝火与营旗，`reliquary.glb` 是掉落宝箱，`warden.glb` 是由六个独立部位组成的岩灵，包含待机、跑动和攻击动画。`relics.svg` 包含六件装备和两种药剂的矢量图标。这批素材均为本示例原创，与 KayKit 的 CC0 资源分开登记。
 
 - `crossings.glb` 包含河面、浪纹、河岸、芦苇和三座木桥。`beacon.glb`、`spring.glb`、`outpost.glb` 和 `caravan.glb` 分别是烽台、泉水、前哨和商队。均为本示例原创的程序化几何体，来源与文件哈希见 [SOURCES.json](assets/SOURCES.json)。

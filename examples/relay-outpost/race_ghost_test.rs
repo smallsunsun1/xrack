@@ -212,11 +212,19 @@ fn archive_roundtrip_preserves_the_exact_finish_and_rejects_damage_before_replac
             accepted,
         )
     };
-    expect(&mut restored, &tokens, true)?;
+    let record = xrack_runtime::world::RaceGhostRecording::decode("test-course/1", &tokens)
+        .ok_or("the native ghost decoder rejected the recording")?;
+    let repacked = record.encode("test-course/1");
+    assert_eq!(repacked, tokens);
+    let mut direct = xrack_runtime::native::racing::RaceGhost::default();
+    assert!(direct.restore(record, 65536, true));
+    expect(&mut restored, &repacked, true)?;
     assert_eq!(restored.aot.get_best_time(), finish);
     for time in [0.123_456_789_123_456_78, 1.5, 2.0, finish, 12.0] {
         source.seek(time, true)?;
         restored.seek(time, true)?;
+        assert!(direct.seek(time));
+        assert_eq!(direct.status().pose.position.x, source.aot.get_flat_x());
         assert_eq!(restored.aot.get_flat_x(), source.aot.get_flat_x());
         assert!((restored.aot.get_angle() - source.aot.get_angle()).abs() < 1e-10);
     }

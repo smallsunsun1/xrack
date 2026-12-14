@@ -1,7 +1,6 @@
 import { RaceCourse3D, RaceGate3D } from "../../crates/xrack/ui/race_course.xr";
-import { RaceGhost3D, RaceGhostPose3D } from "../../crates/xrack/ui/race_ghost.xr";
+import { RaceGhost3D, RaceGhostPose3D, RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost.xr";
 import { RaycastVehicle3D, VehicleStep3D, VehicleWheel3D, VehicleWheelContact3D } from "../../crates/xrack/ui/vehicle3d.xr";
-import { RaceGhostArchiveCodec } from "../../crates/xrack/ui/race_ghost_archive.xr";
 import { RaceDriver3D, RaceDriverWaypoint3D } from "../../crates/xrack/ui/race_driver.xr";
 
 struct RoverShape { shape: string, position: point3d, size: vector3d }

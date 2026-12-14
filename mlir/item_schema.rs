@@ -119,8 +119,9 @@ fn main() -> io::Result<()> {
     for (kind, start, count, first, len) in &spans {
         writeln!(
             out,
-            "  {{{:?}, {start}, {count}, {first}, {len}}},",
-            kind.name()
+            "  {{{:?}, {start}, {count}, {first}, {len}, {}}},",
+            kind.name(),
+            kind.supports_fixed_children()
         )?;
     }
     writeln!(

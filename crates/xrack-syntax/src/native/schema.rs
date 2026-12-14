@@ -3,6 +3,41 @@
 #[macro_export]
 macro_rules! native_schema {
     ($record:ident, $variants:ident, $payload:ident) => {
+        $variants!(SceneTransitionPhase { Idle, Covering, Loading, Revealing });
+        $variants!(SceneTransitionResult { Shown, Failed, TimedOut, Cancelled });
+        $record!(SceneTransition {
+            phase: SceneTransitionPhase => "phase",
+            target: String => "target",
+            ticket: i64 => "ticket",
+            opacity: f64 => "opacity",
+            cover: f64 => "cover",
+            reveal: f64 => "reveal",
+            timeout: f64 => "timeout",
+            elapsed: f64 => "elapsed",
+            reveal_from: f64 => "reveal-from",
+            outcome: SceneTransitionResult => "outcome",
+        });
+        $variants!(HistoryOp { BeginState, RecordState, BeginSave, RecordSave, Seek, Complete, Clear });
+        $record!(HistoryInput {
+            op: HistoryOp => "op",
+            state: CheckpointSnapshot => "state",
+            tokens: [String] => "tokens",
+            label: String => "label",
+            capacity: i64 => "capacity",
+            index: i64 => "index",
+            applied: bool => "applied",
+        });
+        $record!(HistoryStatus {
+            count: i64 => "count",
+            index: i64 => "index",
+            label: String => "label",
+        });
+        $record!(HistoryOutput {
+            ok: bool => "ok",
+            status: HistoryStatus => "status",
+            state: CheckpointSnapshot => "state",
+            tokens: [String] => "tokens",
+        });
         $record!(ChunkWorldSave {
             valid: bool => "valid",
             spawn: CheckpointSpawn => "spawn",

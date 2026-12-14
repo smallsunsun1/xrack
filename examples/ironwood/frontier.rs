@@ -1,5 +1,5 @@
 //! World-space rules shared by navigation, fog, camera and economy.
-use crate::battle::{Battle, Body, Kind, Pos};
+use crate::battle::{Battle, Body, Pos};
 
 pub(crate) const HALF_X: f64 = 30.;
 pub(crate) const HALF_Z: f64 = 18.;
@@ -140,21 +140,26 @@ impl Site {
 
 impl Battle {
     pub fn explore(&mut self, bodies: &[Body]) {
-        self.vision.update(bodies, &self.sites, self.wilds.sight());
+        self.blue.vision.update(
+            bodies,
+            &self.sites,
+            self.blue.heroes.each_ref().map(|h| h.sight()),
+            self.night(),
+        );
         // Ground items are static until this hero retrieves them. A
         // remembered chest is a valid destination even outside live sight.
         for d in &mut self.wilds.drops {
-            d.known |= self.vision.sees(d.pos);
+            d.known |= self.blue.vision.sees(d.pos);
         }
         for camp in &mut self.wilds.camps {
-            if self.vision.sees(camp.pos) {
+            if self.blue.vision.sees(camp.pos) {
                 camp.known = true;
                 camp.seen_cleared = camp.alive == 0;
             }
         }
         for i in 0..self.sites.len() {
             let site = &mut self.sites[i];
-            if !site.known && self.vision.sees(site.pos) {
+            if !site.known && self.blue.vision.sees(site.pos) {
                 site.known = true;
                 self.hint = format!(
                     "发现{}  ·  清敌后驻留 2 秒  ·  {}",
@@ -180,11 +185,16 @@ impl Battle {
                 }
                 self.hint = format!("已控制{}  ·  {}", site.name, site.benefit());
                 if site.place == Place::Caravan {
-                    self.gold += 120;
-                    self.stock += 80;
+                    self.blue.gold += 120;
+                    self.blue.stock += 80;
                 }
                 if site.place == Place::Beacon {
-                    self.vision.update(bodies, &self.sites, self.wilds.sight());
+                    self.blue.vision.update(
+                        bodies,
+                        &self.sites,
+                        self.blue.heroes.each_ref().map(|h| h.sight()),
+                        self.night(),
+                    );
                 }
             }
         }
@@ -203,8 +213,8 @@ impl Battle {
             {
                 if let Some(u) = self.edit(b.id) {
                     u.hp = (u.hp + 12).min(b.kind.max_hp());
-                    if b.kind == Kind::Champion {
-                        self.mana = (self.mana + 8).min(100);
+                    if let Some(i) = b.kind.hero_index() {
+                        self.blue.heroes[i].mana = (self.blue.heroes[i].mana + 8).min(100);
                     }
                 }
             }
@@ -215,17 +225,18 @@ impl Battle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::battle::Kind;
     use crate::battle::Order;
 
     #[test]
     fn a_scout_claims_the_beacon_and_leaves_a_watch_on_the_bridge() {
         let mut b = Battle::new();
-        let area = b.vision.percent;
+        let area = b.blue.vision.percent;
         let point = b.sites[0].pos;
         let bridge = Pos(2., -10.);
-        assert!(!b.sites[0].known && !b.vision.sees(bridge));
+        assert!(!b.sites[0].known && !b.blue.vision.sees(bridge));
         b.input("n", Pos::default(), Pos::default());
-        assert!(!b.vision.sees(point));
+        assert!(!b.blue.vision.sees(point));
         b.input("map-order", Pos::default(), point);
         for _ in 0..200 {
             b.step();
@@ -236,7 +247,7 @@ mod tests {
             b.step();
         }
         assert!(b.hero().unwrap().pos.dist(HOME) < 3.);
-        assert!(b.vision.percent > area && b.vision.sees(bridge));
+        assert!(b.blue.vision.percent > area && b.blue.vision.sees(bridge));
     }
 
     #[test]
@@ -279,8 +290,8 @@ mod tests {
     fn contested_caravan_needs_a_continuous_hold_and_pays_only_once() {
         let mut b = Battle::new();
         let mut hero = b.hero().unwrap();
-        let gold = b.gold;
-        let wood = b.stock;
+        let gold = b.blue.gold;
+        let wood = b.blue.stock;
         hero.pos = b.sites[3].pos;
         let guard = Body {
             kind: Kind::Raider,
@@ -295,26 +306,26 @@ mod tests {
         for _ in 0..39 {
             b.explore(&[hero]);
         }
-        assert_eq!((b.gold, b.stock), (gold, wood));
+        assert_eq!((b.blue.gold, b.blue.stock), (gold, wood));
         for _ in 0..80 {
             b.explore(&[hero]);
         }
-        assert_eq!((b.gold, b.stock), (gold + 120, wood + 80));
+        assert_eq!((b.blue.gold, b.blue.stock), (gold + 120, wood + 80));
     }
 
     #[test]
     fn field_services_are_local_and_the_outpost_replaces_a_long_return_trip() {
         let mut b = Battle::new();
         let mut hero = b.hero().unwrap();
-        b.mana = 40;
+        b.blue.heroes[0].mana = 40;
         b.edit(hero.id).unwrap().hp = 40;
         b.sites[1].held = Site::CAPTURE;
         b.tick = 20;
         b.explore(&[hero]);
-        assert_eq!(b.mana, 40);
+        assert_eq!(b.blue.heroes[0].mana, 40);
         hero.pos = b.sites[1].pos;
         b.explore(&[hero]);
-        assert_eq!((b.mana, b.edit(hero.id).unwrap().hp), (48, 52));
+        assert_eq!((b.blue.heroes[0].mana, b.edit(hero.id).unwrap().hp), (48, 52));
 
         let mut worker = b
             .bodies()
@@ -335,12 +346,12 @@ mod tests {
         unit.command(Order::Harvest(mine.id));
         unit.cargo = 20;
         unit.gold_cargo = true;
-        let gold = b.gold;
+        let gold = b.blue.gold;
         b.world
             .get_mut(worker.id)
             .unwrap()
             .set_local(Some(worker.pos.transform()));
         b.step();
-        assert_eq!(b.gold, gold + 20);
+        assert_eq!(b.blue.gold, gold + 20);
     }
 }

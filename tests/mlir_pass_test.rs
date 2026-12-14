@@ -665,6 +665,10 @@ fn fixed_image_source_plan_requires_a_stable_box_and_a_plain_image() {
             member(image, "xr.bind", "source").attribute("xr.update_effect"),
             expected
         );
+        assert_eq!(
+            member(image, "xr.bind", "source").attribute("xr.layout_guard"),
+            expected.map(|_| "fixed-image")
+        );
     }
 }
 
@@ -800,6 +804,14 @@ fn window_layers_are_planned_only_when_the_stacking_band_is_known() {
         Some(vec![])
     );
     assert_eq!(view_effect("StableLayer", "render-mode"), Some("paint"));
+    let stable = root("StableLayer")
+        .children()
+        .find(|op| op.item_kind() == Some(ItemKind::SceneView3D))
+        .unwrap();
+    assert_eq!(
+        member(stable, "xr.bind", "render-mode").attribute("xr.layout_guard"),
+        Some("window-layer")
+    );
     assert_eq!(view_effect("StableLayer", "render-format"), Some("paint"));
     assert_eq!(
         view_effect("StableLayer", "render-overrides"),
@@ -1002,6 +1014,15 @@ fn fixed_text_update_plan_requires_two_stable_absolute_dimensions() {
     }
     let text_effect = |element| member(element, "xr.bind", "text").attribute("xr.update_effect");
     assert_eq!(text_effect(element(root, "fixed")), Some("paint"));
+    let fixed = element(root, "fixed");
+    assert_eq!(
+        member(fixed, "xr.bind", "text").attribute("xr.layout_guard"),
+        Some("fixed-text")
+    );
+    assert_ne!(
+        fixed.element_update_plan(true),
+        fixed.element_update_plan(false)
+    );
     assert_eq!(
         text_effect(element(element(root, "grid"), "label")),
         Some("paint")
@@ -1753,6 +1774,56 @@ fn both_backends_can_consume_typed_update_effects_from_the_native_plan() {
         assert_eq!(actual, expected);
         assert_eq!(actual.can_reuse_layout(), reusable);
     }
+}
+
+#[test]
+fn serialized_or_unknown_layout_guards_cannot_grant_reuse() {
+    let module = raw(
+        r#"export component App inherits Window {
+            in-out property <string> message: "old";
+            Text { text <- root.message; width: 72px; height: 24px; }
+        }"#,
+        "guard.xr",
+    )
+    .optimize()
+    .unwrap();
+    fn plan(module: &Module, trusted: bool) -> u8 {
+        module
+            .operations()
+            .find(|op| op.kind() == mlir::OperationKind::Component)
+            .unwrap()
+            .children_of(mlir::OperationKind::Element)
+            .next()
+            .unwrap()
+            .children_of(mlir::OperationKind::Element)
+            .next()
+            .unwrap()
+            .element_update_plan(trusted)
+            .bits()
+    }
+    let no_plan = plan(&module, false);
+    assert_ne!(plan(&module, true), no_plan);
+    let printed = module.to_mlir();
+    assert!(printed.contains("xr.layout_guard = \"fixed-text\""));
+    let serialized = Module::parse(&printed).unwrap();
+    assert!(!serialized.has_visual_cache_plan());
+    assert!(
+        !codegen::generate(&serialized)
+            .unwrap()
+            .to_string()
+            .contains("apply_update_plan")
+    );
+    for invalid in ["future-proof", "fixed-image"] {
+        let unknown = Module::parse(&printed.replace("fixed-text", invalid)).unwrap();
+        assert_eq!(plan(&unknown, true), no_plan);
+    }
+    assert!(
+        module.update_plan()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["decisions"]["layoutGuard"] == "fixed-text")
+    );
 }
 
 #[test]

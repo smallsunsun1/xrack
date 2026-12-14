@@ -171,6 +171,8 @@ A source edit can run both generation actions. If a group's output stays byte-id
 
 ### Iterating on a large UI
 
+Ironwood uses a [versioned asset pack](../tools/example_assets/README.md). Bazel downloads the pinned models and textures on demand. Run `bazel run //examples/ironwood:prepare_assets` once for direct file preview. The live target prepares these editor copies automatically.
+
 ```sh
 bazel run --config=fast-ui //examples/ironwood:play_live
 bazel run --config=fast-ui //examples/ironwood:play
@@ -184,12 +186,13 @@ For layout and styling, keep `play_live` open and save the source. The interpret
 For AOT builds with assets the generator writes Rust and a sibling `.rs.bin` file. Rust embeds the binary data with `include_bytes!` and checks its length. Both files are build inputs. The compiled app runs without them.
 
 ```python
+# _BUNDLE comes from example_assets() in examples/ironwood/BUILD.bazel.
 xr_ui_library(
     name = "ironwood_ui",
-    src = "ironwood.xr",
+    src = _BUNDLE.src,
     component = "Ironwood",
-    assets = glob(["assets/*.svg"]),
-    mesh_assets = glob(["assets/*.glb", "assets/*.png"]),
+    assets = _BUNDLE.images + _BUNDLE.local,
+    mesh_assets = _BUNDLE.meshes,
 )
 ```
 

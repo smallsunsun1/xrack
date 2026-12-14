@@ -1,4 +1,4 @@
-import { CheckpointCodec, CheckpointField, CheckpointSnapshot } from "checkpoints.xr";
+import { CheckpointCodec, CheckpointField, CheckpointSnapshot, CheckpointSpawn } from "checkpoints.xr";
 
 export enum ChunkFocus { Planar(point2d), Spatial(point3d) }
 export struct ChunkCoordinate { column: int, row: int }
@@ -191,5 +191,17 @@ export component GameChunkStream inherits Rectangle {
         let empty: [ChunkTicket] = [];
         ChunkPlan { accepted: accepted, requests: empty,
             cancelled: accepted ? cancelled : empty, evicted: accepted ? evicted : empty }
+    }
+}
+
+export struct ChunkWorldSave { valid: bool, spawn: CheckpointSpawn, checkpoints: [CheckpointSnapshot] }
+
+export component ChunkWorldSaveCodec inherits Object {
+    private property <ChunkWorldSave> empty;
+    public function encode(world: string, spawn: CheckpointSpawn, checkpoints: [CheckpointSnapshot]) -> [string] {
+        Native.encode-chunks(world, ChunkWorldSave { valid: true, spawn: spawn, checkpoints: checkpoints })
+    }
+    public function decode(world: string, tokens: [string]) -> ChunkWorldSave {
+        Native.decode-chunks(world, tokens, root.empty)
     }
 }

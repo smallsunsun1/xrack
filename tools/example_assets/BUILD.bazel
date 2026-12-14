@@ -1,0 +1,14 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+exports_files(["prepare.py"])
+
+py_test(
+    name = "pack_test",
+    size = "small",
+    srcs = [
+        "pack.py",
+        "pack_test.py",
+        "prepare.py",
+    ],
+    deps = ["@rules_python//python/runfiles"],
+)

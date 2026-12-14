@@ -1,33 +1,10 @@
 //! Property writes detach a shared snapshot once. No mutable property map is
 //! handed out by this API, so unrelated node and child caches remain valid.
-use super::{Node, NodeStorage, PropertyId as Id, PropertyKey, Value};
+use super::{ItemKind, Node, NodeStorage, PropertyId as Id, PropertyKey, Value};
 use std::rc::Rc;
-use xrack_syntax::item_schema::PropertyEffect;
+use xrack_syntax::item_schema::{PropertyEffect, UpdatePlan};
 
 type Key = PropertyKey<'static>;
-
-/// Per-family compiler proofs. A marker never authorizes an unrelated key:
-/// the declaration must independently permit that effect on this item.
-/// The conditional cases are checked again against both snapshots.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct LayoutHints(u8);
-
-impl LayoutHints {
-    fn bit(effect: PropertyEffect) -> u8 {
-        match effect {
-            PropertyEffect::Paint => 1,
-            PropertyEffect::Accessibility => 2,
-            PropertyEffect::FixedText => 4,
-            PropertyEffect::FixedImage => 8,
-            PropertyEffect::WindowLayer => 16,
-            PropertyEffect::Layout => 0,
-        }
-    }
-
-    pub(super) fn allows(self, other: Self, effect: PropertyEffect) -> bool {
-        self.0 & other.0 & Self::bit(effect) != 0
-    }
-}
 
 impl NodeStorage {
     // Dependencies of the lazy fields on NodeStorage. Structural edits through
@@ -131,13 +108,30 @@ impl Node {
         Some(removed)
     }
 
-    /// Preserve the declaration's effect instead of classifying the name again.
+    /// Apply a precomputed plan once, including when literals were folded.
+    /// Generated code and the interpreter use the same encoding.
+    #[doc(hidden)]
+    #[inline]
+    pub fn apply_update_plan(&mut self, plan: UpdatePlan) {
+        let next = self.update_plan.union(plan);
+        if next != self.update_plan {
+            Rc::make_mut(&mut self.0).data.update_plan = next;
+        }
+    }
+
+    #[inline]
+    pub(super) fn shared_update_plan(&self, other: &Self) -> UpdatePlan {
+        if self.kind != other.kind {
+            return UpdatePlan::NONE;
+        }
+        self.update_plan.shared(other.update_plan)
+    }
+
+    /// For manually constructed nodes, grant only the property's declared rule.
     #[doc(hidden)]
     pub fn mark_paint_only(&mut self, key: impl Into<Key>) {
-        let Some(id) = key.into().id() else { return };
-        let bit = LayoutHints::bit(id.effect(self.kind));
-        if bit != 0 && self.paint_only.0 & bit == 0 {
-            Rc::make_mut(&mut self.0).data.paint_only.0 |= bit;
+        if let Some(id) = key.into().id() {
+            self.apply_update_plan(UpdatePlan::NONE.with(id.effect(self.kind)));
         }
     }
 
@@ -191,14 +185,14 @@ impl Node {
     /// Compare the node's own inputs in one ordered pass, without assuming
     /// any particular parent layout.
     pub fn changes_to(&self, other: &Self) -> NodeChanges {
-        self.changes_as_child(other, false)
+        self.changes_as_child(other, None)
     }
 
-    pub(crate) fn changes_as_child(&self, other: &Self, fixed_text_child: bool) -> NodeChanges {
+    pub(crate) fn changes_as_child(&self, other: &Self, parent: Option<ItemKind>) -> NodeChanges {
         if self.shares_storage_with(other) {
             return NodeChanges::default();
         }
-        self.compare_inputs::<true>(other, true, true, fixed_text_child)
+        self.compare_inputs::<true>(other, true, true, parent)
     }
 
     pub(super) fn same_own_layout_inputs(
@@ -206,10 +200,10 @@ impl Node {
         other: &Self,
         local: bool,
         ignore_transform: bool,
-        fixed_text_child: bool,
+        parent: Option<ItemKind>,
     ) -> bool {
         !self
-            .compare_inputs::<false>(other, local, ignore_transform, fixed_text_child)
+            .compare_inputs::<false>(other, local, ignore_transform, parent)
             .measure
     }
 
@@ -220,9 +214,9 @@ impl Node {
         other: &Self,
         local: bool,
         ignore_transform: bool,
-        fixed_text_child: bool,
+        parent: Option<ItemKind>,
     ) -> NodeChanges {
-        use super::{CustomItemUpdate, ItemKind};
+        use super::CustomItemUpdate;
         use xrack_syntax::property::LayoutClass;
         let mut result = NodeChanges {
             measure: !self.same_structure_and_state(other),
@@ -234,37 +228,38 @@ impl Node {
         } else if result.measure {
             return result;
         }
+        let plan = self.shared_update_plan(other);
         let ignore_frame =
             self.kind == ItemKind::AnimatedImage && other.kind == ItemKind::AnimatedImage;
         let is_image = matches!(self.kind, ItemKind::Image | ItemKind::AnimatedImage)
             && self.kind == other.kind;
-        // The source contributes intrinsic dimensions. Explicit sizes
-        // override both axes, and the remaining layout properties are still
-        // compared below, including any source clip.
+        // A generated child can be reparented or have its dimensions overridden
+        // by a host. Never apply a proof against a known incompatible parent.
         let fixed_box = |node: &Self| {
             node.relative_length(Id::WIDTH, 0.0).is_some()
                 && node.relative_length(Id::HEIGHT, 0.0).is_some()
         };
-        let ignore_image_source = is_image
-            && (fixed_box(self) && fixed_box(other)
-                || self.image_size(Id::SOURCE) == other.image_size(Id::SOURCE));
         let absolute_box =
             |node: &Self| node.length(Id::WIDTH).is_some() && node.length(Id::HEIGHT).is_some();
-        let fixed_plain_text = |node: &Self| {
-            node.children.is_empty()
-                && matches!(node.properties.get(Id::TEXT), None | Some(Value::String(_)))
-                && fixed_box(node)
+        let fixed_pair = |effect| {
+            if plan.permits(effect) && absolute_box(self) && absolute_box(other) {
+                return true;
+            }
+            // Dynamic fallback also supports percentages when the parent and
+            // both dimensions are accounted for by the enclosing comparison.
+            (effect == PropertyEffect::FixedImage || parent.is_some())
+                && fixed_box(self)
+                && fixed_box(other)
         };
         let ignore_text = || {
-            (self
-                .paint_only
-                .allows(other.paint_only, PropertyEffect::FixedText)
-                && absolute_box(self)
-                && absolute_box(other))
-                || (fixed_text_child
-                    && matches!(self.kind, ItemKind::Text | ItemKind::Label)
-                    && fixed_plain_text(self)
-                    && fixed_plain_text(other))
+            let plain = |node: &Self| {
+                node.children.is_empty()
+                    && matches!(node.properties.get(Id::TEXT), None | Some(Value::String(_)))
+            };
+            parent.is_none_or(ItemKind::supports_fixed_children)
+                && plain(self)
+                && plain(other)
+                && fixed_pair(PropertyEffect::FixedText)
         };
         let custom_paint_only = self.kind == ItemKind::CustomItem
             && other.kind == self.kind
@@ -288,11 +283,14 @@ impl Node {
             Some(id) if ignore_transform && id.layout_class() == Some(LayoutClass::Transform) => {
                 false
             }
-            Some(Id::SOURCE) if is_image => !ignore_image_source,
+            Some(Id::SOURCE) if is_image => {
+                !fixed_pair(PropertyEffect::FixedImage)
+                    && self.image_size(Id::SOURCE) != other.image_size(Id::SOURCE)
+            }
             Some(Id::FRAME_INDEX | Id::FLIP_X | Id::FLIP_Y) if self.kind == ItemKind::Sprite2D => {
                 false
             }
-            Some(Id::TEXT) => !ignore_text(),
+            Some(Id::TEXT) => effect != PropertyEffect::FixedText || !ignore_text(),
             Some(Id::VALUE | Id::PROGRESS)
                 if self.children.is_empty()
                     && other.children.is_empty()
@@ -304,15 +302,26 @@ impl Node {
             {
                 false
             }
-            // Window parents check the layer partition separately.
-            Some(Id::RENDER_MODE) if self.kind == ItemKind::SceneView3D => false,
+            // A mode change can move the viewport across the window's stacking
+            // bands. This also applies to native or dynamically overridden nodes.
+            Some(Id::RENDER_MODE) if effect == PropertyEffect::WindowLayer => {
+                matches!(parent, Some(ItemKind::Window | ItemKind::ApplicationWindow))
+                    && self.scene_view_render_mode().window_layer()
+                        != other.scene_view_render_mode().window_layer()
+            }
             Some(Id::TEXTURE_SOURCE)
                 if self.boolean(Id::TEXTURE_ONLY, false)
                     || other.boolean(Id::TEXTURE_ONLY, false) =>
             {
                 true
             }
-            _ if self.paint_only.allows(other.paint_only, effect) => false,
+            _ if matches!(
+                effect,
+                PropertyEffect::Paint | PropertyEffect::Accessibility
+            ) && plan.permits(effect) =>
+            {
+                false
+            }
             Some(Id::OPACITY | Id::SELECTION_COLOR | Id::SELECTED_TEXT_COLOR) => false,
             Some(
                 Id::DROP_SHADOW_BLUR
@@ -532,5 +541,38 @@ mod tests {
         let mut edit = source.clone();
         edit.set_property(Id::TEXTURE_SOURCE, Value::String("surface".into()));
         assert!(!source.same_frame_inputs(&edit));
+    }
+    #[test]
+    fn host_overrides_and_reparenting_cannot_expand_a_plan() {
+        assert_eq!(size_of::<UpdatePlan>(), 1);
+        let mut a = Node::new(ItemKind::Text, None);
+        a.apply_update_plan(UpdatePlan::NONE.with(PropertyEffect::FixedText));
+        a.set_properties([
+            (Id::TEXT, Value::String("before".into())),
+            (Id::WIDTH, Length(80.).into()),
+            (Id::HEIGHT, Length(24.).into()),
+        ]);
+        let mut b = a.clone();
+        b.set_property(Id::TEXT, Value::String("after".into()));
+        assert!(!a.changes_as_child(&b, Some(ItemKind::Window)).measure);
+        assert!(a.changes_as_child(&b, Some(ItemKind::ComboBox)).measure);
+        assert!(a.same_measurement_inputs_as_child(&b, &Node::new(ItemKind::Row, None)));
+        assert!(!a.same_measurement_inputs_as_child(&b, &Node::new(ItemKind::ComboBox, None)));
+        b.remove_property(Id::HEIGHT);
+        assert!(a.changes_to(&b).measure);
+
+        let mut a = Node::new(ItemKind::SceneView3D, None);
+        a.apply_update_plan(UpdatePlan::NONE.with(PropertyEffect::WindowLayer));
+        a.set_property(Id::RENDER_MODE, Value::String("offscreen".into()));
+        let mut b = a.clone();
+        b.set_property(Id::RENDER_MODE, Value::String("inline".into()));
+        assert!(!a.changes_as_child(&b, Some(ItemKind::Window)).measure);
+        b.set_property(Id::RENDER_MODE, Value::String("overlay".into()));
+        assert!(a.changes_as_child(&b, Some(ItemKind::Window)).measure);
+        let mut window = Node::new(ItemKind::Window, None);
+        window.children.push(a);
+        let mut changed = window.clone();
+        changed.children[0] = b;
+        assert!(!window.same_frame_inputs(&changed));
     }
 }
