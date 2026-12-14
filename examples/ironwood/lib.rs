@@ -3,10 +3,12 @@ mod frontier;
 mod link;
 mod orders;
 mod routing;
+mod terrain;
 mod vision;
+mod wilds;
 
 use battle::{Battle, Kind, Order, Pos};
-use ironwood_ui::{Effect, Figure, Ironwood, Landmark, Mark};
+use ironwood_ui::{CampView, Effect, Figure, Ironwood, Landmark, Mark, PackSlot, Treasure};
 #[cfg(feature = "live-ui")]
 use ironwood_ui_live as ironwood_ui;
 use link::Event;
@@ -66,6 +68,7 @@ fn scenery(cell: TerrainCell) -> Vec<Figure> {
             kind,
             x,
             z,
+            altitude: terrain::elevation(Pos(x, z)),
             size,
             yaw,
             clip: String::new(),
@@ -184,6 +187,7 @@ impl Battle {
                 .map(|s| Landmark {
                     x: s.pos.0,
                     z: s.pos.1,
+                    altitude: terrain::elevation(s.pos),
                     kind: s.place as i64,
                     known: s.known,
                     claimed: s.claimed(),
@@ -191,6 +195,78 @@ impl Battle {
                     label: s.name.into(),
                 })
                 .collect(),
+        );
+        ui.set_hunt(format!(
+            "营地 {}/6    C",
+            self.wilds.camps.iter().filter(|c| c.seen_cleared).count()
+        ));
+        ui.set_camps(
+            self.wilds
+                .camps
+                .iter()
+                .map(|c| CampView {
+                    x: c.pos.0,
+                    z: c.pos.1,
+                    altitude: terrain::elevation(c.pos),
+                    tier: i64::from(c.tier),
+                    known: c.known,
+                    cleared: c.seen_cleared,
+                    label: format!("{}   ·   {}级", c.name, c.tier + 1),
+                })
+                .collect(),
+        );
+        ui.set_pack(
+            self.wilds
+                .bag
+                .iter()
+                .enumerate()
+                .map(|(i, item)| PackSlot {
+                    index: i as i64,
+                    icon: item.map_or(-1, |v| v.relic as i64),
+                    tier: item.map_or(0, |v| i64::from(v.tier)),
+                    hint: item.map_or_else(
+                        || "守望者背包  ·  空格".into(),
+                        |v| format!("{}  ·  {}", v.relic.name(), v.relic.effect()),
+                    ),
+                })
+                .collect(),
+        );
+        ui.set_treasures(
+            self.wilds
+                .drops
+                .iter()
+                .filter(|d| d.known || self.vision.sees(d.pos))
+                .map(|d| Treasure {
+                    x: d.pos.0,
+                    z: d.pos.1,
+                    altitude: terrain::elevation(d.pos),
+                    left: self.screen(d.pos).0 - 33.,
+                    top: self.screen(d.pos).1 + 11.,
+                    serial: i64::from(d.id),
+                    tier: i64::from(d.item.tier),
+                    name: d.item.relic.name().into(),
+                    icon: d.item.relic as i64,
+                })
+                .collect(),
+        );
+        ui.set_altitude_label(
+            self.hero()
+                .filter(|h| self.picked.contains(&h.id))
+                .map_or_else(String::new, |h| {
+                    let height = terrain::elevation(h.pos);
+                    format!(
+                        "{}   视野 {:.1}   减伤 {}",
+                        if height > 1. {
+                            "高地"
+                        } else if height > 0.1 {
+                            "坡地"
+                        } else {
+                            "平地"
+                        },
+                        8.8 + height * 0.8 + self.wilds.sight() as f64,
+                        3 * self.wilds.count(wilds::Relic::Hide)
+                    )
+                }),
         );
         ui.set_timer(format!(
             "{:02}:{:02}",
@@ -304,7 +380,7 @@ impl Battle {
                 u.kind.power()
                     + if u.kind.mobile() { self.tier * 4 } else { 0 }
                     + if u.kind == Kind::Champion {
-                        (self.level() as i32 - 1) * 6
+                        (self.level() as i32 - 1) * 6 + self.wilds.attack()
                     } else {
                         0
                     }
@@ -367,6 +443,7 @@ impl Battle {
                         Order::Focus(_) => "集火",
                         Order::Build(_) => "施工",
                         Order::Harvest(_) => "采集",
+                        Order::Loot(_) => "拾取",
                     },
                     u.orders.len()
                 ),
@@ -385,6 +462,8 @@ impl Battle {
                 let z = bolt.from.1 + (bolt.to.1 - bolt.from.1) * t;
                 self.vision.sees(Pos(x, z)).then_some(Effect {
                     x,
+                    altitude: terrain::elevation(bolt.from) * (1. - t)
+                        + terrain::elevation(bolt.to) * t,
                     z: z - 0.64 - 1.4 * t * (1. - t),
                     radius: 0.11,
                     phase: 0.,
@@ -397,6 +476,7 @@ impl Battle {
             Effect {
                 x: fx.at.0,
                 z: fx.at.1,
+                altitude: terrain::elevation(fx.at),
                 radius: (1. - (1. - phase).powi(5) * 0.6) * if fx.heal { 3.6 } else { 2.4 },
                 kind: if fx.heal { 3 } else { 2 },
                 phase,
@@ -408,7 +488,7 @@ impl Battle {
                 .iter()
                 .map(|n| Mark {
                     x: n.pos.0,
-                    z: n.pos.1,
+                    z: terrain::projected_z(n.pos),
                     text: format!("{:+}", n.amount),
                     heal: n.amount > 0,
                     phase: n.age as f64 / 16.,
@@ -443,6 +523,7 @@ impl Battle {
                         kind: k as i64,
                         x: pos.x,
                         z: pos.z,
+                        altitude: pos.y,
                         size: k.size()
                             * scale
                             * if k == Kind::Wood {
@@ -480,21 +561,24 @@ impl Battle {
 
 /// The owner must outlive the event loop. Dropping it releases both signal slots.
 pub fn launch(uhd: bool) -> (Ironwood, SceneScope) {
-    launch_player(uhd, None)
+    launch_player(uhd, Battle::new(), None)
 }
 
 pub fn host(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
-    Ok(launch_player(uhd, Some(link::serve(port)?)))
+    let game = Battle::new();
+    let tx = link::serve(port, game.wilds.seed)?;
+    Ok(launch_player(uhd, game, Some(tx)))
 }
 
 fn launch_player(
     uhd: bool,
+    mut game: Battle,
     feed: Option<std::sync::mpsc::SyncSender<Event>>,
 ) -> (Ironwood, SceneScope) {
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
-    let mut game = Battle::new();
+
     let mut landscape = Landscape::default();
     landscape.update(&game, &mut ui);
     game.draw(&mut ui);
@@ -528,12 +612,12 @@ fn launch_player(
 /// Read-only observer. The local clock drains network input even while the host
 /// has paused the match or is waiting on the results screen.
 pub fn watch(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
-    let rx = link::watch(port)?;
+    let (seed, rx) = link::watch(port)?;
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
     ui.set_spectator(true);
-    let state = RefCell::new((Battle::new(), Landscape::default()));
+    let state = RefCell::new((Battle::seeded(seed), Landscape::default()));
     scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
         let mut state = state.borrow_mut();
         let (game, landscape) = &mut *state;

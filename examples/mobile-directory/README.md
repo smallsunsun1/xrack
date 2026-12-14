@@ -15,7 +15,7 @@ The Android test prepares an isolated folder and verifies read-only and read-wri
 
 ```sh
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile/consumer:embedded_android_ui_test \
+  //tests/mobile:embedded_android_ui_test \
   --test_arg=--standalone-directory --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk"
 ```

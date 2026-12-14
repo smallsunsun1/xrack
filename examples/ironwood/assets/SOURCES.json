@@ -242,8 +242,8 @@
       "sha256": "6b824dc3e4a9f7da33291abd606519f00e729d3c05e9b6e38fe5ff19f3eb4b6b"
     },
     "ridge.glb": {
-      "origin": "Original procedural Ironwood geometry. Twin banks, relief, baked contact shading and UVs for ground.png. Seed 47.",
-      "sha256": "0a5bc57c686984f14232ee026ef34111f5647ae403a3feb0546dcb2f8ecff529"
+      "origin": "Ironwood procedural riverbanks with seven walkable hills, sloped normals and local soil shading, mapped to ground.png. Seed 47. Heights from terrain.rs.",
+      "sha256": "9dfe13e9923990873b9848d110fe5a27821323eed48aa06e52c7c71179854174"
     },
     "building_home_A_blue.glb": {
       "pack": "Medieval",
@@ -316,16 +316,16 @@
       "sha256": "5ecf0281eb2f770876a4f07d6f1951cb0b52911bfb94aad43256dfd50f44eb47"
     },
     "underbrush.glb": {
-      "origin": "Original procedural Ironwood geometry. Meadow grass, flowers and stones above the riverbanks. Seed 47.",
-      "sha256": "bd72bfcbaad516f0017061d5e2cfb1706068720835bc49f96bae49dc93b55eda"
+      "origin": "Ironwood meadow plants and loose stones projected onto the seven hills. Seed 47.",
+      "sha256": "e9edc2f6714c9944be78b4185ba451c32ded6cf2c12f74d9170893c682cf7165"
     },
     "chassis.svg": {
       "origin": "Original vector brass trim, rivets and settings for the Ironwood HUD.",
       "sha256": "a0b98a44152c9a7a8b0058ab5d6750a0bf5bf7757e029ade1de9e43428fa3516"
     },
     "crossings.glb": {
-      "origin": "Original procedural Ironwood geometry. River mesh with ripples, reeds, rocks, three plank bridges, lanterns and paths. Seed 47.",
-      "sha256": "922dff641941a99abaa628a1727021cd011c5a84de4e1635941db7a4306e7a4f"
+      "origin": "Ironwood river, ripples, reeds and three bridges. Ground paths follow terrain.rs. Seed 47.",
+      "sha256": "ccd0121115437815c4de94b96fdc121d293ab6207bafdead205cfc3c0be09d0a"
     },
     "beacon.glb": {
       "origin": "Original procedural Ironwood geometry. Beacon brazier and pennants. Seed 47.",
@@ -342,6 +342,26 @@
     "caravan.glb": {
       "origin": "Original procedural Ironwood geometry. Abandoned supply wagon. Seed 47.",
       "sha256": "8fbeab287f610a38dca85287fc4cc900e52160aaa1602b2fe273e0cdc1647ce1"
+    },
+    "scree.glb": {
+      "origin": "Original procedural moss and broken stone outcrops following terrain.rs, seed 612.",
+      "sha256": "f2d1b9d4ac5e0174605c3f3e50c5babf1f243f27af6ec0f8e24cc082993ddf05"
+    },
+    "hearth.glb": {
+      "origin": "Original procedural campfire, boulder ring and pennants. Seed 612.",
+      "sha256": "46479c4fadd04d09cadd65ab1ad9787b1faa729a1acdc5c7e494fa841d0a0d69"
+    },
+    "warden.glb": {
+      "origin": "Original six-part animated rock guardian with hand-authored idle, walk and attack cycles, seed 612.",
+      "sha256": "cadb48500a6e004af33446bc85be3e798f7c3be49a98686b394296ac61d6cb45"
+    },
+    "reliquary.glb": {
+      "origin": "Original procedural metal-bound treasure coffer.",
+      "sha256": "02561c5c417c83b4de012e7517afe8138e1e94a56f8c8125fb4248105eb01939"
+    },
+    "relics.svg": {
+      "origin": "Original vector inventory atlas for six passive relics and two consumables.",
+      "sha256": "b8d2323c80cee5a1c3b3f6ba982adc26b0969e9f72fd6cd6686e9104fc0d8cca"
     }
   }
 }

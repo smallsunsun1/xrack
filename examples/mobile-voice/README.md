@@ -39,13 +39,13 @@ On a dedicated Android emulator, use the SDK consumer's virtual audio mode. Subs
 
 ```sh
 bazel build --config=android --config=mobile-sdk --config=mobile-voice \
-  --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile/consumer:android_sdk_consumer
-apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+  --repo_env=CARGO_BAZEL_ISOLATED=false //tests/mobile:android_sdk_consumer
+apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile/consumer:embedded_android_ui_test \
+  //tests/mobile:embedded_android_ui_test \
   --test_arg=--serial=emulator-5596 --test_arg="--apk=$apk" --test_arg=--voice-pcm
 ```
 
-This test delivers the unplug notification to the registered receiver, requests competing audio focus, restarts playback, and checks the background transition. For the iOS SDK, generate a consumer with `bindings/mobile/verification/make_ios_consumer.py --voice-capture` and run `VoiceCaptureUITests.testVoiceOutputStopsOnInterruptionAndDisconnectUntilExplicitRestart` on a simulator with microphone permission granted to the test app. Both tests use virtual PCM devices.
+This test delivers the unplug notification to the registered receiver, requests competing audio focus, restarts playback, and checks the background transition. For the iOS SDK, generate a consumer with `tests/mobile/ios/make_ios_consumer.py --voice-capture` and run `VoiceCaptureUITests.testVoiceOutputStopsOnInterruptionAndDisconnectUntilExplicitRestart` on a simulator with microphone permission granted to the test app. Both tests use virtual PCM devices.
 
 For foreground and background recording, playback, and WAV export, build with `--config=mobile-media` and run the Android SDK UI suite with `--voice-capture`. Pass `--voice-note-standalone-apk` with the path to the example APK to check the same flow in the Rust host.

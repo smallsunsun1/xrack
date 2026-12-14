@@ -20,6 +20,7 @@ fn parity(aot: &GameReplayProbe, interpreted: &Instance) -> TestResult {
         ("tape-rate", Value::Int(aot.get_tape_rate())),
         ("mode", Value::String(aot.get_mode().into())),
         ("full", Value::Bool(aot.get_full())),
+        ("loadable", Value::Bool(aot.get_loadable())),
         ("accepted", Value::Bool(aot.get_accepted())),
         ("available", Value::Bool(aot.get_available())),
         ("movement", Value::Float(aot.get_movement())),
@@ -106,6 +107,7 @@ fn loaded_tapes_are_validated_and_own_their_frames() -> TestResult {
         aot.invoke_load_plan(ticks, rate);
         interpreted.invoke("load-plan", &[ticks.into(), rate.into()])?;
         parity(&aot, &interpreted)?;
+        assert_eq!(aot.get_loadable(), valid);
         assert_eq!(aot.get_accepted(), valid);
         assert_eq!((aot.get_ticks(), aot.get_runs()), (3, 1));
     }

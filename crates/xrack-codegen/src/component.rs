@@ -13,6 +13,28 @@ mod render;
 mod views;
 mod window;
 
+/// Shared by the host setter and the initial inputs of a widget builder.
+/// Effectful callbacks keep the same mutable reentry checks in both cases.
+pub(super) fn callback_adapter(pure: bool, parameter_count: usize) -> (TokenStream, TokenStream) {
+    if pure {
+        (quote!(::core::ops::Fn), quote!(callback))
+    } else {
+        let arguments: Vec<_> = (0..parameter_count)
+            .map(|index| format_ident!("__xr_arg_{index}"))
+            .collect();
+        (
+            quote!(::core::ops::FnMut),
+            quote!({
+                let callback = ::xrack_runtime::EffectfulCallback::new(callback);
+                move |#(#arguments),*| {
+                    callback.try_call(|handler| handler(#(#arguments),*))
+                        .unwrap_or_else(|error| ::core::panic!("{}", error))
+                }
+            }),
+        )
+    }
+}
+
 /// Token buffers shared by declaration passes in construction order.
 #[derive(Default)]
 struct ComponentParts {

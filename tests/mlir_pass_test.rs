@@ -55,6 +55,29 @@ fn visual_slots(module: &Module) -> usize {
 }
 
 #[test]
+fn shared_native_catalog_checks_raw_mlir_calls_before_execution() {
+    let module = raw(
+        r#"export component Demo inherits Window {
+            in property <int> stream: 2;
+            out property <int> state <- Native.seed(7, root.stream);
+        }"#,
+        "native-seed.xr",
+    );
+    let valid = module.to_mlir();
+    assert!(valid.contains("native-seed"));
+    module.optimize().unwrap().verify().unwrap();
+    for replacement in ["native-unknown", "native-random-next", "native-snap"] {
+        let invalid = valid.replace("native-seed", replacement);
+        assert!(
+            Module::parse(&invalid)
+                .and_then(|module| module.verify())
+                .is_err(),
+            "accepted {replacement} in place of an int, int -> int operation"
+        );
+    }
+}
+
+#[test]
 fn game_clock_scale_requires_a_float_binding_in_mlir() {
     let module = raw(
         r#"export component Demo inherits Window {

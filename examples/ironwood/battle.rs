@@ -1,5 +1,9 @@
 use crate::frontier::{BANK, HOME, LIMIT_X, LIMIT_Z, Place, Site, channel, on_land};
 use crate::{routing::Route, vision::Vision};
+use crate::{
+    terrain,
+    wilds::{Relic, Wilds},
+};
 use Kind::*;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -22,6 +26,7 @@ impl Pos {
     pub fn transform(self) -> Transform3D {
         let mut m = Transform3D::IDENTITY.coefficients();
         m[9] = self.0;
+        m[10] = terrain::elevation(self);
         m[11] = self.1;
         Transform3D::from_coefficients(m)
     }
@@ -44,6 +49,9 @@ pub(crate) enum Kind {
     Champion,
     Mine,
     Cabin,
+    Wisp,
+    Golem,
+    Titan,
 }
 
 impl Kind {
@@ -63,10 +71,13 @@ impl Kind {
             Champion => "岚庭 · 守望者",
             Mine => "赤金矿场",
             Cabin => "民居",
+            Wisp => "碎岩灵",
+            Golem => "岩卫",
+            Titan => "岩王",
         }
     }
     pub fn mobile(self) -> bool {
-        self <= Wraith || self == Champion
+        self <= Wraith || self == Champion || self.neutral()
     }
     pub fn resource(self) -> bool {
         matches!(self, Wood | Mine)
@@ -74,11 +85,20 @@ impl Kind {
     pub fn enemy(self) -> bool {
         matches!(self, Raider | Wraith | Citadel | Spire)
     }
+    pub fn neutral(self) -> bool {
+        matches!(self, Wisp | Golem | Titan)
+    }
+    pub fn hostile(self) -> bool {
+        self.enemy() || self.neutral()
+    }
     pub fn friendly(self) -> bool {
-        !self.enemy() && !self.resource()
+        !self.hostile() && !self.resource()
     }
     pub fn size(self) -> f64 {
         match self {
+            Wisp => 0.68,
+            Golem => 0.84,
+            Titan => 1.02,
             Champion => 0.88,
             Mine => 1.58,
             Cabin => 1.48,
@@ -105,6 +125,9 @@ impl Kind {
     }
     pub fn radius(self) -> f64 {
         match self {
+            Wisp => 0.39,
+            Golem => 0.51,
+            Titan => 0.63,
             Keep | Citadel => 1.17,
             Hall | Mine => 1.05,
             Cabin => 0.74,
@@ -116,6 +139,9 @@ impl Kind {
     }
     pub fn max_hp(self) -> i32 {
         match self {
+            Wisp => 63,
+            Golem => 158,
+            Titan => 320,
             Keep => 600,
             Citadel => 1100,
             Champion => 245,
@@ -134,6 +160,9 @@ impl Kind {
     }
     pub fn power(self) -> i32 {
         match self {
+            Wisp => 8,
+            Golem => 17,
+            Titan => 29,
             Champion => 27,
             Guard => 18,
             Mystic => 16,
@@ -149,6 +178,8 @@ impl Kind {
         match self {
             Mystic | Wraith => 3.6,
             Champion => 0.76,
+            Golem => 0.84,
+            Titan => 1.1,
             Tower | Spire => 3.9,
             _ => 0.58,
         }
@@ -175,6 +206,7 @@ pub(crate) enum Order {
     Focus(Id),
     Harvest(Id),
     Build(Id),
+    Loot(u32),
 }
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum Motion {
@@ -206,6 +238,8 @@ pub(crate) struct Unit {
     pub order: Order,
     pub remaining: u32,
     pub cargo: i32,
+    pub den: Option<(usize, Pos)>,
+    last_friendly: bool,
     pub gold_cargo: bool,
     pub orders: VecDeque<Order>,
     pub rally: Option<Pos>,
@@ -230,6 +264,8 @@ impl Unit {
             order: Order::Idle,
             remaining: 0,
             cargo: 0,
+            den: None,
+            last_friendly: false,
             gold_cargo: false,
             orders: VecDeque::new(),
             rally: None,
@@ -247,12 +283,15 @@ impl Unit {
         self.orders.clear();
         self.start(order);
     }
-    pub fn enqueue(&mut self, order: Order) {
-        if matches!(self.order, Order::Halt | Order::Idle) {
+    pub fn enqueue(&mut self, order: Order) -> bool {
+        if self.orders.is_empty() && matches!(self.order, Order::Halt | Order::Idle) {
             self.command(order);
         } else if self.orders.len() < 16 {
             self.orders.push_back(order);
+        } else {
+            return false;
         }
+        true
     }
     fn start(&mut self, order: Order) {
         self.route = Route::default();
@@ -270,25 +309,26 @@ impl Unit {
         self.motion = motion;
     }
     fn target(&self, body: Body, bodies: &[Body], vision: &Vision) -> Option<Body> {
+        let known = |b: &Body| {
+            !b.kind.resource()
+                && (b.kind.neutral() || b.kind.enemy() != self.kind.enemy())
+                && (self.kind.enemy() || vision.sees(b.pos))
+        };
         match self.order {
-            Order::Focus(id) => bodies
-                .iter()
-                .find(|b| b.id == id && (self.kind.enemy() || vision.sees(b.pos)))
-                .copied(),
+            Order::Focus(id) => bodies.iter().find(|b| b.id == id && known(b)).copied(),
             Order::Idle | Order::AttackMove(_) if self.kind.power() > 0 && self.kind != Worker => {
                 bodies
                     .iter()
                     .filter(|b| {
-                        !b.kind.resource()
-                            && (self.kind.enemy() || vision.sees(b.pos))
-                            && b.kind.enemy() != self.kind.enemy()
-                            && body.pos.dist(b.pos)
-                                <= b.radius
-                                    + if self.kind.mobile() {
-                                        3.4
-                                    } else {
-                                        self.kind.reach()
-                                    }
+                        body.pos.dist(b.pos)
+                            <= b.radius
+                                + if self.kind.mobile() {
+                                    3.4
+                                } else {
+                                    self.kind.reach()
+                                }
+                            && known(b)
+                            && vision.line(body.pos, b.pos, matches!(self.kind, Tower | Spire))
                     })
                     .min_by_key(|b| (body.pos.dist(b.pos) * 100.) as i32)
                     .copied()
@@ -313,11 +353,12 @@ impl Unit {
                 Some((id, 1)) if id == v.id => {
                     hits.push(Strike {
                         target: id,
+                        source: body.id,
                         damage: self.kind.power() + bonus,
                         from: body.pos,
                         to: v.pos,
                         flight: if self.kind.reach() > 2. { 7 } else { 0 },
-                        enemy: self.kind.enemy(),
+                        enemy: self.kind.hostile(),
                     });
                     self.cooldown = 12;
                     self.windup = None;
@@ -344,6 +385,7 @@ pub(crate) struct Body {
 #[derive(Clone, Copy)]
 pub(crate) struct Strike {
     target: Id,
+    source: Id,
     damage: i32,
     pub from: Pos,
     pub to: Pos,
@@ -367,6 +409,7 @@ pub(crate) struct Battle {
     pub numbers: Vec<CombatText>,
     pub gold: i32,
     pub vision: Vision,
+    pub wilds: Wilds,
     pub sites: [Site; 4],
     pub next_site: usize,
     pub mana: u32,
@@ -396,7 +439,12 @@ pub(crate) struct Battle {
 }
 impl Battle {
     pub fn new() -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        Self::seeded(RandomState::new().hash_one("ironwood"))
+    }
+    pub fn seeded(seed: u64) -> Self {
         let mut b = Self {
+            wilds: Wilds::new(seed),
             gold: 185,
             vision: Vision::default(),
             sites: Site::map(),
@@ -546,10 +594,11 @@ impl Battle {
                 b.spawn(Wood, Pos(x + dx, z + dz));
             }
         }
+        b.populate();
         b.explore(&b.bodies());
         b
     }
-    fn spawn(&mut self, kind: Kind, pos: Pos) -> Id {
+    pub fn spawn(&mut self, kind: Kind, pos: Pos) -> Id {
         let template = self
             .templates
             .entry(kind)
@@ -680,6 +729,17 @@ impl Battle {
     }
     pub fn clear_site(&self, kind: Kind, pos: Pos) -> bool {
         self.vision.sees(pos)
+            && terrain::flat(pos, kind.radius())
+            && self
+                .wilds
+                .camps
+                .iter()
+                .all(|c| c.pos.dist(pos) > kind.radius() + 1.65)
+            && self
+                .wilds
+                .drops
+                .iter()
+                .all(|d| d.pos.dist(pos) > kind.radius() + 0.25)
             && pos.0.abs() <= LIMIT_X - kind.radius()
             && pos.1.abs() <= LIMIT_Z - kind.radius()
             && (pos.0 - channel(pos.1)).abs() >= BANK + kind.radius() + 0.8
@@ -733,10 +793,21 @@ impl Battle {
     fn execute(&mut self, u: &mut Unit, body: Body, bodies: &[Body]) -> (Motion, Option<Pos>) {
         u.windup = None;
         match u.order {
+            Order::Loot(id) => {
+                if self.pickup(id, body.pos) {
+                    u.order = Order::Idle;
+                } else {
+                    return (
+                        Motion::Rest,
+                        self.wilds.drops.iter().find(|d| d.id == id).map(|d| d.pos),
+                    );
+                }
+            }
             Order::Move(p) | Order::AttackMove(p) => {
                 if body.pos.dist(p) < 0.16
                     || bodies.iter().any(|b| {
-                        b.id != body.id
+                        b.stationary
+                            && b.id != body.id
                             && p.dist(b.pos) < b.radius + body.radius
                             && body.pos.dist(b.pos) < b.radius + body.radius + 0.14
                     })
@@ -826,7 +897,8 @@ impl Battle {
             return;
         }
         let at = if heal { hero.pos } else { at };
-        if at.dist(hero.pos) > 6. || !self.vision.sees(at) {
+        if at.dist(hero.pos) > 6. || !self.vision.sees(at) || !self.vision.line(hero.pos, at, false)
+        {
             self.hint = "星落只能施放在英雄 6 格内的可见区域".into();
             return;
         }
@@ -834,22 +906,32 @@ impl Battle {
         self.mana -= cost;
         self.cooldowns[slot] = if heal { 300 } else { 180 };
         let level = self.level() as i32;
+        let magic = self.wilds.count(Relic::Ember) as i32 * 20;
         self.pulses.push(Pulse { at, age: 0, heal });
         for b in self.bodies() {
             if b.pos.dist(at) > if heal { 3.6 } else { 2.4 } || !b.kind.mobile() {
+                continue;
+            }
+            if !heal && (!self.vision.sees(b.pos) || !self.vision.line(hero.pos, b.pos, false)) {
                 continue;
             }
             if let Some(u) = self.edit(b.id) {
                 let before = u.hp;
                 if heal && u.kind.friendly() {
                     u.hp = (u.hp + 45 + level * 10).min(u.kind.max_hp());
-                } else if !heal && u.kind.enemy() {
-                    u.hp -= 42 + level * 12;
+                } else if !heal && u.kind.hostile() {
+                    u.hp -= 42 + level * 12 + magic;
+                    u.last_friendly = true;
                     u.stun = 22;
                     u.windup = None;
                     u.flash = 4;
                 }
                 let amount = u.hp - before;
+                if amount < 0
+                    && let Some((index, _)) = u.den
+                {
+                    self.wilds.camps[index].quarry = Some(hero.id);
+                }
                 if amount != 0 && self.vision.sees(b.pos) {
                     self.numbers.push(CombatText {
                         pos: b.pos,
@@ -881,6 +963,11 @@ impl Battle {
             .filter(|b| self.world.get(b.id).is_some_and(|n| n.component().hp <= 0))
             .collect();
         for b in dead {
+            let Some(unit) = self.world.get(b.id).map(|n| n.component()) else {
+                continue;
+            };
+            let den = unit.den;
+            let credited = unit.last_friendly;
             self.world.despawn(b.id);
             self.picked.retain(|key| *key != b.id);
             for group in &mut self.groups {
@@ -894,11 +981,22 @@ impl Battle {
                 }
                 Citadel => self.result = "暮岭大捷",
                 Keep => self.result = "主堡陷落",
-                Raider | Wraith | Spire => {
-                    self.gold += if b.kind == Spire { 50 } else { 12 };
+                Raider | Wraith | Spire | Wisp | Golem | Titan if credited => {
+                    self.gold += match b.kind {
+                        Spire => 50,
+                        Wisp => 10,
+                        Golem => 22,
+                        Titan => 50,
+                        _ => 12,
+                    };
                     if let Some(hero) = hero.filter(|h| h.pos.dist(b.pos) <= 7.) {
                         let before = self.level();
-                        self.experience += if b.kind == Spire { 60 } else { 30 };
+                        self.experience += match b.kind {
+                            Spire | Golem => 60,
+                            Titan => 90,
+                            Wisp => 25,
+                            _ => 30,
+                        };
                         if self.level() > before {
                             self.mana = 100;
                             if let Some(u) = self.edit(hero.id) {
@@ -915,6 +1013,9 @@ impl Battle {
                     }
                 }
                 _ => {}
+            }
+            if let Some((i, _)) = den {
+                self.camp_loss(i);
             }
         }
     }
@@ -981,6 +1082,7 @@ impl Battle {
             );
         }
         let mut bodies = self.bodies();
+        self.alert_camps(&bodies);
         let mut hits = std::mem::take(&mut self.bolts);
         for bolt in &mut hits {
             bolt.flight = bolt.flight.saturating_sub(1);
@@ -1022,26 +1124,63 @@ impl Battle {
                 }
             }
             let mut next = body.pos;
-            let (mut motion, goal) = if let Some(target) = u.target(body, &bodies, &self.vision) {
+            if u.kind == Champion && self.tick.is_multiple_of(20) {
+                u.hp = (u.hp + 6 * self.wilds.count(Relic::Heart) as i32).min(Champion.max_hp());
+            }
+            let (mut motion, goal) = if let Some((index, home)) = u.den {
+                let camp = self.wilds.camps[index];
+                if let Some(&target) = bodies.iter().find(|b| {
+                    Some(b.id) == camp.quarry
+                        && b.pos.dist(camp.pos) <= 5.8
+                        && self.vision.line(body.pos, b.pos, false)
+                }) {
+                    u.attack(body, target, &mut hits, 0)
+                } else {
+                    u.windup = None;
+                    if self.tick.is_multiple_of(20) {
+                        u.hp = (u.hp + 12).min(u.kind.max_hp());
+                    }
+                    (Motion::Rest, (body.pos.dist(home) > 0.18).then_some(home))
+                }
+            } else if let Some(target) = u.target(body, &bodies, &self.vision) {
                 u.pursuit = Some(target.pos);
                 let bonus = if u.kind.enemy() {
                     (self.tick / 1400).min(12) as i32
                 } else if u.kind.mobile() {
                     self.tier * 4
                         + if u.kind == Champion {
-                            (level - 1) * 6
+                            (level - 1) * 6 + self.wilds.attack()
                         } else {
                             0
                         }
                 } else {
                     0
                 };
-                u.attack(body, target, &mut hits, bonus)
+                // Shared sight is enough to pursue. The attacker still needs
+                // its own clear shot, including during the strike wind-up.
+                if matches!(u.order, Order::Focus(_))
+                    && !self.vision.line(body.pos, target.pos, false)
+                {
+                    u.windup = None;
+                    (Motion::Rest, Some(target.pos))
+                } else {
+                    u.attack(body, target, &mut hits, bonus)
+                }
             } else {
                 self.execute(&mut u, body, &bodies)
             };
             if let Some(dest) = goal.filter(|_| u.kind.mobile()) {
-                let speed = if u.kind.enemy() { 0.079 } else { 0.115 };
+                let base = if u.kind.neutral() {
+                    0.085
+                } else if u.kind.enemy() {
+                    0.079
+                } else if u.kind == Champion {
+                    0.115 * (1. + 0.15 * self.wilds.count(Relic::Boots) as f64)
+                } else {
+                    0.115
+                };
+                let rise = (terrain::elevation(dest) - terrain::elevation(body.pos)).max(0.);
+                let speed = base / (1. + 0.35 * (rise / body.pos.dist(dest).max(0.1)).min(1.));
                 next = u.route.advance(body, dest, speed, &bodies);
                 if next != body.pos {
                     u.yaw = facing(body.pos, next);
@@ -1073,16 +1212,26 @@ impl Battle {
                 self.bolts.push(hit);
                 continue;
             }
+            let armor = self.wilds.count(Relic::Hide) as i32 * 3;
             if let Some(target) = self.edit(hit.target) {
                 let damage = if target.kind == Citadel {
                     hit.damage / (1 + shields as i32 * 2)
+                } else if target.kind == Champion {
+                    hit.damage - armor
                 } else {
                     hit.damage
                 };
+                if target.hp <= 0 {
+                    continue;
+                }
+                target.last_friendly = !hit.enemy;
                 target.hp -= damage.max(1);
                 target.flash = 3;
                 let (_, amount) = impacts.entry(hit.target).or_insert((hit.to, 0));
                 *amount -= damage.max(1);
+                if let Some((index, _)) = target.den {
+                    self.wilds.camps[index].quarry = Some(hit.source);
+                }
             }
         }
         for (_, (pos, amount)) in impacts {

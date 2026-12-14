@@ -7340,7 +7340,7 @@ const STANDARD_FUNCTIONS: &[Function] = &[
     geometry(
         GeometryFunction::BundleEncode,
         &[Parameter::new(
-            "bundle: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload | SpawnArchive",
+            "bundle: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload",
         )],
         "Encode named save sections, inventory stacks or objective events.",
     ),
@@ -7349,7 +7349,7 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         &[
             Parameter::with_type("tokens: [string]", &Type::StringList),
             Parameter::new(
-                "empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload | SpawnArchive",
+                "empty: GameSaveBundle | InventorySavePayload | ObjectiveSavePayload",
             ),
         ],
         "Decode and validate a save payload using the supplied record layout.",

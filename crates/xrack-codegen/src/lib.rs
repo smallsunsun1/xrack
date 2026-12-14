@@ -38,6 +38,8 @@ mod table_editing;
 mod text_input;
 mod types;
 mod view_models;
+mod widgets;
+pub use widgets::widget_extensions;
 
 use assets::{
     AssetWriter, embed_environments, embed_particle_points, embed_scene_meshes,

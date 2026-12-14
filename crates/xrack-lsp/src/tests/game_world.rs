@@ -1028,3 +1028,23 @@ fn shared_native_calls_complete_and_validate_aliased_payload_enums() {
         );
     }
 }
+
+#[test]
+fn replay_mutations_are_rejected_in_pure_functions() {
+    let source = include_str!("../../../xrack/ui/command_replay.xr");
+    let original = analysis::analyze(URI, source, None).diagnostics;
+    assert!(original.is_empty(), "{original:?}");
+    let invalid = source.replace(
+        "private function dispatch(",
+        "private pure function dispatch(",
+    );
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics[URI]
+            .iter()
+            .any(|diagnostic| diagnostic["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("Native.commands requires an effectful callback"))),
+        "{diagnostics:?}"
+    );
+}

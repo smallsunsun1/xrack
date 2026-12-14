@@ -8,9 +8,9 @@ Android hides the status and navigation bars. Swiping from an edge reveals them 
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-system-bars:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-system-bars:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-system-bars && pwd -P)/android_app.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-system-bars:android_bars_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk" --test_arg="--embedded-apk=$sdk_apk"

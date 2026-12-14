@@ -7735,9 +7735,17 @@ Call `record()` to start a new record. The same successive input will be merged 
 
 Use during playback `pause()` Keeps the current cursor, `resume()` Continue from the original position. In `Paused` state, time calls `advance()` do not consume video. Debug buttons can call `step()` to take out an input and execute an exact game step. The last single step will return the input and then enter `Finished`. `step()` The video will be suspended and the original cursor will be kept on call if the pace does not match.
 
-`snapshot()` returns a separate frame sequence, `load(tape, rate)` which contains a sequence saved by the host. Application is responsible for restoring the same initial game state, random seeds and level before recording and replaying. Letge Hop **Record** starts recording from the starting point, **Stop** can end early, **Replay** replays this operation. The recording will also be automatically terminated when the level is completed. [Letge Hop Example](../examples/beacon-relay/ledge-hop.xr) · [Playback module source](../crates/xrack/ui/replay.xr)
+`snapshot()` returns a detached sequence. Use `can-load(tape, rate)` to check the rate, frame values and total length without changing playback. `load(tape, rate)` validates the sequence again before replacing the recording. A failed load keeps the current cursor. Application is responsible for restoring the same initial game state, random seeds and level before recording and replaying. Letge Hop **Record** starts recording from the starting point, **Stop** can end early, **Replay** replays this operation. The recording will also be automatically terminated when the level is completed. [Letge Hop Example](../examples/beacon-relay/ledge-hop.xr) · [Playback module source](../crates/xrack/ui/replay.xr)
 
 Depot Patrol encodes the movement control, switching entity doors and moving boxes as input actions. Recording and replaying begins with a reconstructed physical world. Use **Pause** to freeze the image, click **Step** to see where the next physical step will be presented to the door and update the route, and use **Resume** to continue to the station. [Depot Patrol Example](../examples/depot-patrol/patrol.xr)
+
+#### Shared Rust implementations
+
+The [Rust widget guide](cargo.md#use-advanced-controls-from-rust) describes selective generation for SDK components and globals. The generator derives setters, input bindings, callbacks, public methods and slot methods from the SDK definitions. `AdaptiveListDetail::builder().viewport_width(px(820)).build()` creates a persistent handle. Place it in a Rust view with `panels.view().list(menu).detail(chart)`. The [flight telemetry example](../examples/rust-widgets/src/lib.rs) connects `GameHealth`, `GameRandom` and a reactive `LineChart` without an application XR file.
+
+The [Rust API guide](cargo.md#reuse-game-and-graphics-logic-from-rust) lists the functions behind the bundled XR components. The AOT compiler, interpreter and editor use the same [native call catalog](../crates/xrack-syntax/src/native.rs). For example, `GameRandom.seeded-state(seed)` delegates to `Native.seed(seed, root.stream)`, which calls `xrack::native::game::seed`.
+
+Use the component's public functions for recording and playback. Each replay component owns its Rust recording and cursor. The component publishes status and emits signals after the operation completes. Calls that change a recording are only available in effectful functions and handlers. Record and enum arguments are checked structurally, including the variant order and each payload type, so imports can be renamed without changing their layout.
 
 #### GameCommandReplay
 
@@ -7759,7 +7767,7 @@ Imports `GameCommandCodec` from the same module, which can be used `encode(tape:
 
 Click **Replay & checkpoint…** on Grid Defense, copying the match with **Copy text**. You can also save this text as a document. Opens also the raw window or VS Code preview, using **Paste text** and **Replay from start** from step 0. Keeps the current board and existing video when a formatting error or map definition is invalid.
 
-#### Backplay status check GameReplayAudit
+#### Replay validation with GameReplayAudit
 
 Import from `xrack/ui/replay_audit.xr` `GameReplayAudit`, from `xrack/ui/checkpoints.xr` `CheckpointField` and `CheckpointValue`. Named with `CheckpointField` status to be verified. The location of the person, the task count, the Boolean status and the random status of the next extraction can be recorded. The key in each sample point should be the only one to verify that the keyname matches. value to coordinate. When floating point error is to be tolerated, the coordinates can be consolidated or quantified first in the sample expression.
 
@@ -7797,7 +7805,7 @@ For real-time play, choose **Run**. Use WASD, the arrow keys or the left stick t
 
 Enter a replay boundary and choose **Seek** to inspect it. Choose **Branch**, then use the live controls to record new input from that point. Choose **Stop** to finish the branch, then replay it to verify the new sequence.
 
-#### Share game recurrence file GameReplay ArchiveCodec
+#### Sharing recordings with GameReplayArchiveCodec
 
 Import `GameReplayArchiveCodec` and `GameReplayArchive` from `xrack/ui/replay_archive.xr`. Use `encode(archive) -> [string]` to write the original status of the game, `GameCommandTape` and `GameReplayAudit.snapshot()` sampling points to the same file with the version. The initial state is provided by the game `[string]` and can be inserted directly into the existing `GameRun.save-state()` or the seeds and birth places suitable for the current play. The host can save the result into the JSON string array.
 

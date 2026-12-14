@@ -52,6 +52,8 @@ _GAME_SOURCES = [
     "orders.rs",
     "routing.rs",
     "vision.rs",
+    "terrain.rs",
+    "wilds.rs",
 ]
 
 _GAME_DEPS = [

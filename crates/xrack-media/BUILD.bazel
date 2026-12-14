@@ -482,7 +482,7 @@ rust_test(
 exports_files(
     ["tests/hevc-hlg.mov"],
     visibility = [
-        "//bindings/mobile/consumer:__pkg__",
+        "//tests/mobile:__pkg__",
         "//examples/mobile-video-picker:__pkg__",
     ],
 )
@@ -490,7 +490,7 @@ exports_files(
 exports_files(
     ["tests/sync.mp4"],
     visibility = [
-        "//bindings/mobile/consumer:__pkg__",
+        "//tests/mobile:__pkg__",
         "//examples/mobile-video-picker:__pkg__",
         "//examples/video:__pkg__",
         "//tools:__pkg__",

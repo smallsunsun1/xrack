@@ -15,9 +15,9 @@ Forward the test port to the emulator and use a browser that trusts the developm
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-browser-auth:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-browser-auth:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-browser-auth && pwd -P)/android_app.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- -s emulator-5554 reverse tcp:9443 tcp:9443
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobile-browser-auth:android_ui_test \
   --test_output=all --test_arg=--serial=emulator-5554 \
@@ -36,7 +36,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobi
 Generate and test an independent SwiftPM consumer against a locally staged SDK.
 
 ```sh
-python3.11 bindings/mobile/verification/make_ios_consumer.py \
+python3.11 tests/mobile/ios/make_ios_consumer.py \
   --browser-authorization --local-package /path/to/XRackMobile --version 0.13.0 \
   --out /tmp/xrack-browser-auth
 xcodebuild -project /tmp/xrack-browser-auth/XRackConsumer.xcodeproj -scheme XRackConsumer \

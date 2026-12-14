@@ -65,8 +65,13 @@ const COMMANDS: &[&str] = &[
     "home",
     "wheel",
     "pan",
+    "c",
+    "g",
+    "use",
+    "drop",
+    "take",
 ];
-const HELLO: &[u8; 4] = b"IW03";
+const HELLO: &[u8; 4] = b"IW04";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {
@@ -131,7 +136,7 @@ impl Event {
     }
 }
 
-pub(crate) fn serve(port: u16) -> io::Result<SyncSender<Event>> {
+pub(crate) fn serve(port: u16, seed: u64) -> io::Result<SyncSender<Event>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     eprintln!(
         "Waiting for an Ironwood spectator on {}",
@@ -141,6 +146,7 @@ pub(crate) fn serve(port: u16) -> io::Result<SyncSender<Event>> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.write_all(HELLO)?;
+    stream.write_all(&seed.to_le_bytes())?;
     let (tx, rx) = mpsc::sync_channel::<Event>(256);
     std::thread::Builder::new()
         .name("ironwood-feed".into())
@@ -153,7 +159,7 @@ pub(crate) fn serve(port: u16) -> io::Result<SyncSender<Event>> {
         })?;
     Ok(tx)
 }
-pub(crate) fn watch(port: u16) -> io::Result<Receiver<Event>> {
+pub(crate) fn watch(port: u16) -> io::Result<(u64, Receiver<Event>)> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut hello = [0u8; 4];
@@ -164,6 +170,8 @@ pub(crate) fn watch(port: u16) -> io::Result<Receiver<Event>> {
             "incompatible spectator feed",
         ));
     }
+    let mut seed = [0; 8];
+    stream.read_exact(&mut seed)?;
     stream.set_read_timeout(None)?;
     let (tx, rx) = mpsc::sync_channel(256);
     std::thread::Builder::new()
@@ -175,7 +183,7 @@ pub(crate) fn watch(port: u16) -> io::Result<Receiver<Event>> {
                 }
             }
         })?;
-    Ok(rx)
+    Ok((u64::from_le_bytes(seed), rx))
 }
 
 #[cfg(test)]
@@ -185,31 +193,46 @@ mod tests {
     fn spectator_replays_the_same_march_over_loopback() -> io::Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
+        let seed = 514u64;
+        let mut events = vec![Event::input("order", Pos::default(), Pos(607., 325.)).unwrap()];
+        events.extend([Event::Step; 38]);
+        // Restart and hunt so the wire test crosses a seed change, rolls
+        // a real drop, then issues a hero inventory command.
+        for code in ["r", "c", "a"] {
+            events.push(Event::input(code, Pos::default(), Pos::default()).unwrap());
+        }
+        events.push(Event::input("map-order", Pos::default(), Pos(-14., -8.9)).unwrap());
+        events.extend([Event::Step; 320]);
+        events.push(Event::input("g", Pos::default(), Pos::default()).unwrap());
+        events.extend([Event::Step; 60]);
+        let mut host = Battle::seeded(seed);
+        for &event in &events {
+            event.apply(&mut host);
+        }
+        let count = events.len();
         let server = std::thread::spawn(move || -> io::Result<()> {
             let (mut stream, _) = listener.accept()?;
             stream.write_all(HELLO)?;
-            Event::input("order", Pos(0., 0.), Pos(607., 325.))
-                .unwrap()
-                .write(&mut stream)?;
-            for _ in 0..38 {
-                Event::Step.write(&mut stream)?;
+            stream.write_all(&seed.to_le_bytes())?;
+            for event in events {
+                event.write(&mut stream)?;
             }
             Ok(())
         });
-        let rx = watch(port)?;
-        let mut host = Battle::new();
-        let mut client = Battle::new();
-        host.input("order", Pos(0., 0.), Pos(607., 325.));
-        for _ in 0..38 {
-            host.step();
-        }
-        for _ in 0..39 {
+        let (received, rx) = watch(port)?;
+        assert_eq!(seed, received);
+        let mut client = Battle::seeded(received);
+        for _ in 0..count {
             rx.recv_timeout(Duration::from_secs(3))
                 .unwrap()
                 .apply(&mut client);
         }
         server.join().unwrap()?;
-        assert_eq!(client.tick, 38);
+        assert_eq!(client.tick, 380);
+        assert!(host.wilds.bag[0].is_some());
+        assert_eq!(client.wilds.bag, host.wilds.bag);
+        assert_eq!(client.wilds.drops, host.wilds.drops);
+        assert_eq!(client.wilds.seed, host.wilds.seed);
         let positions = |g: &Battle| g.bodies().iter().map(|b| b.pos).collect::<Vec<_>>();
         assert_eq!(positions(&host), positions(&client));
         assert!(Event::read(&mut &[255][..]).is_err());

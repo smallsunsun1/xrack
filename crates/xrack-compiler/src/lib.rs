@@ -10,6 +10,7 @@ mod mobile_bindings;
 mod modules;
 mod package;
 mod runtime_bundle;
+pub mod widgets;
 pub use error::CompilerError;
 pub use mobile_bindings::{MobileBindings, generate_mobile_bindings};
 pub use modules::{parse_document, select_component, select_components};

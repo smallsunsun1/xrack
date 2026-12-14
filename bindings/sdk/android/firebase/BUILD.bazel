@@ -1,0 +1,5 @@
+alias(
+    name = "XRackFirebaseMessagingService.kt",
+    actual = "//platforms/android:firebase/XRackFirebaseMessagingService.kt",
+    visibility = ["//visibility:public"],
+)

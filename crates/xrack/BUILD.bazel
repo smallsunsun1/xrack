@@ -6,12 +6,7 @@ _UI_MODULES = glob(["ui/**/*.xr"], allow_empty = False)
 filegroup(
     name = "ui_modules",
     srcs = _UI_MODULES,
-    visibility = [
-        "//bindings/mobile:__pkg__",
-        "//bindings/python:__pkg__",
-        "//site:__pkg__",
-        "//tools:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 exports_files(_UI_MODULES, visibility = ["//visibility:public"])

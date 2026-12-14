@@ -24,7 +24,7 @@ xr_mobile_application(
     deps = [":library_video_ui"],
 )
 
-exports_files(["player.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+exports_files(["player.xr"], visibility = ["//tests/mobile:__pkg__"])
 
 objc_library(
     name = "ios_picker_test_src",

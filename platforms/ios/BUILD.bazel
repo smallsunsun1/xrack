@@ -13,7 +13,7 @@ filegroup(
         ],
         allow_empty = False,
     ),
-    visibility = ["//bindings/mobile:__pkg__"],
+    visibility = ["//bindings/sdk:__pkg__"],
 )
 
 exports_files(
@@ -66,7 +66,7 @@ objc_library(
     ],
     target_compatible_with = ["@platforms//os:ios"],
     visibility = ["//crates/xrack-platform-winit:__pkg__"],
-    deps = ["//bindings/cpp:headers"],
+    deps = ["//bindings/c:headers"],
 )
 
 objc_library(
@@ -74,7 +74,7 @@ objc_library(
     srcs = ["services/downloads.m"],
     target_compatible_with = ["@platforms//os:ios"],
     visibility = ["//crates/xrack-platform-winit:__pkg__"],
-    deps = ["//bindings/cpp:headers"],
+    deps = ["//bindings/c:headers"],
 )
 
 objc_library(
@@ -82,7 +82,7 @@ objc_library(
     srcs = ["services/pdf_printing.m"],
     target_compatible_with = ["@platforms//os:ios"],
     visibility = ["//crates/xrack-platform-winit:__pkg__"],
-    deps = ["//bindings/cpp:headers"],
+    deps = ["//bindings/c:headers"],
 )
 
 objc_library(
@@ -91,5 +91,5 @@ objc_library(
     linkopts = ["-Wl,-needed_framework,QuickLook"],
     target_compatible_with = ["@platforms//os:ios"],
     visibility = ["//crates/xrack-platform-winit:__pkg__"],
-    deps = ["//bindings/cpp:headers"],
+    deps = ["//bindings/c:headers"],
 )

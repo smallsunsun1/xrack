@@ -7,10 +7,10 @@ This app registers the `.xrnote` document type. Open a document with the app usi
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-documents:android_app //examples/mobile-documents:sender \
-  //bindings/mobile/consumer:android_sdk_consumer
+  //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-documents && pwd -P)/android_app.apk"
 sender="$(cd bazel-bin/examples/mobile-documents && pwd -P)/sender.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-documents:android_documents_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk" --test_arg="--sender-apk=$sender" --test_arg="--embedded-apk=$sdk_apk"
@@ -29,7 +29,7 @@ bazel run --config=ios-sim //examples/mobile-documents:ios_app \
 After installing the app, open a short `.xrnote` document from Files. Generate the verification app using a local SDK built from the same version. Install the standalone app above on the same simulator before running the test.
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py --document-handoff \
+python3 tests/mobile/ios/make_ios_consumer.py --document-handoff \
   --out /tmp/xrack-document-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 
@@ -43,7 +43,7 @@ The Xcode `XRackConsumer` scheme verifies document delivery from another app thr
 Generate the SwiftPM consumer with a built XRack iOS package.
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py \
+python3 tests/mobile/ios/make_ios_consumer.py \
   --share-inbox --local-package /path/to/XRackMobile --version 0.13.0 \
   --out /tmp/xrack-share-inbox
 ```

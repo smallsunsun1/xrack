@@ -3,9 +3,17 @@ load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+exports_files(
+    ["application_lifecycle.xr"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+)
+
 xr_ui_library(
     name = "lifecycle_ui",
-    src = "//bindings/mobile/consumer:application_lifecycle.xr",
+    src = "application_lifecycle.xr",
 )
 
 xr_mobile_application(
@@ -19,7 +27,7 @@ xr_mobile_application(
 
 genrule(
     name = "lifecycle_mlir",
-    srcs = ["//bindings/mobile/consumer:application_lifecycle.xr"],
+    srcs = ["application_lifecycle.xr"],
     outs = ["lifecycle.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
     tools = ["//crates/xrack-compiler:xrackc"],
@@ -47,7 +55,11 @@ py_test(
     data = ["@androidsdk//:platform-tools/adb"],
     main = "android_ui_test.py",
     python_version = "3.11",
-    tags = ["external", "local", "manual"],
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
     target_compatible_with = ["@platforms//os:macos"],
     deps = ["//examples/android:uiautomator"],
 )

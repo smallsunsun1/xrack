@@ -145,7 +145,7 @@ exports_files(
         "sound_effect.xr",
     ],
     visibility = [
-        "//bindings/mobile/consumer:__pkg__",
+        "//tests/mobile:__pkg__",
         "//tests:__pkg__",
     ],
 )

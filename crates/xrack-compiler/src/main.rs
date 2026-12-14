@@ -4,8 +4,8 @@ use rust_emit::{rust_source, write_output};
 mod ui_test_cli;
 
 use clap::{Parser, ValueEnum};
-use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use std::{fs, io, path::PathBuf, process::ExitCode};
+use xrack_compiler::widgets::use_facade_runtime;
 use xrack_compiler::{
     CompilerError, MobileBindings, anchor_warning_messages, check_document,
     compile_cargo_with_warnings, export_mlir, export_mlir_to, mlir, parse, parse_document,
@@ -16,6 +16,10 @@ use xrack_compiler::{
 enum Emit {
     #[default]
     Rust,
+    /// Build a standalone Rust SDK module from selected public widget names.
+    RustWidgets,
+    /// List public SDK controls and helpers as JSON.
+    WidgetCatalog,
     /// Compile a split mesh manifest to a standalone Rust resource library.
     RustMeshes,
     /// Generate the Rust API backed by the development interpreter and file watcher.
@@ -82,7 +86,7 @@ impl MobileLanguage {
     about = "Compile XRack UI files with ANTLR4 and MLIR"
 )]
 struct Args {
-    /// Source .xr file, UI test scenario, or offline lightmap samples.
+    /// XR source, widget library directory, UI test scenario or offline lightmap samples.
     #[arg(value_name = "INPUT")]
     input: String,
 
@@ -159,6 +163,33 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if matches!(args.emit, Emit::RustWidgets | Emit::WidgetCatalog) {
+        if args.cargo
+            || args.rust_asset_pack
+            || args.check
+            || args.cargo_facade
+            || args.split_meshes
+            || args.restrict_assets
+            || args.restrict_sources
+            || !args.assets.is_empty()
+            || !args.sources.is_empty()
+        {
+            return Err(CompilerError::Resources(
+                "widget generation only accepts a UI directory, component names and an output path"
+                    .into(),
+            ));
+        }
+        if matches!(args.emit, Emit::WidgetCatalog) {
+            if !args.rust_component.is_empty() {
+                return Err(CompilerError::Resources(
+                    "widget-catalog lists every public widget".into(),
+                ));
+            }
+            let catalog = xrack_compiler::widgets::catalog(std::path::Path::new(&args.input))?;
+            return write_output(args.output, serde_json::to_string_pretty(&catalog)?);
+        }
+        return rust_emit::widgets(&args.input, &args.rust_component, args.output);
+    }
     if !args.rust_component.is_empty() && !matches!(args.emit, Emit::Rust) {
         return Err(CompilerError::Resources(
             "--rust-component requires --emit rust".into(),
@@ -435,7 +466,9 @@ fn run(args: Args) -> Result<(), CompilerError> {
             Some(output) => export_mlir_to(&doc, &args.input, assets, output)?,
             None => export_mlir(&doc, &args.input, assets)?,
         },
-        Emit::RustMeshes
+        Emit::RustWidgets
+        | Emit::WidgetCatalog
+        | Emit::RustMeshes
         | Emit::Preview
         | Emit::LiveModule
         | Emit::Package
@@ -475,44 +508,6 @@ fn run(args: Args) -> Result<(), CompilerError> {
         }
     }
     write_output(args.output, text)
-}
-
-fn use_facade_runtime(tokens: TokenStream) -> TokenStream {
-    let mut tokens = tokens.into_iter().peekable();
-    let mut result = TokenStream::new();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Group(group) => {
-                let mut rewritten =
-                    Group::new(group.delimiter(), use_facade_runtime(group.stream()));
-                rewritten.set_span(group.span());
-                result.extend([TokenTree::Group(rewritten)]);
-            }
-            TokenTree::Punct(first)
-                if first.as_char() == ':' && first.spacing() == Spacing::Joint =>
-            {
-                let second = tokens.next_if(|next| {
-                    matches!(next, TokenTree::Punct(punctuation) if punctuation.as_char() == ':')
-                });
-                if let Some(second) = second {
-                    if let Some(TokenTree::Ident(runtime)) = tokens.next_if(
-                        |next| matches!(next, TokenTree::Ident(name) if name == "xrack_runtime" || name == "xrack_preview"),
-                    ) {
-                        result.extend([TokenTree::Ident(Ident::new(
-                            if runtime == "xrack_runtime" { "__xrack_runtime" } else { "__xrack_live" },
-                            runtime.span(),
-                        ))]);
-                    } else {
-                        result.extend([TokenTree::Punct(first), second]);
-                    }
-                } else {
-                    result.extend([TokenTree::Punct(first)]);
-                }
-            }
-            other => result.extend([other]),
-        }
-    }
-    result
 }
 
 fn main() -> ExitCode {

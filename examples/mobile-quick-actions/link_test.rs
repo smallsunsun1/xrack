@@ -168,7 +168,7 @@ fn links_produce_the_same_labels_in_both_backends() -> Result<(), Box<dyn std::e
     exercise(generated, |page, target| {
         page.invoke_visit(target.order, target.title);
     });
-    let source = include_str!("../../bindings/mobile/consumer/app_links.xr");
+    let source = include_str!("app_links.xr");
     let compiled = xrack_compiler::compile(source, "app_links.xr")?;
     let page = load_mlir(&compiled.mlir)?.create("AppLinksConsumer")?;
     page.set("show-orders", HostValue::Bool(true))?;

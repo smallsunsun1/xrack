@@ -8,9 +8,9 @@ The [same .xr file](reports.xr) works in a standalone Rust app and the Android a
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-adaptive:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-adaptive:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-adaptive && pwd -P)/android_app.apk"
-embedded="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+embedded="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test //examples/mobile-adaptive:android_ui_test --test_output=all \
   --test_arg=--serial=emulator-5570 --test_arg="--apk=$apk" --test_arg="--embedded-apk=$embedded"
 ```
@@ -23,4 +23,4 @@ bazel run --config=ios-sim //examples/mobile-adaptive:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-Generate the SwiftPM consumer with `bindings/mobile/verification/make_ios_consumer.py --source examples/mobile-adaptive/reports.xr`. Launch it with `--adaptive-reports` or run `ConsumerUITests.testSwiftSDKAdaptiveReportsKeepsTheDetailAcrossRotation`.
+Generate the SwiftPM consumer with `tests/mobile/ios/make_ios_consumer.py --source examples/mobile-adaptive/reports.xr`. Launch it with `--adaptive-reports` or run `ConsumerUITests.testSwiftSDKAdaptiveReportsKeepsTheDetailAcrossRotation`.

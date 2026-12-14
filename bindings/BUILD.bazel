@@ -3,6 +3,11 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 exports_files(["host_probe.xr"])
 
+exports_files(
+    ["abi.rs"],
+    visibility = ["//bindings/c:__pkg__"],
+)
+
 rust_library(
     name = "host",
     srcs = [
@@ -13,7 +18,10 @@ rust_library(
     crate_name = "xrack_host",
     crate_root = "host/lib.rs",
     edition = "2024",
-    visibility = ["//bindings:__subpackages__"],
+    visibility = [
+        "//bindings:__subpackages__",
+        "//tests/mobile:__pkg__",
+    ],
     deps = [
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",

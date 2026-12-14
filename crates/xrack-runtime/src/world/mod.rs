@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 mod archive;
 #[doc(hidden)]
 pub mod bridge;
+pub mod grid;
 mod layout;
 mod lifecycle;
 mod simulation;

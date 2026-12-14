@@ -8,9 +8,9 @@ The Android app reports that it opened a calendar app. On iOS, the sample report
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-calendar:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-calendar:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-calendar && pwd -P)/android_app.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- \
   -s emulator-5554 install -r "$apk"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- \
@@ -32,7 +32,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobi
   --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 
-python3.11 bindings/mobile/verification/make_ios_consumer.py \
+python3.11 tests/mobile/ios/make_ios_consumer.py \
   --calendar-editor --local-package /path/to/XRackMobile --version 0.13.0 \
   --out /tmp/xrack-calendar-editor
 TEST_RUNNER_XRACK_TEST_STANDALONE_CALENDAR=1 xcodebuild \

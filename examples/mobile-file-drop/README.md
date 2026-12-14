@@ -1,6 +1,6 @@
 # Native file drag and drop
 
-This example accepts documents from the system with `DropArea { accept-files: true; file-extensions: ["txt", "md"]; }`. Drag files onto **Drop text files** to see the batch, filenames, and the start of each document. The Rust AOT example and the Kotlin and Swift SDK tests use the [same .xr component](../../bindings/mobile/consumer/file_drop.xr).
+This example accepts documents from the system with `DropArea { accept-files: true; file-extensions: ["txt", "md"]; }`. Drag files onto **Drop text files** to see the batch, filenames, and the start of each document. The Rust AOT example and the Kotlin and Swift SDK tests use the [same .xr component](../../examples/mobile-file-drop/file_drop.xr).
 
 `android_source` and `ios_source` provide the drag source. The standalone app attaches a named drag area with `DesktopWindow::attach_file_drag(FileDragOptions::new("file-drag-handle", paths))`. It uses `ready().await` to show the region once the copies are prepared. Press and hold **Drag two documents** to let the system deliver copies to the destination. Each batch accepts 1 to 32 files and defaults to a 64 MiB limit, configurable through `max_total_bytes`. [Standalone source](source.rs) · [Embedded SDK](../../docs/mobile-sdk.md#file-drag-and-drop-in-embedded-views)
 
@@ -11,12 +11,12 @@ The test below runs the SDK consumer as the file source and the standalone Rust 
 ```sh
 bazel build --config=android --config=mobile-sdk \
   //examples/mobile-file-drop:android_app //examples/mobile-file-drop:android_source \
-  //bindings/mobile/consumer:android_sdk_consumer //examples/android:accessibility_probe
+  //tests/mobile:android_sdk_consumer //examples/android:accessibility_probe
 bin="$(bazel info bazel-bin --config=android --config=mobile-sdk)"
 bazel test --config=mobile-sdk //examples/mobile-file-drop:android_file_drop_ui_test \
   --test_arg=--serial=emulator-5570 \
   --test_arg="--target-apk=$bin/examples/mobile-file-drop/android_app.apk" \
-  --test_arg="--source-apk=$bin/bindings/mobile/consumer/android_sdk_consumer.apk" \
+  --test_arg="--source-apk=$bin/tests/mobile/android_sdk_consumer.apk" \
   --test_arg="--probe-apk=$bin/examples/android/accessibility_probe.apk"
 ```
 
@@ -36,7 +36,7 @@ On an iPad that supports split-screen mode, open Files alongside the example and
 
 Run `//examples/mobile-file-drop:ios_source` with the same simulator options to open the standalone drag source. On an iPad in split-screen mode, hold **Drag two documents**, then release the drag over an app that accepts file drops.
 
-Generate the Swift SDK consumer with `make_ios_consumer.py --file-drop`. Launch it with `--file-drag`, then drag from **Drag two documents** to **Drop text files** to verify UIKit file delivery. [Swift verification tests](../../bindings/mobile/verification/ios/FileDropUITests.swift)
+Generate the Swift SDK consumer with `make_ios_consumer.py --file-drop`. Launch it with `--file-drag`, then drag from **Drag two documents** to **Drop text files** to verify UIKit file delivery. [Swift verification tests](../../tests/mobile/ios/ui_tests/FileDropUITests.swift)
 
 Launch the same consumer with `--swiftui-file-drag` to run the example inside `XRackContent`. After a successful drop, use **Toggle file drag view** twice, then drag the files again. The same component reports **Batches: 2**.
 

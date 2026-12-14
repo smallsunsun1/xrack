@@ -12,7 +12,7 @@ xr_mobile_application(
     },
     display_name = "XRack Motion",
     ios_bundle_id = "dev.xrack.mobile-motion",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 objc_library(

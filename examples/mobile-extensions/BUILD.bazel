@@ -38,7 +38,7 @@ kt_android_library(
     manifest = "AndroidManifest.xml",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
-    deps = ["//bindings/mobile/consumer:published_sdk"],
+    deps = ["//bindings/sdk:published_sdk"],
 )
 
 android_binary(
@@ -57,17 +57,17 @@ py_binary(
     srcs = ["ios_package.py"],
     args = [
         "--compiler=$(rootpath //crates/xrack-compiler:xrackc)",
-        "--framework=$(rootpath //bindings/mobile:XRackMobileCore)",
+        "--framework=$(rootpath //bindings/sdk:XRackMobileCore)",
     ],
     data = [
         "OrdersApp.swift",
         "ServiceChecks.swift",
         "orders.xr",
-        "//bindings/mobile:XRackMobileCore",
+        "//bindings/sdk:XRackMobileCore",
         "//crates/xrack-compiler:xrackc",
     ],
     python_version = "3.11",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],
-    deps = ["//bindings/mobile:sdk_sources"],
+    deps = ["//bindings/sdk:sdk_sources"],
 )

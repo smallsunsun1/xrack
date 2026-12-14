@@ -11,9 +11,9 @@
 ```sh
 bazel build --config=android --config=mobile-sdk --config=mobile-media \
   --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/video:android_video //bindings/mobile/consumer:android_sdk_consumer
+  //examples/video:android_video //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/video && pwd -P)/android_video.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/video:android_mobile_video_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk" --test_arg="--embedded-apk=$sdk_apk"
@@ -32,10 +32,10 @@ bazel run --config=ios-sim --config=mobile-sdk --config=mobile-media \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-嵌入应用使用同样启用了 `--config=mobile-media` 的 `//bindings/mobile:XRackMobileCore`，按 [移动 SDK 打包说明](../../docs/mobile-sdk.md) 生成本地 Swift 包。用该包生成外部测试项目，并在同一台模拟器中安装独立示例。
+嵌入应用使用同样启用了 `--config=mobile-media` 的 `//bindings/sdk:XRackMobileCore`，按 [移动 SDK 打包说明](../../docs/mobile-sdk.md) 生成本地 Swift 包。用该包生成外部测试项目，并在同一台模拟器中安装独立示例。
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py --media-player \
+python3 tests/mobile/ios/make_ios_consumer.py --media-player \
   --out /tmp/xrack-video-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 

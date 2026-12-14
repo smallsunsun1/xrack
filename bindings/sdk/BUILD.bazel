@@ -1,0 +1,122 @@
+load("@rules_android//android:rules.bzl", "aar_import")
+load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("//bindings/sdk/android:android_sdk.bzl", "android_sdk_library", "android_universal_aar")
+
+package(default_visibility = ["//bindings/mobile:__pkg__"])
+
+filegroup(
+    name = "swift_package_sources",
+    srcs = ["//platforms/ios:swift_sources"] + glob(
+        ["swift/Plugins/**/*.swift"],
+        allow_empty = False,
+    ),
+)
+
+_SDK_INPUTS = [
+    ":swift_package_sources",
+    "//bindings/sdk/android:xrack.gradle",
+]
+
+py_library(
+    name = "sdk_sources",
+    srcs = ["package_sdk.py"],
+    data = _SDK_INPUTS,
+    visibility = [
+        "//bindings/mobile:__pkg__",
+        "//examples/mobile-extensions:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+)
+
+# AAR assembly only reads its host archive and native libraries.
+py_binary(
+    name = "assemble_aar",
+    srcs = ["package_sdk.py"],
+    main = "package_sdk.py",
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+py_binary(
+    name = "package_sdk",
+    srcs = ["package_sdk.py"],
+    data = _SDK_INPUTS + ["//crates/xrack:ui_modules"],
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+android_sdk_library(
+    name = "android_sdk_library",
+    runtime = "//bindings/mobile:xrack_mobile_runtime",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+)
+
+genrule(
+    name = "android_sdk",
+    srcs = [
+        ":android_sdk_library",
+        "//platforms/android:activity.aar",
+    ],
+    outs = ["xrack-mobile.aar"],
+    cmd = "$(location :assemble_aar) aar " +
+          "--host $(location //platforms/android:activity.aar) " +
+          "--library $(location :android_sdk_library) --out $@",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    tools = [":assemble_aar"],
+    visibility = [
+        "//bindings/mobile:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+)
+
+android_universal_aar(
+    name = "android_sdk_universal",
+    out = "xrack-mobile-universal.aar",
+    host = "//platforms/android:activity.aar",
+    packager = ":assemble_aar",
+    runtime = ":android_sdk_library",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+)
+
+apple_static_xcframework(
+    name = "XRackMobileCore",
+    bundle_id = "dev.xrack.mobile.sdk",
+    ios = {
+        "device": ["arm64"],
+        "simulator": ["arm64"],
+    },
+    minimum_os_versions = {"ios": "18.2"},
+    public_hdrs = ["//bindings/c:host_headers"],
+    tags = ["manual"],
+    visibility = [
+        "//bindings/mobile:__pkg__",
+        "//examples/mobile-extensions:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+    deps = ["//bindings/c:native"],
+)
+
+aar_import(
+    name = "published_sdk",
+    aar = ":android_sdk",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//examples/mobile-extensions:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+    deps = [
+        "@rules_kotlin//kotlin/compiler:kotlin-stdlib",
+        "@xrack_android_maven//:androidx_core_core",
+        "@xrack_android_maven//:androidx_lifecycle_lifecycle_runtime_android",
+        "@xrack_android_maven//:com_google_zxing_core",
+        "@xrack_android_maven//:org_jetbrains_annotations",
+        "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)

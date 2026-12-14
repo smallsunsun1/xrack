@@ -9,7 +9,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_orientation",
     display_name = "XRack Screen Orientation",
     ios_bundle_id = "dev.xrack.mobile-orientation",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 objc_library(

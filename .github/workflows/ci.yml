@@ -300,12 +300,12 @@ jobs:
       - name: Package and test the standalone C++ SDK
         if: >-
           hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
-          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
+          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/sdk/cpp/cmake/XRackConfig.cmake.in') != '')
         run: python ${{ env.RELEASE_SCRIPTS }}/package_cpp_sdk.py build
       - name: Upload the verified C++ SDK and checksum
         if: >-
           hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
-          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
+          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/sdk/cpp/cmake/XRackConfig.cmake.in') != '')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: xrack-cpp-sdk-${{ matrix.target }}

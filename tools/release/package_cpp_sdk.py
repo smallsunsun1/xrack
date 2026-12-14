@@ -146,7 +146,7 @@ def stage_sdk(sdk: Path, bazel_bin: Path, external: Path, target: str) -> None:
         raise RuntimeError("The packaged compiler differs from the workspace version")
 
     library = sdk / layout.library
-    build_libraries = bazel_bin / "bindings/cpp"
+    build_libraries = bazel_bin / "bindings/c"
     copy(build_libraries / layout.bazel_library, sdk, layout.library)
     if layout.import_library:
         copy(
@@ -161,13 +161,16 @@ def stage_sdk(sdk: Path, bazel_bin: Path, external: Path, target: str) -> None:
         subprocess.run(("codesign", "--force", "--sign", "-", library), check=True)
         check_native_dependencies(library, install_name)
 
-    shutil.copytree(CPP / "include", sdk / "include")
+    shutil.copytree(ROOT / "bindings/c/include", sdk / "include")
+    shutil.copytree(CPP / "include", sdk / "include", dirs_exist_ok=True)
     shutil.copytree(UI, sdk / "share/xrack/ui")
     copy(CPP / "generate.py", sdk, "share/xrack/generate.py")
     copy(CPP / "README.md", sdk, "README.md")
     cmake_dir = sdk / "lib/cmake/XRack"
     cmake_dir.mkdir(parents=True, exist_ok=True)
-    config = (CPP / "cmake/XRackConfig.cmake.in").read_text(encoding="utf-8")
+    config = (ROOT / "bindings/sdk/cpp/cmake/XRackConfig.cmake.in").read_text(
+        encoding="utf-8"
+    )
     for key, value in (
         ("SYSTEM", layout.system),
         ("TARGET", target),
@@ -177,12 +180,12 @@ def stage_sdk(sdk: Path, bazel_bin: Path, external: Path, target: str) -> None:
     ):
         config = config.replace(f"@XRACK_{key}@", value)
     (cmake_dir / "XRackConfig.cmake").write_text(config, encoding="utf-8")
-    template = CPP / "cmake/XRackConfigVersion.cmake.in"
+    template = ROOT / "bindings/sdk/cpp/cmake/XRackConfigVersion.cmake.in"
     (cmake_dir / "XRackConfigVersion.cmake").write_text(
         template.read_text(encoding="utf-8").replace("@XRACK_VERSION@", version()),
         encoding="utf-8",
     )
-    shutil.copytree(CPP / "consumer", sdk / "examples/consumer")
+    shutil.copytree(ROOT / "tests/cpp/consumer", sdk / "examples/consumer")
     copy(ROOT / "bindings/host_probe.xr", sdk, "examples/consumer/host_probe.xr")
     copy_licenses(sdk, external, target)
     metadata = {
@@ -304,7 +307,7 @@ def build(output_dir: Path, window: bool) -> None:
             *options,
             "//:xrackc",
             "//crates/xrack-lsp",
-            "//bindings/cpp:xrack_cpp_runtime",
+            "//bindings/c:xrack_cpp_runtime",
         ),
         cwd=ROOT,
         check=True,

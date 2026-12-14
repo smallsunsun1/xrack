@@ -1,12 +1,12 @@
 # XRack mobile SDK
 
-For SDK contributors, [native platform sources](../platforms/README.md) describes the Android and iOS build targets, shared Rust services and package layout.
+For SDK contributors, see the [native hosts](../platforms/README.md), [Rust bindings](../bindings/README.md), [package layout](../bindings/sdk/README.md) and [consumer tests](../tests/mobile/README.md).
 
 The mobile SDK ships a prebuilt XRack interpreter and native host. Gradle and Xcode can download the `xrackc` version that matches your SDK and compile `.xr` as part of the app build. Replace `X.Y.Z` below with a version published to your dependency source.
 
 ## Native view plugins
 
-[Local checks, frame timing and physical-device checklist](mobile-validation.md) · [Optional Firebase Messaging adapter](../bindings/mobile/firebase/README.md)
+[Local checks, frame timing and physical-device checklist](mobile-validation.md) · [Optional Firebase Messaging adapter](../bindings/sdk/android/firebase/README.md)
 
 Native plugins retain their original size during rectangular scrolling and clip both drawing and touches to the visible region. A covered or disabled anchor, an unsupported rotation or scale, or a cut through a rounded corner suspends the overlay. Mount a single native control or WebView on each anchor.
 
@@ -37,7 +37,7 @@ val module = XRackSdk.prepareBundledUi(this)
 startActivity(XRackSdk.createIntent(this, module, "App"))
 ```
 
-The [standalone Kotlin and Gradle example](../bindings/mobile/verification/android) resolves the published AAR and build script, then embeds `XRackSurfaceView` in an Activity. Copy the contents of the [shared UI example](../bindings/mobile/verification/sdk_ui) to the project's `src/main/xr/`. The example uses `import { Canvas } from "xrack/ui/canvas.xr";` to load a standard module from the compiler package. Gradle installs the compiler and modules together and recompiles `.xr` when they change.
+The [standalone Kotlin and Gradle example](../tests/mobile/android/gradle) resolves the published AAR and build script, then embeds `XRackSurfaceView` in an Activity. Copy the contents of the [shared UI example](../tests/mobile/fixtures/sdk_ui) to the project's `src/main/xr/`. The example uses `import { Canvas } from "xrack/ui/canvas.xr";` to load a standard module from the compiler package. Gradle installs the compiler and modules together and recompiles `.xr` when they change.
 
 ### Embed XRack in an Android view
 
@@ -50,9 +50,9 @@ view.setInt("count", 10L)
 val count = view.getInt("count")
 ```
 
-The `EmbeddedActivity` in `//bindings/mobile/consumer:android_sdk_consumer` puts an XRack layout and native buttons in the same screen. The host can read and write public properties and handle callbacks from `.xr` clicks.
+The `EmbeddedActivity` in `//tests/mobile:android_sdk_consumer` puts an XRack layout and native buttons in the same screen. The host can read and write public properties and handle callbacks from `.xr` clicks.
 
-On an Android emulator, `//bindings/mobile/consumer:embedded_android_ui_test` checks clicks, view resizing, and returning to the foreground. Pass `--test_arg=--apk=<absolute-path-to-apk>` and `--test_arg=--serial=<emulator-serial>`. When the standalone Gradle sample runs edge to edge, it applies system bar and cutout insets to its native root layout so the host buttons stay clickable. [Android edge-to-edge layout](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
+On an Android emulator, `//tests/mobile:embedded_android_ui_test` checks clicks, view resizing, and returning to the foreground. Pass `--test_arg=--apk=<absolute-path-to-apk>` and `--test_arg=--serial=<emulator-serial>`. When the standalone Gradle sample runs edge to edge, it applies system bar and cutout insets to its native root layout so the host buttons stay clickable. [Android edge-to-edge layout](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
 
 ## iOS
 
@@ -79,7 +79,7 @@ let view = XRackView(component: component)
 try component.setInt("count", to: 10)
 ```
 
-Native hosts can also use the C ABI. Unzip the iOS SDK archive and select **Add Local Package**. The included `XRackCompile` plugin uses the bundled `xrackc` and standard `xrack/ui` modules to compile `.xr` offline. [Standalone Xcode example](../bindings/mobile/verification/make_ios_consumer.py) · [Public C ABI](../bindings/cpp/include/xrack/host.h) · [Apple binary package distribution](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages)
+Native hosts can also use the C ABI. Unzip the iOS SDK archive and select **Add Local Package**. The included `XRackCompile` plugin uses the bundled `xrackc` and standard `xrack/ui` modules to compile `.xr` offline. [Standalone Xcode example](../tests/mobile/ios/make_ios_consumer.py) · [Public C ABI](../bindings/c/include/xrack/host.h) · [Apple binary package distribution](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages)
 
 ### App resources
 
@@ -109,7 +109,7 @@ XRackContent(
 
 Compose recomposition preserves the view and component state for the same `identity`. Use `onUpdate` to synchronize host state with XRack. When `identity` changes or the view leaves the composition, the adapter invokes the cleanup returned by `onMount` and closes the native view. The internal `FrameLayout` can hold anchored WebViews and file drag regions.
 
-In a `LazyColumn`, pass `options = XRackContentOptions(sizeToContent = true, allowParentScrollInterception = true)`. The card measures its content on the axes Compose leaves flexible. Dragging a passive XRack item scrolls the Compose list, and an XRack viewport scrolls its own content before sending its remaining distance to the list. Use a stable list key and component identity for each item. The [standalone Compose consumer](../bindings/mobile/verification/android-compose) uses the published SDK coordinates and exercises sizing and nested scrolling. [AndroidView in lazy lists](https://developer.android.com/develop/ui/compose/migrate/interoperability-apis/views-in-compose#androidview_in_lazy_lists)
+In a `LazyColumn`, pass `options = XRackContentOptions(sizeToContent = true, allowParentScrollInterception = true)`. The card measures its content on the axes Compose leaves flexible. Dragging a passive XRack item scrolls the Compose list, and an XRack viewport scrolls its own content before sending its remaining distance to the list. Use a stable list key and component identity for each item. The [standalone Compose consumer](../tests/mobile/android/compose) uses the published SDK coordinates and exercises sizing and nested scrolling. [AndroidView in lazy lists](https://developer.android.com/develop/ui/compose/migrate/interoperability-apis/views-in-compose#androidview_in_lazy_lists)
 
 For a host layout that should keep its controls clear of the system bars and the software keyboard, apply `Modifier.safeDrawingPadding()` to the surrounding Compose layout. If the view still overlaps the keyboard, XRack insets the remaining overlap. [Compose window insets](https://developer.android.com/develop/ui/compose/system/insets-ui)
 
@@ -124,7 +124,7 @@ XRackContent(component, onMount: { view in
 })
 ```
 
-[Shared lifecycle example](../bindings/mobile/consumer/composition_host.xr)
+[Shared lifecycle example](../tests/mobile/fixtures/composition_host.xr)
 
 The same example includes a form with a bottom-anchored Save button. Resize the host while the keyboard is open to try how the form retains the focused editor and keeps the button above the keyboard.
 
@@ -132,7 +132,7 @@ For an embedded form or card that should take up the size of its content, enable
 
 ### Bind a Compose or SwiftUI control
 
-The [shared card](../bindings/mobile/verification/android-compose/src/main/xr/main.xr) exposes a writable `count`, a read-only `doubled` value and a global `Favorites.starred` flag. The compiler generates `bindCount()`, `bindDoubled()` and `globalFavorites().bindStarred()`. Only writable properties have a write API. Use an observation or an async sequence for side effects.
+The [shared card](../tests/mobile/android/compose/src/main/xr/main.xr) exposes a writable `count`, a read-only `doubled` value and a global `Favorites.starred` flag. The compiler generates `bindCount()`, `bindDoubled()` and `globalFavorites().bindStarred()`. Only writable properties have a write API. Use an observation or an async sequence for side effects.
 
 **Compose** requires `xrackCompose=true`, a nonempty `xrackKotlinPackage`, the Compose plugin and Compose UI. Mount the generated component once in `XRackContent` and pass it to the composable that displays the native controls. Import `androidx.compose.runtime.getValue`, `androidx.compose.runtime.setValue` and `dev.xrack.platform.compose.rememberXRackState`.
 
@@ -150,7 +150,7 @@ fun Counter(ui: XRackUI.BindingCard) {
 }
 ```
 
-The generated Kotlin handles are stable within a component. Compose subscribes while the state is in the composition and disconnects on disposal. When replacing the component, pass the new generated object to the controls. An old handle cannot edit the replacement. See the [standalone Compose app](../bindings/mobile/verification/android-compose/src/main/kotlin/dev/xrack/compose/consumer/MainActivity.kt) for mounting and cleanup using only Foundation controls.
+The generated Kotlin handles are stable within a component. Compose subscribes while the state is in the composition and disconnects on disposal. When replacing the component, pass the new generated object to the controls. An old handle cannot edit the replacement. See the [standalone Compose app](../tests/mobile/android/compose/src/main/kotlin/dev/xrack/compose/consumer/MainActivity.kt) for mounting and cleanup using only Foundation controls.
 
 **SwiftUI** uses `XRackProperty<T>` for read-only values and `XRackMutableProperty<T>` for writable values. Both are observable objects. Create them once with the owning model and pass them to the view.
 
@@ -175,7 +175,7 @@ let counter = try Counter(count: ui.bindCount(), doubled: ui.bindDoubled(),
                           starred: ui.globalFavorites().bindStarred())
 ```
 
-An edit writes through to XRack immediately. A later update in the same turn reconciles the displayed value even if the XRack property returned to its previous value. SwiftUI writes report failures in `lastError`. Use `try property.write(value)` to handle a failure directly. Release the binding objects when their screen is no longer needed. See the [SwiftUI app](../bindings/mobile/verification/ios/SwiftUIBindingsApp.swift) for component replacement.
+An edit writes through to XRack immediately. A later update in the same turn reconciles the displayed value even if the XRack property returned to its previous value. SwiftUI writes report failures in `lastError`. Use `try property.write(value)` to handle a failure directly. Release the binding objects when their screen is no longer needed. See the [SwiftUI app](../tests/mobile/ios/consumer/SwiftUIBindingsApp.swift) for component replacement.
 
 ## Properties and host callbacks
 
@@ -230,13 +230,13 @@ try ui.invokeProjectSample(XRackPoint2D(x: 20.25, y: -3.5))
 connection.disconnect()
 ```
 
-Keep the Swift connection alive while listening. Android retains listeners until the connection is closed or the view closes. Both APIs run on the UI thread. Values of type `XRackPoint2D` use logical pixels and `XRackPoint3D` uses world units. See the [shared fixture](../bindings/mobile/consumer/visual_values.xr).
+Keep the Swift connection alive while listening. Android retains listeners until the connection is closed or the view closes. Both APIs run on the UI thread. Values of type `XRackPoint2D` use logical pixels and `XRackPoint3D` uses world units. See the [shared fixture](../tests/mobile/fixtures/visual_values.xr).
 
 ### Observe a property
 
 Use a property observation to keep a native label, toolbar or list in sync with XRack state. Use a signal when each occurrence matters, including repeated events with the same payload. Both return an `XRackConnection`.
 
-The [order example](../bindings/mobile/consumer/record_models.xr) exports a derived property called `order-view` and the global `OrderBook.saved`. The generated observers use the same types as their getters.
+The [order example](../tests/mobile/fixtures/record_models.xr) exports a derived property called `order-view` and the global `OrderBook.saved`. The generated observers use the same types as their getters.
 
 ```kotlin
 // Keep both connections in the Activity and close them in onDestroy.
@@ -264,7 +264,7 @@ saved = try ui.globalOrderBook().observeSaved(emitInitial: false) { [weak ui] ro
 - Call `disconnect()` to cancel pending delivery. Kotlin also supports `close()` and disconnects all subscriptions when the view closes or opens another component. Swift disconnects when the connection is released. Capture the UI weakly in long-lived callbacks.
 - Registration errors are synchronous. Later read or handler errors disconnect the affected observer and call `onObservationError` on the owning view or component. With no error hook, the SDK logs the error.
 
-For dynamic access use `view.observe("OrderBook.saved")` or `try component.observe("OrderBook.saved")` with an `XRackValue` handler. The [Android activity](../bindings/mobile/consumer/RecordModelsActivity.kt) and [iOS scene](../bindings/mobile/verification/ios/RecordModelsApp.swift) exercise both the window and its shared model.
+For dynamic access use `view.observe("OrderBook.saved")` or `try component.observe("OrderBook.saved")` with an `XRackValue` handler. The [Android activity](../tests/mobile/android/consumer/RecordModelsActivity.kt) and [iOS scene](../tests/mobile/ios/consumer/RecordModelsApp.swift) exercise both the window and its shared model.
 
 ### Collect changes with Kotlin Flow and Swift concurrency
 
@@ -300,7 +300,7 @@ orderTask = Task { @MainActor [weak self] in
 
 Each collection or iteration takes its own initial snapshot on first use. Pass `emitInitial = false` in Kotlin or `emitInitial: false` in Swift to wait for the first change. Registration and decoding failures are delivered to the affected consumer. A slow consumer retains at most the latest pending snapshot. Use a signal for events where every occurrence matters.
 
-Dynamic bindings use `view.watch("OrderBook.saved")` or `component.watch("OrderBook.saved")`. The [Android](../bindings/mobile/consumer/RecordModelsActivity.kt) and [Swift](../bindings/mobile/verification/ios/RecordModelsApp.swift) examples update one label from both the window's order list and the global saved count.
+Dynamic bindings use `view.watch("OrderBook.saved")` or `component.watch("OrderBook.saved")`. The [Android](../tests/mobile/android/consumer/RecordModelsActivity.kt) and [Swift](../tests/mobile/ios/consumer/RecordModelsApp.swift) examples update one label from both the window's order list and the global saved count.
 
 ### Generate typed Kotlin and Swift interfaces
 
@@ -375,7 +375,7 @@ connection.disconnect()
 let restored = try XRackUI.Profile(module: moduleURL, interface: interfaceURL, restoring: snapshot)
 ```
 
-Use `view.global("Preferences")` or `ui.component.global("Preferences")` for dynamic access. The first member operation validates the global. Qualified paths such as `Preferences.display-name` select writable properties in a snapshot. Private declarations and names of other windows are inaccessible. The [order example](../bindings/mobile/consumer/record_models.xr) also uses `modelSaved()` to move rows without losing their keys. See the [Kotlin activity](../bindings/mobile/consumer/RecordModelsActivity.kt) and [Swift scene](../bindings/mobile/verification/ios/RecordModelsApp.swift).
+Use `view.global("Preferences")` or `ui.component.global("Preferences")` for dynamic access. The first member operation validates the global. Qualified paths such as `Preferences.display-name` select writable properties in a snapshot. Private declarations and names of other windows are inaccessible. The [order example](../tests/mobile/fixtures/record_models.xr) also uses `modelSaved()` to move rows without losing their keys. See the [Kotlin activity](../tests/mobile/android/consumer/RecordModelsActivity.kt) and [Swift scene](../tests/mobile/ios/consumer/RecordModelsApp.swift).
 
 | XRack | Kotlin | Swift |
 | --- | --- | --- |
@@ -388,7 +388,7 @@ Use `view.global("Preferences")` or `ui.component.global("Preferences")` for dyn
 
 When exporting `color` and `length` properties, the host interface generated is used `XRackColor` and `XRackLength` respectively. Length uses logical pixels to keep decimals. Colour is the `0xRRGGBBAA` sRGB value, the last byte is opacity. Kotlin can use Swift `XRackColor(red:green:blue:alpha:)` directly through the colour format `XRackColor.fromArgb(argb)` and `toArgb()` to connect Android.
 
-Colours and lengths can also be used as callback parameters, return values or record fields. `Color` / `Length` or Swift `.color` / `.length` when using the parent `XRackValue` interface. You can save these values when the open writable property `saveState` is called, and you can save the colour channel and length precision when you restore. [Example of a theme value round trip](../bindings/mobile/consumer/visual_values.xr)
+Colours and lengths can also be used as callback parameters, return values or record fields. `Color` / `Length` or Swift `.color` / `.length` when using the parent `XRackValue` interface. You can save these values when the open writable property `saveState` is called, and you can save the colour channel and length precision when you restore. [Example of a theme value round trip](../tests/mobile/fixtures/visual_values.xr)
 
 ### Update record lists incrementally
 
@@ -412,7 +412,7 @@ if let row = try orders.row(for: key) {
 }
 ```
 
-Row keys follow the lines in the same model and remain stable when the line values are inserted, moved or replaced. After deleting the line or binding a new list of properties, the old key search returns empty and the old key replaces or deletes returns `false`. Row keys survive the run-time model and apply the persistent ID in the business data to restart the connection record. [Examples of typed lists and row status](../bindings/mobile/consumer/record_models.xr)
+Row keys follow the lines in the same model and remain stable when the line values are inserted, moved or replaced. After deleting the line or binding a new list of properties, the old key search returns empty and the old key replaces or deletes returns `false`. Row keys survive the run-time model and apply the persistent ID in the business data to restart the connection record. [Examples of typed lists and row status](../tests/mobile/fixtures/record_models.xr)
 
 Swift model object associated to create it `XRackComponent`. On Android, get the model object of the current component after each time `XRackSurfaceView.open()`.
 
@@ -462,7 +462,7 @@ Create `XRackApplicationLifecycle(activity)` in Android main thread. Its `state`
 
 Creates `XRackApplicationLifecycle(scene:)` with the current window `UIWindowScene` on the Swift mainline, reads `state` simultaneously, or updates the business status with `for await state in lifecycle.updates` in the task. Each scene is reported `.active`, `.inactive` and `.background`. Keeps the viewer until the end of the task, calls `cancel()` or the scene is disconnected, and the update stream ends. [UIKit scene life cycle](https://developer.apple.com/documentation/uikit/managing-your-app-s-life-cycle)
 
-Both ends share the same.xr example. Android validates the dialogue box through `embedded_android_ui_test --test_arg=--application-lifecycle`, returns to the desktop and reactivates. iOS `make_ios_consumer.py --application-lifecycle` Generate projects and run `ApplicationLifecycleUITests`. [Example of shared life cycle](../bindings/mobile/consumer/application_lifecycle.xr)
+Both ends share the same.xr example. Android validates the dialogue box through `embedded_android_ui_test --test_arg=--application-lifecycle`, returns to the desktop and reactivates. iOS `make_ios_consumer.py --application-lifecycle` Generate projects and run `ApplicationLifecycleUITests`. [Example of shared life cycle](../examples/mobile-lifecycle/application_lifecycle.xr)
 
 ### Run work only while active
 
@@ -617,7 +617,7 @@ if try await XRackLocalNotifications.requestAuthorization() {
 // Call XRackLocalNotifications.cancel(id: "field-trip") to withdraw the reminder.
 ```
 
-Android initiates the validation project with `--ez xrack-reminders true`, or runs `embedded_android_ui_test` and uploads `--test_arg=--local-notifications`. iOS `make_ios_consumer.py --local-notifications` Generate items and run `LocalNotificationsUITests`. [Common.xr example](../bindings/mobile/consumer/local_notifications.xr)
+Android initiates the validation project with `--ez xrack-reminders true`, or runs `embedded_android_ui_test` and uploads `--test_arg=--local-notifications`. iOS `make_ios_consumer.py --local-notifications` Generate items and run `LocalNotificationsUITests`. [Common.xr example](../tests/mobile/fixtures/local_notifications.xr)
 
 ### Notification actions
 
@@ -635,7 +635,7 @@ Android registers Manifest `VIEW`, `DEFAULT`, `BROWSABLE` and applied supported 
 
 The UIKit host can use `XRackAppLinks.incomingURLs(from: options)` to read access to the connection scene, process it by the same name `openURLContexts` and use `incomingURL(from: activity)` to read Universal Link in `scene(_:continue:)`. SwiftUI can hand over the URL `incomingURL(url)` that the system has entered to `onOpenURL`. Custom protocols are registered `CFBundleURLTypes` and HTTPS access requires configuration of system domain association. Routes are still subject to validation by the applicable protocol, domain name and path. [UIKit scene connection](https://developer.apple.com/documentation/uikit/uiscene/connectionoptions) · [iOS Universal Links Configuration](https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app)
 
-The SDK example opens the order with a deep chain and displays the search parameters after decoded. Android passed SDK AAPK to `embedded_android_ui_test` and attached `--test_arg=--app-links`. iOS `make_ios_consumer.py --app-links` Generate projects and run `AppLinksUITests`. [Common.xr example](../bindings/mobile/consumer/app_links.xr)
+The SDK example opens the order with a deep chain and displays the search parameters after decoded. Android passed SDK AAPK to `embedded_android_ui_test` and attached `--test_arg=--app-links`. iOS `make_ios_consumer.py --app-links` Generate projects and run `AppLinksUITests`. [Common.xr example](../examples/mobile-quick-actions/app_links.xr)
 
 ### App icon shortcuts
 
@@ -655,9 +655,9 @@ Keep the pending authorization in the host while the browser is open. Android us
 
 `XRackSurfaceView.attachWebView(anchor, url, enableMessages = true)` and `XRackView.attachWebView(anchor:url:enableMessages:)` can place the original page on the.xr's famous rectangle. Android uses SurfaceView as a direct subview `FrameLayout` and SDK adds the web page to the same container. iOS directly hangs to the UIKit view. The anchor uses a fully visible, non-variable rectangle. The web page is temporarily hidden when the shell layer appears, the window enters the background and releases the original page and returns to the foreground for the last specified URL loading.
 
-Threads can be used to navigate, receive and send text and close pages. The page calls when sending messages to Android `window.xrackPostMessage(text)` and to iOS `window.webkit.messageHandlers.xrack.postMessage(text)`. Android master document can be sent after `xrack-ready` event. Host reads by `takeMessage()`, `postMessage()` triggers `xrack` events on the web page. When the message is enabled, the transmission is limited to the first URL of the same source document. The upper limit for single text is 64 KiB and the maximum number of queues to be retained is 32. [WebView API for independent applications](desktop.md#in-app-webview) · [Common UI Example](../bindings/mobile/consumer/web_view.xr)
+Threads can be used to navigate, receive and send text and close pages. The page calls when sending messages to Android `window.xrackPostMessage(text)` and to iOS `window.webkit.messageHandlers.xrack.postMessage(text)`. Android master document can be sent after `xrack-ready` event. Host reads by `takeMessage()`, `postMessage()` triggers `xrack` events on the web page. When the message is enabled, the transmission is limited to the first URL of the same source document. The upper limit for single text is 64 KiB and the maximum number of queues to be retained is 32. [WebView API for independent applications](desktop.md#in-app-webview) · [Common UI Example](../tests/mobile/fixtures/web_view.xr)
 
-The AAPK test `embedded_android_ui_test --test_arg=--web-view` starts local web service. iOS uses `make_ios_consumer.py --web-view` to generate projects, start `python3 -m http.server 37831 --bind 127.0.0.1 --directory bindings/mobile/verification/web_view` the test web page, run `WebViewUITests`.
+The AAPK test `embedded_android_ui_test --test_arg=--web-view` starts local web service. iOS uses `make_ios_consumer.py --web-view` to generate projects, start `python3 -m http.server 37831 --bind 127.0.0.1 --directory tests/mobile/fixtures/web_view` the test web page, run `WebViewUITests`.
 
 <a name="移动端系统栏"></a>
 
@@ -693,7 +693,7 @@ After a user click, Kotlin can call `XRackDocumentPicker.pickFiles(activity, mim
 
 To save a file calling Kotlin `XRackDocumentPicker.exportFile(activity, file)` or Swift `try await XRackDocumentPicker.exportFile(url, from: controller)`. SDK first creates a private snapshot, then the user selects the location to save in the system file interface. Save returned returned `true`, cancelled by the user `false`. Android uses the system to save the file name as an interface, iOS exports a copy through the system file selector.
 
-Android's `EmbeddedActivity` can be started with `--ez xrack-document-picker true`. Returns the example run `embedded_android_ui_test` and enter `--test_arg=--document-picker`. iOS `make_ios_consumer.py --document-picker` Generate projects and run `DocumentPickerUITests`. Tests open the document through the system file interface, cancel, save a copy and read the exported file back. [Common `.xr` Example](../bindings/mobile/consumer/document_picker.xr)
+Android's `EmbeddedActivity` can be started with `--ez xrack-document-picker true`. Returns the example run `embedded_android_ui_test` and enter `--test_arg=--document-picker`. iOS `make_ios_consumer.py --document-picker` Generate projects and run `DocumentPickerUITests`. Tests open the document through the system file interface, cancel, save a copy and read the exported file back. [Common `.xr` Example](../tests/mobile/fixtures/document_picker.xr)
 
 ### Preview a local document
 
@@ -709,7 +709,7 @@ Kotlin uses `XRackDocumentPicker.pickDirectory(activity)` to open the System Dir
 
 Swift corresponds `try await XRackDocumentPicker.pickDirectory(from: controller)`, obtains a saved `Data` via `try await directory.bookmarkData()` and resumes next time with `try await XRackDocumentDirectory.restore(bookmark)`. SDK opens security scope during reading, closes after closing. Applies discarding directories and bookmarks while forgetting directories. If the bookmark is invalidated or the permission is revoked, the user may be given a new choice. [Apple Files Directory Access](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
 
-Both ends can list the current directory `entries()` or continue to call the directory entry `entries()`. The `read(maxBytes:)` of the file entry returns the bytes of the size limit. Android validates with `embedded_android_ui_test --test_arg=--directory-access`. iOS uses `make_ios_consumer.py --directory-access` to generate projects and to run `DirectoryAccessUITests` after the test emulator has been installed with an independent Files source. [Common.xr example](../bindings/mobile/consumer/directory.xr) · [iOS Test File Source](../bindings/mobile/verification/ios/seed_directory_fixture.py)
+Both ends can list the current directory `entries()` or continue to call the directory entry `entries()`. The `read(maxBytes:)` of the file entry returns the bytes of the size limit. Android validates with `embedded_android_ui_test --test_arg=--directory-access`. iOS uses `make_ios_consumer.py --directory-access` to generate projects and to run `DirectoryAccessUITests` after the test emulator has been installed with an independent Files source. [Common.xr example](../examples/mobile-directory/directory.xr) · [iOS Test File Source](../tests/mobile/ios/ui_tests/seed_directory_fixture.py)
 
 Select and restore the directory to `writable: true` and save access mode with bookmarks when saving the report or draft to the directory. Both ends can create files and subdirectories in authorized directories or subdirectories. The same name is used to make mistakes, and the content is retained. Android used `releaseAccess()` also to revoke the read and write authorization. [Android Document Provider Writes](https://developer.android.com/reference/android/provider/DocumentsContract.Document#FLAG_DIR_SUPPORTS_CREATE) · [Apple Files Directory Access](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
 
@@ -818,7 +818,7 @@ iOS host `NSCameraUsageDescription` or `NSMicrophoneUsageDescription` is provide
 
 Observation of authorized state with Kotlin `XRackMediaPermissions.observe(activity, permission)` or Swift `XRackMediaPermissions.observe(_:in:)`. They will query the system when it is active or when the scene is activated. They will be suitable for updating buttons and tips after the user returns from the application settings. The observation process is read-only. Android can cancel the collection program, Swift should keep the viewer and call `cancel()` when leaving the page. The application process may end when the system withdraws its authority, and the status of the authorization at that time will be read at the next launch. [Android Permission Life Cycle](https://developer.android.com/training/permissions/requesting) · [UIKit scene activated](https://developer.apple.com/documentation/uikit/uiscene/didactivatenotification)
 
-Android used `embedded_android_ui_test` `--test_arg=--camera` to run filming, cancellation and file release examples. iOS uses `make_ios_consumer.py --camera` to generate Xcode consumer projects and run them `CameraUITests`. [Common.xr example](../bindings/mobile/consumer/camera.xr)
+Android used `embedded_android_ui_test` `--test_arg=--camera` to run filming, cancellation and file release examples. iOS uses `make_ios_consumer.py --camera` to generate Xcode consumer projects and run them `CameraUITests`. [Common.xr example](../tests/mobile/fixtures/camera.xr)
 
 ### Read text aloud
 
@@ -862,7 +862,7 @@ Use Kotlin `XRackPhotoPicker.pickImages(activity, limit = 2)` in user callback, 
 
 The default value `maxTotalBytes` for optional 1 to 32 cards at a time is 64 MiB. SDK is copied in the order in which the system returns to the application private directory, and the system that supports orderly selection retains the user-point order. Returns `null` or `nil` when user cancels. _Other Organiser Please retain the selected object during the reading, Android releases a copy `close()` and Swift clears it when the selected object is released.
 
-The SDK validation project of both ends loads the same `.xr`. Android is available `EmbeddedActivity` It's... `--ez xrack-photo-picker true` Start, or run on a dedicated simulator `//bindings/mobile/consumer:embedded_android_ui_test`, in addition to the normal APK and simulator parameters `--test_arg=--photo-picker`. iOS generates project using `make_ios_consumer.py` `--photo-picker` options. Before running `PhotoPickerUITests`, import images of 48x48 and 64x48 pixels in order with `xcrun simctl addmedia` to test simulators to ensure that they are the two recently added. [Examples of shared images](../bindings/mobile/consumer/photo_picker.xr)
+The SDK validation project of both ends loads the same `.xr`. Android is available `EmbeddedActivity` It's... `--ez xrack-photo-picker true` Start, or run on a dedicated simulator `//tests/mobile:embedded_android_ui_test`, in addition to the normal APK and simulator parameters `--test_arg=--photo-picker`. iOS generates project using `make_ios_consumer.py` `--photo-picker` options. Before running `PhotoPickerUITests`, import images of 48x48 and 64x48 pixels in order with `xcrun simctl addmedia` to test simulators to ensure that they are the two recently added. [Examples of shared images](../tests/mobile/fixtures/photo_picker.xr)
 
 ### Select and play a video
 
@@ -882,7 +882,7 @@ After a user click, Kotlin can save a local image `XRackPhotoLibrary.saveImage(c
 
 Swift corresponds `try await XRackPhotoLibrary.saveImage(fileURL)` to the local identifier for the Photos resource. Apply Info. list only to add `NSPhotoLibraryAddUsageDescription`. The first save triggers the system authorization, and the user returns the error when he/she refuses. To allow users to select an existing picture, the system photo selector can continue to be used. [Apple Add Photo Permissions](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media)
 
-Save the source file before saving it. Both ends of SDK can save a picture taken by JPEG, a picture obtained from another process, or an application generated by PNG. Validation example saves the resulting picture in the system album, removes the source file and then reads back a copy. Android returns `embedded_android_ui_test --test_arg=--photo-library`, iOS uses `make_ios_consumer.py --photo-library` to generate consumer projects. [Common.xr example](../bindings/mobile/consumer/photo_library.xr)
+Save the source file before saving it. Both ends of SDK can save a picture taken by JPEG, a picture obtained from another process, or an application generated by PNG. Validation example saves the resulting picture in the system album, removes the source file and then reads back a copy. Android returns `embedded_android_ui_test --test_arg=--photo-library`, iOS uses `make_ios_consumer.py --photo-library` to generate consumer projects. [Common.xr example](../tests/mobile/fixtures/photo_library.xr)
 
 ### System Sharing
 
@@ -890,7 +890,7 @@ After a user click, Kotlin can call `XRackShareSheet.shareText(activity, text)` 
 
 Android returns `true` when the system report user selects the target or performs the sharing panel action, iOS returns `true` when the selected operation is completed. Close shared panel returns `false`. File sharing receives 1 to 32 files once, `maxTotalBytes` defaults 64 MiB. The system received private copies, and the Android target obtained a copy via the temporary read-only URI, which can be read by the recipient after the panel is closed. Android's temporary cache is valid for one day, iOS releases a copy after the system's operation.
 
-Android's authentication project can be started `--ez xrack-share-sheet true` or `--test_arg=--share-sheet` and `--test_arg=--share-receiver-apk=<receiver-apk>` can be used `embedded_android_ui_test`. iOS generates items using `make_ios_consumer.py` `--share-sheet` options, running `ShareSheetUITests` in the iPad emulator. [Examples of shared sharing](../bindings/mobile/consumer/share_sheet.xr)
+Android's authentication project can be started `--ez xrack-share-sheet true` or `--test_arg=--share-sheet` and `--test_arg=--share-receiver-apk=<receiver-apk>` can be used `embedded_android_ui_test`. iOS generates items using `make_ios_consumer.py` `--share-sheet` options, running `ShareSheetUITests` in the iPad emulator. [Examples of shared sharing](../tests/mobile/fixtures/share_sheet.xr)
 
 <a name="xr-系统对话框"></a>
 
@@ -902,7 +902,7 @@ Both ends support opening single files, opening multiple files, importing indivi
 
 When exporting a file, set `mode: save-file` to bind `export-source` to a local file already written. The host takes a snapshot before displaying the panel and triggers `exported()` after the system has been saved. The export `XRackDocumentPicker.exportFile` initiated on the parent page can also be used for Kotlin or Swift. [Android File & Directory Selector](https://developer.android.com/training/data-storage/shared/documents-files)
 
-Start with `--ez xrack-native-dialogs true` in the Android consumption example and `--native-dialogs` in the iOS example. **Queue confirmations** will show two system confirmation boxes in order, **Choose document** and **Choose directories** will return the selection to the interface, **Export report** will save a copy of the report. [Common `.xr` Example](../bindings/mobile/consumer/consumer.xr)
+Start with `--ez xrack-native-dialogs true` in the Android consumption example and `--native-dialogs` in the iOS example. **Queue confirmations** will show two system confirmation boxes in order, **Choose document** and **Choose directories** will return the selection to the interface, **Export report** will save a copy of the report. [Common `.xr` Example](../examples/mobile-shared/consumer.xr)
 
 <a name="页面状态恢复"></a>
 
@@ -1074,7 +1074,7 @@ Task {
 }
 ```
 
-A conflict stops that writer, including any pending deletion. Close it and load the current value. Show the saved and local versions together. Create a fresh guarded writer against the version the user reviewed. **Use device** applies that version to the editor without a write. **Keep mine** submits the local snapshot to the fresh writer. Neither flushing nor closing a conflicted writer can overwrite a later edit. The [shared settings screen](../bindings/mobile/consumer/consumer.xr), [Kotlin activity](../bindings/mobile/consumer/EmbeddedActivity.kt) and [Swift scene](../bindings/mobile/verification/ios/ConsumerApp.swift) exercise both choices.
+A conflict stops that writer, including any pending deletion. Close it and load the current value. Show the saved and local versions together. Create a fresh guarded writer against the version the user reviewed. **Use device** applies that version to the editor without a write. **Keep mine** submits the local snapshot to the fresh writer. Neither flushing nor closing a conflicted writer can overwrite a later edit. The [shared settings screen](../examples/mobile-shared/consumer.xr), [Kotlin activity](../tests/mobile/android/consumer/EmbeddedActivity.kt) and [Swift scene](../tests/mobile/ios/consumer/ConsumerApp.swift) exercise both choices.
 
 ### Batch frequent edits
 
@@ -1115,7 +1115,7 @@ The default interval is 300 ms from the first pending change. While a write is i
 
 Call `writer.stage(null)` in Kotlin or `try writer.stage(nil)` in Swift to queue deletion. Empty bytes save an empty file. Direct store calls and separate writers on the same key are outside this ordering. During `onPause` or `sceneWillResignActive`, call `writer.requestFlush()` (with `try` in Swift). Call `writer.close()` at teardown. Both return immediately. A process terminated before confirmation may lose pending work.
 
-The [Kotlin host](../bindings/mobile/consumer/EmbeddedActivity.kt) and [Swift host](../bindings/mobile/verification/ios/ConsumerApp.swift) use **Save then forget** to exercise a write followed by deletion in the same UI callback. The next cold launch shows the defaults. [Rust background writer](desktop.md#recovering-edits-across-cold-launches)
+The [Kotlin host](../tests/mobile/android/consumer/EmbeddedActivity.kt) and [Swift host](../tests/mobile/ios/consumer/ConsumerApp.swift) use **Save then forget** to exercise a write followed by deletion in the same UI callback. The next cold launch shows the defaults. [Rust background writer](desktop.md#recovering-edits-across-cold-launches)
 
 <a name="屏幕方向"></a>
 
@@ -1150,7 +1150,7 @@ Use `AdaptiveListDetail` for a list and editor that need to share one view. Bind
 
 `XRackSurfaceView` and `XRackView` use the same scene and layout for rendering and accessibility. They expose virtual nodes on Android and UIKit accessibility elements on iOS. Use `accessible-name` in `.xr` to label controls for screen readers. Accessibility focus, button activation, text edits, range adjustments, and scroll actions use the same component state as touch and keyboard input.
 
-You can set the status text `accessible-live: polite;` or `accessible-live: assertive;`. Android maps priority to the live region of the virtual node of the system and uses it to send text change events. iOS By AccessKit to UIKit. The normal state `polite` of sync completion is suitable for the state of emergency `assertive`. The updated text does not need to move the focus, and the empty state does not generate new broadcast content. [Example of status alert for the same.xr](../bindings/mobile/consumer/live_status.xr)
+You can set the status text `accessible-live: polite;` or `accessible-live: assertive;`. Android maps priority to the live region of the virtual node of the system and uses it to send text change events. iOS By AccessKit to UIKit. The normal state `polite` of sync completion is suitable for the state of emergency `assertive`. The updated text does not need to move the focus, and the empty state does not generate new broadcast content. [Example of status alert for the same.xr](../tests/mobile/fixtures/live_status.xr)
 
 Android's `//examples/android:accessibility_probe` activates the virtual button directly through the system accessibility interface and sets the slider progress in `embedded-sdk` settings. Real-time area regression `embedded_android_ui_test --test_arg=--live-status` with the same probe APK passed to the example `--test_arg=--probe-apk=<absolute-path-to-apk>`. The iOS `XRackConsumer` UI test activates the XRack button with UIKit accessibility elements and verifies that the control is still operational after remounting and remounting.
 
@@ -1174,7 +1174,7 @@ When a `LineEdit` or `TextEdit` gains focus, `XRackSurfaceView` and `XRackView` 
 
 Use [`return-key`](controls.md#mobile-keyboard-actions) to select Go, Search, Send, Previous, Next or Done in a single-line editor. Both SDKs use the same focus and validation rules as standalone apps. Run the [keyboard actions fixture](../examples/mobile-autofill/README.md#keyboard-actions) with `--ez xrack-keyboard-actions true` in the Android consumer or `--keyboard-actions` in the Swift consumer.
 
-The Android and iOS SDK fixtures cover UTF-16 selection, marked text, and callback order. For the accessibility and IME regression on Android, run `//bindings/mobile/consumer:embedded_android_ui_test` with `--test_arg=--accessibility-ime`, the consumer APK, the probe APK from `//examples/android:accessibility_probe`, and the emulator serial. On iOS, run `ConsumerUITests.testEmbeddedAccessibilityActivationCommitsMarkedTextBeforeClick` in the generated consumer project.
+The Android and iOS SDK fixtures cover UTF-16 selection, marked text, and callback order. For the accessibility and IME regression on Android, run `//tests/mobile:embedded_android_ui_test` with `--test_arg=--accessibility-ime`, the consumer APK, the probe APK from `//examples/android:accessibility_probe`, and the emulator serial. On iOS, run `ConsumerUITests.testEmbeddedAccessibilityActivationCommitsMarkedTextBeforeClick` in the generated consumer project.
 
 Set `dismiss-keyboard-on-drag: true;` on a scrolling viewport to reclaim space while reading. The native host hides the software keyboard while keeping the scene's editor focused. A draft update can arrive while the keyboard is hidden, and tapping the field opens it again. The shared `KeyboardScrollConsumer` fixture runs on Android with `--test_arg=--keyboard-scroll` or `--test_arg=--keyboard-scroll-standalone-apk=<apk>`. The SwiftPM consumer runs `ConsumerUITests.testEmbeddedScrollDismissesKeyboardAndKeepsEditorFocused`.
 
@@ -1202,9 +1202,9 @@ The SDK consumption example `TextMenuConsumer` shows the process from one input 
 
 Kotlin can call `XRackImageClipboard.copy(activity, file)` and `XRackImageClipboard.paste(activity)` in the back of the foreground `Activity`. Copy will temporarily save the picture to the application cache and then distribute the read-only URI by Android clipboard. Paste back `XRackOpenedDocuments`, keep it until the canvas is loaded and call `close()` after use. [Android Clipboard Content URI](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
 
-Swift can use `try await XRackImageClipboard.copy(file)` to copy local pictures. When pasting, hand UIKit `UIPasteControl` or SwiftUI `PasteButton` to the applied `NSItemProvider` to `try await XRackImageClipboard.paste(from: providers)`. The two-end default limit for single pictures is 64 MiB, which can be adjusted by `maxBytes`. Paste to pass the private file path `load-image-sized` to Canvas. [Apple UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol) · [Examples of shared clipboard](../bindings/mobile/consumer/image_clipboard.xr)
+Swift can use `try await XRackImageClipboard.copy(file)` to copy local pictures. When pasting, hand UIKit `UIPasteControl` or SwiftUI `PasteButton` to the applied `NSItemProvider` to `try await XRackImageClipboard.paste(from: providers)`. The two-end default limit for single pictures is 64 MiB, which can be adjusted by `maxBytes`. Paste to pass the private file path `load-image-sized` to Canvas. [Apple UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol) · [Examples of shared clipboard](../tests/mobile/fixtures/image_clipboard.xr)
 
-Android returns to use `embedded_android_ui_test --test_arg=--image-clipboard` and flows `--share-receiver-apk` to specify an APK that is read across applications. iOS generates projects with `make_ios_consumer.py --image-clipboard`, installs a second application copy on the test simulator after construction `seed_image_clipboard_source.py` and reruns `ImageClipboardUITests`. [iOS Test Photo Source](../bindings/mobile/verification/ios/seed_image_clipboard_source.py)
+Android returns to use `embedded_android_ui_test --test_arg=--image-clipboard` and flows `--share-receiver-apk` to specify an APK that is read across applications. iOS generates projects with `make_ios_consumer.py --image-clipboard`, installs a second application copy on the test simulator after construction `seed_image_clipboard_source.py` and reruns `ImageClipboardUITests`. [iOS Test Photo Source](../tests/mobile/ios/ui_tests/seed_image_clipboard_source.py)
 
 ### Safe Zone and Keyboard Refusal
 
@@ -1271,13 +1271,13 @@ On Android 13 or more test simulators, you can use `bazel run //bazel:adb -- -s 
 
 To drag files out of XRack, assign an ID to a dedicated region such as `file-drag-handle := TouchArea { ... }`. On Android, embed `XRackSurfaceView` directly in a `FrameLayout` so the system gesture surface can follow the region. Call `view.attachFileDrag("file-drag-handle", files)` in Kotlin and use `awaitReady()` to wait for the copies. In Swift, call `try await view.attachFileDrag(anchor: "file-drag-handle", files: urls)`. Press and hold the region, then drag to a system destination to deliver copies. Keep the returned handle to manage the region and call `close()` to detach it. A hidden, disabled, or popup-covered region cannot start a new drag. [Shared example](../examples/mobile-file-drop/README.md) · [Android drag permissions](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/enable-drag-drop) · [UIKit item provider](https://developer.apple.com/documentation/foundation/nsitemprovider)
 
-With Compose, call `attachFileDrag` in `XRackContent.onMount` after opening the component. Use the cleanup function to cancel any coroutine waiting for preparation. With SwiftUI, start a `Task` in `XRackContent.onMount` and cancel it in the cleanup function. SwiftUI teardown closes the drag regions registered on that view, and a pending copy from an earlier mount cannot attach to a replacement component. [SwiftUI fixture](../bindings/mobile/verification/ios/ConsumerApp.swift)
+With Compose, call `attachFileDrag` in `XRackContent.onMount` after opening the component. Use the cleanup function to cancel any coroutine waiting for preparation. With SwiftUI, start a `Task` in `XRackContent.onMount` and cancel it in the cleanup function. SwiftUI teardown closes the drag regions registered on that view, and a pending copy from an earlier mount cannot attach to a replacement component. [SwiftUI fixture](../tests/mobile/ios/consumer/ConsumerApp.swift)
 
 Declare `DropArea { accept-files: true; }` in an `XRackSurfaceView` or `XRackView` to receive system file drops. Android grants temporary `content://` read access through the drag event. On iOS, `UIDropInteraction` obtains copies from the item providers. Use `file-extensions` to filter drops and `position-changed` and `exited` for drag feedback. [Android multi-window drag and drop](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window) · [UIKit drop destinations](https://developer.apple.com/documentation/uikit/making-a-view-into-a-drop-destination)
 
 Each batch may contain up to 32 files and has a shared 64 MiB copy limit. After copying, XRack checks the drop target and extensions again. It supplies the paths to private copies in source order through `files-entered` and `files-dropped`. Handle `files-failed` for copy errors. Copies are removed when the embedded view closes. Move any file you want to keep into the application's storage from a callback.
 
-Two sets of SDK examples load the same `FileDropConsumer`. Android starts `--ez xrack-file-drop true` with `EmbeddedActivity`, drags **Drag two documents** to **Drop text files**. You can also run `//bindings/mobile/consumer:embedded_android_ui_test` and upload `--test_arg=--file-drop`. iOS uses `make_ios_consumer.py --file-drop` to generate SDK test items, run `FileDropUITests`. Checks the sequence and content of the file and rejects the goal of a hybrid extension and the end of the copying period. [Common.xr example](../bindings/mobile/consumer/file_drop.xr)
+Two sets of SDK examples load the same `FileDropConsumer`. Android starts `--ez xrack-file-drop true` with `EmbeddedActivity`, drags **Drag two documents** to **Drop text files**. You can also run `//tests/mobile:embedded_android_ui_test` and upload `--test_arg=--file-drop`. iOS uses `make_ios_consumer.py --file-drop` to generate SDK test items, run `FileDropUITests`. Checks the sequence and content of the file and rejects the goal of a hybrid extension and the end of the copying period. [Common.xr example](../examples/mobile-file-drop/file_drop.xr)
 
 ## Multi-touch in embedded views
 
@@ -1319,30 +1319,30 @@ On macOS, build the Android runtime, its Kotlin consumer and the iOS XCFramework
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile:android_sdk_universal //bindings/mobile/consumer:android_sdk_consumer
-android_aar="$(realpath bazel-bin/bindings/mobile/xrack-mobile-universal.aar)"
+  //bindings/sdk:android_sdk_universal //tests/mobile:android_sdk_consumer
+android_aar="$(realpath bazel-bin/bindings/sdk/xrack-mobile-universal.aar)"
 bazel build --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile:XRackMobileCore //crates/xrack-compiler:xrackc
+  //bindings/sdk:XRackMobileCore //crates/xrack-compiler:xrackc
 framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --output=files \
-  //bindings/mobile:XRackMobileCore | grep '\.zip$')"
-bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk -- release \
+  //bindings/sdk:XRackMobileCore | grep '\.zip$')"
+bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/sdk:package_sdk -- release \
   --version 0.13.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
   --android-sources "$PWD/platforms/android" \
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
 ```
 
-For local development, use `//bindings/mobile:android_sdk` with `--config=android` for arm64 or `--config=android-x86_64` for x86_64. In optimized builds, Bazel runs the Android toolchain's strip tool on a copy of each runtime before assembling the AAR. Keep the original `//bindings/mobile:xrack_mobile_runtime` output for each ABI if you need to symbolize native crash reports.
+For local development, use `//bindings/sdk:android_sdk` with `--config=android` for arm64 or `--config=android-x86_64` for x86_64. In optimized builds, Bazel runs the Android toolchain's strip tool on a copy of each runtime before assembling the AAR. Keep the original `//bindings/mobile:xrack_mobile_runtime` output for each ABI if you need to symbolize native crash reports.
 
 To play videos, add `--config=mobile-media` when building both the AAR and XCFramework. [Mobile MediaPlayer example](../examples/video/MOBILE.md)
 
 ### Verify integration from local release packages
 
-Use separate projects outside the repository. Both projects compile [the same UI](../bindings/mobile/verification/sdk_ui) using the compiler supplied for their SDK version. The sample app's version number is independent of the SDK version.
+Use separate projects outside the repository. Both projects compile [the same UI](../tests/mobile/fixtures/sdk_ui) using the compiler supplied for their SDK version. The sample app's version number is independent of the SDK version.
 
 #### Android
 
-Copy [the Gradle consumer](../bindings/mobile/verification/android) to an empty directory and copy the contents of `verification/sdk_ui/` into its `src/main/xr/`. Run the following commands there with Gradle 8.14.9 and JDK 21. Set `version` to the SDK version under test.
+Copy [the Gradle consumer](../tests/mobile/android/gradle) to an empty directory and copy the contents of [the shared fixture](../tests/mobile/fixtures/sdk_ui) into its `src/main/xr/`. Run the following commands there with Gradle 8.14.9 and JDK 21. Set `version` to the SDK version under test.
 
 ```sh
 version=0.13.0
@@ -1357,12 +1357,12 @@ To install a Release APK on a dedicated emulator, run `gradle -PxrackVersion="$v
 
 ```sh
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile/consumer:embedded_android_ui_test \
+  //tests/mobile:embedded_android_ui_test \
   --test_arg=--serial=emulator-5596 --test_arg="--apk=$apk" \
   --test_arg=--gradle-consumer --test_arg=--voice-pcm
 ```
 
-The test checks both native ABIs and bundled resources. It queues, reads back and removes a counter snapshot through the minified Kotlin SDK, updates the counter from XRack, reads it from Kotlin and sends silent PCM frames to the audio output without requesting microphone permission. For [the Compose sample](../bindings/mobile/verification/android-compose), use its own `src/main/xr` and replace the final two flags with `--test_arg=--compose-list`. That test checks remeasurement, nested drags and flings.
+The test checks both native ABIs and bundled resources. It queues, reads back and removes a counter snapshot through the minified Kotlin SDK, updates the counter from XRack, reads it from Kotlin and sends silent PCM frames to the audio output without requesting microphone permission. For [the Compose sample](../tests/mobile/android/compose), use its own `src/main/xr` and replace the final two flags with `--test_arg=--compose-list`. That test checks remeasurement, nested drags and flings.
 
 #### iOS
 
@@ -1370,7 +1370,7 @@ Extract the Swift package, set `sdk` to its directory and `device` to an availab
 
 ```sh
 work="$(mktemp -d)"
-python3 bindings/mobile/verification/make_ios_consumer.py \
+python3 tests/mobile/ios/make_ios_consumer.py \
   --version 0.13.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
 cd "$work/app"
 xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \

@@ -9,18 +9,7 @@ mod bundled;
 /// The released crate uses its host compiler package by default. Set `XRACKC`
 /// to the path of an alternative compiler when working on XRack itself.
 pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
-    println!("cargo::rerun-if-env-changed=XRACKC");
-    println!("cargo::rerun-if-env-changed=XRACK_IMPORT_PATH");
-    let out = env::var_os("OUT_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("xrack_build::compile must run in a Cargo build script"))?;
-    let compiler = if let Some(path) = env::var_os("XRACKC") {
-        let path = PathBuf::from(path).canonicalize()?;
-        println!("cargo::rerun-if-changed={}", path.display());
-        path
-    } else {
-        bundled_compiler(&out)?
-    };
+    let (out, compiler) = build_tools()?;
     let mut command = Command::new(&compiler);
     command.args(["--cargo", "--cargo-facade"]);
     if cfg!(feature = "live-reload") {
@@ -59,4 +48,70 @@ fn bundled_compiler(_: &Path) -> io::Result<PathBuf> {
         io::ErrorKind::NotFound,
         "this build of xrack-build has no bundled compiler; set XRACKC",
     ))
+}
+
+fn build_tools() -> io::Result<(PathBuf, PathBuf)> {
+    println!("cargo::rerun-if-env-changed=XRACKC");
+    println!("cargo::rerun-if-env-changed=XRACK_IMPORT_PATH");
+    let out = env::var_os("OUT_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("xrack-build requires OUT_DIR in a Cargo build script"))?;
+    let compiler = if let Some(path) = env::var_os("XRACKC") {
+        let path = PathBuf::from(path).canonicalize()?;
+        println!("cargo::rerun-if-changed={}", path.display());
+        path
+    } else {
+        bundled_compiler(&out)?
+    };
+    Ok((out, compiler))
+}
+
+/// Generate only the requested SDK components and their dependencies.
+/// Include the resulting Rust module with xrack::include_widgets!().
+/// This is always ahead-of-time, even when another UI uses live reload.
+pub fn widgets(names: &[&str]) -> io::Result<()> {
+    if names.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "select at least one SDK widget",
+        ));
+    }
+    let (out, compiler) = build_tools()?;
+    let imports = env::var_os("XRACK_IMPORT_PATH").unwrap_or_default();
+    let installed = compiler
+        .parent()
+        .and_then(Path::parent)
+        .map(|path| path.join("share"));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_owned);
+    let ui = env::split_paths(&imports)
+        .filter(|path| !path.as_os_str().is_empty())
+        .chain(installed)
+        .chain(source)
+        .map(|root| root.join("xrack/ui"))
+        .find(|ui| ui.is_dir())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no XRack UI library. Set XRACK_IMPORT_PATH to the directory containing xrack/ui",
+            )
+        })?;
+    println!("cargo::rerun-if-changed={}", ui.display());
+    let mut cmd = Command::new(compiler);
+    cmd.args(["--emit", "rust-widgets"]);
+    for name in names {
+        cmd.arg("--rust-component").arg(name);
+    }
+    let status = cmd
+        .arg("-o")
+        .arg(out.join("xrack_widgets.rs"))
+        .arg(ui)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "xrackc failed to generate SDK widgets ({status})"
+        )));
+    }
+    Ok(())
 }

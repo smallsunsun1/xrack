@@ -589,6 +589,7 @@ export component GamepadPlayerRouter inherits Rectangle {
 }
 
 enum ReplayOp { Record, Stop, Load, Play, Pause, Resume, Next, Step, Sample, Snapshot }
+struct ReplayInput { runs: [GameReplayRun], rate: int, limit: int }
 struct InputControl {
     op: ReplayOp, rate: int, capacity: int, input: GameInputFrame, tape: [GameReplayRun], recorded-rate: int,
 }
@@ -638,6 +639,11 @@ export component GameReplay inherits Rectangle {
     public function snapshot() -> [GameReplayRun] {
         let result = root.dispatch(InputControl { op: ReplayOp::Snapshot, ..root.blank });
         result.tape
+    }
+    public pure function can-load(tape: [GameReplayRun], rate: int) -> bool {
+        Native.replay-length(ReplayInput {
+            runs: tape, rate: rate, limit: Math.clamp(root.capacity, 1, 360000),
+        }) >= 0
     }
     public function load(tape: [GameReplayRun], rate: int) -> bool {
         let result = root.dispatch(InputControl { op: ReplayOp::Load, tape: tape, recorded-rate: rate, ..root.blank });

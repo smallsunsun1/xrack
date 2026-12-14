@@ -1,0 +1,67 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_widget_library")
+
+xr_widget_library(
+    name = "controls",
+    widgets = [
+        "AdaptiveListDetail",
+        "FloatTrack",
+        "FollowCamera3D",
+        "GameCommandReplay",
+        "GameHealth",
+        "GameInput",
+        "GameRandom",
+        "GameReplay",
+        "GameSceneTransition",
+        "GameSplitScreen",
+        "GameTickScheduler",
+        "LineChart",
+        "OrbitCameraController",
+        "TouchActionButton2D",
+    ],
+)
+
+rust_library(
+    name = "rust_widgets",
+    srcs = ["src/lib.rs"],
+    edition = "2024",
+    rustc_flags = ["--cfg=xrack_bazel"],
+    deps = [
+        ":controls",
+        "//crates/xrack",
+    ],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    deps = [":rust_widgets"],
+)
+
+rust_test(
+    name = "widgets_test",
+    size = "small",
+    srcs = ["tests/controls.rs"],
+    edition = "2024",
+    deps = [
+        ":rust_widgets",
+        "//crates/xrack",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+# The parity harness is separate so the application has no interpreter dependency.
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity.rs"],
+    data = ["//crates/xrack:ui_modules"],
+    edition = "2024",
+    deps = [
+        ":controls",
+        "//crates/xrack",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)

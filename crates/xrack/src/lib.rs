@@ -97,3 +97,12 @@ macro_rules! include_modules {
         include!(concat!(env!("OUT_DIR"), "/xrack_ui.rs"));
     };
 }
+
+/// Include the SDK module selected by xrack_build::widgets in build.rs.
+/// Place it in its own module to keep SDK names separate from app types.
+#[macro_export]
+macro_rules! include_widgets {
+    () => {
+        include!(concat!(env!("OUT_DIR"), "/xrack_widgets.rs"));
+    };
+}

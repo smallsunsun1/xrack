@@ -71,12 +71,12 @@ pub fn assign(input: Assignment) -> Vec<i64> {
         }
     }
     let mut slots = vec![0; n];
-    for j in 1..=n {
-        let i = owner[j] - 1;
-        if input.costs[i * n + j - 1].value < 0. {
+    for (slot, &row) in owner[1..].iter().enumerate() {
+        let member = row - 1;
+        if input.costs[member * n + slot].value < 0. {
             return vec![];
         }
-        slots[i] = (j - 1) as i64;
+        slots[member] = slot as i64;
     }
     slots
 }

@@ -84,7 +84,7 @@ filegroup(
         ":embedded_sources",
         ":compose_sources",
     ],
-    visibility = ["//bindings/mobile:__pkg__"],
+    visibility = ["//tests/mobile:__pkg__"],
 )
 
 _DEPS = [

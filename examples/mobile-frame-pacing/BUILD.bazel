@@ -9,7 +9,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_frame_pacing",
     display_name = "XRack Frame Sample",
     ios_bundle_id = "dev.xrack.mobile-frame-pacing",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 objc_library(

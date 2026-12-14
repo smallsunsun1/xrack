@@ -159,3 +159,32 @@ def xr_ui_groups(name, src, groups, **kwargs):
             components = roots,
             **kwargs
         )
+
+def xr_widget_library(name, widgets, visibility = None):
+    """Expose selected SDK controls as an AOT Rust crate, without an app .xr entry."""
+    if not widgets or len(depset(widgets).to_list()) != len(widgets):
+        fail("Select at least one distinct widget name")
+    modules = Label("//crates/xrack:ui_modules")
+    generated = name + ".rs"
+    components = " ".join(["--rust-component " + shell.quote(widget) for widget in widgets])
+    native.genrule(
+        name = name + "_codegen",
+        tags = _CODEGEN_TAGS,
+        srcs = [modules],
+        outs = [generated],
+        tools = [_GENERATOR],
+        cmd = 'set -- $(locations %s); "$(execpath %s)" --emit rust-widgets %s -o "$@" "$$(dirname "$$1")"' % (modules, _GENERATOR, components),
+    )
+    rust_library(
+        name = name,
+        srcs = [generated],
+        crate_root = generated,
+        deps = [Label("//crates/xrack:xrack")],
+        edition = "2024",
+        rustc_flags = select({
+            Label("//bazel:fast_ui_enabled"): ["-Copt-level=0"],
+            "//conditions:default": [],
+        }),
+        tags = ["no-clippy"],
+        visibility = visibility,
+    )

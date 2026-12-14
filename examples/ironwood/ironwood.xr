@@ -1,14 +1,70 @@
 export struct Figure {
-    kind: int, x: float, z: float, size: float, yaw: float, clip: string, phase: float,
+    kind: int, x: float, z: float, altitude: float, size: float, yaw: float, clip: string, phase: float,
     radius: float, health: float, height: float, chosen: bool, enemy: bool, flash: bool,
 }
 
 export struct Landmark {
-    x: float, z: float, kind: int, label: string, known: bool, claimed: bool, progress: float,
+    x: float, z: float, altitude: float, kind: int, label: string, known: bool, claimed: bool, progress: float,
 }
 
 export struct Mark { x: float, z: float, text: string, heal: bool, phase: float }
-export struct Effect { x: float, z: float, radius: float, kind: int, phase: float }
+export struct Effect { x: float, z: float, altitude: float, radius: float, kind: int, phase: float }
+
+export struct CampView {
+    x: float, z: float, altitude: float, tier: int, known: bool, cleared: bool, label: string,
+}
+export struct Treasure {
+    x: float, z: float, altitude: float, serial: int, tier: int, icon: int, name: string, left: float, top: float,
+}
+export struct PackSlot { index: int, icon: int, tier: int, hint: string }
+
+component RelicIcon inherits Image {
+    in property <int> glyph;
+    source: @image-url("assets/relics.svg");
+    image-fit: fill;
+    source-clip-x <- root.glyph < 0 ? 0 : root.glyph * 128;
+    source-clip-width: 128; source-clip-height: 128;
+}
+
+component InventorySlot inherits Rectangle {
+    in property <PackSlot> entry;
+    signal pick(discard: bool);
+    x <- 5px + root.entry.index * 30px; y: 6px; width: 28px; height: 28px;
+    background: @linear-gradient(140deg,#080808,#30261f); border-width: 1px; border-radius: 2px;
+    border-color <- slot-hover.hovered ? #ffe5a0 : root.entry.icon < 0 ? #634e36
+        : root.entry.tier == 2 ? #fbc368 : root.entry.tier == 1 ? #6fc6ff : #96ca9c;
+    Text { visible <- root.entry.icon < 0; width: 28px; height: 28px; font-size: 13px;
+        horizontal-alignment: center; vertical-alignment: center; text: "◇"; color: #634f3b; }
+    RelicIcon { visible <- root.entry.icon >= 0; glyph <- root.entry.icon; x: 1px; y: 1px; width: 26px; height: 26px; }
+    slot-hover := HoverHandler { width: 100%; height: 100%;
+        slot-area := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary];
+            pointer-event(e) => { if e.kind == PointerEventKind.up && e.inside {
+                root.pick.emit(e.button == PointerButton.secondary);
+            } }
+        }
+    }
+    Rectangle { visible <- slot-hover.hovered; x <- -5px - root.entry.index * 30px; y: 37px;
+        width: 265px; height: 52px; border-color: #b69862; border-width: 1px; background: #100f11f2;
+        Text { x: 9px; y: 7px; font-size: 13px; color: #ffe8ae; text <- root.entry.hint; }
+        Text { x: 9px; y: 28px; font-size: 12px; color: #c5c6c6;
+            text <- root.entry.icon < 0 ? "C 定位营地   ·   G 拾取战利品" : root.entry.icon >= 6 ? "左键使用   ·   右键放下" : "携带生效   ·   右键放下"; }
+    }
+}
+
+component GroundItem inherits Rectangle {
+    in property <Treasure> entry;
+    signal take();
+    x <- root.entry.left * 1px; y <- root.entry.top * 1px;
+    width: 66px; height: 24px; border-width: 1px; border-radius: 3px; background: #151314f5;
+    border-color <- root.entry.tier == 2 ? #f9bb59 : root.entry.tier == 1 ? #7aceff : #9ecb8c;
+    RelicIcon { glyph <- root.entry.icon; x: 2px; y: 2px; width: 20px; height: 20px; }
+    Text { x: 23px; height: 24px; text <- root.entry.name; color: #fff0c4; font-size: 12px; vertical-alignment: center; }
+    take-loot := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary];
+        pointer-event(e) => { if e.kind == PointerEventKind.up && e.inside {
+            root.take.emit();
+        } }
+    }
+}
 
 component Sigil inherits Image {
     in property <int> glyph;
@@ -102,6 +158,11 @@ export component Ironwood inherits Window {
     in property <float> height-px: 21.176471;
     in property <float> map-scale: 3.833333;
     in property <[Landmark]> sites: [];
+    in property <[CampView]> camps: [];
+    in property <[Treasure]> treasures: [];
+    in property <[PackSlot]> pack: [];
+    in property <string> hunt: "";
+    in property <string> altitude-label: "";
     in property <string> expedition: "";
     private property <bool> dragging-map: false;
     private property <bool> panning: false;
@@ -210,19 +271,35 @@ export component Ironwood inherits Window {
                     kind: "point"; range <- burst.kind < 2 ? 1.35 : 4;
                     color <- burst.kind == 3 ? #5af798 : burst.kind == 1 ? #ff7343 : #49baff;
                     intensity <- burst.kind < 2 ? 0.62 : (1 - burst.phase) * 5.5;
-                    position <- Point3D.new(burst.x, 1.45, burst.z);
+                    position <- Point3D.new(burst.x, burst.altitude + 1.45, burst.z);
                 }
                 Model3D { mesh: @mesh-url("assets/crossings.glb"); }
+                Model3D { mesh: @mesh-url("assets/scree.glb"); }
+                for camp in root.camps : Model3D {
+                    visible <- camp.known && !camp.cleared;
+                    mesh: @mesh-url("assets/hearth.glb");
+                    position <- Point3D.new(camp.x, camp.altitude, camp.z);
+                }
+                for camp in root.camps : Light3D {
+                    kind: "point"; range: 3.7; color: #ffad4e;
+                    intensity <- camp.known && !camp.cleared ? 2.6 + Math.sin(root.world-time * 7) * 0.3 : 0;
+                    position <- Point3D.new(camp.x, camp.altitude + 1.3, camp.z - 0.62);
+                }
+                for loot in root.treasures : Model3D {
+                    mesh: @mesh-url("assets/reliquary.glb");
+                    position <- Point3D.new(loot.x, loot.altitude, loot.z);
+                    orientation: Quaternion3D.from-euler(Vector3D.new(0, 22, 0));
+                }
                 for site in root.sites : Model3D {
                     visible <- site.known;
-                    position <- Point3D.new(site.x, 0, site.z);
+                    position <- Point3D.new(site.x, site.altitude, site.z);
                     mesh <- site.kind == 0 ? @mesh-url("assets/beacon.glb")
                         : site.kind == 1 ? @mesh-url("assets/spring.glb")
                         : site.kind == 2 ? @mesh-url("assets/outpost.glb")
                         : @mesh-url("assets/caravan.glb");
                 }
                 for site in root.sites : Light3D {
-                    position <- Point3D.new(site.x, 1.15, site.z - 0.5);
+                    position <- Point3D.new(site.x, site.altitude + 1.15, site.z - 0.5);
                     kind: "point"; range: 3.5;
                     color <- site.kind == 1 ? #67e8dc : #ffb64c;
                     intensity <- site.known ? (site.claimed ? 2.5 : 0.9) : 0;
@@ -232,7 +309,7 @@ export component Ironwood inherits Window {
                         : prop.kind == 11 ? @mesh-url("assets/fir.glb")
                         : prop.kind == 12 ? @mesh-url("assets/mountain_A_grass_trees.glb")
                         : @mesh-url("assets/rock_single_B.glb");
-                    position <- Point3D.new(prop.x, -0.03, prop.z);
+                    position <- Point3D.new(prop.x, prop.altitude - 0.03, prop.z);
                     scale <- Vector3D.new(prop.size, prop.size, prop.size);
                     orientation <- Quaternion3D.from-euler(Vector3D.new(0, prop.yaw, 0));
                 }
@@ -249,12 +326,13 @@ export component Ironwood inherits Window {
                         : f.kind == 9 ? @mesh-url("assets/building_tower_A_red.glb")
                         : f.kind == 12 ? @mesh-url("assets/building_blacksmith_blue.glb")
                         : f.kind == 13 ? @mesh-url("assets/building_home_A_blue.glb")
+                        : f.kind >= 14 ? @mesh-url("assets/warden.glb")
                         : Math.sin(f.x * 13 + f.z) < 0 ? @mesh-url("assets/pine.glb") : @mesh-url("assets/fir.glb");
-                    position <- Point3D.new(f.x, 0, f.z);
+                    position <- Point3D.new(f.x, f.altitude, f.z);
                     scale <- f.kind <= 4 || f.kind == 11 ? Vector3D.new(f.size * 0.77, f.size, f.size * 0.77) : Vector3D.new(f.size, f.size, f.size);
                     orientation <- Quaternion3D.from-euler(Vector3D.new(0, f.yaw, 0));
                     animation <- f.clip; animation-time <- f.phase; animation-loop: true;
-                    color <- f.flash ? #ff8367 : f.kind == 11 ? #ffce81 : f.kind == 10 ? #cbc29c : #ffffff;
+                    color <- f.flash ? #ff8367 : f.kind == 11 ? #ffce81 : f.kind == 10 ? #cbc29c : f.kind == 16 ? #ffa76c : f.kind == 14 ? #d9f7ed : #ffffff;
                 }
             }
             Image {
@@ -263,10 +341,20 @@ export component Ironwood inherits Window {
                 width <- 2700px * root.zoom; height <- 36px * root.ground-px * root.zoom;
                 image-fit: fill; source <- root.veil;
             }
+            for camp in root.camps : Rectangle {
+                visible <- !camp.cleared && (camp.known || (Math.abs(camp.x - root.pan-x) < 6 && Math.abs(camp.z - root.pan-z) < 6));
+                x <- 584px + (camp.x - root.pan-x) * root.zoom * 45px;
+                y <- 325px + ((camp.z - root.pan-z - 1.5) * root.ground-px - (camp.altitude + 2.6) * root.height-px) * root.zoom * 1px;
+                width: 112px; height: 22px; border-width: 1px; border-radius: 2px; background: #130f0ce0;
+                border-color <- camp.tier == 0 ? #72a67f : camp.tier == 1 ? #d09746 : #cb5644;
+                Text { width: 112px; height: 22px; font-size: 12px; font-weight: 660;
+                    text <- camp.label; horizontal-alignment: center; vertical-alignment: center;
+                    color <- camp.tier == 0 ? #ace2b2 : camp.tier == 1 ? #ffcd79 : #ff9470; }
+            }
             for site in root.sites : Rectangle {
                 visible <- site.known;
                 x <- 587px + (site.x - root.pan-x) * root.zoom * 45px;
-                y <- 328px + ((site.z - root.pan-z - 1) * root.ground-px - 2 * root.height-px) * root.zoom * 1px;
+                y <- 328px + ((site.z - root.pan-z - 1) * root.ground-px - (2 + site.altitude) * root.height-px) * root.zoom * 1px;
                 width: 106px; height: 25px; background: #131410ed; border-width: 1px;
                 border-color <- site.claimed ? #69988a : #cba461; border-radius: 3px;
                 Text { width: 106px; height: 23px; font-size: 13px; color <- site.claimed ? #acf5d1 : #ffdf9b;
@@ -277,7 +365,7 @@ export component Ironwood inherits Window {
             for f in root.figures : Rectangle {
                 visible <- f.kind == 12;
                 x <- 602px + (f.x - root.pan-x) * root.zoom * 45px;
-                y <- 335px + ((f.z - root.pan-z) * root.ground-px * 1px - 2px * root.height-px) * root.zoom;
+                y <- 335px + ((f.z - root.pan-z) * root.ground-px * 1px - (2 + f.altitude) * 1px * root.height-px) * root.zoom;
                 width: 76px; height: 22px; border-color: #a18246; border-width: 1px;
                 background: #231f13e0; border-radius: 3px;
                 Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/commands.png"); source-clip-x: 633; source-clip-y: 946; source-clip-width: 301; source-clip-height: 301; image-fit: fill; }
@@ -286,7 +374,7 @@ export component Ironwood inherits Window {
             }
             for fx in root.effects : Rectangle {
                 x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
-                y <- 360px + (fx.z - root.pan-z - fx.radius) * root.zoom * root.ground-px * 1px;
+                y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - fx.radius) * root.zoom * root.ground-px * 1px;
                 width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * root.ground-px * 2px;
                 border-radius: 300px; border-width <- fx.kind <= 1 ? 2px : 1px;
                 border-color <- fx.kind == 3 ? #80ffb8 : fx.kind == 2 ? #aceeff : fx.kind == 1 ? #ffad61 : #71eaff;
@@ -296,7 +384,7 @@ export component Ironwood inherits Window {
             for fx in root.effects : Image {
                 visible <- fx.kind >= 2;
                 x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
-                y <- 360px + (fx.z - root.pan-z - fx.radius) * root.zoom * root.ground-px * 1px;
+                y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - fx.radius) * root.zoom * root.ground-px * 1px;
                 width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * root.ground-px * 2px;
                 source: @image-url("assets/starfall.svg"); image-fit: fill;
                 colorize <- fx.kind == 2 ? #a2eaff : #86ffac;
@@ -305,7 +393,7 @@ export component Ironwood inherits Window {
             for fx in root.effects : Rectangle {
                 visible <- fx.kind == 2;
                 x <- 636px + (fx.x - root.pan-x) * root.zoom * 45px;
-                y <- 360px + (fx.z - root.pan-z - 4) * root.zoom * root.ground-px * 1px;
+                y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - 4) * root.zoom * root.ground-px * 1px;
                 width: 6px; height <- 4px * root.ground-px * root.zoom;
                 background: @linear-gradient(180deg,#81e6ff00,#bafaffbb,#ffffffee);
                 opacity <- 1 - fx.phase;
@@ -337,18 +425,18 @@ export component Ironwood inherits Window {
             for f in root.figures : Rectangle {
                 visible <- f.chosen || root.debug;
                 x <- 640px + (f.x - root.pan-x - f.radius) * root.zoom * 45px;
-                y <- 360px + (f.z - root.pan-z - f.radius) * root.zoom * root.ground-px * 1px;
+                y <- 360px + (f.z - root.pan-z - f.radius - f.altitude * root.height-px / root.ground-px) * root.zoom * root.ground-px * 1px;
                 width <- f.radius * root.zoom * 90px; height <- f.radius * root.zoom * root.ground-px * 2px;
                 border-width: 2px; border-radius: 100px;
                 border-color <- root.debug || f.kind == 11 ? #fbd278 : #99eab4; background: #ffe99d0d;
             }
             for f in root.figures : Rectangle {
                 visible <- f.kind != 10 && f.kind != 12;
-                x <- 621px + (f.x - root.pan-x) * root.zoom * 45px;
-                y <- 344px + ((f.z - root.pan-z) * root.ground-px * 1px - f.height * root.height-px * 1px) * root.zoom;
-                width: 38px; height: 6px; background: #120e0b; border-radius: 1px;
-                Rectangle { x: 1px; y: 1px; width <- 36px * f.health; height: 4px;
-                    background <- f.enemy ? @linear-gradient(180deg,#feac69,#ab3522)
+                x <- (f.kind >= 14 ? 626px : 621px) + (f.x - root.pan-x) * root.zoom * 45px;
+                y <- 344px + ((f.z - root.pan-z) * root.ground-px * 1px - (f.altitude + f.height) * root.height-px * 1px) * root.zoom;
+                width <- f.kind >= 14 ? 28px : 38px; height: 6px; background: #120e0b; border-radius: 1px;
+                Rectangle { x: 1px; y: 1px; width <- (f.kind >= 14 ? 26px : 36px) * f.health; height: 4px;
+                    background <- f.kind >= 14 ? @linear-gradient(180deg,#ffac6d,#a64c25) : f.enemy ? @linear-gradient(180deg,#feac69,#ab3522)
                                 : f.chosen ? @linear-gradient(180deg,#fff09b,#b88629) : @linear-gradient(180deg,#9ccebb,#2e8378); }
             }
             Rectangle {
@@ -389,6 +477,15 @@ export component Ironwood inherits Window {
                     }
                 }
             }
+            for loot in root.treasures : Rectangle {
+                x <- (loot.left + 30) * 1px; y <- (loot.top - 71) * 1px;
+                width: 6px; height: 55px;
+                background: @linear-gradient(180deg,#ffdb7600,#ffe394ae,#ffcf5a2b);
+            }
+            for loot in root.treasures : GroundItem {
+                entry <- loot;
+                take => { root.send("take", loot.serial, 0, 0, 0); }
+            }
             Rectangle {
                 width: 1280px; height: 49px; background: #171514;
                 Image { width: 1280px; height: 49px; image-fit: cover; source: @image-url("assets/iron.png"); }
@@ -422,6 +519,21 @@ export component Ironwood inherits Window {
                     Rectangle { width <- root.experience * 119px; height: 4px; background: #d8a25b; } }
                 hero-select := TouchArea { width: 100%; height: 100%; clicked => { root.action("f1"); } }
             }
+            Rectangle { x: 19px; y: 125px; width: 188px; height: 39px; border-color: #8f7048; border-width: 1px;
+                background: @linear-gradient(180deg,#32271eed,#110f10f2);
+                for item in root.pack : InventorySlot {
+                    entry <- item;
+                    pick(discard) => { root.send(discard ? "drop" : "use", item.index, 0, 0, 0); }
+                }
+            }
+            Rectangle { x: 1076px; y: 134px; width: 184px; height: 28px; background: #18140edb;
+                border-color: #796440; border-width: 1px; border-radius: 3px;
+                Text { x: 12px; height: 28px; text <- root.hunt; vertical-alignment: center; font-size: 13px; color: #e8cc8a; }
+                Text { x: 117px; height: 28px; text: "拾取 G"; vertical-alignment: center; font-size: 13px; color: #c4ddb8; }
+                Rectangle { x: 102px; y: 4px; width: 1px; height: 20px; background: #705535; }
+                key-c := TouchArea { width: 102px; height: 28px; clicked => { root.action("c"); } }
+                key-g := TouchArea { x: 104px; width: 80px; height: 28px; clicked => { root.action("g"); } }
+            }
             Rectangle { x: 1076px; y: 102px; width: 184px; height: 28px; background: #131614d9;
                 border-color: #796440; border-width: 1px; border-radius: 3px;
                 Text { width: 184px; height: 28px; font-size: 13px; color: #efd79f;
@@ -445,6 +557,16 @@ export component Ironwood inherits Window {
                 Rectangle { x: 18px; y: 20px; width: 230px; height: 138px; background: #212c26; clip: true;
                     Image { width: 230px; height: 138px; source <- root.mini; image-fit: fill; }
                     Rectangle { x: 185px; y: 55px; width: 9px; height: 9px; border-width: 2px; border-color: #f28066; }
+                    for loot in root.treasures : Rectangle {
+                        x <- 111px + loot.x * root.map-scale * 1px; y <- 65px + loot.z * root.map-scale * 1px;
+                        width: 8px; height: 8px; border-width: 2px; border-color: #ffdb7b; background: #553313;
+                    }
+                    for camp in root.camps : Rectangle {
+                        visible <- !camp.cleared;
+                        x <- 111px + camp.x * root.map-scale * 1px; y <- 65px + camp.z * root.map-scale * 1px;
+                        width: 9px; height: 9px; border-radius: 5px; border-color: #1e1611; border-width: 1px;
+                        background <- camp.tier == 0 ? #66e99d : camp.tier == 1 ? #ffab4c : #fb5a47;
+                    }
                     for site in root.sites : Rectangle {
                         x <- 108px + site.x * root.map-scale * 1px; y <- 62px + site.z * root.map-scale * 1px;
                         width: 14px; height: 14px; border-radius: 7px; border-width: 1px;
@@ -480,6 +602,7 @@ export component Ironwood inherits Window {
                 Emblem { x: 277px; y: 19px; width: 136px; height: 140px; kind <- root.portrait; }
                 Rectangle { x: 423px; y: 15px; width: 171px; height: 148px; background: #130f0e84; }
                 Text { x: 435px; y: 23px; text <- root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
+                Text { x: 435px; y: 45px; color: #a6caba; text <- root.altitude-label; font-size: 11px; }
                 Rectangle { x: 434px; y: 62px; width: 149px; height: 10px; background: #090907; border-width: 1px; border-color: #735e38;
                     Rectangle { x: 1px; y: 1px; width <- root.hp * 147px; height: 8px;
                         background: @linear-gradient(180deg,#a6d589,#43855b,#24563e); }

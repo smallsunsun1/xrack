@@ -38,9 +38,13 @@ def expand_arguments(action):
 @cache
 def xcode_developer_dir(execution_root: Path, version: str | None) -> str:
     if version:
-        for locator in sorted(
-            (execution_root / "external").glob("*/xcode-locator-bin")
-        ):
+        # Bazel can use its bundled locator without materializing a separate
+        # xcode-locator-bin repository in the action's execution root.
+        locators = sorted((execution_root / "external").glob("*/xcode-locator-bin"))
+        locators.append(execution_root.parents[1] / "install/xcode-locator")
+        for locator in locators:
+            if not locator.is_file() or not os.access(locator, os.X_OK):
+                continue
             locations = subprocess.check_output([str(locator), "-v"], text=True)
             for line in locations.splitlines():
                 fields = line.split(":", maxsplit=2)

@@ -1,0 +1,715 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+package(default_visibility = ["//bindings/mobile/consumer:__pkg__"])
+
+filegroup(
+    name = "web_view_test_pages",
+    srcs = glob(
+        ["fixtures/web_view/*.html"],
+        allow_empty = False,
+    ),
+)
+
+py_test(
+    name = "package_sdk_test",
+    size = "small",
+    srcs = ["package_sdk_test.py"],
+    data = ["//platforms/android:sdk_sources"],
+    python_version = "3.11",
+    visibility = ["//bindings/mobile:__pkg__"],
+    deps = ["//bindings/sdk:sdk_sources"],
+)
+
+genrule(
+    name = "app_links_module",
+    srcs = ["//examples/mobile-quick-actions:app_links.xr"],
+    outs = ["assets/app-links.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "browser_authorization_module",
+    srcs = ["//examples/mobile-browser-auth:signin.xr"],
+    outs = ["assets/browser-authorization.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "pdf_printing_module",
+    srcs = ["//examples/mobile-print-pdf:print.xr"],
+    outs = ["assets/pdf-printing.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "document_preview_module",
+    srcs = ["//examples/mobile-document-preview:preview.xr"],
+    outs = ["assets/document-preview.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "calendar_editor_module",
+    srcs = ["//examples/mobile-calendar:calendar.xr"],
+    outs = ["assets/calendar-editor.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "document_preview_note",
+    srcs = ["//examples/mobile-document-preview:sample.txt"],
+    outs = ["assets/xrack-preview-note.txt"],
+    cmd = "cp $< $@",
+)
+
+genrule(
+    name = "pdf_printing_sample",
+    srcs = ["//examples/pdf_viewer:sample.pdf"],
+    outs = ["assets/print-sample.pdf"],
+    cmd = "cp $< $@",
+)
+
+genrule(
+    name = "application_lifecycle_module",
+    srcs = ["//examples/mobile-lifecycle:application_lifecycle.xr"],
+    outs = ["assets/application-lifecycle.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "camera_module",
+    srcs = ["fixtures/camera.xr"],
+    outs = ["assets/camera.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "compiled_module",
+    srcs = ["//examples/mobile-shared:consumer.xr"],
+    outs = ["assets/consumer.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location //examples/mobile-shared:consumer.xr) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "authentication_module",
+    srcs = ["//examples/mobile-authentication:authentication.xr"],
+    outs = ["assets/authentication.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "credentials_module",
+    srcs = ["//examples/mobile-credentials:credentials.xr"],
+    outs = ["assets/credentials.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "location_module",
+    srcs = ["//examples/mobile-location:location.xr"],
+    outs = ["assets/location.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "file_drop_module",
+    srcs = ["//examples/mobile-file-drop:file_drop.xr"],
+    outs = ["assets/file-drop.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "photo_library_module",
+    srcs = ["fixtures/photo_library.xr"],
+    outs = ["assets/photo-library.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "video_picker_module",
+    srcs = ["//examples/mobile-video-picker:player.xr"],
+    outs = ["assets/video-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "share_inbox_module",
+    srcs = ["//examples/mobile-share-inbox:inbox.xr"],
+    outs = ["assets/share-inbox.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "offline_download_module",
+    srcs = ["//examples/mobile-downloads:transfer.xr"],
+    outs = ["assets/offline-download.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "video_picker_fixture",
+    srcs = ["//crates/xrack-media:tests/hevc-hlg.mov"],
+    outs = ["assets/video-picker/hevc-hlg.mov"],
+    cmd = "cp $< $@",
+    tags = ["manual"],
+)
+
+genrule(
+    name = "barcode_reader_module",
+    srcs = ["//examples/mobile-barcodes:reader.xr"],
+    outs = ["assets/barcode-reader.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "native_schedule_module",
+    srcs = ["//examples/mobile-schedule:schedule.xr"],
+    outs = ["assets/native-schedule.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "barcode_reader_samples",
+    srcs = [
+        "//examples/mobile-barcodes:assets/blank.png",
+        "//examples/mobile-barcodes:assets/codes.png",
+    ],
+    outs = [
+        "assets/barcode-blank.png",
+        "assets/barcode-codes.png",
+    ],
+    cmd = """
+        cp $(location //examples/mobile-barcodes:assets/blank.png) $(location assets/barcode-blank.png)
+        cp $(location //examples/mobile-barcodes:assets/codes.png) $(location assets/barcode-codes.png)
+    """,
+    tags = ["manual"],
+)
+
+genrule(
+    name = "contact_picker_module",
+    srcs = ["//examples/mobile-contacts:contacts.xr"],
+    outs = ["assets/contact-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "photo_picker_module",
+    srcs = ["fixtures/photo_picker.xr"],
+    outs = ["assets/photo-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "directory_module",
+    srcs = ["//examples/mobile-directory:directory.xr"],
+    outs = ["assets/directory.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "open_document_module",
+    srcs = ["//examples/mobile-document-editor:document.xr"],
+    outs = ["assets/open-document.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "reading_library_module",
+    srcs = ["//examples/mobile-session:library_module"],
+    outs = ["assets/library.mlir"],
+    cmd = "cp $< $@",
+    tags = ["manual"],
+)
+
+genrule(
+    name = "field_reports_module",
+    srcs = ["//examples/mobile-adaptive:field_reports_mlir"],
+    outs = ["assets/field-reports.mlir"],
+    cmd = "cp $(SRCS) $@",
+    tags = ["manual"],
+)
+
+genrule(
+    name = "image_clipboard_module",
+    srcs = [
+        "fixtures/image_clipboard.xr",
+        "//crates/xrack:ui/canvas.xr",
+    ],
+    outs = ["assets/image-clipboard.mlir"],
+    cmd = '''
+        canvas="$(location //crates/xrack:ui/canvas.xr)"
+        XRACK_IMPORT_PATH="$${canvas%/xrack/ui/canvas.xr}" \
+            $(location //crates/xrack-compiler:xrackc) --emit mlir $(location fixtures/image_clipboard.xr) -o $@
+    ''',
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "document_picker_module",
+    srcs = ["fixtures/document_picker.xr"],
+    outs = ["assets/document-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "share_sheet_module",
+    srcs = ["fixtures/share_sheet.xr"],
+    outs = ["assets/share-sheet.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "local_notifications_module",
+    srcs = ["fixtures/local_notifications.xr"],
+    outs = ["assets/local-notifications.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "localization_module",
+    srcs = [
+        "//examples/mobile-localization:localized_ui/main.xr",
+        "//examples/mobile-localization:localization_catalog_files",
+    ],
+    outs = [
+        "assets/xrack/XRackResources.bundle/i18n/catalog.toml",
+        "assets/xrack/XRackResources.bundle/i18n/en-US.ftl",
+        "assets/xrack/XRackResources.bundle/i18n/fr.ftl",
+        "assets/xrack/ui.json",
+        "assets/xrack/ui.mlir",
+    ],
+    cmd = """
+        set -e
+        stage=$$(mktemp -d "$(@D)/localization-input.XXXXXX")
+        trap 'rm -rf "$$stage"' EXIT
+        mkdir -p "$$stage/source/i18n"
+        cp "$(location //examples/mobile-localization:localized_ui/main.xr)" "$$stage/source/main.xr"
+        cp $(locations //examples/mobile-localization:localization_catalog_files) "$$stage/source/i18n/"
+        $(location //crates/xrack-compiler:xrackc) "$$stage/source/main.xr" \
+            --emit runtime-bundle --bundle-root "$$stage/source" -o "$$stage/bundle"
+        mkdir -p "$(@D)/assets/xrack/XRackResources.bundle"
+        cp "$$stage/bundle/ui.mlir" "$$stage/bundle/ui.json" "$(@D)/assets/xrack/"
+        cp -R "$$stage/bundle/XRackResources.bundle/." "$(@D)/assets/xrack/XRackResources.bundle/"
+    """,
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "sound_effect_module",
+    srcs = [
+        "//examples/sound_effect:click.wav",
+        "//examples/sound_effect:sound_effect.xr",
+    ],
+    outs = [
+        "assets/sound/XRackResources.bundle/click.wav",
+        "assets/sound/ui.json",
+        "assets/sound/ui.mlir",
+    ],
+    cmd = """
+        set -e
+        stage=$$(mktemp -d "$(@D)/sound-input.XXXXXX")
+        trap 'rm -rf "$$stage"' EXIT
+        mkdir "$$stage/source"
+        cp "$(location //examples/sound_effect:sound_effect.xr)" "$$stage/source/main.xr"
+        cp "$(location //examples/sound_effect:click.wav)" "$$stage/source/click.wav"
+        $(location //crates/xrack-compiler:xrackc) "$$stage/source/main.xr" --emit runtime-bundle --bundle-root "$$stage/source" -o "$$stage/bundle"
+        mkdir -p "$(@D)/assets/sound/XRackResources.bundle"
+        cp "$$stage/bundle/ui.mlir" "$$stage/bundle/ui.json" "$(@D)/assets/sound/"
+        cp "$$stage/bundle/XRackResources.bundle/click.wav" "$(@D)/assets/sound/XRackResources.bundle/"
+    """,
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "media_player_module",
+    srcs = [
+        "//crates/xrack-media:tests/sync.mp4",
+        "//examples/video:mobile.xr",
+    ],
+    outs = [
+        "assets/video/XRackResources.bundle/sync.mp4",
+        "assets/video/ui.json",
+        "assets/video/ui.mlir",
+    ],
+    cmd = """
+        set -e
+        stage=$$(mktemp -d "$(@D)/video-input.XXXXXX")
+        trap 'rm -rf "$$stage"' EXIT
+        mkdir "$$stage/source"
+        cp "$(location //examples/video:mobile.xr)" "$$stage/source/main.xr"
+        cp "$(location //crates/xrack-media:tests/sync.mp4)" "$$stage/source/sync.mp4"
+        $(location //crates/xrack-compiler:xrackc) "$$stage/source/main.xr" --emit runtime-bundle --bundle-root "$$stage/source" -o "$$stage/bundle"
+        mkdir -p "$(@D)/assets/video/XRackResources.bundle"
+        cp "$$stage/bundle/ui.mlir" "$$stage/bundle/ui.json" "$(@D)/assets/video/"
+        cp "$$stage/bundle/XRackResources.bundle/sync.mp4" "$(@D)/assets/video/XRackResources.bundle/"
+    """,
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "voice_capture_module",
+    srcs = ["//examples/mobile-voice:voice.xr"],
+    outs = ["assets/voice-capture.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "web_view_module",
+    srcs = ["fixtures/web_view.xr"],
+    outs = ["assets/web-view.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "visual_values_kotlin",
+    srcs = ["fixtures/visual_values.xr"],
+    outs = ["visual_values/XRackUI.kt"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit kotlin " +
+          "--kotlin-package dev.xrack.sdk.consumer.visual $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "visual_values_module",
+    srcs = ["fixtures/visual_values.xr"],
+    outs = ["assets/visual-values.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "record_models_kotlin",
+    srcs = ["fixtures/record_models.xr"],
+    outs = ["record_models/XRackUI.kt"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit kotlin " +
+          "--kotlin-package dev.xrack.sdk.consumer.records $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "record_models_module",
+    srcs = ["fixtures/record_models.xr"],
+    outs = ["assets/record-models.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "live_status_module",
+    srcs = ["fixtures/live_status.xr"],
+    outs = ["assets/live-status.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+kt_android_library(
+    name = "consumer",
+    srcs = [
+        "android/consumer/AdaptiveReportsActivity.kt",
+        "android/consumer/AppLinksActivity.kt",
+        "android/consumer/ApplicationLifecycleActivity.kt",
+        "android/consumer/BrowserAuthorizationActivity.kt",
+        "android/consumer/CalendarEditorActivity.kt",
+        "android/consumer/CameraActivity.kt",
+        "android/consumer/DirectoryActivity.kt",
+        "android/consumer/DocumentPreviewActivity.kt",
+        "android/consumer/DownloadsActivity.kt",
+        "android/consumer/EmbeddedActivity.kt",
+        "android/consumer/FixtureAutofillService.kt",
+        "android/consumer/ImageClipboardActivity.kt",
+        "android/consumer/LiveStatusActivity.kt",
+        "android/consumer/LocationFixture.kt",
+        "android/consumer/MainActivity.kt",
+        "android/consumer/MotionFixture.kt",
+        "android/consumer/OpenDocumentActivity.kt",
+        "android/consumer/PdfPrintingActivity.kt",
+        "android/consumer/PhotoLibraryActivity.kt",
+        "android/consumer/RecordModelsActivity.kt",
+        "android/consumer/ScreenAwakeActivity.kt",
+        "android/consumer/ShareInboxActivity.kt",
+        "android/consumer/VisualValuesActivity.kt",
+        "android/consumer/VoiceCaptureActivity.kt",
+        "android/consumer/WebViewActivity.kt",
+        ":record_models_kotlin",
+        ":visual_values_kotlin",
+    ],
+    manifest = "android/consumer/AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = ["//bindings/sdk:published_sdk"],
+)
+
+android_binary(
+    name = "android_sdk_consumer",
+    assets = [
+        ":app_links_module",
+        ":application_lifecycle_module",
+        ":authentication_module",
+        ":barcode_reader_module",
+        ":browser_authorization_module",
+        ":calendar_editor_module",
+        ":pdf_printing_module",
+        ":pdf_printing_sample",
+        ":document_preview_module",
+        ":document_preview_note",
+        ":native_schedule_module",
+        ":video_picker_module",
+        ":video_picker_fixture",
+        ":barcode_reader_samples",
+        ":camera_module",
+        ":compiled_module",
+        ":contact_picker_module",
+        ":credentials_module",
+        ":directory_module",
+        ":field_reports_module",
+        ":reading_library_module",
+        ":document_picker_module",
+        ":open_document_module",
+        ":offline_download_module",
+        ":share_inbox_module",
+        ":file_drop_module",
+        ":image_clipboard_module",
+        ":live_status_module",
+        ":local_notifications_module",
+        ":localization_module",
+        ":location_module",
+        ":media_player_module",
+        ":photo_library_module",
+        ":photo_picker_module",
+        ":record_models_module",
+        ":share_sheet_module",
+        ":sound_effect_module",
+        ":visual_values_module",
+        ":voice_capture_module",
+        ":web_view_module",
+    ],
+    assets_dir = "assets",
+    manifest = "android/consumer/AndroidManifest.xml",
+    manifest_values = {"applicationId": "dev.xrack.sdk.consumer"},
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":consumer"],
+)
+
+xr_mobile_application(
+    name = "keyboard_scroll",
+    src = "keyboard_scroll_app.rs",
+    android_application_id = "dev.xrack.keyboard_scroll",
+    display_name = "XRack Scroll and Edit",
+    ios_bundle_id = "dev.xrack.keyboard-scroll",
+    deps = ["//examples/mobile-shared:consumer_aot"],
+)
+
+xr_ui_library(
+    name = "web_view_aot",
+    src = "fixtures/web_view.xr",
+)
+
+xr_ui_library(
+    name = "visual_values_aot",
+    src = "fixtures/visual_values.xr",
+)
+
+xr_ui_library(
+    name = "record_models_aot",
+    src = "fixtures/record_models.xr",
+)
+
+xr_ui_library(
+    name = "live_status_aot",
+    src = "fixtures/live_status.xr",
+)
+
+rust_test(
+    name = "embedded_parity_test",
+    srcs = ["embedded_parity_test.rs"],
+    data = [
+        ":compiled_module",
+        ":live_status_module",
+        ":localization_module",
+        ":record_models_module",
+        ":visual_values_module",
+        ":web_view_module",
+    ],
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        ":live_status_aot",
+        ":record_models_aot",
+        ":visual_values_aot",
+        ":web_view_aot",
+        "//bindings:host",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//examples/mobile-localization:localized_aot",
+        "//examples/mobile-shared:consumer_aot",
+        "@crates//:accesskit",
+    ],
+)
+
+xr_ui_library(
+    name = "composition_host_aot",
+    src = "fixtures/composition_host.xr",
+)
+
+xr_ui_library(
+    name = "binding_card_aot",
+    src = "android/compose/src/main/xr/main.xr",
+)
+
+xr_ui_library(
+    name = "consumer_live",
+    src = "//examples/mobile-shared:consumer.xr",
+    mobile_live = True,
+)
+
+_OPTION_IMAGES = [
+    "//examples/media:assets/pulse.gif",
+    "//examples/media:assets/sprite-atlas.png",
+]
+
+xr_ui_library(
+    name = "options_aot",
+    src = "fixtures/live_types.xr",
+    assets = _OPTION_IMAGES,
+)
+
+xr_ui_library(
+    name = "options_live",
+    src = "fixtures/live_types.xr",
+    assets = _OPTION_IMAGES,
+    mobile_live = True,
+)
+
+rust_test(
+    name = "live_types_test",
+    size = "small",
+    srcs = ["live_types_test.rs"],
+    compile_data = [
+        "//examples/mobile-shared:consumer.xr",
+        "fixtures/live_types.xr",
+    ],
+    data = ["fixtures/live_types.xr"] + _OPTION_IMAGES,
+    edition = "2024",
+    deps = [
+        ":consumer_live",
+        ":options_aot",
+        ":options_live",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//examples/mobile-shared:consumer_aot",
+    ],
+)
+
+rust_test(
+    name = "composition_host_parity_test",
+    srcs = ["composition_host_parity_test.rs"],
+    compile_data = [
+        "fixtures/composition_host.xr",
+        "//examples/mobile-shared:consumer.xr",
+        "android/compose/src/main/xr/main.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":binding_card_aot",
+        ":composition_host_aot",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//examples/mobile-shared:consumer_aot",
+    ],
+)
+
+py_test(
+    name = "embedded_android_ui_test",
+    size = "medium",
+    srcs = ["android/consumer/embedded_android_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = [
+        ":web_view_test_pages",
+        "@androidsdk//:platform-tools/adb",
+    ],
+    main = "android/consumer/embedded_android_ui_test.py",
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

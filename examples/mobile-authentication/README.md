@@ -9,12 +9,12 @@ The Rust host uses `spawn_local` in the `.xr` callback to await `DesktopWindow::
 ```sh
 bazel build --config=android --config=mobile-sdk \
   //examples/mobile-authentication:android_app \
-  //bindings/mobile/consumer:android_sdk_consumer
+  //tests/mobile:android_sdk_consumer
 bin="$(bazel info bazel-bin --config=android --config=mobile-sdk)"
 bazel test --config=mobile-sdk //examples/mobile-authentication:android_authentication_ui_test \
   --test_arg=--serial=emulator-5570 \
   --test_arg="--standalone-apk=$bin/examples/mobile-authentication/android_app.apk" \
-  --test_arg="--sdk-apk=$bin/bindings/mobile/consumer/android_sdk_consumer.apk"
+  --test_arg="--sdk-apk=$bin/tests/mobile/android_sdk_consumer.apk"
 ```
 
 Replace the serial with a running test emulator. With no screen lock, the test checks the unavailable state. On a disposable test emulator with a PIN, pass `--test_arg=--pin=<test-pin>` to test cancellation, retry, PIN authentication, and relocking.
@@ -27,6 +27,6 @@ bazel run --config=ios-sim //examples/mobile-authentication:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-On a test device, verify Face ID, Touch ID, or passcode authentication. Generate the Xcode consumer with the current SDK, for example `bindings/mobile/verification/make_ios_consumer.py --device-authentication --version 0.13.0 --local-package <unpacked-sdk> --out <project-directory>`. Install the standalone example on the same simulator and run `DeviceAuthenticationUITests`. Both paths should stay locked after cancellation or unavailable authentication and allow retries.
+On a test device, verify Face ID, Touch ID, or passcode authentication. Generate the Xcode consumer with the current SDK, for example `tests/mobile/ios/make_ios_consumer.py --device-authentication --version 0.13.0 --local-package <unpacked-sdk> --out <project-directory>`. Install the standalone example on the same simulator and run `DeviceAuthenticationUITests`. Both paths should stay locked after cancellation or unavailable authentication and allow retries.
 
 On a simulator that supports Face ID, enable **Enrolled** under **Features → Face ID**. Click **Verify device owner** and choose **Matching Face**. Check for **Verified**, then click **Lock note** to lock it again. [Simulator Face ID testing](https://dipinkrishna.com/blog/2026/10/face-id-ios-simulator-command-line/)

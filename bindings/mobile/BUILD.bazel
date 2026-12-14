@@ -1,19 +1,20 @@
-load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
-load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
-load(":android_sdk.bzl", "android_sdk_library", "android_universal_aar")
 
-exports_files(
-    ["verification/android-compose/src/main/xr/main.xr"],
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
+filegroup(
+    name = "ios_sources",
+    srcs = glob(
+        ["ios/**/*.rs"],
+        allow_empty = False,
+    ),
+    visibility = ["//bindings/c:__pkg__"],
 )
 
 alias(
     name = "saved_state",
     actual = "//bindings:host",
     visibility = [
-        "//bindings/cpp:__pkg__",
-        "//bindings/mobile/consumer:__pkg__",
+        "//bindings/c:__pkg__",
+        "//tests/mobile:__pkg__",
     ],
 )
 
@@ -27,7 +28,7 @@ rust_library(
         "@platforms//os:ios": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    visibility = ["//bindings/cpp:__pkg__"],
+    visibility = ["//bindings/c:__pkg__"],
     deps = ["//crates/xrack-media:xrack_media"],
 )
 
@@ -39,21 +40,12 @@ rust_test(
 
 rust_shared_library(
     name = "xrack_mobile_runtime",
-    srcs = [
-        "android.rs",
-        "android_browser_authorization.rs",
-        "android_services.rs",
-        "android_state_store.rs",
-        "android_view.rs",
-        "android_view/dialog.rs",
-        "android_view/file_drop.rs",
-        "android_view/models.rs",
-        "android_view/values.rs",
-        "android_view/web_view.rs",
-        "android_voice.rs",
-    ],
+    srcs = glob(
+        ["android/**/*.rs"],
+        allow_empty = False,
+    ),
     crate_name = "xrack_mobile_runtime",
-    crate_root = "android.rs",
+    crate_root = "android/mod.rs",
     edition = "2024",
     # rustc suppresses the driver's default libraries. The SDK owns the C++
     # runtime used by LLVM and MLIR inside its shared library.
@@ -63,6 +55,7 @@ rust_shared_library(
     ],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
+    visibility = ["//bindings/sdk:__pkg__"],
     deps = [
         ":voice",
         "//bindings:host",
@@ -73,107 +66,42 @@ rust_shared_library(
     ],
 )
 
-filegroup(
-    name = "web_view_test_pages",
-    srcs = glob(["verification/web_view/*.html"]),
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
-)
-
-filegroup(
-    name = "swift_package_sources",
-    srcs = ["//platforms/ios:swift_sources"] + glob(
-        ["swift/Plugins/**/*.swift"],
-        allow_empty = False,
-    ),
-)
-
-py_library(
-    name = "sdk_sources",
-    srcs = ["package_sdk.py"],
-    data = [":swift_package_sources"],
-    visibility = ["//examples/mobile-extensions:__pkg__"],
-)
-
-# AAR assembly only reads its host archive and native libraries.
-py_binary(
-    name = "assemble_aar",
-    srcs = ["package_sdk.py"],
-    main = "package_sdk.py",
-    python_version = "3.11",
-    tags = ["manual"],
-)
-
-py_binary(
-    name = "package_sdk",
-    srcs = ["package_sdk.py"],
-    data = [
-        "xrack.gradle",
-        ":swift_package_sources",
-        "//crates/xrack:ui_modules",
-    ],
-    python_version = "3.11",
-    tags = ["manual"],
-)
-
-py_test(
-    name = "package_sdk_test",
-    size = "small",
-    srcs = [
-        "package_sdk.py",
-        "package_sdk_test.py",
-    ],
-    data = [
-        ":swift_package_sources",
-        "//platforms/android:sdk_sources",
-    ],
-    imports = ["."],
-    main = "package_sdk_test.py",
-    python_version = "3.11",
-)
-
-android_sdk_library(
-    name = "android_sdk_library",
-    runtime = ":xrack_mobile_runtime",
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:android"],
-)
-
-genrule(
+# Keep existing SDK entry points while packaging lives in //bindings/sdk.
+alias(
     name = "android_sdk",
-    srcs = [
-        ":android_sdk_library",
-        "//platforms/android:activity.aar",
-    ],
-    outs = ["xrack-mobile.aar"],
-    cmd = "$(location :assemble_aar) aar " +
-          "--host $(location //platforms/android:activity.aar) " +
-          "--library $(location :android_sdk_library) --out $@",
+    actual = "//bindings/sdk:android_sdk",
     tags = ["manual"],
-    target_compatible_with = ["@platforms//os:android"],
-    tools = [":assemble_aar"],
     visibility = ["//bindings/mobile/consumer:__pkg__"],
 )
 
-android_universal_aar(
+alias(
     name = "android_sdk_universal",
-    out = "xrack-mobile-universal.aar",
-    host = "//platforms/android:activity.aar",
-    packager = ":assemble_aar",
-    runtime = ":android_sdk_library",
+    actual = "//bindings/sdk:android_sdk_universal",
     tags = ["manual"],
-    target_compatible_with = ["@platforms//os:android"],
 )
 
-apple_static_xcframework(
+alias(
     name = "XRackMobileCore",
-    bundle_id = "dev.xrack.mobile.sdk",
-    ios = {
-        "device": ["arm64"],
-        "simulator": ["arm64"],
-    },
-    minimum_os_versions = {"ios": "18.2"},
-    public_hdrs = ["//bindings/cpp:host_headers"],
+    actual = "//bindings/sdk:XRackMobileCore",
     tags = ["manual"],
     visibility = ["//examples/mobile-extensions:__pkg__"],
-    deps = ["//bindings/cpp:native"],
+)
+
+alias(
+    name = "package_sdk",
+    actual = "//bindings/sdk:package_sdk",
+    tags = ["manual"],
+)
+
+alias(
+    name = "sdk_sources",
+    actual = "//bindings/sdk:sdk_sources",
+    tags = ["manual"],
+    visibility = ["//examples/mobile-extensions:__pkg__"],
+)
+
+test_suite(
+    name = "package_sdk_test",
+    tags = ["manual"],
+    tests = ["//tests/mobile:package_sdk_test"],
 )

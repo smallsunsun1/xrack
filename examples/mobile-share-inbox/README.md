@@ -7,10 +7,10 @@ The standalone Rust app and the Kotlin SDK fixture use the same `.xr` page. The 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-share-inbox:android_app //examples/mobile-documents:sender \
-  //bindings/mobile/consumer:android_sdk_consumer
+  //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-share-inbox && pwd -P)/android_app.apk"
 sender="$(cd bazel-bin/examples/mobile-documents && pwd -P)/sender.apk"
-sdk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test //examples/mobile-share-inbox:android_inbox_test --test_output=all \
   --test_arg=--serial=emulator-5570 --test_arg="--apk=$apk" \
   --test_arg="--sender-apk=$sender" --test_arg="--sdk-apk=$sdk"

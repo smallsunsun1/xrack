@@ -255,3 +255,25 @@ fn signed_paths_chart_thresholds_and_snapping_are_stable() {
     assert_eq!(graphics::snap(-1.5, 1.), -2.);
     assert_eq!(graphics::snap(-1.5, 0.), -1.5);
 }
+
+#[test]
+fn clip_union_includes_both_extents_and_intersection_never_inverts() {
+    let rect = |x, y, w, h| CanvasClip {
+        enabled: true,
+        x: Length(x),
+        y: Length(y),
+        width: Length(w),
+        height: Length(h),
+    };
+    let a = rect(-2., 1., 4., 5.);
+    let b = rect(1., 3., 8., 4.);
+    assert_eq!(
+        graphics::clip(a.clone(), b.clone(), true),
+        rect(-2., 1., 11., 6.)
+    );
+    assert_eq!(graphics::clip(a.clone(), b, false), rect(1., 3., 1., 3.));
+    assert_eq!(
+        graphics::clip(a, rect(8., 2., 2., 1.), false),
+        rect(8., 2., 0., 1.)
+    );
+}

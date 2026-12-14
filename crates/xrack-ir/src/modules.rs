@@ -132,6 +132,7 @@ pub fn resolve_document(
         file,
         declared_sources,
         SourceLookup {
+            widget_library: false,
             buffers,
             parsed: None,
             ui_modules: None,
@@ -154,6 +155,7 @@ pub fn resolve_document_with_ui_modules(
         file,
         None,
         SourceLookup {
+            widget_library: false,
             buffers,
             parsed: None,
             ui_modules: Some(ui_modules),
@@ -176,6 +178,7 @@ pub fn resolve_indexed_document(
         file,
         None,
         SourceLookup {
+            widget_library: false,
             buffers: &BTreeMap::new(),
             parsed: Some(parsed),
             ui_modules: None,
@@ -185,7 +188,31 @@ pub fn resolve_indexed_document(
     )
 }
 
+/// Resolve the selected SDK modules together, preserving public Rust names.
+/// Private names remain local to their source module as in normal XR imports.
+pub fn resolve_widget_library(
+    entry: ast::Document,
+    file: &Path,
+    parsed: &BTreeMap<PathBuf, &ast::Document>,
+) -> Result<ast::Document, ModuleError> {
+    let mut sources = vec![file.to_owned()];
+    resolve(
+        entry,
+        file,
+        None,
+        SourceLookup {
+            widget_library: true,
+            buffers: &BTreeMap::new(),
+            parsed: Some(parsed),
+            ui_modules: None,
+        },
+        &mut BTreeMap::new(),
+        Some(&mut sources),
+    )
+}
+
 struct SourceLookup<'a> {
+    widget_library: bool,
     buffers: &'a BTreeMap<PathBuf, &'a str>,
     parsed: Option<&'a BTreeMap<PathBuf, &'a ast::Document>>,
     ui_modules: Option<&'a Path>,
@@ -343,8 +370,14 @@ impl Loader<'_> {
                     format!("duplicate {kind} `{name}`"),
                 ));
             }
-            let symbol = if entry {
-                self.used_names.insert(semantic::rust_name(name));
+            let symbol = if entry || (self.lookup.widget_library && exported) {
+                if !self.used_names.insert(semantic::rust_name(name)) {
+                    return Err(ModuleError::at(
+                        file,
+                        span,
+                        format!("ambiguous widget export `{name}`"),
+                    ));
+                }
                 name.clone()
             } else {
                 loop {
@@ -528,7 +561,7 @@ impl Loader<'_> {
             component.span.source = source;
             component.base_span.source = source;
             component.name = names[&component.name].clone();
-            component.exported &= entry;
+            component.exported &= entry || self.lookup.widget_library;
             component.filename = Some(file.to_string_lossy().into_owned());
             if component.base != "Object" || names.contains_key("Object") {
                 rewrite_type(&mut component.base, &names, file, component.base_span)?;

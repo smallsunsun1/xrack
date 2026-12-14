@@ -13,14 +13,14 @@ To try the photo picker on an Android emulator, tap **Save sample to Photos** fi
 
 Run `bazel test //examples/mobile-barcodes:parity_test` to check the sample's callbacks, busy state, and decoded result display in both the MLIR interpreter and Rust AOT.
 
-For Android camera automation, start a dedicated API 36 emulator with `-camera-back "imagefile:$PWD/examples/mobile-barcodes/assets/emulator-camera.png"`. The fixture places the QR code inside the portrait camera crop. Run `//bindings/mobile/consumer:embedded_android_ui_test` with the SDK APK and either `--test_arg=--barcode-reader` or `--test_arg=--barcode-standalone-apk=/path/to/android_app.apk`. Add `--test_arg=--barcode-camera` to check live scanning and the captured-image path.
+For Android camera automation, start a dedicated API 36 emulator with `-camera-back "imagefile:$PWD/examples/mobile-barcodes/assets/emulator-camera.png"`. The fixture places the QR code inside the portrait camera crop. Run `//tests/mobile:embedded_android_ui_test` with the SDK APK and either `--test_arg=--barcode-reader` or `--test_arg=--barcode-standalone-apk=/path/to/android_app.apk`. Add `--test_arg=--barcode-camera` to check live scanning and the captured-image path.
 
 To check canceling and reopening the scanner, start the emulator with `-camera-back "imagefile:$PWD/examples/mobile-barcodes/assets/blank.png"` and pass `--test_arg=--barcode-live-fixture=blank`. Use `assets/emulator-code128.png` and `--test_arg=--barcode-live-fixture=code128` to check a rotated one-dimensional barcode.
 
 For the Swift SDK example, create a consumer using a locally built SDK.
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py \
+python3 tests/mobile/ios/make_ios_consumer.py \
   --barcode-reader --local-package /path/to/XRackMobile --version 0.13.0 \
   --out /tmp/xrack-barcode-reader
 ```

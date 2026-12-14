@@ -3,6 +3,64 @@
 #[macro_export]
 macro_rules! native_schema {
     ($record:ident, $variants:ident, $payload:ident) => {
+        $record!(ChunkWorldSave {
+            valid: bool => "valid",
+            spawn: CheckpointSpawn => "spawn",
+            checkpoints: [CheckpointSnapshot] => "checkpoints",
+        });
+        $record!(RaceSplit {
+            gate: String => "gate",
+            lap: i64 => "lap",
+            elapsed: f64 => "elapsed",
+            lap_time: f64 => "lap-time",
+            lap_ended: bool => "lap-ended",
+            finished: bool => "finished",
+        });
+        $record!(RaceGhostPose3D {
+            position: Point3D => "position",
+            orientation: Quaternion3D => "orientation",
+        });
+        $record!(RaceGhostPose2D {
+            position: Point2D => "position",
+            angle: f64 => "angle",
+        });
+        $record!(RaceGhostGap {
+            available: bool => "available",
+            seconds: f64 => "seconds",
+        });
+        $record!(RaceGhostFrame {
+            time: f64 => "time",
+            pose: RaceGhostPose3D => "pose",
+            cut: bool => "cut",
+        });
+        $record!(RaceGhostRecording {
+            frames: [RaceGhostFrame] => "frames",
+            splits: [RaceSplit] => "splits",
+        });
+        $record!(RaceGhostArchive {
+            valid: bool => "valid",
+            recording: RaceGhostRecording => "recording",
+        });
+        $variants!(GhostOp { Begin, Cancel, Clear, Capture, Mark, Seek, Restore, RestorePlanar, Snapshot });
+        $record!(GhostInput {
+            op: GhostOp => "op",
+            limit: i64 => "limit",
+            frame: RaceGhostFrame => "frame",
+            split: RaceSplit => "split",
+            tape: RaceGhostRecording => "tape",
+        });
+        $record!(GhostStatus {
+            recording: bool => "recording",
+            best_time: f64 => "best-time",
+            has_pose: bool => "has-pose",
+            pose: RaceGhostPose3D => "pose",
+            gap: RaceGhostGap => "gap",
+        });
+        $record!(GhostOutput {
+            ok: bool => "ok",
+            status: GhostStatus => "status",
+            tape: RaceGhostRecording => "tape",
+        });
         $record!(GameHealthState {
             health : i64 => "health",
             max_health : i64 => "max-health",

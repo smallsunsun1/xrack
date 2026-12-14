@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="128" viewBox="0 0 512 64">
+  <defs>
+    <linearGradient id="gold" x2=".5" y2="1"><stop stop-color="#fff8b8"/><stop offset=".4" stop-color="#edbf64"/><stop offset=".7" stop-color="#88522c"/><stop offset="1" stop-color="#e5ab49"/></linearGradient>
+    <linearGradient id="iron" x2="1" y2=".7"><stop stop-color="#dee8d7"/><stop offset=".5" stop-color="#8197a4"/><stop offset=".65" stop-color="#45596a"/><stop offset="1" stop-color="#222c40"/></linearGradient>
+    <linearGradient id="opal" x2=".9" y2="1"><stop stop-color="#f6fff1"/><stop offset=".45" stop-color="#6eeee4"/><stop offset="1" stop-color="#12768f"/></linearGradient>
+    <radialGradient id="ruby" cx=".36" cy=".35" r=".67"><stop stop-color="#fffdaa"/><stop offset=".48" stop-color="#ff6147"/><stop offset="1" stop-color="#810c28"/></radialGradient>
+    <radialGradient id="aqua" cx=".36" cy=".35" r=".67"><stop stop-color="#f4ffff"/><stop offset=".48" stop-color="#61c1ff"/><stop offset="1" stop-color="#253aa8"/></radialGradient>
+    <g id="vial" stroke="#eed299" stroke-width="2">
+      <path d="M22 9H42V21Q68 44 43 57H21Q-4 44 22 21Z"/>
+      <path fill="url(#gold)" d="M23 4H41V14H23ZM18 14H46V20H18ZM19 53H45V59H19Z"/>
+      <path d="M18 40Q16 35 25 28" stroke="#ffffff" stroke-width="4" stroke-linecap="round" fill="none"/>
+    </g>
+  </defs>
+  <g stroke="#40201a" stroke-width="2" stroke-linejoin="round">
+    <path d="M20 15Q39 29 17 59Q53 48 50 20Z" fill="#ffedca"/>
+    <path d="M24 54Q48 35 43 23L50 21Q52 42 24 54" fill="#b99a6c" stroke="none"/>
+    <path d="M19 9L53 17 47 26 16 17Z" fill="url(#gold)"/>
+    <circle cx="35" cy="11" r="7" stroke="#ffcb71" fill="#663d26"/>
+    <path transform="translate(64)" d="M6 20L14 8 25 5Q32 24 39 5L50 8 58 20 48 27 49 52 32 60 15 52 16 27Z" fill="url(#iron)" stroke="#e2bc7c"/>
+    <path transform="translate(64)" d="M10 15L32 27 54 15 47 28 36 32 32 54 28 32 17 28ZM16 37L32 43 48 37 45 42 32 49 19 42Z" fill="url(#gold)"/>
+    <g transform="translate(128)">
+      <path d="M32 3L55 20 49 46 32 60 15 46 9 20Z" fill="url(#gold)"/>
+      <circle cx="32" cy="31" r="19" fill="url(#opal)"/>
+      <path d="M15 31Q32 12 49 31Q32 50 15 31Z" fill="#193548"/>
+      <path d="M32 19L37 31 32 43 27 31Z" fill="#c1fff9" stroke="none"/>
+    </g>
+    <g transform="translate(192)">
+      <path d="M10 6L41 10 34 34Q39 45 55 46L57 55 14 58 8 43 17 27Z" fill="url(#iron)" stroke="#d3b472"/>
+      <path d="M11 12L39 16 39 23 13 19ZM11 36L33 30 36 37 10 43Z" fill="url(#gold)"/>
+      <path d="M25 32L58 8 48 26 38 29 49 30 39 38Z" fill="#cddfd6"/>
+    </g>
+    <g transform="translate(256)">
+      <path d="M5 23L23 27 32 4 41 27 59 23 48 45 32 60 16 45Z" fill="url(#gold)"/>
+      <path d="M32 12L47 35 32 53 17 35Z" fill="url(#ruby)"/>
+      <path d="M32 18L30 33 42 35Z" fill="#fff6b8" stroke="none"/>
+    </g>
+    <g transform="translate(320)">
+      <path d="M31 58Q-5 25 10 11L29 18 51 5Q65 29 31 58Z" fill="#399666" stroke="#b8ee98"/>
+      <path d="M29 52L28 34 12 22 29 29 47 12 34 34 46 31 33 43Z" fill="#e4ef8e" stroke="none"/>
+      <circle cx="30" cy="34" r="7" fill="url(#opal)"/>
+    </g>
+  </g>
+  <use href="#vial" x="384" fill="url(#ruby)"/>
+  <use href="#vial" x="448" fill="url(#aqua)"/>
+</svg>

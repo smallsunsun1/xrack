@@ -231,7 +231,7 @@ Closing a window releases its watcher. A strong global handle can still access i
 
 The generated Rust host checks the component it opened and every exported global accessible through its Rust API. The same check runs when restarting from the last accepted bundle.
 
-AOT and Live expose the same Rust types for built-in values such as `LayoutDirection`, `ColorScheme`, `KeyboardCapitalization`, `InputPurpose`, `ReturnKey` and `Image`. For example, `out property <LayoutDirection> system-direction <- System.layout-direction();` produces `get_system_direction()` in both modes. The [type fixture](../bindings/mobile/consumer/live_types.xr) and [Rust tests](../bindings/mobile/consumer/live_types_test.rs) exercise property setters, records, callbacks, signals, local images and appearance changes after reload.
+AOT and Live expose the same Rust types for built-in values such as `LayoutDirection`, `ColorScheme`, `KeyboardCapitalization`, `InputPurpose`, `ReturnKey` and `Image`. For example, `out property <LayoutDirection> system-direction <- System.layout-direction();` produces `get_system_direction()` in both modes. The [type fixture](../tests/mobile/fixtures/live_types.xr) and [Rust tests](../tests/mobile/live_types_test.rs) exercise property setters, records, callbacks, signals, local images and appearance changes after reload.
 
 | Edit | Result |
 | --- | --- |

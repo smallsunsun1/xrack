@@ -35,7 +35,7 @@ On Android, build the app and mobile SDK consumer APK. Run the test against both
 
 ```sh
 bazel build --config=android --config=mobile-sdk --config=mobile-media \
-  //examples/mobile-video-picker:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-video-picker:android_app //tests/mobile:android_sdk_consumer
 
 bazel test //examples/mobile-video-picker:android_ui_test \
   --test_arg=--serial=emulator-5570 \

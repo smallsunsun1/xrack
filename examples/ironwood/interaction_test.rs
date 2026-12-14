@@ -56,7 +56,36 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
     let live = program.create("Ironwood")?;
     let size = Size::new(1280., 720.);
-    let mut a = UiDriver::headless(Ironwood::new(), size);
+    let mut generated = Ironwood::new();
+    let slots: Vec<_> = (0..6)
+        .map(|index| ironwood_ui::PackSlot {
+            index,
+            icon: index,
+            tier: 0,
+            hint: "试装".into(),
+        })
+        .collect();
+    let records = slots
+        .iter()
+        .map(|slot| {
+            xrack_runtime::RecordValue::new(
+                "PackSlot",
+                [
+                    ("index".into(), Value::Int(slot.index)),
+                    ("icon".into(), Value::Int(slot.icon)),
+                    ("tier".into(), Value::Int(slot.tier)),
+                    ("hint".into(), Value::String(slot.hint.clone())),
+                ]
+                .into(),
+            )
+        })
+        .collect();
+    live.set(
+        "pack",
+        Value::RecordList(xrack_runtime::RecordList::new("PackSlot", records)),
+    )?;
+    generated.set_pack(slots);
+    let mut a = UiDriver::headless(generated, size);
     let mut b = UiDriver::headless(live.clone(), size);
     for (button, code) in [
         (ContactButton::Primary, "select"),
@@ -99,8 +128,18 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     assert_eq!(live.get("last-order")?, Value::String("wheel".into()));
     assert_eq!(a.component().get_target_x(), 580.);
     assert_eq!(live.get("target-y")?, Value::Float(440.));
+    for (button, code) in [
+        (ContactButton::Primary, "use"),
+        (ContactButton::Secondary, "drop"),
+    ] {
+        gesture(&mut a, button, [99., 145.], [99., 145.])?;
+        gesture(&mut b, button, [99., 145.], [99., 145.])?;
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+    }
     for code in [
-        "n", "1", "2", "w", "b", "q", "a", "s", "p", "z", "f", "e", "d", "u", "x", "m", "t",
+        "c", "g", "n", "1", "2", "w", "b", "q", "a", "s", "p", "z", "f", "e", "d", "u", "x", "m",
+        "t",
     ] {
         a.click(&format!("key-{code}"));
         b.click(&format!("key-{code}"));

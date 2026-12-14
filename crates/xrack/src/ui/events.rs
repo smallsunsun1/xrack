@@ -38,6 +38,35 @@ impl Mount {
 }
 
 impl App {
+    // Use the closest mounted component. A Rust child inserted into a slot
+    // has its own native mount and must bypass the surrounding AOT handler.
+    fn embedded_route(
+        &self,
+        scene: &Node,
+        current: &Node,
+        path: &[usize],
+    ) -> Option<(usize, super::component_view::Route)> {
+        let routes = self.routes.borrow();
+        if routes.is_empty() {
+            return None;
+        }
+        for depth in (0..=path.len()).rev() {
+            let prefix = &path[..depth];
+            let candidate = current.at_path(prefix)?;
+            let Some(id) = candidate.mounted_item().map(|m| m.id()) else {
+                continue;
+            };
+            if let Some(route) = routes.get(&id) {
+                return (scene.at_path(prefix)?.mounted_item()?.id() == id)
+                    .then(|| (depth, route.clone()));
+            }
+            if self.mount(candidate).is_some() {
+                break;
+            }
+        }
+        None
+    }
+
     // A path can be reused between sampling input and dispatch. Compare the
     // mounted identity in both snapshots before committing a user edit.
     fn route(&self, scene: &Node, path: &[usize], event: RoutedEvent<'_>) -> bool {
@@ -48,12 +77,20 @@ impl App {
         let Some(node) = event.input_target(&current, path) else {
             return false;
         };
-        let Some(slot) = self.mount(node) else {
-            return false;
-        };
         if old.mounted_item().map(|m| m.id()) != node.mounted_item().map(|m| m.id()) {
             return false;
         }
+        let Some(slot) = self.mount(node) else {
+            let Some((depth, route)) = self.embedded_route(scene, &current, path) else {
+                return false;
+            };
+            let Some(child) = scene.at_path(&path[..depth]) else {
+                return false;
+            };
+            return event
+                .with_input(scene, path, |input| route(child, &path[depth..], input))
+                .unwrap_or(false);
+        };
         match event {
             RoutedEvent::Drag(event) => {
                 let (name, args) = event.notification();

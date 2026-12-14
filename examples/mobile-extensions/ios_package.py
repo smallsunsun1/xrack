@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from bindings.mobile.package_sdk import FRAMEWORKS
+from bindings.sdk.package_sdk import FRAMEWORKS
 
 ROOT = Path(__file__).parent
 

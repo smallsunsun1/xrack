@@ -15,7 +15,7 @@ xcrun simctl openurl "$simulator_id" 'dev.xrack.orders://orders/57?note=quick%20
 
 The page displays **Order 57: quick review**. Use `dev.xrack.orders://inbox` to return to all orders. The Live build accepts `dev.xrack.orders.live://orders/57` and `dev.xrack.orders.live://inbox`. Each installed version has its own process and delivery count.
 
-Try **Lock order**, then open the link for order 81. The leave guard keeps order 57 and its delivery count. Unlock the order and open the link again. **View shipment** now shows **Shipment S-81**. Android Back or a swipe from the leading edge on iOS returns to order 81. The [shared UI](../../bindings/mobile/consumer/app_links.xr) uses `navigation.replace("order", id)` to change records, and reads `order.argument` from the covered page while the shipment is active.
+Try **Lock order**, then open the link for order 81. The leave guard keeps order 57 and its delivery count. Unlock the order and open the link again. **View shipment** now shows **Shipment S-81**. Android Back or a swipe from the leading edge on iOS returns to order 81. The [shared UI](../../examples/mobile-quick-actions/app_links.xr) uses `navigation.replace("order", id)` to change records, and reads `order.argument` from the covered page while the shipment is active.
 
 ## Keep two orders in history
 
@@ -34,13 +34,13 @@ The sample allows up to 2,048 grapheme clusters per note and uses synthetic orde
 
 Run `bazel test //examples/mobile-quick-actions:session_test //examples/mobile-quick-actions:live_session_test` for the same Rust host checks in both modes.
 
-Launch Live with the appropriate command. Keep the runner open to reload edits to `bindings/mobile/consumer/app_links.xr`.
+Launch Live with the appropriate command. Keep the runner open to reload edits to `examples/mobile-quick-actions/app_links.xr`.
 
 ```sh
 bazel run //bazel:run_android -- //examples/mobile-quick-actions:android_app_live --live \
-  --device emulator-5554 --watch-path bindings/mobile/consumer/app_links.xr
+  --device emulator-5554 --watch-path examples/mobile-quick-actions/app_links.xr
 bazel run //bazel:run_ios -- //examples/mobile-quick-actions:ios_app_live --live \
-  --device "$simulator_id" --watch-path bindings/mobile/consumer/app_links.xr
+  --device "$simulator_id" --watch-path examples/mobile-quick-actions/app_links.xr
 ```
 
 Run `bazel test //examples/mobile-quick-actions:link_test //examples/mobile-quick-actions:link_metadata_test //bazel:mobile_links_test` for host tests. The separate `web` fixture uses example domains and test signing identifiers. Inspect `bazel build //examples/mobile-quick-actions:web_link_associations` and follow [HTTPS deployment](../../docs/mobile.md#https-links-and-website-files) with your own domain and public signing information.
@@ -62,15 +62,15 @@ For iOS, build `ios_app` and `ios_app_live` with `--config=ios-sim`. Pass the tw
 
 ## Publish shortcuts
 
-Tap **Publish shortcuts**, go to the Home Screen, and long-press the **XRack Orders** icon. Choose **Review order 42** to open an order. Return to the Home Screen and choose **Review order 43** to change the order in the existing app. **Remove shortcuts** clears both entries. The order summary and delivery count come from the same [`.xr` file](../../bindings/mobile/consumer/app_links.xr) in Rust AOT and the Android and iOS SDK consumers.
+Tap **Publish shortcuts**, go to the Home Screen, and long-press the **XRack Orders** icon. Choose **Review order 42** to open an order. Return to the Home Screen and choose **Review order 43** to change the order in the existing app. **Remove shortcuts** clears both entries. The order summary and delivery count come from the same [`.xr` file](../../examples/mobile-quick-actions/app_links.xr) in Rust AOT and the Android and iOS SDK consumers.
 
 ## Android
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-quick-actions:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-quick-actions:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-quick-actions && pwd -P)/android_app.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- -s emulator-5554 install -r "$apk"
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobile-quick-actions:android_ui_test --test_output=all \
   --test_arg=--serial=emulator-5554 --test_arg="--apk=$apk" --test_arg="--sdk-apk=$sdk_apk"
@@ -87,7 +87,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobi
 Generate a separate Xcode project against a locally staged SwiftPM SDK. Its app icon is **XRack SDK Orders**.
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py \
+python3 tests/mobile/ios/make_ios_consumer.py \
   --app-shortcuts --local-package /path/to/XRackMobile --version 0.13.0 \
   --out /tmp/xrack-orders
 xcodebuild -project /tmp/xrack-orders/XRackConsumer.xcodeproj -scheme XRackConsumer \

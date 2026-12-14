@@ -165,10 +165,6 @@ macro_rules! world_schema {
             pool : GameSpawnSnapshot => "pool",
             worlds : [GameSpawnMotionSection] => "worlds",
         });
-        $record!(SpawnArchive {
-            key : String => "key",
-            save : GameSpawnSave => "save",
-        });
         $variants!(WorldLifetime { World, Room, Visit });
         $record!(PrefabPart {
             id : String => "id",
@@ -516,7 +512,6 @@ pub fn check_layout(ty: &Type, expected: &str, schemas: &BTreeMap<&str, &RecordD
             "GameSaveBundle",
             "InventorySavePayload",
             "ObjectiveSavePayload",
-            "SpawnArchive",
         ]
         .into_iter()
         .any(|name| check(ty, name, schemas, &mut BTreeSet::new()));

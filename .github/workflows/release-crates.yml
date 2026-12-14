@@ -168,7 +168,7 @@ jobs:
       - name: Download the verified C++ SDK
         if: >-
           hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
-          (needs.verify.outputs.ci-run != '' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
+          (needs.verify.outputs.ci-run != '' || hashFiles('bindings/sdk/cpp/cmake/XRackConfig.cmake.in') != '')
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           github-token: ${{ needs.verify.outputs.ci-run != '' && github.token || '' }}
@@ -179,7 +179,7 @@ jobs:
       - name: Verify the C++ SDK release archive
         if: >-
           hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
-          (needs.verify.outputs.ci-run != '' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
+          (needs.verify.outputs.ci-run != '' || hashFiles('bindings/sdk/cpp/cmake/XRackConfig.cmake.in') != '')
         env:
           SDK_RELEASE_TAG: ${{ needs.verify.outputs.tag }}
           SDK_RELEASE_SHA: ${{ needs.verify.outputs.commit }}

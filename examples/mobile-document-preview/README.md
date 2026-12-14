@@ -6,9 +6,9 @@ On Android, XRack launches the viewer registered for the document type with read
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-document-preview:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-document-preview:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-document-preview && pwd -P)/android_app.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobile-document-preview:android_ui_test \
   --test_output=all --test_arg=--serial=emulator-5554 \
   --test_arg="--apk=$apk" --test_arg="--sdk-apk=$sdk_apk"
@@ -23,7 +23,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobi
   --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 
-python3.11 bindings/mobile/verification/make_ios_consumer.py \
+python3.11 tests/mobile/ios/make_ios_consumer.py \
   --document-preview --local-package /path/to/XRackMobile --version 0.13.0 --out /tmp/xrack-document-preview
 xcodebuild -project /tmp/xrack-document-preview/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination "id=$simulator_id" -parallel-testing-enabled NO \

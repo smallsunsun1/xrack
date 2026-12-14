@@ -2,7 +2,7 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
-exports_files(["inbox.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+exports_files(["inbox.xr"], visibility = ["//tests/mobile:__pkg__"])
 
 xr_ui_library(name = "inbox_ui", src = "inbox.xr")
 

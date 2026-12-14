@@ -1,9 +1,17 @@
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+exports_files(
+    ["directory.xr"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+)
+
 xr_ui_library(
     name = "directory_ui",
-    src = "//bindings/mobile/consumer:directory.xr",
+    src = "directory.xr",
 )
 
 xr_mobile_application(
@@ -12,5 +20,9 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_directory",
     display_name = "XRack Directory Notebook",
     ios_bundle_id = "dev.xrack.mobile-directory",
-    deps = [":directory_ui", "@crates//:tempfile", "@crates//:tokio"],
+    deps = [
+        ":directory_ui",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+    ],
 )

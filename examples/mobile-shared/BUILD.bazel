@@ -1,0 +1,28 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(
+    ["consumer.xr"],
+    visibility = ["//tests/mobile:__pkg__"],
+)
+
+xr_ui_library(
+    name = "consumer_aot",
+    src = "consumer.xr",
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//examples/mobile-appearance:__pkg__",
+        "//examples/mobile-autofill:__pkg__",
+        "//examples/mobile-back:__pkg__",
+        "//examples/mobile-documents:__pkg__",
+        "//examples/mobile-feedback:__pkg__",
+        "//examples/mobile-frame-pacing:__pkg__",
+        "//examples/mobile-motion:__pkg__",
+        "//examples/mobile-network:__pkg__",
+        "//examples/mobile-orientation:__pkg__",
+        "//examples/mobile-screen-privacy:__pkg__",
+        "//examples/mobile-session:__pkg__",
+        "//examples/mobile-system-bars:__pkg__",
+        "//examples/mobile-window-geometry:__pkg__",
+        "//tests/mobile:__pkg__",
+    ],
+)

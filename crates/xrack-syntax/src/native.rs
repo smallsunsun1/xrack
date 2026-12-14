@@ -10,6 +10,18 @@ use crate::{
 #[macro_export]
 macro_rules! native_calls {
     ($emit:ident) => { $emit! {
+        EncodeSpawn "encode-spawn" archive::encode_spawn(key:String,save:GameSpawnSave) -> StringList "Encode logical pool slots and their named motion sections.";
+        DecodeSpawn "decode-spawn" archive::decode_spawn(key:String,tokens:StringList) -> GameSpawnSave @GameSpawnSave "Validate the pool key, slot references and motion sections.";
+        EncodeChunks "encode-chunks" archive::encode_chunks(world:String,save:ChunkWorldSave) -> StringList "Save the spawn and the ordered chunk checkpoints.";
+        DecodeChunks "decode-chunks" archive::decode_chunks(world:String,tokens:StringList) -> ChunkWorldSave @ChunkWorldSave "Validate the world and every chunk before publishing any of them.";
+        Ghost "race-ghost" racing::control_ghost(request:GhostInput) -> GhostOutput @GhostOutput using RaceGhost "Record, compare or seek an independent race ghost.";
+        EncodeGhost "encode-ghost" racing::encode_ghost(key:String,recording:RaceGhostRecording) -> StringList "Write a bounded race-ghost archive.";
+        DecodeGhost "decode-ghost" racing::decode_ghost(key:String,tokens:StringList) -> RaceGhostArchive @RaceGhostArchive "Validate a complete race recording for the selected course.";
+        GhostSpatial "ghost-spatial" racing::spatial(pose:RaceGhostPose2D) -> RaceGhostPose3D @RaceGhostPose3D "Lift a planar ghost into the XZ plane.";
+        GhostProject "ghost-project" racing::project(pose:RaceGhostPose3D) -> RaceGhostPose2D @RaceGhostPose2D "Project a ghost onto the XZ plane.";
+        GhostBlend "ghost-blend" racing::blend(left:RaceGhostFrame,right:RaceGhostFrame,time:f64) -> RaceGhostPose3D @RaceGhostPose3D "Interpolate a race pose without smoothing teleports.";
+        ValidGhostPose "valid-ghost-pose" racing::valid_pose(pose:RaceGhostPose3D) -> bool "Check for finite race coordinates.";
+        ValidRaceSplit "valid-race-split" racing::valid_split(split:RaceSplit,prior:RaceSplit,finish:f64) -> bool "Validate gate order and lap times.";
         Audit "audit" audit::control_audit(request:AuditInput) -> AuditOutput @AuditOutput using GameReplayAudit "Capture or compare samples at replay boundaries.";
         CompareSample "compare-sample" audit::compare_sample(sample:ReplayAuditSample,actual:CheckpointFields) -> ReplayDifference @ReplayDifference "Return the first mismatch in recording order.";
         ValidFields "valid-fields" audit::valid_fields(values:CheckpointFields,limit:i64) -> bool "Require unique keys, present and finite values and a bounded field count.";

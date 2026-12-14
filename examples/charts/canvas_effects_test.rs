@@ -6768,16 +6768,26 @@ fn exercise_canvas_sized_images(
     let data = image_url("x-portable-pixmap", &packed);
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let remote = format!("http://{}/large.ppm", listener.local_addr()?);
-    let server = std::thread::spawn(move || serve_canvas_image(listener, &packed, || Ok(())));
-    for source in [path.to_string_lossy().into_owned(), data, remote] {
-        compiled.set_source(source.clone());
+    // This response has no freshness lifetime. Give each backend a distinct URL
+    // so both exercise the HTTP decoder, regardless of cache or view lifetime.
+    let server = std::thread::spawn(move || {
+        serve_canvas_image(listener.try_clone()?, &packed, || Ok(()))?;
+        serve_canvas_image(listener, &packed, || Ok(()))
+    });
+    let local = path.to_string_lossy().into_owned();
+    for (aot, dynamic) in [
+        (local.clone(), local),
+        (data.clone(), data),
+        (format!("{remote}?aot"), format!("{remote}?interpreter")),
+    ] {
+        compiled.set_source(aot);
         compiled.invoke_sized(8, 8);
         wait_for_file(|| {
             frame(renderer, &compiled.render())?;
             assert!(!compiled.get_failed(), "{}", compiled.get_load_error());
             Ok(compiled.get_loaded())
         })?;
-        interpreted.set("source", HostValue::String(source))?;
+        interpreted.set("source", HostValue::String(dynamic))?;
         interpreted.invoke("sized", &[HostValue::Int(8), HostValue::Int(8)])?;
         wait_for_file(|| {
             frame(renderer, interpreted.try_render()?.as_ref())?;

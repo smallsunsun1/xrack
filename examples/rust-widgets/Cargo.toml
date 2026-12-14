@@ -1,0 +1,19 @@
+[package]
+name = "rust-widgets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+xrack = { path = "../../crates/xrack" }
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[dev-dependencies]
+xrack-testing = { path = "../../crates/xrack-testing" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_bazel)'] }

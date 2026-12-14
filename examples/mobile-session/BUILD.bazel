@@ -4,7 +4,7 @@ load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 _SESSION_DEPS = [
-    "//bindings/mobile/consumer:consumer_aot",
+    "//examples/mobile-shared:consumer_aot",
     "//crates/xrack-runtime:xrack_runtime",
     "@crates//:serde",
     "@crates//:serde_json",
@@ -50,7 +50,7 @@ genrule(
     outs = ["library.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $< -o $@",
     tools = ["//crates/xrack-compiler:xrackc"],
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
+    visibility = ["//tests/mobile:__pkg__"],
 )
 
 rust_test(

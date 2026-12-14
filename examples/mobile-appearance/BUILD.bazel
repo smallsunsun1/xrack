@@ -7,7 +7,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_appearance",
     display_name = "XRack System Appearance",
     ios_bundle_id = "dev.xrack.mobile-appearance",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 py_test(

@@ -1,5 +1,6 @@
 alias(
     name = "XRackFirebaseMessagingService.kt",
-    actual = "//platforms/android:firebase/XRackFirebaseMessagingService.kt",
+    actual = "//bindings/sdk/android/firebase:XRackFirebaseMessagingService.kt",
+    tags = ["manual"],
     visibility = ["//visibility:public"],
 )

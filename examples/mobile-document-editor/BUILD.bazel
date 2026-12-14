@@ -5,7 +5,7 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(
     ["document.xr"],
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
+    visibility = ["//tests/mobile:__pkg__"],
 )
 
 xr_ui_library(

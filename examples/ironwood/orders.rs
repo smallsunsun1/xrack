@@ -1,6 +1,7 @@
 use crate::battle::{Battle, Body, Kind::*, Order, Pos};
 use crate::frontier::{HALF_X, HALF_Z, HOME, landing};
-use xrack_runtime::scene3d::ObjectId3D;
+use crate::routing::formation;
+use crate::terrain::{projected_z, unproject};
 
 // Logical pixels per world unit. The stage uses an orthographic camera
 // at (0, 30, 16), with a 16-unit vertical extent before zoom.
@@ -11,7 +12,10 @@ const CENTER: Pos = Pos(640., 296.);
 
 impl Battle {
     fn center(&mut self, at: Pos) {
-        self.pan = Pos(at.0, at.1 + (360. - CENTER.1) / (DEPTH * self.zoom));
+        self.pan = Pos(
+            at.0,
+            projected_z(at) + (360. - CENTER.1) / (DEPTH * self.zoom),
+        );
     }
     fn zoom_at(&mut self, p: Pos, value: f64) {
         let at = self.unproject(p);
@@ -21,12 +25,12 @@ impl Battle {
         self.pan.1 += at.1 - new.1;
     }
     fn ground(&self, p: Pos) -> Pos {
-        self.unproject(p).clamp()
+        unproject(self.unproject(p)).clamp()
     }
     pub fn screen(&self, p: Pos) -> Pos {
         Pos(
             640. + (p.0 - self.pan.0) * SCALE * self.zoom,
-            360. + (p.1 - self.pan.1) * DEPTH * self.zoom,
+            360. + (projected_z(p) - self.pan.1) * DEPTH * self.zoom,
         )
     }
     fn unproject(&self, p: Pos) -> Pos {
@@ -90,13 +94,26 @@ impl Battle {
         .into();
     }
     fn command(&mut self, p: Pos, queue: bool) {
+        if !self.assault
+            && self.hero().is_some_and(|h| self.picked.contains(&h.id))
+            && let Some(id) = self
+                .wilds
+                .drops
+                .iter()
+                .filter(|d| (d.known || self.vision.sees(d.pos)) && d.pos.dist(p) < 0.85)
+                .min_by_key(|d| (d.pos.dist(p) * 100.) as i32)
+                .map(|d| d.id)
+        {
+            self.recover(id, queue);
+            return;
+        }
         let at = self.screen(p);
         let bodies = self.bodies();
         let target = self.pick(at, &bodies);
-        let units: Vec<ObjectId3D> = bodies
+        let units: Vec<Body> = bodies
             .iter()
             .filter(|b| self.picked.contains(&b.id) && b.kind.mobile() && b.kind.friendly())
-            .map(|b| b.id)
+            .copied()
             .collect();
         if units.is_empty() {
             if let Some(id) = self.picked.iter().copied().find(|id| {
@@ -116,21 +133,22 @@ impl Battle {
         }
         let attack = std::mem::take(&mut self.assault);
         let mut text = if attack { "进攻移动" } else { "移动" };
-        let cols = (units.len() as f64).sqrt().ceil() as usize;
-        let rows = units.len().div_ceil(cols);
-        for (i, id) in units.iter().enumerate() {
-            let Some(u) = self.edit(*id) else {
+        let goals = if target.is_some_and(|b| b.kind.hostile()) {
+            vec![p; units.len()]
+        } else {
+            formation(&units, p, &bodies)
+        };
+        if goals.is_empty() {
+            self.hint = "附近无法展开队形，请换一处空地".into();
+            return;
+        }
+        let mut rejected = 0;
+        for (body, goal) in units.iter().zip(goals) {
+            let Some(u) = self.edit(body.id) else {
                 continue;
             };
-            let goal = landing(
-                Pos(
-                    p.0 + ((i % cols) as f64 - (cols - 1) as f64 / 2.) * 0.88,
-                    p.1 + ((i / cols) as f64 - (rows - 1) as f64 / 2.) * 0.88,
-                ),
-                u.radius,
-            );
             let order = match target {
-                Some(b) if b.kind.enemy() => {
+                Some(b) if b.kind.hostile() => {
                     text = "集中攻击";
                     Order::Focus(b.id)
                 }
@@ -150,18 +168,27 @@ impl Battle {
                 _ => Order::Move(goal),
             };
             if queue {
-                u.enqueue(order);
+                if !u.enqueue(order) {
+                    rejected += 1;
+                }
             } else {
                 u.command(order);
             }
         }
-        self.marker = Some((p, self.tick + 15));
-        self.hint = format!(
-            "{}{}  ·  {} 人",
-            if queue { "追加指令 · " } else { "" },
-            text,
-            units.len()
-        );
+        let accepted = units.len() - rejected;
+        if accepted > 0 {
+            self.marker = Some((p, self.tick + 15));
+        }
+        self.hint = match (accepted, rejected) {
+            (0, _) => "指令队列已满  ·  未追加，最多排队 16 条".into(),
+            (_, 0) => format!(
+                "{}{}  ·  {} 人",
+                if queue { "追加指令 · " } else { "" },
+                text,
+                accepted
+            ),
+            _ => format!("{} 人追加{}  ·  {} 人队列已满", accepted, text, rejected),
+        };
     }
 
     fn reset_mode(&mut self) {
@@ -176,7 +203,7 @@ impl Battle {
         let code = code.to_ascii_lowercase();
         match code.as_str() {
             "r" => {
-                *self = Self::new();
+                *self = Self::seeded(self.wilds.roll());
                 return;
             }
             "p" | " " => {
@@ -316,6 +343,43 @@ impl Battle {
             "w" => self.train(Worker),
             "q" => self.train(Guard),
             "m" => self.train(Mystic),
+            "use" | "drop" if (0.0..6.0).contains(&a.0) && a.0.fract() == 0. => {
+                self.use_slot(a.0 as usize, code == "drop")
+            }
+            "take" => self.recover(a.0 as u32, false),
+            "g" => {
+                let Some(hero) = self.hero() else {
+                    return;
+                };
+                if let Some(d) = self
+                    .wilds
+                    .drops
+                    .iter()
+                    .filter(|d| d.known || self.vision.sees(d.pos))
+                    .min_by_key(|d| (d.pos.dist(hero.pos) * 100.) as i32)
+                {
+                    self.recover(d.id, false);
+                } else {
+                    self.hint = "还未发现战利品  ·  C 查看营地".into();
+                }
+            }
+            "c" => {
+                for _ in 0..self.wilds.camps.len() {
+                    let camp = self.wilds.camps[self.wilds.next];
+                    self.wilds.next = (self.wilds.next + 1) % self.wilds.camps.len();
+                    if !camp.seen_cleared {
+                        self.center(camp.pos);
+                        self.marker = Some((camp.pos, self.tick + 40));
+                        self.hint = format!(
+                            "{}  ·  {}级营地  ·  A 后点击营地进攻，清剿后按 G 拾取",
+                            camp.name,
+                            camp.tier + 1
+                        );
+                        break;
+                    }
+                    self.hint = "营地已全部清剿".into();
+                }
+            }
             "map" => self.center(p),
             "home" => self.center(HOME),
             "n" => {

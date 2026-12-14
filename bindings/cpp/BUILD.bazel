@@ -1,76 +1,14 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_python//python:defs.bzl", "py_binary")
-load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
-
-_RUNTIME_SRCS = [
-    "src/application_state_store.rs",
-    "src/browser_authorization.rs",
-    "src/embedded.rs",
-    "src/lib.rs",
-    "src/models.rs",
-    "src/values.rs",
-]
-
-_RUNTIME_DEPS = [
-    "//bindings:host",
-    "//crates/xrack-interpreter:xrack_interpreter",
-    "//crates/xrack-platform-winit:xrack_platform_winit",
-    "//crates/xrack-runtime:xrack_runtime",
-]
-
-rust_static_library(
-    name = "native",
-    srcs = _RUNTIME_SRCS + select({
-        "@platforms//os:ios": [
-            "src/ios_services.rs",
-            "src/ios_voice.rs",
-        ],
-        "//conditions:default": [],
-    }),
-    edition = "2024",
-    visibility = ["//bindings/mobile:__pkg__"],
-    deps = _RUNTIME_DEPS + select({
-        "@platforms//os:ios": ["//bindings/mobile:voice"],
-        "//conditions:default": [],
-    }),
-)
-
-filegroup(
-    name = "host_headers",
-    srcs = glob(["include/xrack/*.h"], allow_empty = False),
-    visibility = ["//bindings/mobile:__pkg__"],
-)
-
-rust_shared_library(
-    name = "xrack_cpp_runtime",
-    srcs = _RUNTIME_SRCS,
-    edition = "2024",
-    features = select({
-        "@platforms//os:linux": ["-static_link_cpp_runtimes"],
-        "//conditions:default": [],
-    }),
-    link_deps = select({
-        "@platforms//os:linux": ["//bazel:linux_cpp_runtime"],
-        "//conditions:default": [],
-    }),
-    tags = ["manual"],
-    target_compatible_with = select({
-        "@platforms//os:macos": ["@platforms//cpu:aarch64"],
-        "@platforms//os:linux": [],
-        "@platforms//os:windows": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    deps = _RUNTIME_DEPS,
-)
 
 cc_library(
     name = "headers",
     hdrs = glob([
-        "include/xrack/*.h",
         "include/xrack/*.hpp",
     ]),
     strip_include_prefix = "include",
     visibility = ["//visibility:public"],
+    deps = ["//bindings/c:headers"],
 )
 
 cc_library(
@@ -99,7 +37,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":headers",
-        ":native",
+        "//bindings/c:native",
     ],
 )
 
@@ -156,4 +94,25 @@ cc_binary(
     args = ["$(rootpath host_probe.mlir)"],
     data = ["host_probe.mlir"],
     deps = [":test_interface"],
+)
+
+# Compatibility for downstream users of the original SDK targets.
+alias(
+    name = "native",
+    actual = "//bindings/c:native",
+    tags = ["manual"],
+    visibility = ["//bindings/mobile:__pkg__"],
+)
+
+alias(
+    name = "host_headers",
+    actual = "//bindings/c:host_headers",
+    tags = ["manual"],
+    visibility = ["//bindings/mobile:__pkg__"],
+)
+
+alias(
+    name = "xrack_cpp_runtime",
+    actual = "//bindings/c:xrack_cpp_runtime",
+    tags = ["manual"],
 )

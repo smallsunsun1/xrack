@@ -1,10 +1,9 @@
 //! Route around static footprints, then steer past moving neighbours.
 use crate::battle::{Body, Pos};
 use crate::frontier::{LIMIT_X, LIMIT_Z, dry_segment, landing, on_land};
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, VecDeque},
-};
+use std::collections::VecDeque;
+use xrack_runtime::native::navigation;
+use xrack_runtime::world::{Assignment, FormationScalar, grid::Grid};
 
 const W: usize = (2. * LIMIT_X / STEP + 0.5) as usize + 1;
 const H: usize = (2. * LIMIT_Z / STEP + 0.5) as usize + 1;
@@ -31,14 +30,6 @@ fn segment(a: Pos, b: Pos, c: Pos) -> f64 {
 fn route(body: Body, goal: Pos, solid: &[&Body]) -> VecDeque<Pos> {
     let source = cell(body.pos);
     let end = cell(goal);
-    let estimate = |i: usize| {
-        let dx = (i % W).abs_diff(end % W);
-        let dz = (i / W).abs_diff(end / W);
-        10 * dx.max(dz) + 4 * dx.min(dz)
-    };
-    let mut parent = vec![usize::MAX; W * H];
-    let mut cost = vec![usize::MAX; W * H];
-    let mut open = BinaryHeap::from([Reverse((estimate(source), 0, source))]);
     // Rasterise only the small area covered by each static footprint.
     let mut blocked = vec![false; W * H];
     for b in solid {
@@ -53,41 +44,81 @@ fn route(body: Body, goal: Pos, solid: &[&Body]) -> VecDeque<Pos> {
         }
     }
     let free = |i: usize| !blocked[i] && on_land(point(i), body.radius);
-    let mut best = source;
-    cost[source] = 0;
-    while let Some(Reverse((_, spent, i))) = open.pop() {
-        if spent > cost[i] {
-            continue;
-        }
-        if estimate(i) < estimate(best) {
-            best = i;
-        }
-        if i == end {
-            break;
-        }
-        for z in (i / W).saturating_sub(1)..=(i / W + 1).min(H - 1) {
-            for x in (i % W).saturating_sub(1)..=(i % W + 1).min(W - 1) {
-                let j = x + z * W;
-                let diagonal = x != i % W && z != i / W;
-                let new = spent + if diagonal { 14 } else { 10 };
-                if new >= cost[j] || !free(j) || !dry_segment(point(i), point(j), body.radius) {
+    Grid::new(W, W * H)
+        .path_toward(source, end, free, |a, b| {
+            dry_segment(point(a), point(b), body.radius)
+        })
+        .into_iter()
+        .flatten()
+        .skip(1)
+        .map(point)
+        .collect()
+}
+
+// Reserve distinct, reachable-width slots around the click before assigning
+// them. Squared distances preserve the ordering of the front and back ranks.
+pub fn formation(units: &[Body], target: Pos, bodies: &[Body]) -> Vec<Pos> {
+    let n = units.len();
+    if n < 2 {
+        return units.iter().map(|u| landing(target, u.radius)).collect();
+    }
+    let radius = units.iter().map(|u| u.radius).fold(0.0, f64::max);
+    let pitch = (2. * radius + 0.14).max(0.96);
+    let center = landing(target, radius);
+    let cols = (n as f64).sqrt().ceil() as i32;
+    let rows = (n as i32 + cols - 1) / cols;
+    let mut slots = Vec::with_capacity(n);
+    let fixed: Vec<_> = bodies
+        .iter()
+        .filter(|b| b.stationary && !units.iter().any(|u| u.id == b.id))
+        .collect();
+    'rings: for ring in 0..=8 {
+        for row in -ring..rows + ring {
+            for col in -ring..cols + ring {
+                if ring > 0
+                    && col > -ring
+                    && col < cols + ring - 1
+                    && row > -ring
+                    && row < rows + ring - 1
+                {
                     continue;
                 }
-                if diagonal && (!free(x + i / W * W) || !free(i % W + z * W)) {
-                    continue;
+                let p = Pos(
+                    center.0 + (f64::from(col) - f64::from(cols - 1) * 0.5) * pitch,
+                    center.1 + (f64::from(row) - f64::from(rows - 1) * 0.5) * pitch,
+                );
+                if p == p.clamp()
+                    && on_land(p, radius)
+                    && fixed
+                        .iter()
+                        .all(|b| p.dist(b.pos) >= b.radius + radius + 0.04)
+                {
+                    slots.push(p);
+                    if slots.len() == n {
+                        break 'rings;
+                    }
                 }
-                cost[j] = new;
-                parent[j] = i;
-                open.push(Reverse((new + estimate(j), new, j)));
             }
         }
     }
-    let mut path = VecDeque::new();
-    while best != source {
-        path.push_front(point(best));
-        best = parent[best];
+    if slots.len() != n {
+        return vec![];
     }
-    path
+    let costs = units
+        .iter()
+        .flat_map(|u| {
+            slots.iter().map(move |p| FormationScalar {
+                value: u.pos.dist(*p).powi(2),
+            })
+        })
+        .collect();
+    navigation::assign(Assignment {
+        count: n as i64,
+        costs,
+    })
+    .into_iter()
+    .map(|i| slots[i as usize])
+    .collect()
 }
 
 #[derive(Clone, Default)]

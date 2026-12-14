@@ -10,7 +10,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_autofill",
     display_name = "XRack Autofill",
     ios_bundle_id = "dev.xrack.mobile-autofill",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 xr_mobile_application(
@@ -19,7 +19,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.keyboard_actions",
     display_name = "XRack Keyboard Actions",
     ios_bundle_id = "dev.xrack.keyboard-actions",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 xr_mobile_application(
@@ -28,7 +28,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_contact_autofill",
     display_name = "XRack Shipping Details",
     ios_bundle_id = "dev.xrack.mobile-contact-autofill",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 objc_library(

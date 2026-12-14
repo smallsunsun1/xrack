@@ -8,18 +8,18 @@
 
 | 场景 | 入口 | 验收条件 |
 | --- | --- | --- |
-| Compose 和 SwiftUI 双向绑定 | `//bindings/mobile/consumer:composition_host_parity_test`、Android `embedded_android_ui_test --test_arg=--compose-bindings`、iOS `make_ios_consumer.py --swiftui-bindings` | 原生和 XRack 分别递增一次，双方都显示 2，派生属性显示 4。两侧都可切换全局收藏。原生写入后同一轮撤回，两边仍显示 2。替换组件后计数和收藏恢复新实例默认值。 |
+| Compose 和 SwiftUI 双向绑定 | `//tests/mobile:composition_host_parity_test`、Android `embedded_android_ui_test --test_arg=--compose-bindings`、iOS `make_ios_consumer.py --swiftui-bindings` | 原生和 XRack 分别递增一次，双方都显示 2，派生属性显示 4。两侧都可切换全局收藏。原生写入后同一轮撤回，两边仍显示 2。替换组件后计数和收藏恢复新实例默认值。 |
 | 异步订阅 | Android `embedded_android_ui_test --test_arg=--record-models`、iOS `RecordModelsUITests` | 两个订阅者独立读取，取消其中一个后另一个仍能收到更新。暂停消费时只保留最新值。窗口列表和全局计数共同驱动 Stream 标签，整表替换后显示 Fresh row 和 2 saved。页面重开或释放后旧订阅结束。 |
 | 属性订阅 | `//crates/xrack-runtime:property_test`、`//bindings:parity_test`、Android 和 iOS 的订单模型示例 | 首次显示第一行。内容相同的列表替换不通知。连续插入、移动、修改、删除只通知一次，列表整表替换后继续通知。关闭连接或重新打开组件后，已排队的通知失效。 |
-| 原生宿主访问全局对象 | `//bindings:parity_test`、`//bindings/mobile/consumer:embedded_parity_test`、Android `embedded_android_ui_test --test_arg=--record-models`、iOS `make_ios_consumer.py --record-models` | 窗口和全局对象的同名属性相互独立。恢复深色模式、闰日、时间和订单后，点击 Pin order，确认原生回调和信号更新列表、行键和主题。旧 Android 句柄不能写入新组件。 |
-| 共享状态和主题 | `//bindings/mobile/consumer:live_types_test`、`//tools:mobile_live_test` | 同一窗口的不同页面共享主题，第二个窗口独立。热更新保留显式设置、回调和信号订阅，未改动的默认值按新声明求值。拒绝不兼容的全局属性和嵌套类型后，上一版继续工作。 |
-| Live 界面重载 | `//tools:mobile_live_test`、`//tools:mobile_live_device_test`、`//bindings/mobile/consumer:live_types_test` | 新增属性或其他导出组件后仍能输入。修改已有属性的写权限时保留上一版界面。结束进程后直接启动上次接受的版本，移除新增属性后仍能继续热重载。 |
+| 原生宿主访问全局对象 | `//bindings:parity_test`、`//tests/mobile:embedded_parity_test`、Android `embedded_android_ui_test --test_arg=--record-models`、iOS `make_ios_consumer.py --record-models` | 窗口和全局对象的同名属性相互独立。恢复深色模式、闰日、时间和订单后，点击 Pin order，确认原生回调和信号更新列表、行键和主题。旧 Android 句柄不能写入新组件。 |
+| 共享状态和主题 | `//tests/mobile:live_types_test`、`//tools:mobile_live_test` | 同一窗口的不同页面共享主题，第二个窗口独立。热更新保留显式设置、回调和信号订阅，未改动的默认值按新声明求值。拒绝不兼容的全局属性和嵌套类型后，上一版继续工作。 |
+| Live 界面重载 | `//tools:mobile_live_test`、`//tools:mobile_live_device_test`、`//tests/mobile:live_types_test` | 新增属性或其他导出组件后仍能输入。修改已有属性的写权限时保留上一版界面。结束进程后直接启动上次接受的版本，移除新增属性后仍能继续热重载。 |
 | 页面参数和多实例 | `//examples/mobile-quick-actions:link_test`、`//examples/mobile-extensions:parity_test` | 同一页面的不同参数各自保留草稿。重复打开同一订单时，按访问 ID 区分实例。返回时恢复前一个草稿。数据不变时组件能稳定复用场景。 |
 | 系统返回与恢复 | [StackView](controls.md#stackview-navigation)、[会话示例](../examples/mobile-session/README.md) | 取消返回不调用离开检查。拒绝返回不改变栈。接受返回只移除一个实例。重建时先恢复路径和参数，再处理启动链接。 |
 | 自动保存冲突 | [偏好设置](mobile-sdk.md#protect-autosave-across-editors)、Android `embedded_android_ui_test --test_arg=--state-store`、iOS `testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences` | 两个编辑器读到同一版本。另一个编辑器先提交。切后台后本地草稿仍可见，选择 **Use device** 不写入，选择 **Keep mine** 重新检查已查看的版本。冷启动后读到用户选中的值。 |
 | 多笔订单的草稿恢复 | [订单示例](../examples/mobile-quick-actions/README.md#test-both-installed-versions)、`//tools:mobile_link_device_test` | Live 热重载保持原进程。两种构建在后台结束进程后，返回同一任务或场景，确认进程 ID 已改变。订单 57 显示 573，返回订单 81 显示 812，链接接收次数仍为两次。 |
 | 原生视图 | `//tools:mobile_extension_device_test` | 真实输入两份草稿。原生控件随锚点移动，裁剪区外的触摸落在后面的 XRack 按钮上。禁用、释放后不再拦截触摸。 |
-| Android 消息 | 同一设备测试及 [Firebase 适配器](../bindings/mobile/firebase/README.md) | 消息 ID 重放不重复打开订单。前台时 JobScheduler 写入新事件，无需切换应用即可消费。 |
+| Android 消息 | 同一设备测试及 [Firebase 适配器](../bindings/sdk/android/firebase/README.md) | 消息 ID 重放不重复打开订单。前台时 JobScheduler 写入新事件，无需切换应用即可消费。 |
 | Apple 消息与任务 | 同一设备测试及 `--check-services` | 模拟前台通知，检查不同订单和重复 ID。模拟令牌轮换与失败，后台任务过期、失败、成功都只回调一次。 |
 | 性能 | [性能采集命令](#帧采样) | 热身后每次操作取得一份提交样本。回调链路互斥分段，阶段和与总时间一致。 |
 

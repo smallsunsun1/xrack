@@ -140,11 +140,8 @@ pub fn clip(a: CanvasClip, b: CanvasClip, union: bool) -> CanvasClip {
     if !b.enabled {
         return a;
     }
-    let (near, far): (fn(f64, f64) -> f64, fn(f64, f64) -> f64) = if union {
-        (min_float, max_float)
-    } else {
-        (max_float, min_float)
-    };
+    let near = if union { min_float } else { max_float };
+    let far = if union { max_float } else { min_float };
     let x = near(a.x.0, b.x.0);
     let y = near(a.y.0, b.y.0);
     let width = far(a.x.0 + a.width.0, b.x.0 + b.width.0) - x;

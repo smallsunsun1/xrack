@@ -36,6 +36,11 @@ class AssetLicensesTest(unittest.TestCase):
                 continue
             if filename in {
                 "ridge.glb",
+                "scree.glb",
+                "hearth.glb",
+                "reliquary.glb",
+                "warden.glb",
+                "relics.svg",
                 "beacon.glb",
                 "spring.glb",
                 "caravan.glb",

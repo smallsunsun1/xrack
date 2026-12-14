@@ -11,10 +11,12 @@
 //! # Ok::<(), String>(())
 //! ```
 mod application;
+mod component_view;
 mod events;
 mod state;
 
 pub use application::{App, WindowRoot, app};
+pub use component_view::ComponentView;
 pub use state::State;
 pub use xrack_runtime::scene3d::SceneAssets;
 pub use xrack_runtime::{
@@ -60,6 +62,7 @@ pub struct Element {
     viewport: bool,
     children: Vec<Self>,
     listeners: Listeners,
+    content: Option<Box<component_view::Content>>,
 }
 
 /// A typed builder. Property methods are specific to the kind of this widget.
@@ -88,6 +91,7 @@ impl<K: Kind> Widget<K> {
                 viewport: K::VIEWPORT,
                 children: Vec::new(),
                 listeners: Listeners::default(),
+                content: None,
             },
             marker: PhantomData,
         }

@@ -2,7 +2,7 @@
 
 This example reuses the SDK's `RestorationConsumer`. **Prepare draft** writes a draft with Chinese text and emoji, adds an order, and opens its detail page. **Clear draft** clears the draft and orders, returns to the home page, and increments the saved count. The snapshot contains the draft, saved count, orders, and page stack. The transient counter remains in the live process and starts from zero after restoration into a new process.
 
-Try **Prepare draft** directly from Home, then **Back from details**. Next, choose **Order history** before **Prepare draft**. This saves `["home", "history", "details"]` and the matching arguments `["", "all", "42"]`. After process recreation, the details page still shows **Order ID: 42** and Back returns to History. The page restores the path and arguments together with `reset-to`. Older snapshots containing only the path use empty arguments. [Shared UI](../../bindings/mobile/consumer/consumer.xr) · [StackView state](../../docs/controls.md#page-arguments)
+Try **Prepare draft** directly from Home, then **Back from details**. Next, choose **Order history** before **Prepare draft**. This saves `["home", "history", "details"]` and the matching arguments `["", "all", "42"]`. After process recreation, the details page still shows **Order ID: 42** and Back returns to History. The page restores the path and arguments together with `reset-to`. Older snapshots containing only the path use empty arguments. [Shared UI](../../examples/mobile-shared/consumer.xr) · [StackView state](../../docs/controls.md#page-arguments)
 
 If a page was removed in an app update, the sample keeps the recovered draft and orders and opens Home. The next save captures the corrected path. Run `bazel test //examples/mobile-session:session_test` to check older paths, multiple orders on one page, missing routes and duplicate entries, unsupported versions, and malformed snapshots.
 
@@ -12,14 +12,14 @@ To test reading position, open **Order history**, tap **Jump to order 40**, then
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-session:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-session:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-session && pwd -P)/android_app.apk"
-embedded="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+embedded="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-session:android_session_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk"
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile/consumer:embedded_android_ui_test --test_arg=--serial=emulator-5570 \
+  //tests/mobile:embedded_android_ui_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$embedded" --test_arg=--restoration
 ```
 
@@ -36,7 +36,7 @@ bazel run --config=ios-sim //examples/mobile-session:ios_app \
 After installing the example on the simulator, generate the XCTest consumer from a local SwiftPM package. The test drives the installed standalone app.
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py --session-restoration \
+python3 tests/mobile/ios/make_ios_consumer.py --session-restoration \
   --out /tmp/xrack-session-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 
@@ -61,9 +61,9 @@ The `library_test` target runs the same example through Rust AOT and the MLIR in
 ```sh
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobile-session:library_test
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-session:android_library //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-session:android_library //tests/mobile:android_sdk_consumer
 library_apk="$(cd bazel-bin/examples/mobile-session && pwd -P)/android_library.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobile-session:android_library_test \
   --test_arg=--serial=emulator-5570 --test_arg="--apk=$library_apk" --test_arg="--sdk-apk=$sdk_apk"
 
@@ -75,7 +75,7 @@ bazel run --config=ios-sim //examples/mobile-session:ios_library \
 To run the iOS gesture tests, install the Field Library app on the simulator and generate a SwiftPM consumer using the same `.xr` file.
 
 ```sh
-python3.11 bindings/mobile/verification/make_ios_consumer.py \
+python3.11 tests/mobile/ios/make_ios_consumer.py \
   --source examples/mobile-session/library.xr --local-package /path/to/XRackMobile \
   --version 0.13.0 --out /tmp/xrack-field-library
 xcodebuild -project /tmp/xrack-field-library/XRackConsumer.xcodeproj -scheme XRackConsumer \

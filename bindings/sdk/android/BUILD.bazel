@@ -1,0 +1,7 @@
+exports_files(
+    [
+        "android_sdk.bzl",
+        "xrack.gradle",
+    ],
+    visibility = ["//bindings/sdk:__pkg__"],
+)

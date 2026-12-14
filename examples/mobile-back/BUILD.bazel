@@ -7,7 +7,7 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_back",
     display_name = "XRack Back Navigation",
     ios_bundle_id = "dev.xrack.mobile-back",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 py_test(

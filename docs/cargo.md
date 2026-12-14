@@ -37,6 +37,93 @@ fn main() -> Result<(), String> {
 - Compose a `SceneView3D` from `Node3D` and `Model3D`. Attach `GeometryHandle::for_scene_view(false)` with `observe` and query `scene_view().pick(point)` in local coordinates after layout. Use `App::with_scene_assets` for prepared meshes, environments and textures. Rust and the DSL share the same resource types and scene preparation.
 - `App` implements `xrack::Component`. It works with the native host, `offscreen_view` and `xrack_testing::UiDriver`. The native API currently rebuilds the view as a unit. The generated setters describe intrinsic inputs. Specialized DSL behaviors such as declarative loaders, virtualized delegates and table editing still need separate adapter support. Imported `.xr` components do not automatically become Rust builders.
 
+### Use advanced controls from Rust
+
+The [flight telemetry example](../examples/rust-widgets/src/lib.rs) builds a split layout, button and interactive chart entirely in Rust. The SDK generator reads the bundled control definitions and sends the selected components through the regular AOT compiler. Application code and the compiled binary need no XR sources. The optional generation step needs a matching SDK.
+
+**Bazel** can select components by their public names. The generated library exposes the selected controls, their record types and enums. A single invocation shares type identities across all selected components.
+
+```starlark
+load("//bazel:xrack.bzl", "xr_widget_library")
+
+xr_widget_library(
+    name = "controls",
+    widgets = ["AdaptiveListDetail", "GameHealth", "LineChart"],
+)
+```
+
+Add `:controls` and `//crates/xrack:xrack` to the Rust application's dependencies. Run the full example with `bazel run //examples/rust-widgets:play`.
+
+**Cargo** projects can put `xrack` in dependencies and the matching `xrack-build` in build dependencies. Select the SDK types in `build.rs`.
+
+```rust
+fn main() -> std::io::Result<()> {
+    xrack_build::widgets(&["AdaptiveListDetail", "GameHealth", "LineChart"])
+}
+```
+
+Use `mod controls { xrack::include_widgets!(); }` at the crate root in Cargo applications. The widget API is the same for both builds.
+
+```rust
+use controls::GameHealth;
+
+let mut health = GameHealth::builder()
+    .spawn_health(80)
+    .spawn_shield(15)
+    .build();
+assert_eq!(health.get_state().shield, 15);
+health.invoke_advance(0.5);
+```
+
+- `Type::new()` constructs defaults. `Type::builder().field(value).build()` installs inputs before initializers run. Later `set_field` calls update a live instance. Output properties expose getters only.
+- `bind_field(move || state.get())` supplies a reactive input. For writable non-list `in-out` properties, `link_field(&state)` also forwards writes to Rust. Use `bind_model_field` on a live component to share a mutable list model.
+- Register callbacks or signals with `on_event` on the builder. For a live signal, keep the connection returned by `control.event().connect(...)`. Use `invoke_method` for public methods. Hyphens become underscores.
+- Construct stateful controls outside the view closure. Cloning a generated component handle shares its state. Use a new instance for a second independent placement. Pass `&control` to `child`, or use `control.view().id("plot").x(px(20))` for placement. A generated window can be passed directly to `xrack::run`.
+- Slot methods are generated from their declarations. For example, `panels.view().list(menu).detail(chart)` places native children inside `AdaptiveListDetail`. A component with `@children` accepts successive `.child(...)` calls. Parameterized repeated slots require a row delegate and are unsupported by this adapter.
+
+**Generate once** to build a plain Rust application with no build script or SDK on the consumer machine. From a checkout, generate a module into the application's source directory and declare `mod controls;` in Rust. The generated source refers to the `xrack` dependency by its standard crate name. Regenerate when changing SDK versions.
+
+```sh
+bazel build //crates/xrack-compiler:xrackc
+bazel-bin/crates/xrack-compiler/xrackc --emit widget-catalog crates/xrack/ui
+bazel-bin/crates/xrack-compiler/xrackc --emit rust-widgets crates/xrack/ui \
+    --rust-component GameHealth --rust-component LineChart -o /path/to/app/src/controls.rs
+```
+
+For the [checkout Cargo example](../examples/rust-widgets/build.rs), run `XRACKC="$PWD/bazel-bin/crates/xrack-compiler/xrackc" cargo run --manifest-path examples/rust-widgets/Cargo.toml`. The checkout uses the local SDK. A custom SDK can set `XRACK_IMPORT_PATH` to the directory containing `xrack/ui`.
+
+### Reuse game and graphics logic from Rust
+
+The source checkout exports the same implementations used by the bundled XR components under `xrack::native`. Their records and enums live in `xrack::world`. This example schedules a typed command and advances one simulation step without a window, the XR compiler or the interpreter.
+
+```rust
+use xrack::native::game::{advance_schedule, schedule};
+use xrack::world::{GameCommand, GameCommandValue, GameScheduleState};
+
+let command = GameCommand {
+    name: "select".into(),
+    value: GameCommandValue::Index(3),
+};
+let queued = schedule(GameScheduleState::default(), 256, command.clone(), 1, 0);
+assert!(queued.ok);
+let step = advance_schedule(queued.state, 1);
+assert_eq!(step.fired[0].command, command);
+assert!(step.state.actions.is_empty());
+```
+
+Keep long-lived state in your game or a view's captured state. A command handler can enqueue the next action after installing `step.state`. The simulation delivers all actions due on this tick in ticket order.
+
+| Module | Shared implementation |
+| --- | --- |
+| [game](../crates/xrack-runtime/src/native/game.rs) | Random streams, time limits, scheduled commands, health, inventory transactions and objectives |
+| [replay](../crates/xrack-runtime/src/native/replay.rs) | Input runs, command playback, branches, command text and checkpoint fields |
+| [audit](../crates/xrack-runtime/src/native/audit.rs) | Replay comparison, versioned archives and validation against `ArchiveLimits::STANDARD` |
+| [navigation](../crates/xrack-runtime/src/native/navigation.rs) | Formation assignment, grid reservations, crowd separation and navigation mesh paths |
+| [animation](../crates/xrack-runtime/src/native/animation.rs) | Clip traversal, ordered markers, blend weights, two-bone IK and camera following |
+| [graphics](../crates/xrack-runtime/src/native/graphics.rs) | Canvas path encoding, chart ticks, drag projections, transform gizmos and measurements |
+
+For replay, own a `replay::GameReplay`, `replay::GameCommandReplay` or `audit::GameReplayAudit` per independent session. Send an operation with `apply` and read the returned status. Supply consistent rate, context and capacity fields on each request. Ordinary frame updates return only the current sample or batch. Request a snapshot when saving. An invalid load leaves the previous recording and cursor in place.
+
 ## Use XRack in a Cargo project
 
 These instructions use XRack `0.13.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.

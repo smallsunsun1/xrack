@@ -6,5 +6,5 @@ xr_mobile_application(
     android_application_id = "dev.xrack.mobile_window_geometry",
     display_name = "XRack Window Geometry",
     ios_bundle_id = "dev.xrack.mobile-window-geometry",
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )

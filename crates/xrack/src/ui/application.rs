@@ -1,4 +1,4 @@
-use super::{Element, Window, events::Listeners};
+use super::{Element, Window, component_view::Route, events::Listeners};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -28,6 +28,7 @@ pub struct App {
     assets: SceneAssets,
     mounts: RefCell<HashMap<Identity, Rc<Mount>>>,
     slots: RefCell<HashMap<MountedItemId, Rc<Mount>>>,
+    pub(super) routes: RefCell<HashMap<MountedItemId, Route>>,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -297,15 +298,58 @@ impl Mount {
     }
 }
 
+// Resolve all targets before inserting content. The IDs inside a caller's
+// slot must not shadow a different slot in the template.
+fn slot_path(node: &Node, name: &str, path: &mut Vec<usize>) -> bool {
+    if name.is_empty() {
+        return true;
+    }
+    for (index, child) in node.children.iter().enumerate() {
+        path.push(index);
+        if child.element_id() == Some(name) || slot_path(child, name, path) {
+            return true;
+        }
+        path.pop();
+    }
+    false
+}
+
 struct Frame<'a> {
     assets: &'a SceneAssets,
     old: HashMap<Identity, Rc<Mount>>,
     mounts: HashMap<Identity, Rc<Mount>>,
     slots: HashMap<MountedItemId, Rc<Mount>>,
+    routes: HashMap<MountedItemId, Route>,
     window: WindowRegistrations,
 }
 
 impl Frame<'_> {
+    fn append_children(
+        &mut self,
+        node: &mut Node,
+        id: Option<MountedItemId>,
+        children: Vec<Element>,
+    ) {
+        let mut counts = HashMap::new();
+        for (index, child) in children.into_iter().enumerate() {
+            let order = if let Some(name) = child.node.shared_element_id() {
+                let n = counts.entry((child.node.kind, name)).or_insert(0);
+                *n += 1;
+                *n - 1
+            } else {
+                index
+            };
+            let clock = matches!(
+                child.node.kind,
+                ItemKind::GameClock | ItemKind::FrameAnimation | ItemKind::Timer
+            );
+            let rendered = self.build(child, id, order);
+            if !clock {
+                node.children.push(rendered);
+            }
+        }
+    }
+
     fn build(
         &mut self,
         element: Element,
@@ -318,7 +362,37 @@ impl Frame<'_> {
             viewport,
             listeners,
             children,
+            content,
         } = element;
+        if let Some(content) = content {
+            // AOT already owns the item mounts and registrations for this subtree.
+            // Preserve them, including the identities used for stale input checks.
+            let root = node.mounted_item().map(|m| m.id());
+            if let Some(id) = root {
+                self.routes.insert(id, content.route);
+            }
+            let placements = content
+                .slots
+                .into_iter()
+                .filter_map(|(name, children)| {
+                    let mut path = Vec::new();
+                    slot_path(&node, name, &mut path).then_some((path, children))
+                })
+                .collect::<Vec<_>>();
+            for (path, children) in placements {
+                // Only mutate the branch containing the slot. Other AOT nodes
+                // may be shared with cached geometry or earlier frames.
+                let Some(target) = path
+                    .into_iter()
+                    .try_fold(&mut node, |target, index| target.child_at_mut(index))
+                else {
+                    continue;
+                };
+                let owner = target.mounted_item().map(|m| m.id()).or(root);
+                self.append_children(target, owner, children);
+            }
+            return node;
+        }
         let key = Identity {
             parent,
             kind: node.kind,
@@ -358,24 +432,7 @@ impl Frame<'_> {
             self.slots.insert(id, mount.clone());
         }
         self.mounts.insert(key, mount);
-        let mut counts = HashMap::new();
-        for (index, child) in children.into_iter().enumerate() {
-            let order = if let Some(name) = child.node.shared_element_id() {
-                let n = counts.entry((child.node.kind, name)).or_insert(0);
-                *n += 1;
-                *n - 1
-            } else {
-                index
-            };
-            let clock = matches!(
-                child.node.kind,
-                ItemKind::GameClock | ItemKind::FrameAnimation | ItemKind::Timer
-            );
-            let rendered = self.build(child, id, order);
-            if !clock {
-                node.children.push(rendered);
-            }
-        }
+        self.append_children(&mut node, id, children);
         if node.kind == ItemKind::SceneView3D {
             let environment = |key: &str| self.assets.environments.get(key).cloned();
             let texture = |key: &str| self.assets.textures.get(key).cloned();
@@ -411,6 +468,7 @@ impl App {
             scene: Property::default(),
             mounts: RefCell::default(),
             slots: RefCell::default(),
+            routes: RefCell::default(),
         }
     }
     /// Supply named meshes, environments and textures for SceneView3D.
@@ -430,12 +488,14 @@ impl App {
                 old: self.mounts.take(),
                 mounts: HashMap::new(),
                 slots: HashMap::new(),
+                routes: HashMap::new(),
                 window: WindowRegistrations::default(),
             };
             let mut node = frame.build(element, None, 0);
             node.set_window_registrations(frame.window);
             self.mounts.replace(frame.mounts);
             self.slots.replace(frame.slots);
+            self.routes.replace(frame.routes);
             node
         })
     }

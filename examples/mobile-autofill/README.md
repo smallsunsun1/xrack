@@ -2,7 +2,7 @@
 
 ## Keyboard actions
 
-The [keyboard demo](../../bindings/mobile/consumer/consumer.xr) uses the same `KeyboardActionsConsumer` in a standalone Rust app and in the two native SDKs. The page records the action locally. It never sends data to a server.
+The [keyboard demo](../../examples/mobile-shared/consumer.xr) uses the same `KeyboardActionsConsumer` in a standalone Rust app and in the two native SDKs. The page records the action locally. It never sends data to a server.
 
 | Field | Primary action | Expected result |
 | --- | --- | --- |
@@ -28,13 +28,13 @@ Use a dedicated Android emulator. The test installs a temporary keyboard to insp
 
 ```sh
 bazel build --config=android --config=mobile-sdk \
-  //examples/mobile-autofill:android_actions //bindings/mobile/consumer:android_sdk_consumer \
+  //examples/mobile-autofill:android_actions //tests/mobile:android_sdk_consumer \
   //examples/android:share_receiver
 bin="$(cd bazel-bin && pwd -P)"
 bazel test --nocache_test_results //examples/mobile-autofill:android_keyboard_actions_test \
   --test_arg=--serial=emulator-5586 \
   --test_arg="--apk=$bin/examples/mobile-autofill/android_actions.apk" \
-  --test_arg="--sdk-apk=$bin/bindings/mobile/consumer/android_sdk_consumer.apk" \
+  --test_arg="--sdk-apk=$bin/tests/mobile/android_sdk_consumer.apk" \
   --test_arg="--keyboard-apk=$bin/examples/android/share_receiver.apk"
 
 bazel test --config=ios-sim //examples/mobile-autofill:ios_keyboard_actions_test \
@@ -42,11 +42,11 @@ bazel test --config=ios-sim //examples/mobile-autofill:ios_keyboard_actions_test
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-The Swift consumer's `testEmbeddedKeyboardSearchGoPreviousAndRepeatedSend` exercises the same actions with the software keyboard. The host-side `//bindings/mobile/consumer:embedded_parity_test` compares Rust AOT and the interpreter, including pending composition, changing an action while focused and rejecting a stale editor session.
+The Swift consumer's `testEmbeddedKeyboardSearchGoPreviousAndRepeatedSend` exercises the same actions with the software keyboard. The host-side `//tests/mobile:embedded_parity_test` compares Rust AOT and the interpreter, including pending composition, changing an action while focused and rejecting a stale editor session.
 
 ## Sign-in and shipping fields
 
-This standalone app uses `mobile_main!` to open the [sign-in form](../../bindings/mobile/consumer/consumer.xr). The declarations identify account, password, and verification code fields. The account uses an email keyboard, the password is masked, and the code accepts digits only.
+This standalone app uses `mobile_main!` to open the [sign-in form](../../examples/mobile-shared/consumer.xr). The declarations identify account, password, and verification code fields. The account uses an email keyboard, the password is masked, and the code accepts digits only.
 
 ```sh
 bazel build --config=android //examples/mobile-autofill:android_app
@@ -71,11 +71,11 @@ The Android test uses a dedicated emulator with a fixture autofill service. Choo
 
 ```sh
 bazel build --config=android --config=mobile-sdk \
-  //examples/mobile-autofill:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-autofill:android_app //tests/mobile:android_sdk_consumer
 
-bazel test //bindings/mobile/consumer:embedded_android_ui_test \
+bazel test //tests/mobile:embedded_android_ui_test \
   --test_arg=--serial=emulator-5570 \
-  --test_arg="--apk=$PWD/bazel-bin/bindings/mobile/consumer/android_sdk_consumer.apk" \
+  --test_arg="--apk=$PWD/bazel-bin/tests/mobile/android_sdk_consumer.apk" \
   --test_arg="--autofill-standalone-apk=$PWD/bazel-bin/examples/mobile-autofill/android_app.apk"
 ```
 

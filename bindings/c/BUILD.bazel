@@ -1,0 +1,75 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
+
+_RUNTIME_SRCS = ["//bindings:abi.rs"] + glob(
+    ["*.rs"],
+    allow_empty = False,
+)
+
+_RUNTIME_DEPS = [
+    "//bindings:host",
+    "//crates/xrack-interpreter:xrack_interpreter",
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+    "//crates/xrack-runtime:xrack_runtime",
+]
+
+rust_static_library(
+    name = "native",
+    srcs = _RUNTIME_SRCS + select({
+        "@platforms//os:ios": ["//bindings/mobile:ios_sources"],
+        "//conditions:default": [],
+    }),
+    crate_root = "//bindings:abi.rs",
+    edition = "2024",
+    visibility = [
+        "//bindings/cpp:__pkg__",
+        "//bindings/sdk:__pkg__",
+    ],
+    deps = _RUNTIME_DEPS + select({
+        "@platforms//os:ios": ["//bindings/mobile:voice"],
+        "//conditions:default": [],
+    }),
+)
+
+filegroup(
+    name = "host_headers",
+    srcs = glob(
+        ["include/xrack/*.h"],
+        allow_empty = False,
+    ),
+    visibility = [
+        "//bindings/cpp:__pkg__",
+        "//bindings/sdk:__pkg__",
+    ],
+)
+
+rust_shared_library(
+    name = "xrack_cpp_runtime",
+    srcs = _RUNTIME_SRCS,
+    crate_root = "//bindings:abi.rs",
+    edition = "2024",
+    features = select({
+        "@platforms//os:linux": ["-static_link_cpp_runtimes"],
+        "//conditions:default": [],
+    }),
+    link_deps = select({
+        "@platforms//os:linux": ["//bazel:linux_cpp_runtime"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//bindings/cpp:__pkg__"],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_library(
+    name = "headers",
+    hdrs = [":host_headers"],
+    strip_include_prefix = "include",
+    visibility = ["//visibility:public"],
+)

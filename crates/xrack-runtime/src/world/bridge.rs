@@ -216,7 +216,7 @@ pub fn evaluate(
     use GeometryFunction::*;
     let spawn = || lifetime.spawn.get_or_init(Default::default);
     match (kind, args) {
-        (Native(op), args) => invoke(op,args,lookup,lifetime),
+        (Native(op), args) => invoke(op, args, lookup, lifetime),
         (SpawnApply, [input, Value::Record(result)]) => {
             let ctx = spawn();
             let request = PoolRequest::read(input)?;
@@ -245,10 +245,7 @@ pub fn evaluate(
         }
         (WorldEncode, [value]) => WorldSnapshot::read(value)?.encode().write("", lookup),
         (BundleEncode, [value @ Value::Record(data)]) => {
-            let tokens = if data.field("save").is_some() {
-                let archive = SpawnArchive::read(value)?;
-                archive.save.encode(&archive.key)
-            } else if data.field("stacks").is_some() {
+            let tokens = if data.field("stacks").is_some() {
                 InventorySavePayload::read(value)?.encode()
             } else if data.field("events").is_some() {
                 ObjectiveSavePayload::read(value)?.encode()
@@ -264,17 +261,7 @@ pub fn evaluate(
         }
         (BundleDecode, [tokens, Value::Record(empty)]) => {
             let tokens = Vec::<String>::read(tokens)?;
-            if let Some(Value::String(key)) = empty.field("key") {
-                let save = GameSpawnSave::decode(key, &tokens).unwrap_or_else(|| GameSpawnSave {
-                    selected_slot: -1,
-                    ..Default::default()
-                });
-                SpawnArchive {
-                    key: key.clone(),
-                    save,
-                }
-                .write(empty.name(), lookup)
-            } else if empty.field("stacks").is_some() {
+            if empty.field("stacks").is_some() {
                 InventorySavePayload::decode(&tokens)
                     .unwrap_or_default()
                     .write(empty.name(), lookup)

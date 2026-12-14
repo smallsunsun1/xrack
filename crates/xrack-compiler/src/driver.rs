@@ -33,11 +33,15 @@ enum Target {
     #[default]
     Rust,
     RustLive,
+    RustWidgets,
     RustMeshes,
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
     let mode = match args.emit {
+        Target::RustWidgets => {
+            return rust_emit::widgets(&args.input, &args.rust_component, Some(args.output));
+        }
         Target::Rust => Mode::Aot,
         Target::RustLive => Mode::Live,
         Target::RustMeshes => Mode::Meshes,

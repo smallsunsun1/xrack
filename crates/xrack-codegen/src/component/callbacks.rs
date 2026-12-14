@@ -162,23 +162,7 @@ impl<'a> Generator<'a> {
             let handle = quote!(::std::rc::Rc<dyn ::core::ops::Fn(#(#types),*) #returns>);
             if public {
                 let on = format_ident!("on_{}", rust_name(name));
-                let (call_trait, installed) = if pure {
-                    (quote!(::core::ops::Fn), quote!(callback))
-                } else {
-                    let arguments: Vec<_> = (0..params.len())
-                        .map(|index| format_ident!("__xr_arg_{index}"))
-                        .collect();
-                    (
-                        quote!(::core::ops::FnMut),
-                        quote!({
-                            let callback = ::xrack_runtime::EffectfulCallback::new(callback);
-                            move |#(#arguments),*| {
-                                callback.try_call(|handler| handler(#(#arguments),*))
-                                    .unwrap_or_else(|error| ::core::panic!("{}", error))
-                            }
-                        }),
-                    )
-                };
+                let (call_trait, installed) = super::callback_adapter(pure, params.len());
                 input_fields.extend(quote!(#input_field: ::core::option::Option<#handle>,));
                 methods.extend(quote! {
                     pub fn #on(&mut self, callback: impl #call_trait(#(#types),*) #returns + 'static) {

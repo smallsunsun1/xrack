@@ -20,7 +20,7 @@ fn live_page() -> Result<(AppLinksConsumer, xrack_interpreter::ReloadableInstanc
 
 #[cfg(feature = "xrack-mobile-live")]
 fn program() -> Result<xrack_interpreter::Program> {
-    let source = include_str!("../../bindings/mobile/consumer/app_links.xr");
+    let source = include_str!("app_links.xr");
     let compiled = xrack_compiler::compile(source, "app_links.xr")?;
     Ok(xrack_interpreter::load_mlir(&compiled.mlir)?)
 }

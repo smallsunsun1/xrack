@@ -6,9 +6,9 @@ The same `NetworkConsumer` shows the default network path, metered status, low d
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-network:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-network:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-network && pwd -P)/android_app.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-network:android_network_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk" --test_arg="--embedded-apk=$sdk_apk"

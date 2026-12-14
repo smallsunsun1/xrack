@@ -24,14 +24,14 @@ bazel run --config=ios-sim //examples/mobile-schedule:ios_app \
 bazel test //examples/mobile-schedule:parity_test //crates/xrack-platform-winit:async_test
 ```
 
-For the Android device test, build `//examples/mobile-schedule:android_app` and `//bindings/mobile/consumer:android_sdk_consumer` with `--config=android --config=mobile-sdk`. Run the test with the two APK paths and a dedicated English-language emulator.
+For the Android device test, build `//examples/mobile-schedule:android_app` and `//tests/mobile:android_sdk_consumer` with `--config=android --config=mobile-sdk`. Run the test with the two APK paths and a dedicated English-language emulator.
 
 ```sh
-bazel test //bindings/mobile/consumer:embedded_android_ui_test --test_output=all \
+bazel test //tests/mobile:embedded_android_ui_test --test_output=all \
   --test_arg=--serial=emulator-5570 \
   --test_arg=--apk=/absolute/path/to/android_sdk_consumer.apk \
   --test_arg=--native-schedule \
   --test_arg=--schedule-standalone-apk=/absolute/path/to/android_app.apk
 ```
 
-For iOS, install the standalone app in the simulator and generate the SwiftPM fixture using `bindings/mobile/verification/make_ios_consumer.py --native-schedule`. The `XRackConsumer` scheme runs `NativeScheduleUITests` against both apps.
+For iOS, install the standalone app in the simulator and generate the SwiftPM fixture using `tests/mobile/ios/make_ios_consumer.py --native-schedule`. The `XRackConsumer` scheme runs `NativeScheduleUITests` against both apps.

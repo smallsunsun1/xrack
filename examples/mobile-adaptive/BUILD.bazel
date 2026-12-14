@@ -5,7 +5,7 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(
     ["reports.xr"],
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
+    visibility = ["//tests/mobile:__pkg__"],
 )
 
 xr_ui_library(
@@ -24,7 +24,7 @@ genrule(
     outs = ["field-reports.mlir"],
     cmd = "XRACK_IMPORT_PATH=crates $(location //crates/xrack-compiler:xrackc) --emit mlir $(location reports.xr) -o $@",
     tools = ["//crates/xrack-compiler:xrackc"],
-    visibility = ["//bindings/mobile/consumer:__pkg__"],
+    visibility = ["//tests/mobile:__pkg__"],
 )
 
 xr_mobile_application(

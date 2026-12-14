@@ -22,14 +22,14 @@ XRack 的移动端应用可以从 Rust 启动，也可以嵌入已有的 Android
 
 ## 构建与分发
 
-`//platforms/android:native_host` 供 Rust 应用使用。`//platforms/android:activity.aar` 将共享源码与嵌入式接口一起编译，供 `//bindings/mobile:android_sdk` 组装 AAR。两者是互斥的宿主选择。旧 Bazel 标签通过 alias 兼容。Kotlin 目录按职责划分，JVM 包名保持 `dev.xrack.platform`。Maven 源码包按包名还原路径，Compose 仍可按需引入。
+`//platforms/android:native_host` 供 Rust 应用使用。`//platforms/android:activity.aar` 将共享源码与嵌入式接口一起编译，供 `//bindings/sdk:android_sdk` 组装 AAR。两者是互斥的宿主选择。旧 Bazel 标签通过 alias 兼容。Kotlin 目录按职责划分，JVM 包名保持 `dev.xrack.platform`。Maven 源码包按包名还原路径，Compose 仍可按需引入。
 
-iOS 的 Objective-C 目标在 [ios/BUILD.bazel](ios/BUILD.bazel)。SwiftPM 分发时，[打包工具](../bindings/mobile/package_sdk.py)把平台文件映射到 `Sources/XRackMobile` 与 `Sources/XRackShareInbox`。编译插件继续由 `bindings/mobile/swift/Plugins` 提供。
+iOS 的 Objective-C 目标在 [ios/BUILD.bazel](ios/BUILD.bazel)。SwiftPM 分发时，[打包工具](../bindings/sdk/package_sdk.py)把平台文件映射到 `Sources/XRackMobile` 与 `Sources/XRackShareInbox`。编译插件见 [XRackCompile](../bindings/sdk/swift/Plugins/XRackCompile)。
 
 ```sh
-bazel build --config=android --config=mobile-sdk //platforms/android:native_host //bindings/mobile:android_sdk
-bazel build --config=mobile-sdk //bindings/mobile:XRackMobileCore
-bazel test //bindings/mobile:saved_state_test //bindings/mobile:package_sdk_test //crates/xrack-media:mobile_voice_test
+bazel build --config=android --config=mobile-sdk //platforms/android:native_host //bindings/sdk:android_sdk
+bazel build --config=mobile-sdk //bindings/sdk:XRackMobileCore
+bazel test //bindings/mobile:saved_state_test //tests/mobile:package_sdk_test //crates/xrack-media:mobile_voice_test
 ```
 
-端到端验证见 [Order Desk](../examples/mobile-extensions/README.md) 和 [移动端联调清单](../docs/mobile-validation.md)。
+平台专用的 Rust 接口见 [Android JNI](../bindings/mobile/android/mod.rs) 和 [iOS C 入口](../bindings/mobile/ios/mod.rs)。[SDK 打包](../bindings/sdk/README.md)和[验证工程](../tests/mobile/README.md)分别维护。端到端验证见 [Order Desk](../examples/mobile-extensions/README.md) 和 [移动端联调清单](../docs/mobile-validation.md)。

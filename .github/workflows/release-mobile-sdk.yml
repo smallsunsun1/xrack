@@ -62,18 +62,18 @@ jobs:
         # Refresh Bazel's extension metadata on clean hosted runners, as in CI.
         run: |
           bazel build --config=android --config=mobile-sdk --jobs=4 --repo_env=CARGO_BAZEL_ISOLATED=false \
-            --lockfile_mode=update //bindings/mobile:android_sdk_universal //bindings/mobile/consumer:android_sdk_consumer
-          aar="$(realpath bazel-bin/bindings/mobile/xrack-mobile-universal.aar)"
+            --lockfile_mode=update //bindings/sdk:android_sdk_universal //tests/mobile:android_sdk_consumer
+          aar="$(realpath bazel-bin/bindings/sdk/xrack-mobile-universal.aar)"
           unzip -t "$aar" jni/arm64-v8a/libxrack_mobile_runtime.so jni/x86_64/libxrack_mobile_runtime.so
           printf 'ANDROID_AAR=%s\n' "$aar" >> "$GITHUB_ENV"
-          consumer="$(realpath bazel-bin/bindings/mobile/consumer/android_sdk_consumer.apk)"
+          consumer="$(realpath bazel-bin/tests/mobile/android_sdk_consumer.apk)"
           bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
             //examples/android:check_android_package -- "$consumer"
       - name: Build iOS runtime XCFramework
         if: matrix.platform == 'ios'
         run: >
           bazel build --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update
-          //bindings/mobile:XRackMobileCore //crates/xrack-compiler:xrackc
+          //bindings/sdk:XRackMobileCore //crates/xrack-compiler:xrackc
       - name: Package SDKs
         env:
           SDK_PLATFORM: ${{ matrix.platform }}
@@ -81,7 +81,7 @@ jobs:
         run: |
           if [[ "$SDK_PLATFORM" == ios ]]; then
             framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
-              --output=files //bindings/mobile:XRackMobileCore | grep '\.zip$')"
+              --output=files //bindings/sdk:XRackMobileCore | grep '\.zip$')"
             inputs=(--ios-framework "$(realpath "$framework")" \
               --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)")
           else
@@ -97,7 +97,7 @@ jobs:
           copy_licenses(Path(".tools/mobile-sdk-notices"), Path(sys.argv[1]), sys.argv[2])
           PY
           bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
-            //bindings/mobile:package_sdk -- release --version "$SDK_VERSION" \
+            //bindings/sdk:package_sdk -- release --version "$SDK_VERSION" \
             "${inputs[@]}" \
             --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" \
             --notices "$PWD/.tools/mobile-sdk-notices" --out "$PWD/.tools/mobile-sdk-release"
@@ -107,7 +107,7 @@ jobs:
           mkdir -p .tools/mobile-sdk-consumer
           unzip -q ".tools/mobile-sdk-release/xrack-ios-sdk-$SDK_VERSION.zip" -d .tools/mobile-sdk-consumer
           bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
-            //bindings/mobile:package_sdk -- verify-ios --package "$PWD/.tools/mobile-sdk-consumer"
+            //bindings/sdk:package_sdk -- verify-ios --package "$PWD/.tools/mobile-sdk-consumer"
           derived="$PWD/.tools/mobile-sdk-derived"
           cd .tools/mobile-sdk-consumer
           xcodebuild -scheme XRackMobile \
@@ -224,7 +224,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.maven-release-tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
-          bash bindings/mobile/publish_maven.sh "$version" "$PWD/dist/xrack-android-sdk-$version.zip"
+          bash bindings/sdk/android/publish_maven.sh "$version" "$PWD/dist/xrack-android-sdk-$version.zip"
 
   swift-package:
     needs: publish
@@ -247,7 +247,7 @@ jobs:
         run: |
           version="${RELEASE_TAG#v}"
           test "$DISTRIBUTION_REPO" != "$GITHUB_REPOSITORY"
-          bash bindings/mobile/publish_swift.sh "$RELEASE_TAG" \
+          bash bindings/sdk/swift/publish_swift.sh "$RELEASE_TAG" \
             "dist/xrack-swift-package-$version.zip" "$DISTRIBUTION_REPO"
 
   verify-gradle:
@@ -286,9 +286,9 @@ jobs:
           ln -s "$external/hermetic_android_toolchains++android+androidsdk/platforms" "$sdk/platforms"
           ln -s "$external/hermetic_android_toolchains++android+androidsdk_darwin/build-tools/darwin" "$sdk/build-tools"
           ln -s "$external/hermetic_android_toolchains++android+androidsdk_darwin/platform-tools/darwin" "$sdk/platform-tools"
-          cp -R bindings/mobile/verification/android "$work/android"
+          cp -R tests/mobile/android/gradle "$work/android"
           mkdir -p "$work/android/src/main/xr"
-          cp -R bindings/mobile/verification/sdk_ui/. "$work/android/src/main/xr/"
+          cp -R tests/mobile/fixtures/sdk_ui/. "$work/android/src/main/xr/"
           printf 'sdk.dir=%s\n' "$sdk" > "$work/android/local.properties"
           export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
           export GRADLE_USER_HOME="$work/gradle-cache"
@@ -311,7 +311,7 @@ jobs:
           release="build/outputs/apk/release/XRackGradleConsumer-release-unsigned.apk"
           bundle="build/outputs/bundle/release/XRackGradleConsumer-release.aab"
           test -s build/outputs/mapping/release/mapping.txt
-          python3 "$GITHUB_WORKSPACE/bindings/mobile/package_sdk.py" verify-android \
+          python3 "$GITHUB_WORKSPACE/bindings/sdk/package_sdk.py" verify-android \
             --dexdump "$sdk/build-tools/36.0.0/dexdump" --apk "$release"
           unzip -t "$release" assets/xrack/ui.mlir assets/xrack/ui.json \
             assets/xrack/XRackResources.bundle/assets/images/badge.svg \
@@ -333,7 +333,7 @@ jobs:
           DISTRIBUTION_REPO: ${{ vars.XRACK_SWIFT_PACKAGE_REPOSITORY }}
         run: |
           work="$(mktemp -d)"
-          python3 bindings/mobile/verification/make_ios_consumer.py \
+          python3 tests/mobile/ios/make_ios_consumer.py \
             --out "$work/app" --version "${RELEASE_TAG#v}" \
             --packaged-sdk \
             --package-url "https://github.com/$DISTRIBUTION_REPO.git"

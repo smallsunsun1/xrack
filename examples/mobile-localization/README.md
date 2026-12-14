@@ -6,9 +6,9 @@ This example bundles English and French Fluent resources for both the standalone
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-localization:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-localization:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-localization && pwd -P)/android_app.apk"
-embedded_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+embedded_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-localization:android_localization_test \
   --test_arg=--serial=emulator-5570 \

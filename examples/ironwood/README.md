@@ -35,6 +35,33 @@ bazel run //examples/ironwood:play -- --4k
 
 河道只能从三座桥通过。直接右键对岸会自动找桥，也可以按住 Shift 依次指定桥头和终点。已探索的地形、资源和据点会保留在地图上，敌军离开视野后隐藏。
 
+## 登高与清剿营地
+
+按 **C** 或单击右上角的营地计数，镜头会按难度轮看未清剿营地。小地图上绿、橙、红三个颜色分别表示一至三级。开局选中守望者，按 **C** 找到松烟坡，再按 **A** 左键点营火。战斗结束后按 **G**，守望者就会走到最近的已发现宝箱旁拾取物品。先去南风岗或月辉泉补给，再决定何时挑战岩王。
+
+七处高地都可以沿坡面登上去。爬坡会减速，过陡的地面不能建造。高地延伸视野，树冠与山脊遮挡视线。守望者或其他侦察单位靠近坡顶才能看清高处的敌人。哨塔和已控制的烽台可以越过部分树冠。砍掉树木后，穿过林地的视线随之改变。星落需要守望者亲自看清目标区域。
+
+野怪会攻击进入警戒范围的双方单位。引开野怪超过营地的追击范围，它们会返回出生地并恢复生命。击败最后一只野怪后，营地只结算一次。每次开局的掉落结果由主机种子决定，观战端沿用同一个种子。
+
+| 营地 | 驻守 | 随机装备池 |
+| --- | --- | --- |
+| 一级 · 松烟坡、南风岗 | 两只碎岩灵 | 月牙坠、岩纹甲、鹰眼石、踏风靴 |
+| 二级 · 鸦巢岭、月岩台 | 岩卫与两只碎岩灵 | 青藤心、岩纹甲、月牙坠、烬火印 |
+| 三级 · 赤石峰、残星顶 | 岩王、岩卫与两只碎岩灵 | 烬火印、青藤心 |
+
+每处营地必掉一件装备。一、二级有 35% 的机会附带药剂，三级必掉一瓶。宝箱标签可以直接点击，选中守望者后也可以右键宝箱。守望者必须到达物品附近才能拾取。背包满时物品留在原地。离开后，小地图的金色方框会标出已发现的宝箱，可以再按 G 回去取。
+
+### 守望者背包
+
+左上角的六格背包随英雄复苏保留。悬停查看说明，左键用药，右键放下物品。装备放入背包后生效，同类效果可叠加。
+
+| 物品 | 效果 |
+| --- | --- |
+| 月牙坠 / 岩纹甲 | 普攻 +6 / 每次普通攻击受到的伤害减少 3，至少扣 1 生命 |
+| 鹰眼石 / 踏风靴 | 视野 +2 格 / 移速 +15% |
+| 青藤心 / 烬火印 | 每秒恢复 6 生命 / 普攻 +10 且星落伤害 +20 |
+| 赤露 / 蓝露 | 使用后恢复 100 生命 / 60 法力，相应数值已满时保留药剂 |
+
 ## 指令和资源
 
 指令卡的双资源数字按 **赤金 / 木材** 排列。训练耗时 4 秒，入队时预占人口。选中生产建筑后按 **X** 取消最后一项训练，返还其资源。
@@ -60,6 +87,7 @@ bazel run //examples/ironwood:play -- --4k
 | 小地图左键点按或拖动 / 右键 | 移动镜头 / 向目标位置下令 |
 | 滚轮或触控板纵向滚动 / Z | 围绕指针缩放 / 循环切换近景、远景、默认视野 |
 | 中键拖动 / 方向键 | 平移镜头 |
+| C / G | 轮看营地 / 守望者前往拾取最近的已发现物品 |
 | N / Home / F1 或 H | 轮看未控制据点 / 回主堡 / 选中并定位守望者，保留缩放 |
 | I 或 F3 | 显示碰撞范围，用 [ 和 ] 调整所选半径，0 恢复 |
 | Esc / P / R | 取消指令模式 / 暂停或继续 / 立即重开 |
@@ -75,13 +103,14 @@ bazel run //examples/ironwood:play -- --host 43170
 bazel run //examples/ironwood:play -- --watch 43170
 ```
 
-本机 TCP 使用 IW03 版本传输玩家指令和固定步事件。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
+本机 TCP 使用 IW04 版本传输开局种子、玩家指令和固定步事件。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
 
 ## Implementation and tests
 
 - [ironwood.xr](ironwood.xr) contains the camera, illustrated selection portraits, tactical map, HUD and input surface. [lib.rs](lib.rs) projects the simulation into those views and streams scenery cells.
 - [battle.rs](battle.rs) resolves the economy, projectiles, spells, raids and victory conditions at 20 Hz. [orders.rs](orders.rs) handles targeting, formation spacing and control groups.
 - [frontier.rs](frontier.rs) defines the 60 × 36 terrain, playable limits, three river crossings and four capturable sites. The camera uses a 15:8 elevation ratio and a default zoom of 0.86. The tactical map covers the full terrain and its frame excludes the top and bottom HUD.
+- [terrain.rs](terrain.rs) defines the seven hills. Keep the terrain meshes and the inverse camera projection aligned when changing hill profiles. [wilds.rs](wilds.rs) controls camp pursuit, loot rolls and the persistent hero inventory.
 - [vision.rs](vision.rs) keeps current sight and explored cells separate. [routing.rs](routing.rs) combines grid A* around fixed footprints with short-range steering around mobile units. Crowded passages can still require intermediate orders.
 - [link.rs](link.rs) transports local spectator events. The skirmish includes one map, one player faction and one scripted opponent.
 

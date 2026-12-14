@@ -8,9 +8,9 @@
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/sound_effect:android_mobile //bindings/mobile/consumer:android_sdk_consumer
+  //examples/sound_effect:android_mobile //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/sound_effect && pwd -P)/android_mobile.apk"
-sdk_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+sdk_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/sound_effect:android_mobile_sound_test --test_arg=--serial=emulator-5570 \
   --test_arg="--apk=$apk" --test_arg="--embedded-apk=$sdk_apk"
@@ -29,7 +29,7 @@ bazel run --config=ios-sim //examples/sound_effect:ios_mobile \
 使用同版本的本地 SDK 生成 Xcode 消费项目，并把独立应用装到同一台模拟器。
 
 ```sh
-python3 bindings/mobile/verification/make_ios_consumer.py --sound-effect \
+python3 tests/mobile/ios/make_ios_consumer.py --sound-effect \
   --out /tmp/xrack-sound-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 

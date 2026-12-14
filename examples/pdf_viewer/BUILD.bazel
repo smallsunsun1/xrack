@@ -4,7 +4,7 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 exports_files(
     ["sample.pdf"],
     visibility = [
-        "//bindings/mobile/consumer:__pkg__",
+        "//tests/mobile:__pkg__",
         "//examples/mobile-document-preview:__pkg__",
         "//examples/mobile-print-pdf:__pkg__",
     ],

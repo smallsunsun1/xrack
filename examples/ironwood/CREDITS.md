@@ -20,6 +20,8 @@
 
 ### Ironwood 新美术
 
+- 七处坡地的高度来自 `terrain.rs`，地表、林下植被、桥头小径和 `scree.glb` 的碎石层按同一组参数生成。`hearth.glb` 是篝火与营旗，`reliquary.glb` 是掉落宝箱，`warden.glb` 是由六个独立部位组成的岩灵，包含待机、跑动和攻击动画。`relics.svg` 包含六件装备和两种药剂的矢量图标。这批素材均为本示例原创，与 KayKit 的 CC0 资源分开登记。
+
 - `crossings.glb` 包含河面、浪纹、河岸、芦苇和三座木桥。`beacon.glb`、`spring.glb`、`outpost.glb` 和 `caravan.glb` 分别是烽台、泉水、前哨和商队。均为本示例原创的程序化几何体，来源与文件哈希见 [SOURCES.json](assets/SOURCES.json)。
 - `ridge.glb` 和 `underbrush.glb` 为程序生成的地形、石块与草丛。`fir.glb` 和 `pine.glb` 为程序生成的三维针叶树。`chassis.svg` 为原创的铜饰框架。
 - `portraits.png`、`commands.png`、`ground.png`、`iron.png` 由内置 OpenAI ImageGen 根据文本生成，未上传其他游戏的美术作参考。详见[原始提示词](ART.md)。这些文件独立登记，不套用 KayKit 的 CC0 声明。

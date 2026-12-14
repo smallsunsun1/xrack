@@ -10,7 +10,7 @@ xr_mobile_application(
     display_name = "XRack Documents",
     ios_bundle_id = "dev.xrack.mobile-documents",
     ios_infoplists = ["Info.plist"],
-    deps = ["//bindings/mobile/consumer:consumer_aot"],
+    deps = ["//examples/mobile-shared:consumer_aot"],
 )
 
 android_library(

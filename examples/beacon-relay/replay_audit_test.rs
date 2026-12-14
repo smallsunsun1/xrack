@@ -364,3 +364,45 @@ fn archive_checks_the_terminal_command_boundary_and_retains_typed_fields() -> Te
     }
     Ok(())
 }
+
+#[test]
+fn rust_round_trips_aot_recordings_into_independent_preview_instances() -> TestResult {
+    use xrack_runtime::{native::audit, world::ArchiveLimits};
+    let mut writer = DriftReplay::new();
+    writer.invoke_record_route();
+    let original = writer.invoke_export_replay();
+    let decoded = audit::decode_archive(original.clone(), ArchiveLimits::STANDARD);
+    assert!(decoded.valid);
+    assert_eq!(decoded.archive.samples.len(), 9);
+    assert_eq!(decoded.archive.tape.ticks, 8);
+    let tokens = audit::encode_archive(decoded.archive, ArchiveLimits::STANDARD);
+    assert_eq!(tokens, original);
+
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("drift-replay.xr"),
+        "examples/beacon-relay/drift-replay.xr",
+        Default::default(),
+    )?;
+    let program = Program::from_module(&preview.module)?;
+    let left = program.create("DriftReplay")?;
+    let right = program.create("DriftReplay")?;
+    let mut player = DriftReplay::new();
+    assert!(player.invoke_import_replay(tokens.clone()));
+    for instance in [&left, &right] {
+        assert_eq!(
+            instance.invoke("import-replay", &[Value::StringList(tokens.clone())])?,
+            Some(true.into())
+        );
+    }
+    for _ in 0..8 {
+        play(&mut player, &left, "step-replay")?;
+    }
+    assert_eq!(player.get_status(), "Replay matched");
+    assert_eq!(right.get("tick")?, Value::Int(0));
+    right.invoke("step-replay", &[])?;
+    assert_eq!(right.get("tick")?, Value::Int(1));
+    assert_eq!(left.get("tick")?, Value::Int(8));
+    assert_eq!(right.take_error(), None);
+    assert_eq!(writer.invoke_export_replay(), original);
+    Ok(())
+}

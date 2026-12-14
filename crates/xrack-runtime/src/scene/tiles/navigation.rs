@@ -1,25 +1,9 @@
-use std::{
-    borrow::Cow,
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-};
+use std::{borrow::Cow, cmp::Reverse, collections::BinaryHeap};
 
 use super::{TileCells, TileGrid};
+use crate::world::grid::Grid;
 use crate::{Length, Point2D, VecModel};
 use xrack_syntax::stage_route::{StageRoute, StageRouteResult};
-
-const SIDE_COST: u128 = 1000;
-const DIAGONAL_COST: u128 = 1414;
-const STEPS: [(isize, isize); 8] = [
-    (0, -1),
-    (-1, 0),
-    (1, 0),
-    (0, 1),
-    (-1, -1),
-    (1, -1),
-    (-1, 1),
-    (1, 1),
-];
 
 /// Convert a point in the map's local coordinates to a present cell index.
 #[doc(hidden)]
@@ -90,7 +74,11 @@ pub fn find_tile_path_with_costs(
             grid.tile(coords)
                 .is_some_and(|tile| !blocking.contains(&tile))
         };
-        shortest_path(&grid, start, goal, diagonal, walkable, &costs, minimum_cost)
+        Grid::new(grid.size()[0], cells.len())
+            .exact_path(start, goal, diagonal, walkable, (&costs, minimum_cost))?
+            .into_iter()
+            .map(|i| i64::try_from(i).ok())
+            .collect::<Option<Vec<_>>>()
     };
     path().unwrap_or_default().into()
 }
@@ -261,18 +249,7 @@ pub(super) fn neighbors<'a>(
     diagonal: bool,
     walkable: &'a impl Fn([usize; 2]) -> bool,
 ) -> impl Iterator<Item = (usize, u128)> + 'a {
-    let columns = grid.size()[0];
-    let [x, y] = [cell % columns, cell / columns];
-    let steps = if diagonal { &STEPS[..] } else { &STEPS[..4] };
-    steps.iter().filter_map(move |&(dx, dy)| {
-        let [nx, ny] = [x.checked_add_signed(dx)?, y.checked_add_signed(dy)?];
-        let next = grid.index([nx, ny])?;
-        let diagonal = dx != 0 && dy != 0;
-        if !walkable([nx, ny]) || diagonal && (!walkable([nx, y]) || !walkable([x, ny])) {
-            return None;
-        }
-        Some((next, if diagonal { DIAGONAL_COST } else { SIDE_COST }))
-    })
+    Grid::new(grid.size()[0], grid.cells.len()).neighbors(cell, diagonal, walkable)
 }
 
 /// Return a next cell per tile for minimum-cost travel to any walkable goal.
@@ -384,66 +361,6 @@ pub fn tile_reach_costs(
         Some(distance)
     };
     range().unwrap_or_default().into()
-}
-
-fn shortest_path(
-    grid: &TileGrid<'_>,
-    start: usize,
-    goal: usize,
-    diagonal: bool,
-    walkable: impl Fn([usize; 2]) -> bool,
-    costs: &[i64],
-    minimum_cost: u128,
-) -> Option<Vec<i64>> {
-    let columns = grid.size()[0];
-    let coords = |cell| [cell % columns, cell / columns];
-    let goal_position = coords(goal);
-    if !walkable(coords(start)) || !walkable(goal_position) {
-        return None;
-    }
-    let estimate = |[x, y]: [usize; 2]| {
-        let dx = x.abs_diff(goal_position[0]) as u128;
-        let dy = y.abs_diff(goal_position[1]) as u128;
-        let paired = if diagonal { dx.min(dy) } else { 0 };
-        ((dx + dy - 2 * paired) * SIDE_COST + paired * DIAGONAL_COST).saturating_mul(minimum_cost)
-    };
-    let h = estimate(coords(start));
-    // Prefer the smaller remaining distance, then the lower cell index on ties.
-    let mut queue = BinaryHeap::from([Reverse((h, h, start))]);
-    let mut visited = HashMap::from([(start, (0_u128, start))]);
-    while let Some(Reverse((score, heuristic, current))) = queue.pop() {
-        let cost = score - heuristic;
-        if visited.get(&current).is_none_or(|&(best, _)| cost != best) {
-            continue;
-        }
-        if current == goal {
-            let mut path = Vec::new();
-            let mut cursor = goal;
-            loop {
-                path.push(i64::try_from(cursor).ok()?);
-                if cursor == start {
-                    break;
-                }
-                cursor = visited.get(&cursor)?.1;
-            }
-            path.reverse();
-            return Some(path);
-        }
-        for (next, step) in neighbors(grid, current, diagonal, &walkable) {
-            let multiplier = costs.get(next).copied().unwrap_or(1) as u128;
-            let next_cost = cost.checked_add(step * multiplier)?;
-            if visited
-                .get(&next)
-                .is_some_and(|&(best, _)| best <= next_cost)
-            {
-                continue;
-            }
-            visited.insert(next, (next_cost, current));
-            let h = estimate(coords(next));
-            queue.push(Reverse((next_cost.checked_add(h)?, h, next)));
-        }
-    }
-    None
 }
 
 #[cfg(test)]

@@ -140,7 +140,18 @@ impl Site {
 
 impl Battle {
     pub fn explore(&mut self, bodies: &[Body]) {
-        self.vision.update(bodies, &self.sites);
+        self.vision.update(bodies, &self.sites, self.wilds.sight());
+        // Ground items are static until this hero retrieves them. A
+        // remembered chest is a valid destination even outside live sight.
+        for d in &mut self.wilds.drops {
+            d.known |= self.vision.sees(d.pos);
+        }
+        for camp in &mut self.wilds.camps {
+            if self.vision.sees(camp.pos) {
+                camp.known = true;
+                camp.seen_cleared = camp.alive == 0;
+            }
+        }
         for i in 0..self.sites.len() {
             let site = &mut self.sites[i];
             if !site.known && self.vision.sees(site.pos) {
@@ -158,7 +169,7 @@ impl Battle {
                     });
                 let contested = bodies
                     .iter()
-                    .any(|b| b.kind.enemy() && b.pos.dist(site.pos) < 3.6);
+                    .any(|b| b.kind.hostile() && b.pos.dist(site.pos) < 3.6);
                 if !present || contested {
                     site.held = 0;
                     continue;
@@ -173,7 +184,7 @@ impl Battle {
                     self.stock += 80;
                 }
                 if site.place == Place::Beacon {
-                    self.vision.update(bodies, &self.sites);
+                    self.vision.update(bodies, &self.sites, self.wilds.sight());
                 }
             }
         }

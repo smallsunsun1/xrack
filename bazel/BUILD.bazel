@@ -67,7 +67,7 @@ cc_library(
     linkstatic = True,
     target_compatible_with = ["@platforms//os:linux"],
     visibility = [
-        "//bindings/cpp:__pkg__",
+        "//bindings/c:__pkg__",
         "//bindings/python:__pkg__",
     ],
 )

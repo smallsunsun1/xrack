@@ -8,9 +8,9 @@ The custom badge reads `System.color-scheme()` through an application global and
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/mobile-appearance:android_app //bindings/mobile/consumer:android_sdk_consumer
+  //examples/mobile-appearance:android_app //tests/mobile:android_sdk_consumer
 apk="$(cd bazel-bin/examples/mobile-appearance && pwd -P)/android_app.apk"
-embedded_apk="$(cd bazel-bin/bindings/mobile/consumer && pwd -P)/android_sdk_consumer.apk"
+embedded_apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
 bazel run //bazel:adb -- install -r "$apk"
 bazel run //bazel:adb -- shell am start -W \
   -n dev.xrack.mobile_appearance/dev.xrack.platform.XRackActivity
