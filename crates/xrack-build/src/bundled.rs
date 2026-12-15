@@ -4,15 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
-    all(
-        target_os = "windows",
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        target_env = "msvc"
-    ),
-))]
-use host::COMPILER_TAIL;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use xrackc_bin_aarch64_apple_darwin as host;
 #[cfg(all(target_os = "windows", target_arch = "aarch64", target_env = "msvc"))]
@@ -23,15 +14,6 @@ use xrackc_bin_aarch64_unknown_linux_gnu as host;
 use xrackc_bin_x86_64_pc_windows_msvc as host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 use xrackc_bin_x86_64_unknown_linux_gnu as host;
-#[cfg(not(any(
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
-    all(
-        target_os = "windows",
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        target_env = "msvc"
-    ),
-)))]
-const COMPILER_TAIL: &[u8] = &[];
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
     all(
@@ -47,6 +29,7 @@ const COMPILER_TAIL: &[u8] = &[];
 )))]
 mod host {
     pub const COMPILER: &[u8] = &[];
+    pub const COMPILER_TAIL: &[u8] = &[];
     pub const UI_MODULES: &[(&str, &[u8])] = &[];
 }
 
@@ -81,7 +64,7 @@ pub fn materialize(out: &Path) -> io::Result<PathBuf> {
     let temporary = bin.join("xrackc-extract.tmp");
     {
         let mut file = fs::File::create(&temporary)?;
-        let compressed = host::COMPILER.chain(COMPILER_TAIL);
+        let compressed = host::COMPILER.chain(host::COMPILER_TAIL);
         if host::COMPILER.starts_with(b"\xfd7zXZ\0") {
             io::copy(&mut lzma_rust2::XzReader::new(compressed, false), &mut file)?;
         } else {

@@ -68,7 +68,7 @@ This release focuses on rendering complex interfaces. XRack reuses more layout a
 
 When staging a compiler package for macOS or Linux ARM64, use the ARM64 filter in XZ Utils 5.4 or later. Cargo extracts the original executable from the archive.
 
-The Linux x64 and Windows x64 and ARM64 compiler crates depend on a matching tail crate. Installation reads both compressed parts in order to extract the complete compiler. The Windows main package budget includes the existing MLIR tail. CI checks the size of each final `.crate`.
+Each of the five compiler crates depends on a matching, version-pinned `-tail` crate. The build helper reads both parts as a single compressed stream. The primary package also carries the UI modules and license notices. The Windows main package budget includes the existing MLIR tail. CI checks the size of each final `.crate`.
 
 ### Check a candidate before tagging
 

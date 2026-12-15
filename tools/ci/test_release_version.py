@@ -14,6 +14,24 @@ release = importlib.import_module("version")
 
 
 class ReleaseVersionTest(unittest.TestCase):
+    def test_compiler_payloads_have_matching_tail_crates(self) -> None:
+        import compiler_bundles as bundles
+        import tomllib
+
+        hosts = bundles.hosts()
+        self.assertEqual(len(hosts), 5)
+        for host in hosts:
+            with self.subTest(host=host):
+                tail = bundles.compiler_tail_package(ROOT, host)
+                self.assertIsNotNone(tail)
+                name = bundles.compiler_tail_crate_name(host)
+                main = ROOT / "bundles/compiler" / host / "Cargo.toml"
+                dependency = tomllib.loads(main.read_text(encoding="utf-8"))["dependencies"][name]
+                self.assertEqual((main.parent / dependency["path"]).resolve(), tail)
+                self.assertEqual(dependency["version"], f"={release.workspace_version(ROOT)}")
+                manifest = tomllib.loads((tail / "Cargo.toml").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["package"]["name"], name)
+
     def test_version_sync_and_stale_inputs(self) -> None:
         current = release.workspace_version(ROOT)
         self.assertEqual(release.updates(ROOT, current), {})

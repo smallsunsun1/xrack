@@ -1,5 +1,5 @@
 {
-  "checksum": "7bf2be973d8b95fa951d56810a5e64bb5d3de20cb3edd071c97c5b10c5e69443",
+  "checksum": "1d46fa7cfa35308fb7c4e561fa5176ae4da6307c642822e6d104d7c3f43077ff",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -32738,6 +32738,29 @@
       ],
       "version": "0.14.0"
     },
+    "xrackc-bin-aarch64-apple-darwin-tail 0.14.0": {
+      "common_attrs": {
+        "edition": "2024"
+      },
+      "library_target_name": "xrackc_bin_aarch64_apple_darwin_tail",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrackc-bin-aarch64-apple-darwin-tail",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrackc_bin_aarch64_apple_darwin_tail",
+            "crate_root": "../stub.rs"
+          }
+        }
+      ],
+      "version": "0.14.0"
+    },
     "xrackc-bin-aarch64-pc-windows-msvc 0.14.0": {
       "common_attrs": {
         "edition": "2024"
@@ -32801,6 +32824,29 @@
         {
           "Library": {
             "crate_name": "xrackc_bin_aarch64_unknown_linux_gnu",
+            "crate_root": "../stub.rs"
+          }
+        }
+      ],
+      "version": "0.14.0"
+    },
+    "xrackc-bin-aarch64-unknown-linux-gnu-tail 0.14.0": {
+      "common_attrs": {
+        "edition": "2024"
+      },
+      "library_target_name": "xrackc_bin_aarch64_unknown_linux_gnu_tail",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrackc-bin-aarch64-unknown-linux-gnu-tail",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrackc_bin_aarch64_unknown_linux_gnu_tail",
             "crate_root": "../stub.rs"
           }
         }
@@ -34451,9 +34497,11 @@
     "xrack-syntax 0.14.0": "crates/xrack-syntax",
     "xrack-testing 0.14.0": "crates/xrack-testing",
     "xrackc-bin-aarch64-apple-darwin 0.14.0": "bundles/compiler/aarch64-apple-darwin",
+    "xrackc-bin-aarch64-apple-darwin-tail 0.14.0": "bundles/compiler-tail/aarch64-apple-darwin",
     "xrackc-bin-aarch64-pc-windows-msvc 0.14.0": "bundles/compiler/aarch64-pc-windows-msvc",
     "xrackc-bin-aarch64-pc-windows-msvc-tail 0.14.0": "bundles/compiler-tail/aarch64-pc-windows-msvc",
     "xrackc-bin-aarch64-unknown-linux-gnu 0.14.0": "bundles/compiler/aarch64-unknown-linux-gnu",
+    "xrackc-bin-aarch64-unknown-linux-gnu-tail 0.14.0": "bundles/compiler-tail/aarch64-unknown-linux-gnu",
     "xrackc-bin-x86_64-pc-windows-msvc 0.14.0": "bundles/compiler/x86_64-pc-windows-msvc",
     "xrackc-bin-x86_64-pc-windows-msvc-tail 0.14.0": "bundles/compiler-tail/x86_64-pc-windows-msvc",
     "xrackc-bin-x86_64-unknown-linux-gnu 0.14.0": "bundles/compiler/x86_64-unknown-linux-gnu",

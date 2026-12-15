@@ -10,3 +10,6 @@ publish = false
 
 [lib]
 path = "../stub.rs"
+
+[dependencies]
+xrackc-bin-aarch64-apple-darwin-tail = { path = "../../compiler-tail/aarch64-apple-darwin", version = "=0.14.0" }

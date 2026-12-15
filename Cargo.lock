@@ -6659,6 +6659,13 @@ dependencies = [
 [[package]]
 name = "xrackc-bin-aarch64-apple-darwin"
 version = "0.14.0"
+dependencies = [
+ "xrackc-bin-aarch64-apple-darwin-tail",
+]
+
+[[package]]
+name = "xrackc-bin-aarch64-apple-darwin-tail"
+version = "0.14.0"
 
 [[package]]
 name = "xrackc-bin-aarch64-pc-windows-msvc"
@@ -6673,6 +6680,13 @@ version = "0.14.0"
 
 [[package]]
 name = "xrackc-bin-aarch64-unknown-linux-gnu"
+version = "0.14.0"
+dependencies = [
+ "xrackc-bin-aarch64-unknown-linux-gnu-tail",
+]
+
+[[package]]
+name = "xrackc-bin-aarch64-unknown-linux-gnu-tail"
 version = "0.14.0"
 
 [[package]]
