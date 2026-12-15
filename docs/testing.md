@@ -175,7 +175,7 @@ Run `bazel test //tests:ui_scenario_test //tests:mlir_pass_test //examples/rust-
 
 ## Headless planner benchmark
 
-Run `bazel test //examples/beacon-relay:planner_parity_test` for a deterministic check of all eleven workloads. The test runs both backends, verifies their results on every round and compares the steady-state checksums with fixed expectations. It belongs to `//tests:ci_games`. Timing differences do not cause this test to fail.
+Run `bazel test //examples/beacon-relay:planner_parity_test` for a deterministic check of all eleven workloads. The test compares both backends on every round and checks steady-state results against independent expectations. For pie sectors, it verifies the arc commands and coordinates of all ten slices before deriving a local character count. The last decimal digit of a trigonometric result can differ across platforms. It belongs to `//tests:ci_games`. Timing differences do not cause this test to fail.
 
 Run `bazel run -c opt //examples/beacon-relay:planner_benchmark` on an idle machine. The [workloads](../examples/beacon-relay/planner-benchmark.xr) run through both AOT and the MLIR interpreter. The runner verifies checksums and prints CSV with microseconds per update, using one warm-up batch and the median of nine subsequent batches with alternating backend order.
 

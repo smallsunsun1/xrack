@@ -250,21 +250,34 @@ def smoke(archive: Path, target: str, window: bool) -> None:
             check=True,
         )
         generated = build / "xrack/canvas_consumer/canvas_probe.mlir"
-        before = generated.stat().st_mtime_ns
-        with (relocated / "share/xrack/ui/canvas.xr").open(
-            "a", encoding="utf-8"
-        ) as canvas:
-            canvas.write("\n// Rebuild check for the installed SDK's Canvas import.\n")
+        # xrackc preserves unchanged outputs. A comment can leave the MLIR
+        # identical, even when MSBuild ran the custom command successfully.
+        # Mutate only the temporary installed module, never the entry point.
+        marker = "XRackCanvasDependencyProbe"
+        canvas = relocated / "share/xrack/ui/canvas.xr"
+        updated, count = re.subn(
+            r"(export\s+component\s+Canvas\s+inherits\s+\w+\s*\{)",
+            lambda match: f'{match[0]}\n    accessible-name: "{marker}";',
+            canvas.read_text(encoding="utf-8"),
+        )
+        if count != 1 or marker in generated.read_text(encoding="utf-8"):
+            raise RuntimeError("Expected one unmodified Canvas component in the SDK")
+        canvas.write_text(updated, encoding="utf-8")
         subprocess.run(
             (*build_command, "--target", "canvas_consumer"),
             cwd=location,
             env=env,
             check=True,
         )
-        if generated.stat().st_mtime_ns <= before:
-            raise RuntimeError(
-                "CMake did not rebuild the UI after changing the imported Canvas module"
-            )
+        if marker not in generated.read_text(encoding="utf-8"):
+            raise RuntimeError("CMake did not propagate the changed Canvas import into MLIR")
+        subprocess.run(
+            ("ctest", "--test-dir", build, "-C", "Release", "-R", "^xrack_sdk_canvas$",
+             "--no-tests=error", "--output-on-failure"),
+            cwd=location,
+            env=env,
+            check=True,
+        )
         if window:
             subprocess.run(
                 (*build_command, "--target", "check_sdk_window"),

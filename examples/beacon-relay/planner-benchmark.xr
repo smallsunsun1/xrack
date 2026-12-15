@@ -67,6 +67,9 @@ export component PlannersProbe inherits Window {
         circuit.configure(nodes) == CircuitBuild::Applied && tree.configure() && fog.reset() && grid.reset()
             && pool.reserve(8) && world.start("room")
     }
+    public pure function sector-at(index: int) -> string {
+        pie.sector((index % 10) / 10.0, (index % 10 + 1) / 10.0)
+    }
     public function sample(count: int, task: int) -> int {
         let mut checksum = 0;
         for i in count {
@@ -100,7 +103,7 @@ export component PlannersProbe inherits Window {
                 let commands = canvas.copy-drawing(root.drawing);
                 checksum += Model.count(commands);
             } else {
-                checksum += Strings.character-count(pie.sector((i % 10) / 10.0, (i % 10 + 1) / 10.0));
+                checksum += Strings.character-count(root.sector-at(i));
             }
         }
         checksum
