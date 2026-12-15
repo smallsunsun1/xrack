@@ -409,7 +409,12 @@ fn verified_hexadecimal_literals_are_decoded_in_both_backends() {
         let rust = xrack_compiler::codegen::generate(module)
             .unwrap()
             .to_string();
-        assert!(rust.contains("0.0009765625f64"), "{rust}");
+        let bits = (1.0_f64 / 1024.0).to_bits();
+        assert!(
+            rust.replace(' ', "")
+                .contains(&format!("f64::from_bits({bits}u64)")),
+            "{rust}"
+        );
     };
     check(&raw);
     check(&raw.optimize().unwrap());

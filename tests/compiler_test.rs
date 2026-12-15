@@ -14,6 +14,10 @@ fn aot_emits_exact_math_constants_without_rounding_nearby_literals() {
             out property <float> turn: Math.tau;
             out property <float> rate: Math.e;
             out property <float> near: 3.141592653589794;
+            out property <float> quarter: Math.pi / 2.0;
+            out property <float> offset: 3.14;
+            out property <float> diagonal: 0.7071067811865476;
+            out property <float> adjacent: 0.7071067811865475;
             out property <vector3d> angles: Vector3D.new(-Math.pi, 0, Math.tau);
         }
     "#;
@@ -22,13 +26,19 @@ fn aot_emits_exact_math_constants_without_rounding_nearby_literals() {
         .rust
         .to_string()
         .replace(' ', "");
-    for name in ["PI", "TAU", "E"] {
+    for name in ["PI", "TAU", "E", "FRAC_PI_2", "FRAC_1_SQRT_2"] {
         assert!(
             rust.contains(&format!("::core::f64::consts::{name}")),
             "{name}"
         );
     }
-    assert!(rust.contains("3.141592653589794f64"));
+    for decimal in ["3.141592653589794", "3.14", "0.7071067811865475"] {
+        let bits = decimal.parse::<f64>().unwrap().to_bits();
+        assert!(
+            rust.contains(&format!("f64::from_bits({bits}u64)")),
+            "{decimal}"
+        );
+    }
     assert!(!rust.contains("3.141592653589793f64"));
 }
 

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use spatial_repeat_ui::SpatialRepeatProbe;
 use xrack_interpreter::{Instance, Program};
 use xrack_layout::{Size, pick_spatial_item};

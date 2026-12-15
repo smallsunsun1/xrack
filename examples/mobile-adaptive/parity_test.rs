@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use reports_ui::FieldReports;
 use xrack_interpreter::load_mlir_file;
 use xrack_runtime::{Component, Value};

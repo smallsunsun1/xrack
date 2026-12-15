@@ -216,6 +216,15 @@ fn float_literal(value: f64) -> TokenStream {
         std::f64::consts::PI => quote!(::core::f64::consts::PI),
         std::f64::consts::TAU => quote!(::core::f64::consts::TAU),
         std::f64::consts::E => quote!(::core::f64::consts::E),
+        std::f64::consts::FRAC_PI_2 => quote!(::core::f64::consts::FRAC_PI_2),
+        std::f64::consts::FRAC_1_SQRT_2 => quote!(::core::f64::consts::FRAC_1_SQRT_2),
+        // A decimal like 3.14 may be an authored coordinate rather than pi.
+        // Preserve folded values (including adjacent trigonometric results)
+        // exactly without producing an approximate Rust math constant.
+        _ if value.fract() != 0.0 => {
+            let bits = value.to_bits();
+            return quote!(::core::primitive::f64::from_bits(#bits));
+        }
         _ => {
             let number = Literal::f64_suffixed(value);
             return quote!(#number);

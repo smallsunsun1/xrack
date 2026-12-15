@@ -208,7 +208,7 @@ jobs:
         run: bazel test --lockfile_mode=update //tests:ci_games
       - name: Install software Vulkan for pixel regression tests
         if: matrix.os == 'ubuntu-24.04'
-        run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
+        run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
       - name: Compare offscreen Canvas and rich-text pixels
         if: matrix.os == 'ubuntu-24.04'
         run: >-
@@ -377,7 +377,7 @@ jobs:
           disk-cache: true
           cache-save: false
       - name: Install desktop libraries and software Vulkan
-        run: bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+        run: bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
       - name: Run scheduled suites
         env:
           SUITES: ${{ matrix.suite }}

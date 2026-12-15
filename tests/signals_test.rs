@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::{cell::RefCell, rc::Rc};
 use xrack_interpreter::{Program, ReloadableInstance};
 use xrack_runtime::Value;

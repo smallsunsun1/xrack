@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod orders;
 
 use quick_actions_ui::AppLinksConsumer;

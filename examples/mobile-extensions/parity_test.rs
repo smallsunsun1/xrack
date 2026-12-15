@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use orders_ui::{MotionCards, MotionDrag, MotionList, OrderWorkspace};
 use std::time::{Duration, Instant};
 use xrack_interpreter::{HostValue, load_mlir_file};

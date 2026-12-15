@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod storage;
 
 use notebook_ui::Notebook;

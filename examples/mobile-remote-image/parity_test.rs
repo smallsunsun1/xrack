@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use remote_image_ui::ImageViewer;
 use runfiles::Runfiles;
 use std::{rc::Rc, time::Duration};
