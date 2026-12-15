@@ -37,17 +37,24 @@ impl WorldFrame {
         self.result = GameSpawnHandle::INVALID;
         self.events = WorldEvents::default();
         let kind = cmd.op;
-        // Stage every edit against a detached copy. No observer or row model
-        // is touched until validation and the physics reconciliation succeed.
-        let mut next = self.clone();
-        match next.transition(config, sim, self, cmd) {
+        // Attribute-only commands have one fallible step: resolving a live
+        // item. They do not alter the hierarchy, the simulation or row IDs.
+        // Validate before writing so the old value survives a failed command.
+        let result = if matches!(kind, SetValue | SetData) {
+            self.edit_attribute(cmd)
+        } else {
+            // All other edits may need the old frame during reconciliation.
+            let mut next = self.clone();
+            next.transition(config, sim, self, cmd)
+                .map(|()| *self = next)
+        };
+        match result {
             Ok(()) => {
                 if kind != Advance {
-                    next.revision = self.revision.checked_add(1).unwrap_or(1);
+                    self.revision = self.revision.checked_add(1).unwrap_or(1);
                 }
-                next.ok = true;
-                next.status = Ready;
-                *self = next;
+                self.ok = true;
+                self.status = Ready;
             }
             Err(status) => {
                 if kind == Finish {
@@ -57,6 +64,20 @@ impl WorldFrame {
                 self.status = status;
             }
         }
+    }
+
+    fn edit_attribute(&mut self, cmd: WorldRequest) -> Checked<()> {
+        if self.snapshot.room.is_empty() {
+            return Err(InvalidRoom);
+        }
+        let i = self.index(cmd.handle).ok_or(InvalidPlacement)?;
+        let item = &mut self.snapshot.items[i];
+        if cmd.op == SetValue {
+            item.value = cmd.value;
+        } else {
+            item.data = cmd.data;
+        }
+        Ok(())
     }
 
     fn transition(
@@ -170,14 +191,6 @@ impl WorldFrame {
                 }
                 mount = true;
             }
-            SetValue => {
-                self.snapshot.items[active()?].value = cmd.value;
-                return Ok(());
-            }
-            SetData => {
-                self.snapshot.items[active()?].data = cmd.data;
-                return Ok(());
-            }
             Move => self.snapshot.items[active()?].pose = cmd.pose,
             Transform => {
                 let i = self.snapshot.items[active()?].anchor as usize;
@@ -235,7 +248,7 @@ impl WorldFrame {
                 }
                 self.pending.clear();
             }
-            CanReparent | Relative => return Err(InvalidPlacement),
+            SetValue | SetData | CanReparent | Relative => return Err(InvalidPlacement),
         }
         self.resolve(c).map_err(|e| {
             if cmd.op == Restore {

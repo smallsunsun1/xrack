@@ -265,6 +265,36 @@ assert!(frame.state.velocity.y.0 < 0.);
 
 AOT calls registered `Native` functions with typed arguments. The generator derives conversion code for the record names used at each import site. The interpreter checks dynamic values against the same schema and calls the same Rust functions. Model inputs that require snapshots still copy their rows. Large tile maps passed as `IntRows` keep their model handle.
 
+#### Headless planning and event delivery
+
+The public types in `xrack::world` work with the following Rust modules. Each component instance owns its own solver, history or timer state. Create a separate instance for each independent simulation in Rust.
+
+| Module | How to use it |
+| --- | --- |
+| [crowd](../crates/xrack-runtime/src/native/crowd.rs) | Call `CrowdSolver::plan` with a world-clearance predicate. Earlier actors reserve their chosen velocities first. |
+| [behavior](../crates/xrack-runtime/src/native/behavior.rs) | Evaluate a nested `Behavior<A>` with `tick`. A flat XR definition uses the same short-circuit traversal and asks for one leaf at a time. |
+| [circuit](../crates/xrack-runtime/src/native/circuit.rs) | Build the graph with `Circuit::build` and call `advance` with one input batch per tick. The result lists changed row indices and signals in dependency order. |
+| [grid](../crates/xrack-runtime/src/native/grid.rs) | Maintain discovery in `Exploration` and validate building footprints and protected routes with `BuildGrid`. |
+| [contacts](../crates/xrack-runtime/src/native/contacts.rs) | Track stage visits, sensor dwell timers and peak impulses. Publish a batch before invoking application callbacks. |
+| [clips](../crates/xrack-runtime/src/native/clips.rs) | Build a schedule after editing clips and sample it by time. The result identifies the current segment and local times for the crossfade. |
+
+```rust
+use xrack::native::circuit::Circuit;
+use xrack::world::{CircuitNode, CircuitRule, CircuitSignal};
+
+let Ok(mut circuit) = Circuit::build(vec![
+    CircuitNode { id: "lamp".into(), rule: CircuitRule::Hold(2), inputs: vec!["switch".into()] },
+    CircuitNode { id: "switch".into(), rule: CircuitRule::Input, inputs: vec![] },
+]) else { return };
+let inputs = [CircuitSignal { id: "switch".into(), active: true }];
+circuit.advance(&inputs);
+assert!(!circuit.active("lamp"));
+circuit.advance(&inputs);
+assert!(circuit.active("lamp"));
+```
+
+AOT code also calls [the typed world entry points](../crates/xrack-runtime/src/world/calls.rs) for spawn operations, body and sensor synchronization, world edits and queries. The same entry points guard handle validity and notification order for the interpreter. Save payload adapters use the validated field layout so an import alias preserves the archive format. Model snapshots and conversions to owned Rust lists can still copy rows.
+
 For replay, own a `replay::GameReplay`, `replay::GameCommandReplay` or `audit::GameReplayAudit` per independent session. Send an operation with `apply` and read the returned status. Supply consistent rate, context and capacity fields on each request. Ordinary frame updates return only the current sample or batch. Request a snapshot when saving. An invalid load leaves the previous recording and cursor in place.
 
 For plain Rust undo and redo, `xrack::native::history::History<T>` accepts the application's own snapshot type. A failed apply leaves the cursor unchanged. A new edit after undo removes the old redo branch.

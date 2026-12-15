@@ -93,6 +93,10 @@ export component AnimationTimeline inherits Rectangle {
 
 struct CurveSample { index: int, value: float, valid: bool }
 
+struct TrackKeys {
+    keys: [CurveKey],
+}
+
 export component FloatTrack inherits Object {
     in property <[CurveKey]> keys;
     in property <float> time;
@@ -110,15 +114,7 @@ export component FloatTrack inherits Object {
 
     // Return -1 for an invalid table. Clip libraries use the same checks as live tracks.
     public pure function duration-of(keys: [CurveKey]) -> float {
-        let mut last = -1.0;
-        for key in keys {
-            if !Math.is-finite(key.time) || key.time < 0 || key.time <= last
-                || !Math.is-finite(key.value) || !Math.is-finite(key.incoming) || !Math.is-finite(key.outgoing) {
-                return -1.0;
-            }
-            last = key.time;
-        }
-        last
+        Native.track-duration(TrackKeys { keys: keys })
     }
 
     private pure function key(index: int) -> CurveKey {

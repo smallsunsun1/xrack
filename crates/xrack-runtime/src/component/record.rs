@@ -72,6 +72,89 @@ impl FieldName {
     }
 }
 
+/// A record's fields are evaluated in declaration order but stored in lexical
+/// order. Compute the permutation once, never by reordering the expressions.
+/// The nominal name belongs to the call site and can differ across imports.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct RecordLayout {
+    names: Rc<Vec<FieldName>>,
+    slots: Box<[usize]>,
+    swaps: Box<[(usize, usize)]>,
+}
+
+impl RecordLayout {
+    pub fn new(fields: impl IntoIterator<Item = String>) -> Option<Self> {
+        let mut entries: Vec<_> = fields.into_iter().enumerate().collect();
+        entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        if entries.windows(2).any(|w| w[0].1 == w[1].1) {
+            return None;
+        }
+        let mut slots = vec![0; entries.len()];
+        let names = entries
+            .into_iter()
+            .enumerate()
+            .map(|(slot, (i, key))| {
+                slots[i] = slot;
+                FieldName::new(key)
+            })
+            .collect();
+        let mut order = slots.clone();
+        let mut swaps = Vec::new();
+        for i in 0..order.len() {
+            while order[i] != i {
+                let j = order[i];
+                order.swap(i, j);
+                swaps.push((i, j));
+            }
+        }
+        Some(Self {
+            names: Rc::new(names),
+            slots: slots.into_boxed_slice(),
+            swaps: swaps.into_boxed_slice(),
+        })
+    }
+
+    pub fn build(&self, name: Rc<str>, mut values: Vec<Value>) -> Option<RecordValue> {
+        if values.len() != self.names.len() {
+            return None;
+        }
+        for &(i, j) in &self.swaps {
+            values.swap(i, j);
+        }
+        Some(RecordValue {
+            name,
+            fields: Rc::new(RecordFields {
+                names: self.names.clone(),
+                values,
+            }),
+        })
+    }
+
+    pub(crate) fn columns<'a>(
+        &'a self,
+        row: &'a RecordValue,
+    ) -> impl Iterator<Item = Option<&'a Value>> {
+        let exact = Rc::ptr_eq(&self.names, &row.fields.names);
+        self.slots.iter().map(move |&slot| {
+            let expected = &self.names[slot];
+            if exact
+                || row
+                    .fields
+                    .names
+                    .get(slot)
+                    .is_some_and(|f| f.text == expected.text)
+            {
+                row.fields.values.get(slot)
+            } else {
+                // Host rows can have a different layout. Never interpret an
+                // unchecked position as if it belonged to a known schema.
+                row.field(&expected.text)
+            }
+        })
+    }
+}
+
 // Zero-pad the first eight bytes in lexical order. Resolve equal prefixes
 // using the full name, including names with shared prefixes or zero bytes.
 #[inline]
@@ -206,6 +289,10 @@ impl Value {
 }
 
 impl RecordValue {
+    pub(crate) fn shared_name(&self) -> &Rc<str> {
+        &self.name
+    }
+
     pub fn new(name: impl Into<Rc<str>>, fields: BTreeMap<String, Value>) -> Self {
         let (names, values) = fields
             .into_iter()
@@ -629,6 +716,33 @@ impl fmt::Debug for RecordList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_layout_keeps_declaration_order_aliases_and_checks_untrusted_columns() {
+        let keys = ["zz", "prefix__tail", "a", "prefix__head", "beta"];
+        let layout = RecordLayout::new(keys.map(str::to_owned)).unwrap();
+        let row = layout
+            .build(Rc::from("Alias"), (0..5).map(Value::Int).collect())
+            .unwrap();
+        assert_eq!(row.name(), "Alias");
+        let ordered: Vec<_> = row.fields().map(|(k, _)| k).collect();
+        assert_eq!(ordered, ["a", "beta", "prefix__head", "prefix__tail", "zz"]);
+        for (i, value) in layout.columns(&row).enumerate() {
+            assert_eq!(value, Some(&Value::Int(i as i64)));
+        }
+        let with_extra = row
+            .clone()
+            .with_overrides(vec![("alpha", Value::Bool(true))]);
+        assert!(layout.columns(&with_extra).eq(layout.columns(&row)));
+        let malformed = RecordValue::new("Alias", [("alien".into(), Value::Int(12))].into());
+        assert!(layout.columns(&malformed).all(|v| v.is_none()));
+        assert!(
+            layout
+                .build(Rc::from("Short"), vec![Value::Int(0)])
+                .is_none()
+        );
+        assert!(RecordLayout::new(["x".into(), "x".into()]).is_none());
+    }
 
     #[test]
     fn indexed_columns_follow_the_field_names_even_when_a_record_shape_changes() {

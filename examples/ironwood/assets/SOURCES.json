@@ -360,8 +360,8 @@
       "sha256": "02561c5c417c83b4de012e7517afe8138e1e94a56f8c8125fb4248105eb01939"
     },
     "relics.svg": {
-      "origin": "Original vector inventory atlas for six passive relics and four consumables.",
-      "sha256": "01b5b45ffae3850da31c2a22167b5911e029db436bc23fdb51ce6ab0ae5f711f"
+      "origin": "Original vector inventory atlas for six passive relics, four consumables and two reusable active items.",
+      "sha256": "249ec458bb5c634bc3cd82f9c9185d5cc01583d73095289e689ea164fa73a372"
     },
     "clash.wav": {
       "origin": "Original Ironwood synthesized clash cue, additive partials and seeded noise. Mono PCM, 32 kHz. No third-party samples.",

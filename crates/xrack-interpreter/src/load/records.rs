@@ -23,8 +23,10 @@ impl<'m> Loader<'m> {
         }
         Ok(Expression::Record {
             name: name.into(),
-            fields: names.into_iter().zip(values).collect(),
-            base: None,
+            layout: xrack_runtime::RecordLayout::new(names)
+                .ok_or_else(|| invalid(op, "duplicate record field"))?
+                .into(),
+            values,
         })
     }
     pub(super) fn decode_update_record(
@@ -33,18 +35,17 @@ impl<'m> Loader<'m> {
         parameters: &[Parameter],
         ty: Type,
     ) -> Result<Expression> {
-        let Type::Record(name) = ty else {
+        let Type::Record(_) = ty else {
             return Err(invalid(op, "expected record result"));
         };
         let update = RecordUpdateRef::from_operation(op).map_err(|error| invalid(op, error))?;
-        Ok(Expression::Record {
-            name: name.into(),
+        Ok(Expression::RecordUpdate {
             fields: update
                 .fields
                 .into_iter()
                 .map(|(name, value)| Ok((name.to_owned(), self.expression(value, parameters)?)))
                 .collect::<Result<_>>()?,
-            base: Some(self.expression(update.base, parameters)?),
+            base: self.expression(update.base, parameters)?,
         })
     }
     pub(super) fn decode_builtin_field(

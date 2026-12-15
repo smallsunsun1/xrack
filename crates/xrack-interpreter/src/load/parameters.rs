@@ -120,6 +120,16 @@ impl<'m> Loader<'m> {
         if names.len() != op.operand_count() {
             return Err(invalid(op, "enum field count mismatch"));
         }
+        // A unit variant is a fully immutable value. Construct it once at load
+        // time, just like other literals, including the common world/pool ops.
+        if names.is_empty() {
+            return Ok(Expression::Literal(Value::Record(
+                xrack_runtime::RecordValue::new(
+                    Rc::<str>::from(name),
+                    [(xrack_syntax::ast::ENUM_TAG_FIELD.into(), Value::Int(tag))].into(),
+                ),
+            )));
+        }
         let mut fields = vec![(
             xrack_syntax::ast::ENUM_TAG_FIELD.into(),
             Rc::new(Expression::Literal(Value::Int(tag))),
@@ -127,10 +137,13 @@ impl<'m> Loader<'m> {
         for (index, field) in names.into_iter().enumerate() {
             fields.push((field.into(), argument(self, index)?));
         }
+        let (keys, values): (Vec<String>, Vec<_>) = fields.into_iter().unzip();
         Ok(Expression::Record {
             name: name.into(),
-            fields,
-            base: None,
+            layout: xrack_runtime::RecordLayout::new(keys)
+                .ok_or_else(|| invalid(op, "duplicate enum field"))?
+                .into(),
+            values,
         })
     }
     pub(super) fn decode_enum_match(

@@ -669,30 +669,18 @@ pub fn generate_with_asset_pack(
     Ok(buffers.finish(pack_name, rust))
 }
 
-// Reuse the live ABI only for records crossing a world intrinsic. Other
-// application records may contain resources with no host representation.
 fn world_operands(
     op: OperationRef<'_>,
-    needed: &mut BTreeSet<String>,
     typed: &mut BTreeSet<(String, String)>,
 ) -> Result<(), String> {
     if op.kind() == OperationKind::GeometryFunction
         && let Some(kind) = op.attribute("value").and_then(GeometryFunction::parse)
+        && let Some((layouts, _)) = kind.world_layouts()
     {
-        if let GeometryFunction::Native(call) = kind {
-            native::collect(op, call, typed)?;
-        } else if kind.world_layouts().is_some() {
-            for i in 0..op.operand_count() {
-                if let Some(v) = op.operand(i)
-                    && let Type::Record(name) = v.xr_type()?
-                {
-                    needed.insert(name.into());
-                }
-            }
-        }
+        native::collect(op, layouts, typed)?;
     }
     for child in op.children() {
-        world_operands(child, needed, typed)?;
+        world_operands(child, typed)?;
     }
     Ok(())
 }
@@ -987,10 +975,9 @@ fn generate_with_resources(
         out.extend(scene_plan::path_declaration(&name, commands, path));
         path_names.insert(commands.as_str(), name);
     }
-    let mut world_records = BTreeSet::new();
     let mut typed = BTreeSet::new();
     for op in module.operations() {
-        world_operands(op, &mut world_records, &mut typed)?;
+        world_operands(op, &mut typed)?;
     }
     let mut records = BTreeMap::new();
     let mut enum_types = BTreeMap::new();
@@ -1010,35 +997,6 @@ fn generate_with_resources(
         records.insert(name, fields);
     }
     native::adapters(&mut out, typed, &records, &enum_types)?;
-    if !world_records.is_empty() {
-        let mut pending: Vec<_> = world_records.iter().cloned().collect();
-        let mut mappings = TokenStream::new();
-        while let Some(parent) = pending.pop() {
-            for field in records.get(parent.as_str()).ok_or("missing world schema")? {
-                if let Type::Record(name) | Type::RecordList(name) = &field.ty {
-                    let key = &field.name;
-                    mappings.extend(quote!((#parent,#key)=>::core::option::Option::Some(::std::string::String::from(#name)),));
-                    if world_records.insert(name.to_string()) {
-                        pending.push(name.to_string());
-                    }
-                }
-            }
-        }
-        for op in module
-            .operations()
-            .filter(|op| op.kind() == OperationKind::RecordDecl)
-        {
-            let record = RecordDeclRef::from_operation(op)?;
-            if world_records.contains(record.name) {
-                out.extend(live::record_codec(&record)?);
-            }
-        }
-        out.extend(quote!{
-            fn __xr_world_type(parent:&str,field:&str)->::core::option::Option<::std::string::String>{
-                match (parent,field){#mappings _=>::core::option::Option::None}
-            }
-        });
-    }
     let AliasGraphs {
         properties: alias_graphs,
         callbacks: callback_graphs,

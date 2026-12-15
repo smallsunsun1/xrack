@@ -63,10 +63,10 @@ pub(super) fn call(
 type Pair = (String, String);
 pub(super) fn collect(
     op: OperationRef<'_>,
-    call: NativeOp,
+    layouts: &[&str],
     needed: &mut BTreeSet<Pair>,
 ) -> Result<(), String> {
-    for (i, layout) in call.signature().layouts.iter().enumerate() {
+    for (i, layout) in layouts.iter().enumerate() {
         if !layout.is_empty()
             && let Type::Record(actual) =
                 op.operand(i).ok_or("missing Native argument")?.xr_type()?
@@ -114,6 +114,7 @@ pub(super) fn adapters(
     let mut pending: Vec<_> = roots.into_iter().collect();
     let mut emitted = BTreeSet::new();
     while let Some((actual, layout)) = pending.pop() {
+        let layout = resolve_layout(&layout, &actual, records)?.to_owned();
         if !emitted.insert((actual.clone(), layout.clone())) {
             continue;
         }
@@ -181,4 +182,92 @@ pub(super) fn adapters(
         });
     }
     Ok(())
+}
+
+// SavePayload is a structural union. Select by the checked fields, since
+// clients may rename the record on import.
+fn resolve_layout<'a>(
+    name: &'a str,
+    actual: &str,
+    records: &BTreeMap<&str, Vec<Parameter>>,
+) -> Result<&'a str, String> {
+    if name != "SavePayload" {
+        return Ok(name);
+    }
+    let fields = records.get(actual).ok_or("unknown save payload schema")?;
+    if fields.iter().any(|f| f.name == "stacks") {
+        Ok("InventorySavePayload")
+    } else if fields.iter().any(|f| f.name == "events") {
+        Ok("ObjectiveSavePayload")
+    } else if fields.iter().any(|f| f.name == "sections") {
+        Ok("GameSaveBundle")
+    } else {
+        Err("invalid save payload schema".into())
+    }
+}
+
+pub(super) fn world_call(
+    kind: GeometryFunction,
+    args: &[TokenStream],
+    types: &[Type],
+    receiver: &TokenStream,
+    result: &Type,
+    records: &BTreeMap<&str, Vec<Parameter>>,
+) -> Result<TokenStream, String> {
+    use GeometryFunction::*;
+    let (layouts, template) = kind.world_layouts().ok_or("unknown world call")?;
+    if layouts.len() != args.len() {
+        return Err("invalid world argument count".into());
+    }
+    let mut eval = TokenStream::new();
+    let mut save_type = None;
+    for (i, (value, ty)) in args.iter().zip(types).enumerate() {
+        let slot = format_ident!("__xr_world_arg_{i}");
+        let expr = match ty {
+            Type::Record(name) => {
+                let layout = ident(resolve_layout(layouts[i], name, records)?);
+                if Some(i) == template && !matches!(kind, WorldApply | WorldQuery) {
+                    eval.extend(quote!(let _ = #value;));
+                    save_type = Some(layout);
+                    continue;
+                }
+                quote!(<::xrack_runtime::world::#layout as ::core::convert::From<_>>::from(#value))
+            }
+            Type::StringList => quote!((#value).snapshot_field()),
+            Type::PhysicsWorld3D => value.clone(),
+            _ => return Err("invalid world call argument".into()),
+        };
+        eval.extend(quote!(let #slot=#expr;));
+    }
+    let ty = crate::types::ty(result);
+    let life = quote!(&#receiver.__state.__binding_lifetime);
+    let body = match kind {
+        SpawnApply => quote!(::xrack_runtime::world::calls::spawn(#life,__xr_world_arg_0)),
+        SpawnInspect => quote!(::xrack_runtime::world::calls::inspect(#life,__xr_world_arg_0)),
+        SpawnBodies => {
+            quote!(::xrack_runtime::world::calls::bodies(#life,__xr_world_arg_0,&__xr_world_arg_2))
+        }
+        SpawnSensors => {
+            quote!(::xrack_runtime::world::calls::sensors(#life,__xr_world_arg_0,&__xr_world_arg_2))
+        }
+        WorldApply => quote!(::xrack_runtime::world::calls::apply(
+            &__xr_world_arg_0,
+            __xr_world_arg_1,
+            __xr_world_arg_2,
+            &__xr_world_arg_3
+        )),
+        WorldQuery => quote!(::xrack_runtime::world::calls::query(
+            __xr_world_arg_0,
+            __xr_world_arg_1
+        )),
+        WorldEncode | BundleEncode => {
+            quote!(::core::option::Option::Some(__xr_world_arg_0.encode()))
+        }
+        WorldDecode | BundleDecode => {
+            let name = save_type.ok_or("missing world output type")?;
+            quote!(::xrack_runtime::world::#name::decode(&__xr_world_arg_0))
+        }
+        _ => return Err("unexpected world call".into()),
+    };
+    Ok(quote!({#eval (#body).map(<#ty as ::core::convert::From<_>>::from).unwrap_or_default()}))
 }

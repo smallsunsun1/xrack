@@ -32,6 +32,8 @@ bool matchesNativeType(char code, Type type) {
   case 'V': return isa<Vector3DType>(type);
   case 'q': return isa<Quaternion3DType>(type);
   case 'c': return isa<ColorType>(type);
+  case 'C': return isa<PhysicsContact3DType>(type);
+  case 'W': return isa<PhysicsWorld3DType>(type);
   case 'I': return isa<IntListType>(type);
   case 'S': return isa<StringListType>(type);
   case 'r': return isa<RecordType>(type);

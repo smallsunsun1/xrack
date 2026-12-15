@@ -18,6 +18,17 @@ struct ClipSchedule {
     status: ClipStatus, row: int, duration: float, spans: [ClipSpan], cues: [AnimationCue], events: [ClipEvent],
 }
 
+struct ClipLibrary {
+    clips: [AnimationClip],
+    segments: [ClipSegment],
+}
+struct ClipMix {
+    blend: bool,
+    weight: float,
+    current: float,
+    previous: float,
+}
+
 export component ClipSequence inherits Rectangle {
     visible: false;
     in property <[AnimationClip]> clips;
@@ -46,7 +57,8 @@ export component ClipSequence inherits Rectangle {
         index: -1, clip: "", time: 0, channels: [], next-index: -1, next-clip: "", next-time: 0, next-channels: [], weight: 0,
     };
 
-    curves := FloatTrack {}
+    private property <ClipSchedule> no-plan;
+    private property <ClipMix> no-mix;
     clock := AnimationTimeline {
         duration <- root.plan.duration;
         rate <- root.rate; looping <- root.looping;
@@ -58,78 +70,8 @@ export component ClipSequence inherits Rectangle {
         finished(reverse) => { root.finished.emit(reverse); }
     }
 
-    private pure function error(status: ClipStatus, index: int) -> ClipSchedule {
-        ClipSchedule { status: status, row: index, duration: 0, spans: [], cues: [], events: [] }
-    }
-
     private pure function schedule() -> ClipSchedule {
-        if Model.is-empty(root.segments) { return root.error(ClipStatus::Empty, -1); }
-        for clip[i] in root.clips {
-            if clip.name == "" || clip.duration <= 0 || !Math.is-finite(clip.duration) {
-                return root.error(ClipStatus::InvalidClip, i);
-            }
-            if Model.index-of(root.clips, "name", clip.name) != i {
-                return root.error(ClipStatus::DuplicateClip, i);
-            }
-            for channel[j] in clip.channels {
-                let end = curves.duration-of(channel.keys);
-                if channel.name == "" || end < 0 || end > clip.duration
-                    || Model.index-of(clip.channels, "name", channel.name) != j {
-                    return root.error(ClipStatus::InvalidChannel, i);
-                }
-            }
-            for cue in clip.cues {
-                if cue.name == "" || cue.time < 0 || cue.time > clip.duration || !Math.is-finite(cue.time) {
-                    return root.error(ClipStatus::InvalidCue, i);
-                }
-            }
-        }
-        let mut spans: [ClipSpan] = [];
-        let mut cues: [AnimationCue] = [];
-        let mut events: [ClipEvent] = [];
-        let mut end = 0.0;
-        let mut available = 0.0;
-        for segment[i] in root.segments {
-            let source = Model.index-of(root.clips, "name", segment.clip);
-            if source < 0 { return root.error(ClipStatus::MissingClip, i); }
-            let clip = Model.at(root.clips, source, root.no-clip);
-            let lo = Math.min(segment.from, segment.to);
-            let hi = Math.max(segment.from, segment.to);
-            if !Math.is-finite(segment.from) || !Math.is-finite(segment.to) || lo < 0 || hi > clip.duration || hi == lo {
-                return root.error(ClipStatus::InvalidTrim, i);
-            }
-            if !Math.is-finite(segment.speed) || segment.speed <= 0 {
-                return root.error(ClipStatus::InvalidSpeed, i);
-            }
-            let span = (hi - lo) / segment.speed;
-            if !Math.is-finite(span) || span <= 0 { return root.error(ClipStatus::InvalidSpeed, i); }
-            if !Math.is-finite(segment.overlap) || segment.overlap < 0 || segment.overlap >= span
-                || segment.overlap > available {
-                return root.error(ClipStatus::InvalidOverlap, i);
-            }
-            let start = end - segment.overlap;
-            let finish = start + span;
-            if !Math.is-finite(finish) || finish <= end { return root.error(ClipStatus::InvalidSpeed, i); }
-            Model.append(spans, ClipSpan { index: i, source: source, start: start, end: finish, segment: segment });
-            for cue in clip.cues {
-                if cue.time >= lo && cue.time <= hi {
-                    let at = cue.time == segment.to ? finish : start + Math.abs(cue.time - segment.from) / segment.speed;
-                    Model.append(cues, AnimationCue { name: "" + Model.count(events), time: at });
-                    Model.append(events, ClipEvent { segment: i, clip: clip.name, name: cue.name, reversed: segment.from > segment.to });
-                }
-            }
-            end = finish;
-            available = span - segment.overlap;
-        }
-        ClipSchedule { status: ClipStatus::Ready, row: -1, duration: end, spans: spans, cues: cues, events: events }
-    }
-
-    private pure function local-time(span: ClipSpan, seconds: float) -> float {
-        if seconds <= span.start { return span.segment.from; }
-        if seconds >= span.end { return span.segment.to; }
-        let elapsed = (seconds - span.start) * span.segment.speed;
-        span.segment.from < span.segment.to ? Math.min(span.segment.to, span.segment.from + elapsed)
-            : Math.max(span.segment.to, span.segment.from - elapsed)
+        Native.schedule-clips(ClipLibrary { clips: root.clips, segments: root.segments }, root.no-plan)
     }
 
     public pure function sample(seconds: float) -> ClipPose {
@@ -146,16 +88,16 @@ export component ClipSequence inherits Rectangle {
         let current = Model.at(root.plan.spans, left, root.no-span);
         let clip = Model.at(root.clips, current.source, root.no-clip);
         let previous = Model.at(root.plan.spans, left - 1, root.no-span);
-        if left > 0 && current.segment.overlap > 0 && t < previous.end {
+        let mix = Native.clip-times(previous, current, t, root.no-mix);
+        if mix.blend {
             let old = Model.at(root.clips, previous.source, root.no-clip);
-            let w = Math.clamp((t - current.start) / current.segment.overlap, 0, 1);
             return ClipPose {
-                index: previous.index, clip: old.name, time: root.local-time(previous, t), channels: old.channels,
-                next-index: current.index, next-clip: clip.name, next-time: root.local-time(current, t),
-                next-channels: clip.channels, weight: w * w * (3 - 2 * w),
+                index: previous.index, clip: old.name, time: mix.previous, channels: old.channels,
+                next-index: current.index, next-clip: clip.name, next-time: mix.current,
+                next-channels: clip.channels, weight: mix.weight,
             };
         }
-        ClipPose { index: current.index, clip: clip.name, time: root.local-time(current, t), channels: clip.channels,
+        ClipPose { index: current.index, clip: clip.name, time: mix.current, channels: clip.channels,
             next-index: -1, next-clip: "", next-time: 0, next-channels: [], weight: 0 }
     }
 

@@ -13,6 +13,7 @@ use xrack_game::gameplay::{Stacking, Trigger};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Buff {
+    Volley,
     Brace,
     Siege,
     Haste,
@@ -57,6 +58,7 @@ impl Status {
     pub fn effect_line(&self) -> String {
         let mut names = Vec::new();
         for (name, left) in [
+            ("定身", self.root),
             ("眩晕", self.stun),
             ("霜冻", self.chill),
             ("战吼", self.inspiration),
@@ -67,6 +69,7 @@ impl Status {
             }
         }
         for (name, key) in [
+            ("齐射", Buff::Volley),
             ("列盾", Buff::Brace),
             ("震地", Buff::Siege),
             ("疾行", Buff::Haste),
@@ -211,6 +214,14 @@ impl Battle {
             return false;
         }
         match k {
+            Archer => {
+                s.buffs.apply(Buff::Volley, 1, 120, Stacking::Strongest);
+                s.tactic_cd = 360;
+            }
+            Rider => {
+                s.buffs.apply(Buff::Haste, 40, 100, Stacking::Strongest);
+                s.tactic_cd = 320;
+            }
             Guard => {
                 s.buffs.apply(Buff::Brace, 40, 100, Stacking::Strongest);
                 s.tactic_cd = 300;
@@ -308,6 +319,7 @@ impl Battle {
         let Some(i) = hero.kind.hero_index() else {
             return;
         };
+        let Some(side) = hero.kind.side() else { return };
         let Some((unit, status)) = self.world.get_pair_mut::<Unit, Status>(hero.id) else {
             return;
         };
@@ -317,7 +329,14 @@ impl Battle {
         if status.stun > 0
             || unit.hp <= 0
             || unit.order != Order::Halt
-            || self.blue.heroes[i].bag[slot].is_none_or(|item| item.relic != Relic::Return)
+            || (if side == Side::West {
+                &self.blue
+            } else {
+                &self.red
+            })
+            .heroes[i]
+                .bag[slot]
+                .is_none_or(|item| item.relic != Relic::Return)
         {
             self.hint = "归城中断 · 未消耗行印".into();
             return;
@@ -326,13 +345,13 @@ impl Battle {
             status.recall = Some((slot, remaining - 1));
             return;
         }
-        let home = Side::West.home();
+        let home = side.home();
         let mut bodies = self.bodies();
         let companions: Vec<_> = bodies
             .iter()
             .copied()
             .filter(|u| {
-                u.kind.friendly()
+                side.owns(u.kind)
                     && u.kind.mobile()
                     && u.id != hero.id
                     && u.pos.dist(hero.pos) <= 2.8
@@ -369,7 +388,7 @@ impl Battle {
                 count += 1;
             }
         }
-        self.blue.heroes[i].bag[slot] = None;
+        self.faction_mut(side).heroes[i].bag[slot] = None;
         self.hint = format!("{count} 人返回主堡");
         self.pulses.push(Pulse {
             at: home,

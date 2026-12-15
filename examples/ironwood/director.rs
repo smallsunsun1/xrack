@@ -86,6 +86,8 @@ impl Battle {
         let pop = self.population_for(East) + self.red.reserved();
         let cap = self.capacity_for(East);
         let capacity = cap < 24 && pop + 1 >= cap;
+        let advanced = self.expanded && self.bot != Bot::Easy;
+        let altar = advanced && hall && self.red.realm.tier >= 2 && !self.has_altar(East);
         let mut assigned = None;
         if let Some(site) = building {
             // If the builder dies another worker must walk to the same site.
@@ -99,8 +101,14 @@ impl Battle {
             {
                 u.command(Order::Build(site.id));
             }
-        } else if (!hall || capacity) && !crew.is_empty() {
-            let kind = if !hall { Hall } else { Cabin };
+        } else if (!hall || capacity || altar) && !crew.is_empty() {
+            let kind = if !hall {
+                Hall
+            } else if capacity {
+                Cabin
+            } else {
+                Altar
+            };
             let plots = if !hall {
                 [(11.3, -3.9), (14.3, -4.), (11., 3.6), (16., 5.6)]
             } else {
@@ -108,12 +116,13 @@ impl Battle {
             };
             // A workshop map may cover every built-in plot. Search a limited
             // set of nearby rings using the same placement and payment rules.
-            let fallback =
-                if self.arena == crate::skirmish::Arena::Workshop && self.red.afford(kind) {
-                    72
-                } else {
-                    0
-                };
+            let fallback = if (self.arena == crate::skirmish::Arena::Workshop || kind == Altar)
+                && self.red.afford(kind)
+            {
+                72
+            } else {
+                0
+            };
             let alternatives = (0..fallback).map(|i| {
                 let center = East.home();
                 let angle = (i % 24) as f64 * std::f64::consts::TAU / 24.;
@@ -169,6 +178,15 @@ impl Battle {
         if !hall || building.is_some() || capacity {
             return;
         }
+        if advanced && pop >= 8 {
+            if self.red.realm.tier == 1 || (self.red.realm.tier == 2 && self.commander.trained >= 6)
+            {
+                self.upgrade(East);
+            }
+            if self.has_altar(East) && self.red.realm.tier >= 2 {
+                let _ = self.train_for(East, Ranger);
+            }
+        }
         let ranged = bodies
             .iter()
             .filter(|u| u.kind == Mystic && self.red.vision.sees(u.pos))
@@ -200,6 +218,12 @@ impl Battle {
             .any(|(_, n)| n.kind == EastHall && n.queue.is_empty())
         {
             let mut plan = Vec::new();
+            if advanced && self.red.realm.tier >= 3 && self.commander.trained.is_multiple_of(3) {
+                plan.push(Rider);
+            }
+            if advanced && self.red.realm.tier >= 2 && self.commander.trained % 3 == 2 {
+                plan.push(Archer);
+            }
             if self.red.academy.runes {
                 plan.push(Oracle);
             }
@@ -275,7 +299,7 @@ impl Battle {
                 };
                 seen[i] += match b.kind {
                     Tower => 8,
-                    Champion | Oracle => 5,
+                    Champion | Oracle | Ranger => 5,
                     Worker => 0,
                     _ => 2,
                 };
@@ -302,7 +326,8 @@ impl Battle {
                             .get::<crate::battle::Status>(ally.id)
                             .is_some_and(|s| s.chill > 0 || s.stun > 0)
                 });
-                if (nearby && matches!(b.kind, Raider | Crusher)) || (b.kind == Wraith && disabled)
+                if (nearby && matches!(b.kind, Raider | Crusher | Bowman | Reaver))
+                    || (b.kind == Wraith && disabled)
                 {
                     self.activate_tactic(b.id);
                 }
@@ -352,6 +377,44 @@ impl Battle {
             return;
         }
         self.commander.defending = false;
+        // Map objectives are public. Orders still require the usual vision,
+        // movement, combat and capture checks at the destination.
+        let campaign = self.plan();
+        if let Some(i) = self.red.realm.campaign.current(campaign) {
+            let objective = campaign[i].objective.as_str();
+            let target = match objective {
+                "hold" if !self.sites.iter().any(|s| s.controlled_by(East)) => self
+                    .sites
+                    .iter()
+                    .filter(|s| s.pos.0 > 0.)
+                    .min_by_key(|s| (s.pos.dist(East.home()) * 100.) as i32)
+                    .map(|s| s.pos),
+                "clear" if ready.len() >= 3 => self
+                    .wilds
+                    .camps
+                    .iter()
+                    .filter(|c| !self.red.vision.sees(c.pos) || c.alive > 0)
+                    .min_by_key(|c| {
+                        (
+                            c.pos.0 < 0.,
+                            c.tier,
+                            (c.pos.dist(East.home()) * 100.) as i32,
+                        )
+                    })
+                    .map(|c| c.pos),
+                _ => None,
+            };
+            if let Some(p) = target
+                && !ready.is_empty()
+            {
+                for b in ready.iter().take(4) {
+                    if let Some(unit) = self.edit(b.id) {
+                        unit.command(Order::AttackMove(p));
+                    }
+                }
+                return;
+            }
+        }
         if matches!(intel.decision, Some(Goal::Scout)) {
             // Scout the nearest friendly-bank camp, then regroup at the keep.
             let camp = if self.arena == crate::skirmish::Arena::Workshop {

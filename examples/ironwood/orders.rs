@@ -10,7 +10,56 @@ pub(crate) const DEPTH: f64 = SCALE * 15. / 17.;
 pub(crate) const HEIGHT: f64 = SCALE * 8. / 17.;
 const CENTER: Pos = Pos(640., 296.);
 
+pub(crate) const PAGE_SIZE: usize = 12;
+
 impl Battle {
+    pub fn inspected_unit(&self) -> Option<(xrack_ecs::Entity, &crate::battle::Unit)> {
+        let id = self.inspected?;
+        let unit = self.unit(id)?;
+        (self.picked.is_empty()
+            && !unit.kind.friendly()
+            && unit.hp > 0
+            && self.blue.vision.sees(*self.world.get::<Pos>(id)?))
+        .then_some((id, unit))
+    }
+
+    fn pick_member(&mut self, code: &str, at: Pos) {
+        if at.0 < 0. || at.0.fract() != 0. || self.picked.len() < 2 {
+            return;
+        }
+        let Some(&id) = self.picked.get(at.0 as usize) else {
+            return;
+        };
+        let Some(kind) = self
+            .unit(id)
+            .map(|u| u.kind)
+            .filter(|k| k.friendly() && *k as i64 as f64 == at.1)
+        else {
+            return;
+        };
+        match code {
+            "locate-member" => {
+                if let Some(&p) = self.world.get::<Pos>(id) {
+                    self.center(p);
+                    self.marker = Some((p, self.tick + 22));
+                }
+                return;
+            }
+            "isolate-kind" => {
+                self.picked = self
+                    .picked
+                    .iter()
+                    .copied()
+                    .filter(|&other| self.unit(other).is_some_and(|u| u.kind == kind))
+                    .collect();
+            }
+            "remove-member" => self.picked.retain(|&other| other != id),
+            _ => self.picked = vec![id],
+        }
+        self.refresh_selection();
+        self.hint = format!("已选 {} 人  ·  右键下令", self.picked.len());
+    }
+
     pub fn center(&mut self, at: Pos) {
         self.pan = Pos(
             at.0,
@@ -58,14 +107,31 @@ impl Battle {
             .min_by_key(|(_, d)| *d)
             .map(|(b, _)| b)
     }
-    fn select(&mut self, a: Pos, p: Pos, extend: bool) {
+    fn select(&mut self, a: Pos, p: Pos, extend: bool, same: bool) {
         let bodies = self.bodies();
+        self.inspected = None;
         if !extend {
             self.picked.clear();
         }
         if a.dist(p) < 6. {
-            if let Some(b) = self.pick(p, &bodies).filter(|b| b.kind.friendly()) {
-                if self.picked.contains(&b.id) {
+            if let Some(b) = self.pick(p, &bodies) {
+                if !b.kind.friendly() {
+                    if !extend && self.field_orders && self.blue.vision.sees(b.pos) {
+                        self.inspected = Some(b.id);
+                        self.hint = "查看目标  ·  情报随视野更新".into();
+                        return;
+                    }
+                } else if same {
+                    for unit in bodies.iter().filter(|u| u.kind == b.kind) {
+                        let Pos(x, y) = self.screen(unit.pos);
+                        if (unit.id == b.id
+                            || (0.0..1280.).contains(&x) && (49.0..544.).contains(&y))
+                            && !self.picked.contains(&unit.id)
+                        {
+                            self.picked.push(unit.id);
+                        }
+                    }
+                } else if self.picked.contains(&b.id) {
                     self.picked.retain(|k| *k != b.id);
                 } else {
                     self.picked.push(b.id);
@@ -150,13 +216,33 @@ impl Battle {
         if units.is_empty() {
             if let Some(id) = self.picked.iter().copied().find(|id| {
                 self.unit(*id)
-                    .is_some_and(|n| matches!(n.kind, Keep | Hall))
+                    .is_some_and(|n| matches!(n.kind, Keep | Hall | Altar))
             }) {
-                let rally = self.surface.landing(p, 0.43);
+                let (rally, hint) = match target.filter(|_| self.field_orders) {
+                    Some(b)
+                        if b.kind.resource() && self.unit(id).is_some_and(|u| u.kind == Keep) =>
+                    {
+                        (
+                            Order::Harvest(b.id),
+                            if b.kind == Mine {
+                                "新工匠将自动采金"
+                            } else {
+                                "新工匠将自动伐木"
+                            },
+                        )
+                    }
+                    Some(b) if b.kind.friendly() && b.kind.mobile() => {
+                        (Order::Follow(b.id), "新兵将跟随指定友军")
+                    }
+                    _ => (
+                        Order::Move(self.surface.landing(p, 0.43)),
+                        "已设置新兵集结点",
+                    ),
+                };
                 if let Some(u) = self.edit(id) {
                     u.rally = Some(rally);
                 }
-                self.hint = "已设置新兵集结点".into();
+                self.hint = hint.into();
                 self.marker = Some((p, self.tick + 30));
                 return;
             }
@@ -272,7 +358,21 @@ impl Battle {
         } else {
             code
         };
+        if self.expanded && code == "houses" && (self.tick == 0 || self.setup) {
+            if let (Some(w), Some(e)) = (
+                crate::realm::House::from_index(a.0),
+                crate::realm::House::from_index(a.1),
+            ) {
+                if self.setup {
+                    self.lineup = [w, e]
+                } else {
+                    self.set_houses([w, e]);
+                }
+            }
+            return;
+        }
         if code == "configure" {
+            self.lineup = self.house_pair();
             self.choice = (self.arena, self.bot);
             self.setup = true;
             return;
@@ -281,8 +381,7 @@ impl Battle {
             if let Some((arena, bot)) = crate::skirmish::options(a)
                 && (arena != crate::skirmish::Arena::Workshop || self.scenario.is_some())
             {
-                *self = Self::from_layout(self.wilds.seed, arena, bot, self.scenario.clone())
-                    .legacy(self.classic);
+                *self = self.new_round(self.wilds.seed, arena, bot);
             }
             return;
         }
@@ -301,15 +400,14 @@ impl Battle {
                     } else {
                         self.wilds.roll()
                     };
-                    *self = Self::from_layout(
-                        seed,
-                        self.choice.0,
-                        self.choice.1,
-                        self.scenario.clone(),
-                    )
-                    .legacy(self.classic);
+                    *self = self.new_round(seed, self.choice.0, self.choice.1);
                 }
-                "escape" | "close-setup" => self.setup = false,
+                "house-west" if self.expanded => self.lineup[0] = self.lineup[0].next(),
+                "house-east" if self.expanded => self.lineup[1] = self.lineup[1].next(),
+                "escape" | "close-setup" => {
+                    self.setup = false;
+                    self.lineup = self.house_pair();
+                }
                 _ => {}
             }
             return;
@@ -320,19 +418,15 @@ impl Battle {
             .filter(|(_, tick)| self.tick.saturating_sub(*tick) <= 7);
         match code.as_str() {
             "restart" => {
-                *self = Self::from_layout(
-                    self.wilds.roll(),
-                    self.arena,
-                    self.bot,
-                    self.scenario.clone(),
-                )
-                .legacy(self.classic);
+                let seed = self.wilds.roll();
+                *self = self.new_round(seed, self.arena, self.bot);
                 return;
             }
             " " => {
                 self.paused = !self.paused;
                 return;
             }
+            "f3" if self.expanded => {}
             "f3" | "i" => {
                 self.debug = !self.debug;
                 self.hint = if self.debug {
@@ -349,10 +443,23 @@ impl Battle {
             return;
         }
         match code.as_str() {
+            "f5" => {
+                if let Some(alert) = self.latest_alert() {
+                    self.center(alert.at);
+                    self.marker = Some((alert.at, self.tick + 30));
+                    self.hint = format!("已定位受袭位置 · {}", alert.kind.name());
+                } else {
+                    self.hint = "没有近期警报".into();
+                }
+            }
             "f4" if !self.classic => self.journal = !self.journal,
             "idle-worker" if !self.classic => self.next_idle(),
-            "f1" | "f2" => {
-                let i = usize::from(code == "f2");
+            "f1" | "f2" | "f3" => {
+                let i = match code.as_str() {
+                    "f1" => 0,
+                    "f2" => 1,
+                    _ => 2,
+                };
                 let kind = crate::heroes::ROLES[i];
                 if let Some(hero) = self.bodies().into_iter().find(|v| v.kind == kind) {
                     let locate = self.picked.as_slice() == [hero.id];
@@ -366,7 +473,9 @@ impl Battle {
                     self.hint = if self.blue.heroes[i].revival > 0 {
                         format!("{}正在复苏", kind.name())
                     } else {
-                        if self.oracle_waiting() {
+                        if i == 2 {
+                            "升级要塞后在祭坛按 R 招募".into()
+                        } else if self.oracle_waiting() {
                             "霜语者正在训练".into()
                         } else {
                             "先选兵营研究符文学，再按 L 招募霜语者".into()
@@ -387,24 +496,40 @@ impl Battle {
                     self.hint = format!("当前分组 · {}  ·  Tab 切换", kind.name());
                 }
             }
-            "buy-red" | "buy-blue" | "buy-lens" | "buy-fang" | "buy-return" | "buy-drum"
-            | "combine" | "sell" => self.trade(&code),
+            "buy-veil" | "buy-bell" | "buy-red" | "buy-blue" | "buy-lens" | "buy-fang"
+            | "buy-return" | "buy-drum" | "combine" | "sell" => self.trade(&code),
             "escape" => {
+                self.inspected = None;
                 self.training.open = false;
                 self.training.selling = false;
                 self.reset_mode();
                 self.hint = "已取消".into();
             }
-            "select" | "extend" => {
+            "member" | "remove-member" | "locate-member" | "isolate-kind" => {
+                self.pick_member(&code, a);
+            }
+            "cancel-slot"
+                if (0.0..5.).contains(&a.0)
+                    && a.0.fract() == 0.
+                    && a.1 >= 0.
+                    && a.1.fract() == 0. =>
+            {
+                self.cancel_training(Some((a.0 as usize, a.1 as i64)));
+            }
+            "roster-next" if self.picked.len() > PAGE_SIZE => {
+                self.roster_page = (self.roster_page + 1) % self.picked.len().div_ceil(PAGE_SIZE);
+            }
+            "select" | "extend" | "same" | "extend-same" => {
+                let extend = code.starts_with("extend");
                 let target = self.ground(p);
                 if self.blast {
                     self.cast(target, false);
                 } else if let Some(k) = self.pending {
                     self.build(k, target);
                 } else if self.assault || self.intent != Intent::Normal {
-                    self.command(target, code == "extend");
+                    self.command(target, extend);
                 } else {
-                    self.select(a, p, code == "extend");
+                    self.select(a, p, extend, code.ends_with("same"));
                     self.refresh_selection();
                 }
             }
@@ -434,7 +559,15 @@ impl Battle {
                         if code == "1" || code == "all-army" {
                             matches!(
                                 b.kind,
-                                Guard | Mystic | Champion | Oracle | Breaker | Mender
+                                Guard
+                                    | Mystic
+                                    | Champion
+                                    | Oracle
+                                    | Breaker
+                                    | Mender
+                                    | Ranger
+                                    | Archer
+                                    | Rider
                             )
                         } else {
                             b.kind == Worker
@@ -451,7 +584,9 @@ impl Battle {
                 .into();
             }
             "1" | "2" | "save1" | "save2" | "save0" | "0" | "3" | "4" | "5" | "6" | "7" | "8"
-            | "9" | "save3" | "save4" | "save5" | "save6" | "save7" | "save8" | "save9" => {
+            | "9" | "save3" | "save4" | "save5" | "save6" | "save7" | "save8" | "save9"
+            | "add1" | "add2" | "add3" | "add4" | "add5" | "add6" | "add7" | "add8" | "add9"
+            | "add0" => {
                 let n = usize::from(code.as_bytes()[code.len() - 1] - b'0');
                 if n == 0 && (self.debug || self.classic) {
                     if code == "0" && self.debug {
@@ -470,10 +605,18 @@ impl Battle {
                     _ => n - 3,
                 };
                 self.reset_mode();
-                if code.starts_with("save") {
+                if code.starts_with("add") {
+                    for &id in &self.picked {
+                        if !self.groups[idx].contains(&id) {
+                            self.groups[idx].push(id);
+                        }
+                    }
+                    self.hint = format!("已扩编第 {} 队  ·  {} 个单位", n, self.groups[idx].len());
+                } else if code.starts_with("save") {
                     self.groups[idx].clone_from(&self.picked);
                     self.hint = format!("已保存第 {} 队  ·  {} 个单位", n, self.picked.len());
                 } else {
+                    self.inspected = None;
                     self.picked.clone_from(&self.groups[idx]);
                     self.refresh_selection();
                     if repeat.is_some_and(|(slot, _)| slot == idx) && !self.picked.is_empty() {
@@ -509,6 +652,15 @@ impl Battle {
                 } else {
                     format!("已撤回 {} 人的最后一条排队指令", undone)
                 };
+            }
+            "swap-slot" | "give-slot"
+                if (0.0..6.0).contains(&a.0)
+                    && a.0.fract() == 0.
+                    && (0.0..6.0).contains(&p.0)
+                    && p.0.fract() == 0.
+                    && p.1 == self.active as f64 =>
+            {
+                self.move_item(a.0 as usize, a.1, p.0 as usize, code == "give-slot");
             }
             "use" | "drop"
                 if self.focused().is_some_and(|k| k.hero_index().is_some())

@@ -2,19 +2,20 @@ mod atlas;
 mod workshop;
 use workshop::Workshop;
 mod skirmish;
+pub use realm::House;
 pub use skirmish::{Arena, Bot};
 mod battle;
 mod commands;
 mod director;
-mod realm;
-mod duel;
 mod doctrine;
+mod duel;
 mod frontier;
 mod heroes;
 mod link;
 mod maps;
 mod orders;
 mod quartermaster;
+mod realm;
 mod routing;
 mod tactics;
 mod terrain;
@@ -26,7 +27,7 @@ use ironwood_ui::{
     CampView, CardEntry, Effect, Figure, Guide, Ironwood, Landmark, Mark, PackSlot, Remnant,
     Treasure,
 };
-use ironwood_ui::{Squad, StudioRow};
+use ironwood_ui::{Squad, StudioRow, UnitSlot};
 #[cfg(feature = "live-ui")]
 use ironwood_ui_live as ironwood_ui;
 use link::Event;
@@ -307,7 +308,114 @@ impl Battle {
         ui.set_aim_error(reason.unwrap_or_default().into());
     }
 
+    fn draw_roster(&self, ui: &mut Ironwood, producer: Option<&battle::Unit>) {
+        use orders::PAGE_SIZE;
+        let focus = self.focused();
+        let pages = self.picked.len().div_ceil(PAGE_SIZE);
+        let page = self.roster_page.min(pages.saturating_sub(1));
+        ui.set_roster_page(if pages > 1 {
+            format!("部队   {} / {}   ›", page + 1, pages)
+        } else {
+            String::new()
+        });
+        ui.set_roster(
+            self.picked
+                .iter()
+                .enumerate()
+                .skip(page * PAGE_SIZE)
+                .take(if self.picked.len() > 1 { PAGE_SIZE } else { 0 })
+                .filter_map(|(i, &id)| {
+                    let u = self.unit(id)?;
+                    Some(UnitSlot {
+                        idx: i as i64,
+                        slot: (i % PAGE_SIZE) as i64,
+                        kind: u.kind as i64,
+                        title: format!("{}    {} / {}", u.kind.name(), u.hp, u.kind.max_hp()),
+                        ratio: f64::from(u.hp) / f64::from(u.kind.max_hp()),
+                        chosen: Some(u.kind) == focus,
+                    })
+                })
+                .collect(),
+        );
+        ui.set_recruits(
+            producer
+                .into_iter()
+                .flat_map(|u| u.queue.iter())
+                .enumerate()
+                .map(|(i, &(kind, t))| {
+                    let (wood, gold) = kind.cost();
+                    UnitSlot {
+                        idx: i as i64,
+                        slot: i as i64,
+                        kind: kind as i64,
+                        title: format!(
+                            "{}  ·  {}s   {} 金   {} 木",
+                            kind.name(),
+                            t.div_ceil(20),
+                            gold,
+                            wood
+                        ),
+                        ratio: 1. - f64::from(t) / f64::from(self.training_ticks(kind)),
+                        chosen: i == 0,
+                    }
+                })
+                .collect(),
+        );
+    }
+
     fn draw(&self, ui: &mut Ironwood) {
+        ui.set_realms(self.expanded);
+        if let Some(a) = self.latest_alert() {
+            let name = a.kind.name().split(" · ").last().unwrap_or(a.kind.name());
+            ui.set_alarm(format!(
+                "◆   {}{}",
+                name,
+                if a.urgent { "告急" } else { "受袭" }
+            ));
+            ui.set_alarm_x(a.at.0);
+            ui.set_alarm_z(a.at.1);
+            ui.set_alarm_size(5. + f64::from((self.tick - a.tick) % 20) * 0.67);
+        } else {
+            ui.set_alarm(String::new());
+        }
+        ui.set_duel(self.multiplayer);
+        ui.set_seat(
+            if self.local == skirmish::Side::West {
+                "对战中 · 西堡"
+            } else {
+                "对战中 · 东堡"
+            }
+            .into(),
+        );
+        let [own, other] = if self.setup {
+            self.lineup
+        } else {
+            self.house_pair()
+        };
+        ui.set_own_house(own.name().into());
+        ui.set_other_house(other.name().into());
+        ui.set_own_trait(format!("我方   {}", own.summary()));
+        ui.set_other_trait(format!("对手   {}", other.summary()));
+        let realm = &self.blue.realm;
+        ui.set_stronghold(if realm.building > 0 {
+            format!(
+                "{}   ·   升级中  {}s",
+                own.name(),
+                realm.building.div_ceil(20)
+            )
+        } else {
+            format!(
+                "{}    ·    {}  Lv.{}",
+                own.name(),
+                realm.tier_name(),
+                realm.tier
+            )
+        });
+        ui.set_chapter(if self.plan().is_empty() {
+            String::new()
+        } else {
+            self.chapter()
+        });
         self.draw_orders(ui);
         ui.set_darkness(self.night());
         ui.set_season(
@@ -319,11 +427,17 @@ impl Battle {
             }
             .into(),
         );
-        ui.set_cue(if self.horn {
+        ui.set_cue(if self.horn && !self.multiplayer {
             3
-        } else if self.fallen.iter().any(|f| f.age <= 1) {
+        } else if self
+            .fallen
+            .iter()
+            .any(|f| f.age <= 1 && (!self.multiplayer || self.blue.vision.sees(f.pos)))
+        {
             2
-        } else if self.numbers.iter().any(|n| n.age == 0 && n.amount < 0) {
+        } else if self.numbers.iter().any(|n| {
+            n.age == 0 && n.amount < 0 && (!self.multiplayer || self.blue.vision.sees(n.pos))
+        }) {
             1
         } else {
             0
@@ -436,7 +550,18 @@ impl Battle {
                     tier: item.map_or(0, |v| i64::from(v.tier)),
                     hint: item.map_or_else(
                         || format!("{}背包  ·  空格", self.hero_name()),
-                        |v| format!("{}  ·  {}", v.relic.name(), v.relic.effect()),
+                        |v| {
+                            let cd = match v.relic {
+                                wilds::Relic::Veil => self.profile().item_cd[0],
+                                wilds::Relic::Bell => self.profile().item_cd[1],
+                                _ => 0,
+                            };
+                            if cd > 0 {
+                                format!("{}  ·  冷却 {} 秒", v.relic.name(), cd.div_ceil(20))
+                            } else {
+                                format!("{}  ·  {}", v.relic.name(), v.relic.effect())
+                            }
+                        },
                     ),
                 })
                 .collect(),
@@ -473,7 +598,9 @@ impl Battle {
                         } else {
                             "平地"
                         },
-                        (8.8 + self.profile().sight() as f64) * (1. - 0.27 * self.night())
+                        ((if self.active == 2 { 10. } else { 8.8 })
+                            + self.profile().sight() as f64)
+                            * (1. - 0.27 * self.night())
                             + height * 0.8,
                         self.profile().armor()
                     )
@@ -491,7 +618,15 @@ impl Battle {
         ui.set_gold(i64::from(self.blue.gold));
         ui.set_world_time(self.tick as f64 / 20.);
         ui.set_hint(self.hint.clone());
-        ui.set_raid(format!("{}  ·  {}", self.arena.name(), self.bot.name()));
+        ui.set_raid(format!(
+            "{}  ·  {}",
+            self.arena.name(),
+            if self.multiplayer {
+                "双人"
+            } else {
+                self.bot.name()
+            }
+        ));
         ui.set_modern(!self.classic);
         ui.set_journal(self.journal);
         ui.set_idle_count(self.idle_count() as i64);
@@ -499,17 +634,27 @@ impl Battle {
         ui.set_upkeep(format!("采金 {}%", m.income));
         ui.set_contracts(format!("矿车交付    {} / 4    ·    +30 金\n清剿营地    {} / 2    ·    +35 木\n连续驻守    {} / 10 秒    ·    +45 金",
             m.deliveries.progress(),m.camps.progress(),m.control.progress()/20));
-        ui.set_target("攻破东堡".into());
+        ui.set_target(
+            if self.local == skirmish::Side::West {
+                "攻破东堡"
+            } else {
+                "攻破西堡"
+            }
+            .into(),
+        );
         ui.set_mode(
             if self.blast {
                 "q"
             } else if self.assault {
                 "a"
+            } else if self.intent != commands::Intent::Normal {
+                "target"
             } else {
                 match self.pending {
                     Some(Kind::Hall) => "b",
                     Some(Kind::Tower) => "t",
                     Some(Kind::Cabin) => "f",
+                    Some(Kind::Altar) => "l",
                     _ => "",
                 }
             }
@@ -549,6 +694,7 @@ impl Battle {
             .unwrap_or_default()
             .div_ceil(20);
         ui.set_frost(self.active == 1);
+        ui.set_ranger_selected(self.active == 2);
         ui.set_points(i64::from(self.profile().skill_points()));
         ui.set_command_title(match self.page {
             commands::Page::Build => "建造目录".into(),
@@ -608,10 +754,22 @@ impl Battle {
             let hp = body.and_then(|b| self.unit(b.id)).map_or(0, |n| n.hp);
             let health = f64::from(hp) / f64::from(kind.max_hp());
             let mana = f64::from(profile.mana) / 100.;
+            let waiting = self
+                .units()
+                .any(|(_, unit)| unit.queue.iter().any(|(k, _)| *k == kind));
             let title = if profile.revival > 0 {
-                format!("复苏中  {} 秒", profile.revival.div_ceil(20))
+                format!(
+                    "复苏中  {} 秒",
+                    profile.revival.div_ceil(
+                        if self.expanded && self.has_altar(skirmish::Side::West) {
+                            40
+                        } else {
+                            20
+                        }
+                    )
+                )
             } else if body.is_none() {
-                if self.oracle_waiting() {
+                if waiting {
                     "训练中".into()
                 } else {
                     "未招募".into()
@@ -620,7 +778,7 @@ impl Battle {
                 format!(
                     "F{}   {}   Lv.{}",
                     i + 1,
-                    if i == 0 { "守望者" } else { "霜语者" },
+                    ["守望者", "霜语者", "巡林使"][i],
                     profile.level()
                 )
             };
@@ -628,6 +786,11 @@ impl Battle {
                 ui.set_hero(title);
                 ui.set_health_one(health);
                 ui.set_energy(mana);
+            } else if i == 2 {
+                ui.set_ranger(title);
+                ui.set_health_three(health);
+                ui.set_mana_three(mana);
+                ui.set_has_ranger(body.is_some() || profile.revival > 0 || waiting);
             } else {
                 ui.set_companion(title);
                 ui.set_health_two(health);
@@ -689,6 +852,10 @@ impl Battle {
                     Some(u) if u.inspiration > 0 => {
                         format!("战吼   {}s", u.inspiration.div_ceil(20))
                     }
+                    Some(s) if self.expanded && s.rescue > 0 => {
+                        format!("护命  {}s", s.rescue.div_ceil(20))
+                    }
+                    _ if self.expanded => "护命  就绪".to_owned(),
                     _ => format!("背包   {} / 6", profile.bag.iter().flatten().count()),
                 };
                 (
@@ -696,6 +863,16 @@ impl Battle {
                     format!(
                         "移速   {:.2}",
                         2.3 * (1. + profile.count(wilds::Relic::Boots) as f64 * 0.15)
+                            * if self.expanded {
+                                self.blue.realm.speed(k)
+                            } else {
+                                1.
+                            }
+                            * status.map_or(1., |s| if s.stun > 0 || s.root > 0 {
+                                0.
+                            } else {
+                                s.pace() * if s.chill > 0 { 0.5 } else { 1. }
+                            })
                     ),
                     note,
                 )
@@ -705,10 +882,19 @@ impl Battle {
                 "L   招募霜语者".into(),
                 "J   训练破阵者".into(),
             ),
+            Some(Kind::Altar) => (
+                "R   巡林使".into(),
+                "复苏速度翻倍".into(),
+                "自动防御".into(),
+            ),
             Some(Kind::Keep) => (
                 "W   训练工匠".into(),
                 "F   指定集结点".into(),
-                "X   撤销生产".into(),
+                if self.expanded {
+                    "U   升级主堡".into()
+                } else {
+                    "X   撤销生产".into()
+                },
             ),
             Some(Kind::Worker) => (
                 "B   建造目录".into(),
@@ -741,10 +927,16 @@ impl Battle {
                 "术师   60 / 20",
                 "破阵   75 / 30",
             ],
+            Some(Kind::Altar) => [
+                "星火祭坛",
+                "主动防御 4.5 格",
+                "英雄复苏加速",
+                "巡林使  140 / 55",
+            ],
             Some(Kind::Keep) => [
                 "领地指令",
                 "招募工匠  25 金",
-                "右键设集结点",
+                "右键矿木自动采集",
                 "工匠可建造兵营",
             ],
             Some(Kind::Tower | Kind::Cabin) | None => {
@@ -775,11 +967,13 @@ impl Battle {
             .find(|(_, u)| Some(u.kind) == focus)
             .or_else(|| selected.first().copied());
         let primary = lead.map(|(_, unit)| unit);
+        self.draw_roster(ui, primary);
+        let inspection = self.inspected_unit();
         let inspired = lead
             .and_then(|(id, _)| self.world.get::<Status>(id))
             .is_some_and(|s| s.inspiration > 0);
         let rally = primary
-            .and_then(|u| u.rally)
+            .and_then(|u| self.order_position(u.rally?))
             .map(|p| self.screen(p))
             .unwrap_or(Pos(-500., -500.));
         ui.set_rally_x(rally.0);
@@ -806,6 +1000,11 @@ impl Battle {
             Some(u) if selected.len() == 1 && u.kind.power() > 0 => format!(
                 "生命 {hp}/{max}   攻击 {}",
                 u.kind.power()
+                    + if self.expanded {
+                        realm.attack(u.kind)
+                    } else {
+                        0
+                    }
                     + if inspired { 12 } else { 0 }
                     + if u.kind.mobile() {
                         self.blue.academy.forge * 4
@@ -826,6 +1025,13 @@ impl Battle {
                 format!("建造中  {}%", 100 - u.remaining),
                 1. - u.remaining as f64 / 100.,
             ),
+            Some(u) if u.kind == Kind::Keep && realm.building > 0 => {
+                let total = realm.upgrade().map_or(1, |v| v.2);
+                (
+                    format!("升级主堡  {}s  ·  U 撤销", realm.building.div_ceil(20)),
+                    1. - f64::from(realm.building) / f64::from(total),
+                )
+            }
             Some(u) if !u.queue.is_empty() => {
                 let (k, t) = u.queue[0];
                 (
@@ -858,8 +1064,19 @@ impl Battle {
                 1.,
             ),
             Some(u) if !u.kind.mobile() => (
-                if matches!(u.kind, Kind::Hall | Kind::Keep) {
-                    "右键设置集结点".into()
+                if matches!(u.kind, Kind::Hall | Kind::Keep | Kind::Altar) {
+                    match u.rally {
+                        Some(Order::Harvest(id))
+                            if self.unit(id).is_some_and(|n| n.kind == Kind::Mine) =>
+                        {
+                            "集结  ·  自动采金"
+                        }
+                        Some(Order::Harvest(_)) => "集结  ·  自动伐木",
+                        Some(Order::Follow(_)) => "集结  ·  跟随友军",
+                        Some(_) => "已设集结点",
+                        None => "右键设置集结点",
+                    }
+                    .into()
                 } else {
                     "驻地防御".into()
                 },
@@ -889,6 +1106,38 @@ impl Battle {
         };
         ui.set_status(status);
         ui.set_progress(progress);
+        if let Some((_, u)) = inspection {
+            // Only the visible body and public type data, never the other
+            // player's production queue, orders, inventory or research.
+            let k = u.kind;
+            ui.set_selection(k.name().into());
+            ui.set_portrait(k.base() as i64);
+            ui.set_hp(f64::from(u.hp) / f64::from(k.max_hp()));
+            ui.set_altitude_label(
+                if k.resource() {
+                    "资源"
+                } else if k.neutral() {
+                    "野外生物"
+                } else {
+                    "敌方"
+                }
+                .into(),
+            );
+            ui.set_detail(format!(
+                "{}    {} / {}",
+                if k.resource() { "剩余" } else { "生命" },
+                u.hp,
+                k.max_hp()
+            ));
+            ui.set_status(if k.resource() {
+                "工匠右键采集".into()
+            } else if k.power() > 0 {
+                format!("基础攻击 {}   距离 {:.1}", k.power(), k.reach())
+            } else {
+                "无主动攻击".into()
+            });
+            ui.set_study_status("仅查看 · 无法下令".into());
+        }
         let mut effects: Vec<_> = self
             .bolts
             .iter()
@@ -907,30 +1156,35 @@ impl Battle {
                 })
             })
             .collect();
-        effects.extend(self.pulses.iter().map(|fx| {
-            let phase = f64::from(fx.age) / 14.;
-            Effect {
-                x: fx.at.0,
-                z: fx.at.1,
-                altitude: self.surface.height(fx.at),
-                radius: (1. - (1. - phase).powi(5) * 0.6)
-                    * if fx.ultimate {
-                        4.8
-                    } else if fx.heal {
-                        3.6
-                    } else {
-                        2.4
-                    },
-                kind: if fx.frost {
-                    4
-                } else if fx.heal {
-                    3
-                } else {
-                    2
-                },
-                phase,
-            }
-        }));
+        effects.extend(
+            self.pulses
+                .iter()
+                .filter(|fx| !self.multiplayer || self.blue.vision.sees(fx.at))
+                .map(|fx| {
+                    let phase = f64::from(fx.age) / 14.;
+                    Effect {
+                        x: fx.at.0,
+                        z: fx.at.1,
+                        altitude: self.surface.height(fx.at),
+                        radius: (1. - (1. - phase).powi(5) * 0.6)
+                            * if fx.ultimate {
+                                4.8
+                            } else if fx.heal {
+                                3.6
+                            } else {
+                                2.4
+                            },
+                        kind: if fx.frost {
+                            4
+                        } else if fx.heal {
+                            3
+                        } else {
+                            2
+                        },
+                        phase,
+                    }
+                }),
+        );
         effects.extend(
             self.wilds
                 .camps
@@ -949,6 +1203,7 @@ impl Battle {
         ui.set_marks(
             self.numbers
                 .iter()
+                .filter(|n| !self.multiplayer || self.blue.vision.sees(n.pos))
                 .map(|n| Mark {
                     x: n.pos.0,
                     z: self.surface.depth(n.pos),
@@ -969,71 +1224,82 @@ impl Battle {
         let frame = self.scene_frame();
         let unit = self.world.lookup::<battle::Unit>();
         let status = self.world.lookup::<Status>();
-        ui.set_figures(
-            frame
-                .rows()
-                .iter()
-                .filter_map(|row| {
-                    let id = row.entity;
-                    let pos = row.instance.transform.origin();
-                    let k = row.instance.prefab;
-                    let u = unit(id)?;
-                    let effects = status(id);
-                    let animation = row.animation.unwrap_or_default();
-                    let scale = 1. - u.remaining as f64 / 105.;
-                    Some(Figure {
-                        kind: if matches!(
-                            k,
-                            Kind::EastHall
-                                | Kind::EastCabin
-                                | Kind::Marshal
-                                | Kind::Seer
-                                | Kind::RedMender
-                        ) {
-                            k.base() as i64
+        let figures: Vec<Figure> = frame
+            .rows()
+            .iter()
+            .filter_map(|row| {
+                let id = row.entity;
+                let pos = row.instance.transform.origin();
+                let k = row.instance.prefab;
+                let u = unit(id)?;
+                let effects = status(id);
+                let animation = row.animation.unwrap_or_default();
+                let scale = 1. - u.remaining as f64 / 105.;
+                Some(Figure {
+                    kind: if matches!(
+                        k,
+                        Kind::EastHall
+                            | Kind::EastCabin
+                            | Kind::Marshal
+                            | Kind::Seer
+                            | Kind::RedMender
+                            | Kind::EastAltar
+                            | Kind::Huntress
+                            | Kind::Bowman
+                            | Kind::Reaver
+                    ) {
+                        k.base() as i64
+                    } else {
+                        k as i64
+                    },
+                    x: pos.x,
+                    z: pos.z,
+                    altitude: pos.y,
+                    size: k.size()
+                        * scale
+                        * if k == Kind::Wood {
+                            1.12 + 0.24 * (pos.x * 15.7 - pos.z * 2.71).abs().sin()
                         } else {
-                            k as i64
+                            1.
                         },
-                        x: pos.x,
-                        z: pos.z,
-                        altitude: pos.y,
-                        size: k.size()
-                            * scale
-                            * if k == Kind::Wood {
-                                1.12 + 0.24 * (pos.x * 15.7 - pos.z * 2.71).abs().sin()
-                            } else {
-                                1.
-                            },
-                        yaw: if k.mobile() {
-                            u.yaw
-                        } else if k == Kind::Wood {
-                            pos.x * 225. + pos.z * 147.
-                        } else if k == Kind::Citadel {
-                            -32.
-                        } else {
-                            25.
-                        },
-                        clip: animation.clip.into(),
-                        phase: animation.seconds(std::time::Duration::from_millis(50)),
-                        radius: u.radius,
-                        health: f64::from(u.hp) / f64::from(k.max_hp()),
-                        height: k.height() * scale,
-                        chosen: self.picked.contains(&id),
-                        enemy: k.enemy(),
-                        flash: effects.is_some_and(|s| s.flash > 0),
-                        warded: effects.is_some_and(|s| {
-                            s.barrier > 0 || s.buffs.get(crate::tactics::Buff::Brace).is_some()
-                        }),
-                        chilled: effects.is_some_and(|s| s.chill > 0),
-                        inspired: effects.is_some_and(|s| {
-                            s.inspiration > 0
-                                || s.buffs.get(crate::tactics::Buff::Haste).is_some()
-                                || s.buffs.get(crate::tactics::Buff::Siege).is_some()
-                        }),
-                    })
+                    yaw: if k.mobile() {
+                        u.yaw
+                    } else if k == Kind::Wood {
+                        pos.x * 225. + pos.z * 147.
+                    } else if k == Kind::Citadel {
+                        -32.
+                    } else {
+                        25.
+                    },
+                    clip: animation.clip.into(),
+                    phase: animation.seconds(std::time::Duration::from_millis(50)),
+                    radius: u.radius,
+                    health: f64::from(u.hp) / f64::from(k.max_hp()),
+                    height: k.height() * scale,
+                    chosen: self.picked.contains(&id)
+                        || inspection.is_some_and(|(seen, _)| seen == id),
+                    enemy: k.enemy(),
+                    flash: effects.is_some_and(|s| s.flash > 0),
+                    warded: effects.is_some_and(|s| {
+                        s.barrier > 0 || s.buffs.get(crate::tactics::Buff::Brace).is_some()
+                    }),
+                    chilled: effects.is_some_and(|s| s.chill > 0),
+                    inspired: effects.is_some_and(|s| {
+                        s.inspiration > 0
+                            || s.buffs.get(crate::tactics::Buff::Haste).is_some()
+                            || s.buffs.get(crate::tactics::Buff::Siege).is_some()
+                    }),
                 })
+            })
+            .collect();
+        ui.set_altars(
+            figures
+                .iter()
+                .filter(|f| f.kind == Kind::Altar as i64)
+                .cloned()
                 .collect(),
         );
+        ui.set_figures(figures);
     }
 }
 
@@ -1069,7 +1335,16 @@ pub fn configured(
     arena: Arena,
     bot: Bot,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
-    start(uhd, port, record, seed, arena, bot, None)
+    begin(Launch {
+        uhd,
+        port,
+        seed,
+        record,
+        arena,
+        bot,
+        map: None,
+        houses: Default::default(),
+    })
 }
 
 pub fn custom(
@@ -1080,19 +1355,27 @@ pub fn custom(
     path: &std::path::Path,
     bot: Bot,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
-    let mut file = xrack_game::map::MapFile::new(path);
-    let map = file.load(|_| Ok(()))?;
-    let scenario = maps::Scenario::new(map)?;
-    let editor = Workshop::loaded(file, scenario.map().clone());
-    start(
+    begin(Launch {
         uhd,
         port,
-        record,
         seed,
-        Arena::Workshop,
+        record,
+        arena: Arena::Workshop,
         bot,
-        Some((scenario, editor)),
-    )
+        map: Some(path),
+        houses: Default::default(),
+    })
+}
+
+pub struct Launch<'a> {
+    pub uhd: bool,
+    pub port: Option<u16>,
+    pub seed: Option<u64>,
+    pub record: Option<&'a std::path::Path>,
+    pub arena: Arena,
+    pub bot: Bot,
+    pub map: Option<&'a std::path::Path>,
+    pub houses: [House; 2],
 }
 
 pub fn edit_map(
@@ -1107,17 +1390,25 @@ pub fn edit_map(
     Ok(launch_player(uhd, game, None, None, editor))
 }
 
-fn start(
-    uhd: bool,
-    port: Option<u16>,
-    record: Option<&std::path::Path>,
-    seed: Option<u64>,
-    arena: Arena,
-    bot: Bot,
-    custom: Option<(std::sync::Arc<maps::Scenario>, Workshop)>,
-) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (scenario, workshop) =
-        custom.map_or_else(|| (None, Workshop::default()), |(s, w)| (Some(s), w));
+pub fn begin(launch: Launch<'_>) -> std::io::Result<(Ironwood, SceneScope)> {
+    let Launch {
+        uhd,
+        port,
+        seed,
+        record,
+        arena,
+        bot,
+        map,
+        houses,
+    } = launch;
+    let (scenario, workshop, arena) = if let Some(path) = map {
+        let mut file = xrack_game::map::MapFile::new(path);
+        let scenario = maps::Scenario::new(file.load(|_| Ok(()))?)?;
+        let editor = Workshop::loaded(file, scenario.map().clone());
+        (Some(scenario), editor, Arena::Workshop)
+    } else {
+        (None, Workshop::default(), arena)
+    };
     let mut game = seed.map_or_else(Battle::new, Battle::seeded);
     game.scenario = scenario;
     let seed = game.wilds.seed;
@@ -1127,11 +1418,15 @@ fn start(
     let feed = port
         .map(|port| link::serve(port, seed, game.scenario.as_deref()))
         .transpose()?;
-    if let Some(settings) = Event::input(
-        "match",
-        Pos(arena as u8 as f64, bot as u8 as f64),
-        Pos::default(),
-    ) {
+    for (code, at) in [
+        ("match", Pos(arena as u8 as f64, bot as u8 as f64)),
+        (
+            "houses",
+            Pos(houses[0] as u8 as f64, houses[1] as u8 as f64),
+        ),
+    ] {
+        let settings = Event::input(code, at, Pos::default())
+            .ok_or_else(|| std::io::Error::other("invalid lobby order"))?;
         if let Some(f) = &mut file {
             settings.write(f)?;
         }
@@ -1311,6 +1606,75 @@ pub fn watch(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
         if disconnected {
             ui.set_playing(false);
             ui.set_hint("观战连接已关闭".into());
+        }
+    }));
+    ui.set_playing(true);
+    Ok((ui, scope))
+}
+
+/// Both seats use the normal input adapter and simulated visibility. Network
+/// I/O runs off-thread. The UI only polls complete, ordered input frames.
+pub fn duel_play(
+    uhd: bool,
+    addr: std::net::SocketAddr,
+    join: bool,
+    seed: Option<u64>,
+    arena: Arena,
+    map: Option<&std::path::Path>,
+    house: House,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let (mut game, socket) = if join {
+        duel::Socket::join(addr, house)?
+    } else {
+        let scenario = map
+            .map(|p| maps::Scenario::new(xrack_game::map::MapFile::new(p).load(|_| Ok(()))?))
+            .transpose()?;
+        duel::Socket::host(
+            addr,
+            seed.unwrap_or_else(|| Battle::new().wilds.seed),
+            if scenario.is_some() {
+                Arena::Workshop
+            } else {
+                arena
+            },
+            scenario,
+            house,
+        )?
+    };
+    let mut ui = Ironwood::new();
+    let mut scope = SceneScope::new();
+    ui.set_uhd(uhd);
+    let mut landscape = Landscape::default();
+    game.view(|b| {
+        landscape.update(b, &mut ui);
+        b.draw(&mut ui);
+    });
+    let worker = Rc::new(RefCell::new(socket.worker()?));
+    let input = worker.clone();
+    scope.keep(
+        ui.issue()
+            .connect_component(ui.as_weak(), move |ui, (code, x, y, tx, ty)| {
+                if let Some(ev) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty))
+                    && !input.borrow_mut().enqueue(ev)
+                {
+                    ui.set_hint("联机模式不支持此命令或本步输入已满".into());
+                }
+            }),
+    );
+    let state = RefCell::new((game, landscape));
+    scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
+        let mut state = state.borrow_mut();
+        let (game, landscape) = &mut *state;
+        match worker.borrow_mut().advance(game) {
+            Ok(true) => game.view(|b| {
+                landscape.update(b, ui);
+                b.draw(ui);
+            }),
+            Ok(false) => {}
+            Err(e) => {
+                ui.set_playing(false);
+                ui.set_hint(format!("联机已停止 · {e}"));
+            }
         }
     }));
     ui.set_playing(true);

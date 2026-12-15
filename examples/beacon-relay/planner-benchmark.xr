@@ -1,0 +1,108 @@
+import { PlanarCrowdPlanner, PlanarCrowdActor } from "../../crates/xrack/ui/crowd_motion.xr";
+import { GameBehaviorTree, BehaviorNode, BehaviorNodeKind, BehaviorStatus } from "../../crates/xrack/ui/behavior_tree.xr";
+import { GameCircuit, CircuitNode, CircuitRule, CircuitSignal, CircuitBuild } from "../../crates/xrack/ui/game_circuit.xr";
+import { TileExploration2D, TileSightSource2D } from "../../crates/xrack/ui/tile_exploration.xr";
+import { TileBuildGrid, GridBuilding, GridBuildResult } from "../../crates/xrack/ui/build_grid.xr";
+import { GameStageObjects, StageActorCell } from "../../crates/xrack/ui/stage_objects.xr";
+import { TileStage, TileStageMarker, TileMarkerKind } from "../../crates/xrack/ui/tile_stage.xr";
+import { TileLevel } from "../../crates/xrack/ui/tile_level.xr";
+import { AnimationClip, ClipSequence, ClipSegment } from "../../crates/xrack/ui/animation_clips.xr";
+import { GameWorld, GamePrefab, PrefabPart, WorldPlacement, WorldLifetime } from "../../crates/xrack/ui/game_world.xr";
+import { GameSpawnPool, GameSpawnPose, GameSpawnRequest } from "../../crates/xrack/ui/spawn_pool.xr";
+import { Canvas, Canvas2D, CanvasCommand } from "../../crates/xrack/ui/canvas.xr";
+import { PieChart } from "../../crates/xrack/ui/charts.xr";
+
+export component PlannersProbe inherits Window {
+    private property <[PlanarCrowdActor]> actors;
+    private property <[int]> cells;
+    private property <[TileStageMarker]> markers;
+    private property <[StageActorCell]> visitors;
+    private property <[CanvasCommand]> drawing;
+    private property <[ClipSegment]> segments;
+    private property <GameSpawnPose> pose: GameSpawnPose {
+        center: Point2D.new(0px,0px), position: Point3D.new(1,2,3), orientation: Quaternion3D.identity(),
+    };
+    crowd := PlanarCrowdPlanner { clears-world(actor, velocity, seconds) => { true } }
+    tree := GameBehaviorTree {
+        nodes: [
+            BehaviorNode { id: "top", depth: 0, kind: BehaviorNodeKind::Selector },
+            BehaviorNode { id: "route", depth: 1, kind: BehaviorNodeKind::Sequence },
+            BehaviorNode { id: "ready", depth: 2, kind: BehaviorNodeKind::Condition("ready") },
+            BehaviorNode { id: "move", depth: 2, kind: BehaviorNodeKind::Action("move") },
+            BehaviorNode { id: "rest", depth: 1, kind: BehaviorNodeKind::Action("rest") }
+        ];
+    }
+    circuit := GameCircuit {}
+    fog := TileExploration2D { map-columns: 64; tiles <- root.cells; }
+    grid := TileBuildGrid { columns: 64; tiles <- root.cells; }
+    stage := GameStageObjects {
+        stage <- TileStage { level: TileLevel { columns: 64, cells: root.cells, entrance: 0, exit: 4095 }, markers: root.markers };
+    }
+    clips := ClipSequence {
+        clips: [AnimationClip { name: "walk", duration: 2, channels: [], cues: [] }];
+        segments <- root.segments;
+    }
+    pool := GameSpawnPool {}
+    world := GameWorld {
+        world-id: "bench"; rooms: ["room"]; capacity: 8;
+        prefabs <- [GamePrefab { id: "p", parts: [PrefabPart { id: "main", parent: "", kind: "body", offset: root.pose, value: 0 }] }];
+        placements <- [WorldPlacement { id: "unit", prefab: "p", room: "", lifetime: WorldLifetime::World, pose: root.pose }];
+    }
+    canvas := Canvas {}
+    pie := PieChart {}
+    public function prepare() -> bool {
+        for i in 48 {
+            Model.append(root.actors, PlanarCrowdActor { id: "a" + i, position: Point3D.new((i % 8) * 1.25, 0, (i / 8) * 1.25),
+                preferred: Vector3D.new(i % 2 == 0 ? 1 : -1, 0, 0), radius: 0.42, segment-height: 1 });
+        }
+        let mut nodes: [CircuitNode] = [CircuitNode { id: "n0", rule: CircuitRule::Input, inputs: [] }];
+        for i in 63 { Model.append(nodes, CircuitNode { id: "n" + (i + 1), rule: CircuitRule::Not, inputs: ["n" + i] }); }
+        for i in 4096 { Model.append(root.cells, 0); }
+        for i in 32 {
+            Model.append(root.markers, TileStageMarker { id: "gate" + i, kind: TileMarkerKind::Trigger, cell: i + 1, tag: "" });
+            Model.append(root.visitors, StageActorCell { id: "a" + i, cell: i + 1 });
+            Model.append(root.drawing, Canvas2D.rectangle(1px,2px,3px,4px,#4133aa));
+            Model.append(root.segments, ClipSegment { clip: "walk", from: 0, to: 2, speed: 1, overlap: 0 });
+        }
+        circuit.configure(nodes) == CircuitBuild::Applied && tree.configure() && fog.reset() && grid.reset()
+            && pool.reserve(8) && world.start("room")
+    }
+    public function sample(count: int, task: int) -> int {
+        let mut checksum = 0;
+        for i in count {
+            if task == 0 {
+                for m in crowd.plan(root.actors, 0.016) { checksum += m.diverted ? 3 : 1; }
+            } else if task == 1 {
+                let result = tree.evaluate();
+                checksum += result.status == BehaviorStatus::Running && result.action == "rest" ? 1 : 0;
+            } else if task == 2 {
+                let step = circuit.step([CircuitSignal { id: "n0", active: i % 2 == 0 }]);
+                checksum += Model.count(step.edges);
+            } else if task == 3 {
+                let ok = fog.observe([TileSightSource2D { position: Point2D.new(300px + (i % 8) * 32px, 300px), radius: 208px }]);
+                checksum += ok ? Model.count(fog.states) + Model.at(fog.states, 587, 0) : 0;
+            } else if task == 4 {
+                let r = grid.place(GridBuilding { id: "building", cell: 200, width: 2, height: 2 }, []);
+                checksum += r == GridBuildResult::Placed && grid.remove("building") ? 1 : 0;
+            } else if task == 5 {
+                stage.sample(root.visitors);
+                checksum += stage.inside-count;
+            } else if task == 6 {
+                Model.set(root.segments, 0, ClipSegment { clip: "walk", from: 0, to: 2, speed: 1 + i % 2, overlap: 0 });
+                checksum += Math.floor(clips.duration);
+            } else if task == 7 {
+                let h = pool.spawn(GameSpawnRequest { kind: "a", pose: root.pose, lifetime: 0 });
+                checksum += pool.release(h) ? 1 : 0;
+            } else if task == 8 {
+                let h = world.handle-at(0);
+                checksum += world.set-value(h, i) ? 1 : 0;
+            } else if task == 9 {
+                let commands = canvas.copy-drawing(root.drawing);
+                checksum += Model.count(commands);
+            } else {
+                checksum += Strings.character-count(pie.sector((i % 10) / 10.0, (i % 10 + 1) / 10.0));
+            }
+        }
+        checksum
+    }
+}

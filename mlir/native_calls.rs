@@ -15,6 +15,8 @@ fn code(ty: Option<&Type>) -> char {
         Some(Type::Vector3D) => 'V',
         Some(Type::Quaternion3D) => 'q',
         Some(Type::Color) => 'c',
+        Some(Type::PhysicsContact3D) => 'C',
+        Some(Type::PhysicsWorld3D) => 'W',
         Some(Type::IntList) => 'I',
         Some(Type::StringList) => 'S',
         Some(other) => panic!("native type not supported in MLIR: {other:?}"),

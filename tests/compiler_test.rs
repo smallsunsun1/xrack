@@ -16254,3 +16254,27 @@ fn native_calls_use_checked_nominal_adapters_for_aliased_records() {
     assert!(!rust.contains("::world::bridge::evaluate"));
     assert!(compile(&source.replace("shield: int", "shield: bool"), "invalid.xr").is_err());
 }
+
+#[test]
+fn world_payload_adapters_are_selected_by_fields_and_do_not_box_rows() {
+    let source = r#"
+        struct Item { count: int, id: string }
+        struct Bag { stacks: [Item], valid: bool }
+        export component Example inherits Window {
+            private property <Bag> empty;
+            public function roundtrip(bag: Bag) -> Bag {
+                WorldRuntime.unpack(WorldRuntime.pack(bag), root.empty)
+            }
+        }
+    "#;
+    let text = compile(source, "typed-save.xr")
+        .unwrap()
+        .rust
+        .to_string()
+        .replace(' ', "");
+    assert!(text.contains("::world::InventorySavePayload"));
+    assert!(text.contains("::world::InventoryStack"));
+    assert!(!text.contains("::world::bridge::evaluate"));
+    assert!(!text.contains("__xr_into_record"));
+    assert!(compile(&source.replace("count: int", "count: bool"), "bad-save.xr").is_err());
+}

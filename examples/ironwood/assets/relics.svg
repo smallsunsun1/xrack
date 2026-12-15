@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="128" viewBox="0 0 640 64">
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="128" viewBox="0 0 768 64">
   <defs>
     <linearGradient id="gold" x2=".5" y2="1"><stop stop-color="#fff8b8"/><stop offset=".4" stop-color="#edbf64"/><stop offset=".7" stop-color="#88522c"/><stop offset="1" stop-color="#e5ab49"/></linearGradient>
     <linearGradient id="iron" x2="1" y2=".7"><stop stop-color="#dee8d7"/><stop offset=".5" stop-color="#8197a4"/><stop offset=".65" stop-color="#45596a"/><stop offset="1" stop-color="#222c40"/></linearGradient>
@@ -55,5 +55,19 @@
     <path d="M31 8L50 18L46 43L32 54L16 43L13 18Z" fill="url(#aqua)"/>
     <path d="M14 30L32 14L50 30H42V43H35V33H28V43H21V30Z" fill="#fff6c3"/>
     <path d="M4 44Q23 56 56 37L49 36L58 32L55 44" stroke="#8efafa" stroke-width="3" fill="none"/>
+  </g>
+  <g transform="translate(640 0)" stroke="#172734" stroke-width="2" stroke-linejoin="round">
+    <path d="M4 6L21 10L32 27L43 10L60 6L37 36H27Z" fill="url(#gold)"/>
+    <path d="M32 15L51 35L45 53L32 62L19 53L13 35Z" fill="url(#iron)"/>
+    <path d="M32 21L45 37L32 56L19 37Z" fill="url(#opal)" stroke="#186375"/>
+    <path d="M21 37L32 32L43 37L32 40Z" fill="#f3fffe"/>
+  </g>
+  <g transform="translate(704 0)" stroke="#4c2911" stroke-width="2" stroke-linejoin="round">
+    <circle cx="32" cy="10" r="7" fill="url(#gold)"/>
+    <path d="M8 47Q16 42 16 26Q16 13 32 13Q48 13 48 26Q48 42 56 47L54 52H10Z" fill="url(#gold)"/>
+    <path d="M16 30Q32 19 48 30L49 38Q32 29 15 38Z" fill="#227377"/>
+    <ellipse cx="32" cy="50" rx="22" ry="5" fill="#583514"/>
+    <circle cx="32" cy="54" r="7" fill="url(#opal)"/>
+    <path d="M32 17L39 29L32 39L25 29Z" fill="url(#aqua)"/>
   </g>
 </svg>

@@ -1443,6 +1443,18 @@ impl<T: Clone> VecModel<T> {
         self.snapshot_untracked()
     }
 
+    /// Project an owned snapshot in one pass. As with snapshot_field, avoid
+    /// tracking the lifetime of a temporary model created by a record literal.
+    pub(crate) fn try_project_snapshot<U>(&self, map: impl Fn(&T) -> Option<U>) -> Option<Vec<U>> {
+        self.snapshot_stamp();
+        let rows = self.0.rows.borrow();
+        let mut projected = Vec::with_capacity(rows.len());
+        for row in rows.iter() {
+            projected.push(self.with_row(row.value, &map)?);
+        }
+        Some(projected)
+    }
+
     /// Copy rows that the caller has already sampled from the live model.
     #[doc(hidden)]
     pub fn snapshot_untracked(&self) -> Vec<T> {

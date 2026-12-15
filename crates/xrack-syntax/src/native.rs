@@ -184,6 +184,39 @@ macro_rules! native_calls {
         PortalProgress "portal-progress" portal::progress(input:PortalProgress) -> PlatformPortalState2D @PlatformPortalState2D "Advance a portal traversal and check the landing deadline.";
         PortalTrial "portal-trial" portal::trial(config:MotorConfig,tiles:IntRows,input:PortalTrial) -> i64 "Predict the traversal with the player motor and portal tracker.";
         TeleportClear "teleport-clear" character::clear(config:MotorConfig,tiles:IntRows,input:TeleportPlan) -> bool "Validate both endpoints and the swept exit path.";
+        CrowdBegin "crowd-begin" crowd::begin(input:CrowdInput) -> bool using CrowdSolver "Validate actors and index conservative swept bounds once per planning step.";
+        CrowdNext "crowd-next" crowd::next(allow:bool) -> CrowdProbe @CrowdProbe using CrowdSolver "Reserve the last accepted velocity and yield the next world query.";
+        CrowdFinish "crowd-result" crowd::finish() -> CrowdResult @CrowdResult using CrowdSolver "Collect reservations in input order.";
+        BehaviorCompile "behavior-compile" behavior::compile(input:BehaviorDefinition) -> BehaviorIssue @BehaviorIssue using Tree "Validate the tree, preserving the last valid plan on failure.";
+        BehaviorNext "behavior-next" behavior::visit(begin:bool,status:BehaviorStatus) -> BehaviorProbe @BehaviorProbe using Tree "Evaluate until the next leaf callback or final result.";
+        CircuitConfigure "circuit-configure" circuit::configure(input:CircuitSetup) -> CircuitBuild @CircuitBuild using Circuit "Check references and compile a stable topological order.";
+        CircuitTick "circuit-tick" circuit::tick(input:CircuitReadings) -> CircuitBatch @CircuitBatch using Circuit "Propagate changed inputs, preserving hold timers and latch order.";
+        ValidRule "valid-rule" circuit::valid(rule:CircuitRule,count:i64) -> bool "Validate the input count of a circuit gate.";
+        VisionReset "vision-reset" grid::reset_vision(map:VisionMap) -> bool using Exploration "Reset discovery and visibility on a bounded map.";
+        VisionObserve "vision-observe" grid::observe(tiles:IntRows,input:VisionInput) -> i64 using Exploration "Apply visibility changes and return the discovery count.";
+        VisionCells "vision-cells" grid::states() -> IntRows using Exploration "Return the live discovery model.";
+        VisionSave "vision-save" grid::save(map:VisionMap) -> StringList using Exploration "Save discovered cells in ascending order.";
+        VisionLoad "vision-load" grid::load(map:VisionMap,tokens:StringList,commit:bool) -> i64 using Exploration "Check and optionally commit a discovery snapshot.";
+        BuildReset "build-reset" grid::reset_build(tiles:IntRows,columns:i64,protected:RouteList) -> bool using BuildGrid "Replace the occupancy grid after all protected routes pass.";
+        BuildPlace "build-place" grid::place(building:GridBuilding,live:RouteList) -> GridBuildResult @GridBuildResult using BuildGrid "Try a reversible occupancy edit and check protected routes.";
+        BuildRemove "build-remove" grid::remove(id:String) -> i64 using BuildGrid "Remove a building and return its row.";
+        BuildCells "build-cells" grid::cells() -> IntRows using BuildGrid "Return live collision cells.";
+        StageContacts "stage-contacts" contacts::stage(input:StageScan) -> StageBatch @StageBatch using StageTracker "Diff marker contacts in authored order and snapshot potential pickup recipients.";
+        ClearStage "clear-stage-contacts" contacts::reset_stage() -> bool using StageTracker "Forget visits on a stage change or restore.";
+        ZoneContacts "zone-contacts" contacts::zone(world:PhysicsWorld3D,input:ZoneScan) -> ZoneBatch @ZoneBatch using ZoneTracker "Check a roster and publish ordered exits, entries and pulses.";
+        ClearZone "clear-zone" contacts::reset_zone() -> bool using ZoneTracker "Clear a zone's dwell timers.";
+        ImpactValid "impact-valid" contacts::valid(contact:PhysicsContact3D,receiver:i64) -> bool "Validate a physics contact before applying host filters.";
+        ImpactPeaks "impact-peaks" contacts::impacts(input:ImpactInput) -> ImpactBatch @ImpactBatch using ImpactTracker "Coalesce peaks and update release hysteresis.";
+        ClearImpacts "clear-impacts" contacts::reset_impacts() -> bool using ImpactTracker "Release all impact latches.";
+        ClipSchedule "schedule-clips" clips::schedule(input:ClipLibrary) -> ClipSchedule @ClipSchedule "Compile trim intervals, overlaps and forward or reversed cue identities.";
+        ClipMix "clip-times" clips::times(previous:ClipSpan,current:ClipSpan,time:f64) -> ClipMix @ClipMix "Map timeline seconds to both local clocks and the crossfade weight.";
+        TrackDuration "track-duration" clips::duration(input:TrackKeys) -> f64 "Check finite ordered keyframes and return the final timestamp.";
+        CanvasFreeze "freeze-drawing" canvas::snapshot(input:CanvasBuffer,limit:i64) -> CanvasBuffer @CanvasBuffer "Detach command rows with their nested dash and clip lists, optionally keeping only a prefix.";
+        CanvasPrefix "same-drawing-prefix" canvas::same_prefix(saved:CanvasBuffer,live:CanvasBuffer) -> bool "Check every field of the saved drawing before flattening it.";
+        ChartSector "chart-sector" graphics::sector(cx:f64,cy:f64,radius:f64,inner:f64,angle:f64,start:f64,end:f64) -> String "Build the two arcs of a pie or donut slice.";
+        ChartRibbon "chart-ribbon" graphics::ribbon(x0:f64,y0:f64,x1:f64,y1:f64,height:f64,curve:f64) -> String "Encode a Sankey ribbon in drawing order.";
+        ChartRatio "chart-ratio" graphics::ratio(value:f64,total:f64,scale:f64) -> f64 "Normalize a signed or positive chart prefix to a finite range.";
+        ChartPosition "chart-position" graphics::position(x:f64,y:f64,z:f64,baseline:f64,bar:bool) -> Point3D "Map normalized values to the chart volume.";
         OnFace "on-face" navigation::on_face(face:MeshFace3D,point:Point3D) -> Point3D "Closest point on a walkable mesh triangle.";
         Intersects "intersects" navigation::intersects(face:MeshFace3D,obstacle:MeshObstacleBox3D) -> bool "Test a triangle against an obstacle box.";
         Pull "pull" navigation::pull(corridor:MeshCorridor) -> MeshPath @MeshPath "Smooth an ordered portal corridor while following the mesh surface.";
@@ -251,7 +284,7 @@ macro_rules! define_types {
         }
     }
 }
-define_types! { i64=>Int "int", f64=>Float "float", bool=>Bool "bool", String=>String "string",
+define_types! { PhysicsWorld3D=>PhysicsWorld3D "physicsworld3d", PhysicsContact3D=>PhysicsContact3D "physicscontact3d", i64=>Int "int", f64=>Float "float", bool=>Bool "bool", String=>String "string",
     Length=>Length "length", Point2D=>Point2D "point2d", Point3D=>Point3D "point3d",
     Vector2D=>Vector2D "vector2d", Vector3D=>Vector3D "vector3d", Quaternion3D=>Quaternion3D "quaternion3d",
     Color=>Color "color", IntList=>IntList "[int]", IntRows=>IntList "[int]", StringList=>StringList "[string]"

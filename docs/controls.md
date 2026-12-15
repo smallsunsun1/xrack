@@ -3390,6 +3390,8 @@ If the game also uses `GameClock.tick`, store the restored machine tick in a see
 
 #### 2D and 3D shared behavioral tree
 
+The tree and the Rust ECS behavior API use [one traversal](cargo.md#headless-planning-and-event-delivery). Conditions and actions are queried only for visited leaves. A failed configuration leaves the last successful tree active.
+
 From `xrack/ui/behavior_tree.xr` Import `GameBehaviorTree`, `BehaviorNode`, `BehaviorNodeKind`, `BehaviorStatus`, `BehaviorDecision` and `BehaviorIssue`. Line the nodes in `nodes` in the front row, i.e., the parent nodes, and then the trees. The root node `depth` is 0, plus 1 per layer subnode, and the only non-empty `id` is used for each node.
 
 - `Selector` The sequenced branch ends when the first branch is successfully or is running.
@@ -3678,6 +3680,8 @@ Import `FormationPlanner`, `FormationMember`, and `FormationShape` from `xrack/u
 - Give each member a unique game ID, its current position, and its radius. A plan supports up to 64 units, matching the crowd planner. Use center-to-center spacing at least twice the greatest member radius.
 - `allows(member: FormationMember, slot: FormationSlot) -> bool` can filter destinations using physical overlaps, unit restrictions, or navigation constraints. Among complete allowed assignments, the planner minimizes the sum of planar travel distances. The output `orders` follows the input member order. The same ordered inputs resolve ties deterministically.
 - `Planned` publishes a complete set of orders. `Blocked` indicates that the allowed slots cannot accommodate everyone. `Invalid` indicates malformed inputs. A failed plan preserves the previous orders. Send successful destinations to navigation or a crowd steering component to execute the movement.
+
+`PlanarCrowdPlanner` shares a swept-bounds search with Rust. Both 2D and 3D actors reserve directions in input order. The `clears-world` callback runs only for candidates that pass the peer separation checks.
 
 Open **Formation Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_formation_relay`. Rally the crew in a line or a grid, block the east rally point, and try again. Reopen it and send just the selected pair. Both views show the same orders from `GameSelection` and movements from `PlanarCrowdPlanner`. [Formation Relay example](../examples/beacon-relay/formation-relay.xr) · [Component source](../crates/xrack/ui/formation.xr)
 
@@ -6121,6 +6125,8 @@ Ties the world to `SceneView3D.physics-world` and adds optional fields `physics-
 
 #### Delayed and repeating trigger zones
 
+A sensor sample emits exits in previous occupant order, then entries and pulses in target order. Reusing an ID for another body ends the old visit before the new visit starts.
+
 Import `PhysicsTriggerZone` and `TriggerZoneTarget` from `xrack/ui/trigger_zone.xr`. Bind a physics `world`, a trigger `sensor`, and `targets: [TriggerZoneTarget]`. Each target has a unique game `id` and a positive body handle. For 2D, use `PhysicsWorld2D.physics-world` and a sensor from the same world. For 3D, bind the world that owns the trigger. A target roster with duplicate IDs or body handles is rejected as a whole.
 
 Call `sample() -> bool` after each fixed physics step. Read `occupants` for the current roster and `events` for the latest batch. The `event(change: TriggerZoneEvent)` signal receives exits, entries, and pulses, in that order. Callbacks see the newly published occupancy and event batch. `dwell-ticks` starts at zero on entry. Exits report the dwell recorded in the last occupied sample. Use the solver's final overlap at the sampled step for gameplay effects, and use `TriggerEvents` for transient crossings within the step.
@@ -7275,6 +7281,8 @@ Closes or opens the central door again at **Tile Fabric** the rear point **Turn 
 
 #### 2D Discover Mist
 
+The exploration controller merges up to 16 observers. An observed tile becomes visible, then returns to remembered when the last observer loses sight of it. Failed loads leave both the live model and the discovery count intact.
+
 Import `TileExploration2D`, `TileSightSource2D` and `TileFog2D` from `xrack/ui/tile_exploration.xr`. Attaching collision maps to grid sizes to the exploration component and calling `observe(sources)` after the player, teammate or reconnaissance point has moved. Local coordinates `position` and `radius` for each observer. The vision of up to 16 observers in the same step will be merged. The wall will block the grid behind it; The first cell on the wall can be seen. The visibility of the diagrams is calculated on a meritorious basis, and the rules for blocking are consistent with the chart lights.
 
 `state-at(cell)` returns `Hidden`, `Remembered` or `Visible`. After the departure of the field of view, the cell was retained as explored. This can be used to control the display of enemy and dynamic markers. Tie `states` to `TileFog2D` above the map, use `hidden-color` and `remembered-color` to control the two layers of darkness. The mist is drawn with a texture of one pixel per grid, covering a maximum of 65536 texture pixels, and a maximum of 4096 grids on any side. `Tiles2D.visible-cells` can also be used separately for game logic.
@@ -7381,6 +7389,8 @@ Marker Workshop pushes the role in the same physical world. `TileStage3D.map-pos
 
 #### GateStageObjects
 
+The controller snapshots contacts and pickup candidates before calling `grant`. A callback can change the level for the next sample without changing the current batch.
+
 Import `GameStageObjects`, `StageActorCell` and `StageObjectEvent` from `xrack/ui/stage_objects.xr`. Tie `TileStage3D.stage` to submit role IDs and grid numbers at each logical step `sample(actors)`. 2D role `TileStage3D.map-cell(point)`, 3D role `world-cell(point)` is converted to the same grid. 3D projection by XZ plane. The role of temporary departure can be removed from the sample list.
 
 `event(event)` reports `Entered` or `Exited` when the character enters or leaves `trigger`. When a batch is submitted, the event is sent in the order in which it was removed, entered and received. Recharges are processed in marking order, while the role entering the same cell is tried in `actors` order. `grant(actor, marker)` The supply may be handed over to the backpack and returned `true` before the collection is submitted and reported `PickedUp`. Refusals may be repeated at the next sampling.
@@ -7463,6 +7473,8 @@ bazel run //examples/beacon-relay:play_tiled_stage -- --branching-campaign
 Open [Stage Campaign](../examples/beacon-relay/stage-campaign.xr) and select `BranchingStageCampaignDemo` from the VS Code preview's component menu.
 
 #### TileBuildGrid
+
+A placement stages the footprint before checking the protected and live routes. If a route closes, the attempt returns `Unreachable` and leaves the visible map and revision unchanged.
 
 Import `TileBuildGrid`, `GridBuilding`, `GridRoute` and `GridTraveler` from `xrack/ui/build_grid.xr`. Configure the rectangle grid with `tiles` and `columns`, `0` as a portable grid, with the remaining values as an obstacle. `routes` Lists the routes to which the entry must be reserved for export, with the grid numbered by line, starting with `0`.
 
@@ -7709,6 +7721,8 @@ bazel run //examples/relay-outpost:play_airlock_relay
 #### Pressure plate and level circuit GameCircuit
 
 Import from `xrack/ui/game_circuit.xr` `PhysicsPressurePlate`. Tie `world` to the 3D physical world or `PhysicsWorld2D.physics-world` and bind the trigger area `sensor` handle and participating weighing `bodies: [int]`. Call `sample()` after each physical step to update `load`, `occupant-count` and `pressed` to the current overlap. Repeated handles count only once. When the payload reaches `press-at` presses down to `release-at` or lower before it is released, avoiding repeated triggers when the weight fluctuates near the threshold.
+
+Each accepted step updates gates in dependency order and reports changed signals. Hold gates keep counting while their input remains high, even when no input changes. A rejected input batch leaves the tick and gate state unchanged.
 
 `GameCircuit.configure(nodes: [CircuitNode])` Checks the connection and calculates the order of execution. Declarations `id`, `rule: CircuitRule` and `inputs: [string]` for each node. Nodes may be arranged in any order. Empty or duplicate ID, unknown or repeated input, invalid parameters and loop return the corresponding `CircuitBuild` and keep the status of the previous valid circuit. Successfully applying the new configuration will empty the old timing and lockup state. A maximum of 256 nodes per circuit and a maximum of 32 inputs per node.
 

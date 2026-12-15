@@ -45,6 +45,8 @@ pub(crate) enum Action {
     Shop,
     Pickup,
     Tactic,
+    Upgrade,
+    AbortTier,
 }
 use Action::*;
 pub(crate) struct Command {
@@ -67,7 +69,7 @@ impl Battle {
                 }
             }
         }
-        groups.sort_by_key(|kind| kind.hero_index().unwrap_or(2));
+        groups.sort_by_key(|kind| kind.hero_index().unwrap_or(3));
         groups
     }
     pub fn focused(&self) -> Option<Kind> {
@@ -85,12 +87,14 @@ impl Battle {
         self.reset_mode();
         self.training.open = false;
         self.training.selling = false;
+        self.inspected = None;
         self.focus = Some(kind);
         if let Some(i) = kind.hero_index() {
             self.choose_hero(i);
         }
     }
     pub fn refresh_selection(&mut self) {
+        self.roster_page = 0;
         self.focus = None;
         self.sync_hero();
         if let Some(kind) = self.focused() {
@@ -133,9 +137,15 @@ impl Battle {
             return card;
         }
         if kind == Worker && self.page == Page::Build {
-            for (index, key, icon, k) in
-                [(0, "b", 5, Hall), (1, "f", 6, Cabin), (2, "t", 11, Tower)]
-            {
+            for (index, key, icon, k) in [
+                (0, "b", 5, Hall),
+                (1, "f", 6, Cabin),
+                (2, "t", 11, Tower),
+                (3, "l", 27, Altar),
+            ] {
+                if k == Altar && !self.expanded {
+                    continue;
+                }
                 let (w, g) = k.cost();
                 add(
                     index,
@@ -196,7 +206,7 @@ impl Battle {
             back(&mut card);
             return card;
         }
-        if matches!(kind, Keep | Hall) {
+        if matches!(kind, Keep | Hall | Altar) {
             let mut recruit = |idx, key, icon, k: Kind, label| {
                 let (w, g) = k.cost();
                 add(
@@ -206,7 +216,7 @@ impl Battle {
                     label,
                     format!(
                         "{g} 金  {w} 木  ·  {} 秒  ·  {}",
-                        self.training_ticks(k) / 20,
+                        self.training_ticks(k).div_ceil(20),
                         k.matchup()
                     ),
                     self.recruit_block(k),
@@ -215,11 +225,47 @@ impl Battle {
             };
             if kind == Keep {
                 recruit(0, "w", 4, Worker, "工匠");
+                if self.expanded {
+                    if self.blue.realm.building > 0 {
+                        add(
+                            1,
+                            "u",
+                            13,
+                            "撤升",
+                            "停止主堡升级并退款".into(),
+                            None,
+                            AbortTier,
+                        );
+                    } else if let Some((gold, wood, ticks)) = self.blue.realm.upgrade() {
+                        add(
+                            1,
+                            "u",
+                            12,
+                            if self.blue.realm.tier == 1 {
+                                "要塞"
+                            } else {
+                                "王城"
+                            },
+                            format!(
+                                "{gold} 金 {wood} 木 · {} 秒，人口 +3 建筑护甲 +2",
+                                ticks / 20
+                            ),
+                            self.upgrade_block(crate::skirmish::Side::West),
+                            Upgrade,
+                        );
+                    }
+                }
+            } else if kind == Altar {
+                recruit(0, "r", 26, Ranger, "巡林");
             } else {
                 recruit(0, "q", 9, Guard, "铁卫");
                 recruit(1, "w", 10, Mystic, "术师");
                 recruit(2, "j", 25, Breaker, "破阵");
                 recruit(3, "l", 27, Oracle, "霜语");
+                if self.expanded {
+                    recruit(7, "d", 0, Archer, "弓手");
+                    recruit(9, "r", 1, Rider, "骑士");
+                }
                 if !self.classic {
                     recruit(6, "e", 8, Mender, "医师");
                 }
@@ -326,7 +372,7 @@ impl Battle {
                 Menu(Page::Build),
             );
         }
-        if !self.classic && matches!(kind, Guard | Mystic | Breaker | Mender) {
+        if !self.classic && matches!(kind, Guard | Mystic | Breaker | Mender | Archer | Rider) {
             let units = self
                 .picked
                 .iter()
@@ -334,6 +380,8 @@ impl Battle {
                 .filter_map(|&id| self.world.get::<crate::battle::Status>(id))
                 .collect::<Vec<_>>();
             let (title, icon, detail) = match kind {
+                Archer => ("齐射", 0, "6 秒内攻击间隔缩短，冷却 18 秒"),
+                Rider => ("疾驰", 24, "5 秒内加速 40%，冷却 16 秒"),
                 Guard => ("列盾", 18, "5 秒内普攻减伤 40%，移速降低 28%"),
                 Mystic => ("净化", 26, "清除周围 3.2 格友军的霜冻与眩晕"),
                 Breaker => ("震地", 25, "6 秒内对建筑额外造成 18 点基础伤害"),
@@ -455,6 +503,14 @@ impl Battle {
         }
         self.reset_mode();
         match cmd.action {
+            Upgrade => {
+                self.upgrade(crate::skirmish::Side::West);
+                return;
+            }
+            AbortTier => {
+                self.abort_upgrade();
+                return;
+            }
             Move => self.intent = Intent::Move,
             Patrol => self.intent = Intent::Patrol,
             Work => self.intent = Intent::Work,
@@ -481,7 +537,7 @@ impl Battle {
                 return;
             }
             Undo => {
-                self.cancel_training();
+                self.cancel_training(None);
                 return;
             }
             Learn(i) => {
@@ -580,8 +636,13 @@ mod tests {
         b.spawn(Hall, Pos(-12., 5.));
         b.spawn(Oracle, Pos(-8., 1.));
         b.spawn(Breaker, Pos(-6., 1.));
+        b.spawn(Altar, Pos(-12., -5.));
+        b.spawn(Ranger, Pos(-4., 0.));
+        b.spawn(Archer, Pos(-5., 0.));
+        b.spawn(Rider, Pos(-6., 0.));
         for kind in [
-            Champion, Oracle, Guard, Mystic, Breaker, Worker, Keep, Hall, Tower,
+            Champion, Oracle, Guard, Mystic, Breaker, Worker, Keep, Hall, Tower, Altar, Ranger,
+            Archer, Rider,
         ] {
             selected(&mut b, kind);
             for page in [Page::Main, Page::Skills, Page::Build, Page::Research] {
@@ -599,7 +660,7 @@ mod tests {
                     );
                     match item.action {
                         Build(_) => assert_eq!(kind, Worker),
-                        Train(_) => assert!(matches!(kind, Hall | Keep)),
+                        Train(_) => assert!(matches!(kind, Hall | Keep | Altar)),
                         Skill(_) | Learn(_) => assert!(kind.hero_index().is_some()),
                         Action::Study(_) => assert_eq!(kind, Hall),
                         _ => {}

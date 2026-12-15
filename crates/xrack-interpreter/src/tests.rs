@@ -1117,3 +1117,56 @@ fn reload_rejects_transitive_enum_changes_before_replacing_the_instance() {
     .unwrap();
     assert_eq!(live.source_generation(), 1);
 }
+
+#[test]
+fn world_records_keep_the_callers_nominal_names_and_detached_list_values() {
+    let module = compile(
+        r#"
+        export struct RowA { count: int, id: string }
+        export struct RowB { id: string, count: int }
+        export struct SaveA { valid: bool, stacks: [RowA] }
+        export struct SaveB { stacks: [RowB], valid: bool }
+        export component Store inherits Window {
+            private property <SaveA> a;
+            private property <SaveB> b;
+            public function first(count: int) -> SaveA {
+                let row = RowA { count: count, id: "pear" };
+                let bag = SaveA { valid: true, stacks: [row] };
+                WorldRuntime.unpack(WorldRuntime.pack(bag), root.a)
+            }
+            public function second(count: int) -> SaveB {
+                let row = RowB { id: "pear", count: count };
+                let bag = SaveB { stacks: [row], valid: true };
+                WorldRuntime.unpack(WorldRuntime.pack(bag), root.b)
+            }
+        }
+    "#,
+    );
+    let program = Program::from_module(&module).unwrap();
+    let app = program.create("Store").unwrap();
+    let load = |name: &str, count: i64, save: &str, row: &str| {
+        let value = app.invoke(name, &[Value::Int(count)]).unwrap().unwrap();
+        let Value::Record(record) = value else {
+            panic!("expected save")
+        };
+        assert_eq!(record.name(), save);
+        assert_eq!(record.field("valid"), Some(&Value::Bool(true)));
+        let Some(Value::RecordList(rows)) = record.field("stacks") else {
+            panic!("expected rows")
+        };
+        assert_eq!(rows.name(), row);
+        let item = rows.model().row(0).unwrap();
+        assert_eq!(item.name(), row);
+        assert_eq!(item.field("id"), Some(&Value::String("pear".into())));
+        assert_eq!(item.field("count"), Some(&Value::Int(count)));
+        rows.clone()
+    };
+    let previous = load("first", 3, "SaveA", "RowA");
+    load("second", 7, "SaveB", "RowB");
+    let next = load("first", 9, "SaveA", "RowA");
+    assert_ne!(previous.model(), next.model());
+    assert_eq!(
+        previous.model().row(0).unwrap().field("count"),
+        Some(&Value::Int(3))
+    );
+}

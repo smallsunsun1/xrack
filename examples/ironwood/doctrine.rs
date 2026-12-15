@@ -172,6 +172,30 @@ impl Battle {
     }
     pub fn recruit_block_for(&self, side: Side, kind: Kind) -> Option<&'static str> {
         let faction = self.faction(side);
+        if matches!(kind, Ranger | Archer | Rider) {
+            if !self.expanded {
+                return Some("需要新规则");
+            }
+            if kind == Ranger {
+                if !self.has_altar(side) {
+                    return Some("需要祭坛");
+                }
+                if faction.heroes[2].revival > 0
+                    || self.units().any(|(_, u)| {
+                        u.kind == side.unit(Ranger)
+                            || u.queue.iter().any(|(k, _)| *k == side.unit(Ranger))
+                    })
+                {
+                    return Some("已招募");
+                }
+            }
+            if faction.realm.tier < 2 {
+                return Some("需要要塞");
+            }
+            if kind == Rider && faction.realm.tier < 3 {
+                return Some("需要王城");
+            }
+        }
         if kind == Oracle {
             if faction.heroes[1].revival > 0
                 || self.units().any(|(_, n)| n.kind == side.unit(Oracle))
@@ -182,7 +206,7 @@ impl Battle {
                 return Some("正在训练");
             }
         }
-        if kind != Worker && !self.has_hall_for(side) {
+        if !matches!(kind, Worker | Ranger) && !self.has_hall_for(side) {
             return Some("需要兵营");
         }
         if kind == Oracle && !faction.academy.runes {
@@ -193,6 +217,20 @@ impl Battle {
         }
         if kind == Breaker && !faction.academy.engines {
             return Some("需要重构");
+        }
+        if self.expanded
+            && !self.units().any(|(_, u)| {
+                u.kind
+                    == side.unit(match kind {
+                        Worker => Keep,
+                        Ranger => Altar,
+                        _ => Hall,
+                    })
+                    && u.remaining == 0
+                    && u.queue.len() < 5
+            })
+        {
+            return Some("队列已满");
         }
         if self.population_for(side) + faction.reserved() >= self.capacity_for(side) {
             return Some("人口不足");
@@ -216,10 +254,10 @@ enum Arm {
 impl Kind {
     fn arm(self) -> Arm {
         match self.base() {
-            Guard | Raider => Arm::Line,
+            Guard | Raider | Archer => Arm::Line,
             Mystic | Wraith | Mender => Arm::Arcane,
-            Breaker | Crusher => Arm::Heavy,
-            Hall | Cabin | Tower | Keep | Citadel | Spire => Arm::Structure,
+            Breaker | Crusher | Rider => Arm::Heavy,
+            Hall | Cabin | Tower | Keep | Citadel | Spire | Altar => Arm::Structure,
             _ => Arm::Other,
         }
     }

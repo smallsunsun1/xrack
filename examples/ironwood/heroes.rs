@@ -5,11 +5,12 @@ use crate::{
     wilds::{Item, Relic},
 };
 
-pub(crate) const ROLES: [Kind; 2] = [Kind::Champion, Kind::Oracle];
+pub(crate) const ROLES: [Kind; 3] = [Kind::Champion, Kind::Oracle, Kind::Ranger];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hero {
     pub classic: bool,
+    pub item_cd: [u32; 2],
     pub mana: u32,
     pub experience: u32,
     pub cooldowns: [u32; 3],
@@ -23,6 +24,7 @@ impl Default for Hero {
     fn default() -> Self {
         Self {
             classic: false,
+            item_cd: [0; 2],
             mana: 100,
             experience: 0,
             cooldowns: [0; 3],
@@ -33,13 +35,16 @@ impl Default for Hero {
         }
     }
 }
-pub const SKILLS: [(&str, &str, usize, usize); 6] = [
+pub const SKILLS: [(&str, &str, usize, usize); 9] = [
     ("starfall", "守望者    Q   星落", 0, 0),
     ("spring", "守望者    W   春潮", 0, 1),
     ("rally", "守望者    R   战吼", 0, 3),
     ("frost", "霜语者    Q   霜环", 1, 0),
     ("ward", "霜语者    W   星幕", 1, 1),
     ("winter", "霜语者    R   极夜", 1, 3),
+    ("snare", "巡林使    Q   藤缚", 2, 0),
+    ("tailwind", "巡林使    W   顺风", 2, 1),
+    ("renewal", "巡林使    R   复苏林", 2, 3),
 ];
 pub fn spell(hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
     let (cost, cooldown) = match (hero, slot) {
@@ -47,6 +52,9 @@ pub fn spell(hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
         (0, 1) => (40, 300),
         (1, 0) => (35, 220),
         (1, 1) => (35, 280),
+        (2, 0) => (28, 160),
+        (2, 1) => (32, 240),
+        (2, 3) => (70, 800),
         (_, 3) => (60, 900),
         _ => (0, 0),
     };
@@ -136,6 +144,7 @@ impl Kind {
         match self.base() {
             Self::Champion => Some(0),
             Self::Oracle => Some(1),
+            Self::Ranger => Some(2),
             _ => None,
         }
     }
@@ -177,14 +186,10 @@ impl Battle {
         }
     }
     pub fn hero_name(&self) -> &'static str {
-        if self.active == 0 {
-            "守望者"
-        } else {
-            "霜语者"
-        }
+        ["守望者", "霜语者", "巡林使"][self.active]
     }
     pub fn spell_name(&self, support: bool) -> &'static str {
-        [["星落", "春潮"], ["霜环", "星幕"]][self.active][usize::from(support)]
+        [["星落", "春潮"], ["霜环", "星幕"], ["藤缚", "顺风"]][self.active][usize::from(support)]
     }
     pub fn ability(&self, hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
         if !self.classic
@@ -206,6 +211,9 @@ impl Battle {
             (0, 1) => ("春潮", 8, "立即治疗附近友军"),
             (1, 0) => ("霜环", 26, "区域伤害并减速 4 秒"),
             (1, 1) => ("星幕", 27, "为附近友军提供 6 秒护盾"),
+            (2, 0) => ("藤缚", 26, "范围伤害并定身 2 秒"),
+            (2, 1) => ("顺风", 24, "友军移速提高 30%，持续 6 秒"),
+            (2, 3) => ("复苏林", 8, "净化并治疗附近友军 110 生命"),
             (_, 2) => ("铁腕", 21, "每级增加 4 点普通攻击"),
             (0, _) => ("战吼", 28, "周围友军攻击 +12，持续 10 秒"),
             _ => ("极夜", 29, "冻结周围敌军 3 秒并造成 85 点伤害"),

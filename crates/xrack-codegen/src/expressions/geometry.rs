@@ -32,53 +32,18 @@ impl<'a> Generator<'a> {
             )),
             SpawnApply | SpawnInspect | SpawnBodies | SpawnSensors | WorldApply | WorldQuery
             | WorldEncode | WorldDecode | BundleEncode | BundleDecode => {
-                let receiver = context.receiver;
-                let values = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, arg)| {
-                        Ok(match value_type(self.operand(op, i)?)? {
-                            Type::Record(_) => {
-                                quote!(::xrack_runtime::Value::Record((#arg).__xr_into_record()))
-                            }
-                            Type::StringList => quote!(::xrack_runtime::Value::StringModel(#arg)),
-                            Type::PhysicsWorld3D => {
-                                quote!(::xrack_runtime::Value::PhysicsWorld3D(#arg))
-                            }
-                            Type::IntList => quote!(::xrack_runtime::Value::IntModel(#arg)),
-                            _ => quote!(::xrack_runtime::Value::from(#arg)),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let method = quote::format_ident!("{kind:?}");
-                let operation = quote!(::xrack_runtime::world::bridge::GeometryFunction::#method);
-                let result = match value_type(op)? {
-                    Type::Record(name) => {
-                        let ident = crate::ident(&name);
-                        quote!(::core::option::Option::Some(::xrack_runtime::Value::Record(data))=>#ident::__xr_from_record(&data).unwrap_or_default(),)
-                    }
-                    Type::StringList => {
-                        quote!(::core::option::Option::Some(::xrack_runtime::Value::StringModel(tokens))=>tokens,)
-                    }
-                    Type::IntList => {
-                        quote!(::core::option::Option::Some(::xrack_runtime::Value::IntModel(rows))=>rows,)
-                    }
-                    output => {
-                        let variant = quote::format_ident!("{}", output.variant_name());
-                        quote!(::core::option::Option::Some(::xrack_runtime::Value::#variant(value))=>value,)
-                    }
-                };
-                Ok(quote!(
-                    match ::xrack_runtime::world::bridge::evaluate(
-                        #operation,
-                        &[#(#values),*],
-                        &__xr_world_type,
-                        &#receiver.__state.__binding_lifetime,
-                    ) {
-                        #result
-                        _ => ::core::default::Default::default(),
-                    }
-                ))
+                let mut types = Vec::with_capacity(args.len());
+                for i in 0..args.len() {
+                    types.push(value_type(self.operand(op, i)?)?);
+                }
+                crate::native::world_call(
+                    kind,
+                    &args,
+                    &types,
+                    context.receiver,
+                    &value_type(op)?,
+                    self.records,
+                )
             }
             GridIndices3D
             | QuaternionIdentity

@@ -27,6 +27,7 @@ export struct CanvasImageRegion { x: int, y: int, width: int, height: int }
 export struct CanvasSourceRegion { enabled: bool, x: float, y: float, width: float, height: float }
 export struct CanvasDash { length: length }
 export struct CanvasLineDash { factor: float }
+struct CanvasBuffer { commands: [CanvasCommand] }
 struct CanvasDrawing {
     commands: [CanvasCommand], width: length, height: length, background: brush, border-radius: length, no-antialias: bool,
 }
@@ -1048,32 +1049,13 @@ export component Canvas inherits Rectangle {
     callback compacted(tag: int, error: string);
 
     private property <[CanvasCommand]> drawing-build: [];
-    private property <[CanvasCommand]> compaction-prefix: [];
     private property <[CanvasSnapshotSource]> sources-build: [];
-    private property <[int]> dash-build: [];
-    private property <[CanvasDash]> dash-length-build: [];
-    private property <[string]> clip-snapshot-build: [];
     private property <CanvasCommand> default-command;
-    private property <bool> compaction-valid: false;
 
+    private property <CanvasBuffer> empty-buffer;
     callback copy-drawing(commands: [CanvasCommand]) -> [CanvasCommand] => {
-        // A model reference remains live after it is copied into a record.
-        // Copy the rows and the nested drawing lists before returning.
-        for command in commands {
-            for dash in command.dashes { Model.append(root.dash-build, dash); }
-            for dash in command.dash-lengths { Model.append(root.dash-length-build, dash); }
-            for clip in command.clip-paths { Model.append(root.clip-snapshot-build, clip); }
-            Model.append(root.drawing-build, CanvasCommand {
-                dashes: root.dash-build, dash-lengths: root.dash-length-build,
-                clip-paths: root.clip-snapshot-build, ..command
-            });
-            root.dash-build = [];
-            root.dash-length-build = [];
-            root.clip-snapshot-build = [];
-        }
-        let commands-copy = root.drawing-build;
-        root.drawing-build = [];
-        commands-copy
+        let copy = Native.freeze-drawing(CanvasBuffer { commands: commands }, -1, root.empty-buffer);
+        copy.commands
     }
 
     callback enqueue-drawing(job: CanvasJob) => {
@@ -1082,18 +1064,12 @@ export component Canvas inherits Rectangle {
         // Flattening it into the permanent drawing loses that ownership.
         let first-viewport-write = job.kind == 9 && root.viewport-id != ""
             ? Model.index-of(root.commands, "viewport-write-owner", root.viewport-id) : -1;
-        if first-viewport-write >= 0 {
-            for index in first-viewport-write {
-                Model.append(root.compaction-prefix, Model.at(root.commands, index, root.default-command));
-            }
-        }
-        let commands = first-viewport-write < 0 ? root.commands : root.compaction-prefix;
+        let snapshot = Native.freeze-drawing(CanvasBuffer { commands: root.commands }, first-viewport-write, root.empty-buffer);
         let drawing = CanvasDrawing {
-            commands: root.copy-drawing(commands), width: root.logical-width, height: root.logical-height,
+            commands: snapshot.commands, width: root.logical-width, height: root.logical-height,
             background: job.kind == 9 ? #00000000 : root.canvas-background,
             border-radius: job.kind == 9 ? 0px : root.canvas-border-radius, no-antialias: !root.antialiasing,
         };
-        if first-viewport-write >= 0 { root.compaction-prefix = []; }
         for source in root.snapshot-sources {
             let item = CanvasFrames.source-item-size(source);
             let frozen = CanvasSnapshotSource {
@@ -1128,19 +1104,11 @@ export component Canvas inherits Rectangle {
         } else {
             let before = job.drawing.commands;
             let count = Model.count(before);
-            root.compaction-valid = count <= Model.count(root.commands)
+            let valid = count <= Model.count(root.commands)
                 && job.drawing.width == root.logical-width && job.drawing.height == root.logical-height
-                && job.drawing.no-antialias == !root.antialiasing;
-            for saved[index] in before {
-                let current = Model.at(root.commands, index, root.default-command);
-                root.compaction-valid = root.compaction-valid && current.dashes == saved.dashes
-                    && current.dash-lengths == saved.dash-lengths
-                    && current.clip-paths == saved.clip-paths
-                    && saved == CanvasCommand {
-                        dashes: saved.dashes, dash-lengths: saved.dash-lengths, clip-paths: saved.clip-paths, ..current
-                    };
-            }
-            if root.compaction-valid {
+                && job.drawing.no-antialias == !root.antialiasing
+                && Native.same-drawing-prefix(CanvasBuffer { commands: before }, CanvasBuffer { commands: root.commands });
+            if valid {
                 root.drawing-build = [Canvas2D.replace-image-data(0, 0, pixels)];
                 for command[index] in root.commands {
                     if index >= count { Model.append(root.drawing-build, command); }

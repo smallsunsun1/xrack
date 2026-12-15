@@ -17,6 +17,8 @@ pub(crate) enum Relic {
     Dew,
     Drum,
     Return,
+    Veil,
+    Bell,
 }
 use Relic::*;
 
@@ -33,6 +35,8 @@ impl Relic {
             Dew => "蓝露",
             Drum => "踏风鼓",
             Return => "归城行印",
+            Veil => "雾纱坠",
+            Bell => "清泉铃",
         }
     }
     pub fn effect(self) -> &'static str {
@@ -47,6 +51,8 @@ impl Relic {
             Dew => "使用后回复 60 法力",
             Drum => "附近友军 7 秒内移速 +30%",
             Return => "原地引导 2 秒，携附近 5 人回城",
+            Veil => "75 点护盾 7 秒 · 冷却 30 秒",
+            Bell => "群疗 38 并净化 · 冷却 24 秒",
         }
     }
 }
@@ -261,9 +267,7 @@ impl Battle {
                             if let Some((u, effects)) =
                                 self.world.get_pair_mut::<Unit, Status>(body.id)
                             {
-                                let absorbed = effects.barrier.min(28);
-                                effects.barrier -= absorbed;
-                                u.hp -= 28 - absorbed;
+                                let absorbed = 28 - effects.hurt(u, 28, false, self.expanded);
                                 u.last_hit = None;
                                 effects.stun = effects.stun.max(10);
                                 effects.flash = 4;
@@ -434,6 +438,10 @@ impl Battle {
             self.sell_slot(index);
             return;
         }
+        if discard && self.field_orders && self.item_cooling(item.relic) {
+            self.hint = "装备冷却中，暂时无法放下".into();
+            return;
+        }
         if discard {
             // Keep the item on the same bank. Dropping never destroys it.
             let bodies = self.bodies();
@@ -453,6 +461,42 @@ impl Battle {
             self.hint = format!("放下{}  ·  G 可重新拾取", item.relic.name());
         } else {
             match item.relic {
+                Veil | Bell => {
+                    let slot = usize::from(item.relic == Bell);
+                    if self.profile().item_cd[slot] != 0
+                        || self.world.get::<Status>(hero.id).is_none_or(|s| s.stun > 0)
+                    {
+                        self.hint = "装备冷却中或英雄被眩晕".into();
+                        return;
+                    }
+                    if slot == 0 {
+                        if let Some(s) = self.world.get_mut::<Status>(hero.id) {
+                            s.barrier = s.barrier.max(75);
+                            s.ward_time = s.ward_time.max(140);
+                        }
+                    } else {
+                        for b in self.bodies().into_iter().filter(|b| {
+                            b.kind.friendly() && b.kind.mobile() && b.pos.dist(hero.pos) <= 3.5
+                        }) {
+                            if let Some((u, s)) = self.world.get_pair_mut::<Unit, Status>(b.id) {
+                                s.root = 0;
+                                s.stun = 0;
+                                s.chill = 0;
+                                u.hp = (u.hp + 38).min(u.kind.max_hp());
+                            }
+                        }
+                    }
+                    self.blue.heroes[self.active].item_cd[slot] = if slot == 0 { 600 } else { 480 };
+                    self.pulses.push(crate::battle::Pulse {
+                        at: hero.pos,
+                        age: 0,
+                        heal: true,
+                        frost: slot == 0,
+                        ultimate: false,
+                    });
+                    self.hint = format!("发动{} · {}", item.relic.name(), item.relic.effect());
+                    return;
+                }
                 Return => {
                     if self.world.get::<Status>(hero.id).is_none_or(|s| s.stun > 0) {
                         self.hint = "眩晕中无法归城".into();
@@ -705,7 +749,7 @@ mod encounters {
         }
         assert_eq!(
             b.edit(hero.id).unwrap().hp,
-            Kind::Champion.max_hp() - Kind::Titan.power()
+            Kind::Champion.max_hp() - (Kind::Titan.power() * 65 + 50) / 100
         );
         assert!(p.dist(titan.pos) > hero.radius + titan.radius);
     }

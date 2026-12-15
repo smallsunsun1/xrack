@@ -190,6 +190,16 @@ pub fn separated(
     seconds: f64,
     margin: f64,
 ) -> bool {
+    separated_pair(&actor, v, &peer, w, seconds, margin)
+}
+pub(super) fn separated_pair(
+    actor: &PlanarCrowdActor,
+    v: Vector3D,
+    peer: &PlanarCrowdActor,
+    w: Vector3D,
+    seconds: f64,
+    margin: f64,
+) -> bool {
     let (x, z) = (
         actor.position.x - peer.position.x,
         actor.position.z - peer.position.z,

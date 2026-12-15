@@ -94,7 +94,11 @@ A map stores arbitrary-depth parent edges independently of prefab membership. Us
 
 The [gameplay module](../crates/xrack-game/src/gameplay.rs) exposes four fixed-step services. Use `Ability::check` for command feedback and `commit` after validating the caster and target. Store custom costs and cooldowns in `map.scene.abilities`, keyed by a stable game-defined name. The game must validate allowed keys and numeric ranges. `Effects<K>` supports replacement, strongest-wins refresh and capped addition, with ordered expiry. `Trigger` counts events or an uninterrupted condition and latches completion. A reactive `Behavior` tree evaluates guards in priority order on every decision step. Keep persistent observations in the game blackboard.
 
-[Ironwood](../examples/ironwood/tactics.rs) uses these services for unit tactics, timed buffs, maintenance and mission progress. Its [commander](../examples/ironwood/director.rs) uses a reactive selector for defence, scouting and attack waves. The [new recording header](../examples/ironwood/link.rs) distinguishes gameplay rules from map encoding. IW10 precedes one of the previous layout headers. The old rules remain available for unprefixed recordings.
+[Ironwood](../examples/ironwood/tactics.rs) uses these services for unit tactics, timed buffs, maintenance and mission progress. Its [commander](../examples/ironwood/director.rs) uses a reactive selector for defence, scouting and attack waves. The [new recording header](../examples/ironwood/link.rs) distinguishes gameplay rules from map encoding. IW11 records the stronghold and campaign rules. The reader accepts IW10 and unprefixed layout recordings under their original rules. Two-player sessions use a separate bounded TCP input exchange. See [duel setup](../examples/ironwood/README.md#双人对战).
+
+### Campaign objectives
+
+Store an ordered list of `xrack_game::objectives::Mission` in `map.scene.missions`. Each stage specifies an objective key, a target and a gold reward. Create a separate `Campaign` for each side. Call `advance` with the current measurement. Only the transition that completes a stage returns a reward. Keep counters for the active stage in the game state and reset them at that transition. Ironwood validates the five supported objective keys, reachable ranges and a six-stage limit in [realm.rs](../examples/ironwood/realm.rs). The encounter controller samples the objectives after combat and territory capture.
 
 ## Test a map without rendering
 

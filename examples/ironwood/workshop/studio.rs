@@ -14,6 +14,7 @@ pub(super) struct Studio {
     page: usize,
     brush: usize,
     skill: usize,
+    mission: usize,
     radius: u8,
     group: bool,
     capture: bool,
@@ -26,6 +27,7 @@ impl Default for Studio {
             page: 0,
             brush: 0,
             skill: 0,
+            mission: 0,
             radius: 4,
             group: false,
             capture: false,
@@ -125,6 +127,12 @@ impl Studio {
             "atlas-tab"
                 | "atlas-ability"
                 | "atlas-default"
+                | "task-add"
+                | "task-delete"
+                | "task-type"
+                | "task-count"
+                | "task-pay"
+                | "task-up"
                 | "atlas-brush"
                 | "atlas-smaller"
                 | "atlas-larger"
@@ -167,7 +175,7 @@ impl Studio {
         let key = a.0 as i64;
         match code {
             "atlas-tab" => {
-                self.tab = key.clamp(0, 4);
+                self.tab = key.clamp(0, 5);
                 self.page = 0;
                 self.capture = false;
                 if self.tab == 2 {
@@ -176,13 +184,81 @@ impl Studio {
                 Ok(match self.tab {
                     1 => "拖动绘制地形。调整笔刷半径后可细化岸线，试玩查看三维效果。",
                     2 => "点选地图或右侧名称，拖动改变位置。带 * 的对象有实例覆盖。",
+                    5 => "按顺序完成全部目标即可获胜。清空列表恢复常规遭遇战。",
                     4 => "对双方同时生效。选择技能后调整法力和冷却，保存到当前地图。",
                     3 => "把资源拖入画布，或先选择资源再点地图。框选可保存新的组合。",
                     _ => "在任意一岸编辑，另一侧同步调整。",
                 })
             }
+            "atlas-row" if self.tab == 5 => {
+                self.mission = key.clamp(0, 5) as usize;
+                Ok("选择目标类型、数量和完成奖励。上移可调整阶段顺序。")
+            }
+            "task-add" | "task-delete" | "task-type" | "task-count" | "task-pay" | "task-up"
+                if self.tab == 5 =>
+            {
+                let mut index = self.mission;
+                history.edit(|map| {
+                    use crate::realm::{OBJECTIVES, target_limit};
+                    let plan = &mut map.scene.missions;
+                    if code == "task-add" {
+                        if plan.len() >= 6 {
+                            return Err(invalid("最多六个阶段"));
+                        }
+                        index = plan.len();
+                        let (objective, _, target) = OBJECTIVES[index % OBJECTIVES.len()];
+                        plan.push(xrack_game::objectives::Mission {
+                            objective: objective.into(),
+                            target,
+                            gold: 40,
+                        });
+                    } else {
+                        let Some(task) = plan.get_mut(index) else {
+                            return Err(invalid("先添加一个阶段"));
+                        };
+                        match code {
+                            "task-delete" => {
+                                plan.remove(index);
+                                index = index.saturating_sub(1);
+                            }
+                            "task-type" => {
+                                let i = OBJECTIVES
+                                    .iter()
+                                    .position(|t| t.0 == task.objective)
+                                    .unwrap_or(0);
+                                let (name, _, goal) = OBJECTIVES[(i + 1) % OBJECTIVES.len()];
+                                task.objective = name.into();
+                                task.target = goal;
+                            }
+                            "task-up" if index > 0 => {
+                                plan.swap(index, index - 1);
+                                index -= 1;
+                            }
+                            "task-count" => {
+                                task.target = task
+                                    .target
+                                    .saturating_add_signed((key as i32).clamp(-1, 1))
+                                    .clamp(
+                                        if task.objective == "tier" { 2 } else { 1 },
+                                        target_limit(&task.objective),
+                                    )
+                            }
+                            "task-pay" => {
+                                task.gold = task
+                                    .gold
+                                    .saturating_add_signed((key as i32).clamp(-1, 1) * 10)
+                                    .min(250)
+                            }
+                            _ => {}
+                        }
+                    }
+                    maps::validate(map)
+                })?;
+                self.mission = index;
+                Ok("任务顺序和奖励已更新。每阶段重新计数，双方规则相同。")
+            }
             "atlas-row" if self.tab == 4 => {
-                self.skill = key.clamp(0, 5) as usize;
+                self.skill = key.clamp(0, 8) as usize;
                 Ok("技能调整只对本地图生效。")
             }
             "atlas-ability" | "atlas-default" if self.tab == 4 => {
@@ -407,7 +483,22 @@ impl Studio {
                 group,
             });
         };
-        if self.tab == 4 {
+        if self.tab == 5 {
+            for (i, m) in map.scene.missions.iter().enumerate() {
+                add(
+                    i as i64,
+                    format!(
+                        "{}    {}   × {}    +{} 金",
+                        i + 1,
+                        crate::realm::objective_name(&m.objective),
+                        m.target,
+                        m.gold
+                    ),
+                    self.mission == i,
+                    false,
+                );
+            }
+        } else if self.tab == 4 {
             for (i, &(name, title, _, _)) in crate::heroes::SKILLS.iter().enumerate() {
                 let mark = if map.scene.abilities.contains_key(name) {
                     "  *"
@@ -501,6 +592,7 @@ impl Studio {
         {
             self.asset = index as i64;
         }
+        self.mission = self.mission.min(map.scene.missions.len().saturating_sub(1));
         let rows = self.rows(map, selected);
         let pages = rows.len().div_ceil(PAGE).max(1);
         self.page = self.page.min(pages - 1);
@@ -523,6 +615,17 @@ impl Studio {
         ui.set_group_move(self.group);
         let point = selected.and_then(|id| map.objects.iter().find(|p| p.id == id));
         ui.set_studio_info(match self.tab {
+            5 => {
+                if map.scene.missions.is_empty() {
+                    "常规遭遇战 · 添加阶段切换战役".into()
+                } else {
+                    format!(
+                        "第 {} 阶段    /    共 {} 阶段",
+                        self.mission + 1,
+                        map.scene.missions.len()
+                    )
+                }
+            }
             4 => {
                 let (name, _, hero, slot) = crate::heroes::SKILLS[self.skill];
                 let ability = map

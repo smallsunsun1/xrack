@@ -134,6 +134,14 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         assert!(!a.component().get_selecting());
         assert_eq!(live.get("selecting")?, Value::Bool(false));
     }
+    for _ in 0..2 {
+        gesture(&mut a, ContactButton::Primary, [540., 320.], [540., 320.])?;
+        gesture(&mut b, ContactButton::Primary, [540., 320.], [540., 320.])?;
+    }
+    assert_eq!(a.component().get_last_order(), "same");
+    assert_eq!(live.get("last-order")?, Value::String("same".into()));
+    gesture(&mut a, ContactButton::Middle, [320., 290.], [580., 440.])?;
+    gesture(&mut b, ContactButton::Middle, [320., 290.], [580., 440.])?;
     let event = xrack_runtime::WheelEvent {
         delta_y: xrack_runtime::Length(-48.),
         ..Default::default()
@@ -266,6 +274,81 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         assert_eq!(a.component().get_target_x(), 0.);
         assert_eq!(live.get("target-y")?, Value::Float(0.));
     }
+    for (target, code) in [([850., 632.], "swap-slot"), ([90., 82.], "give-slot")] {
+        gesture(&mut a, ContactButton::Primary, [801., 589.], target)?;
+        gesture(&mut b, ContactButton::Primary, [801., 589.], target)?;
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+        assert_eq!(
+            live.get("target-x")?,
+            Value::Float(a.component().get_target_x())
+        );
+    }
+    let slot = ironwood_ui::UnitSlot {
+        idx: 0,
+        slot: 0,
+        kind: 1,
+        title: "铁卫".into(),
+        ratio: 0.37,
+        chosen: true,
+    };
+    let v = Value::RecordList(xrack_runtime::RecordList::new(
+        "UnitSlot",
+        vec![xrack_runtime::RecordValue::new(
+            "UnitSlot",
+            [
+                ("idx".into(), Value::Int(0)),
+                ("slot".into(), Value::Int(0)),
+                ("kind".into(), Value::Int(1)),
+                ("title".into(), Value::String("铁卫".into())),
+                ("ratio".into(), Value::Float(0.37)),
+                ("chosen".into(), Value::Bool(true)),
+            ]
+            .into(),
+        )],
+    ));
+    a.update(|app| {
+        app.set_hero_selected(false);
+        app.set_realms(true);
+        app.set_alarm("工匠受袭".into());
+        app.set_roster(vec![slot.clone()]);
+        app.set_recruits(vec![slot]);
+    });
+    b.update(|app| {
+        app.set("hero-selected", Value::Bool(false)).unwrap();
+        app.set("realms", Value::Bool(true)).unwrap();
+        app.set("alarm", Value::String("工匠受袭".into())).unwrap();
+        app.set("roster", v.clone()).unwrap();
+        app.set("recruits", v).unwrap();
+    });
+    for (at, code) in [
+        ([298., 610.], "member"),
+        ([783., 610.], "cancel-slot"),
+        ([37., 477.], "f5"),
+    ] {
+        gesture(&mut a, ContactButton::Primary, at, at)?;
+        gesture(&mut b, ContactButton::Primary, at, at)?;
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+    }
+    for (key, shift, code) in [
+        ("F8", false, "idle-worker"),
+        ("3", true, "add3"),
+        ("#", true, "add3"),
+    ] {
+        let ev = KeyEvent {
+            key: key.into(),
+            modifiers: xrack_runtime::KeyModifiers {
+                shift,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        a.dispatch_focus_key(&ev, true);
+        b.dispatch_focus_key(&ev, true);
+        assert_eq!(a.component().get_last_order(), code);
+        assert_eq!(live.get("last-order")?, Value::String(code.into()));
+    }
     a.update(|app| {
         app.set_setup(true);
         app.set_editing(true);
@@ -302,6 +385,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         ("tab-tree", 2, "nudge-left", "atlas-nudge"),
         ("tab-assets", 3, "studio-capture", "atlas-capture"),
         ("tab-rules", 4, "mana-inc", "atlas-ability"),
+        ("tab-campaign", 5, "task-0", "task-add"),
     ] {
         a.click(id);
         b.click(id);
@@ -515,7 +599,7 @@ fn replay_and_resume_restore_the_same_units_without_overwriting_the_recording()
     assert_eq!(replay.component().get_figures(), units);
     assert_eq!(replay.component().get_world_time(), frames);
     drop(replay);
-    assert_eq!(&fs::read(&file)?[..8], b"IW10IW07");
+    assert_eq!(&fs::read(&file)?[..8], b"IW12IW07");
     if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
         fs::copy(&file, format!("{dir}/march.iw"))?;
     }
@@ -667,6 +751,12 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
     ui.click("cd-dec");
     assert!(ui.component().get_studio_info().contains("35"));
     assert!(ui.component().get_studio_info().contains("8.0"));
+    ui.click("tab-campaign");
+    ui.click("task-0");
+    ui.click("task-0");
+    ui.click("task-0");
+    assert_eq!(ui.component().get_studio_list().len(), 3);
+    ui.click("task-7");
     ui.click("tab-terrain");
     ui.click("brush-raise");
     drag(&mut ui, [330., 380.], [330., 380.])?;
@@ -686,6 +776,7 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
     assert!(map_text.contains("xrack.scene.v1") && map_text.contains("starfall"));
     ui.click("atelier-load");
     ui.click("atelier-play");
+    assert!(ui.component().get_chapter().contains("交付金矿"));
     assert!(ui.component().get_custom_ground());
     assert!(ui.component().get_ground_mesh().is_loaded());
     let figures = ui.component().get_figures();
@@ -712,7 +803,7 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
     let duration = player.component().get_world_time();
     drop(player);
     drop(recording);
-    assert_eq!(&std::fs::read(&tape)?[..8], b"IW10IW09");
+    assert_eq!(&std::fs::read(&tape)?[..8], b"IW12IW09");
     if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
         std::fs::copy(&path, format!("{dir}/studio.tmj"))?;
         std::fs::copy(&tape, format!("{dir}/studio.iw"))?;
@@ -740,5 +831,74 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
             .any(|cmd| cmd.key == "q" && cmd.note.contains("35"))
     );
     std::fs::remove_file(tape)?;
+    Ok(())
+}
+
+#[test]
+fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ironwood_game::{Arena, House};
+    use std::{
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let run = move |join: bool| -> Result<_, String> {
+        let begin = Instant::now();
+        let (game, _scope) = loop {
+            match ironwood_game::duel_play(
+                false,
+                addr,
+                join,
+                Some(32),
+                Arena::Forest,
+                None,
+                if join { House::Ember } else { House::Gale },
+            ) {
+                Ok(pair) => break pair,
+                Err(e)
+                    if join
+                        && e.kind() == std::io::ErrorKind::ConnectionRefused
+                        && begin.elapsed() < Duration::from_secs(5) =>
+                {
+                    thread::sleep(Duration::from_millis(30))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+        assert!(ui.component().get_duel());
+        ui.click("key-base");
+        ui.dispatch_focus_key(
+            &KeyEvent {
+                key: if join { "w" } else { "u" }.into(),
+                ..Default::default()
+            },
+            true,
+        );
+        while ui.component().get_world_time() < 1. {
+            if begin.elapsed() > Duration::from_secs(16) {
+                return Err(format!("timed out: {}", ui.component().get_hint()));
+            }
+            ui.advance_tick();
+            thread::sleep(Duration::from_millis(3));
+        }
+        let v = ui.component();
+        Ok((
+            v.get_world_time(),
+            v.get_gold(),
+            v.get_own_house(),
+            v.get_pan_x(),
+        ))
+    };
+    let server = thread::spawn(move || run(false));
+    let east = run(true)?;
+    let west = server.join().unwrap()?;
+    assert_eq!((west.0, east.0), (1., 1.));
+    assert_eq!((west.1, east.1), (90, 160));
+    assert_eq!(west.2, "逐风庭");
+    assert_eq!(east.2, "熔火誓");
+    assert!(west.3 < 0. && east.3 > 0.);
     Ok(())
 }

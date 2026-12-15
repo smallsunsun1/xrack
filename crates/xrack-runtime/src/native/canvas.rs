@@ -31,3 +31,23 @@ pub fn compose(mut command: DrawState, mut state: DrawState) -> DrawState {
     }
     command
 }
+
+// Keep the clipping rule and the equality contract the same for typed
+// commands and interpreter records. Each adapter detaches its own list fields.
+pub(crate) fn prefix_len(count: usize, limit: i64) -> usize {
+    usize::try_from(limit).map_or(count, |limit| limit.min(count))
+}
+pub(crate) fn prefix_matches(saved: usize, live: usize, equal: impl FnMut(usize) -> bool) -> bool {
+    saved <= live && (0..saved).all(equal)
+}
+pub fn snapshot(mut input: CanvasBuffer, limit: i64) -> CanvasBuffer {
+    input
+        .commands
+        .truncate(prefix_len(input.commands.len(), limit));
+    input
+}
+pub fn same_prefix(saved: CanvasBuffer, live: CanvasBuffer) -> bool {
+    prefix_matches(saved.commands.len(), live.commands.len(), |i| {
+        saved.commands[i] == live.commands[i]
+    })
+}

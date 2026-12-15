@@ -82,7 +82,7 @@ Removing a projected entity, switching its prefab key or filtering it out retire
 
 `World::snapshot` lets the application choose row data and translate entity references to snapshot-local `RowId` values. `Snapshot::restore` allocates a new world, then resolves references in a second pass, including cycles. A failed decoder leaves the live world untouched. The application owns resource persistence, validation, file encoding and versioning. A snapshot row number has meaning only within that snapshot.
 
-Ironwood prefixes new matches with the IW10 rules version and uses [IW07 for built-in maps, IW08 for custom points and IW09 for extended scenes](../examples/ironwood/link.rs). All three support replay, resume and local spectator playback. IW08 and IW09 embed a validated layout before the command stream. See [map editing and game development](game-development.md) for the workflow. Its loopback test checks equivalent components in independently allocated worlds. Cross-platform determinism, reconnect and multiplayer rollback remain unverified.
+Ironwood prefixes new matches with the IW11 rules version and uses [IW07 for built-in maps, IW08 for custom points and IW09 for extended scenes](../examples/ironwood/link.rs). All three support replay, resume and local spectator playback. IW08 and IW09 embed a validated layout before the command stream. See [map editing and game development](game-development.md) for the workflow. Its loopback test checks equivalent components in independently allocated worlds. Cross-platform determinism, reconnect and multiplayer rollback remain unverified.
 
 ## Verify
 

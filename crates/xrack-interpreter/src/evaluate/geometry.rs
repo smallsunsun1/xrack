@@ -54,7 +54,7 @@ pub(super) fn geometry_function(
         )),
     };
     if kind.world_layouts().is_some() {
-        return xrack_runtime::world::bridge::evaluate(
+        return xrack_runtime::world::bridge::evaluate_shared(
             kind,
             inputs,
             &|parent, name| {
@@ -65,9 +65,7 @@ pub(super) fn geometry_function(
                     .iter()
                     .find(|f| f.name == name)?;
                 match &field.ty {
-                    ValueType::Record(child) | ValueType::RecordList(child) => {
-                        Some(child.to_string())
-                    }
+                    ValueType::Record(child) | ValueType::RecordList(child) => Some(child.clone()),
                     _ => None,
                 }
             },

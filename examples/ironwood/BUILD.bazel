@@ -142,7 +142,7 @@ _SIM_DEPS = [
 
 _GAME_SOURCES = ["atlas.rs", "lib.rs", "workshop.rs", "workshop/studio.rs"] + _SIM_SOURCES
 
-_GAME_DEPS = _SIM_DEPS + ["//crates/xrack-assets:xrack_assets"]
+_GAME_DEPS = _SIM_DEPS + ["//crates/xrack-assets:xrack_assets", "@crates//:clap"]
 
 _HOST_DEPS = [
     "//crates/xrack-platform-winit:xrack_platform_winit",

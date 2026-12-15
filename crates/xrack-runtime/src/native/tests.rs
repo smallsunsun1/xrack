@@ -952,3 +952,226 @@ fn player_reassignment_mutes_held_keys_and_releases_before_connecting() {
     assert_eq!(route(&mut r, sample(0)).output.buttons, 0);
     assert_eq!(route(&mut r, sample(256)).output.buttons, 256);
 }
+
+#[test]
+fn nested_and_indexed_behavior_share_short_circuit_and_failed_compile_recovery() {
+    use super::behavior::{Behavior, Tree, compile, visit};
+    use BehaviorNodeKind as Kind;
+    use BehaviorStatus::*;
+    let nested = Behavior::Selector(vec![
+        Behavior::Sequence(vec![Behavior::Leaf("guard"), Behavior::Leaf("act")]),
+        Behavior::Invert(Box::new(Behavior::Leaf("rest"))),
+    ]);
+    let nodes = vec![
+        (0, Kind::Selector),
+        (1, Kind::Sequence),
+        (2, Kind::Condition("guard".into())),
+        (2, Kind::Action("act".into())),
+        (1, Kind::Inverter),
+        (2, Kind::Action("rest".into())),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (depth, kind))| BehaviorNode {
+        id: i.to_string(),
+        depth,
+        kind,
+    })
+    .collect::<Vec<_>>();
+    let mut tree = Tree::default();
+    assert_eq!(
+        compile(
+            &mut tree,
+            BehaviorDefinition {
+                nodes: nodes.clone()
+            }
+        ),
+        BehaviorIssue::Valid
+    );
+    assert_eq!(
+        compile(&mut tree, BehaviorDefinition::default()),
+        BehaviorIssue::Empty
+    );
+    for guard in [Success, Failure, Running] {
+        let evaluate = |key: &str| match key {
+            "guard" => guard,
+            "act" => Running,
+            _ => Failure,
+        };
+        let mut order = vec![];
+        let expected = nested.tick(|&key| {
+            order.push(key.to_owned());
+            evaluate(key)
+        });
+        let mut visited = vec![];
+        let mut query = visit(&mut tree, true, Failure);
+        while !query.done {
+            let key = match &nodes[query.index as usize].kind {
+                Kind::Condition(k) | Kind::Action(k) => k,
+                _ => panic!("expected leaf"),
+            };
+            visited.push(key.clone());
+            query = visit(&mut tree, false, evaluate(key));
+        }
+        assert_eq!((visited, query.status), (order, expected));
+    }
+}
+
+#[test]
+fn inactive_circuit_still_ticks_holds_and_invalid_input_does_not_advance() {
+    use super::circuit::Circuit;
+    let mut circuit = Circuit::build(vec![
+        CircuitNode {
+            id: "out".into(),
+            rule: CircuitRule::Hold(3),
+            inputs: vec!["in".into()],
+        },
+        CircuitNode {
+            id: "in".into(),
+            rule: CircuitRule::Input,
+            inputs: vec![],
+        },
+    ])
+    .unwrap();
+    let high = CircuitSignal {
+        id: "in".into(),
+        active: true,
+    };
+    assert_eq!(circuit.advance(std::slice::from_ref(&high)).indices, [1]);
+    let failed = circuit.advance(&[high.clone(), high.clone()]);
+    assert!(!failed.step.accepted);
+    assert_eq!(failed.tick, 1);
+    assert!(
+        circuit
+            .advance(std::slice::from_ref(&high))
+            .indices
+            .is_empty()
+    );
+    assert_eq!(circuit.advance(&[high]).indices, [0]);
+    assert!(circuit.active("out"));
+    assert_eq!(circuit.advance(&[]).indices, [1, 0]);
+}
+
+#[test]
+fn building_and_exploration_transactions_keep_live_rows_on_rejection() {
+    use super::grid::*;
+    let mut g = BuildGrid::default();
+    let route = RouteList {
+        routes: vec![GridRoute { start: 0, goal: 2 }],
+    };
+    assert!(reset_build(&mut g, vec![0, 0, 0].into(), 3, route));
+    let view = cells(&mut g);
+    let wall = GridBuilding {
+        id: "wall".into(),
+        cell: 1,
+        width: 1,
+        height: 1,
+    };
+    assert_eq!(
+        place(&mut g, wall.clone(), RouteList::default()),
+        GridBuildResult::Unreachable
+    );
+    assert_eq!(g.tiles(), &[0, 0, 0]);
+    assert_eq!(view.snapshot(), [0, 0, 0]);
+    assert!(g.buildings().is_empty());
+    let mut fog = Exploration::default();
+    let map = VisionMap {
+        key: "map".into(),
+        size: 3,
+        columns: 3,
+    };
+    let source = TileSightSource2D {
+        position: Point2D::new(Length(5.), Length(5.)),
+        radius: Length(4.),
+    };
+    let mut input = VisionInput {
+        map: map.clone(),
+        width: Length(10.),
+        height: Length(10.),
+        blocking: vec![1],
+        sources: vec![source.clone(), source],
+    };
+    assert_eq!(observe(&mut fog, view.clone(), input.clone()), 1);
+    let memory = states(&mut fog);
+    input.sources.clear();
+    assert_eq!(observe(&mut fog, view, input), 1);
+    assert_eq!(memory.snapshot(), [1, 0, 0]);
+    let mut bad = save(&mut fog, map.clone());
+    bad.push("0".into());
+    assert_eq!(load(&mut fog, map, bad, true), -1);
+    assert_eq!(states(&mut fog), memory);
+}
+#[test]
+fn zone_reuse_exits_before_enter_and_repeated_pulses_keep_the_original_period() {
+    use super::contacts::ZoneTracker;
+    use TriggerZoneEventKind::*;
+    let mut tracker = ZoneTracker::default();
+    let mut scan = ZoneScan {
+        sensor: 2,
+        step: 1,
+        delay: 0,
+        repeat: 2,
+        same: true,
+        enabled: true,
+        targets: vec![TriggerZoneTarget {
+            id: "a".into(),
+            body: 1,
+        }],
+    };
+    let mut apply = |s: &ZoneScan| {
+        tracker
+            .sample(s.clone(), |_, _| true)
+            .events
+            .into_iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(apply(&scan), [Entered, Pulse]);
+    scan.step += 1;
+    scan.repeat = 8;
+    assert!(apply(&scan).is_empty());
+    scan.step += 1;
+    assert_eq!(apply(&scan), [Pulse]);
+    scan.step += 1;
+    scan.targets[0].body = 3;
+    assert_eq!(apply(&scan), [Exited, Entered, Pulse]);
+}
+
+#[test]
+fn clip_schedule_preserves_reverse_cue_identity_and_overlap_boundaries() {
+    let clip = AnimationClip {
+        name: "a".into(),
+        duration: 2.,
+        channels: vec![],
+        cues: vec![AnimationCue {
+            time: 0.,
+            name: "end".into(),
+        }],
+    };
+    let first = ClipSegment {
+        clip: "a".into(),
+        from: 0.,
+        to: 2.,
+        speed: 1.,
+        overlap: 0.,
+    };
+    let second = ClipSegment {
+        from: 2.,
+        to: 0.,
+        overlap: 1.,
+        ..first.clone()
+    };
+    let plan = super::clips::schedule(ClipLibrary {
+        clips: vec![clip],
+        segments: vec![first, second],
+    });
+    assert_eq!(plan.duration, 3.);
+    assert_eq!(plan.cues[1].time, 3.);
+    assert!(plan.events[1].reversed);
+    let (_, sample) = plan.sample(1.5).unwrap();
+    assert_eq!(
+        (sample.current, sample.previous, sample.weight),
+        (1.5, 1.5, 0.5)
+    );
+    assert!(!plan.sample(2.).unwrap().1.blend);
+}

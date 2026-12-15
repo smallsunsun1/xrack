@@ -63,11 +63,27 @@ pub(crate) enum Kind {
     Seer,
     Mender,
     RedMender,
+    Altar,
+    EastAltar,
+    Ranger,
+    Huntress,
+    Archer,
+    Bowman,
+    Rider,
+    Reaver,
 }
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
+            Altar => "星火祭坛",
+            EastAltar => "东堡祭坛",
+            Ranger => "星羽 · 巡林使",
+            Huntress => "东堡巡林使",
+            Archer => "逐风弓手",
+            Bowman => "东堡弓手",
+            Rider => "熔火骑士",
+            Reaver => "东堡骑士",
             Mender => "林歌医师",
             RedMender => "暮风医师",
             Oracle => "霁雪 · 霜语者",
@@ -110,6 +126,12 @@ impl Kind {
                     | Seer
                     | Mender
                     | RedMender
+                    | Ranger
+                    | Huntress
+                    | Archer
+                    | Bowman
+                    | Rider
+                    | Reaver
             )
             || self.neutral()
     }
@@ -130,6 +152,10 @@ impl Kind {
     }
     pub fn size(self) -> f64 {
         match self.base() {
+            Altar | EastAltar => 1.34,
+            Ranger | Huntress => 0.91,
+            Archer | Bowman => 0.66,
+            Rider | Reaver => 0.85,
             Mender | RedMender => 0.74,
             Oracle => 0.91,
             Breaker | Crusher => 0.83,
@@ -163,6 +189,9 @@ impl Kind {
     }
     pub fn radius(self) -> f64 {
         match self.base() {
+            Altar => 1.02,
+            Ranger => 0.41,
+            Rider => 0.51,
             Oracle => 0.4,
             Breaker | Crusher => 0.5,
             Wisp => 0.39,
@@ -179,6 +208,10 @@ impl Kind {
     }
     pub fn max_hp(self) -> i32 {
         match self.base() {
+            Altar | EastAltar => 320,
+            Ranger | Huntress => 210,
+            Archer | Bowman => 95,
+            Rider | Reaver => 180,
             Mender | RedMender => 96,
             Oracle => 185,
             Breaker => 205,
@@ -202,6 +235,10 @@ impl Kind {
     }
     pub fn power(self) -> i32 {
         match self.base() {
+            Altar => 17,
+            Ranger => 26,
+            Archer => 19,
+            Rider => 24,
             Mender => 8,
             Oracle => 24,
             Breaker => 25,
@@ -219,6 +256,10 @@ impl Kind {
     }
     pub fn reach(self) -> f64 {
         match self.base() {
+            Altar => 4.5,
+            Ranger => 4.8,
+            Archer => 4.4,
+            Rider => 0.85,
             Mender => 3.1,
             Oracle => 4.2,
             Breaker | Crusher => 0.85,
@@ -233,6 +274,10 @@ impl Kind {
     // Timber, gold. Reservations and refunds always operate on the pair.
     pub fn cost(self) -> (i32, i32) {
         match self.base() {
+            Altar => (45, 70),
+            Ranger => (55, 140),
+            Archer => (15, 50),
+            Rider => (35, 85),
             Mender => (25, 65),
             Oracle => (40, 120),
             Breaker => (30, 75),
@@ -281,6 +326,12 @@ impl Motion {
 
 #[derive(Component, Default)]
 pub(crate) struct Status {
+    pub took_damage: bool,
+    pub wounded: bool,
+    pub rescue: u32,
+    pub pressure: u32,
+    pub rest: u32,
+    pub root: u32,
     pub buffs: xrack_game::gameplay::Effects<crate::tactics::Buff>,
     pub tactic_cd: u32,
     pub manual: bool,
@@ -304,6 +355,10 @@ fn simulation_schedule() -> Schedule {
             for (_, s) in world.query_mut::<Status>() {
                 s.buffs.advance(1, |_| {});
                 s.tactic_cd = s.tactic_cd.saturating_sub(1);
+                s.rescue = s.rescue.saturating_sub(1);
+                s.pressure = s.pressure.saturating_sub(1);
+                s.rest = s.rest.saturating_sub(1);
+                s.root = s.root.saturating_sub(1);
                 s.flash = s.flash.saturating_sub(1);
                 s.inspiration = s.inspiration.saturating_sub(1);
                 s.chill = s.chill.saturating_sub(1);
@@ -351,7 +406,7 @@ pub(crate) struct Unit {
     pub last_hit: Option<Side>,
     pub gold_cargo: bool,
     pub orders: VecDeque<Order>,
-    pub rally: Option<Pos>,
+    pub rally: Option<Order>,
     pub reset_route: bool,
     pursuit: Option<Pos>,
     pub queue: VecDeque<(Kind, u32)>,
@@ -401,7 +456,7 @@ impl Unit {
         self.windup = None;
         self.working = 0;
     }
-    fn target(&self, body: Body, bodies: &[Body], vision: &Vision) -> Option<Body> {
+    fn target(&self, body: Body, bodies: &[Body], vision: &Vision, expanded: bool) -> Option<Body> {
         let known = |b: &Body| {
             !b.kind.resource()
                 && (b.kind.neutral() || b.kind.enemy() != self.kind.enemy())
@@ -420,16 +475,36 @@ impl Unit {
                                 + if self.kind.mobile() && self.order != Order::Hold {
                                     3.4_f64.max(self.kind.reach())
                                 } else {
-                                    self.kind.reach()
+                                    self.contact_reach(expanded)
                                 }
                             && known(b)
-                            && vision.line(body.pos, b.pos, matches!(self.kind, Tower | Spire))
+                            && vision.line(
+                                body.pos,
+                                b.pos,
+                                matches!(self.kind, Tower | Spire | Altar | EastAltar),
+                            )
                     })
-                    .min_by_key(|b| (body.pos.dist(b.pos) * 100.) as i32)
+                    .min_by_key(|b| {
+                        (
+                            expanded && !self.kind.mobile() && b.kind.neutral(),
+                            (body.pos.dist(b.pos) * 100.) as i32,
+                        )
+                    })
                     .copied()
             }
             _ => None,
         }
+    }
+    fn contact_reach(&self, expanded: bool) -> f64 {
+        if !expanded || !self.kind.mobile() {
+            return self.kind.reach();
+        }
+        let gap = if self.kind.reach() > 2. {
+            self.kind.reach() - self.kind.radius()
+        } else {
+            (self.kind.reach() - self.kind.radius()).max(0.28)
+        };
+        self.radius + gap
     }
     fn attack(
         &mut self,
@@ -438,9 +513,10 @@ impl Unit {
         status: &mut Status,
         hits: &mut Vec<Strike>,
         bonus: i32,
+        expanded: bool,
     ) -> (Motion, Option<Pos>) {
         self.yaw = facing(body.pos, v.pos);
-        if body.pos.dist(v.pos) > self.kind.reach() + v.radius {
+        if body.pos.dist(v.pos) > self.contact_reach(expanded) + v.radius {
             self.windup = None;
             return (Motion::Rest, Some(v.pos));
         }
@@ -461,7 +537,13 @@ impl Unit {
                         enemy: self.kind.hostile(),
                         credit: self.kind.side(),
                     });
-                    status.cooldown = 12;
+                    status.cooldown = if expanded && self.kind.base() == Altar {
+                        17
+                    } else if status.buffs.get(crate::tactics::Buff::Volley).is_some() {
+                        6
+                    } else {
+                        12
+                    };
                     self.windup = None;
                 }
                 Some((id, n)) if id == v.id => self.windup = Some((id, n - 1)),
@@ -493,7 +575,7 @@ pub(crate) struct Strike {
     pub to: Pos,
     pub flight: u32,
     pub enemy: bool,
-    credit: Option<Side>,
+    pub credit: Option<Side>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Pulse {
@@ -518,6 +600,13 @@ pub(crate) struct Fallen {
 }
 
 pub(crate) struct Battle {
+    pub expanded: bool,
+    pub field_orders: bool,
+    pub inspected: Option<Id>,
+    pub roster_page: usize,
+    pub lineup: [crate::realm::House; 2],
+    pub local: Side,
+    pub multiplayer: bool,
     pub classic: bool,
     pub journal: bool,
     pub idle: Option<Id>,
@@ -621,6 +710,13 @@ impl Battle {
             world: World::new(),
             simulation: simulation_schedule(),
             classic: false,
+            expanded: true,
+            field_orders: true,
+            inspected: None,
+            roster_page: 0,
+            lineup: Default::default(),
+            local: Side::West,
+            multiplayer: false,
             journal: false,
             idle: None,
             picked: vec![],
@@ -638,6 +734,10 @@ impl Battle {
         if b.surface.0.is_some() {
             b.blue.vision.use_ground(&b.surface);
             b.red.vision.use_ground(&b.surface);
+        }
+        for side in Side::ALL {
+            let count = b.plan().len();
+            b.faction_mut(side).realm.campaign = xrack_game::objectives::Campaign::new(count);
         }
         b.populate_map();
         b.explore(&b.bodies());
@@ -713,11 +813,49 @@ impl Battle {
     pub fn afford(&self, k: Kind) -> bool {
         self.blue.afford(k)
     }
+    fn release_point(&self, origin: Pos, inner: f64, kind: Kind) -> Option<Pos> {
+        let bodies = self.bodies();
+        if !self.expanded {
+            return Some(free_point(origin, inner, &bodies, &self.surface));
+        }
+        let radius = kind.radius();
+        for ring in 0..5 {
+            for slot in 0..32 {
+                let a = f64::from(slot) * std::f64::consts::TAU / 32.;
+                let r = inner + f64::from(ring) * 0.36;
+                let p = Pos(origin.0 + a.cos() * r, origin.1 + a.sin() * r);
+                if p.0.abs() + radius <= LIMIT_X
+                    && p.1.abs() + radius <= LIMIT_Z
+                    && self.surface.land(p, radius)
+                    && self.surface.cross(origin, p, radius)
+                    && bodies
+                        .iter()
+                        .all(|b| p.dist(b.pos) >= b.radius + radius + 0.03)
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
     pub fn training_ticks(&self, kind: Kind) -> u32 {
+        self.training_ticks_for(Side::West, kind)
+    }
+    fn training_ticks_for(&self, side: Side, kind: Kind) -> u32 {
+        if self.expanded
+            && kind.base() == Breaker
+            && self.faction(side).realm.house == crate::realm::House::Ember
+        {
+            return 100;
+        }
+
         if self.classic {
             return 80;
         }
         match kind.base() {
+            Ranger => 180,
+            Archer => 100,
+            Rider => 140,
             Mender => 120,
             Breaker => 140,
             _ => 80,
@@ -733,10 +871,16 @@ impl Battle {
         if let Some(reason) = self.recruit_block_for(side, kind) {
             return Err(reason);
         }
-        let source = side.unit(if kind == Worker { Keep } else { Hall });
+        let source = side.unit(match kind {
+            Worker => Keep,
+            Ranger => Altar,
+            _ => Hall,
+        });
         let site = self
             .units()
-            .filter(|(_, o)| o.kind == source && o.remaining == 0)
+            .filter(|(_, o)| {
+                o.kind == source && o.remaining == 0 && (!self.expanded || o.queue.len() < 5)
+            })
             .min_by_key(|(id, o)| {
                 (
                     side == Side::West && !self.picked.contains(id),
@@ -748,19 +892,33 @@ impl Battle {
         if !self.faction_mut(side).pay(kind) {
             return Err("资源不足");
         }
-        let ticks = self.training_ticks(kind);
+        let ticks = self.training_ticks_for(side, kind);
         if let Some(u) = self.edit(site) {
             u.queue.push_back((side.unit(kind), ticks));
         }
         Ok(())
     }
-    pub fn cancel_training(&mut self) {
+    pub fn cancel_training(&mut self, slot: Option<(usize, i64)>) {
         let focus = self.focused();
         let id = self.picked.iter().copied().find(|id| {
-            self.unit(*id)
-                .is_some_and(|o| Some(o.kind) == focus && !o.queue.is_empty())
+            self.unit(*id).is_some_and(|o| {
+                o.kind.friendly()
+                    && Some(o.kind) == focus
+                    && (slot.is_some() || !o.queue.is_empty())
+            })
         });
-        if let Some((k, _)) = id.and_then(|key| self.edit(key)?.queue.pop_back()) {
+        let removed = id.and_then(|key| {
+            let queue = &mut self.edit(key)?.queue;
+            if let Some((index, kind)) = slot {
+                if queue.get(index)?.0 as i64 != kind {
+                    return None;
+                }
+                queue.remove(index)
+            } else {
+                queue.pop_back()
+            }
+        });
+        if let Some((k, _)) = removed {
             let (w, g) = k.cost();
             self.blue.stock += w;
             self.blue.gold += g;
@@ -836,7 +994,8 @@ impl Battle {
     }
 
     pub fn construct(&mut self, side: Side, worker: Id, kind: Kind, pos: Pos) -> bool {
-        if !matches!(kind, Hall | Cabin | Tower)
+        if !matches!(kind, Hall | Cabin | Tower | Altar)
+            || (kind == Altar && !self.expanded)
             || !self
                 .unit(worker)
                 .is_some_and(|o| o.kind == side.unit(Worker))
@@ -947,6 +1106,7 @@ impl Battle {
                             Side::East => &mut self.red,
                         };
                         if u.gold_cargo {
+                            state.realm.deliveries += 1;
                             state.gold += (u.cargo * state.missions.income + 50) / 100;
                             if !self.classic && state.missions.deliveries.credit(1) {
                                 state.gold += 30;
@@ -955,7 +1115,15 @@ impl Battle {
                                 }
                             }
                         } else {
-                            state.stock += u.cargo;
+                            state.stock += u.cargo
+                                + if self.expanded
+                                    && state.realm.house == crate::realm::House::Grove
+                                    && u.cargo > 0
+                                {
+                                    3
+                                } else {
+                                    0
+                                };
                         }
                         u.cargo = 0;
                     } else if matches!(u.order, Order::Harvest(_)) {
@@ -1065,24 +1233,38 @@ impl Battle {
             if b.pos.dist(hero.pos) > 4.8 || !b.kind.mobile() {
                 continue;
             }
-            if frost
+            if index == 2 && side.owns(b.kind) {
+                if let Some((unit, status)) = self.world.get_pair_mut::<Unit, Status>(b.id) {
+                    unit.hp = (unit.hp + 110).min(unit.kind.max_hp());
+                    status.stun = 0;
+                    status.root = 0;
+                    status.chill = 0;
+                }
+            } else if frost
                 && !side.owns(b.kind)
                 && self.faction(side).vision.sees(b.pos)
                 && self.faction(side).vision.line(hero.pos, b.pos, false)
             {
                 if let Some((unit, effects)) = self.world.get_pair_mut::<Unit, Status>(b.id) {
-                    unit.hp -= 85;
+                    let loss = if self.expanded {
+                        effects.hurt(unit, 85, false, true)
+                    } else {
+                        unit.hp -= 85;
+                        85
+                    };
+                    if self.blue.vision.sees(b.pos) {
+                        self.numbers.push(CombatText {
+                            pos: b.pos,
+                            amount: -loss,
+                            age: 0,
+                        });
+                    }
                     effects.stun = 60;
                     unit.windup = None;
                     unit.last_hit = Some(side);
                     effects.flash = 4;
                 }
-                self.numbers.push(CombatText {
-                    pos: b.pos,
-                    amount: -85,
-                    age: 0,
-                });
-            } else if !frost
+            } else if index == 0
                 && side.owns(b.kind)
                 && let Some(status) = self.world.get_mut::<Status>(b.id)
             {
@@ -1170,6 +1352,7 @@ impl Battle {
         let level = h.level() as i32;
         let magic =
             20 * h.count(Relic::Ember) as i32 + 16 * i32::from(h.ranks[0].saturating_sub(1));
+        let h_rank = h.ranks[1].saturating_sub(1);
         let restoration = 45 + level * 10 + i32::from(h.ranks[1].saturating_sub(1)) * 18;
         if local || self.blue.vision.sees(at) {
             self.pulses.push(Pulse {
@@ -1193,19 +1376,34 @@ impl Battle {
             if let Some((u, effects)) = self.world.get_pair_mut::<Unit, Status>(b.id) {
                 let before = u.hp;
                 if heal && side.owns(u.kind) {
-                    if frost {
+                    if index == 2 {
+                        effects.buffs.apply(
+                            crate::tactics::Buff::Haste,
+                            30,
+                            (120 + 20 * i32::from(h_rank)) as u32,
+                            xrack_game::gameplay::Stacking::Strongest,
+                        );
+                    } else if frost {
                         effects.barrier = effects.barrier.max(restoration);
                         effects.ward_time = 120;
                     } else {
                         u.hp = (u.hp + restoration).min(u.kind.max_hp());
                     }
                 } else if !heal && !side.owns(u.kind) {
-                    if frost {
-                        u.hp -= 30 + level * 10 + magic;
+                    let damage = if index == 2 {
+                        effects.root = 41;
+                        34 + level * 9 + magic
+                    } else if frost {
                         effects.chill = 80;
+                        30 + level * 10 + magic
                     } else {
-                        u.hp -= 42 + level * 12 + magic;
                         effects.stun = 22;
+                        42 + level * 12 + magic
+                    };
+                    if self.expanded {
+                        effects.hurt(u, damage, false, true);
+                    } else {
+                        u.hp -= damage;
                     }
                     u.last_hit = Some(side);
                     u.windup = None;
@@ -1227,19 +1425,75 @@ impl Battle {
             }
         }
         if local {
-            self.hint = match (frost, heal) {
-                (false, true) => "春潮 · 附近部队恢复生命",
-                (false, false) => "星落 · 区域受击，敌军短暂眩晕",
-                (true, true) => "星幕 · 附近友军获得 6 秒护盾",
-                (true, false) => "霜环 · 区域伤害，移动减速 4 秒",
+            self.hint = if index == 2 {
+                if heal {
+                    "顺风 · 附近友军加速"
+                } else {
+                    "藤缚 · 敌人暂时无法移动"
+                }
+            } else {
+                match (frost, heal) {
+                    (false, true) => "春潮 · 附近部队恢复生命",
+                    (false, false) => "星落 · 区域受击，敌军短暂眩晕",
+                    (true, true) => "星幕 · 附近友军获得 6 秒护盾",
+                    (true, false) => "霜环 · 区域伤害，移动减速 4 秒",
+                }
             }
             .into();
         }
         self.retire();
     }
+    // Resource runs return their last load before continuing. An explicit
+    // queued order takes precedence over automatic logging of nearby trees.
+    fn replace_target(&mut self, gone: Body) {
+        let trees = if gone.kind == Wood {
+            self.bodies()
+                .into_iter()
+                .filter(|b| {
+                    b.kind == Wood
+                        && b.pos.dist(gone.pos) <= 5.
+                        && self.unit(b.id).is_some_and(|n| n.hp > 0)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let next = Side::ALL.map(|side| {
+            trees
+                .iter()
+                .filter(|b| self.faction(side).vision.explored(b.pos))
+                .min_by(|a, b| a.pos.dist(gone.pos).total_cmp(&b.pos.dist(gone.pos)))
+                .map(|b| b.id)
+        });
+        for (_, u) in self.world.query_mut::<Unit>() {
+            let Some(side) = u.kind.side() else { continue };
+            let tree = next[usize::from(side == Side::East)];
+            if u.rally == Some(Order::Harvest(gone.id)) || u.rally == Some(Order::Follow(gone.id)) {
+                u.rally = tree.map(Order::Harvest).or(Some(Order::Move(gone.pos)));
+            }
+            if u.order == Order::Harvest(gone.id)
+                && u.orders.is_empty()
+                && let Some(id) = tree
+            {
+                u.start(Order::Harvest(id));
+            }
+        }
+    }
+
     fn retire(&mut self) {
-        let dead: Vec<_> = self
-            .bodies()
+        let bodies = self.bodies();
+        if self.field_orders {
+            for &body in &bodies {
+                if self
+                    .world
+                    .get_mut::<Status>(body.id)
+                    .is_some_and(|s| std::mem::take(&mut s.took_damage))
+                {
+                    self.signal_attack(body);
+                }
+            }
+        }
+        let dead: Vec<_> = bodies
             .into_iter()
             .filter(|b| self.unit(b.id).is_some_and(|n| n.hp <= 0))
             .collect();
@@ -1256,6 +1510,11 @@ impl Battle {
                     yaw: unit.yaw,
                     age: 0,
                 });
+            }
+            if self.field_orders
+                && (b.kind.resource() || b.kind.mobile() && b.kind.side().is_some())
+            {
+                self.replace_target(b);
             }
             self.world.despawn(b.id);
             let selected = self.picked.contains(&b.id);
@@ -1290,12 +1549,12 @@ impl Battle {
             }
             if let Some(side) = credited.filter(|&s| !s.owns(b.kind) && !b.kind.resource()) {
                 let (gold, xp) = match b.kind.base() {
-                    Tower | Champion | Oracle => (50, 60),
+                    Tower | Champion | Oracle | Ranger | Altar => (50, 60),
                     Wisp => (10, 25),
                     Golem => (22, 60),
                     Titan => (50, 90),
                     Breaker => (12, 60),
-                    Guard | Mystic | Worker | Mender => (12, 30),
+                    Guard | Mystic | Worker | Mender | Archer | Rider => (12, 30),
                     _ => (0, 0),
                 };
                 self.faction_mut(side).gold += gold;
@@ -1309,6 +1568,7 @@ impl Battle {
                     && let Some(team) = credited
                 {
                     let state = self.faction_mut(team);
+                    state.realm.cleared += 1;
                     if state.missions.camps.credit(1) {
                         state.stock += 35;
                     }
@@ -1341,23 +1601,42 @@ impl Battle {
             } else {
                 8
             };
+            if self.expanded {
+                self.realm_tick(side);
+            }
+            let regen =
+                if self.expanded && self.faction(side).realm.house == crate::realm::House::Gale {
+                    regen - 1
+                } else {
+                    regen
+                };
             let recharge = self.tick.is_multiple_of(regen);
+            let altar = self.expanded && self.has_altar(side);
             for (i, kind) in ROLES.into_iter().enumerate() {
                 let h = &mut self.faction_mut(side).heroes[i];
-                for cd in &mut h.cooldowns {
+                for cd in h.cooldowns.iter_mut().chain(&mut h.item_cd) {
                     *cd = cd.saturating_sub(1);
                 }
                 if recharge {
                     h.mana = (h.mana + 1).min(100);
                 }
                 if h.revival > 0 {
-                    h.revival -= 1;
+                    h.revival = h.revival.saturating_sub(if altar { 2 } else { 1 });
                     if h.revival == 0 {
                         h.mana = 100;
-                        self.spawn(
-                            side.unit(kind),
-                            free_point(side.home(), 1.9, &self.bodies(), &self.surface),
-                        );
+                        let center = if altar {
+                            self.bodies()
+                                .into_iter()
+                                .find(|b| b.kind == side.unit(Altar) && b.complete)
+                                .map_or(side.home(), |b| b.pos)
+                        } else {
+                            side.home()
+                        };
+                        let Some(pos) = self.release_point(center, 1.9, kind) else {
+                            self.faction_mut(side).heroes[i].revival = 1;
+                            continue;
+                        };
+                        self.spawn(side.unit(kind), pos);
                         if side == Side::West {
                             self.hint = format!("{}已复苏 · 按 F{} 定位", kind.name(), i + 1);
                         }
@@ -1409,7 +1688,7 @@ impl Battle {
             if let Some((kind, delay)) = u.queue.front_mut() {
                 *delay -= 1;
                 if *delay == 0 {
-                    recruits.push((*kind, body.pos, body.radius + 0.6, u.rally));
+                    recruits.push((body.id, *kind, body.pos, body.radius + 0.6, u.rally));
                     u.queue.pop_front();
                 }
             }
@@ -1418,12 +1697,25 @@ impl Battle {
                 Side::East => &self.red,
             };
             let chilled = effects.chill > 0;
-            let pace = effects.pace();
+            let rooted = effects.root > 0;
+            let pace = effects.pace()
+                * if self.expanded {
+                    army.realm.speed(u.kind)
+                } else {
+                    1.
+                };
             let profile = u.kind.hero_index().map(|i| &army.heroes[i]);
             if let Some(h) = profile
                 && self.tick.is_multiple_of(20)
             {
-                u.hp = (u.hp + 6 * h.count(Relic::Heart) as i32).min(u.kind.max_hp());
+                u.hp = (u.hp
+                    + 6 * h.count(Relic::Heart) as i32
+                    + if self.expanded && effects.wounded && effects.rest == 0 {
+                        5
+                    } else {
+                        0
+                    })
+                .min(u.kind.max_hp());
             }
             let (mut motion, goal) = if let Some((index, home)) = u.den {
                 let camp = self.wilds.camps[index];
@@ -1435,7 +1727,7 @@ impl Battle {
                         && b.pos.dist(camp.pos) <= 5.8
                         && self.blue.vision.line(body.pos, b.pos, false)
                 }) {
-                    u.attack(body, target, effects, &mut hits, 0)
+                    u.attack(body, target, effects, &mut hits, 0, self.expanded)
                 } else {
                     u.windup = None;
                     if self.tick.is_multiple_of(20) {
@@ -1443,10 +1735,15 @@ impl Battle {
                     }
                     (Motion::Rest, (body.pos.dist(home) > 0.18).then_some(home))
                 }
-            } else if let Some(target) = u.target(body, &bodies, &army.vision) {
+            } else if let Some(target) = u.target(body, &bodies, &army.vision, self.expanded) {
                 u.pursuit = Some(target.pos);
                 let bonus = if u.kind.mobile() {
                     army.academy.forge * 4
+                        + if self.expanded {
+                            army.realm.attack(u.kind)
+                        } else {
+                            0
+                        }
                         + profile.map_or(0, Hero::bonus)
                         + if effects.inspiration > 0 { 12 } else { 0 }
                 } else {
@@ -1460,13 +1757,15 @@ impl Battle {
                     u.windup = None;
                     (Motion::Rest, Some(target.pos))
                 } else {
-                    u.attack(body, target, effects, &mut hits, bonus)
+                    u.attack(body, target, effects, &mut hits, bonus, self.expanded)
                 }
             } else {
                 self.execute(body, &bodies)
             };
-            if let Some(dest) = goal.filter(|_| body.kind.mobile()) {
-                let base = if body.kind.neutral() {
+            if let Some(dest) = goal.filter(|_| body.kind.mobile() && !rooted) {
+                let base = if body.kind.base() == Rider {
+                    0.148
+                } else if body.kind.neutral() {
                     0.085
                 } else if matches!(body.kind, Breaker | Crusher) {
                     0.078
@@ -1483,6 +1782,7 @@ impl Battle {
                 let speed = pace * (if chilled { base * 0.5 } else { base })
                     / (1. + 0.35 * (rise / body.pos.dist(dest).max(0.1)).min(1.));
                 if let Some(route) = self.world.get_mut::<Route>(body.id) {
+                    route.swept = self.expanded;
                     let next = route.advance(
                         body,
                         dest,
@@ -1504,16 +1804,27 @@ impl Battle {
                 anim.advance(motion.clip());
             }
         }
-        for (kind, origin, radius, rally) in recruits {
-            let pos = free_point(origin, radius, &self.bodies(), &self.surface);
+        for (site, kind, origin, radius, rally) in recruits {
+            let Some(pos) = self.release_point(origin, radius, kind) else {
+                if let Some(u) = self.edit(site) {
+                    u.queue.push_front((kind, 1));
+                }
+                if kind.friendly() {
+                    self.hint = "出口受阻 · 等待单位让路".into();
+                }
+                continue;
+            };
             let id = self.spawn(kind, pos);
+            if kind == Ranger {
+                self.hint = "巡林使加入战团 · 按 F3 选中".into();
+            }
             if kind == Oracle {
                 self.hint = "霜语者加入战团 · 按 F2 选中".into();
             }
-            if let Some(p) = rally
+            if let Some(order) = rally
                 && let Some(u) = self.edit(id)
             {
-                u.command(Order::Move(p));
+                u.command(order);
             }
         }
         let mut impacts = BTreeMap::new();
@@ -1529,6 +1840,11 @@ impl Battle {
             let armor = kind.side().map_or(0, |side| {
                 let faction = self.faction(side);
                 faction.academy.defense(kind.base())
+                    + if self.expanded {
+                        faction.realm.armor(kind)
+                    } else {
+                        0
+                    }
                     + kind.hero_index().map_or(0, |i| faction.heroes[i].armor())
             });
             if let Some((target, effects)) = self.world.get_pair_mut::<Unit, Status>(hit.target) {
@@ -1538,18 +1854,12 @@ impl Battle {
                     hit.damage
                 };
                 let raw = effects.mitigate(damage) - armor;
-                let absorbed = effects.barrier.min(raw.max(1));
-                effects.barrier -= absorbed;
-                let damage = raw.max(1) - absorbed;
+                let damage = effects.hurt(target, raw.max(1), true, self.expanded);
                 effects.flash = 3;
-                if damage == 0 {
-                    continue;
-                }
-                if target.hp <= 0 {
+                if damage <= 0 {
                     continue;
                 }
                 target.last_hit = hit.credit;
-                target.hp -= damage;
                 let (_, amount) = impacts.entry(hit.target).or_insert((hit.to, 0));
                 *amount -= damage;
                 if let Some((index, _)) = target.den {
@@ -1568,6 +1878,8 @@ impl Battle {
         }
         self.retire();
         self.explore(&self.bodies());
+        self.inspected = self.inspected_unit().map(|(id, _)| id);
+        self.campaign_tick();
     }
 }
 
@@ -1751,6 +2063,164 @@ mod tests {
         assert_eq!(t, b.tick);
     }
     #[test]
+    fn same_type_is_scoped_to_the_camera_and_groups_append_without_duplicates() {
+        let mut b = Battle::seeded(41);
+        let guard = first(&b, Guard);
+        let distant = b.spawn(Guard, Pos(17., 3.));
+        click(&mut b, "same", guard.pos);
+        assert_eq!(b.picked.len(), 2);
+        assert!(!b.picked.contains(&distant));
+        click(&mut b, "save3", guard.pos);
+        click(&mut b, "f1", guard.pos);
+        click(&mut b, "add3", guard.pos);
+        click(&mut b, "add3", guard.pos);
+        click(&mut b, "3", guard.pos);
+        assert_eq!(b.picked.len(), 3);
+        let at = Pos(0., Guard as i64 as f64);
+        let selected = b.picked.clone();
+        b.input("locate-member", at, Pos::default());
+        b.input("member", Pos(3., 0.), Pos::default());
+        b.input("member", Pos(0., 11.), Pos::default());
+        assert_eq!(b.picked, selected);
+        b.input("isolate-kind", at, Pos::default());
+        assert_eq!(b.picked.len(), 2);
+        b.input("remove-member", at, Pos::default());
+        assert_eq!(b.picked, selected[1..2]);
+        click(&mut b, "3", guard.pos);
+        b.input("member", at, Pos::default());
+        assert_eq!(b.picked, selected[..1]);
+        click(&mut b, "extend-same", guard.pos);
+        assert_eq!(b.picked, selected[..2]);
+    }
+
+    #[test]
+    fn inspection_loses_sight_and_never_confers_control() {
+        let mut b = Battle::seeded(4);
+        let target = first(&b, Raider);
+        let hero = first(&b, Champion);
+        click(&mut b, "select", target.pos);
+        assert!(b.inspected_unit().is_none());
+        *b.world.get_mut::<Pos>(hero.id).unwrap() = Pos(7., -1.);
+        b.step();
+        let at = *b.world.get::<Pos>(target.id).unwrap();
+        click(&mut b, "select", at);
+        assert_eq!(b.inspected_unit().unwrap().0, target.id);
+        assert!(b.picked.is_empty());
+        let order = b.unit(target.id).unwrap().order;
+        click(&mut b, "order", hero.pos);
+        assert_eq!(b.unit(target.id).unwrap().order, order);
+        *b.world.get_mut::<Pos>(hero.id).unwrap() = hero.pos;
+        b.step();
+        assert!(b.inspected.is_none());
+    }
+
+    #[test]
+    fn workers_rally_to_mine_and_gold_arrives_without_further_clicks() {
+        let mut b = Battle::skirmish(2, Arena::Ford, Bot::Passive);
+        let mine = first(&b, Mine);
+        let keep = first(&b, Keep);
+        b.picked = vec![keep.id];
+        click(&mut b, "order", mine.pos);
+        assert_eq!(
+            b.unit(keep.id).unwrap().rally,
+            Some(Order::Harvest(mine.id))
+        );
+        b.train(Worker);
+        let gold = b.blue.gold;
+        tick(&mut b, 80);
+        assert!(
+            b.units()
+                .any(|(_, u)| u.kind == Worker && u.order == Order::Harvest(mine.id))
+        );
+        tick(&mut b, 200);
+        assert!(b.blue.gold > gold);
+        let hero = first(&b, Champion);
+        click(&mut b, "order", hero.pos);
+        assert_eq!(b.unit(keep.id).unwrap().rally, Some(Order::Follow(hero.id)));
+        b.edit(hero.id).unwrap().hp = 0;
+        b.retire();
+        assert_eq!(b.unit(keep.id).unwrap().rally, Some(Order::Move(hero.pos)));
+    }
+
+    #[test]
+    fn chopping_retargets_visible_wood_without_losing_cargo_or_queued_orders() {
+        let mut b = Battle::skirmish(2, Arena::Ford, Bot::Passive);
+        let keep = first(&b, Keep);
+        let old = b.spawn(Wood, Pos(-14., -0.7));
+        let next = b.spawn(Wood, Pos(-13., -0.7));
+        let workers: Vec<_> = b
+            .units()
+            .filter(|(_, u)| u.kind == Worker)
+            .map(|(id, _)| id)
+            .collect();
+        for &id in &workers {
+            let u = b.edit(id).unwrap();
+            u.command(Order::Harvest(old));
+            u.cargo = 13;
+        }
+        b.edit(workers[1]).unwrap().enqueue(Order::Hold);
+        b.edit(keep.id).unwrap().rally = Some(Order::Harvest(old));
+        b.edit(old).unwrap().hp = 0;
+        b.retire();
+        assert_eq!(b.unit(keep.id).unwrap().rally, Some(Order::Harvest(next)));
+        assert_eq!(b.unit(workers[0]).unwrap().order, Order::Harvest(next));
+        assert_eq!(b.unit(workers[0]).unwrap().cargo, 13);
+        let wood = b.blue.stock;
+        tick(&mut b, 120);
+        assert!(b.blue.stock >= wood + 26);
+        assert_eq!(b.unit(workers[1]).unwrap().order, Order::Hold);
+    }
+
+    #[test]
+    fn cancelling_middle_recruit_preserves_progress_and_rejects_stale_or_invalid_clicks() {
+        let mut b = Battle::seeded(1);
+        let hall = b.spawn(Hall, Pos(-13., -0.7));
+        b.picked = vec![hall];
+        b.train(Guard);
+        b.train(Mystic);
+        b.train(Guard);
+        tick(&mut b, 7);
+        let queue = b.unit(hall).unwrap().queue.clone();
+        assert_eq!(queue.len(), 3);
+        let (gold, stock, pop) = (b.blue.gold, b.blue.stock, b.population());
+        for i in [-1., 0.5, 4., 1., 1.] {
+            b.input("cancel-slot", Pos(i, Mystic as i64 as f64), Pos::default());
+        }
+        assert_eq!(
+            (b.blue.gold, b.blue.stock, b.population()),
+            (gold + 60, stock + 20, pop - 1)
+        );
+        assert_eq!(b.unit(hall).unwrap().queue, [queue[0], queue[2]]);
+        b.input("cancel-slot", Pos(0., Guard as i64 as f64), Pos::default());
+        assert_eq!(b.unit(hall).unwrap().queue, [queue[2]]);
+    }
+
+    #[test]
+    fn attack_alert_prioritizes_endangered_hero_and_preserves_orders() {
+        let mut b = Battle::seeded(51);
+        let hero = first(&b, Champion);
+        let keep = first(&b, Keep);
+        b.signal_attack(keep);
+        b.signal_attack(first(&b, Guard));
+        assert_eq!(b.latest_alert().unwrap().kind, Keep);
+        let (unit, status) = b.world.get_pair_mut::<Unit, Status>(hero.id).unwrap();
+        unit.hp = 80;
+        status.hurt(unit, 5, false, true);
+        b.retire();
+        assert!(b.latest_alert().unwrap().urgent);
+        assert!(b.red.alert.is_none());
+        b.picked = vec![keep.id];
+        b.center(Pos(16., 0.));
+        let old = b.pan;
+        click(&mut b, "f5", Pos::default());
+        assert!(old.dist(b.pan) > 10.);
+        assert_eq!(b.picked, [keep.id]);
+        assert_eq!(b.marker.unwrap().0, hero.pos);
+        b.tick += 160;
+        assert!(b.latest_alert().is_none());
+    }
+
+    #[test]
     fn miner_income_training_reservations_and_rally_point() {
         let mut b = Battle::new();
         let worker = first(&b, Worker);
@@ -1865,5 +2335,29 @@ mod tests {
         let mut b = Battle::new();
         tick(&mut b, 6000);
         assert_eq!(b.result, "主堡陷落");
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+    #[test]
+    fn trapped_recruit_reserves_its_place_until_a_full_disc_fits() {
+        let mut b = Battle::skirmish(13, Arena::Ford, Bot::Passive);
+        let point = Pos(-11., 4.);
+        let site = b.spawn(Hall, point);
+        let block = b.spawn(Wood, Pos(-10., 4.));
+        b.edit(block).unwrap().radius = 5.;
+        b.edit(site).unwrap().queue.push_back((Rider, 1));
+        b.step();
+        assert_eq!(b.unit(site).unwrap().queue.front(), Some(&(Rider, 1)));
+        assert!(!b.units().any(|(_, u)| u.kind == Rider));
+        b.world.despawn(block);
+        b.step();
+        let rider = b.bodies().into_iter().find(|v| v.kind == Rider).unwrap();
+        for other in b.bodies().into_iter().filter(|v| v.id != rider.id) {
+            assert!(rider.pos.dist(other.pos) >= rider.radius + other.radius);
+        }
+        assert!(b.unit(site).unwrap().queue.is_empty());
     }
 }

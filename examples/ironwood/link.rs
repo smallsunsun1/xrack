@@ -108,6 +108,32 @@ const COMMANDS: &[&str] = &[
     "save0",
     "all-army",
     "all-workers",
+    "houses",
+    "house-west",
+    "house-east",
+    "buy-veil",
+    "buy-bell",
+    "same",
+    "extend-same",
+    "member",
+    "remove-member",
+    "isolate-kind",
+    "locate-member",
+    "roster-next",
+    "cancel-slot",
+    "swap-slot",
+    "give-slot",
+    "f5",
+    "add0",
+    "add1",
+    "add2",
+    "add3",
+    "add4",
+    "add5",
+    "add6",
+    "add7",
+    "add8",
+    "add9",
 ];
 const HELLO: &[u8; 4] = b"IW07";
 
@@ -117,6 +143,33 @@ pub(crate) enum Event {
     Input(u8, Pos, Pos),
 }
 impl Event {
+    pub fn duel_input(self) -> bool {
+        let Self::Input(code, a, p) = self else {
+            return false;
+        };
+        let Some(&key) = COMMANDS.get(usize::from(code)) else {
+            return false;
+        };
+        !matches!(
+            key,
+            "restart"
+                | "match"
+                | "configure"
+                | "options"
+                | "houses"
+                | "house-west"
+                | "house-east"
+                | "begin"
+                | "enter"
+                | "close-setup"
+                | " "
+                | "i"
+                | "["
+                | "]"
+        ) && [a.0, a.1, p.0, p.1]
+            .into_iter()
+            .all(|n| n.is_finite() && n.abs() <= 16384.)
+    }
     pub fn input(code: &str, a: Pos, p: Pos) -> Option<Self> {
         let i = COMMANDS
             .iter()
@@ -184,7 +237,8 @@ const CUSTOM: &[u8; 4] = b"IW08";
 // Give extended layouts a distinct protocol version.
 const SCENE: &[u8; 4] = b"IW09";
 fn format_for(map: &WorldMap) -> &'static [u8; 4] {
-    if map.scene.terrain.is_some()
+    if !map.scene.missions.is_empty()
+        || map.scene.terrain.is_some()
         || !map.scene.prefabs().is_empty()
         || !map.scene.abilities.is_empty()
     {
@@ -205,19 +259,31 @@ fn header(w: &mut impl Write, seed: u64, scenario: Option<&Scenario>) -> io::Res
 }
 
 const RULES: &[u8; 4] = b"IW10";
-fn match_header(w: &mut impl Write, seed: u64, scenario: Option<&Scenario>) -> io::Result<()> {
-    w.write_all(RULES)?;
+const REALMS: &[u8; 4] = b"IW11";
+const FIELD_ORDERS: &[u8; 4] = b"IW12";
+pub(crate) fn match_header(
+    w: &mut impl Write,
+    seed: u64,
+    scenario: Option<&Scenario>,
+) -> io::Result<()> {
+    w.write_all(FIELD_ORDERS)?;
     header(w, seed, scenario)
 }
 
-fn read_header(r: &mut impl Read) -> io::Result<Battle> {
+pub(crate) fn read_header(r: &mut impl Read) -> io::Result<Battle> {
     let mut hello = [0u8; 4];
     r.read_exact(&mut hello)?;
-    let classic = &hello != RULES;
+    let field_orders = &hello == FIELD_ORDERS;
+    let expanded = field_orders || &hello == REALMS;
+    let classic = &hello != RULES && !expanded;
     if !classic {
         r.read_exact(&mut hello)?;
     }
-    read_layout(r, hello).map(|game| game.legacy(classic))
+    read_layout(r, hello).map(|mut game| {
+        game.expanded = expanded;
+        game.field_orders = field_orders;
+        game.legacy(classic)
+    })
 }
 fn read_layout(r: &mut impl Read, hello: [u8; 4]) -> io::Result<Battle> {
     if &hello != HELLO && &hello != CUSTOM && &hello != SCENE {
@@ -335,6 +401,32 @@ pub(crate) fn watch(port: u16) -> io::Result<(Battle, Receiver<Event>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pre_field_order_streams_keep_position_only_rallies_after_restart() -> io::Result<()> {
+        for (version, smart) in [(REALMS, false), (FIELD_ORDERS, true)] {
+            let mut bytes = version.to_vec();
+            header(&mut bytes, 5, None)?;
+            let mut b = read_header(&mut bytes.as_slice())?;
+            b.input("restart", Pos::default(), Pos::default());
+            let p = b
+                .bodies()
+                .into_iter()
+                .find(|u| u.kind == crate::battle::Kind::Mine)
+                .unwrap()
+                .pos;
+            b.input("home", p, p);
+            b.input("map-order", p, p);
+            assert_eq!(
+                matches!(
+                    b.unit(b.picked[0]).unwrap().rally,
+                    Some(crate::battle::Order::Harvest(_))
+                ),
+                smart
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn command_files_round_trip_refuse_overwrite_and_reject_truncated_inputs() -> io::Result<()> {
         let path = std::env::temp_dir().join(format!(
@@ -457,7 +549,7 @@ mod tests {
         let count = events.len();
         let server = std::thread::spawn(move || -> io::Result<()> {
             let (mut stream, _) = listener.accept()?;
-            stream.write_all(RULES)?;
+            stream.write_all(FIELD_ORDERS)?;
             stream.write_all(HELLO)?;
             stream.write_all(&seed.to_le_bytes())?;
             for event in events {

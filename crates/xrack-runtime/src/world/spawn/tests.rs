@@ -220,3 +220,33 @@ fn reading_a_record_field_ignores_temporary_storage_but_tracks_edits() {
     live.push(3);
     assert!(tracker.is_dirty());
 }
+
+#[test]
+fn single_release_keeps_other_deadlines_and_stable_instance_order() {
+    let mut pool = GameSpawnPool::new();
+    assert!(pool.reserve(GameSpawnPool::MAX_CAPACITY));
+    let ids = pool.spawn_batch(&[
+        entity("first", 3),
+        entity("parent", 1),
+        entity("other", 1),
+        entity("child", 6),
+    ]);
+    assert!(pool.attach(ids[3], ids[1], pose(2.)));
+    assert!(pool.queue_release(ids[1]));
+    let changed = pool.apply(PoolRequest {
+        op: PoolOp::Release,
+        handle: ids[1],
+        ..Default::default()
+    });
+    assert_eq!(changed.removed, [1]);
+    assert_eq!(pool.instances(), [ids[0], ids[2], ids[3]]);
+    assert_eq!(pool.queued_count(), 0);
+    assert_eq!(pool.parent_of(ids[3]), None);
+    let replacement = pool.spawn(entity("fresh", 0)).unwrap();
+    assert_eq!(replacement.slot, ids[1].slot);
+    assert!(!pool.release(ids[1]));
+    assert_eq!(pool.advance(1), [ids[2]]);
+    assert!(pool.release(ids[3]));
+    assert_eq!(pool.advance(2), [ids[0]]);
+    assert_eq!(pool.instances(), [replacement]);
+}

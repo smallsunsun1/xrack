@@ -7,7 +7,6 @@ use xrack_mlir::OperationKind;
 use xrack_mlir::{Module, OperationRef};
 
 mod records;
-pub(crate) use records::codec as record_codec;
 
 pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<TokenStream, String> {
     module.verify()?;

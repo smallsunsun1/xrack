@@ -258,12 +258,14 @@ impl Workshop {
             }
             "enter" | "atlas-play" => {
                 let scenario = Scenario::new(history.current().clone())?;
+                let houses = game.lineup;
                 *game = Battle::from_layout(
                     game.wilds.seed,
                     Arena::Workshop,
                     game.choice.1,
                     Some(scenario),
                 );
+                game.set_houses(houses);
                 self.open = false;
                 return Ok("");
             }

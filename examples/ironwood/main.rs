@@ -2,6 +2,17 @@ use clap::Parser;
 
 #[derive(Parser)]
 struct Options {
+    /// Host a two-player lockstep game, e.g. 127.0.0.1:43171.
+    #[arg(long,conflicts_with_all=["join","bot","record","replay","host","watch","edit_map","resume"])]
+    duel_host: Option<std::net::SocketAddr>,
+    /// Join a friend. The host supplies the map and seed.
+    #[arg(long,conflicts_with_all=["map","map_file","seed","bot","record","replay","host","watch","edit_map","resume"])]
+    join: Option<std::net::SocketAddr>,
+    /// Your house. Both sides can choose freely.
+    #[arg(long,value_enum,conflicts_with_all=["replay","watch","resume","edit_map"])]
+    house: Option<ironwood_game::House>,
+    #[arg(long,value_enum,conflicts_with_all=["duel_host","join","replay","watch","resume","edit_map"])]
+    opponent: Option<ironwood_game::House>,
     /// Render at 3840 by 2160 in full screen.
     #[arg(long = "4k")]
     uhd: bool,
@@ -39,7 +50,22 @@ struct Options {
 
 fn main() -> Result<(), String> {
     let options = Options::parse();
-    let (ui, _session) = if let Some(path) = options.replay {
+    let arena = if options.map.as_deref() == Some("forest") {
+        ironwood_game::Arena::Forest
+    } else {
+        ironwood_game::Arena::Ford
+    };
+    let (ui, _session) = if let Some(addr) = options.duel_host.or(options.join) {
+        ironwood_game::duel_play(
+            options.uhd,
+            addr,
+            options.join.is_some(),
+            options.seed,
+            arena,
+            options.map_file.as_deref(),
+            options.house.unwrap_or_default(),
+        )
+    } else if let Some(path) = options.replay {
         ironwood_game::replay(options.uhd, &path)
     } else if let Some(path) = options.resume {
         ironwood_game::resume(options.uhd, &path)
@@ -52,15 +78,12 @@ fn main() -> Result<(), String> {
         && options.map.is_none()
         && options.map_file.is_none()
         && options.edit_map.is_none()
+        && options.house.is_none()
+        && options.opponent.is_none()
     {
         Ok(ironwood_game::lobby(options.uhd))
     } else {
-        use ironwood_game::{Arena, Bot};
-        let arena = if options.map.as_deref() == Some("forest") {
-            Arena::Forest
-        } else {
-            Arena::Ford
-        };
+        use ironwood_game::Bot;
         let bot = match options.bot.as_deref() {
             Some("passive") => Bot::Passive,
             Some("easy") => Bot::Easy,
@@ -69,24 +92,20 @@ fn main() -> Result<(), String> {
         };
         if let Some(path) = options.edit_map {
             ironwood_game::edit_map(options.uhd, path, arena, bot)
-        } else if let Some(path) = options.map_file {
-            ironwood_game::custom(
-                options.uhd,
-                options.host,
-                options.seed,
-                options.record.as_deref(),
-                &path,
-                bot,
-            )
         } else {
-            ironwood_game::configured(
-                options.uhd,
-                options.host,
-                options.seed,
-                options.record.as_deref(),
+            ironwood_game::begin(ironwood_game::Launch {
+                uhd: options.uhd,
+                port: options.host,
+                seed: options.seed,
+                record: options.record.as_deref(),
                 arena,
                 bot,
-            )
+                map: options.map_file.as_deref(),
+                houses: [
+                    options.house.unwrap_or_default(),
+                    options.opponent.unwrap_or_default(),
+                ],
+            })
         }
     }
     .map_err(|e| e.to_string())?;

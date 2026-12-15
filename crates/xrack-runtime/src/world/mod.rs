@@ -1,13 +1,15 @@
 //! Typed world transactions for native applications and XR components.
 //! Save files contain placement identities. Live slot tickets are local to one world.
 use crate::{
-    Brush, Color, Font, Image, ImageRendering, Length, PhysicsWorld3D, Point2D, Point3D,
-    Quaternion3D, TextureData2D, Transform2D, Transform3D, Vector2D, Vector3D,
+    Brush, Color, Font, Image, ImageRendering, Length, PhysicsContact3D, PhysicsWorld3D, Point2D,
+    Point3D, Quaternion3D, TextureData2D, Transform2D, Transform3D, Vector2D, Vector3D,
 };
 use std::collections::{HashMap, HashSet};
 mod archive;
 #[doc(hidden)]
 pub mod bridge;
+#[doc(hidden)]
+pub mod calls;
 pub mod grid;
 mod layout;
 mod lifecycle;

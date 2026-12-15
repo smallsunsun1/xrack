@@ -3,6 +3,19 @@ import { Canvas, Canvas2D } from "canvas.xr";
 export enum TileSight2D { Hidden, Remembered, Visible }
 export struct TileSightSource2D { position: point2d, radius: length }
 
+struct VisionMap {
+    key: string,
+    size: int,
+    columns: int,
+}
+struct VisionInput {
+    map: VisionMap,
+    width: length,
+    height: length,
+    blocking: [int],
+    sources: [TileSightSource2D],
+}
+
 export component TileExploration2D inherits Rectangle {
     in property <string> map-key: "stage";
     in property <[int]> tiles;
@@ -24,16 +37,11 @@ export component TileExploration2D inherits Rectangle {
     private property <bool> active <- root.valid-map && root.active-key == root.map-key
         && root.active-columns == root.map-columns && Model.count(root.memory) == root.size;
     private property <[int]> memory;
-    private property <[int]> marks;
-    private property <[int]> previous;
-    private property <[int]> next;
     private property <[int]> empty;
     private property <int> seen;
-    private property <[string]> saved;
-    private property <[int]> restoring;
-    private property <bool> accepted;
-    private property <int> preceding-cell;
-
+    private property <VisionMap> identity <- VisionMap {
+        key: root.map-key, columns: root.map-columns, size: root.size,
+    };
     visible: false;
 
     public pure function state-at(cell: int) -> TileSight2D {
@@ -41,101 +49,38 @@ export component TileExploration2D inherits Rectangle {
         state == 2 ? TileSight2D::Visible : state == 1 ? TileSight2D::Remembered : TileSight2D::Hidden
     }
 
+    private function publish(count: int) {
+        root.memory = Native.vision-cells();
+        root.seen = count;
+        root.active-key = root.map-key;
+        root.active-columns = root.map-columns;
+    }
+
     public function reset() -> bool {
-        if root.valid-map {
-            root.memory = [];
-            root.marks = [];
-            root.previous = [];
-            root.next = [];
-            root.seen = 0;
-            for cell in root.size {
-                Model.append(root.memory, 0);
-                Model.append(root.marks, 0);
-            }
-            root.active-key = root.map-key;
-            root.active-columns = root.map-columns;
-        }
-        root.valid-map
+        let ok = Native.vision-reset(root.identity);
+        if ok { root.publish(0); }
+        ok
     }
 
     public function observe(sources: [TileSightSource2D]) -> bool {
-        let ready = root.valid-map && Model.count(sources) <= 16;
-        if ready {
-            if !root.active { root.reset(); }
-            root.next = [];
-            for source in sources {
-                for cell in Tiles2D.visible-cells(root.tiles, root.map-columns,
-                    root.tile-width, root.tile-height, source.position, source.radius, root.blocking) {
-                    if Model.at(root.marks, cell, 0) == 0 {
-                        Model.set(root.marks, cell, 1);
-                        Model.append(root.next, cell);
-                        let old = Model.at(root.memory, cell, 0);
-                        if old == 0 { root.seen += 1; }
-                        if old != 2 { Model.set(root.memory, cell, 2); }
-                    }
-                }
-            }
-            for cell in root.previous {
-                if Model.at(root.marks, cell, 0) == 0 { Model.set(root.memory, cell, 1); }
-            }
-            for cell in root.next { Model.set(root.marks, cell, 0); }
-            root.previous = root.next;
-            root.next = [];
-        }
-        ready
+        let count = Native.vision-observe(root.tiles, VisionInput {
+            map: root.identity, width: root.tile-width, height: root.tile-height,
+            blocking: root.blocking, sources: sources,
+        });
+        if count >= 0 { root.publish(count); }
+        count >= 0
     }
 
-    public function save-state() -> [string] {
-        root.saved = [];
-        if root.valid-map {
-            root.saved = ["tile-exploration-1", root.map-key, Strings.format("{}", root.map-columns), Strings.format("{}", root.size)];
-            for state[cell] in root.states {
-                if state != 0 { Model.append(root.saved, Strings.format("{}", cell)); }
-            }
-        }
-        let tokens = root.saved;
-        root.saved = [];
-        tokens
-    }
-
-    public function prepare-load(tokens: [string]) -> bool {
-        let length = Model.count(tokens);
-        root.accepted = root.valid-map && length >= 4 && length - 4 <= root.size
-            && Model.at(tokens, 0, "") == "tile-exploration-1" && Model.at(tokens, 1, "") == root.map-key
-            && Strings.to-int(Model.at(tokens, 2, ""), -1) == root.map-columns
-            && Strings.to-int(Model.at(tokens, 3, ""), -1) == root.size;
-        root.restoring = [];
-        root.preceding-cell = -1;
-        if root.accepted {
-            for row in length - 4 {
-                if root.accepted {
-                    let cell = Strings.to-int(Model.at(tokens, row + 4, ""), -1);
-                    root.accepted = cell > root.preceding-cell && cell < root.size;
-                    if root.accepted {
-                        Model.append(root.restoring, cell);
-                        root.preceding-cell = cell;
-                    }
-                }
-            }
-        }
-        root.accepted
-    }
+    public function save-state() -> [string] { Native.vision-save(root.identity) }
 
     public function can-load-state(tokens: [string]) -> bool {
-        let accepted = root.prepare-load(tokens);
-        root.restoring = [];
-        accepted
+        Native.vision-load(root.identity, tokens, false) >= 0
     }
 
     public function load-state(tokens: [string]) -> bool {
-        let accepted = root.prepare-load(tokens);
-        if accepted {
-            root.reset();
-            for cell in root.restoring { Model.set(root.memory, cell, 1); }
-            root.seen = Model.count(root.restoring);
-        }
-        root.restoring = [];
-        accepted
+        let count = Native.vision-load(root.identity, tokens, true);
+        if count >= 0 { root.publish(count); }
+        count >= 0
     }
 }
 

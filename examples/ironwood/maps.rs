@@ -201,6 +201,7 @@ pub fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool
 
 pub fn validate(map: &WorldMap) -> io::Result<()> {
     map.validate()?;
+    crate::realm::validate(&map.scene.missions)?;
     for (name, ability) in &map.scene.abilities {
         if !crate::heroes::SKILLS.iter().any(|entry| entry.0 == name)
             || ability.cost > 100

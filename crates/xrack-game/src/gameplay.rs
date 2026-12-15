@@ -92,55 +92,7 @@ impl<K: Ord + Copy> Effects<K> {
     }
 }
 
-/// A reactive tree evaluates guards from the root at each decision step.
-/// Running children stop traversal, so a higher priority guard can preempt
-/// a previous decision. Persistent state belongs to the caller's blackboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Success,
-    Failure,
-    Running,
-}
-pub enum Behavior<A> {
-    Leaf(A),
-    Sequence(Vec<Self>),
-    Selector(Vec<Self>),
-    Invert(Box<Self>),
-}
-impl<A> Behavior<A> {
-    pub fn tick(&self, mut evaluate: impl FnMut(&A) -> Outcome) -> Outcome {
-        self.visit(&mut evaluate)
-    }
-    fn visit(&self, f: &mut impl FnMut(&A) -> Outcome) -> Outcome {
-        use Outcome::*;
-        match self {
-            Self::Leaf(a) => f(a),
-            Self::Sequence(children) => {
-                for child in children {
-                    let result = child.visit(f);
-                    if result != Success {
-                        return result;
-                    }
-                }
-                Success
-            }
-            Self::Selector(children) => {
-                for child in children {
-                    let result = child.visit(f);
-                    if result != Failure {
-                        return result;
-                    }
-                }
-                Failure
-            }
-            Self::Invert(child) => match child.visit(f) {
-                Success => Failure,
-                Failure => Success,
-                Running => Running,
-            },
-        }
-    }
-}
+pub use xrack_runtime::native::behavior::{Behavior, Outcome};
 
 /// Count events, or use observe() to wait for an uninterrupted condition.
 /// Completion is latched until reset so a reward cannot be issued twice.

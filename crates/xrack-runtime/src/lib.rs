@@ -308,6 +308,8 @@ pub use range::{
     RANGE_VIEW_PROPERTIES, RangePositionHandle, prepare_range_view, range_view_properties,
     try_prepare_range_view,
 };
+#[doc(hidden)]
+pub use record::RecordLayout;
 pub use record::{RecordList, RecordRowValidator, RecordValue};
 pub use repeat::{Repeater, repeat_scene, static_repeat_scene};
 #[doc(hidden)]

@@ -173,6 +173,12 @@ Run `bazel test //tests:ui_scenario_test //tests:mlir_pass_test //examples/rust-
 
 <a name="帧性能分析"></a>
 
+## Headless planner benchmark
+
+Run `bazel run -c opt //examples/beacon-relay:planner_benchmark` on an idle machine. The [workloads](../examples/beacon-relay/planner-benchmark.xr) run through both AOT and the MLIR interpreter. The runner verifies checksums and prints CSV with microseconds per update, using one warm-up batch and the median of nine subsequent batches with alternating backend order.
+
+The crowd workload updates 48 actors, the circuit propagates a toggled input through 64 nodes and the map workloads use a 64 × 64 grid. The building case measures placing and removing a 2 × 2 footprint without protected routes. The drawing case detaches 32 commands. These are CPU update timings. Measure drawing, GPU completion and window presentation separately.
+
 ## Frame profiling
 
 Reverts Cardon in a primary window, and each window will generate a CSV when it closes. Both implementation models are sampled from the same location. The collection retains the most recent 240 frame. The largest extra-budget frame will retain the first 30 frames and the second 15 frames. The default budget of 16,667 microseconds can be adjusted by `FrameProfileOptions::frame_budget`.

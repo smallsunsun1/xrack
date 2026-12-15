@@ -4,6 +4,10 @@ export struct GridBuilding { id: string, cell: int, width: int, height: int }
 export struct GridRoute { start: int, goal: int }
 export struct GridTraveler { cell: int, next: int, fraction: float }
 
+struct RouteList {
+    routes: [GridRoute],
+}
+
 export component TileBuildGrid inherits Rectangle {
     in property <[int]> tiles;
     in property <int> columns: 1;
@@ -15,13 +19,7 @@ export component TileBuildGrid inherits Rectangle {
     out property <int> rows <- root.map-columns > 0 ? Model.count(root.map) / root.map-columns : 0;
 
     private property <[int]> map;
-    private property <[GridRoute]> protected;
     private property <[GridBuilding]> placed;
-    private property <GridBuilding> missing;
-    private property <[int]> staged;
-    private property <[GridRoute]> staged-routes;
-    private property <bool> validation: false;
-
     visible: false;
 
     public pure function path(start: int, goal: int) -> [int] {
@@ -31,86 +29,34 @@ export component TileBuildGrid inherits Rectangle {
     public pure function walkable(cell: int) -> bool { Model.at(root.map, cell, 1) == 0 }
 
     public function reset() -> bool {
-        let count = Model.count(root.tiles);
-        let columns = root.columns;
-        root.validation = columns > 0 && count > 0 && count % columns == 0 && root.revision < 9223372036854775807;
-        if root.validation {
-            root.staged = [];
-            root.staged-routes = [];
-            for tile in root.tiles { Model.append(root.staged, tile == 0 ? 0 : 1); }
-            for route in root.routes {
-                if Model.is-empty(Tiles2D.find-path(root.staged, columns, route.start, route.goal, [1])) {
-                    root.validation = false;
-                }
-                Model.append(root.staged-routes, route);
-            }
-            if root.validation {
-                root.map = root.staged;
-                root.protected = root.staged-routes;
-                root.placed = [];
-                root.map-columns = columns;
-                root.revision += 1;
-            }
-            root.staged = [];
-            root.staged-routes = [];
+        let ok = root.revision < 9223372036854775807
+            && Native.build-reset(root.tiles, root.columns, RouteList { routes: root.routes });
+        if ok {
+            root.map = Native.build-cells();
+            root.placed = [];
+            root.map-columns = root.columns;
+            root.revision += 1;
         }
-        root.validation
+        ok
     }
 
     public function place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult {
-        let columns = Math.max(1, root.map-columns);
-        let valid = root.map-columns > 0 && root.revision < 9223372036854775807 && building.id != ""
-            && building.cell >= 0 && building.cell < Model.count(root.map)
-            && building.width > 0 && building.width <= columns - building.cell % columns
-            && building.height > 0 && building.height <= root.rows - building.cell / columns;
-        let duplicate = valid && Model.index-of(root.placed, "id", building.id) >= 0;
-        if valid && !duplicate {
-            root.staged = [];
-            for tile in root.map { Model.append(root.staged, tile); }
-            root.validation = true;
-            for dy in building.height {
-                for dx in building.width {
-                    let cell = building.cell + dx + dy * columns;
-                    if Model.at(root.map, cell, 1) != 0 { root.validation = false; }
-                    Model.set(root.staged, cell, 1);
-                }
-            }
+        if root.revision == 9223372036854775807 { return GridBuildResult::Invalid; }
+        let result = Native.build-place(building, RouteList { routes: live-routes }, GridBuildResult::Invalid);
+        if result == GridBuildResult::Placed {
+            Model.append(root.placed, building);
+            root.revision += 1;
         }
-        let open = valid && !duplicate && root.validation;
-        if open {
-            for route in root.protected {
-                if root.validation && Model.is-empty(Tiles2D.find-path(root.staged, columns, route.start, route.goal, [1])) {
-                    root.validation = false;
-                }
-            }
-            for route in live-routes {
-                if root.validation && Model.is-empty(Tiles2D.find-path(root.staged, columns, route.start, route.goal, [1])) {
-                    root.validation = false;
-                }
-            }
-            if root.validation {
-                root.map = root.staged;
-                Model.append(root.placed, building);
-                root.revision += 1;
-            }
-        }
-        root.staged = [];
-        !valid ? GridBuildResult::Invalid : duplicate ? GridBuildResult::Duplicate
-            : !open ? GridBuildResult::Occupied : !root.validation ? GridBuildResult::Unreachable : GridBuildResult::Placed
+        result
     }
 
     public function remove(id: string) -> bool {
-        let row = Model.index-of(root.placed, "id", id);
-        let accepted = row >= 0 && root.revision < 9223372036854775807;
-        if accepted {
-            let building = Model.at(root.placed, row, root.missing);
-            for dy in building.height {
-                for dx in building.width { Model.set(root.map, building.cell + dx + dy * root.map-columns, 0); }
-            }
+        let row = root.revision < 9223372036854775807 ? Native.build-remove(id) : -1;
+        if row >= 0 {
             Model.remove(root.placed, row);
             root.revision += 1;
         }
-        accepted
+        row >= 0
     }
 
     public pure function follow-path(anchor: int, goal: int, distance: float) -> GridTraveler {

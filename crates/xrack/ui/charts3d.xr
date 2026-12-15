@@ -287,6 +287,10 @@ component ChartMark3D inherits Rectangle {
     private property <float> base-y <- 2.5 * ChartScale3D.fraction(root.y-domain, root.baseline) - 1.25;
     private property <float> point-y <- 2.5 * Math.clamp(ChartScale3D.fraction(root.y-domain, root.point.y), 0, 1) - 1.25;
     private property <float> bar-height <- Math.abs(root.point-y - root.base-y);
+    private property <point3d> center <- Native.chart-position(
+        ChartScale3D.fraction(root.x-domain, root.point.x + root.group-offset),
+        root.point-y, ChartScale3D.fraction(root.z-domain, root.point.z),
+        root.bar ? root.base-y : 0.0, root.bar);
     out property <scenemodel3d> scene <- Scene3D.fragment([
         ChartMarkObject3D {
             id: Chart3D.item-id(root.series-id, root.point.id),
@@ -297,9 +301,7 @@ component ChartMark3D inherits Rectangle {
                 && ChartScale3D.contains(root.z-domain, root.point.z)
                 && (root.bar ? Math.is-finite(root.point.y) && root.bar-height > 0
                     : ChartScale3D.contains(root.y-domain, root.point.y)),
-            x: 4 * ChartScale3D.fraction(root.x-domain, root.point.x + root.group-offset) - 2,
-            y: root.bar ? (root.point-y + root.base-y) / 2 : root.point-y,
-            z: 4 * ChartScale3D.fraction(root.z-domain, root.point.z) - 2,
+            x: root.center.x, y: root.center.y, z: root.center.z,
             yaw: 0, pitch: 0, roll: 0,
             scale-x: root.bar ? root.group-width * 4 / (root.x-domain.maximum - root.x-domain.minimum) : root.marker-size,
             scale-y: root.bar ? root.bar-height : root.marker-size,

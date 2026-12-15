@@ -419,7 +419,15 @@ impl GameSpawnPool {
         if self.instances.is_empty() || (reason == SpawnExitReason::Queued && self.queued == 0) {
             return out;
         }
-        for i in 0..self.capacity() {
+        // A single release already identifies its slot. Keep the ticket
+        // check below, and scan all slots only for batched operations.
+        let range = match only {
+            Some(h) if self.get(h).is_some() => h.slot as usize..h.slot as usize + 1,
+            Some(_) => return out,
+            None => 0..self.capacity(),
+        };
+        let mut rescan_deadline = false;
+        for i in range {
             let row = &self.slots[i];
             if !row.active
                 || !match reason {
@@ -431,6 +439,7 @@ impl GameSpawnPool {
             {
                 continue;
             }
+            rescan_deadline |= self.next_deadline == Some(row.deadline);
             if reason == SpawnExitReason::Expired {
                 out.expired.push(row.handle());
             }
@@ -451,19 +460,28 @@ impl GameSpawnPool {
                 }
             }
         }
-        for (i, h) in self.instances.iter().enumerate().rev() {
-            if !self.slots[h.slot as usize].active {
+        if let Some(h) = only {
+            if let Some(i) = self.instance_index(h) {
                 out.removed.push(i as i64);
+                self.instances.remove(i);
             }
+        } else {
+            for (i, h) in self.instances.iter().enumerate().rev() {
+                if !self.slots[h.slot as usize].active {
+                    out.removed.push(i as i64);
+                }
+            }
+            self.instances
+                .retain(|h| self.slots[h.slot as usize].active);
         }
-        self.instances
-            .retain(|h| self.slots[h.slot as usize].active);
-        self.next_deadline = self
-            .slots
-            .iter()
-            .filter(|s| s.deadline > 0)
-            .map(|s| s.deadline)
-            .min();
+        if rescan_deadline {
+            self.next_deadline = self
+                .instances
+                .iter()
+                .map(|h| self.slots[h.slot as usize].deadline)
+                .filter(|&d| d > 0)
+                .min();
+        }
         out.count = out.retired.len() as i64;
         out
     }

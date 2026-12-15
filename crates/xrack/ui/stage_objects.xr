@@ -5,7 +5,16 @@ export enum StageObjectEventKind { Entered, Exited, PickedUp, CheckpointReached,
 
 export struct StageActorCell { id: string, cell: int }
 export struct StageObjectEvent { kind: StageObjectEventKind, actor: string, marker: TileStageMarker }
-struct StageContact { key: string, actor: string, marker: TileStageMarker }
+struct StageScan {
+    markers: [TileStageMarker],
+    actors: [StageActorCell],
+}
+struct StageBatch {
+    inside: int,
+    triggers: [StageObjectEvent],
+    pickups: [StageObjectEvent],
+    activations: [StageObjectEvent],
+}
 struct PickupStamp { key: string, id: string, tag: string }
 
 export component GameStageObjects inherits Rectangle {
@@ -20,13 +29,8 @@ export component GameStageObjects inherits Rectangle {
     private property <int> pickup-limit <- Math.clamp(root.pickup-capacity, 1, 4096);
     private property <string> bound-stage: "";
     private property <[PickupStamp]> consumed;
-    private property <[StageContact]> contacts;
-    private property <[StageContact]> next-contacts;
     private property <int> trigger-count;
-    private property <[TileStageMarker]> markers;
-    private property <[StageActorCell]> actors;
-    private property <[StageObjectEvent]> emitted;
-    private property <[StageObjectEvent]> activations;
+    private property <StageBatch> empty;
     private property <[PickupStamp]> reading;
     private property <[string]> tokens;
     private property <bool> busy: false;
@@ -62,71 +66,11 @@ export component GameStageObjects inherits Rectangle {
         let ready = !root.busy;
         if ready {
             root.consumed = [];
-            root.contacts = [];
+            let cleared = Native.clear-stage-contacts();
             root.trigger-count = 0;
             root.bound-stage = root.stage-key;
         }
         ready
-    }
-
-    private function stage-contacts() {
-        root.next-contacts = [];
-        root.trigger-count = 0;
-        for marker in root.markers {
-            let trigger = marker.kind == TileMarkerKind::Trigger;
-            if trigger || marker.kind == TileMarkerKind::Checkpoint || marker.kind == TileMarkerKind::Switch {
-                for actor in root.actors {
-                    if actor.cell == marker.cell {
-                        let key = Strings.format("{}\u0000{}\u0000{}\u0000{}", actor.id, marker.id,
-                            trigger ? "trigger" : marker.kind == TileMarkerKind::Switch ? "switch" : "checkpoint",
-                            trigger ? marker.tag : "");
-                        Model.append(root.next-contacts, StageContact { key: key, actor: actor.id, marker: marker });
-                        if trigger { root.trigger-count += 1; }
-                    }
-                }
-            }
-        }
-        for entry in root.contacts {
-            if entry.marker.kind == TileMarkerKind::Trigger && Model.index-of(root.next-contacts, "key", entry.key) < 0 {
-                Model.append(root.emitted, StageObjectEvent {
-                    kind: StageObjectEventKind::Exited, actor: entry.actor, marker: entry.marker,
-                });
-            }
-        }
-        for entry in root.next-contacts {
-            if Model.index-of(root.contacts, "key", entry.key) < 0 {
-                if entry.marker.kind == TileMarkerKind::Trigger {
-                    Model.append(root.emitted, StageObjectEvent {
-                        kind: StageObjectEventKind::Entered, actor: entry.actor, marker: entry.marker,
-                    });
-                } else {
-                    Model.append(root.activations, StageObjectEvent {
-                        kind: entry.marker.kind == TileMarkerKind::Switch ? StageObjectEventKind::SwitchReached : StageObjectEventKind::CheckpointReached,
-                        actor: entry.actor, marker: entry.marker,
-                    });
-                }
-            }
-        }
-        root.contacts = root.next-contacts;
-        root.next-contacts = [];
-    }
-
-    public function grant-pickups(limit: int) {
-        for marker in root.markers {
-            if marker.kind == TileMarkerKind::Pickup {
-                let key = root.pickup-key(marker.id, marker.tag);
-                for actor in root.actors {
-                    if actor.cell == marker.cell && Model.count(root.consumed) < limit
-                        && Model.index-of(root.consumed, "key", key) < 0
-                        && root.grant(actor.id, marker) {
-                        Model.append(root.consumed, PickupStamp { key: key, id: marker.id, tag: marker.tag });
-                        Model.append(root.emitted, StageObjectEvent {
-                            kind: StageObjectEventKind::PickedUp, actor: actor.id, marker: marker,
-                        });
-                    }
-                }
-            }
-        }
     }
 
     public function sample(actors: [StageActorCell]) -> StageObjectStep {
@@ -142,24 +86,25 @@ export component GameStageObjects inherits Rectangle {
             root.busy = true;
             if root.bound-stage != key {
                 root.consumed = [];
-                root.contacts = [];
+                let cleared = Native.clear-stage-contacts();
                 root.bound-stage = key;
             }
-            // Gameplay callbacks can change the authored level. Dispatch this batch from copies.
-            root.actors = [];
-            root.markers = [];
-            for actor in actors { Model.append(root.actors, actor); }
-            for marker in stage.markers { Model.append(root.markers, marker); }
-            root.emitted = [];
-            root.activations = [];
-            root.stage-contacts();
-            root.grant-pickups(root.pickup-limit);
-            for event in root.emitted { root.event.emit(event); }
-            for event in root.activations { root.event.emit(event); }
-            root.actors = [];
-            root.markers = [];
-            root.emitted = [];
-            root.activations = [];
+            // Rust owns the contact history. Keep grants synchronous and ordered.
+            let batch = Native.stage-contacts(StageScan { actors: actors, markers: stage.markers }, root.empty);
+            root.trigger-count = batch.inside;
+            let limit = root.pickup-limit;
+            let mut emitted = batch.triggers;
+            for candidate in batch.pickups {
+                let marker = candidate.marker;
+                let stamp = root.pickup-key(marker.id, marker.tag);
+                if Model.count(root.consumed) < limit && Model.index-of(root.consumed, "key", stamp) < 0
+                    && root.grant(candidate.actor, marker) {
+                    Model.append(root.consumed, PickupStamp { key: stamp, id: marker.id, tag: marker.tag });
+                    Model.append(emitted, candidate);
+                }
+            }
+            for event in emitted { root.event.emit(event); }
+            for event in batch.activations { root.event.emit(event); }
             root.busy = false;
         }
         !ready ? StageObjectStep::Busy : !valid-stage ? StageObjectStep::InvalidStage
@@ -212,7 +157,7 @@ export component GameStageObjects inherits Rectangle {
         let accepted = !root.busy && root.decode-pickups(tokens);
         if accepted {
             root.consumed = root.reading;
-            root.contacts = [];
+            let cleared = Native.clear-stage-contacts();
             root.trigger-count = 0;
             root.bound-stage = root.stage-key;
         }

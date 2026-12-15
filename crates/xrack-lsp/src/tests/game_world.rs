@@ -1065,3 +1065,31 @@ fn loot_outcomes_check_every_payload_field_before_lowering() {
         );
     }
 }
+
+#[test]
+fn planner_calls_expose_callbacks_and_contact_types() {
+    let items =
+        complete_at("component App inherits Window { public function tick() { Native.circuit-|");
+    assert!(
+        items.iter().any(|item| item["label"] == "circuit-tick"),
+        "{items:?}"
+    );
+    for (member, ty) in [
+        ("zone-contacts", "physicsworld3d"),
+        ("impact-valid", "physicscontact3d"),
+        ("schedule-clips", "ClipLibrary"),
+        ("crowd-next", "CrowdProbe"),
+    ] {
+        let prefix =
+            format!("component Demo inherits Window {{ public function call() {{ Native.{member}(");
+        let signature = completion::signature_help(&prefix, (0, prefix.len()), None);
+        assert!(
+            signature["signatures"][0]["label"]
+                .as_str()
+                .is_some_and(|s| s.contains(ty)),
+            "{member}: {signature:?}"
+        );
+    }
+    let invalid = "component Demo inherits Window { public pure function tick() -> bool { Native.clear-zone() } }";
+    assert!(!analysis::analyze(URI, invalid, None).diagnostics.is_empty());
+}

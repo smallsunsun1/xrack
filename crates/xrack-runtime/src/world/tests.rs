@@ -285,3 +285,31 @@ fn inventory_and_objective_sections_round_trip_without_live_handles() {
         assert!(ObjectiveSavePayload::decode(&bad).is_none());
     }
 }
+
+#[test]
+fn attribute_edits_preserve_snapshots_and_reject_stale_tickets_atomically() {
+    let mut world = scene();
+    let handle = world.find("hero", "fruit").unwrap();
+    let index = world.frame().index(handle).unwrap();
+    let snapshot = world.snapshot();
+    let revision = world.frame().revision;
+    assert!(world.set_value(handle, 42));
+    assert_eq!(world.frame().revision, revision + 1);
+    assert!(world.set_data(handle, vec!["pear".into()]));
+    assert_eq!(world.frame().revision, revision + 2);
+    assert_eq!(world.get(handle).unwrap().data, ["pear"]);
+    assert_eq!(world.get(handle).unwrap().value, 42);
+    assert_eq!(snapshot.items[index].value, 1);
+    assert!(snapshot.items[index].data.is_empty());
+    let before = world.snapshot();
+    let stale = GameSpawnHandle {
+        ticket: handle.ticket + 1,
+        ..handle
+    };
+    assert!(!world.set_value(stale, 63));
+    assert!(!world.set_data(stale, vec!["bad".into()]));
+    assert_eq!(world.snapshot(), before);
+    assert_eq!(world.frame().revision, revision + 2);
+    assert_eq!(world.frame().events, WorldEvents::default());
+    assert_eq!(world.frame().status, WorldStatus::InvalidPlacement);
+}

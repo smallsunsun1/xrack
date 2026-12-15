@@ -1,7 +1,17 @@
 export struct ImpactEvent { receiver: int, step: int, contact: physicscontact3d }
 
-struct ImpactPeak { key: string, contact: physicscontact3d }
-struct ImpactLatch { key: string, quiet: int }
+struct ImpactInput {
+    step: int,
+    receiver: int,
+    threshold: float,
+    release: float,
+    quiet: int,
+    accepted: [ImpactEvent],
+}
+struct ImpactBatch {
+    latched: int,
+    events: [ImpactEvent],
+}
 
 export component GameImpactEvents inherits Rectangle {
     in property <int> receiver: 0;
@@ -12,13 +22,8 @@ export component GameImpactEvents inherits Rectangle {
     in property <int> quiet-samples: 2;
 
     out property <[ImpactEvent]> impacts;
-    out property <int> latched-count <- Model.count(root.latches);
-
-    private property <[ImpactPeak]> peaks;
-    private property <[ImpactLatch]> latches;
-    private property <[ImpactLatch]> staged-latches;
-    private property <[ImpactEvent]> staged-events;
-    private property <ImpactPeak> missing;
+    out property <int> latched-count: 0;
+    private property <ImpactBatch> empty;
     private property <int> delivered-receiver: 0;
     private property <int> delivered-step: 0;
     private property <bool> delivering: false;
@@ -29,50 +34,22 @@ export component GameImpactEvents inherits Rectangle {
     signal impacted(event: ImpactEvent);
 
     public pure function valid(contact: physicscontact3d, receiver: int) -> bool {
-        contact.body > 0 && contact.body != receiver && contact.normal-impulse > 0
-            && Math.is-finite(contact.normal-impulse)
-            && Math.is-finite(contact.position.x) && Math.is-finite(contact.position.y) && Math.is-finite(contact.position.z)
-            && Math.is-finite(contact.normal.x) && Math.is-finite(contact.normal.y) && Math.is-finite(contact.normal.z)
+        Native.impact-valid(contact, receiver)
     }
 
-    public function sample(contact: physicscontact3d) {
-        let key = Strings.format("{}", contact.body);
-        let row = Model.index-of(root.peaks, "key", key);
-        if row < 0 { Model.append(root.peaks, ImpactPeak { key: key, contact: contact }); }
-        else {
-            let previous = Model.at(root.peaks, row, root.missing);
-            if contact.normal-impulse > previous.contact.normal-impulse {
-                Model.set(root.peaks, row, ImpactPeak { key: key, contact: contact });
-            }
-        }
-    }
-
-    public function scan(receiver: int, step: int, threshold: float, release: float, quiet-samples: int) {
-        root.peaks = [];
-        root.staged-latches = [];
-        root.staged-events = [];
+    private function scan(receiver: int, step: int, threshold: float, release: float, quiet: int) {
+        let mut candidates: [ImpactEvent] = [];
         for contact in root.contacts {
-            if root.valid(contact, receiver) && root.accepts(contact) { root.sample(contact); }
-        }
-        for latch in root.latches {
-            let peak = Model.at(root.peaks, Model.index-of(root.peaks, "key", latch.key), root.missing);
-            let quiet = peak.contact.normal-impulse > release ? 0 : latch.quiet + 1;
-            if quiet < quiet-samples {
-                Model.append(root.staged-latches, ImpactLatch { key: latch.key, quiet: quiet });
+            if root.valid(contact, receiver) && root.accepts(contact) {
+                Model.append(candidates, ImpactEvent { receiver: receiver, step: step, contact: contact });
             }
         }
-        for row in root.peaks {
-            if row.contact.normal-impulse >= threshold && Model.index-of(root.latches, "key", row.key) < 0 {
-                Model.append(root.staged-latches, ImpactLatch { key: row.key, quiet: 0 });
-                Model.append(root.staged-events, ImpactEvent { receiver: receiver, step: step, contact: row.contact });
-            }
-        }
-        root.latches = root.staged-latches;
-        root.impacts = root.staged-events;
-        root.peaks = [];
-        root.staged-latches = [];
-        root.staged-events = [];
-        for event in root.impacts { root.impacted.emit(event); }
+        let batch = Native.impact-peaks(ImpactInput {
+            receiver: receiver, step: step, threshold: threshold, release: release, quiet: quiet, accepted: candidates,
+        }, root.empty);
+        root.latched-count = batch.latched;
+        root.impacts = batch.events;
+        for event in batch.events { root.impacted.emit(event); }
     }
 
     public function deliver() -> int {
@@ -88,10 +65,10 @@ export component GameImpactEvents inherits Rectangle {
             && threshold > release && release >= 0 && quiet > 0;
         if accepted {
             root.delivering = true;
-            if new-receiver { root.latches = []; }
+            if new-receiver && Native.clear-impacts() { root.latched-count = 0; }
             root.delivered-receiver = receiver;
             root.delivered-step = step;
-            if !Model.is-empty(root.contacts) || !Model.is-empty(root.latches) {
+            if !Model.is-empty(root.contacts) || root.latched-count > 0 {
                 root.scan(receiver, step, threshold, release, quiet);
             } else if !Model.is-empty(root.impacts) { root.impacts = []; }
             root.delivering = false;
@@ -100,10 +77,10 @@ export component GameImpactEvents inherits Rectangle {
     }
 
     public function reset() {
-        if !root.delivering {
+        if !root.delivering && Native.clear-impacts() {
             root.delivered-receiver = root.receiver;
             root.delivered-step = root.step-count;
-            root.latches = [];
+            root.latched-count = 0;
             root.impacts = [];
         }
     }

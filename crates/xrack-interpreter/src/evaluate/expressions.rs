@@ -855,24 +855,26 @@ impl Instance {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Value::String(catalog.translate(&self.0.locale, id, &args)))
             }
-            Record { name, fields, base } => {
+            Record {
+                name,
+                layout,
+                values,
+            } => {
+                let fields = self.arguments(values, args)?;
+                layout
+                    .build(name.clone(), fields)
+                    .map(Value::Record)
+                    .ok_or_else(|| evaluation("record field count mismatch"))
+            }
+            RecordUpdate { fields, base } => {
                 let values = fields
                     .iter()
-                    .map(|(field, value)| Ok((field.as_str(), self.evaluate(value, args)?)))
+                    .map(|(field, expr)| Ok((field.as_str(), self.evaluate(expr, args)?)))
                     .collect::<Result<Vec<_>>>()?;
-                if let Some(base) = base {
-                    let Value::Record(base) = self.evaluate(base, args)? else {
-                        return Err(evaluation("record update requires a record base"));
-                    };
-                    return Ok(Value::Record(base.with_overrides(values)));
-                }
-                Ok(Value::Record(RecordValue::new(
-                    name.clone(),
-                    values
-                        .into_iter()
-                        .map(|(field, value)| (field.to_owned(), value))
-                        .collect(),
-                )))
+                let Value::Record(base) = self.evaluate(base, args)? else {
+                    return Err(evaluation("record update requires a record base"));
+                };
+                Ok(Value::Record(base.with_overrides(values)))
             }
             RecordArray(name, items) => {
                 let mut rows = Vec::with_capacity(items.len());

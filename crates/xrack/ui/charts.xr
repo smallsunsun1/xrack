@@ -288,7 +288,7 @@ component CategoryBarChart inherits ChartFrame {
 
     pure function ratio(values: [BarValue], value: float, sign: int) -> float {
         let total = Math.abs(Model.sum-prefix(values, "value", Model.count(values), sign));
-        Math.is-finite(total) && total > 0 ? value / total * 100 : 0
+        Native.chart-ratio(value, total, 100)
     }
 
     pure function start-value(values: [BarValue], index: int, value: float) -> float {
@@ -414,7 +414,7 @@ export component PieChart inherits Rectangle {
     private property <float> inner <- root.radius * (Math.is-finite(root.hole-ratio) ? Math.clamp(root.hole-ratio, 0, 0.95) : 0);
 
     pure function fraction(end: int) -> float {
-        root.total > 0 && Math.is-finite(root.total) ? Model.sum-prefix(root.weights, "value", end, 1) / root.total : 0
+        root.total > 0 && Math.is-finite(root.total) ? Native.chart-ratio(Model.sum-prefix(root.weights, "value", end, 1), root.total, 1) : 0
     }
 
     pure function caption(name: string, start: float, end: float) -> string {
@@ -422,25 +422,7 @@ export component PieChart inherits Rectangle {
     }
 
     pure function sector(start: float, end: float) -> string {
-        let offset = Math.is-finite(root.start-angle) ? Math.to-radians(root.start-angle) - Math.pi / 2 : -Math.pi / 2;
-        let from = Math.clamp(start, 0, 1) * Math.tau + offset;
-        let to = Math.clamp(end, 0, 1) * Math.tau + offset;
-        let middle = (from + to) / 2;
-        let outer = Strings.format("M {} {} A {} {} 0 0 1 {} {} A {} {} 0 0 1 {} {}",
-            root.cx + Math.cos(from) * root.radius, root.cy + Math.sin(from) * root.radius,
-            root.radius, root.radius,
-            root.cx + Math.cos(middle) * root.radius, root.cy + Math.sin(middle) * root.radius,
-            root.radius, root.radius,
-            root.cx + Math.cos(to) * root.radius, root.cy + Math.sin(to) * root.radius);
-        if !Math.is-finite(start) || !Math.is-finite(end) || end <= start { "" }
-        else if root.inner <= 0 {
-            outer + Strings.format(" L {} {} Z", root.cx, root.cy)
-        } else {
-            outer + Strings.format(" L {} {} A {} {} 0 0 0 {} {} A {} {} 0 0 0 {} {} Z",
-                root.cx + Math.cos(to) * root.inner, root.cy + Math.sin(to) * root.inner,
-                root.inner, root.inner, root.cx + Math.cos(middle) * root.inner, root.cy + Math.sin(middle) * root.inner,
-                root.inner, root.inner, root.cx + Math.cos(from) * root.inner, root.cy + Math.sin(from) * root.inner)
-        }
+        Native.chart-sector(root.cx, root.cy, root.radius, root.inner, root.start-angle, start, end)
     }
 
     if root.title != "" : Label {
@@ -1443,12 +1425,12 @@ export component TreemapChart inherits DiagramChart {
 
     pure function group-edge(end: int) -> length {
         let amount = Model.sum-prefix(root.layout-groups, "tiles[].value", end, 1);
-        amount / root.total * (root.vertical-groups ? root.plot-height : root.plot-width)
+        Native.chart-ratio(amount, root.total, 1) * (root.vertical-groups ? root.plot-height : root.plot-width)
     }
 
     pure function tile-ratio(group: TreemapGroup, end: int) -> float {
         let total = Model.sum-prefix(group.tiles, "value", Model.count(group.tiles), 1);
-        total > 0 && Math.is-finite(total) ? Model.sum-prefix(group.tiles, "value", end, 1) / total : 0
+        total > 0 && Math.is-finite(total) ? Native.chart-ratio(Model.sum-prefix(group.tiles, "value", end, 1), total, 1) : 0
     }
 
     if root.total > 0 && Math.is-finite(root.total) : Rectangle {
@@ -1557,14 +1539,10 @@ export component SankeyChart inherits DiagramChart {
         let target = Model.index-of(to.nodes, "id", link.target);
         let x0 = (root.node-x(stage-index) + root.node-thickness) / 1px;
         let x1 = root.node-x(stage-index + 1) / 1px;
-        let dx = (x1 - x0) * Math.clamp(root.curvature, 0, 1);
         let y0 = (root.node-y(stage-index, source, link.source) + root.offset(from, link.source, link.id, false)) / 1px;
         let y1 = (root.node-y(stage-index + 1, target, link.target) + root.offset(from, link.target, link.id, true)) / 1px;
         let h = root.scale * link.value / 1px;
-        source >= 0 && target >= 0 && x1 > x0 && Math.is-finite(h) && h > 0
-            ? Strings.format("M {} {} C {} {} {} {} {} {} L {} {} C {} {} {} {} {} {} Z",
-                x0, y0, x0 + dx, y0, x1 - dx, y1, x1, y1,
-                x1, y1 + h, x1 - dx, y1 + h, x0 + dx, y0 + h, x0, y0 + h) : ""
+        source >= 0 && target >= 0 ? Native.chart-ribbon(x0, y0, x1, y1, h, root.curvature) : ""
     }
 
     if root.stage-count > 1 && root.scale > 0px : Rectangle {

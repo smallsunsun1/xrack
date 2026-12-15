@@ -129,6 +129,7 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) 
 
 #[derive(xrack_ecs::Component, Default)]
 pub(crate) struct Route {
+    pub swept: bool,
     goal: Option<Pos>,
     nodes: VecDeque<Pos>,
     stalled: u8,
@@ -205,13 +206,55 @@ impl Route {
                 && ground.cross(body.pos, p, body.radius)
                 && bodies.iter().all(|b| {
                     b.id == body.id
-                        || p.dist(b.pos) >= body.radius + b.radius
-                        || p.dist(b.pos) > body.pos.dist(b.pos)
+                        || if self.swept {
+                            let d = body.pos.dist(b.pos);
+                            let limit = body.radius + b.radius;
+                            let separation = segment(body.pos, p, b.pos);
+                            if d < limit {
+                                p.dist(b.pos) > d && separation + 1e-8 >= d
+                            } else {
+                                separation + 1e-8 >= limit
+                            }
+                        } else {
+                            p.dist(b.pos) >= body.radius + b.radius
+                                || p.dist(b.pos) > body.pos.dist(b.pos)
+                        }
                 })
             {
                 return p;
             }
         }
         body.pos
+    }
+}
+
+#[cfg(test)]
+mod swept_tests {
+    use super::*;
+    use crate::{
+        battle::{Battle, Kind},
+        skirmish::{Arena, Bot},
+    };
+    #[test]
+    fn a_large_step_cannot_cross_a_stationary_footprint() {
+        let b = Battle::skirmish(7, Arena::Ford, Bot::Passive);
+        let mut mover = b.hero().unwrap();
+        mover.pos = Pos(-9., 0.);
+        let mut other = b
+            .bodies()
+            .into_iter()
+            .find(|v| v.kind == Kind::Tower)
+            .unwrap();
+        other.pos = Pos(-7., 0.);
+        // A moving neighbour is absent from the static planner, so this
+        // exercises the final dynamic sweep rather than the grid path.
+        other.stationary = false;
+        let mut route = Route {
+            swept: true,
+            ..Default::default()
+        };
+        let result = route.advance(mover, Pos(-5., 0.), 4., &[mover, other], &b.surface);
+        assert!(segment(mover.pos, result, other.pos) >= mover.radius + other.radius - 1e-8);
+        assert_ne!(result, Pos(-5., 0.));
     }
 }

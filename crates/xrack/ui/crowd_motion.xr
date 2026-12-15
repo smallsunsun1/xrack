@@ -3,85 +3,46 @@ export struct PlanarCrowdActor {
 }
 export struct PlanarCrowdMove { id: string, velocity: vector3d, diverted: bool }
 
+struct CrowdInput {
+    actors: [PlanarCrowdActor],
+    seconds: float,
+    margin: float,
+    lookahead: float,
+}
+struct CrowdProbe {
+    index: int,
+    velocity: vector3d,
+}
+struct CrowdResult {
+    moves: [PlanarCrowdMove],
+}
+
 export component PlanarCrowdPlanner inherits Rectangle {
     in property <float> margin: 0.06;
     in property <float> lookahead: 0.45;
 
-    private property <[PlanarCrowdMove]> moves;
-    private property <PlanarCrowdMove> holding;
-    private property <vector3d> zero: Vector3D.new(0, 0, 0);
-    private property <[int]> angles: [0, 30, -30, 60, -60, 90, -90];
-    private property <bool> valid: false;
-    private property <bool> clear: false;
-    private property <bool> found: false;
-    private property <vector3d> chosen;
-
+    private property <PlanarCrowdActor> missing;
+    private property <CrowdProbe> empty-probe;
+    private property <CrowdResult> empty-result;
+    private property <bool> planning;
     visible: false;
 
     callback clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool;
 
-    public pure function valid-actor(actor: PlanarCrowdActor) -> bool {
-        let position = actor.position;
-        let speed = actor.preferred;
-        actor.id != "" && Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
-            && Math.is-finite(Math.hypot(speed.x, speed.z)) && actor.radius > 0 && actor.segment-height >= 0
-            && Math.is-finite(actor.segment-height + 2 * actor.radius)
-    }
-
-    public pure function turn(velocity: vector3d, angle: float) -> vector3d {
-        Native.turn(velocity, angle)
-    }
-
-    public pure function separated(actor: PlanarCrowdActor, velocity: vector3d, peer: PlanarCrowdActor,
-        peer-velocity: vector3d, seconds: float) -> bool {
-        Native.separated(actor, velocity, peer, peer-velocity, seconds, root.margin)
-    }
-
-    public function test-course(actors: [PlanarCrowdActor], actor: PlanarCrowdActor, index: int,
-        candidate: vector3d, seconds: float, predict: bool) {
-        root.clear = true;
-        for peer[row] in actors {
-            if root.clear && row != index {
-                let prior = Model.at(root.moves, row, root.holding);
-                // A later actor can still choose to stop. Earlier reservations are already fixed.
-                let expected = row < index ? prior.velocity : peer.preferred;
-                root.clear = root.separated(actor, candidate, peer, prior.velocity, seconds)
-                    && (!predict || root.separated(actor, candidate, peer, expected, root.lookahead));
-            }
-        }
-        if root.clear && root.clears-world(actor, candidate, seconds) {
-            root.chosen = candidate;
-            root.found = true;
-        }
-    }
-
     public function plan(actors: [PlanarCrowdActor], seconds: float) -> [PlanarCrowdMove] {
-        root.moves = [];
-        root.valid = seconds > 0 && Math.is-finite(seconds) && Model.count(actors) <= 64
-            && root.margin >= 0 && Math.is-finite(root.margin) && root.lookahead >= 0 && Math.is-finite(root.lookahead);
-        if root.valid {
-            for actor[index] in actors {
-                if !root.valid-actor(actor) || Model.index-of(actors, "id", actor.id) != index { root.valid = false; }
-            }
+        if root.planning || !Native.crowd-begin(CrowdInput {
+            actors: actors, seconds: seconds, margin: root.margin, lookahead: root.lookahead,
+        }) { return []; }
+        root.planning = true;
+        let mut allow = false;
+        // At most two passes over seven headings, then a final acknowledgement.
+        for _ in Model.count(actors) * 14 + 1 {
+            let probe = Native.crowd-next(allow, root.empty-probe);
+            if probe.index < 0 { break; }
+            allow = root.clears-world(Model.at(actors, probe.index, root.missing), probe.velocity, seconds);
         }
-        if root.valid {
-            for actor[index] in actors {
-                let preferred = Vector3D.new(actor.preferred.x, 0, actor.preferred.z);
-                root.chosen = root.zero;
-                root.found = preferred == root.zero;
-                for pass in 2 {
-                    let predict = pass == 0;
-                    if !root.found && (!predict || root.lookahead > seconds) {
-                        for turn in root.angles {
-                            if !root.found { root.test-course(actors, actor, index, root.turn(preferred, turn), seconds, predict); }
-                        }
-                    }
-                }
-                Model.append(root.moves, PlanarCrowdMove { id: actor.id, velocity: root.chosen, diverted: root.chosen != preferred });
-            }
-        }
-        let result = root.moves;
-        root.moves = [];
-        result
+        let result = Native.crowd-result(root.empty-result);
+        root.planning = false;
+        result.moves
     }
 }

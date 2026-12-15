@@ -3000,3 +3000,42 @@ rust_test(
         "//crates/xrack-interpreter:xrack_interpreter",
     ],
 )
+
+_PLANNER_BENCHMARK_SOURCES = [
+    "//crates/xrack:ui/animation_clips.xr",
+    "//crates/xrack:ui/animation_timeline.xr",
+    "//crates/xrack:ui/behavior_tree.xr",
+    "//crates/xrack:ui/build_grid.xr",
+    "//crates/xrack:ui/canvas.xr",
+    "//crates/xrack:ui/charts.xr",
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game_circuit.xr",
+    "//crates/xrack:ui/game_world.xr",
+    "//crates/xrack:ui/property_animation.xr",
+    "//crates/xrack:ui/spawn_pool.xr",
+    "//crates/xrack:ui/stage_objects.xr",
+    "//crates/xrack:ui/tile_exploration.xr",
+    "//crates/xrack:ui/tile_level.xr",
+    "//crates/xrack:ui/tile_stage.xr",
+    "//crates/xrack:ui/tile_world3d.xr",
+]
+
+xr_ui_library(
+    name = "planner_benchmark_ui",
+    src = "planner-benchmark.xr",
+    sources = _PLANNER_BENCHMARK_SOURCES,
+)
+
+rust_binary(
+    name = "planner_benchmark",
+    srcs = ["planner_benchmark.rs"],
+    compile_data = ["planner-benchmark.xr"],
+    data = ["planner-benchmark.xr"] + _PLANNER_BENCHMARK_SOURCES,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":planner_benchmark_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)

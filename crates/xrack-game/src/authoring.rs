@@ -19,8 +19,8 @@ pub struct Scene {
     pub terrain: Option<Terrain>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub abilities: BTreeMap<String, crate::gameplay::Ability>,
-    #[serde(default,skip_serializing_if="Vec::is_empty")]
-    pub missions:Vec<crate::objectives::Mission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missions: Vec<crate::objectives::Mission>,
     #[serde(default)]
     prefabs: Vec<Prefab>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -117,8 +117,13 @@ impl Scene {
         old != self.instances.len()
     }
     pub(crate) fn validate(&self, map: &WorldMap) -> io::Result<()> {
-        if self.missions.len()>64 || self.missions.iter().any(|m|m.target==0||m.objective.trim().is_empty()||m.objective.len()>96){
-            return Err(invalid("invalid campaign objectives"))
+        if self.missions.len() > 64
+            || self
+                .missions
+                .iter()
+                .any(|m| m.target == 0 || m.objective.trim().is_empty() || m.objective.len() > 96)
+        {
+            return Err(invalid("invalid campaign objectives"));
         }
         if self.abilities.len() > 128
             || self
@@ -205,7 +210,8 @@ impl Scene {
         if self.terrain.is_none()
             && self.prefabs.is_empty()
             && self.parents.is_empty()
-            && self.abilities.is_empty() && self.missions.is_empty()
+            && self.abilities.is_empty()
+            && self.missions.is_empty()
         {
             return Ok(());
         }

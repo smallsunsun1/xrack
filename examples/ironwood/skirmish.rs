@@ -70,6 +70,10 @@ impl Side {
         match self {
             Self::West => base.base(),
             Self::East => match base.base() {
+                Altar => EastAltar,
+                Ranger => Huntress,
+                Archer => Bowman,
+                Rider => Reaver,
                 Mender => RedMender,
                 Guard => Raider,
                 Mystic => Wraith,
@@ -98,6 +102,10 @@ impl Kind {
     // the same canonical unit type, including sight, cost and combat stats.
     pub fn base(self) -> Self {
         match self {
+            EastAltar => Altar,
+            Huntress => Ranger,
+            Bowman => Archer,
+            Reaver => Rider,
             RedMender => Mender,
             Raider => Guard,
             Wraith => Mystic,
@@ -123,20 +131,46 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Alert {
+    pub at: Pos,
+    pub tick: u32,
+    pub kind: Kind,
+    pub urgent: bool,
+}
+
+impl Alert {
+    fn priority(self) -> u8 {
+        if self.urgent {
+            3
+        } else if !self.kind.mobile() {
+            2
+        } else if self.kind == Worker || self.kind.hero_index().is_some() {
+            1
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) struct Faction {
+    pub alert: Option<Alert>,
+    pub realm: crate::realm::Realm,
     pub missions: crate::tactics::Missions,
     pub stock: i32,
     pub gold: i32,
-    pub heroes: [Hero; 2],
+    pub heroes: [Hero; 3],
     pub academy: Academy,
     pub vision: Vision,
 }
 impl Default for Faction {
     fn default() -> Self {
         Self {
+            alert: None,
             gold: 185,
             stock: 145,
             missions: Default::default(),
+            realm: Default::default(),
             heroes: Default::default(),
             academy: Default::default(),
             vision: Default::default(),
@@ -163,6 +197,40 @@ impl Faction {
 }
 
 impl Battle {
+    pub fn latest_alert(&self) -> Option<Alert> {
+        self.blue
+            .alert
+            .filter(|a| self.tick.saturating_sub(a.tick) < 160)
+    }
+
+    pub fn signal_attack(&mut self, body: crate::battle::Body) {
+        let Some(side) = body.kind.side() else { return };
+        let kind = body.kind.base();
+        let urgent = (kind.hero_index().is_some() || kind == Keep)
+            && self
+                .unit(body.id)
+                .is_some_and(|u| u.hp * 3 <= kind.max_hp());
+        let next = Alert {
+            at: body.pos,
+            tick: self.tick,
+            kind,
+            urgent,
+        };
+        let slot = &mut self.faction_mut(side).alert;
+        // Keep the alert still long enough to click even in a crowded fight.
+        if slot.is_none_or(|old| {
+            next.priority() > old.priority()
+                || next.tick.saturating_sub(old.tick)
+                    >= if next.priority() < old.priority() {
+                        80
+                    } else {
+                        40
+                    }
+        }) {
+            *slot = Some(next);
+        }
+    }
+
     pub fn faction(&self, s: Side) -> &Faction {
         match s {
             Side::West => &self.blue,
@@ -186,7 +254,11 @@ impl Battle {
             .units()
             .filter(|(_, o)| o.kind == side.unit(Cabin) && o.remaining == 0)
             .count();
-        (9 + 5 * cabins).min(24)
+        (9 + 5 * cabins + 3 * (self.faction(side).realm.tier as usize - 1)).min(if self.expanded {
+            30
+        } else {
+            24
+        })
     }
     pub fn western_layout(&self) -> Vec<(Kind, Pos)> {
         let mut west = vec![

@@ -614,6 +614,8 @@ macro_rules! native_schema {
             done: bool => "done",
         });
         $payload!(AnimationTransitionOn { Signal(_0:String), Finished });
+        $payload!(BehaviorNodeKind { Selector, Sequence, Inverter, Condition(_0:String), Action(_0:String) });
+        $payload!(CircuitRule { Input, All, Any, Not, AtLeast(_0:i64), Hold(_0:i64), Latch });
         $payload!(StateTrigger { Event(_0:String), After(_0:i64) });
         $payload!(LootOutcome { Nothing, Item(_0:String, _1:i64, _2:i64) });
         $record!(GameState {
@@ -1604,6 +1606,291 @@ macro_rules! native_schema {
             arrival: Point2D => "arrival",
             destination: Point2D => "destination",
             velocity: Vector2D => "velocity",
+        });
+        $record!(PlanarCrowdMove {
+            id: String => "id",
+            velocity: Vector3D => "velocity",
+            diverted: bool => "diverted",
+        });
+        $record!(CrowdInput {
+            actors: [PlanarCrowdActor] => "actors",
+            seconds: f64 => "seconds",
+            margin: f64 => "margin",
+            lookahead: f64 => "lookahead",
+        });
+        $record!(CrowdProbe {
+            index: i64 => "index",
+            velocity: Vector3D => "velocity",
+        });
+        $record!(CrowdResult {
+            moves: [PlanarCrowdMove] => "moves",
+        });
+        $record!(BehaviorNode {
+            id: String => "id",
+            depth: i64 => "depth",
+            kind: BehaviorNodeKind => "kind",
+        });
+        $variants!(BehaviorStatus { Failure, Running, Success });
+        $variants!(BehaviorIssue { Valid, Empty, InvalidRoot, DuplicateId, InvalidDepth, InvalidChildren, MissingArgument });
+        $record!(BehaviorDefinition {
+            nodes: [BehaviorNode] => "nodes",
+        });
+        $record!(BehaviorProbe {
+            done: bool => "done",
+            index: i64 => "index",
+            status: BehaviorStatus => "status",
+        });
+        $variants!(CircuitBuild { Applied, Size, DuplicateId, InvalidRule, InvalidLink, Cycle });
+        $record!(CircuitNode {
+            id: String => "id",
+            rule: CircuitRule => "rule",
+            inputs: [String] => "inputs",
+        });
+        $record!(CircuitSignal {
+            id: String => "id",
+            active: bool => "active",
+        });
+        $record!(CircuitStep {
+            accepted: bool => "accepted",
+            edges: [CircuitSignal] => "edges",
+        });
+        $record!(CircuitSetup {
+            nodes: [CircuitNode] => "nodes",
+        });
+        $record!(CircuitReadings {
+            inputs: [CircuitSignal] => "inputs",
+        });
+        $record!(CircuitBatch {
+            step: CircuitStep => "step",
+            indices: [i64] => "indices",
+            tick: i64 => "tick",
+        });
+        $record!(TileSightSource2D {
+            position: Point2D => "position",
+            radius: Length => "radius",
+        });
+        $variants!(GridBuildResult { Placed, Invalid, Duplicate, Occupied, Unreachable });
+        $record!(GridBuilding {
+            id: String => "id",
+            cell: i64 => "cell",
+            width: i64 => "width",
+            height: i64 => "height",
+        });
+        $record!(GridRoute {
+            start: i64 => "start",
+            goal: i64 => "goal",
+        });
+        $record!(VisionMap {
+            key: String => "key",
+            size: i64 => "size",
+            columns: i64 => "columns",
+        });
+        $record!(VisionInput {
+            map: VisionMap => "map",
+            width: Length => "width",
+            height: Length => "height",
+            blocking: [i64] => "blocking",
+            sources: [TileSightSource2D] => "sources",
+        });
+        $record!(RouteList {
+            routes: [GridRoute] => "routes",
+        });
+        $record!(StageActorCell {
+            id: String => "id",
+            cell: i64 => "cell",
+        });
+        $record!(StageObjectEvent {
+            kind: StageObjectEventKind => "kind",
+            actor: String => "actor",
+            marker: TileStageMarker => "marker",
+        });
+        $variants!(StageObjectEventKind { Entered, Exited, PickedUp, CheckpointReached, SwitchReached });
+        $variants!(TriggerZoneEventKind { Entered, Exited, Pulse });
+        $record!(TriggerZoneEvent {
+            sensor: i64 => "sensor",
+            step: i64 => "step",
+            kind: TriggerZoneEventKind => "kind",
+            occupant: TriggerZoneOccupant => "occupant",
+        });
+        $record!(TriggerZoneTarget {
+            id: String => "id",
+            body: i64 => "body",
+        });
+        $record!(TriggerZoneOccupant {
+            target: TriggerZoneTarget => "target",
+            dwell_ticks: i64 => "dwell-ticks",
+        });
+        $record!(StageScan {
+            markers: [TileStageMarker] => "markers",
+            actors: [StageActorCell] => "actors",
+        });
+        $record!(StageBatch {
+            inside: i64 => "inside",
+            triggers: [StageObjectEvent] => "triggers",
+            pickups: [StageObjectEvent] => "pickups",
+            activations: [StageObjectEvent] => "activations",
+        });
+        $record!(ZoneScan {
+            sensor: i64 => "sensor",
+            step: i64 => "step",
+            delay: i64 => "delay",
+            repeat: i64 => "repeat",
+            same: bool => "same",
+            enabled: bool => "enabled",
+            targets: [TriggerZoneTarget] => "targets",
+        });
+        $record!(ZoneBatch {
+            valid: bool => "valid",
+            occupants: [TriggerZoneOccupant] => "occupants",
+            events: [TriggerZoneEvent] => "events",
+        });
+        $record!(ImpactEvent {
+            receiver: i64 => "receiver",
+            step: i64 => "step",
+            contact: PhysicsContact3D => "contact",
+        });
+        $record!(ImpactInput {
+            step: i64 => "step",
+            receiver: i64 => "receiver",
+            threshold: f64 => "threshold",
+            release: f64 => "release",
+            quiet: i64 => "quiet",
+            accepted: [ImpactEvent] => "accepted",
+        });
+        $record!(ImpactBatch {
+            latched: i64 => "latched",
+            events: [ImpactEvent] => "events",
+        });
+        $variants!(TrackCurve { Hold, Linear, Smooth, Cubic });
+        $record!(CurveKey {
+            time: f64 => "time",
+            value: f64 => "value",
+            curve: TrackCurve => "curve",
+            incoming: f64 => "incoming",
+            outgoing: f64 => "outgoing",
+        });
+        $record!(AnimationCue {
+            time: f64 => "time",
+            name: String => "name",
+        });
+        $record!(ClipChannel {
+            name: String => "name",
+            keys: [CurveKey] => "keys",
+        });
+        $record!(AnimationClip {
+            name: String => "name",
+            duration: f64 => "duration",
+            channels: [ClipChannel] => "channels",
+            cues: [AnimationCue] => "cues",
+        });
+        $record!(ClipSegment {
+            clip: String => "clip",
+            from: f64 => "from",
+            to: f64 => "to",
+            speed: f64 => "speed",
+            overlap: f64 => "overlap",
+        });
+        $variants!(ClipStatus { Ready, Empty, InvalidClip, DuplicateClip, InvalidChannel, InvalidCue, MissingClip, InvalidTrim, InvalidSpeed, InvalidOverlap, InvalidRate });
+        $record!(ClipSpan {
+            index: i64 => "index",
+            source: i64 => "source",
+            start: f64 => "start",
+            end: f64 => "end",
+            segment: ClipSegment => "segment",
+        });
+        $record!(ClipEvent {
+            segment: i64 => "segment",
+            clip: String => "clip",
+            name: String => "name",
+            reversed: bool => "reversed",
+        });
+        $record!(ClipSchedule {
+            status: ClipStatus => "status",
+            row: i64 => "row",
+            duration: f64 => "duration",
+            spans: [ClipSpan] => "spans",
+            cues: [AnimationCue] => "cues",
+            events: [ClipEvent] => "events",
+        });
+        $record!(ClipLibrary {
+            clips: [AnimationClip] => "clips",
+            segments: [ClipSegment] => "segments",
+        });
+        $record!(ClipMix {
+            blend: bool => "blend",
+            weight: f64 => "weight",
+            current: f64 => "current",
+            previous: f64 => "previous",
+        });
+        $record!(TrackKeys {
+            keys: [CurveKey] => "keys",
+        });
+        $variants!(CanvasShape { Rectangle, Ellipse, Line, Path, Text, Image, Pixels, Bitmap, StrokePath, StrokeText });
+        $record!(CanvasDash {
+            length: Length => "length",
+        });
+        $record!(CanvasSourceRegion {
+            enabled: bool => "enabled",
+            x: f64 => "x",
+            y: f64 => "y",
+            width: f64 => "width",
+            height: f64 => "height",
+        });
+        $record!(CanvasCommand {
+            shape: CanvasShape => "shape",
+            x: Length => "x",
+            y: Length => "y",
+            width: Length => "width",
+            height: Length => "height",
+            end_x: Length => "end-x",
+            end_y: Length => "end-y",
+            radius: Length => "radius",
+            fill: Brush => "fill",
+            stroke: Brush => "stroke",
+            stroke_width: Length => "stroke-width",
+            fill_paint: CanvasPaint => "fill-paint",
+            stroke_paint: CanvasPaint => "stroke-paint",
+            line_cap: CanvasLineCap => "line-cap",
+            line_join: CanvasLineJoin => "line-join",
+            miter_limit: f64 => "miter-limit",
+            dashes: [i64] => "dashes",
+            dash_lengths: [CanvasDash] => "dash-lengths",
+            dash_offset: Length => "dash-offset",
+            even_odd: bool => "even-odd",
+            path: String => "path",
+            path_in_canvas_space: bool => "path-in-canvas-space",
+            text: String => "text",
+            text_color: Color => "text-color",
+            font_size: Length => "font-size",
+            font_family: String => "font-family",
+            font_weight: i64 => "font-weight",
+            font_italic: bool => "font-italic",
+            font_small_caps: bool => "font-small-caps",
+            font_oblique: bool => "font-oblique",
+            text_align: CanvasTextAlign => "text-align",
+            text_baseline: CanvasTextBaseline => "text-baseline",
+            text_outline_color: Color => "text-outline-color",
+            source: Image => "source",
+            texture_input: String => "texture-input",
+            source_region: CanvasImageRegion => "source-region",
+            sampling: ImageRendering => "sampling",
+            natural_image_size: bool => "natural-image-size",
+            source_sample: CanvasSourceRegion => "source-sample",
+            pixel_data: TextureData2D => "pixel-data",
+            pixel_region: bool => "pixel-region",
+            transform: Transform2D => "transform",
+            opacity: f64 => "opacity",
+            clip: CanvasClip => "clip",
+            clip_paths: [String] => "clip-paths",
+            blend: CanvasBlend => "blend",
+            shadow_color: Color => "shadow-color",
+            shadow_blur: Length => "shadow-blur",
+            shadow_x: Length => "shadow-x",
+            shadow_y: Length => "shadow-y",
+            viewport_write_owner: String => "viewport-write-owner",
+        });
+        $record!(CanvasBuffer {
+            commands: [CanvasCommand] => "commands",
         });
         $record!(MeshFace3D {
             a : Point3D => "a",

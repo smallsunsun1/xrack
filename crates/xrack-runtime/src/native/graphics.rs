@@ -455,3 +455,68 @@ pub fn fit(low: Point3D, high: Point3D) -> f64 {
     let (x, y, z) = (high.x - low.x, high.y - low.y, high.z - low.z);
     max_float(0.5, (x * x + y * y + z * z).sqrt() * 1.5)
 }
+
+pub fn sector(
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    inner: f64,
+    angle: f64,
+    start: f64,
+    end: f64,
+) -> String {
+    if !start.is_finite() || !end.is_finite() || end <= start {
+        return String::new();
+    }
+    let offset = if angle.is_finite() {
+        angle.to_radians()
+    } else {
+        0.
+    } - std::f64::consts::FRAC_PI_2;
+    let phase = |f: f64| f.clamp(0., 1.) * std::f64::consts::TAU + offset;
+    let (from, to) = (phase(start), phase(end));
+    let a = from.sin_cos();
+    let b = ((from + to) * 0.5).sin_cos();
+    let c = to.sin_cos();
+    let point = |(s, c): (f64, f64), r: f64| (cx + c * r, cy + s * r);
+    let (x, y) = point(a, radius);
+    let (mx, my) = point(b, radius);
+    let (ex, ey) = point(c, radius);
+    let mut path = format!(
+        "M {x} {y} A {radius} {radius} 0 0 1 {mx} {my} A {radius} {radius} 0 0 1 {ex} {ey}"
+    );
+    if inner <= 0. {
+        let _ = write!(path, " L {cx} {cy} Z");
+    } else {
+        let (x, y) = point(c, inner);
+        let (mx, my) = point(b, inner);
+        let (ex, ey) = point(a, inner);
+        let _ = write!(
+            path,
+            " L {x} {y} A {inner} {inner} 0 0 0 {mx} {my} A {inner} {inner} 0 0 0 {ex} {ey} Z"
+        );
+    }
+    path
+}
+pub fn ribbon(x0: f64, y0: f64, x1: f64, y1: f64, height: f64, curve: f64) -> String {
+    if !(x1 > x0 && height.is_finite() && height > 0.) {
+        return String::new();
+    }
+    let dx = (x1 - x0) * clamp_float(curve, 0., 1.);
+    let (a, b, lo, hi) = (x0 + dx, x1 - dx, y0 + height, y1 + height);
+    format!("M {x0} {y0} C {a} {y0} {b} {y1} {x1} {y1} L {x1} {hi} C {b} {hi} {a} {lo} {x0} {lo} Z")
+}
+pub fn ratio(value: f64, total: f64, scale: f64) -> f64 {
+    if total > 0. && total.is_finite() {
+        value / total * scale
+    } else {
+        0.
+    }
+}
+pub fn position(x: f64, y: f64, z: f64, baseline: f64, bar: bool) -> Point3D {
+    Point3D::new(
+        4. * x - 2.,
+        if bar { (y + baseline) * 0.5 } else { y },
+        4. * z - 2.,
+    )
+}

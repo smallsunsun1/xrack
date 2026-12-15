@@ -784,8 +784,12 @@ enum Expression {
     PhysicsHit3DArray(Vec<Expr>),
     Record {
         name: Rc<str>,
+        layout: Rc<xrack_runtime::RecordLayout>,
+        values: Vec<Expr>,
+    },
+    RecordUpdate {
         fields: Vec<(String, Expr)>,
-        base: Option<Expr>,
+        base: Expr,
     },
     RecordArray(Rc<str>, Vec<Expr>),
     RecordField(Expr, String),

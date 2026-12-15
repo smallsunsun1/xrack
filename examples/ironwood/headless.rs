@@ -8,15 +8,15 @@
 mod battle;
 mod commands;
 mod director;
-mod realm;
-mod duel;
 mod doctrine;
+mod duel;
 mod frontier;
 mod heroes;
 mod link;
 mod maps;
 mod orders;
 mod quartermaster;
+mod realm;
 mod routing;
 mod skirmish;
 mod tactics;
@@ -30,6 +30,17 @@ use std::{io, path::PathBuf};
 
 #[derive(Parser)]
 struct Options {
+    /// Host a two-player lockstep game, e.g. 127.0.0.1:43171.
+    #[arg(long,conflicts_with_all=["join","bot","record","replay","opening","export_map"])]
+    duel_host: Option<std::net::SocketAddr>,
+    /// Join a friend. The host supplies the map and seed.
+    #[arg(long,conflicts_with_all=["map","map_file","seed","bot","record","replay","opening","export_map"])]
+    join: Option<std::net::SocketAddr>,
+    /// Your house. Both sides can choose freely.
+    #[arg(long,value_enum,conflicts_with_all=["replay","export_map"])]
+    house: Option<realm::House>,
+    #[arg(long,value_enum,conflicts_with_all=["duel_host","join","replay","export_map"])]
+    opponent: Option<realm::House>,
     /// Check and run a mirrored Tiled point map.
     #[arg(long,conflicts_with_all=["map","replay"])]
     map_file: Option<PathBuf>,
@@ -47,7 +58,7 @@ struct Options {
     /// Write a new playable recording of the selected opening.
     #[arg(long, requires = "opening")]
     record: Option<PathBuf>,
-    /// Rebuild an IW07-IW10 match, then optionally advance more ticks.
+    /// Rebuild an IW07-IW12 match, then optionally advance more ticks.
     #[arg(long, conflicts_with = "seed")]
     replay: Option<PathBuf>,
     /// Use this match seed instead of the default seed 1.
@@ -82,6 +93,73 @@ fn main() -> io::Result<()> {
     let ticks = options
         .ticks
         .unwrap_or(if options.replay.is_some() { 0 } else { 1200 });
+    if let Some(addr) = options.duel_host.or(options.join) {
+        let house = options.house.unwrap_or_default();
+        let (mut game, mut socket) = if options.join.is_some() {
+            duel::Socket::join(addr, house)?
+        } else {
+            let scenario = options
+                .map_file
+                .as_ref()
+                .map(|p| maps::Scenario::new(xrack_game::map::MapFile::new(p).load(|_| Ok(()))?))
+                .transpose()?;
+            duel::Socket::host(
+                addr,
+                options.seed.unwrap_or(1),
+                if scenario.is_some() {
+                    Arena::Workshop
+                } else {
+                    arena
+                },
+                scenario,
+                house,
+            )?
+        };
+        for n in 0..ticks {
+            if !game.game.result.is_empty() {
+                break;
+            }
+            let mut input = vec![];
+            let orders: &[&str] = match n {
+                0 => &["home", "w", "u"],
+                1 => &["f1", "k", "q", "escape"],
+                3 => &["2"],
+                100 => &["1", "a"],
+                _ => &[],
+            };
+            for code in orders {
+                if let Some(ev) = link::Event::input(code, Default::default(), Default::default()) {
+                    input.push(ev);
+                }
+            }
+            if n == 3 || n == 100 {
+                let pos = game.side.position(if n == 3 {
+                    battle::Pos(-20.35, 0.)
+                } else {
+                    battle::Pos(-1., 0.)
+                });
+                if let Some(e) = link::Event::input("map-order", Default::default(), pos) {
+                    input.push(e);
+                }
+            }
+            socket.step(&mut game, input)?;
+        }
+        println!(
+            "seat={:?} tick={} digest={:016x} west={}/{} east={}/{} tiers={}/{} result={:?}",
+            game.side,
+            game.game.tick,
+            game.digest(),
+            game.game.blue.gold,
+            game.game.blue.stock,
+            game.game.red.gold,
+            game.game.red.stock,
+            game.game.blue.realm.tier,
+            game.game.red.realm.tier,
+            game.game.result
+        );
+        return Ok(());
+    }
+    let replay = options.replay.is_some();
     let mut game = if let Some(path) = options.replay {
         link::Tape::restore(&path)?
     } else if let Some(path) = options.map_file {
@@ -96,6 +174,12 @@ fn main() -> io::Result<()> {
     } else {
         Battle::skirmish(options.seed.unwrap_or(1), arena, bot)
     };
+    if !replay {
+        game.set_houses([
+            options.house.unwrap_or_default(),
+            options.opponent.unwrap_or_default(),
+        ]);
+    }
     let mut tape = options
         .record
         .as_ref()
@@ -109,6 +193,13 @@ fn main() -> io::Result<()> {
         )
         .ok_or_else(|| io::Error::other("missing match command"))?;
         settings.write(writer)?;
+        if let Some(ev) = link::Event::input(
+            "houses",
+            battle::Pos(game.lineup[0] as u8 as f64, game.lineup[1] as u8 as f64),
+            Default::default(),
+        ) {
+            ev.write(writer)?;
+        }
     }
     let mut audit = Audit::default();
     for _ in 0..ticks {

@@ -1,7 +1,7 @@
 //! Hero progression and trades are match rules, not UI state.
 use crate::{
     battle::Battle,
-    frontier::{HOME, Place},
+    frontier::Place,
     wilds::{
         Item,
         Relic::{self, *},
@@ -17,7 +17,7 @@ pub(crate) struct Training {
 impl Battle {
     pub fn market_open(&self) -> bool {
         self.hero().is_some_and(|h| {
-            h.pos.dist(HOME) <= 5.
+            h.pos.dist(self.local.home()) <= 5.
                 || self
                     .sites
                     .iter()
@@ -46,6 +46,8 @@ impl Battle {
         match action {
             "sell" => self.hint = "左键选择一件物品出售  ·  再点出售可取消".into(),
             "combine" => self.combine(),
+            "buy-veil" if self.expanded => self.buy(Veil, 90),
+            "buy-bell" if self.expanded => self.buy(Bell, 105),
             "buy-drum" if !self.classic => self.buy(Drum, 45),
             "buy-return" if !self.classic => self.buy(Return, 70),
             "buy-red" => self.buy(Tonic, 25),
@@ -72,6 +74,75 @@ impl Battle {
         *slot = Some(Item { relic, tier: 0 });
         self.hint = format!("购得{}  ·  {}", relic.name(), relic.effect());
     }
+    // UI slots carry only a local index and the expected item type. Check
+    // both again at the tick boundary before changing either inventory.
+    pub fn move_item(&mut self, from: usize, icon: f64, to: usize, give: bool) {
+        if self.paused || self.training.selling || self.focused() != Some(self.active_kind()) {
+            return;
+        }
+        let Some(item) = self
+            .profile()
+            .bag
+            .get(from)
+            .copied()
+            .flatten()
+            .filter(|it| it.relic as i64 as f64 == icon)
+        else {
+            return;
+        };
+        let Some(hero) = self.hero() else { return };
+        let available = |id| {
+            self.world
+                .get::<crate::battle::Status>(id)
+                .is_some_and(|s| s.recall.is_none() && s.stun == 0)
+        };
+        if !available(hero.id) {
+            self.hint = "眩晕或归城期间无法整理物品".into();
+            return;
+        }
+        if !give {
+            let bag = &mut self.blue.heroes[self.active].bag;
+            if to < bag.len() && to != from {
+                bag.swap(from, to);
+                self.hint = format!("{}已移到第 {} 格", item.relic.name(), to + 1);
+            }
+            return;
+        }
+        let Some(&role) = crate::heroes::ROLES.get(to) else {
+            return;
+        };
+        if to == self.active {
+            return;
+        }
+        let Some(ally) = self.bodies().into_iter().find(|u| u.kind == role) else {
+            self.hint = "接收英雄尚未到场".into();
+            return;
+        };
+        if hero.pos.dist(ally.pos) > 2.8 || !self.surface.cross(hero.pos, ally.pos, 0.1) {
+            self.hint = "两位英雄需在同一侧，且相距不超过 2.8 格".into();
+            return;
+        }
+        if !available(ally.id) || self.item_cooling(item.relic) {
+            self.hint = "英雄或装备暂时无法交接".into();
+            return;
+        }
+        let Some(slot) = self.blue.heroes[to].bag.iter_mut().find(|v| v.is_none()) else {
+            self.hint = "对方背包已满".into();
+            return;
+        };
+        *slot = Some(item);
+        self.blue.heroes[self.active].bag[from] = None;
+        self.hint = format!("将{}交给{}", item.relic.name(), role.name());
+    }
+
+    pub fn item_cooling(&self, relic: Relic) -> bool {
+        match relic {
+            Veil => self.profile().item_cd[0] > 0,
+            Bell => self.profile().item_cd[1] > 0,
+            _ => false,
+        }
+    }
+
     pub fn sell_slot(&mut self, index: usize) {
         self.training.selling = false;
         if !self.market_open() {
@@ -81,6 +152,8 @@ impl Battle {
         if let Some(item) = self.blue.heroes[self.active].bag[index].take() {
             let price = match item.relic {
                 Tonic | Dew => 10,
+                Veil => 45,
+                Bell => 50,
                 Drum => 20,
                 Return => 30,
                 Ember => 90,
@@ -120,6 +193,44 @@ impl Battle {
 mod tests {
     use super::*;
     use crate::battle::{Kind, Order, Pos};
+
+    #[test]
+    fn inventory_gestures_check_range_room_control_state_and_cooldowns() {
+        let mut b = Battle::seeded(37);
+        let p = b.hero().unwrap().pos;
+        let ally = b.spawn(Kind::Oracle, Pos(p.0 + 5., p.1));
+        let item = Item {
+            relic: Veil,
+            tier: 1,
+        };
+        b.blue.heroes[0].bag[0] = Some(item);
+        let index = Veil as i64 as f64;
+        b.input("swap-slot", Pos(0., index), Pos(4., 0.));
+        assert_eq!(b.profile().bag[0], None);
+        assert_eq!(b.profile().bag[4], Some(item));
+        let give = |b: &mut Battle| b.input("give-slot", Pos(4., index), Pos(1., 0.));
+        give(&mut b);
+        assert_eq!(b.profile().bag[4], Some(item));
+        *b.world.get_mut::<Pos>(ally).unwrap() = Pos(p.0 + 1., p.1);
+        b.blue.heroes[1].bag.fill(Some(item));
+        give(&mut b);
+        assert_eq!(b.profile().bag[4], Some(item));
+        b.blue.heroes[1].bag.fill(None);
+        b.blue.heroes[0].item_cd[0] = 300;
+        b.use_slot(4, true);
+        give(&mut b);
+        assert_eq!(b.profile().bag[4], Some(item));
+        b.blue.heroes[0].item_cd[0] = 0;
+        b.world.get_mut::<crate::battle::Status>(ally).unwrap().stun = 5;
+        give(&mut b);
+        assert_eq!(b.profile().bag[4], Some(item));
+        b.world.get_mut::<crate::battle::Status>(ally).unwrap().stun = 0;
+        give(&mut b);
+        give(&mut b);
+        assert_eq!(b.blue.heroes[1].bag[0], Some(item));
+        assert_eq!(b.blue.heroes[1].bag[1], None);
+        assert_eq!(b.profile().bag[4], None);
+    }
 
     #[test]
     fn a_failed_trade_keeps_resources_and_a_full_pack_can_craft_in_place() {

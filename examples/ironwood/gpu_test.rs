@@ -149,6 +149,24 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
         std::fs::write(format!("{path}/skirmish.png"), frame)?;
     }
+    drop(scene);
+    driver.update(|app| app.set_playing(true));
+    for _ in 0..90 {
+        driver.advance_frame(tick);
+        if !driver.component().get_alarm().is_empty() {
+            break;
+        }
+    }
+    assert!(!driver.component().get_alarm().is_empty());
+    let selection = driver.component().get_selection();
+    driver.click("alert-jump");
+    assert_eq!(driver.component().get_selection(), selection);
+    assert!(driver.component().get_hint().contains("定位受袭位置"));
+    if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+        let mut scene = PreviewScene::new(Box::new(weak.upgrade().ok_or("no game")?));
+        scene.set_simulation_paused(true);
+        std::fs::write(format!("{path}/alert.png"), scene.render(&mut gpu)?)?;
+    }
     Ok(())
 }
 
@@ -417,13 +435,13 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
         assert_eq!(xrack_assets::decode_png(frame)?.size, [1280, 720]);
         if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
             std::fs::write(format!("{path}/{name}.png"), frame)?;
-            if name == "oracle" {
+            if matches!(name, "oracle" | "squad") {
                 let mut view = weak.upgrade().ok_or("missing high-resolution view")?;
                 view.set_uhd(true);
                 scene.advance_at(&mut renderer, Instant::now());
                 let uhd = scene.draw_prepared_scaled(&mut renderer, 3.)?;
                 assert_eq!(xrack_assets::decode_png(uhd)?.size, [3840, 2160]);
-                std::fs::write(format!("{path}/oracle-4K.png"), uhd)?;
+                std::fs::write(format!("{path}/{name}-4K.png"), uhd)?;
                 view.set_uhd(false);
             }
         }
@@ -542,6 +560,10 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
             .any(|c| c.title == "星落" && c.ready)
     );
     capture("squad")?;
+    let member = ui.component().get_roster()[1].kind;
+    pointer(&mut ui, ContactButton::Primary, [340., 603.])?;
+    assert_eq!(ui.component().get_portrait(), member);
+    assert!(ui.component().get_roster().is_empty());
     Ok(())
 }
 
@@ -572,6 +594,11 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
         }
         Ok(())
     };
+    ui.click("house-west");
+    ui.click("house-east");
+    ui.click("house-east");
+    assert_eq!(ui.component().get_own_house(), "逐风庭");
+    assert_eq!(ui.component().get_other_house(), "熔火誓");
     capture("lobby")?;
     ui.click("open-atelier");
     assert!(ui.component().get_editing());
@@ -637,6 +664,11 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     ui.click("cd-dec");
     assert!(ui.component().get_studio_info().contains("8.0"));
     capture("skill-editor")?;
+    ui.click("tab-campaign");
+    for _ in 0..4 {
+        ui.click("task-0");
+    }
+    capture("campaign-editor")?;
     ui.click("tab-assets");
     stroke(&mut ui, [1080., 149.], [361., 369.])?;
     capture("library")?;
@@ -644,6 +676,7 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     capture("hierarchy")?;
     ui.click("atelier-play");
     assert!(ui.component().get_ground_mesh().is_loaded());
+    assert!(ui.component().get_chapter().contains("交付金矿"));
     capture("terrain-game")?;
     ui.click("key-r");
     ui.click("open-atelier");
@@ -663,5 +696,170 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     ui.click("key-contracts");
     ui.click("idle-worker");
     assert_eq!(ui.component().get_portrait(), 1);
+    Ok(())
+}
+
+fn point_click(
+    ui: &mut xrack_testing::UiDriver<ironwood_ui::Ironwood>,
+    button: xrack_testing::ContactButton,
+    at: [f32; 2],
+) -> Result<(), String> {
+    use xrack_testing::{ContactPhase, PointerDevice, PointerStep};
+    for phase in [ContactPhase::Down, ContactPhase::Up] {
+        ui.dispatch_pointer_event(PointerStep {
+            device: PointerDevice::Mouse,
+            contact: 1,
+            button,
+            phase,
+            at,
+        })?;
+    }
+    Ok(())
+}
+fn project(ui: &xrack_testing::UiDriver<ironwood_ui::Ironwood>, x: f64, z: f64) -> [f32; 2] {
+    let v = ui.component();
+    [
+        (640. + (x - v.get_pan_x()) * 45. * v.get_zoom()) as f32,
+        (360. + (z - v.get_pan_z()) * v.get_ground_px() * v.get_zoom()) as f32,
+    ]
+}
+
+#[test]
+fn trained_workers_leave_for_the_mine_and_slots_refund_the_right_cost()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{ContactButton, Size, UiDriver};
+    let tape = std::env::temp_dir().join(format!("field-{}.iw", std::process::id()));
+    let (app, scope) = ironwood_game::play(false, None, Some(18), Some(&tape))?;
+    let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
+    let mine = project(&ui, -20.35, 0.);
+    point_click(&mut ui, ContactButton::Primary, mine)?;
+    assert_eq!(ui.component().get_selection(), "赤金矿场");
+    assert!(ui.component().get_commands().is_empty());
+    ui.click("key-base");
+    let mine = project(&ui, -20.35, 0.);
+    point_click(&mut ui, ContactButton::Secondary, mine)?;
+    assert!(ui.component().get_hint().contains("采金"));
+    for _ in 0..3 {
+        card(&mut ui, 0)?;
+    }
+    for _ in 0..38 {
+        ui.advance_frame(std::time::Duration::from_millis(50));
+    }
+    let queue = ui.component().get_recruits();
+    assert_eq!(queue.len(), 3);
+    assert!(queue[0].ratio > 0.4);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        let mut scene = PreviewScene::new(Box::new(
+            ui.component().as_weak().upgrade().ok_or("no game")?,
+        ));
+        scene.set_simulation_paused(true);
+        let mut gpu = pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))?;
+        std::fs::write(format!("{dir}/field.png"), scene.render(&mut gpu)?)?;
+    }
+    point_click(&mut ui, ContactButton::Primary, [825., 608.])?;
+    assert_eq!(ui.component().get_recruits().len(), 2);
+    assert_eq!(ui.component().get_recruits()[0].ratio, queue[0].ratio);
+    assert_eq!(ui.component().get_gold(), 135);
+    assert!(ui.component().get_rally_x() > 0.);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(&tape, format!("{dir}/field.iw"))?;
+    }
+    for _ in 0..190 {
+        ui.advance_frame(std::time::Duration::from_millis(50));
+    }
+    assert!(ui.component().get_gold() > 135);
+    assert!(ui.component().get_recruits().is_empty());
+    drop((ui, scope));
+    std::fs::remove_file(&tape)?;
+    Ok(())
+}
+
+#[test]
+fn altar_recruits_a_third_hero_and_unlocks_the_tier_card() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::time::Duration;
+    use xrack_testing::{ContactButton, Size, UiDriver};
+    let target = std::env::temp_dir().join(format!("altar-{}.iw", std::process::id()));
+    let (app, scope) = ironwood_game::play(false, None, Some(48), Some(&target))?;
+    let weak = app.as_weak();
+    let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut save = |name: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let mut scene = PreviewScene::new(Box::new(weak.upgrade().ok_or("no game")?));
+        scene.set_simulation_paused(true);
+        let pixels = scene.render(&mut gpu)?;
+        if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+            std::fs::write(format!("{dir}/{name}.png"), pixels)?;
+        }
+        Ok(())
+    };
+    let step = |u: &mut UiDriver<ironwood_ui::Ironwood>, n| {
+        for _ in 0..n {
+            u.advance_frame(Duration::from_millis(50));
+        }
+    };
+    ui.click("key-2");
+    let mine = project(&ui, -20.35, 0.);
+    point_click(&mut ui, ContactButton::Secondary, mine)?;
+    step(&mut ui, 220);
+    ui.click("key-2");
+    card(&mut ui, 7)?;
+    card(&mut ui, 3)?;
+    let plot = project(&ui, -11.3, 4.2);
+    point_click(&mut ui, ContactButton::Primary, plot)?;
+    step(&mut ui, 165);
+    assert_eq!(
+        ui.component().get_altars().len(),
+        1,
+        "{}",
+        ui.component().get_hint()
+    );
+    ui.click("key-2");
+    let tree = project(&ui, -18.6, 4.2);
+    point_click(&mut ui, ContactButton::Secondary, tree)?;
+    ui.click("key-base");
+    card(&mut ui, 1)?;
+    step(&mut ui, 325);
+    assert!(
+        ui.component().get_stronghold().contains("要塞"),
+        "{}",
+        ui.component().get_hint()
+    );
+    let plot = project(&ui, -11.3, 4.2);
+    point_click(&mut ui, ContactButton::Primary, plot)?;
+    assert_eq!(
+        ui.component().get_portrait(),
+        27,
+        "{}",
+        ui.component().get_hint()
+    );
+    save("altar")?;
+    card(&mut ui, 0)?;
+    step(&mut ui, 185);
+    assert!(
+        ui.component().get_has_ranger(),
+        "{}",
+        ui.component().get_hint()
+    );
+    ui.click("ranger-select");
+    assert_eq!(ui.component().get_portrait(), 29);
+    card(&mut ui, 7)?;
+    card(&mut ui, 1)?;
+    card(&mut ui, 11)?;
+    card(&mut ui, 9)?;
+    assert!(ui.component().get_conditions().contains("疾行"));
+    save("ranger")?;
+    drop(ui);
+    drop(scope);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(&target, format!("{dir}/altar.iw"))?;
+    }
+    std::fs::remove_file(target)?;
     Ok(())
 }
