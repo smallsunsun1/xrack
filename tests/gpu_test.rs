@@ -247,6 +247,21 @@ fn assert_composite(
     limit: u8,
     context: impl std::fmt::Display,
 ) {
+    assert_composite_stages(software, actual, expected, limit, 1, context);
+}
+
+// A reused tile with overlapping opacity incurs more than one independent
+// round trip through an 8-bit texture. Account for them only on llvmpipe,
+// and bound RMS error separately so a uniform shift still fails.
+#[track_caller]
+fn assert_composite_stages(
+    software: bool,
+    actual: &[u8],
+    expected: &[u8],
+    limit: u8,
+    stages: u8,
+    context: impl std::fmt::Display,
+) {
     assert_eq!(actual.len(), expected.len());
     assert!(!actual.is_empty());
     let mut peak = 0;
@@ -262,9 +277,9 @@ fn assert_composite(
     }
     // A systematic shift must still fail. For formerly bit-identical draws
     // the RMS budget is half a code point, including transparent pixels.
-    let budget = u64::from(limit).pow(2);
+    let budget = u64::from(if software { limit.min(1) } else { limit }).pow(2);
     assert!(
-        peak <= limit + u8::from(software)
+        peak <= limit + u8::from(software) * stages
             && squared * 4 <= (4 * budget).max(1) * actual.len() as u64,
         "{context}: peak={peak} at byte {at} ({} vs {}), mean squared error={}, software Vulkan={software}",
         actual[at],
@@ -287,6 +302,13 @@ fn rgba8_rounding_budget_keeps_isolated_and_systematic_errors_bounded() {
     edge[2] = 3;
     assert!(rejected(true, &edge));
     assert!(rejected(true, &[2; 32]));
+    assert_composite_stages(true, &edge, &expected, 1, 2, "overlapping layers");
+    assert!(
+        std::panic::catch_unwind(|| {
+            assert_composite_stages(true, &[2; 32], &expected, 1, 2, "uniform shift");
+        })
+        .is_err()
+    );
 }
 
 fn assert_same_pixels(
@@ -11051,7 +11073,8 @@ fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std
                         before: &xrack_renderer_wgpu::Snapshot,
                         after: &xrack_renderer_wgpu::Snapshot| {
         assert_eq!((before.width, before.height), (after.width, after.height));
-        assert_composite(software, &before.rgba, &after.rgba, 3, case);
+        // Coverage mask, gradient sampling and final compositing.
+        assert_composite_stages(software, &before.rgba, &after.rgba, 3, 3, case);
     };
     let rgba = cached.snapshot(&scene, 192, 92, 2.0, &input)?;
     cached.set_vector_mask_cache_enabled(false);
@@ -14175,12 +14198,14 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
         let expected = reference.snapshot(&window, 256, 192, 2.0, &input).unwrap();
         let actual = actual.unwrap();
         assert_eq!(actual.layout, expected.layout);
-        for (channel, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
-            assert!(
-                actual.abs_diff(*expected) <= 1,
-                "split view frame {frame}, channel {channel}"
-            );
-        }
+        assert_composite_stages(
+            software_vulkan(&renderer),
+            &actual.rgba,
+            &expected.rgba,
+            1,
+            2,
+            format_args!("split view frame {frame}"),
+        );
         layout = actual.layout;
     }
 }
@@ -16558,12 +16583,14 @@ fn moving_opacity_tiles_require_equal_paint_and_pixel_phase() {
             assert_eq!(after.groups - before.groups, 2);
         }
         assert_eq!(actual.layout, expected.layout);
-        for (index, (a, b)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
-            assert!(
-                a.abs_diff(*b) <= 1,
-                "frame {frame}, channel {index}: {a} vs {b}"
-            );
-        }
+        assert_composite_stages(
+            software_vulkan(&shared),
+            &actual.rgba,
+            &expected.rgba,
+            1,
+            2,
+            format_args!("opacity tile frame {frame}"),
+        );
     }
 }
 
@@ -23169,8 +23196,25 @@ fn inherited_text_alignment_keeps_drawn_text_links_and_editor_hits_in_sync() {
                     .unwrap()
             };
             let details = layout.at_path(&[slot("details")]).unwrap();
-            let (_, link) = details.text_link_regions().next().unwrap();
-            assert_eq!(link.x > details.bounds.x + details.bounds.width * 0.5, rtl);
+            let (index, link) = details.text_link_regions().next().unwrap();
+            // The link can straddle the midpoint when the Arabic fallback
+            // is wider. Check the actual line edge and the link's hit region.
+            let fragments = &details.styled_text.as_ref().unwrap().fragments;
+            let linked = fragments.iter().find(|f| f.link() == Some(index)).unwrap();
+            let mut row = fragments.iter().filter(|f| f.bounds.y == linked.bounds.y);
+            let first = row.next().unwrap();
+            let last = row.last().unwrap_or(first);
+            let edge = if rtl {
+                last.bounds.x + last.bounds.width - details.bounds.width
+            } else {
+                first.bounds.x
+            };
+            assert!(edge.abs() < 0.001, "rtl={rtl}: line edge error {edge}");
+            assert!(
+                (link.x - details.bounds.x - linked.bounds.x).abs() < 0.001,
+                "rtl={rtl}: link={link:?}, glyphs={:?}",
+                linked.bounds
+            );
 
             for id in ["line-edit", "notes-edit"] {
                 let path = [slot(id)];

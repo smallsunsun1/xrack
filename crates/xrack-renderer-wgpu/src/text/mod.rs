@@ -1406,10 +1406,17 @@ impl FontCatalog {
             "" => self.primary.as_str(),
             "sans-serif" => self.db.family_name(&Family::SansSerif),
             "serif" => self.db.family_name(&Family::Serif),
+            // Respect the configured generic family before considering
+            // other faces. Discovery order can put a symbol font first.
             "monospace" => self
                 .db
-                .faces()
-                .find(|face| face.monospaced)
+                .query(&Query {
+                    families: &[Family::Monospace],
+                    ..Default::default()
+                })
+                .and_then(|id| self.db.face(id))
+                .filter(|face| face.monospaced)
+                .or_else(|| self.db.faces().find(|face| face.monospaced))
                 .and_then(|face| face.families.first())
                 .map_or(self.db.family_name(&Family::Monospace), |(name, _)| name),
             name => self
@@ -1494,6 +1501,37 @@ impl SystemFonts {
     pub(super) fn discover() -> Self {
         let mut database = Database::new();
         database.load_system_fonts();
+        // A minimal Linux installation can keep fontdb's defaults (Arial
+        // and Courier New) without either font. Prefer a text family over
+        // a script-specific fallback or the first face in a collection.
+        #[cfg(target_os = "linux")]
+        {
+            let has_family = |db: &Database, family| {
+                db.query(&Query {
+                    families: &[family],
+                    ..Default::default()
+                })
+            };
+            if has_family(&database, Family::SansSerif).is_none() {
+                for name in ["DejaVu Sans", "Liberation Sans", "Noto Sans"] {
+                    if has_family(&database, Family::Name(name)).is_some() {
+                        database.set_sans_serif_family(name);
+                        break;
+                    }
+                }
+            }
+            if !has_family(&database, Family::Monospace)
+                .and_then(|id| database.face(id))
+                .is_some_and(|face| face.monospaced)
+            {
+                for name in ["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"] {
+                    if has_family(&database, Family::Name(name)).is_some() {
+                        database.set_monospace_family(name);
+                        break;
+                    }
+                }
+            }
+        }
         // fontdb's Apple system font discovery targets macOS.
         #[cfg(target_os = "ios")]
         database.load_fonts_dir("/System/Library/Fonts");
