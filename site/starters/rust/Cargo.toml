@@ -6,7 +6,7 @@ rust-version = "1.99.1"
 publish = false
 
 [dependencies]
-xrack = "=0.13.0"
+xrack = "=0.14.0"
 
 [build-dependencies]
-xrack-build = "=0.13.0"
+xrack-build = "=0.14.0"

@@ -294,8 +294,14 @@ pub fn compile_with_inputs(
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
 ) -> Result<(TokenStream, BTreeSet<PathBuf>), CompilerError> {
-    let (rust, inputs, _) =
-        compile_inputs(source, filename, declared_sources, declared_assets, false)?;
+    let (rust, inputs, _) = compile_inputs(
+        source,
+        filename,
+        declared_sources,
+        declared_assets,
+        false,
+        &[],
+    )?;
     Ok((rust, inputs))
 }
 
@@ -305,8 +311,14 @@ pub fn compile_live_with_inputs(
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
 ) -> Result<(TokenStream, BTreeSet<PathBuf>), CompilerError> {
-    let (rust, inputs, _) =
-        compile_inputs(source, filename, declared_sources, declared_assets, true)?;
+    let (rust, inputs, _) = compile_inputs(
+        source,
+        filename,
+        declared_sources,
+        declared_assets,
+        true,
+        &[],
+    )?;
     Ok((rust, inputs))
 }
 
@@ -317,9 +329,16 @@ pub fn compile_cargo_with_warnings(
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
     live: bool,
+    roots: &[String],
 ) -> Result<(TokenStream, BTreeSet<PathBuf>, Vec<String>), CompilerError> {
-    let (rust, inputs, document) =
-        compile_inputs(source, filename, declared_sources, declared_assets, live)?;
+    let (rust, inputs, document) = compile_inputs(
+        source,
+        filename,
+        declared_sources,
+        declared_assets,
+        live,
+        roots,
+    )?;
     Ok((rust, inputs, anchor_warning_messages(&document, filename)))
 }
 
@@ -329,9 +348,18 @@ fn compile_inputs(
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
     live: bool,
+    roots: &[String],
 ) -> Result<(TokenStream, BTreeSet<PathBuf>, ast::Document), CompilerError> {
-    let (document, mut inputs) =
+    let (mut document, mut inputs) =
         modules::parse_document_with_inputs(source, filename, declared_sources)?;
+    if !roots.is_empty() {
+        if live {
+            return Err(CompilerError::Resources(
+                "component selection requires AOT generation".into(),
+            ));
+        }
+        select_components(&mut document, roots)?;
+    }
     let (module, translations) = prepare(&document, filename, declared_assets, &BTreeMap::new())?;
     let rust = if live {
         inputs.extend(translations.inputs);

@@ -24,6 +24,7 @@
       </a>
       <nav aria-label="Main navigation" data-aria-label-zh="主导航">
         <a href="#start" data-zh="快速开始">Get started</a>
+        <a href="#games" data-zh="游戏">Games</a>
         <a href="#scene3d">3D</a>
         <a href="#sdks">SDKs</a>
         <a href="./reference.html" data-zh="参考">Reference</a>
@@ -41,7 +42,7 @@
       <img class="hero-logo" src="./assets/xrack.png" width="82" height="82" alt="">
       <h1 id="hero-title">XRack</h1>
       <p class="hero-tagline" data-zh="用声明式界面构建原生应用和交互式 3D">Declarative native UI with interactive 3D</p>
-      <p class="hero-description" data-zh="用 .xr 构建桌面和移动界面，将表单、画布和 3D 视口放进同一个应用。">Build desktop and mobile interfaces in <code>.xr</code>, with forms, canvas drawing, and 3D viewports in the same app.</p>
+      <p class="hero-description" data-zh="用 Rust 或 .xr 构建原生界面，在同一窗口组合表单、画布和 3D 场景。">Build native interfaces with Rust or <code>.xr</code>. Combine forms, canvas drawing and 3D viewports in one window.</p>
       <div class="hero-actions">
         <a class="button button-primary" href="#start"><span data-zh="快速开始">Get started</span><span aria-hidden="true">↘</span></a>
         <a class="button button-secondary" href="#scene3d"><span data-zh="探索 3D 示例">Explore 3D examples</span><span aria-hidden="true">↘</span></a>
@@ -52,12 +53,30 @@
       <div class="wrap">
         <div class="section-title">
           <h2 id="start-title" data-zh="打开第一个原生窗口">Open your first native window</h2>
-          <p data-zh="下载并解压一个计数器项目，在解压目录运行命令。按钮点击会调用 Rust 或 Python 回调，再更新 .xr 界面。">Download and unzip a counter project, then run the commands in the extracted folder. The button calls a Rust or Python handler that updates the <code>.xr</code> interface.</p>
+          <p data-zh="下载计数器示例，解压后在项目目录运行下方命令。可以全部用 Rust 编写，也可以用 Rust 或 Python 连接同一份 .xr。">Unzip a counter and run the commands in its folder. Write everything in Rust or connect the same <code>.xr</code> file to Rust or Python.</p>
         </div>
         <div class="starter-grid">
+          <article class="starter-card" aria-labelledby="native-starter-title">
+            <div class="starter-heading">
+              <h3 id="native-starter-title" data-zh="纯 Rust">Pure Rust</h3>
+              <p data-zh="只依赖 xrack。用 Rust 1.99.1 或更高版本编写窗口、属性绑定和点击事件。">Use Rust 1.99.1 or later. Define the window, reactive text and click handler with just the <code>xrack</code> dependency.</p>
+            </div>
+            <div class="terminal">
+              <div class="terminal-bar">
+                <span>Cargo</span>
+                <button type="button" data-copy="native-starter-command" data-zh="复制" aria-label="Copy native command" data-aria-label-zh="复制纯 Rust 命令" disabled>Copy</button>
+              </div>
+              <pre><code id="native-starter-command">cargo run</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+            <div class="starter-actions">
+              <a class="button button-primary" href="./starters/xrack-native-starter.zip" download data-zh="下载纯 Rust 示例">Download pure Rust</a>
+              <a class="text-link" href="https://github.com/smallsunsun1/xrack/blob/main/docs/cargo.md#bind-a-property" data-zh="属性绑定 ↗">Property bindings ↗</a>
+            </div>
+          </article>
           <article class="starter-card" aria-labelledby="rust-starter-title">
             <div class="starter-heading">
-              <h3 id="rust-starter-title">Rust</h3>
+              <h3 id="rust-starter-title">Rust + .xr</h3>
               <p data-zh="需要 Rust 1.99.1 或更新版本。Cargo 会获取适配宿主平台的预编译 xrackc。">Requires Rust 1.99.1 or later. Cargo fetches the prebuilt <code>xrackc</code> for your host.</p>
             </div>
             <div class="terminal">
@@ -69,13 +88,13 @@
               <p class="copy-status" role="status"></p>
             </div>
             <div class="starter-actions">
-              <a class="button button-primary" href="./starters/xrack-rust-starter.zip" download><span data-zh="下载 Rust 示例">Download Rust starter</span></a>
+              <a class="button button-primary" href="./starters/xrack-rust-starter.zip" download><span data-zh="下载 Rust + .xr 示例">Download Rust + .xr</span></a>
               <a class="text-link" href="https://github.com/smallsunsun1/xrack#add-xrack-to-a-cargo-project"><span data-zh="接入已有项目">Add to an existing project</span><span aria-hidden="true">↗</span></a>
             </div>
           </article>
           <article class="starter-card" aria-labelledby="python-starter-title">
             <div class="starter-heading">
-              <h3 id="python-starter-title">Python</h3>
+              <h3 id="python-starter-title">Python + .xr</h3>
               <p data-zh="需要 Python 3.11 或更新版本。建议在虚拟环境中安装 PyPI 上的 XRack。">Requires Python 3.11 or later. Use a virtual environment to install XRack from PyPI.</p>
             </div>
             <div class="terminal">
@@ -88,18 +107,34 @@ python app.py</code></pre>
               <p class="copy-status" role="status"></p>
             </div>
             <div class="starter-actions">
-              <a class="button button-primary" href="./starters/xrack-python-starter.zip" download><span data-zh="下载 Python 示例">Download Python starter</span></a>
+              <a class="button button-primary" href="./starters/xrack-python-starter.zip" download><span data-zh="下载 Python + .xr 示例">Download Python + .xr</span></a>
               <a class="text-link" href="https://pypi.org/project/xrack/#files"><span data-zh="查看平台和安装包">Supported wheels</span><span aria-hidden="true">↗</span></a>
             </div>
           </article>
         </div>
-        <p class="starter-preview" data-zh="安装 XRack 的 VS Code 扩展，打开 ui/counter.xr，运行 XRack: Open Live Preview 查看布局。运行原生应用可测试宿主回调。">Install the XRack extension for VS Code, open <code>ui/counter.xr</code>, and run <strong>XRack: Open Live Preview</strong> to inspect the layout. Run the native app to try the host callback.</p>
-        <p class="starter-preview" data-zh="用 Switchyard 入门 2D／3D 游戏。两关地图可以编辑，同一份 .xr 可在 VS Code 预览，也可用 Cargo 构建原生游戏。">Start with Switchyard, a 2D/3D puzzle with editable levels, a native Cargo build and a playable VS Code preview.</p>
-        <a class="button button-secondary" href="./starters/xrack-switchyard-starter.zip" download><span data-zh="下载游戏入门项目">Download the game starter</span></a>
+        <p class="starter-preview" data-zh="对于带 .xr 的示例，安装 XRack 的 VS Code 扩展，打开 ui/counter.xr，运行 XRack: Open Live Preview 查看布局。运行原生应用可测试宿主回调。">For the two <code>.xr</code> starters, install the XRack extension for VS Code, open <code>ui/counter.xr</code>, and run <strong>XRack: Open Live Preview</strong> to inspect the layout. Run the native app to try the host callback.</p>
         <div class="doc-links">
           <a href="https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack"><span>Install the VS Code extension</span> ↗</a>
           <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/development.md"><span data-zh="用 Bazel 构建 XRack 源码">Build XRack from source with Bazel</span> ↗</a>
         </div>
+      </div>
+    </section>
+
+    <section class="wrap native-path" id="native" aria-labelledby="native-title">
+      <div class="section-title">
+        <p class="eyebrow" data-zh="纯 Rust 界面">Pure Rust UI</p>
+        <h2 id="native-title" data-zh="一次点击，只更新按钮文字">One click updates the label</h2>
+        <p data-zh="map 把计数器绑定到按钮文字。点击时只重新计算文字，保留窗口和按钮实例。需要编辑时用 link_text 写回状态。">Use <code>map</code> to bind a label to a counter. A click updates the text while the window and button stay mounted. For editable text, <code>link_text</code> also writes back to state.</p>
+        <a class="text-link" href="https://github.com/smallsunsun1/xrack/blob/main/site/starters/native/main.rs" data-zh="查看完整 Rust 代码 ↗">Read the full Rust example ↗</a>
+      </div>
+      <div class="terminal">
+        <div class="terminal-bar"><span>main.rs</span></div>
+        <pre><code>let count = State::new(0);
+app(move || Window::new().child(
+    Button::new()
+        .text(count.map(|n| format!("Count {n}")))
+        .on_clicked(count.action(|n| *n += 1))
+)).run()</code></pre>
       </div>
     </section>
 
@@ -233,6 +268,20 @@ python app.py</code></pre>
       </div>
     </section>
 
+    <section class="wrap game-path" id="games" aria-labelledby="games-title">
+      <div class="section-title">
+        <p class="eyebrow" data-zh="游戏开发">Game development</p>
+        <h2 id="games-title" data-zh="从编辑关卡到验证模拟">From level design to simulation</h2>
+        <p data-zh="用 Switchyard 编辑并试玩两个关卡。需要独立模拟时，用 Rust ECS 管理实体和系统，再把画面所需的数据交给 XRack。">Edit two Switchyard levels and play them in the VS Code preview. For a separate simulation, run Rust ECS systems on a fixed tick and project the visible state into XRack.</p>
+        <a class="button button-secondary" href="./starters/xrack-switchyard-starter.zip" download data-zh="下载 Switchyard">Download Switchyard</a>
+      </div>
+      <div class="game-links">
+        <a href="https://github.com/smallsunsun1/xrack/tree/main/examples/game-editor" data-zh="在地图编辑器里编排场景 ↗">Author a map in the game editor ↗</a>
+        <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/ecs.md" data-zh="实现第一个 ECS 模拟循环 ↗">Build your first ECS simulation ↗</a>
+        <a href="https://github.com/smallsunsun1/xrack/tree/main/examples/ironwood" data-zh="体验 Ironwood 的对战与回放 ↗">Explore Ironwood matches and replays ↗</a>
+      </div>
+    </section>
+
     <section class="sdk-showcase wrap" id="sdks" aria-labelledby="sdk-title">
       <div class="section-title">
         <h2 id="sdk-title" data-zh="用熟悉的语言接入 XRack">Bring XRack into your application</h2>
@@ -296,6 +345,7 @@ python app.py</code></pre>
           <div class="pipeline-stage"><strong>Rust AOT</strong><span data-zh="为应用生成 Rust 源码">Generated source for your application</span></div>
         </div>
       </div>
+      <p class="starter-preview" data-zh="纯 Rust 界面直接进入同一个运行时。编译器提供更新计划，运行时追踪实际读取的属性。颜色变化可以沿用布局，宽度变化可能需要重新测量。">Pure Rust views enter the same runtime directly. The compiler supplies an update plan and the runtime tracks property reads. A color change can reuse layout, while a width change may require measuring the text again.</p>
       <a class="text-link" href="https://github.com/smallsunsun1/xrack/blob/main/docs/architecture.md"><span data-zh="查看编译和渲染过程">Explore compilation and rendering</span><span aria-hidden="true">↗</span></a>
     </section>
 

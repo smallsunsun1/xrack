@@ -134,6 +134,7 @@ impl Battle {
         let mut living = [0; 2];
         for (_, u) in self.units() {
             if u.kind.mobile()
+                && u.expires.is_none()
                 && u.hp > 0
                 && let Some(side) = u.kind.side()
             {
@@ -214,6 +215,10 @@ impl Battle {
             return false;
         }
         match k {
+            Kite => {
+                s.tactic_cd = 400;
+                self.wing_spell(side, at);
+            }
             Archer => {
                 s.buffs.apply(Buff::Volley, 1, 120, Stacking::Strongest);
                 s.tactic_cd = 360;

@@ -29,6 +29,21 @@ genrule(
 )
 
 genrule(
+    name = "native_starter",
+    srcs = [
+        "starters/native/Cargo.toml",
+        "starters/native/main.rs",
+    ],
+    outs = ["xrack-native-starter.zip"],
+    cmd = """
+        $(location @bazel_tools//tools/zip:zipper) c $@ \
+            Cargo.toml=$(location starters/native/Cargo.toml) \
+            src/main.rs=$(location starters/native/main.rs)
+    """,
+    tools = ["@bazel_tools//tools/zip:zipper"],
+)
+
+genrule(
     name = "rust_starter",
     srcs = [
         "starters/counter.xr",
@@ -158,6 +173,7 @@ genrule(
         "theme.css",
         ":python_starter",
         ":rust_starter",
+        ":native_starter",
         ":game_starter",
     ],
     outs = ["xrack-pages.zip"],
@@ -171,6 +187,7 @@ genrule(
             theme.css=$(location theme.css) \\
             starters/xrack-python-starter.zip=$(location :python_starter) \\
             starters/xrack-rust-starter.zip=$(location :rust_starter) \\
+            starters/xrack-native-starter.zip=$(location :native_starter) \\
             starters/xrack-switchyard-starter.zip=$(location :game_starter) \\
             assets/xrack.png=$(location assets/xrack.png) \\
             assets/live-preview.png=$(location assets/live-preview.png) \\

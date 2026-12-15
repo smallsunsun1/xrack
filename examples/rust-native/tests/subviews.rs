@@ -112,19 +112,19 @@ fn only_explicit_links_write_back_and_the_last_setter_wins() {
                     .width(px(150))
                     .height(px(32))
                     .text("old")
-                    .bind_text(&value),
+                    .link_text(&value),
             )
-            .child(LineEdit::new().y(px(40)).bind_text(&discarded).text(&value))
+            .child(LineEdit::new().y(px(40)).link_text(&discarded).text(&value))
             .child(
                 LineEdit::new()
                     .y(px(80))
-                    .bind_text(&discarded)
+                    .link_text(&discarded)
                     .text("fixed"),
             )
             .child(
                 LineEdit::new()
                     .y(px(120))
-                    .bind_text(&discarded)
+                    .link_text(&discarded)
                     .configure(|node| {
                         node.set_property("text", Value::String("configured".into()));
                     }),
@@ -169,7 +169,7 @@ fn bound_timers_remain_nonvisual_and_respect_order_and_completion() {
             .child(
                 Timer::new()
                     .interval(&period)
-                    .bind_running(&enabled)
+                    .link_running(&enabled)
                     .on_triggered(hits.action(|log| log.push(2))),
             )
             .child(
@@ -497,7 +497,7 @@ fn clean_timer_is_not_rearmed_by_a_sibling_or_parent_change() {
 fn separate_placements_of_the_same_view_do_not_share_mounts() {
     let field = State::new(String::new());
     let value = field.clone();
-    let editor = view(move || LineEdit::new().id("editor").bind_text(&value));
+    let editor = view(move || LineEdit::new().id("editor").link_text(&value));
     let mut app = app(move || Window::new().child(editor.clone()).child(editor.clone()));
     let first = app.render_shared();
     let ids = |scene: &xrack::Node| {

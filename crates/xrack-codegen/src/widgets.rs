@@ -43,32 +43,30 @@ pub fn widget_extensions(
             let field = property.attr("name")?;
             let member = crate::property_field("root", field);
             let method = ident(field);
-            let bind = format_ident!("bind_{}", rust_name(field));
             let input = property
                 .operand(0)
                 .ok_or("missing widget input")?
                 .xr_type()?;
             let param = host_ty(&input);
             let runtime = crate::ty(&input);
-            let (arg, converted) = if input == Type::String {
-                (
-                    quote!(impl ::core::convert::Into<#param>),
-                    quote!(value.into()),
-                )
+            let arg = if matches!(input, Type::String | Type::Brush) {
+                quote!(impl ::xrack::ui::IntoBinding<#param>)
             } else {
-                (param.clone(), quote!(value))
+                quote!(impl ::xrack::ui::IntoBinding<#param, ::xrack::ui::Exact>)
             };
-            let value = crate::from_host(converted, &input);
+            let value = crate::from_host(quote!(value), &input);
             let bound = crate::from_host(quote!(read()), &input);
             methods.extend(quote! {
-                pub fn #method(mut self, value:#arg)->Self {
-                    let property = ::xrack_runtime::InputProperty::<#runtime>::default();
-                    property.set_if_changed_by(#value, |_,_|false);
-                    self.0.#member=Some(property);
-                    self
-                }
-                pub fn #bind(mut self, read:impl Fn()->#param+'static)->Self {
-                    self.0.#member=Some(::xrack_runtime::InputProperty::bound(move || #bound));
+                pub fn #method(mut self, input:#arg)->Self {
+                    self.0.#member=Some(match input.into_binding() {
+                        ::xrack::ui::Binding::Constant(value) => {
+                            let property = ::xrack_runtime::InputProperty::<#runtime>::default();
+                            property.set_if_changed_by(#value, |_,_|false);
+                            property
+                        }
+                        ::xrack::ui::Binding::Reactive(read) =>
+                            ::xrack_runtime::InputProperty::<#runtime>::bound(move || #bound),
+                    });
                     self
                 }
             });

@@ -3039,3 +3039,9 @@ rust_binary(
         "//crates/xrack-interpreter:xrack_interpreter",
     ],
 )
+
+rust_test(
+    name = "planner_parity_test",
+    crate = ":planner_benchmark",
+    data = ["planner-benchmark.xr"] + _PLANNER_BENCHMARK_SOURCES,
+)

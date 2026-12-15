@@ -73,7 +73,7 @@ impl<'a> Generator<'a> {
             let definition = value
                 .defining_operation()
                 .ok_or("state condition has no definition")?;
-            conditions.push(expression(definition)?);
+            conditions.push(crate::condition_tokens(expression(definition)?));
         }
         let mut value = quote!(-1i64);
         for (index, condition) in conditions.into_iter().enumerate().rev() {

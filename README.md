@@ -2,7 +2,19 @@
 
 [Project website](https://smallsunsun1.github.io/xrack/) · [Control and language reference](https://smallsunsun1.github.io/xrack/reference.html)
 
-XRack is a declarative framework for native apps, inspired by Slint. Describe components, reactive properties, and callbacks in `.xr` files, then connect them to your application code. The ANTLR4 frontend lowers the UI to the MLIR `xr` dialect. The same optimized IR powers the interpreter and ahead-of-time Rust generation. XRack uses its own wgpu renderer and a winit desktop host.
+Build native applications in Rust or write a declarative `.xr` interface for Rust, Python, C++, Kotlin or Swift. Both UI paths use the same reactive runtime, layout and wgpu renderer. The `.xr` compiler lowers to MLIR for live interpretation and ahead-of-time Rust generation.
+
+[Upgrading from 0.13](docs/migration/0.13-to-0.14.md) · [Release checklist](docs/release.md) · [Architecture](docs/architecture.md)
+
+## Choose a starting point
+
+| Goal | Start here |
+| --- | --- |
+| Build a window entirely in Rust | [Pure Rust starter](https://smallsunsun1.github.io/xrack/starters/xrack-native-starter.zip) and [reactive bindings](docs/cargo.md#bind-a-property) |
+| Preview a declarative UI in VS Code | [Editor setup](docs/editor.md) and [Cargo build](#add-xrack-to-a-cargo-project) |
+| Add UI to an existing host | [Python](bindings/python/README.md), [C++20](bindings/cpp/README.md) or [Android and iOS](docs/mobile-sdk.md) |
+| Simulate a game without opening a window | [Rust ECS](docs/ecs.md) and [Ironwood simulation](examples/ironwood/headless.rs) |
+| Edit levels and inspect the running game | [Game editor](examples/game-editor/README.md) and [map authoring](docs/game-development.md) |
 
 ## What you can build
 
@@ -13,7 +25,7 @@ XRack is a declarative framework for native apps, inspired by Slint. Describe co
 
 ## Get started
 
-[Download a Rust or Python starter](https://smallsunsun1.github.io/xrack/#start) to open a native window from a standalone project. Both starters use the same `.xr` interface and connect its button callback to the host language.
+[Download a Rust or Python starter](https://smallsunsun1.github.io/xrack/#start) to open a native window from a standalone project. The Rust + .xr and Python starters use the same `.xr` interface and connect its button callback to the host language.
 
 In VS Code, install the [XRack extension](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack), open an `.xr` file, and run **XRack: Open Live Preview**. The preview follows the current editor buffer.
 
@@ -23,16 +35,33 @@ Run **XRack: Create 2D/3D Game Project…** to start with Switchyard, a playable
 
 [Build a Rust view](docs/cargo.md#write-a-native-view-entirely-in-rust) with typed widgets, local state and event handlers. Try the [Phase Lock game](examples/rust-native/src/lib.rs) with `bazel run //examples/rust-native:play`. Its Cargo project depends directly on the local runtime and needs no `.xr` files.
 
+With just `xrack` as a dependency you can put the following code in `src/main.rs`.
+
+```rust
+use xrack::ui::{Button, State, Window, app, px};
+
+fn main() -> Result<(), String> {
+    let count = State::new(0);
+    app(move || Window::new().width(px(240)).height(px(80)).child(
+        Button::new()
+            .text(count.map(|n| format!("Count {n}")))
+            .on_clicked(count.action(|n| *n += 1))
+    )).run()
+}
+```
+
+Use `.text(&title)` for one-way input and `.link_text(&title)` on an editor to write changes back. The [flight dashboard](examples/rust-widgets/src/lib.rs) combines these native controls with selected SDK widgets.
+
 ### Add XRack to a Cargo project
 
 Add matching versions of the runtime and build helper to `Cargo.toml`.
 
 ```toml
 [dependencies]
-xrack = "=0.13.0"
+xrack = "=0.14.0"
 
 [build-dependencies]
-xrack-build = "=0.13.0"
+xrack-build = "=0.14.0"
 ```
 
 Put your interface in `ui/counter.xr` and compile it from `build.rs`.

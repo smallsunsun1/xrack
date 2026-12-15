@@ -398,17 +398,21 @@ impl<'a> Generator<'a> {
                 let sample = format_ident!("__xr_radio_model_{declaration}");
                 let model = Literal::usize_unsuffixed(models.len());
                 models.push(sample.clone());
-                sampling.extend(quote! {
-                    let #sample = if #declaration <= __xr_declaration {
-                        let model = #source;
-                        if !node.radio_option_model_is_current(#declaration, &*model) {
-                            return ::core::option::Option::None;
-                        }
-                        ::core::option::Option::Some(model)
-                    } else {
-                        ::core::option::Option::None
-                    };
+                let read = quote!({
+                    let model = #source;
+                    if !node.radio_option_model_is_current(#declaration, &*model) {
+                        return ::core::option::Option::None;
+                    }
+                    ::core::option::Option::Some(model)
                 });
+                if declaration == 0 {
+                    sampling.extend(quote!(let #sample = #read;));
+                } else {
+                    sampling.extend(quote! {
+                        let #sample = if #declaration <= __xr_declaration #read
+                            else { ::core::option::Option::None };
+                    });
+                }
                 let repeated = self.repeated_group_option(
                     child,
                     repeat,

@@ -60,6 +60,10 @@ jobs:
       - name: Select native Rust on Windows arm64
         if: matrix.os == 'windows-11-arm'
         run: rustup set default-host aarch64-pc-windows-msvc
+      - name: Check release metadata before the platform build
+        if: hashFiles('tools/release/version.py') != ''
+        shell: bash
+        run: python tools/release/version.py check
       - name: Test Cargo runtime and desktop host
         shell: bash
         run: |
@@ -70,14 +74,16 @@ jobs:
             -p xrack-core -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
             "${renderer[@]}" -p xrack-platform-winit -p xrack
       - name: Verify publishable crates
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && hashFiles('tools/release/version.py') != ''
+        run: python3 tools/release/version.py package
+      - name: Verify packages for an older release checkout
+        if: matrix.os == 'ubuntu-24.04' && hashFiles('tools/release/version.py') == ''
         # Verify against the syntax crate from this checkout.
         shell: bash
         run: |
           renderer=(-p xrack-pdf -p xrack-painter -p xrack-renderer-wgpu)
           if [[ ! -f crates/xrack-painter/Cargo.toml ]]; then renderer=(-p xrack-renderer-femtovg); fi
           cargo package --locked \
-            -p xrack-macros -p xrack-ecs -p xrack-game \
             -p xrack-syntax -p xrack-core -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing \
             "${renderer[@]}"
       - name: Upload Cargo packages
@@ -271,6 +277,11 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
         run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }}
+      - name: Verify the Rust UI, SDK widgets and optional ECS in a clean consumer
+        if: hashFiles('tools/release/version.py') != ''
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
+        run: python tools/release/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --native
       - name: Build and test the standalone desktop notes app
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer

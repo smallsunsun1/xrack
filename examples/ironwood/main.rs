@@ -2,6 +2,16 @@ use clap::Parser;
 
 #[derive(Parser)]
 struct Options {
+    /// Host a shared-army room, e.g. 127.0.0.1:43172. You lead the west.
+    #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","host","watch","resume","edit_map"])]
+    room_host: Option<std::net::SocketAddr>,
+    /// Join a trusted LAN room as east commander, either assistant, or observer.
+    #[arg(long, conflicts_with_all=["duel_host","join","bot","map_file","map","seed","house","opponent","record","replay","host","watch","resume","edit_map"])]
+    room_join: Option<std::net::SocketAddr>,
+    /// Choose east, west-support, east-support or watch.
+    #[arg(long, value_enum, requires = "room_join")]
+    seat: Option<ironwood_game::Station>,
+
     /// Host a two-player lockstep game, e.g. 127.0.0.1:43171.
     #[arg(long,conflicts_with_all=["join","bot","record","replay","host","watch","edit_map","resume"])]
     duel_host: Option<std::net::SocketAddr>,
@@ -55,7 +65,30 @@ fn main() -> Result<(), String> {
     } else {
         ironwood_game::Arena::Ford
     };
-    let (ui, _session) = if let Some(addr) = options.duel_host.or(options.join) {
+    let (ui, _session) = if let Some(addr) = options.room_host.or(options.room_join) {
+        let host = options.room_host.is_some();
+        let seat = if host {
+            ironwood_game::Station::West
+        } else {
+            options.seat.unwrap_or(ironwood_game::Station::East)
+        };
+        ironwood_game::room_play(
+            options.uhd,
+            addr,
+            seat,
+            host.then(|| ironwood_game::RoomRules {
+                seed: options.seed.unwrap_or_else(|| {
+                    use std::hash::{BuildHasher, RandomState};
+                    RandomState::new().hash_one("ironwood-room")
+                }),
+                arena,
+                houses: [
+                    options.house.unwrap_or_default(),
+                    options.opponent.unwrap_or_default(),
+                ],
+            }),
+        )
+    } else if let Some(addr) = options.duel_host.or(options.join) {
         ironwood_game::duel_play(
             options.uhd,
             addr,

@@ -2,10 +2,10 @@
 
 [Back to the project README](../README.md)
 
-```text
+```xr
 export component Counter inherits Window {
     in-out property <int> count: 0;
-    out property <int> doubled: count * 2;
+    out property <int> doubled <- root.count * 2;
     callback increment(step: int);
     increment(step) => { root.count += step; }
 
@@ -29,11 +29,13 @@ String `+` can concatenate `int`, `float`, and `bool` values. Type checking inse
 
 `root.property` refers to a property of the current component's root. `self.property` refers to a property declared on the current element. `id.property` names a specific element or component instance. Unqualified names are resolved outward from the current element, with callback parameters taking precedence. Child elements can declare properties of their own.
 
-A user-defined component, for example, `left := Stepper { step <- root.step; }`, can be specified in the same file. The bindings in the instance can be set `in` and `in-out` entered, and the parent component can read the non-private properties. The internal component can write its own `out`, `in-out` and private attributes through events. Each example has a separate attribute state and event path, and the embedded example button can be called through `dispatch("left/add", "clicked")`. The example of a double counter shows the reading of the parent component, the inert input binding, and the example.
+Declare a component in the same file or import it. In `left := Stepper { step <- root.step; }` the parent binds a writable input. The parent can set `in` and `in-out` properties and read public values. The component updates its own `out`, `in-out` and private properties. Each instance owns separate state.
 
-The built-in elements include `Window`, `Rectangle`, `Text`, `Button`, `TouchArea`, `TextInput`, `LineEdit`, `TextEdit` (also written `TextArea`, `CheckBox`, `Switch`, `Slider`, `SpinBox`, `ComboBox`, `RadioGroup`, `TabWidget`, `ListView`, `Dialog`, `DialogButton`, `ProgressIndicator`, `ScrollView`, `VerticalLayout`, `HorizontalLayout`, `VerticalBox`, `HorizontalBox`, `GridLayout`, `Image` and `Path`. Declares that the sub-elements of the event processor require visible ID.
+Use `Window` or `ApplicationWindow` as the root of a standalone UI. A visual component can inherit a control such as `Rectangle` or `Button`. Use `Object` for nonvisual services such as a maze generator. The [controls reference](controls.md) describes layout, drawing and input for built-in items.
 
 ## Property bindings and callbacks
+
+Use `:` for an initial value. Use `<-` to keep a value in sync with its dependencies. In the counter above, the initial count is zero. Clicking the button changes `count`, and the next read of `doubled` returns twice that new count. Writing `doubled: root.count * 2;` would only take an initial snapshot. A two-way link uses `<->` and requires a writable target.
 
 A property getter evaluates and caches its binding on first read. The runtime records which properties this evaluation actually read. When dependencies change, it marks affected bindings invalid across component relationships and recomputes them on the next read. Switching branches replaces the subscriptions. A property change in a branch that did not run does not invalidate the cache.
 
@@ -53,7 +55,7 @@ The normal computation binding, written directly on elements, also uses caches, 
 
 The `for` built-in element saves the scene and bind cache of each line by location. Custom components can be used as an anonymous duplicate item in an ordinary layout with sub-components or named slots. The example of the component is saved by a model line and the local status of the line is maintained when moving the record. Replaces the list of strings by comparing the used rows, with the same value as the original binding. Embedded `for` tracks dependency, `if` hidden list will wait until it is shown again. In the horizontal, vertical, grid, flow and Flexbox layouts, the duplicate results of the unspecified position are shared with the adjacent sub-items in layout spacing and orbits. A repeat result is arranged vertically when no layout rules exist for general packagings. When repeating the item designation `x` or `y`, the group is placed by coordinates. Normal duplicate items generate up to 4096 rows.
 
-Rust can `model_<property>()` access the existing `VecModel<T>` shared model for the list properties with `bind_model_<property>(model)`. `set_row`, `push`, `insert` and `remove` notify row data and structural changes respectively. `get_<property>()`, `set_<property>(Vec<T>)` and Rust callback to use `Vec<T>` snapshot. The model belongs to the UI thread, and the background task can update the specified line in the UI thread by using the component weak handle `upgrade_in_event_loop`. Winit will return to the unchanged view and layout.
+For list properties, `model_<property>()` returns the shared `VecModel<T>`. Use `bind_model_<property>(model)` to attach a live model. Row edits and structural changes notify observers. The regular getter, setter and Rust callback API use `Vec<T>` snapshots. Apply model changes on the UI thread.
 
 ```rust
 let model = xrack_runtime::VecModel::from(vec!["First row".into(), "Second row".into()]);
@@ -61,9 +63,9 @@ ui.bind_model_results(model.clone());
 model.set_row(1, "Updated second row".into());
 ```
 
-Callback is available `callback score(value: int) -> int;` to declare the result type, and the end expression of the processor provides the return value. `.xr` Call the component back if available `root.score(4)` or `child.score(4)`. The attribute binding can only be called by the caller `pure`, and its processor cannot write to the attribute or call the caller with the side effects. The compiler checks parameters and the type of return, and rejects re-referral and re-referral-generated properties relying on loops.
+Declare a result with `callback score(value: int) -> int;`. The last expression of the handler supplies the return value. Call it as `root.score(4)` or `child.score(4)`. A property binding may call only pure operations.
 
-The callback can be used `if`, `else if` and `else` executive statements. The condition must be `bool` and each condition must be valued up to once and only the selected branch will execute it. Conditional values are still available `condition ? true_value : false_value` and return calls of return type continue to return results in end expression.
+Use `if`, `else if` and `else` inside a handler. Each condition must yield a `bool` and runs at most once. Only the chosen branch runs. In an expression, use `condition ? yes : no`.
 
 ```xr
 clicked => {
@@ -88,7 +90,7 @@ DSL calls share the same processing logic with Rust `invoke_*()`. Upon registrat
 
 `callback submitted <-> editor.accepted;` The return of the internal control event or sub-component may be made public as part API. The aliases follow the parameters of the target, the type of return and purity, and call the aliases to the same call as the target. You can also declare a custom callback on a named element. The example of the component can be written `entry := Editor { submitted => { root.save(); } }` and the typed processor can return the result. Lists and grids can read the current model item and index.
 
-The instance processor and Rust `on_*()` set the target callback to be achieved. The normal DSL callback statement that already exists on the declaration is executed first, and the return value is achieved by the current registration. The processor declared on an alias can be achieved by default. A pure reversal of the registration changes would invalidate the binding that depends on the recall. Run `bazel run //examples/stepper:stepper -- --linked` with the Enter experience in the shared editor or task line.
+An instance handler or a Rust `on_*` registration supplies the callback implementation. A handler on the component declaration runs first. The current implementation supplies the return value. Replacing a pure callback invalidates bindings that depend on it.
 
 <a name="属性初始化与绑定"></a>
 
@@ -161,7 +163,7 @@ component Totals inherits Object {
 
 `break` and `continue` target the nearest statement loop. `return;` exits a void handler. A typed handler can use `return value;` inside a branch or loop. All reachable paths must supply a result, either through an explicit return or a final expression. A callback registered by the host still supplies the result in place of the DSL fallback.
 
-`callback rename(text: string) => { ... }` Reactions and realizations can be declared at the same location. Use `callback name(...) -> Type => { ... }` as a result of the expression at the end of the block when the value needs to be returned. Only continue using `callback rename(string);` when returning the interface. The host registration processor follows the recall rule above. `pure function` uses the same mode of call and purity check as the `pure callback`.
+Use `callback rename(text: string) => { ... }` to declare a callback and its implementation together. Use a `public function` for component-owned logic and a `signal` for notifications with several listeners.
 
 Both attribute formulae and local variable start values are available `if condition { value } else { other-value }`. The condition is `bool` and each branch must produce a type-compatible value. You can pick up `else if`, only the selected branch will ask for value.
 

@@ -31,7 +31,7 @@ fn main() -> Result<(), String> {
 
 - Create state outside the view. Pass a state reference to a setter for a direct subscription or use `map` to compute a property. Keep the view free of side effects. Use `read` for non-cloneable worlds and `update` for changes. Finish a borrow before accessing the same state again.
 - Compose typed widgets with `child` or `children`. Factor out functions returning a widget or `Element` for mixed children. Give movable siblings unique, stable `id` values. Unnamed siblings use their position as identity.
-- Use `bind_text(&query)`, `bind_checked(&flag)` or `bind_value(&volume)` for editable controls. A setter such as `text(&query)` reads the state without writing back. Assign changes from callbacks when the application owns the update policy.
+- Use `link_text(&query)`, `link_checked(&flag)` or `link_value(&volume)` for editable controls. A setter such as `text(&query)` reads the state without writing back. Assign changes from callbacks when the application owns the update policy.
 - Pass a persistent `xrack::VecModel<String>` to `StandardListView::model` to render rows on demand. The runtime checks model order before committing a selection.
 - Use `GameClock::new().running(true).steps_per_second(60).on_step(...)` for fixed steps. Its arguments are step seconds, elapsed seconds and tick number. Use `Camera2D` and `Area2D` for overlap events. The [tests](../examples/rust-native/tests/native.rs) cover input routing, collision transitions, clock lifetime and replaying the game.
 - Compose a `SceneView3D` from `Node3D` and `Model3D`. Attach `GeometryHandle::for_scene_view(false)` with `observe` and query `scene_view().pick(point)` in local coordinates after layout. Use `App::with_scene_assets` for prepared meshes, environments and textures. Rust and the DSL share the same resource types and scene preparation.
@@ -46,7 +46,7 @@ Choose the smallest part of the UI that depends on a value. For a single propert
 | `.text("Ready")` | The builder sets a constant. |
 | `.text(&title)` | A `State<String>` or `Selection<String>` supplies text. XRack retains a handle. |
 | `.text(count.map(i32::to_string))` | The property computes its next string on demand. |
-| `.bind_text(&title)` | The editor also writes user edits to the state. |
+| `.link_text(&title)` | The editor also writes user edits to the state. |
 | `.text(title.get())` | The enclosing builder reads the current title and runs again on changes. |
 
 If several inputs determine one property, combine them with `binding(move || ...)`. Only values read on the active branch trigger a refresh. Create the expression once and clone it when placing it in a reusable builder.
@@ -170,7 +170,7 @@ health.invoke_advance(0.5);
 ```
 
 - `Type::new()` constructs defaults. `Type::builder().field(value).build()` installs inputs before initializers run. Later `set_field` calls update a live instance. Output properties expose getters only.
-- `bind_field(move || state.get())` supplies a reactive input. For writable non-list `in-out` properties, `link_field(&state)` also forwards writes to Rust. Use `bind_model_field` on a live component to share a mutable list model.
+- Use `field(&state)`, `field(state.map(...))` or `field(binding(move || ...))` for a reactive input. The setter follows the same rules as native Rust widgets. For writable non-list `in-out` properties, `link_field(&state)` also forwards writes to Rust. Use `bind_model_field` on a live component to share a mutable list model.
 - Register callbacks or signals with `on_event` on the builder. For a live signal, keep the connection returned by `control.event().connect(...)`. Use `invoke_method` for public methods. Hyphens become underscores.
 - Construct stateful controls outside the view closure. Cloning a generated component handle shares its state. Use a new instance for a second independent placement. Pass `&control` to `child`, or use `control.view().id("plot").x(px(20))` for placement. A generated window can be passed directly to `xrack::run`.
 - Slot methods are generated from their declarations. For example, `panels.view().list(menu).detail(chart)` places native children inside `AdaptiveListDetail`. A component with `@children` accepts successive `.child(...)` calls. Parameterized repeated slots require a row delegate and are unsupported by this adapter.
@@ -317,7 +317,7 @@ SDK widget selection uses public names. The codec and history names remain uncha
 
 ## Use XRack in a Cargo project
 
-These instructions use XRack `0.13.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
+These instructions use XRack `0.14.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
 
 Create an application using Rust 1.99.1 or later.
 
@@ -331,10 +331,10 @@ Add these sections to `Cargo.toml`. `xrack` is the only runtime dependency the e
 
 ```toml
 [dependencies]
-xrack = "=0.13.0"
+xrack = "=0.14.0"
 
 [build-dependencies]
-xrack-build = "=0.13.0"
+xrack-build = "=0.14.0"
 ```
 
 Save the interface as `ui/app.xr`.
@@ -391,6 +391,26 @@ Replace the last argument with the host triple from `rustc -vV`. The script buil
 
 <a name="在-cargo-项目中使用图表和-canvas"></a>
 
+### Split large AOT outputs
+
+Use `compile_group` in `build.rs` to select exported roots from one file. Each call produces a separate file under Cargo’s `OUT_DIR` and tracks imported sources and assets. Choose unique group names using ASCII letters, digits and underscores.
+
+```rust
+fn main() -> std::io::Result<()> {
+    xrack_build::compile_group("ui/app.xr", "editor", &["Editor", "Toolbar"])?;
+    xrack_build::compile_group("ui/app.xr", "reports", &["Reports"])
+}
+```
+
+Include each file in its own module.
+
+```rust
+mod editor { xrack::include_modules!("editor"); }
+mod reports { xrack::include_modules!("reports"); }
+```
+
+Keep components that exchange generated record types together. Selection includes dependencies, so two groups can each generate their own copy of a shared type. Groups always use AOT. Cargo may rerun the build script for both groups after a source edit. The compiler keeps an unchanged output’s modification time. Use separate crates for independent Rust compilation units. Bazel offers [xr_ui_groups](development.md#independent-aot-groups).
+
 ### Use charts and Canvas in a Cargo project
 
 Versions of `xrack-build` that bundle standard modules install version-matched `.xr` modules alongside the host compiler. Add the imports at the top of the entry file and compile it with `xrack_build::compile("ui/app.xr")`.
@@ -415,7 +435,7 @@ The compiler resolves relative imports inside those modules and tracks every sou
 | 3D surface measurement | `xrack/ui/measure3d.xr` |
 | PDF preview | `xrack/ui/pdf.xr` |
 
-With the published `0.13.0` version, you can copy the `.xr` files you need from the `xrack` crate's `ui/` directory into your app and import them by relative path. Run `cargo metadata --format-version 1` to find the crate's `manifest_path`.
+To customize a bundled control, copy the module and its relative imports from the matching `xrack` crate’s `ui/` directory into your project. Use project-relative paths for those copies. Run `cargo metadata --format-version 1` to find the crate's `manifest_path`.
 
 ### Preview PDFs in a Cargo project
 
@@ -453,7 +473,7 @@ With XRack's `media` feature enabled, `xrack::run` and `xrack::run_desktop` regi
 
 ```toml
 [dependencies]
-xrack = { version = "=0.13.0", features = ["media"] }
+xrack = { version = "=0.14.0", features = ["media"] }
 ```
 
 The media libraries are shipped with the app executable. Supported targets are macOS arm64, Linux GNU arm64 and x64, and Windows MSVC arm64 and x64. Custom hosts register the backend by calling `xrack::install_media()`. To use a different media library, point `XRACK_MEDIA_LIBRARY` at the absolute path to a compatible library. Release assets include the corresponding FFmpeg source and build configuration. [MediaPlayer usage](controls.md#mediaplayer)

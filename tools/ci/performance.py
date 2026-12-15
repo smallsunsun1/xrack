@@ -17,7 +17,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 # Guard against code size cliffs. Wall times are artifacts, not runner-independent thresholds.
-LIMITS = {"expressions": 6_350_000, "canvas_clear": 7_650_000}
+SOURCES = {
+    "expressions": ("tests/expressions.xr", 6_350_000),
+    "canvas_clear": ("tests/canvas_clear.xr", 7_650_000),
+    "planners": ("examples/beacon-relay/planner-benchmark.xr", 6_100_000),
+}
 MODES = {"known_row_table", "headless_table"}
 
 
@@ -45,8 +49,9 @@ def extract_logs(frames: str, lookup: str) -> dict[str, Any]:
 
 def run_tool(tool: Path, source: Path, output: Path, *options: str) -> float:
     start = time.perf_counter()
+    mode = [] if "--cargo" in options else ["--emit", "rust"]
     subprocess.run(
-        [tool, "--emit", "rust", *options, "-o", output, source], cwd=ROOT, check=True
+        [tool, *mode, *options, "-o", output, source], cwd=ROOT, check=True
     )
     return (time.perf_counter() - start) * 1000
 
@@ -55,8 +60,8 @@ def generation(binary: Path, directory: Path) -> dict[str, Any]:
     driver = binary / "xrack_codegen_driver"
     full = binary / "xrackc"
     result: dict[str, Any] = {}
-    for name, limit in LIMITS.items():
-        source = ROOT / "tests" / (name + ".xr")
+    for name, (relative, limit) in SOURCES.items():
+        source = ROOT / relative
         output = directory / (name + ".rs")
         run_tool(full, source, output)
         original = output.read_bytes()
@@ -67,13 +72,23 @@ def generation(binary: Path, directory: Path) -> dict[str, Any]:
         times = [run_tool(driver, source, output) for _ in range(3)]
         if output.read_bytes() != original or stamp != output.stat().st_mtime_ns:
             raise ValueError(f"{name}: diverging code generators or redundant writes")
-        result[name] = {"bytes": len(original), "median_ms": statistics.median(times)}
+        longest = max(map(len, original.splitlines()), default=0)
+        if longest > 16_384:
+            raise ValueError(f"{name}: generated a {longest}-byte line, check diagnostic readability")
+        result[name] = {"bytes": len(original), "max_line_bytes": longest,
+                        "median_ms": statistics.median(times)}
     source = directory / "groups.xr"
     text = 'export component A inherits Window {} export component B inherits Window { Text { text: "one"; } }'
     source.write_text(text, encoding="utf-8")
     groups = {k: directory / (k + ".rs") for k in ("A", "B")}
     for name, file in groups.items():
         run_tool(driver, source, file, "--rust-component", name)
+    # The Cargo frontend and the lean Bazel driver must select the same roots.
+    for name, file in groups.items():
+        cargo_file = directory / f"cargo-{name}.rs"
+        run_tool(full, source, cargo_file, "--cargo", "--rust-component", name)
+        if cargo_file.read_bytes() != file.read_bytes():
+            raise ValueError(f"unexpected component selection in Cargo group {name}")
     before = {k: f.read_bytes() for k, f in groups.items()}
     source.write_text(text.replace('"one"', '"two"'), encoding="utf-8")
     for k, f in groups.items():

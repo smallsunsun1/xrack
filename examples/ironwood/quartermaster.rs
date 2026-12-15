@@ -18,6 +18,7 @@ impl Battle {
     pub fn market_open(&self) -> bool {
         self.hero().is_some_and(|h| {
             h.pos.dist(self.local.home()) <= 5.
+                || (self.expedition && self.near_caravan())
                 || self
                     .sites
                     .iter()
@@ -45,6 +46,13 @@ impl Battle {
         self.training.selling = action == "sell";
         match action {
             "sell" => self.hint = "左键选择一件物品出售  ·  再点出售可取消".into(),
+            "hire" if self.expedition && self.focused() == Some(self.active_kind()) => {
+                if let Some(reason) = self.hire_block() {
+                    self.hint = reason.into();
+                } else {
+                    self.hire();
+                }
+            }
             "combine" => self.combine(),
             "buy-veil" if self.expanded => self.buy(Veil, 90),
             "buy-bell" if self.expanded => self.buy(Bell, 105),

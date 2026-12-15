@@ -599,7 +599,7 @@ fn replay_and_resume_restore_the_same_units_without_overwriting_the_recording()
     assert_eq!(replay.component().get_figures(), units);
     assert_eq!(replay.component().get_world_time(), frames);
     drop(replay);
-    assert_eq!(&fs::read(&file)?[..8], b"IW12IW07");
+    assert_eq!(&fs::read(&file)?[..8], b"IW13IW07");
     if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
         fs::copy(&file, format!("{dir}/march.iw"))?;
     }
@@ -803,7 +803,7 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
     let duration = player.component().get_world_time();
     drop(player);
     drop(recording);
-    assert_eq!(&std::fs::read(&tape)?[..8], b"IW12IW09");
+    assert_eq!(&std::fs::read(&tape)?[..8], b"IW13IW09");
     if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
         std::fs::copy(&path, format!("{dir}/studio.tmj"))?;
         std::fs::copy(&tape, format!("{dir}/studio.iw"))?;

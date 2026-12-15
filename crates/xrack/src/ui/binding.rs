@@ -48,7 +48,7 @@ impl<T: 'static> Selection<T> {
 
 /// Accepted inputs for a typed setter. Constants are written at build time.
 /// References to state and selections retain a handle, never a borrow.
-pub trait IntoBinding<T> {
+pub trait IntoBinding<T, Mode = ()> {
     fn into_binding(self) -> Binding<T>;
 }
 
@@ -56,6 +56,32 @@ pub trait IntoBinding<T> {
 // concrete preserves both Rust's numeric inference and impl Into<String>.
 trait Input<T> {
     fn convert(self) -> T;
+}
+
+// Generated SDKs also have user-defined records, lists and enums. Their
+// identity conversion must not overlap the blanket string/brush conversions.
+#[doc(hidden)]
+pub enum Exact {}
+
+impl<T: Clone + 'static> IntoBinding<T, Exact> for &State<T> {
+    fn into_binding(self) -> Binding<T> {
+        self.map(T::clone)
+    }
+}
+impl<T: Clone + 'static> IntoBinding<T, Exact> for &Selection<T> {
+    fn into_binding(self) -> Binding<T> {
+        self.map(T::clone)
+    }
+}
+impl<T> IntoBinding<T, Exact> for Binding<T> {
+    fn into_binding(self) -> Binding<T> {
+        self
+    }
+}
+impl<T> IntoBinding<T, Exact> for T {
+    fn into_binding(self) -> Binding<T> {
+        Binding::Constant(self)
+    }
 }
 
 macro_rules! property_input {

@@ -59,14 +59,14 @@ fn edit_and_toggle() {
     let (t, c) = (text.clone(), checked.clone());
     let mut app = app(move || {
         Window::new()
-            .child(LineEdit::new().id("name").bind_text(&t))
+            .child(LineEdit::new().id("name").link_text(&t))
             .child(
                 CheckBox::new()
                     .id("toggle")
                     .y(px(60))
                     .width(px(100))
                     .height(px(40))
-                    .bind_checked(&c),
+                    .link_checked(&c),
             )
             .child(Text::new().id("readout").text(t.get()))
     });
@@ -118,7 +118,7 @@ fn once_timer_stops_and_unmounted_timer_is_cancelled() {
         let root = Window::new().child(
             Timer::new()
                 .interval(10)
-                .bind_running(&r)
+                .link_running(&r)
                 .on_triggered(f.action(|v| *v += 1)),
         );
         if r.get() {
@@ -258,7 +258,7 @@ fn search_uses_shared_live_and_suggestion_order() {
     let mut app = app(move || {
         ApplicationWindow::new().child(
             SearchField::new()
-                .bind_text(&q)
+                .link_text(&q)
                 .suggestions(vec!["Rust".into()])
                 .live(true)
                 .on_edited(e.handler(|v, text| v.push(format!("edit {text}"))))
@@ -367,7 +367,7 @@ fn virtual_list_renders_requested_rows_and_rejects_an_old_selection() {
                 .height(px(100))
                 .id("queue")
                 .model(rows.clone())
-                .bind_current_index(&index),
+                .link_current_index(&index),
         )
     });
     let first = app.render_shared();
@@ -415,7 +415,7 @@ fn slider_rechecks_limits_before_committing() {
     let value = State::new(0.);
     let (hi, v) = (limit.clone(), value.clone());
     let mut app = app(move || {
-        Window::new().child(Slider::new().minimum(0.).maximum(hi.get()).bind_value(&v))
+        Window::new().child(Slider::new().minimum(0.).maximum(hi.get()).link_value(&v))
     });
     let frame = app.render_shared();
     limit.set(200.);

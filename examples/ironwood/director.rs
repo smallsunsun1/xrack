@@ -218,6 +218,13 @@ impl Battle {
             .any(|(_, n)| n.kind == EastHall && n.queue.is_empty())
         {
             let mut plan = Vec::new();
+            if self.expedition
+                && advanced
+                && self.red.realm.tier >= 2
+                && !bodies.iter().any(|u| u.kind == EastKite)
+            {
+                plan.push(Kite);
+            }
             if advanced && self.red.realm.tier >= 3 && self.commander.trained.is_multiple_of(3) {
                 plan.push(Rider);
             }
@@ -326,7 +333,7 @@ impl Battle {
                             .get::<crate::battle::Status>(ally.id)
                             .is_some_and(|s| s.chill > 0 || s.stun > 0)
                 });
-                if (nearby && matches!(b.kind, Raider | Crusher | Bowman | Reaver))
+                if (nearby && matches!(b.kind, Raider | Crusher | Bowman | Reaver | EastKite))
                     || (b.kind == Wraith && disabled)
                 {
                     self.activate_tactic(b.id);

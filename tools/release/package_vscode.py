@@ -272,6 +272,9 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check-tag")
     check.add_argument("tag")
+    verify = commands.add_parser("verify")
+    verify.add_argument("tag")
+    verify.add_argument("--packages", required=True, type=Path)
     publish = commands.add_parser("publish")
     publish.add_argument("tag")
     publish.add_argument("--packages", required=True, type=Path)
@@ -284,6 +287,9 @@ def main() -> None:
     )
     extension = manifest(workspace)
     check_tag(args.tag, extension, workspace)
+    if args.command == "verify":
+        for archive in verified_release_packages(args.packages, extension, workspace):
+            print(f"Verified {archive.name}")
     if args.command == "publish":
         from python.runfiles import runfiles
 

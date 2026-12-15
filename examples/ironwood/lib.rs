@@ -9,6 +9,7 @@ mod commands;
 mod director;
 mod doctrine;
 mod duel;
+mod expedition;
 mod frontier;
 mod heroes;
 mod link;
@@ -16,6 +17,7 @@ mod maps;
 mod orders;
 mod quartermaster;
 mod realm;
+mod room;
 mod routing;
 mod tactics;
 mod terrain;
@@ -46,6 +48,15 @@ struct Landscape {
 }
 impl Landscape {
     fn update(&mut self, game: &Battle, ui: &mut Ironwood) {
+        if !ui.get_wing_mesh().is_loaded() {
+            match atlas::wing_mesh() {
+                Ok(mesh) => ui.set_wing_mesh(mesh),
+                Err(error) => {
+                    ui.set_hint(error.to_string());
+                    return;
+                }
+            }
+        }
         let current = &game.surface.0;
         let same = match (&self.terrain, current) {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -365,6 +376,23 @@ impl Battle {
 
     fn draw(&self, ui: &mut Ironwood) {
         ui.set_realms(self.expanded);
+        ui.set_keep_tier(self.blue.realm.tier.into());
+        ui.set_foe_tier(self.red.realm.tier.into());
+        let can_hire = self.expedition && self.training.open && self.near_caravan();
+        ui.set_can_hire(can_hire && self.hire_block().is_none());
+        ui.set_hire_note(if can_hire {
+            let label = if self.blue.hire_cd > 0 {
+                format!("补货 {}s", self.blue.hire_cd.div_ceil(20))
+            } else {
+                self.hire_block().unwrap_or("95 金").into()
+            };
+            format!(
+                "雇佣{}    ·    {label}",
+                self.blue.realm.house.mercenary().name()
+            )
+        } else {
+            String::new()
+        });
         if let Some(a) = self.latest_alert() {
             let name = a.kind.name().split(" · ").last().unwrap_or(a.kind.name());
             ui.set_alarm(format!(
@@ -556,10 +584,18 @@ impl Battle {
                                 wilds::Relic::Bell => self.profile().item_cd[1],
                                 _ => 0,
                             };
+                            let pair = self.expedition
+                                && self.profile().count(wilds::Relic::Veil) > 0
+                                && self.profile().count(wilds::Relic::Bell) > 0;
                             if cd > 0 {
                                 format!("{}  ·  冷却 {} 秒", v.relic.name(), cd.div_ceil(20))
                             } else {
-                                format!("{}  ·  {}", v.relic.name(), v.relic.effect())
+                                let effect = match v.relic {
+                                    wilds::Relic::Veil if pair => "共鸣 · 护盾 95",
+                                    wilds::Relic::Bell if pair => "共鸣 · 群疗 50 并净化",
+                                    r => r.effect(),
+                                };
+                                format!("{}  ·  {}", v.relic.name(), effect)
                             }
                         },
                     ),
@@ -599,10 +635,10 @@ impl Battle {
                             "平地"
                         },
                         ((if self.active == 2 { 10. } else { 8.8 })
-                            + self.profile().sight() as f64)
+                            + self.sight_bonus(skirmish::Side::West, self.active) as f64)
                             * (1. - 0.27 * self.night())
                             + height * 0.8,
-                        self.profile().armor()
+                        self.hero_armor(skirmish::Side::West, self.active)
                     )
                 }),
         );
@@ -711,6 +747,7 @@ impl Battle {
                         commands::Action::Skill(i) if i != 2 => {
                             self.profile().cooldowns[i.min(2)].div_ceil(20)
                         }
+                        commands::Action::Summon => self.profile().summon_cd.div_ceil(20),
                         commands::Action::Tactic if focus != Some(Kind::Mender) => tactic_wait,
                         _ => 0,
                     };
@@ -877,10 +914,19 @@ impl Battle {
                     note,
                 )
             }
+            Some(Kind::Kite) => (
+                "无视河道与树木".into(),
+                "可攻击空中单位".into(),
+                "Q   阵营战技".into(),
+            ),
             Some(Kind::Hall) => (
                 "Y   科技研究".into(),
                 "L   招募霜语者".into(),
-                "J   训练破阵者".into(),
+                if self.expedition {
+                    format!("T   {}", self.blue.realm.house.wing().0)
+                } else {
+                    "J   训练破阵者".into()
+                },
             ),
             Some(Kind::Altar) => (
                 "R   巡林使".into(),
@@ -980,6 +1026,7 @@ impl Battle {
         ui.set_rally_y(rally.1);
         ui.set_portrait(primary.map_or(-1, |u| u.kind as i64));
         ui.set_selection(match primary {
+            Some(u) if selected.len() == 1 && u.kind.air() => self.blue.realm.house.wing().0.into(),
             Some(u) if selected.len() == 1 => u.kind.name().into(),
             Some(u) => format!(
                 "{}  × {}",
@@ -1021,6 +1068,16 @@ impl Battle {
             None => "拖动鼠标框选部队".into(),
         });
         let (status, progress) = match primary {
+            Some(u) if u.expires.is_some() => (
+                format!(
+                    "召唤剩余 {} 秒",
+                    u.expires
+                        .unwrap_or(0)
+                        .saturating_sub(self.tick)
+                        .div_ceil(20)
+                ),
+                0.,
+            ),
             Some(u) if u.remaining > 0 => (
                 format!("建造中  {}%", 100 - u.remaining),
                 1. - u.remaining as f64 / 100.,
@@ -1147,9 +1204,22 @@ impl Battle {
                 let z = bolt.from.1 + (bolt.to.1 - bolt.from.1) * t;
                 self.blue.vision.sees(Pos(x, z)).then_some(Effect {
                     x,
-                    altitude: self.surface.height(bolt.from) * (1. - t)
-                        + self.surface.height(bolt.to) * t,
-                    z: z - 0.64 - 1.4 * t * (1. - t),
+                    altitude: (self.surface.height(bolt.from)
+                        + if bolt.from_air {
+                            expedition::FLIGHT
+                        } else {
+                            0.94
+                        })
+                        * (1. - t)
+                        + (self.surface.height(bolt.to)
+                            + if bolt.to_air {
+                                expedition::FLIGHT
+                            } else {
+                                0.72
+                            })
+                            * t
+                        + 2.2 * t * (1. - t),
+                    z,
                     radius: 0.11,
                     phase: 0.,
                     kind: i64::from(bolt.enemy),
@@ -1246,6 +1316,7 @@ impl Battle {
                             | Kind::EastAltar
                             | Kind::Huntress
                             | Kind::Bowman
+                            | Kind::EastKite
                             | Kind::Reaver
                     ) {
                         k.base() as i64
@@ -1254,7 +1325,12 @@ impl Battle {
                     },
                     x: pos.x,
                     z: pos.z,
-                    altitude: pos.y,
+                    altitude: pos.y
+                        + if k.air() {
+                            expedition::FLIGHT + (self.tick as f64 * 0.24 + pos.x).sin() * 0.11
+                        } else {
+                            0.
+                        },
                     size: k.size()
                         * scale
                         * if k == Kind::Wood {
@@ -1292,6 +1368,43 @@ impl Battle {
                 })
             })
             .collect();
+        ui.set_flight(
+            figures
+                .iter()
+                .filter(|f| f.kind == Kind::Kite as i64)
+                .cloned()
+                .collect(),
+        );
+        ui.set_forts(
+            figures
+                .iter()
+                .filter(|f| f.kind == Kind::Keep as i64 || f.kind == Kind::Citadel as i64)
+                .cloned()
+                .collect(),
+        );
+        let mut sparks = Vec::new();
+        for hit in self
+            .numbers
+            .iter()
+            .filter(|n| n.amount < 0 && n.age < 9 && self.blue.vision.sees(n.pos))
+            .take(16)
+        {
+            let t = f64::from(hit.age) / 9.;
+            for i in 0..7 {
+                let angle = hit.pos.1 + f64::from(i) * 2.4;
+                let radius = 0.06 + t * (0.34 + 0.14 * f64::from(i % 3));
+                sparks.push(Effect {
+                    x: hit.pos.0 + angle.cos() * radius,
+                    z: hit.pos.1 + angle.sin() * radius,
+                    altitude: self.surface.height(hit.pos) + 0.63 + t * (1.35 + angle.cos() * 0.55)
+                        - 1.65 * t * t,
+                    radius: if i % 2 == 0 { 3.2 } else { 2.2 },
+                    phase: t,
+                    kind: i64::from(i % 2),
+                });
+            }
+        }
+        ui.set_sparks(sparks);
         ui.set_altars(
             figures
                 .iter()
@@ -1674,6 +1787,75 @@ pub fn duel_play(
             Err(e) => {
                 ui.set_playing(false);
                 ui.set_hint(format!("联机已停止 · {e}"));
+            }
+        }
+    }));
+    ui.set_playing(true);
+    Ok((ui, scope))
+}
+
+pub use room::{Rules as RoomRules, Station};
+
+/// Play with a second commander per army or follow any connected commander.
+pub fn room_play(
+    uhd: bool,
+    addr: std::net::SocketAddr,
+    seat: Station,
+    rules: Option<RoomRules>,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let mut session = room::Room::open(addr, seat, rules)?;
+    let mut ui = Ironwood::new();
+    let mut scope = SceneScope::new();
+    ui.set_uhd(uhd);
+    let mut landscape = Landscape::default();
+    session.view(|b| {
+        landscape.update(b, &mut ui);
+        b.draw(&mut ui);
+    });
+    ui.set_seat(session.label());
+    let state = Rc::new(RefCell::new((session, landscape)));
+    let input = state.clone();
+    scope.keep(
+        ui.issue()
+            .connect_component(ui.as_weak(), move |ui, (code, x, y, tx, ty)| {
+                let mut pair = input.borrow_mut();
+                let (session, landscape) = &mut *pair;
+                if seat == Station::Watch {
+                    if code.eq_ignore_ascii_case("f6") {
+                        session.cycle();
+                        *landscape = Landscape::default();
+                        session.view(|b| {
+                            landscape.update(b, ui);
+                            b.draw(ui);
+                        });
+                        ui.set_seat(session.label());
+                    }
+                } else if let Some(e) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty))
+                    && !session.input(e)
+                {
+                    ui.set_hint("该指令不适用于房间，或输入队列已满".into());
+                }
+            }),
+    );
+    scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
+        let mut state = state.borrow_mut();
+        let (session, landscape) = &mut *state;
+        match session.poll() {
+            Ok(changed) => {
+                if changed {
+                    session.view(|b| {
+                        landscape.update(b, ui);
+                        b.draw(ui);
+                    });
+                }
+                ui.set_seat(session.label());
+                if let Some(note) = session.notice() {
+                    ui.set_hint(note.into());
+                }
+            }
+            Err(e) => {
+                ui.set_playing(false);
+                ui.set_hint(format!("房间已停止 · {e}"));
             }
         }
     }));

@@ -116,24 +116,24 @@ Declares a `ButtonContent` under `Button` to replace the default text and icon w
 
 `Switch` and `SwitchDelegate` can each declare one `SwitchThumb`. The width of the slider is high enough to write growth or a percentage relative to the orbit. It is set by controls, followed by drag previews in real time, and automatically handles RTL. It matches the default track or equivalent `ToggleIndicator`. A widget in a virtual list can read the values of the current row to set the style. Run `bazel run //examples/controls -- --rtl-feedback` try to drag the Sync switch.
 
-`SpinBox` and `DoubleSpinBox` can be declared separately `SpinUpIndicator`, `SpinDownIndicator`. The two components are stand-alone and the omitted side uses the default arrow. The controls allocate equal height areas in the same row to top-down buttons, with sub-declared dimensions participating in the preferred size of the control, with a maximum width of half when space is insufficient. Text editing, direction keys, mouse and assistive techniques are still handled by parent controls. Step button bar at the end of the layout, move to the left when the RTL is moved, and the text editing area is changed. Run `bazel run //examples/slots -- --spin-indicators` to switch direction and experience integer and decimal steps.
+`SpinBox` and `DoubleSpinBox` support custom `SpinUpIndicator` and `SpinDownIndicator` children. Set either indicator independently. An omitted indicator retains the default arrow. Both use the same control geometry for drawing and hit testing.
 
-`RangeSlider` Declarations of Independence `RangeLowerHandle` and `RangeUpperHandle` omitted side uses the default handle. The control determines the common orbital range according to the size of the two components. The drawing, strike and barrier-free borders are used at the same location, and `live: false;` components are followed by drag previews. Two endpoints keep separate keyboard focus and accessibility values. Run `bazel run //examples/slots -- --range-handles` to experience horizontal floors and vertical caps customization.
+`RangeSlider` accepts `RangeLowerHandle` and `RangeUpperHandle` independently. An omitted handle uses its default appearance. The control sizes the shared track using both handles. Drawing, hit testing and accessibility use the same handle bounds. With `live: false;` the handles follow the pointer while the committed values update on release.
 
 When iOS increases the system font, the button measures the required space by text. When the visible limit height, the built-in labels tighten the upper and lower margins and adjust the fonts to the available space. The whole line that you can accommodate is drawn in full, and the contents that you can't leave are indicated with an ellipsis. Keeps the full button name for the barrier-free tree. Replaces `ButtonContent` with your own layout.
 
-`TabButton` can also be used `ButtonContent`, including through labels created by `for`. The label will measure its length in a row or vertical row with replacement content, with preference for a visible `width` or `height`. Retain `text` or `accessible-name` for assistive technology. The selected state, keyboard navigation and scrolling are still handled by `TabBar`. Run `bazel run //examples/slots -- --tab-content` to see the reuse of the same visual component between buttons and labels.
+`TabButton` supports `ButtonContent`, including labels created in a `for` loop. The tab bar measures the custom content along the layout axis and respects explicit dimensions.
 
-`bazel run //examples/slots:slots` Displays the settings panel with content slots, buttons with count and custom volume handles. Use Tab to switch focus, Space to activate the button, and the key to adjust the volume.
+Run `bazel run //examples/slots:slots` to try content slots, buttons with counts and custom volume handles. Press Tab to move focus, Space to activate a button and the arrow keys to adjust a value.
 
 <a name="文字和输入"></a>
 
 ## Text and input
 
 `StyledText` Accepts `styled-text` values and repeats the layout properties of the label. ``@markdown("**粗体**、*斜体*和 ` xrackc `")`` Generates style ranges that match text and text during compilation. Supports paragraph, title, bold, italics, strikeout, code and links. Pictures and HTML generate diagnostics. Rust can use `StyledText::from_markdown` to resolve dynamic content and `StyledText::from_parts` to provide text with style slots and links.
-Markdown Link with `[文案](目标)` declaration, by default, shows underlined and can be configured `link-color`. Both the mouse and Tab/ Enter can trigger `link-activated(target)` and apply a string to decide how to handle it. The layout cut and the ancestral cut will simultaneously limit the range and focus of the link. Runs `bazel run //examples/layout:layout -- --styled-text` experience line breaks and breaks.
+Use `[label](target)` in Markdown to create a link. Set `link-color` to style it. A click or keyboard activation with Enter emits `link-activated(target)`. The application decides how to handle that target.
 
-Anonymity `StyledText` in the normal `for` template is also supported `link-activated(target)`. The callback allows you to read the records of the trigger link. The link in the old scene does not trigger a return call when the record has been removed or the link has been updated.
+An anonymous `StyledText` inside a `for` template also supports `link-activated(target)`. The handler can read the row record. A stale activation is discarded if the row has disappeared or its link has changed.
 
 After setting `selectable: true;`, `StyledText` you can drag, double-click, select and copy pure text. The selection is positioned in a typed font, and styles and links remain valid. Short click Link Trigger `link-activated` and drag from the link to select text. The selection can be read `selected-text` and the focusded selections can be operated `select-all()`, `select-word()`, `set-selection-offsets(anchor, focus)`, `clear-selection()` and `copy()`. The selection of the text contains the cut-off part of the original text. Run `bazel run //examples/layout:layout -- --selectable-styled-text` experience.
 
@@ -649,11 +649,11 @@ Template `option-data` to retain the model line type. String models can show it 
 
 Declares in `ComboBox` one `ComboPopup` to bind `width`, `max-height`, `row-height`, `padding`, `background`, `border-color`, `border-width` and `border-radius`. `max-height` contains the inner margin, which is extended upward or downward according to the remaining space of the window. The percentage `width` relative to the width of the control, and the percentage `max-height` relative to the height of the window. The default line height is 28px, with the default display of up to eight lines, and the default width capture control width is the larger of 96px. After setting `scroll-indicator: true`, the scroll position is shown at the end of the logic when the content spills, and the wheel and keyboard are still used for browsing options. Run `bazel run //examples/selection -- --popup-style` experience.
 
-The iOS and iPados `ComboBox` lower-line items and `SearchField` recommendations adjust font numbers and row heights to the text size of the system. `row-height` is the benchmark under the general font, with the width and maximum height of the visible shell layer still bound to the layout. Bomb layers avoid the system safety zone, dock keyboards and floating keyboards. When the keyboard is moved, the shell layer that remains open will revert to position. Too many options can slide in the shell layer or turn pages with Voiceover. Click the drop-down option to update the selection value, click on the search proposal to fill the input box, and then submit it with a search button or keyboard search key.
+On iOS and iPadOS, rows in the `ComboBox` popup and suggestions in `SearchField` scale with the system text size. The popup adjusts its row height to keep larger text readable.
 
-The iOS VoiceOverer can initiate page flips from the visible options, and UIKit will receive the range and total number of options that are visible. `ComboBox` If the entire page is disabled, the page can be browsed and continue to be turned over. The selected value will only be changed if available options are activated. [iOS Page Turners Example](../examples/ios/README.md)
+VoiceOver can page through visible choices. The UIKit host exposes the current selection and updates accessibility focus when the visible page changes.
 
-Revertable to call `choice.open-popup()` or `choice.close-popup()`. When a window handles a request, you check the visibility, enabler status and current mode range of the control. Read-only `popup-open` and `highlighted-index` that can be bound after opening. The lower mark starts with 0 and is `-1` when the shell layer is closed or without highlight. Highlights follow keyboard, mouse, or scroll update to submit the selection when you confirm the option. Run `bazel run //examples/selection -- --popup-control` to see examples.
+Use `choice.open-popup()` or `choice.close-popup()` to request a change. The window checks visibility, enabled state and the active modal scope. Read `popup-open` and `highlighted-index` to observe the result. The highlighted index is zero-based and is `-1` when no entry is highlighted.
 
 `editable: true;` Leave `ComboBox` text area to support input, IME, clipboard and undo. Drafts can be `edit-text <-> root.draft;` bound in two directions and triggered when modified `edited(string)`. Click the arrow or press F4 to open the list, which gives priority to items that accurately match the draft or have the same prefix. Turns off the list and then press Enter to submit the draft and trigger it `accepted(string)`. Update options when matching accurately, customize text as `current-index: -1` to represent or write `current-value`. Run `bazel run //examples/selection:selection -- --editable-combo` experience.
 
@@ -7157,7 +7157,7 @@ Open **Map editor…** in Grid Defense, click the grid to place or remove the wa
 
 #### Seed maze GameMaze
 
-Import `GameMaze`, `MazeOptions`, `MazeResult` and `MazeIssue` from `xrack/ui/tile_level.xr`. Call `generate(options: MazeOptions) -> MazeResult` Generation Standard `TileLevel`, which can be passed to `TileWorld3D.apply` or add a level tag to pass `TileStage3D.apply`. Ties the same `cells` level to `TileMap2D` to display both maps, 3D walls and collisions.
+Import `GameMaze`, `MazeOptions`, `MazeResult` and `MazeIssue` from `xrack/ui/tile_level.xr`. Call `generate(options: MazeOptions) -> MazeResult` and check the issue before using the generated `TileLevel`, route or dead ends.
 
 ```xr
 generator := GameMaze {}

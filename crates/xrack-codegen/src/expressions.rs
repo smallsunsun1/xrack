@@ -526,7 +526,7 @@ impl<'a> Generator<'a> {
             OperationKind::EnumMatch => self.emit_enum_match(op, context)?,
             OperationKind::MatchEnum => self.emit_match_enum(op, context)?,
             OperationKind::Select => {
-                let (condition, yes, no) = (arg(0)?, arg(1)?, arg(2)?);
+                let (condition, yes, no) = (crate::condition_tokens(arg(0)?), arg(1)?, arg(2)?);
                 quote!((if #condition { #yes } else { #no }))
             }
             _ => return Err(format!("unsupported expression {}", op.name())),

@@ -39,7 +39,6 @@ pub fn dashboard() -> App {
     let health = GameHealth::builder().hit_protection(0.).build();
     let rng = GameRandom::builder().stream(17).build();
     let history = State::new(vec![100_i64]);
-    let chart_history = history.clone();
     let chart = LineChart::builder()
         .chart_width(px(534))
         .chart_height(px(234))
@@ -52,7 +51,7 @@ pub fn dashboard() -> App {
         .show_legend(false)
         .line_width(px(3))
         .marker_size(px(9))
-        .bind_series(move || chart_history.read(|samples| vec![series(samples)]))
+        .series(history.map(|samples| vec![series(samples)]))
         .build();
     // Keep the AOT layout and its headings mounted while the two slots update.
     let trend = view(move || chart.view().id("trend").x(px(14)).y(px(94)));

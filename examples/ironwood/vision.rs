@@ -215,6 +215,7 @@ impl Vision {
                 (
                     b.pos,
                     match b.kind.base() {
+                        Kind::Kite => 9.6,
                         Kind::Keep => 10.4,
                         Kind::Tower | Kind::Altar => 8.8,
                         Kind::Champion => 8.8 + extra_sight[0] as f64,
@@ -223,7 +224,10 @@ impl Vision {
                         Kind::Worker => 5.,
                         _ => 6.,
                     },
-                    matches!(b.kind.base(), Kind::Tower | Kind::Keep | Kind::Altar),
+                    matches!(
+                        b.kind.base(),
+                        Kind::Tower | Kind::Keep | Kind::Altar | Kind::Kite
+                    ),
                 )
             });
         let beacons = sites

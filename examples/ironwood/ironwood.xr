@@ -109,11 +109,11 @@ component Emblem inherits Image {
     in property <int> kind;
     private property <int> column <- root.kind == 0 || root.kind == 7 || root.kind == 33 ? 1
         : root.kind == 1 || root.kind == 27 || root.kind == 8 ? 2 : root.kind == 2 || root.kind == 29 || root.kind == 31 || root.kind == 25 || root.kind == 18 || root.kind == 13 ? 3 : 0;
-    source: @image-url("assets/portraits.png");
+    source <- root.kind == 35 ? @image-url("assets/tactics.svg") : @image-url("assets/portraits.png");
     image-fit: fill;
-    source-clip-x <- root.column * 443 + 5;
+    source-clip-x <- root.kind == 35 ? 1024 : root.column * 443 + 5;
     source-clip-y <- root.kind == 5 || root.kind == 7 || root.kind == 8 || root.kind == 27 || root.kind == 13 ? 448 : 5;
-    source-clip-width: 432; source-clip-height: 432;
+    source-clip-width <- root.kind == 35 ? 128 : 432; source-clip-height <- root.kind == 35 ? 128 : 432;
 }
 
 component UnitPortrait inherits Rectangle {
@@ -274,6 +274,14 @@ export component Ironwood inherits Window {
     width: 1280px; height: 720px; background: #101918;
     in property <[Figure]> figures;
     in property <[Figure]> altars;
+    in property <[Figure]> flight;
+    in property <meshasset3d> wing-mesh;
+    in property <string> hire-note: "";
+    in property <bool> can-hire;
+    in property <int> keep-tier: 1;
+    in property <int> foe-tier: 1;
+    in property <[Figure]> forts;
+    in property <[Effect]> sparks;
     in property <[Figure]> scenery;
     in property <string> selection: "守望者";
     in property <string> detail: "";
@@ -617,7 +625,31 @@ export component Ironwood inherits Window {
                     scale <- Vector3D.new(f.size * 0.84,f.size * 0.69,f.size * 0.84);
                     color <- f.enemy ? #d06a50 : #74a4d0;
                 }
+                for f in root.forts : Model3D {
+                    visible <- (f.enemy ? root.foe-tier : root.keep-tier) >= 2;
+                    mesh <- f.enemy ? @mesh-url("assets/building_tower_A_red.glb") : @mesh-url("assets/building_tower_A_blue.glb");
+                    position <- Point3D.new(f.x - 0.88, f.altitude + 0.09, f.z + 0.72);
+                    scale: Vector3D.new(0.7,0.85,0.7);
+                }
+                for f in root.forts : Model3D {
+                    visible <- (f.enemy ? root.foe-tier : root.keep-tier) >= 3;
+                    mesh <- f.enemy ? @mesh-url("assets/building_tower_A_red.glb") : @mesh-url("assets/building_tower_A_blue.glb");
+                    position <- Point3D.new(f.x + 0.88, f.altitude + 0.09, f.z + 0.72);
+                    scale: Vector3D.new(0.7,0.85,0.7);
+                }
+                for f in root.flight : Model3D {
+                    mesh-asset <- root.wing-mesh;
+                    position <- Point3D.new(f.x,f.altitude,f.z);
+                    scale <- Vector3D.new(f.size,f.size,f.size);
+                    orientation <- Quaternion3D.from-euler(Vector3D.new(Math.sin(root.world-time * 3.2 + f.x) * 6,f.yaw,Math.cos(root.world-time * 4.8 + f.z) * 11));
+                    color <- f.flash ? #ffb597 : f.enemy ? #ff7952 : f.inspired ? #fff398 : #9fdffd;
+                }
+                for f in root.flight : Light3D {
+                    kind: "point"; range: 2.8; intensity: 1.35; color <- f.enemy ? #ff6839 : #6deaff;
+                    position <- Point3D.new(f.x,f.altitude - 0.49,f.z);
+                }
                 for f in root.figures : Model3D {
+                    visible <- f.kind != 35;
                     mesh <- f.kind == 27 ? @mesh-url("assets/beacon.glb")
                         : f.kind == 29 || f.kind == 31 ? @mesh-url("assets/Mage.glb")
                         : f.kind == 33 ? @mesh-url("assets/Knight.glb")
@@ -705,6 +737,13 @@ export component Ironwood inherits Window {
                 background: @linear-gradient(180deg,#81e6ff00,#bafaffbb,#ffffffee);
                 opacity <- 1 - fx.phase;
                 Rectangle { x: -8px; y: 0px; width: 25px; height: 100%; background: @linear-gradient(180deg,#92eaff00,#65caff66); }
+            }
+            for spark in root.sparks : Rectangle {
+                x <- 639px + (spark.x - root.pan-x) * 45px * root.zoom;
+                y <- 358px + ((spark.z - root.pan-z) * root.ground-px - spark.altitude * root.height-px) * root.zoom * 1px;
+                width <- spark.radius * 1px; height <- spark.radius * 1px;
+                border-radius: 4px; background <- spark.kind == 1 ? #ffd17b : #ff7641;
+                opacity <- 1 - spark.phase * spark.phase;
             }
             for n in root.marks : Text {
                 x <- 623px + (n.x - root.pan-x) * root.zoom * 45px;
@@ -925,7 +964,7 @@ export component Ironwood inherits Window {
                 border-width: 2px; border-color: #b19765; background: #101013fb; border-radius: 4px;
                 council-back := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary]; }
                 Text { x: 14px; y: 16px; font-size: 15px; font-weight: 680; color: #ffda86; text: "军需商店"; }
-                Text { x: 107px; y: 18px; font-size: 12px; text <- root.market ? "已在交易范围   ·   赤金结算" : "靠近主堡或已占领的矿场前哨";
+                Text { x: 107px; y: 18px; font-size: 12px; text <- root.market ? "已在交易范围   ·   赤金结算" : "主堡或己方前哨、商队";
                     color <- root.market ? #91dac7 : #cca981; }
                 buy-red := CouncilKey { x: 14px; y: 44px; label: "赤露    25"; ready <- root.market && root.gold >= 25;
                     invoke => { root.action("buy-red"); } }
@@ -947,7 +986,9 @@ export component Ironwood inherits Window {
                     invoke => {root.action("buy-veil");} }
                 buy-bell := CouncilKey { visible <- root.realms; x: 156px; y: 184px; label: "清泉铃    105"; ready <- root.market && root.gold>=105;
                     invoke => {root.action("buy-bell");} }
-                Text { x: 14px; y <- root.realms ? 227px : root.modern ? 194px : 158px; text <- root.selling ? "左键点击背包物品出售，Esc 退出" : "合成配方    月牙坠 + 鹰眼石 + 30 赤金";
+                hire := CouncilKey { visible <- root.hire-note != ""; x: 14px; y: 222px; width: 278px;
+                    label <- root.hire-note; ready <- root.can-hire; invoke => {root.action("hire");} }
+                Text { visible <- root.hire-note == ""; x: 14px; y <- root.realms ? 227px : root.modern ? 194px : 158px; text <- root.selling ? "左键点击背包物品出售，Esc 退出" : "合成配方    月牙坠 + 鹰眼石 + 30 赤金";
                     color: #d4c5a1; font-size: 13px; }
             }
             Rectangle { x: 38px; y: 509px; width: 188px; height: 27px;

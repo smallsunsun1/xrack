@@ -200,10 +200,7 @@ fn split_panes_compose_typed_children_and_update_visibility() {
 #[test]
 fn constructors_share_typed_records_and_bind_to_native_state() {
     let width = State::new(px(520));
-    let viewport = width.clone();
-    let detail = AdaptiveListDetail::builder()
-        .bind_viewport_width(move || viewport.get())
-        .build();
+    let detail = AdaptiveListDetail::builder().viewport_width(&width).build();
     assert!(!detail.get_expanded());
     width.set(px(900));
     assert!(detail.get_expanded());
@@ -217,7 +214,25 @@ fn constructors_share_typed_records_and_bind_to_native_state() {
     orbit.set_distance(2.);
     assert_eq!(distance.get(), 2.);
 
-    let mut queue = GameTickScheduler::builder().capacity(4).build();
+    // A later read-only assignment also replaces a previously linked writer.
+    let source = State::new(3.);
+    let mut read_only = OrbitCameraController::builder()
+        .link_distance(&distance)
+        .distance(source.map(|distance| distance * 2.))
+        .build();
+    assert_eq!(read_only.get_distance(), 6.);
+    source.set(4.);
+    assert_eq!(read_only.get_distance(), 8.);
+    read_only.set_distance(12.);
+    assert_eq!(distance.get(), 2.);
+    assert_eq!(source.get(), 4.);
+
+    let model = State::new((4_i64, false));
+    let capacity = model.select(|v| v.0);
+    let mut queue = GameTickScheduler::builder().capacity(&capacity).build();
+    assert_eq!(queue.get_capacity(), 4);
+    model.update(|v| v.0 = 8);
+    assert_eq!(queue.get_capacity(), 8);
     let mut replay = GameCommandReplay::new();
     let cmd = GameCommand {
         name: "mark".into(),

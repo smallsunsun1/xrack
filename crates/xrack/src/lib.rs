@@ -100,6 +100,11 @@ macro_rules! include_modules {
         use $crate::runtime as __xrack_runtime;
         include!(concat!(env!("OUT_DIR"), "/xrack_ui.rs"));
     };
+    ($group:literal) => {
+        #[doc(hidden)]
+        use $crate::runtime as __xrack_runtime;
+        include!(concat!(env!("OUT_DIR"), "/xrack_group_", $group, ".rs"));
+    };
 }
 
 /// Include the SDK module selected by xrack_build::widgets in build.rs.

@@ -10,6 +10,7 @@ mod commands;
 mod director;
 mod doctrine;
 mod duel;
+mod expedition;
 mod frontier;
 mod heroes;
 mod link;
@@ -17,6 +18,7 @@ mod maps;
 mod orders;
 mod quartermaster;
 mod realm;
+mod room;
 mod routing;
 mod skirmish;
 mod tactics;
@@ -30,6 +32,16 @@ use std::{io, path::PathBuf};
 
 #[derive(Parser)]
 struct Options {
+    /// Host a shared-army room, e.g. 127.0.0.1:43172. You lead the west.
+    #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","opening","export_map"])]
+    room_host: Option<std::net::SocketAddr>,
+    /// Join a trusted LAN room as east commander, either assistant, or observer.
+    #[arg(long, conflicts_with_all=["duel_host","join","bot","map_file","map","seed","house","opponent","record","replay","opening","export_map"])]
+    room_join: Option<std::net::SocketAddr>,
+    /// Choose east, west-support, east-support or watch.
+    #[arg(long, value_enum, requires = "room_join")]
+    seat: Option<room::Station>,
+
     /// Host a two-player lockstep game, e.g. 127.0.0.1:43171.
     #[arg(long,conflicts_with_all=["join","bot","record","replay","opening","export_map"])]
     duel_host: Option<std::net::SocketAddr>,
@@ -58,7 +70,7 @@ struct Options {
     /// Write a new playable recording of the selected opening.
     #[arg(long, requires = "opening")]
     record: Option<PathBuf>,
-    /// Rebuild an IW07-IW12 match, then optionally advance more ticks.
+    /// Rebuild an IW07-IW13 match, then optionally advance more ticks.
     #[arg(long, conflicts_with = "seed")]
     replay: Option<PathBuf>,
     /// Use this match seed instead of the default seed 1.
@@ -93,6 +105,58 @@ fn main() -> io::Result<()> {
     let ticks = options
         .ticks
         .unwrap_or(if options.replay.is_some() { 0 } else { 1200 });
+    if let Some(addr) = options.room_host.or(options.room_join) {
+        use room::Station;
+        let host = options.room_host.is_some();
+        let station = if host {
+            Station::West
+        } else {
+            options.seat.unwrap_or(Station::East)
+        };
+        let mut client = room::Room::open(
+            addr,
+            station,
+            host.then(|| room::Rules {
+                seed: options.seed.unwrap_or(1),
+                arena,
+                houses: [
+                    options.house.unwrap_or_default(),
+                    options.opponent.unwrap_or_default(),
+                ],
+            }),
+        )?;
+        eprintln!("Room ready · {}", client.label());
+        let mut started = false;
+        loop {
+            client.poll()?;
+            let (tick, over) = client.view(|g| (g.tick, !g.result.is_empty()));
+            if tick >= ticks || over {
+                println!(
+                    "seat={station:?} tick={tick} digest={:016x}",
+                    client.digest()
+                );
+                if host {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                }
+                return Ok(());
+            }
+            if !started && tick > 0 && station != Station::Watch {
+                for key in if matches!(station, Station::WestSupport | Station::EastSupport) {
+                    ["f1", "t"]
+                } else {
+                    ["home", "w"]
+                } {
+                    if let Some(event) =
+                        link::Event::input(key, Default::default(), Default::default())
+                    {
+                        client.input(event);
+                    }
+                }
+                started = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    }
     if let Some(addr) = options.duel_host.or(options.join) {
         let house = options.house.unwrap_or_default();
         let (mut game, mut socket) = if options.join.is_some() {

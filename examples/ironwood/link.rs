@@ -134,6 +134,7 @@ const COMMANDS: &[&str] = &[
     "add7",
     "add8",
     "add9",
+    "hire",
 ];
 const HELLO: &[u8; 4] = b"IW07";
 
@@ -260,20 +261,22 @@ fn header(w: &mut impl Write, seed: u64, scenario: Option<&Scenario>) -> io::Res
 
 const RULES: &[u8; 4] = b"IW10";
 const REALMS: &[u8; 4] = b"IW11";
+const EXPEDITION: &[u8; 4] = b"IW13";
 const FIELD_ORDERS: &[u8; 4] = b"IW12";
 pub(crate) fn match_header(
     w: &mut impl Write,
     seed: u64,
     scenario: Option<&Scenario>,
 ) -> io::Result<()> {
-    w.write_all(FIELD_ORDERS)?;
+    w.write_all(EXPEDITION)?;
     header(w, seed, scenario)
 }
 
 pub(crate) fn read_header(r: &mut impl Read) -> io::Result<Battle> {
     let mut hello = [0u8; 4];
     r.read_exact(&mut hello)?;
-    let field_orders = &hello == FIELD_ORDERS;
+    let expedition = &hello == EXPEDITION;
+    let field_orders = expedition || &hello == FIELD_ORDERS;
     let expanded = field_orders || &hello == REALMS;
     let classic = &hello != RULES && !expanded;
     if !classic {
@@ -282,6 +285,7 @@ pub(crate) fn read_header(r: &mut impl Read) -> io::Result<Battle> {
     read_layout(r, hello).map(|mut game| {
         game.expanded = expanded;
         game.field_orders = field_orders;
+        game.expedition = expedition;
         game.legacy(classic)
     })
 }
@@ -549,7 +553,7 @@ mod tests {
         let count = events.len();
         let server = std::thread::spawn(move || -> io::Result<()> {
             let (mut stream, _) = listener.accept()?;
-            stream.write_all(FIELD_ORDERS)?;
+            stream.write_all(EXPEDITION)?;
             stream.write_all(HELLO)?;
             stream.write_all(&seed.to_le_bytes())?;
             for event in events {

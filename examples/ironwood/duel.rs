@@ -16,13 +16,13 @@ use std::{
 };
 use xrack_ecs::Entity;
 const LIMIT: usize = 48;
-const MAGIC: &[u8; 4] = b"ID02";
+const MAGIC: &[u8; 4] = b"ID03";
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
 
 #[derive(Default)]
-struct Seat {
+pub(crate) struct Seat {
     pan: Pos,
     zoom: f64,
     picked: Vec<Entity>,
@@ -68,10 +68,19 @@ fn result(s: &'static str) -> &'static str {
     }
 }
 impl Seat {
-    // Input and HUD code address the controlled army as friendly. Swap its
-    // tags and private controls only at a command or draw boundary. Positions
-    // stay in absolute coordinates. Simulation always runs in west order.
-    fn exchange(&mut self, b: &mut Battle) {
+    pub(crate) fn assistant(game: &Battle, side: Side) -> Self {
+        Self {
+            pan: side.position(game.pan),
+            zoom: game.zoom,
+            picked: game
+                .units()
+                .filter_map(|(id, u)| (u.kind == side.unit(Kind::Champion)).then_some(id))
+                .collect(),
+            hint: "协同指挥 · 同盟共用资源与军队".into(),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn controls(&mut self, b: &mut Battle) {
         use std::mem::swap;
         macro_rules! fields{($($field:ident),*)=>{$(swap(&mut self.$field,&mut b.$field);)*}}
         fields!(
@@ -97,6 +106,14 @@ impl Seat {
             journal
         );
         swap(&mut self.next_camp, &mut b.wilds.next);
+    }
+
+    // Input and HUD code address the controlled army as friendly. Swap its
+    // tags and private controls only at a command or draw boundary. Positions
+    // stay in absolute coordinates. Simulation always runs in west order.
+    pub(crate) fn exchange(&mut self, b: &mut Battle) {
+        use std::mem::swap;
+        self.controls(b);
         b.local = flip(b.local);
         b.result = result(b.result);
         swap(&mut b.blue, &mut b.red);
@@ -135,7 +152,7 @@ impl Seat {
         }
         self.known = before;
     }
-    fn observe(&mut self, game: &Battle) {
+    pub(crate) fn observe(&mut self, game: &Battle) {
         let view = &game.red.vision;
         for (i, c) in game.wilds.camps.iter().enumerate() {
             if view.sees(c.pos) {
@@ -154,6 +171,10 @@ impl Seat {
                 self.known.insert(d.id);
             }
         }
+        self.prune(game, Side::East);
+    }
+    pub(crate) fn prune(&mut self, game: &Battle, side: Side) {
+        let view = &game.faction(side).vision;
         self.picked.retain(|&id| game.world.contains(id));
         self.inspected = self
             .inspected
@@ -215,10 +236,10 @@ impl Frame {
 pub struct Duel {
     pub game: Battle,
     pub side: Side,
-    other: Seat,
+    pub(crate) other: Seat,
 }
 impl Duel {
-    fn new(mut game: Battle, side: Side) -> Self {
+    pub(crate) fn new(mut game: Battle, side: Side) -> Self {
         game.multiplayer = true;
         game.bot = Bot::Passive;
         let mut other = Seat {
@@ -263,6 +284,7 @@ impl Duel {
                 add(unit.hp as u64);
                 add(unit.remaining.into());
                 add(unit.cargo as u64);
+                add(unit.expires.unwrap_or(0).into());
                 add(unit.queue.len() as u64);
                 for (kind, delay) in &unit.queue {
                     add(*kind as u64);
@@ -313,6 +335,7 @@ impl Duel {
             add(state.gold as u64);
             add(state.stock as u64);
             add(state.realm.tier.into());
+            add(state.hire_cd.into());
             add(state.realm.building.into());
             add(state.realm.house as u64);
             add(state.realm.cleared.into());
@@ -332,6 +355,7 @@ impl Duel {
             }
             for h in &state.heroes {
                 add(h.mana.into());
+                add(h.summon_cd.into());
                 add(h.experience.into());
                 add(h.revival.into());
                 add(h.ultimate.into());
@@ -457,7 +481,7 @@ impl Socket {
             2 if initial.scenario.is_some() => Arena::Workshop,
             _ => return Err(invalid("invalid battlefield")),
         };
-        if !initial.field_orders || initial.scenario.is_some() != (arena == Arena::Workshop) {
+        if !initial.expedition || initial.scenario.is_some() != (arena == Arena::Workshop) {
             return Err(invalid("incompatible duel layout"));
         }
         let mut game =

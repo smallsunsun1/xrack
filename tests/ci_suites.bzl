@@ -279,6 +279,7 @@ def xrack_test_suites():
             "//examples/beacon-relay:game_physics_fields_test",
             "//examples/beacon-relay:game_platforming_test",
             "//examples/beacon-relay:shared_runtime_test",
+            "//examples/beacon-relay:planner_parity_test",
             "//examples/beacon-relay:game_presentation_test",
             "//examples/beacon-relay:game_recording_test",
             "//examples/beacon-relay:game_stages_test",

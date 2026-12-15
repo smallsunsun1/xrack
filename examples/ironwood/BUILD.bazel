@@ -119,6 +119,8 @@ _SIM_SOURCES = [
     "director.rs",
     "realm.rs",
     "duel.rs",
+    "expedition.rs",
+    "room.rs",
     "commands.rs",
     "doctrine.rs",
     "heroes.rs",

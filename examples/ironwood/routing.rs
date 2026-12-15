@@ -48,7 +48,48 @@ fn route(body: Body, goal: Pos, solid: &[&Body], ground: &Ground) -> VecDeque<Po
 
 // Reserve distinct, reachable-width slots around the click before assigning
 // them. Squared distances preserve the ordering of the front and back ranks.
-pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) -> Vec<Pos> {
+pub fn formation(
+    units: &[Body],
+    target: Pos,
+    bodies: &[Body],
+    ground: &Ground,
+    ranks: bool,
+) -> Vec<Pos> {
+    if units.iter().any(|u| u.kind.air()) {
+        let foot: Vec<_> = units.iter().copied().filter(|u| !u.kind.air()).collect();
+        let land = formation(&foot, target, bodies, ground, ranks);
+        if land.len() != foot.len() {
+            return vec![];
+        }
+        let mut ground_slots = land.into_iter();
+        let mut sky = Vec::new();
+        let mut result = Vec::new();
+        for u in units {
+            if u.kind.air() {
+                let Some(slot) = (0..=120)
+                    .map(|i| {
+                        let a = i as f64 * 2.39996;
+                        let radius = (i as f64).sqrt() * 0.94;
+                        Pos(target.0 + a.cos() * radius, target.1 + a.sin() * radius).clamp()
+                    })
+                    .find(|&v| {
+                        sky.iter().all(|p: &Pos| p.dist(v) > 0.96)
+                            && bodies
+                                .iter()
+                                .filter(|b| b.kind.air() && !units.iter().any(|s| s.id == b.id))
+                                .all(|b| b.pos.dist(v) >= b.radius + u.radius)
+                    })
+                else {
+                    return vec![];
+                };
+                sky.push(slot);
+                result.push(slot);
+            } else if let Some(slot) = ground_slots.next() {
+                result.push(slot);
+            }
+        }
+        return result;
+    }
     let n = units.len();
     if n < 2 {
         return units
@@ -65,7 +106,7 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) 
     let mut slots = Vec::with_capacity(n);
     let fixed: Vec<_> = bodies
         .iter()
-        .filter(|b| b.stationary && !units.iter().any(|u| u.id == b.id))
+        .filter(|b| !b.kind.air() && b.stationary && !units.iter().any(|u| u.id == b.id))
         .collect();
     // Never send the last rank back across a river bend to fill a
     // blocked cell. Prefer nearby openings on the destination bank.
@@ -87,7 +128,14 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) 
                 );
                 if ground.0.is_none()
                     && side.abs() >= BANK + radius
-                    && (p.0 - channel(p.1)) * side.signum() < BANK + radius
+                    && (p.0 - channel(p.1)) * side.signum()
+                        < BANK
+                            + radius
+                            + if ranks && side.abs() > BANK + 3. * radius {
+                                radius * 1.5
+                            } else {
+                                0.
+                            }
                 {
                     continue;
                 }
@@ -110,11 +158,25 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) 
     if slots.len() != n {
         return vec![];
     }
+    // Give melee units the leading edge on long marches. Assign only once
+    // per command so ranks do not oscillate when the centroid changes.
+    let mean = units.iter().fold(Pos::default(), |p, u| {
+        Pos(p.0 + u.pos.0 / n as f64, p.1 + u.pos.1 / n as f64)
+    });
+    let length = mean.dist(center);
     let costs = units
         .iter()
         .flat_map(|u| {
             slots.iter().map(move |p| FormationScalar {
-                value: u.pos.dist(*p).powi(2),
+                value: u.pos.dist(*p).powi(2)
+                    + if ranks && length > 4. && u.kind.reach() > 2. {
+                        let front = ((p.0 - center.0) * (center.0 - mean.0)
+                            + (p.1 - center.1) * (center.1 - mean.1))
+                            / length;
+                        4. * (front + pitch * n as f64)
+                    } else {
+                        0.
+                    },
             })
         })
         .collect();
@@ -130,6 +192,7 @@ pub fn formation(units: &[Body], target: Pos, bodies: &[Body], ground: &Ground) 
 #[derive(xrack_ecs::Component, Default)]
 pub(crate) struct Route {
     pub swept: bool,
+    pub steer: bool,
     goal: Option<Pos>,
     nodes: VecDeque<Pos>,
     stalled: u8,
@@ -148,7 +211,12 @@ impl Route {
         bodies: &[Body],
         ground: &Ground,
     ) -> Pos {
-        let dest = ground.landing(dest, body.radius);
+        let air = body.kind.air();
+        let dest = if air {
+            dest.clamp()
+        } else {
+            ground.landing(dest, body.radius)
+        };
         let distance = body.pos.dist(dest);
         let changed = self.goal.is_none_or(|p| p.dist(dest) > 0.7);
         if changed || distance + speed * 0.5 < self.best_distance {
@@ -171,12 +239,14 @@ impl Route {
             .iter()
             .filter(|b| {
                 b.id != body.id
+                    && !air
+                    && !b.kind.air()
                     && b.pos.dist(dest) > b.radius
                     && (b.stationary || (self.detour > 0 && b.pos.dist(body.pos) < 3.6))
             })
             .collect();
         let clear = |p: Pos| {
-            ground.cross(body.pos, p, body.radius)
+            (air || ground.cross(body.pos, p, body.radius))
                 && solid
                     .iter()
                     .all(|b| segment(body.pos, p, b.pos) >= body.radius + b.radius - 0.001)
@@ -199,29 +269,41 @@ impl Route {
         let target = self.nodes.front().copied().unwrap_or(dest);
         let angle = (target.1 - body.pos.1).atan2(target.0 - body.pos.0);
         let step = body.pos.dist(target).min(speed);
-        for offset in [0., 0.42, -0.42, 0.88, -0.88, 1.35, -1.35, 1.68, -1.68] {
-            let a = angle + offset;
-            let p = Pos(body.pos.0 + a.cos() * step, body.pos.1 + a.sin() * step).clamp();
-            if p != body.pos
-                && ground.cross(body.pos, p, body.radius)
-                && bodies.iter().all(|b| {
-                    b.id == body.id
-                        || if self.swept {
-                            let d = body.pos.dist(b.pos);
-                            let limit = body.radius + b.radius;
-                            let separation = segment(body.pos, p, b.pos);
-                            if d < limit {
-                                p.dist(b.pos) > d && separation + 1e-8 >= d
-                            } else {
-                                separation + 1e-8 >= limit
-                            }
-                        } else {
-                            p.dist(b.pos) >= body.radius + b.radius
-                                || p.dist(b.pos) > body.pos.dist(b.pos)
-                        }
-                })
+        // Slow down when a narrow passage is occupied. Prefer an opening
+        // on the right before backing up, without intersecting another disc.
+        let steps = if self.steer { 3 } else { 1 };
+        for rate in [1., 0.55, 0.25].into_iter().take(steps) {
+            let step = step * rate;
+            for offset in [
+                0., 0.42, -0.42, 0.88, -0.88, 1.35, -1.35, 1.68, -1.68, 2.25, -2.25,
+            ]
+            .into_iter()
+            .take(if self.steer && self.detour > 0 { 11 } else { 9 })
             {
-                return p;
+                let a = angle + offset;
+                let p = Pos(body.pos.0 + a.cos() * step, body.pos.1 + a.sin() * step).clamp();
+                if p != body.pos
+                    && (air || ground.cross(body.pos, p, body.radius))
+                    && bodies.iter().all(|b| {
+                        b.id == body.id
+                            || b.kind.air() != air
+                            || if self.swept {
+                                let d = body.pos.dist(b.pos);
+                                let limit = body.radius + b.radius;
+                                let separation = segment(body.pos, p, b.pos);
+                                if d < limit {
+                                    p.dist(b.pos) > d && separation + 1e-8 >= d
+                                } else {
+                                    separation + 1e-8 >= limit
+                                }
+                            } else {
+                                p.dist(b.pos) >= body.radius + b.radius
+                                    || p.dist(b.pos) > body.pos.dist(b.pos)
+                            }
+                    })
+                {
+                    return p;
+                }
             }
         }
         body.pos

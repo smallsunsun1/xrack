@@ -2,8 +2,22 @@ use super::*;
 use xrack_syntax::property::PropertyId as Prop;
 
 pub(super) fn rust_key(key: &str) -> String {
-    // Preserve the distinction between element IDs like left-side and left_side.
-    key.replace('_', "__").replace('-', "_h")
+    // Keep private keys injective and snake-case even for generated IDs.
+    // Escape the escape character as well as underscores and hyphens.
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        match byte {
+            b'z' => encoded.push_str("zz"),
+            b'-' => encoded.push_str("zh"),
+            b'_' => encoded.push_str("zu"),
+            b'a'..=b'y' | b'0'..=b'9' => encoded.push(char::from(byte)),
+            _ => {
+                let _ = write!(encoded, "z{byte:02x}");
+            }
+        }
+    }
+    encoded
 }
 
 pub(super) fn parameter_ident(name: &str) -> Ident {
@@ -407,13 +421,23 @@ pub(super) fn property_field(owner: &str, name: &str) -> Ident {
     )
 }
 
+// Keep ordinary property names recognizable. Internal loader properties
+// start with underscores, so reserve the escape prefix for them as well.
+pub(super) fn private_property_key(name: &str) -> String {
+    if name.starts_with('_') || name.starts_with('z') {
+        rust_key(name)
+    } else {
+        rust_name(name).to_string()
+    }
+}
+
 pub(super) fn property_method(action: &str, owner: &str, name: &str) -> Ident {
     format_ident!(
         "__xr_{}_{}_{}_{}",
         action,
         owner.len(),
         rust_key(owner),
-        rust_name(name)
+        private_property_key(name)
     )
 }
 

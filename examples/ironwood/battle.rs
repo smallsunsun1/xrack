@@ -71,11 +71,15 @@ pub(crate) enum Kind {
     Bowman,
     Rider,
     Reaver,
+    Kite,
+    EastKite,
 }
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
+            Kite => "天翼巡卫",
+            EastKite => "敌方巡卫",
             Altar => "星火祭坛",
             EastAltar => "东堡祭坛",
             Ranger => "星羽 · 巡林使",
@@ -132,6 +136,8 @@ impl Kind {
                     | Bowman
                     | Rider
                     | Reaver
+                    | Kite
+                    | EastKite
             )
             || self.neutral()
     }
@@ -152,6 +158,7 @@ impl Kind {
     }
     pub fn size(self) -> f64 {
         match self.base() {
+            Kite | EastKite => 0.97,
             Altar | EastAltar => 1.34,
             Ranger | Huntress => 0.91,
             Archer | Bowman => 0.66,
@@ -178,6 +185,7 @@ impl Kind {
     }
     pub fn height(self) -> f64 {
         match self.base() {
+            Kite => 0.58,
             Keep | Citadel => 4.62,
             Tower | Spire => 3.05,
             Hall => 2.85,
@@ -189,6 +197,7 @@ impl Kind {
     }
     pub fn radius(self) -> f64 {
         match self.base() {
+            Kite => 0.46,
             Altar => 1.02,
             Ranger => 0.41,
             Rider => 0.51,
@@ -208,6 +217,7 @@ impl Kind {
     }
     pub fn max_hp(self) -> i32 {
         match self.base() {
+            Kite | EastKite => 114,
             Altar | EastAltar => 320,
             Ranger | Huntress => 210,
             Archer | Bowman => 95,
@@ -235,6 +245,7 @@ impl Kind {
     }
     pub fn power(self) -> i32 {
         match self.base() {
+            Kite => 15,
             Altar => 17,
             Ranger => 26,
             Archer => 19,
@@ -256,6 +267,7 @@ impl Kind {
     }
     pub fn reach(self) -> f64 {
         match self.base() {
+            Kite => 3.8,
             Altar => 4.5,
             Ranger => 4.8,
             Archer => 4.4,
@@ -274,6 +286,7 @@ impl Kind {
     // Timber, gold. Reservations and refunds always operate on the pair.
     pub fn cost(self) -> (i32, i32) {
         match self.base() {
+            Kite => (40, 85),
             Altar => (45, 70),
             Ranger => (55, 140),
             Archer => (15, 50),
@@ -401,6 +414,7 @@ pub(crate) struct Unit {
     pub yaw: f64,
     pub order: Order,
     pub remaining: u32,
+    pub expires: Option<u32>,
     pub cargo: i32,
     pub den: Option<(usize, Pos)>,
     pub last_hit: Option<Side>,
@@ -422,6 +436,7 @@ impl Unit {
             yaw: if k.enemy() { -60. } else { 45. },
             order: Order::Idle,
             remaining: 0,
+            expires: None,
             cargo: 0,
             den: None,
             last_hit: None,
@@ -459,6 +474,7 @@ impl Unit {
     fn target(&self, body: Body, bodies: &[Body], vision: &Vision, expanded: bool) -> Option<Body> {
         let known = |b: &Body| {
             !b.kind.resource()
+                && self.kind.can_hit(b.kind)
                 && (b.kind.neutral() || b.kind.enemy() != self.kind.enemy())
                 && vision.sees(b.pos)
         };
@@ -481,7 +497,8 @@ impl Unit {
                             && vision.line(
                                 body.pos,
                                 b.pos,
-                                matches!(self.kind, Tower | Spire | Altar | EastAltar),
+                                self.kind.air()
+                                    || matches!(self.kind, Tower | Spire | Altar | EastAltar),
                             )
                     })
                     .min_by_key(|b| {
@@ -513,12 +530,24 @@ impl Unit {
         status: &mut Status,
         hits: &mut Vec<Strike>,
         bonus: i32,
-        expanded: bool,
+        rules: (bool, bool),
     ) -> (Motion, Option<Pos>) {
-        self.yaw = facing(body.pos, v.pos);
+        let (expanded, expedition) = rules;
+        let angle = facing(body.pos, v.pos);
+        if !expedition {
+            self.yaw = angle;
+        }
+
         if body.pos.dist(v.pos) > self.contact_reach(expanded) + v.radius {
             self.windup = None;
             return (Motion::Rest, Some(v.pos));
+        }
+        if expedition {
+            self.yaw = crate::expedition::turn(self.yaw, angle, self.kind);
+            if (self.yaw - angle).to_radians().cos() < 0.65 {
+                self.windup = None;
+                return (Motion::Rest, None);
+            }
         }
         if status.cooldown == 0 {
             match self.windup {
@@ -532,6 +561,8 @@ impl Unit {
                             self.kind.power() + bonus + status.tactic_power(v.kind),
                         ),
                         from: body.pos,
+                        from_air: body.kind.air(),
+                        to_air: v.kind.air(),
                         to: v.pos,
                         flight: if self.kind.reach() > 2. { 7 } else { 0 },
                         enemy: self.kind.hostile(),
@@ -544,10 +575,22 @@ impl Unit {
                     } else {
                         12
                     };
+                    if expedition && self.kind.base() == Rider {
+                        status.cooldown = 16;
+                    }
                     self.windup = None;
                 }
                 Some((id, n)) if id == v.id => self.windup = Some((id, n - 1)),
-                _ => self.windup = Some((v.id, 5)),
+                _ => {
+                    self.windup = Some((
+                        v.id,
+                        if expedition {
+                            self.kind.windup_ticks()
+                        } else {
+                            5
+                        },
+                    ))
+                }
             }
         } else if status.cooldown <= 7 {
             return (Motion::Rest, None);
@@ -572,6 +615,8 @@ pub(crate) struct Strike {
     source: Id,
     damage: i32,
     pub from: Pos,
+    pub from_air: bool,
+    pub to_air: bool,
     pub to: Pos,
     pub flight: u32,
     pub enemy: bool,
@@ -602,6 +647,7 @@ pub(crate) struct Fallen {
 pub(crate) struct Battle {
     pub expanded: bool,
     pub field_orders: bool,
+    pub expedition: bool,
     pub inspected: Option<Id>,
     pub roster_page: usize,
     pub lineup: [crate::realm::House; 2],
@@ -712,6 +758,7 @@ impl Battle {
             classic: false,
             expanded: true,
             field_orders: true,
+            expedition: true,
             inspected: None,
             roster_page: 0,
             lineup: Default::default(),
@@ -813,7 +860,7 @@ impl Battle {
     pub fn afford(&self, k: Kind) -> bool {
         self.blue.afford(k)
     }
-    fn release_point(&self, origin: Pos, inner: f64, kind: Kind) -> Option<Pos> {
+    pub fn release_point(&self, origin: Pos, inner: f64, kind: Kind) -> Option<Pos> {
         let bodies = self.bodies();
         if !self.expanded {
             return Some(free_point(origin, inner, &bodies, &self.surface));
@@ -826,11 +873,11 @@ impl Battle {
                 let p = Pos(origin.0 + a.cos() * r, origin.1 + a.sin() * r);
                 if p.0.abs() + radius <= LIMIT_X
                     && p.1.abs() + radius <= LIMIT_Z
-                    && self.surface.land(p, radius)
-                    && self.surface.cross(origin, p, radius)
-                    && bodies
-                        .iter()
-                        .all(|b| p.dist(b.pos) >= b.radius + radius + 0.03)
+                    && (kind.air()
+                        || (self.surface.land(p, radius) && self.surface.cross(origin, p, radius)))
+                    && bodies.iter().all(|b| {
+                        b.kind.air() != kind.air() || p.dist(b.pos) >= b.radius + radius + 0.03
+                    })
                 {
                     return Some(p);
                 }
@@ -853,6 +900,7 @@ impl Battle {
             return 80;
         }
         match kind.base() {
+            Kite => 140,
             Ranger => 180,
             Archer => 100,
             Rider => 140,
@@ -950,7 +998,7 @@ impl Battle {
             && self
                 .bodies()
                 .iter()
-                .all(|b| b.pos.dist(pos) >= kind.radius() + b.radius + 0.12)
+                .all(|b| b.kind.air() || b.pos.dist(pos) >= kind.radius() + b.radius + 0.12)
     }
     pub fn build_error(&self, kind: Kind, pos: Pos) -> Option<&'static str> {
         if !self.blue.vision.sees(pos) {
@@ -1049,6 +1097,7 @@ impl Battle {
                 if body.pos.dist(p) < 0.16
                     || bodies.iter().any(|b| {
                         b.stationary
+                            && b.kind.air() == body.kind.air()
                             && b.id != body.id
                             && p.dist(b.pos) < b.radius + body.radius
                             && body.pos.dist(b.pos) < b.radius + body.radius + 0.14
@@ -1480,7 +1529,7 @@ impl Battle {
         }
     }
 
-    fn retire(&mut self) {
+    pub fn retire(&mut self) {
         let bodies = self.bodies();
         if self.field_orders {
             for &body in &bodies {
@@ -1502,8 +1551,8 @@ impl Battle {
                 continue;
             };
             let den = unit.den;
-            let credited = unit.last_hit;
-            if b.kind.mobile() && self.blue.vision.sees(b.pos) {
+            let credited = unit.last_hit.filter(|_| unit.expires.is_none());
+            if b.kind.mobile() && !b.kind.air() && self.blue.vision.sees(b.pos) {
                 self.fallen.push(Fallen {
                     pos: b.pos,
                     kind: b.kind,
@@ -1553,6 +1602,7 @@ impl Battle {
                     Wisp => (10, 25),
                     Golem => (22, 60),
                     Titan => (50, 90),
+                    Kite => (18, 45),
                     Breaker => (12, 60),
                     Guard | Mystic | Worker | Mender | Archer | Rider => (12, 30),
                     _ => (0, 0),
@@ -1590,6 +1640,9 @@ impl Battle {
             return;
         }
         self.tick += 1;
+        if self.expedition {
+            self.expedition_tick();
+        }
         self.horn = false;
         self.fallen.retain_mut(|fall| {
             fall.age += 1;
@@ -1613,12 +1666,16 @@ impl Battle {
             let recharge = self.tick.is_multiple_of(regen);
             let altar = self.expanded && self.has_altar(side);
             for (i, kind) in ROLES.into_iter().enumerate() {
+                let extra_mana = self.expedition && i == 1 && self.tick.is_multiple_of(20);
                 let h = &mut self.faction_mut(side).heroes[i];
                 for cd in h.cooldowns.iter_mut().chain(&mut h.item_cd) {
                     *cd = cd.saturating_sub(1);
                 }
                 if recharge {
                     h.mana = (h.mana + 1).min(100);
+                }
+                if extra_mana {
+                    h.mana = (h.mana + h.level() / 3).min(100);
                 }
                 if h.revival > 0 {
                     h.revival = h.revival.saturating_sub(if altar { 2 } else { 1 });
@@ -1727,7 +1784,14 @@ impl Battle {
                         && b.pos.dist(camp.pos) <= 5.8
                         && self.blue.vision.line(body.pos, b.pos, false)
                 }) {
-                    u.attack(body, target, effects, &mut hits, 0, self.expanded)
+                    u.attack(
+                        body,
+                        target,
+                        effects,
+                        &mut hits,
+                        0,
+                        (self.expanded, self.expedition),
+                    )
                 } else {
                     u.windup = None;
                     if self.tick.is_multiple_of(20) {
@@ -1745,6 +1809,15 @@ impl Battle {
                             0
                         }
                         + profile.map_or(0, Hero::bonus)
+                        + if self.expedition
+                            && u.kind.air()
+                            && army.realm.house == crate::realm::House::Ember
+                            && !target.kind.mobile()
+                        {
+                            12
+                        } else {
+                            0
+                        }
                         + if effects.inspiration > 0 { 12 } else { 0 }
                 } else {
                     0
@@ -1752,18 +1825,27 @@ impl Battle {
                 // Shared sight is enough to pursue. The attacker still needs
                 // its own clear shot, including during the strike wind-up.
                 if matches!(u.order, Order::Focus(_))
-                    && !army.vision.line(body.pos, target.pos, false)
+                    && !army.vision.line(body.pos, target.pos, body.kind.air())
                 {
                     u.windup = None;
                     (Motion::Rest, Some(target.pos))
                 } else {
-                    u.attack(body, target, effects, &mut hits, bonus, self.expanded)
+                    u.attack(
+                        body,
+                        target,
+                        effects,
+                        &mut hits,
+                        bonus,
+                        (self.expanded, self.expedition),
+                    )
                 }
             } else {
                 self.execute(body, &bodies)
             };
             if let Some(dest) = goal.filter(|_| body.kind.mobile() && !rooted) {
-                let base = if body.kind.base() == Rider {
+                let base = if body.kind.air() {
+                    0.168
+                } else if body.kind.base() == Rider {
                     0.148
                 } else if body.kind.neutral() {
                     0.085
@@ -1783,17 +1865,26 @@ impl Battle {
                     / (1. + 0.35 * (rise / body.pos.dist(dest).max(0.1)).min(1.));
                 if let Some(route) = self.world.get_mut::<Route>(body.id) {
                     route.swept = self.expanded;
+                    route.steer = self.expedition;
                     let next = route.advance(
                         body,
                         dest,
-                        speed * self.surface.pace(body.pos),
+                        if body.kind.air() {
+                            pace * if chilled { base * 0.5 } else { base }
+                        } else {
+                            speed * self.surface.pace(body.pos)
+                        },
                         &bodies,
                         &self.surface,
                     );
                     if next != body.pos
                         && let Some((unit, pos)) = self.world.get_pair_mut::<Unit, Pos>(body.id)
                     {
-                        unit.yaw = facing(body.pos, next);
+                        unit.yaw = if self.expedition {
+                            crate::expedition::turn(unit.yaw, facing(body.pos, next), body.kind)
+                        } else {
+                            facing(body.pos, next)
+                        };
                         motion = Motion::Run;
                         *pos = next;
                         bodies[i].pos = next;
@@ -1845,7 +1936,7 @@ impl Battle {
                     } else {
                         0
                     }
-                    + kind.hero_index().map_or(0, |i| faction.heroes[i].armor())
+                    + kind.hero_index().map_or(0, |i| self.hero_armor(side, i))
             });
             if let Some((target, effects)) = self.world.get_pair_mut::<Unit, Status>(hit.target) {
                 let damage = if !self.classic && !kind.mobile() && !hit.siege {
@@ -1853,7 +1944,12 @@ impl Battle {
                 } else {
                     hit.damage
                 };
-                let raw = effects.mitigate(damage) - armor;
+                let shatter = self.expedition && effects.chill > 0 && hit.siege;
+                let raw = effects.mitigate(damage + if shatter { 18 } else { 0 }) - armor;
+                if shatter {
+                    effects.chill = 0;
+                    effects.stun = effects.stun.max(10);
+                }
                 let damage = effects.hurt(target, raw.max(1), true, self.expanded);
                 effects.flash = 3;
                 if damage <= 0 {

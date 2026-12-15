@@ -114,7 +114,7 @@ struct Args {
     split_meshes: bool,
 
     /// Select an exported entry and its dependencies. Repeat to compile a group.
-    #[arg(long, value_name="NAME", conflicts_with_all=["check","cargo"])]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["check", "live_reload"])]
     rust_component: Vec<String>,
 
     /// Source and resource tree to package with --emit runtime-bundle. Defaults to the entry directory.
@@ -416,8 +416,14 @@ fn run(args: Args) -> Result<(), CompilerError> {
         return bake_cli::run(&program, &args.bake, output);
     }
     if args.cargo {
-        let (rust, inputs, warnings) =
-            compile_cargo_with_warnings(&source, &args.input, sources, assets, args.live_reload)?;
+        let (rust, inputs, warnings) = compile_cargo_with_warnings(
+            &source,
+            &args.input,
+            sources,
+            assets,
+            args.live_reload,
+            &args.rust_component,
+        )?;
         let directives = inputs
             .iter()
             .map(|path| {

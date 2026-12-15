@@ -41,14 +41,17 @@ impl<'a> Generator<'a> {
                 let cell = format_ident!("__{}", rust_key(name));
                 let inputs = format_ident!("__Inputs_{}", rust_name(name));
                 let registry = if component.attribute("global") == Some("true") {
-                    quote!(
-                        self.__state
-                            .__globals
-                            .upgrade()
-                            .expect("live UI global registry")
-                    )
+                    // Public handles retain the registry. Internally allocated
+                    // globals only have a weak back-reference to avoid a cycle.
+                    quote! {
+                        let ::core::option::Option::Some(registry) = self.__global_context.clone()
+                            .or_else(|| self.__state.__globals.upgrade())
+                        else {
+                            ::core::unreachable!("a mounted global must have a live UI registry");
+                        };
+                    }
                 } else {
-                    quote!(self.__state.__globals.clone())
+                    quote!(let registry = self.__state.__globals.clone();)
                 };
                 let locale = self
                     .with_locale
@@ -70,7 +73,7 @@ impl<'a> Generator<'a> {
                 methods.extend(quote! {
                     #[allow(non_snake_case)]
                     #public fn #method(&self) -> #ty {
-                        let registry = #registry;
+                        #registry
                         let global = registry.#cell.get_or_init(|| #ty::#allocate(#inputs {
                             __globals: registry.clone(),
                             #locale

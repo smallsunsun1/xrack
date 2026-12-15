@@ -152,9 +152,26 @@ fn raster(t: &Terrain, preview: bool) -> Vec<u8> {
                 }
                 Surface::Road | Surface::Earth => {
                     gain += 0.05 * (x * 31. + z * 7.).sin();
+                    if surface == Surface::Road {
+                        // Staggered slabs with a worn bevel along the seams.
+                        let row = (z * 2.7 + detail * 0.025).floor();
+                        let u = (x * 1.6 + 0.5 * row + noise * 0.35).rem_euclid(1.);
+                        let v = (z * 2.7 + detail * 0.025).rem_euclid(1.);
+                        gain *= if u.min(v) < 0.06 {
+                            0.71
+                        } else if u.max(v) > 0.91 {
+                            1.09
+                        } else {
+                            1.
+                        };
+                    }
                 }
                 Surface::Grass => {
-                    gain += 0.035 * (x * 41. - z * 14. + detail * 3.).sin();
+                    let blade = (x * 41. - z * 14. + detail * 3.).sin();
+                    gain += 0.05 * blade;
+                    if blade > 0.78 && detail > 0.1 && noise > 0.03 {
+                        gain *= 1.16;
+                    }
                 }
             }
             if preview {
@@ -339,4 +356,91 @@ pub fn render(
     LoadedImage::from_rgba8([W as u32, H as u32], ink.0)
         .map(Image::Loaded)
         .unwrap_or_default()
+}
+
+// Low-poly clockwork bird. The keel, gilded spars, fan tail and overlapping
+// flight feathers share one mesh. Vertex normals keep the facets crisp.
+pub fn wing_mesh() -> std::io::Result<xrack_runtime::MeshAsset3D> {
+    use xrack_runtime::{
+        MeshAsset3D,
+        scene3d::{
+            Mesh3D, MeshAlphaMode, MeshAsset, MeshMaterial, MeshPart, MeshTopology, MeshVertex,
+        },
+    };
+    type V = [f32; 3];
+    let mut vertices = Vec::new();
+    let mut facet = |a: V, b: V, c: V, color: V| {
+        let [x, y, z] = std::array::from_fn(|i| b[i] - a[i]);
+        let [u, v, w] = std::array::from_fn(|i| c[i] - a[i]);
+        let n = [y * w - z * v, z * u - x * w, x * v - y * u];
+        let len = n[0].hypot(n[1]).hypot(n[2]).max(1e-6);
+        for (triangle, sign) in [([a, b, c], 1.), ([a, c, b], -1.)] {
+            vertices.extend(triangle.map(|position| MeshVertex {
+                position,
+                normal: n.map(|q| q * sign / len),
+                uv: [0.; 2],
+                uv1: [0.; 2],
+                color: [color[0], color[1], color[2], 1.],
+            }));
+        }
+    };
+    let gold = [1., 0.65, 0.24];
+    let iron = [0.24, 0.32, 0.42];
+    let ivory = [0.86, 0.98, 1.];
+    for sign in [-1., 1.] {
+        let shoulder = [0.18 * sign, 0.1, 0.08];
+        let tip = [1.21 * sign, 0.29, -0.22];
+        let elbow = [0.53 * sign, 0.37, 0.48];
+        facet(shoulder, tip, elbow, gold);
+        facet(shoulder, elbow, [0., 0.22, 0.4], iron);
+        facet([0., 0.22, 0.4], shoulder, [0., 0.41, 0.03], ivory);
+        facet(shoulder, [0., 0.41, 0.03], [0., 0.09, -0.68], gold);
+        facet(shoulder, [0., -0.14, -0.04], [0., 0.09, -0.68], iron);
+        facet([0., 0.22, 0.4], shoulder, [0., 0.09, 0.77], gold);
+        facet(shoulder, [0., -0.14, -0.04], [0., 0.09, 0.77], iron);
+        facet(
+            [0., 0.08, -0.4],
+            [0.39 * sign, 0.06, -1.05],
+            [0., 0.21, -0.87],
+            ivory,
+        );
+        for i in 0..7 {
+            let t = i as f32 / 7.;
+            let point = |s: f32| [sign * (0.21 + 0.99 * s), 0.09 + 0.21 * s, 0.12 - 0.34 * s];
+            let vane = [sign * (0.41 + t * 0.97), -0.17 + 0.31 * t, -0.55 - 0.25 * t];
+            let crease = [sign * (0.34 + t * 0.99), 0.13 + 0.23 * t, -0.29 - 0.22 * t];
+            facet(point(t), vane, crease, if i % 2 == 0 { iron } else { gold });
+            facet(point(t + 1. / 7.), crease, vane, ivory);
+            facet(point(t), point(t + 1. / 7.), crease, ivory);
+        }
+    }
+    let part = MeshPart {
+        lighting: Default::default(),
+        topology: MeshTopology::Triangles,
+        vertices: 0..vertices.len(),
+        material: 0,
+        volume_inverse: None,
+    };
+    let material = MeshMaterial {
+        point_size: 1.,
+        line_width: 1.,
+        opacity: 1.,
+        opacity_texture: None,
+        invert_opacity_map_value: false,
+        shader: None,
+        channels: Default::default(),
+        vertex_colors: true,
+        vertex_masks: Default::default(),
+        cull_mode: Default::default(),
+        depth_draw_mode: Default::default(),
+        blend_mode: Default::default(),
+        base_color: [1.; 4],
+        alpha_mode: MeshAlphaMode::Opaque,
+        base_texture: None,
+        base_item: None,
+        pbr: None,
+    };
+    let mesh = Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material])
+        .map_err(std::io::Error::other)?;
+    Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
 }

@@ -47,6 +47,8 @@ pub(crate) enum Action {
     Tactic,
     Upgrade,
     AbortTier,
+    Summon,
+    Revive,
 }
 use Action::*;
 pub(crate) struct Command {
@@ -225,6 +227,24 @@ impl Battle {
             };
             if kind == Keep {
                 recruit(0, "w", 4, Worker, "工匠");
+                if self.expedition && self.blue.heroes.iter().any(|h| h.revival > 0) {
+                    let block = if self.spring_return().is_none() {
+                        Some("需安全月辉泉")
+                    } else if self.blue.gold < 90 {
+                        Some("赤金不足")
+                    } else {
+                        None
+                    };
+                    add(
+                        2,
+                        "j",
+                        8,
+                        "泉返",
+                        "90 金 · 在己方月辉泉立即复苏一位英雄".into(),
+                        block,
+                        Revive,
+                    );
+                }
                 if self.expanded {
                     if self.blue.realm.building > 0 {
                         add(
@@ -258,6 +278,9 @@ impl Battle {
             } else if kind == Altar {
                 recruit(0, "r", 26, Ranger, "巡林");
             } else {
+                if self.expedition {
+                    recruit(10, "t", 24, Kite, self.blue.realm.house.wing().0);
+                }
                 recruit(0, "q", 9, Guard, "铁卫");
                 recruit(1, "w", 10, Mystic, "术师");
                 recruit(2, "j", 25, Breaker, "破阵");
@@ -372,7 +395,12 @@ impl Battle {
                 Menu(Page::Build),
             );
         }
-        if !self.classic && matches!(kind, Guard | Mystic | Breaker | Mender | Archer | Rider) {
+        if !self.classic
+            && matches!(
+                kind,
+                Guard | Mystic | Breaker | Mender | Archer | Rider | Kite
+            )
+        {
             let units = self
                 .picked
                 .iter()
@@ -380,6 +408,15 @@ impl Battle {
                 .filter_map(|&id| self.world.get::<crate::battle::Status>(id))
                 .collect::<Vec<_>>();
             let (title, icon, detail) = match kind {
+                Kite => (
+                    match self.blue.realm.house {
+                        crate::realm::House::Grove => "林荫",
+                        crate::realm::House::Gale => "顺流",
+                        crate::realm::House::Ember => "余烬",
+                    },
+                    26,
+                    self.blue.realm.house.wing().1,
+                ),
                 Archer => ("齐射", 0, "6 秒内攻击间隔缩短，冷却 18 秒"),
                 Rider => ("疾驰", 24, "5 秒内加速 40%，冷却 16 秒"),
                 Guard => ("列盾", 18, "5 秒内普攻减伤 40%，移速降低 28%"),
@@ -402,6 +439,18 @@ impl Battle {
             );
         }
         if kind.hero_index().is_some() {
+            if self.expedition {
+                let (name, effect) = self.blue.realm.house.wing();
+                add(
+                    10,
+                    "t",
+                    24,
+                    "召翼",
+                    format!("45 法力 · {name} {} 秒 · {effect}", 12 + self.level() * 2),
+                    self.summon_block(),
+                    Summon,
+                );
+            }
             add(
                 5,
                 "g",
@@ -433,6 +482,9 @@ impl Battle {
                 Menu(Page::Skills),
             );
             for (i, key) in ["q", "w", "e", "r"].into_iter().enumerate() {
+                if i == 2 && self.expedition {
+                    continue;
+                }
                 let h = self.profile();
                 let (name, icon, detail) = self.skill_meta(i);
                 if h.rank(i) == 0 {
@@ -503,6 +555,14 @@ impl Battle {
         }
         self.reset_mode();
         match cmd.action {
+            Summon => {
+                self.summon();
+                return;
+            }
+            Revive => {
+                self.revive();
+                return;
+            }
             Upgrade => {
                 self.upgrade(crate::skirmish::Side::West);
                 return;

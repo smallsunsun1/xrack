@@ -57,7 +57,11 @@ pub(super) fn call(
         } else {
             body
         };
-    quote!({#eval #output})
+    if eval.is_empty() {
+        output
+    } else {
+        quote!({#eval #output})
+    }
 }
 
 type Pair = (String, String);

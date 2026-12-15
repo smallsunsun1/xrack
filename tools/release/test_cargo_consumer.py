@@ -214,6 +214,77 @@ def check_renderer_dependency(app: Path) -> None:
         raise ValueError("Cargo consumer still resolves an external 2D renderer")
 
 
+def native_consumer(app: Path, version: str) -> None:
+    """Exercise the public facade and generated controls without checkout imports."""
+    (app / "src").mkdir(parents=True)
+    (app / "Cargo.toml").write_text(f"""[package]
+name = "xrack-native-consumer"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+xrack = {{ version = "={version}", features = ["game"] }}
+
+[build-dependencies]
+xrack-build = "={version}"
+""", encoding="utf-8")
+    (app / "build.rs").write_text("""fn main() -> std::io::Result<()> {
+    xrack_build::compile_group("panels.xr", "left", &["Left"])?;
+    xrack_build::compile_group("panels.xr", "right", &["Right"])?;
+    xrack_build::widgets(&["AdaptiveListDetail", "OrbitCameraController"])
+}
+""", encoding="utf-8")
+    (app / "panels.xr").write_text("""
+export component Left inherits Window { out property <int> value: 17; }
+export component Right inherits Window { out property <int> value: 23; }
+""", encoding="utf-8")
+    (app / "src/main.rs").write_text("""use xrack::{Component, ui::{app, px, LineEdit, State, Text, Window}};
+mod controls { xrack::include_widgets!(); }
+mod left { xrack::include_modules!("left"); }
+mod right { xrack::include_modules!("right"); }
+
+#[derive(xrack::ecs::Component)]
+#[ecs(crate = xrack::ecs)]
+struct Score(i64);
+
+fn main() {
+    assert_eq!(left::Left::new().get_value(), 17);
+    assert_eq!(right::Right::new().get_value(), 23);
+    let mut world = xrack::ecs::World::new();
+    let player = world.spawn((Score(9),));
+    let score = State::new(world.get::<Score>(player).unwrap().0);
+    assert_eq!(xrack::game::objectives::Campaign::new(2).progress(), &[0, 0]);
+
+    let width = State::new(px(320));
+    let panels = controls::AdaptiveListDetail::builder().viewport_width(&width)
+        .split_at(px(500)).build();
+    assert!(!panels.get_expanded());
+    width.set(px(820));
+    assert!(panels.get_expanded());
+
+    let distance = State::new(4.0);
+    let mut orbit = controls::OrbitCameraController::builder().link_distance(&distance).build();
+    orbit.set_distance(7.0);
+    assert_eq!(distance.get(), 7.0);
+
+    let title = State::new("new".to_owned());
+    let value = title.clone();
+    let mut window = app(move || Window::new()
+        .child(LineEdit::new().link_text(&value))
+        .child(Text::new().text(&value))
+        .child(Text::new().text(score.map(i64::to_string))));
+    let before = window.render_shared();
+    assert!(window.edit_at(&before, &[0], "saved".to_owned()));
+    let after = window.render_shared();
+    assert_eq!(title.get(), "saved");
+    assert_eq!(after.children[1].text("text"), Some("saved"));
+    assert_eq!(after.children[2].text("text"), Some("9"));
+    assert_eq!(before.children[1].text("text"), Some("new"));
+    println!("native and generated controls agree");
+}
+""", encoding="utf-8")
+
+
 def add_bundled_ui_probe(app: Path) -> None:
     source = app / "ui/counter.xr"
     counter = source.read_text(encoding="utf-8")
@@ -240,6 +311,7 @@ def main():
     parser.add_argument("archives", type=Path, nargs="?")
     parser.add_argument("host", choices=bundles.hosts())
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--native", action="store_true")
     mode.add_argument("--interpreter", action="store_true")
     mode.add_argument("--media", action="store_true")
     mode.add_argument("--desktop-notes", dest="desktop_example", action="store_const", const="desktop-notes",
@@ -291,11 +363,15 @@ def main():
         else:
             commit = subprocess.check_output(("git", "rev-parse", "HEAD"), cwd=root, text=True).strip()
             bundles.install_bundle(workspace, archives, version, args.host, commit)
-            example = args.desktop_example or "cargo-consumer"
-            shutil.copytree(root / "examples" / example, app)
-            if not args.desktop_example:
-                add_bundled_ui_probe(app)
-            expected = "count=1, doubled=2"
+            if args.native:
+                native_consumer(app, version)
+                expected = "native and generated controls agree"
+            else:
+                example = args.desktop_example or "cargo-consumer"
+                shutil.copytree(root / "examples" / example, app)
+                if not args.desktop_example:
+                    add_bundled_ui_probe(app)
+                expected = "count=1, doubled=2"
         command = ["cargo", "run", "--release"]
         if not args.published:
             # Patch the standalone registry graph to the exact staged release sources.
@@ -339,7 +415,7 @@ def main():
             raise SystemExit("unexpected Cargo consumer output")
         if not args.published:
             check_renderer_dependency(app)
-        if not (args.interpreter or args.media):
+        if not (args.interpreter or args.media or args.native):
             subprocess.run(["cargo", "test", *command[2:]], cwd=app, env=env, check=True)
 
 

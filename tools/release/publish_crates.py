@@ -18,33 +18,16 @@ import mlir_bundles
 import media_bundles
 
 ROOT = bundles.ROOT
-CRATES = (
-    "xrack-core",
-    "xrack-syntax",
-    "xrack-runtime",
-    "xrack-macros",
-    "xrack-ecs",
-    "xrack-game",
-    "xrack-assets",
-    "xrack-layout",
-    "xrack-testing",
-    "xrack-pdf",
-    "xrack-painter",
-    "xrack-renderer-wgpu",
-    "xrack-media",
-    "xrack-platform-winit",
-    "xrack-scene-import",
-    "xrack-ir",
-    "xrack-mlir",
-    "xrack-resources",
-    "xrack-interpreter",
-    "xrack",
-    "xrack-build",
-)
 BOOTSTRAP_CRATES = (
-    "xrack-macros", "xrack-ecs", "xrack-game",
-    "xrack-core", "xrack-syntax", "xrack-runtime", "xrack-assets", "xrack-layout",
-    "xrack-testing", "xrack-pdf", "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
+    "xrack-macros", "xrack-ecs", "xrack-core", "xrack-syntax", "xrack-runtime",
+    "xrack-game", "xrack-assets", "xrack-layout", "xrack-testing", "xrack-pdf",
+    "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
+)
+# xrack-parser ships with generated sources in pending_bundles().
+CRATES = (
+    *BOOTSTRAP_CRATES,
+    "xrack-media", "xrack-platform-winit", "xrack-ir", "xrack-mlir",
+    "xrack-resources", "xrack-interpreter", "xrack", "xrack-build",
 )
 
 

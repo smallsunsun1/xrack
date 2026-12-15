@@ -1206,17 +1206,17 @@ Swift can use `try await XRackImageClipboard.copy(file)` to copy local pictures.
 
 Android returns to use `embedded_android_ui_test --test_arg=--image-clipboard` and flows `--share-receiver-apk` to specify an APK that is read across applications. iOS generates projects with `make_ios_consumer.py --image-clipboard`, installs a second application copy on the test simulator after construction `seed_image_clipboard_source.py` and reruns `ImageClipboardUITests`. [iOS Test Photo Source](../tests/mobile/ios/ui_tests/seed_image_clipboard_source.py)
 
-### Safe Zone and Keyboard Refusal
+### Safe areas and keyboard avoidance
 
 Embedded view converts the system bar, screen gap, and the area where the keyboard intersects to its own logical pixels. `.xr` content `Window` will be configured within the local security zone. If SwiftUI, UIKit or Android hosts have reserved space, XRack only handles parts that still cover embedded views.
 
 The embedded `.xr` window exposes those [view-local geometry values](language.md#window-geometry) as read-only properties. If the native host has already moved the embedded view above the keyboard, `keyboard-visible` is false for that view and its layout uses the available content size supplied by the host.
 
-The docking keyboard reduces the available content area. The input control `ScrollView` can bring the focus back to the visible area. When iOS floats the keyboard to block the input box, the applicable scrolling packaging may temporarily move the contents and retain the bound scroll position.
+A docked keyboard reduces the available content area. A `ScrollView` can scroll the focused editor into view. For a floating iOS keyboard, consider the overlap with the editor instead of removing a full-width strip from the view.
 
 On Android 11 and later, XRack uses the system's animated keyboard insets during show and hide transitions. Embedded UIKit views sample the displayed keyboard layout guide during the transition. Both paths convert the occlusion into the XRack view's coordinates, so the viewport only accounts for the portion of the keyboard that still overlaps it. [Android IME animation](https://developer.android.com/develop/ui/views/layout/sw-keyboard#synchronize-animation) · [UIKit keyboard layout guide](https://developer.apple.com/documentation/uikit/adjusting-your-layout-with-keyboard-layout-guide)
 
-The SDK consumption example `GeometryConsumer` displays changes with top and bottom anchors. Android `EmbeddedActivity` is transferable `--ez xrack-geometry true`, plus `--ez xrack-geometry-padded true` to verify the layout of the security zone reserved by the host. iOS `XRackConsumer` scheme uses `--geometry` and optional `--geometry-safe-host`.
+The `GeometryConsumer` example displays geometry changes using top and bottom anchors. On Android, launch `EmbeddedActivity` with `--ez xrack-geometry true`. Add `--ez xrack-geometry-padded true` to compare native padding with XRack-managed insets.
 
 Use `--test_arg=--keyboard-geometry` with the Android system keyboard to compare XRack-owned avoidance with a native host that has already adjusted its bottom edge. The iOS `ConsumerUITests.testNativeHostKeyboardInsetsAreNotAppliedTwice` applies the same simulated screen-space keyboard frame to both host layouts.
 
@@ -1326,7 +1326,7 @@ bazel build --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
 framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --output=files \
   //bindings/sdk:XRackMobileCore | grep '\.zip$')"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/sdk:package_sdk -- release \
-  --version 0.13.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
+  --version 0.14.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
   --android-sources "$PWD/platforms/android" \
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
@@ -1345,7 +1345,7 @@ Use separate projects outside the repository. Both projects compile [the same UI
 Copy [the Gradle consumer](../tests/mobile/android/gradle) to an empty directory and copy the contents of [the shared fixture](../tests/mobile/fixtures/sdk_ui) into its `src/main/xr/`. Run the following commands there with Gradle 8.14.9 and JDK 21. Set `version` to the SDK version under test.
 
 ```sh
-version=0.13.0
+version=0.14.0
 gradle -PxrackVersion="$version" assembleDebug assembleRelease bundleRelease
 ```
 
@@ -1371,7 +1371,7 @@ Extract the Swift package, set `sdk` to its directory and `device` to an availab
 ```sh
 work="$(mktemp -d)"
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --version 0.13.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
+  --version 0.14.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
 cd "$work/app"
 xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
   -configuration Release -destination "id=$device" -skipPackagePluginValidation \
@@ -1387,7 +1387,7 @@ The tests exercise Swift state updates and silent audio output. The archive comm
 
 The [mobile SDK workflow](../.github/workflows/release-mobile-sdk.yml) uses the same version tag as Cargo and VS Code. After publishing, the Gradle consumer builds debug and minified release packages and checks 16 KB alignment. The SwiftPM consumer archives the device app and runs the counter interaction on a simulator. Replaying the Maven upload of an older tag retains the original debug check.
 
-The first release requires the configuration of two GitHub Actions environments.
+The mobile publishing workflow uses two GitHub Actions environments. The [candidate workflow](../.github/workflows/release-preflight.yml) runs only the shared SDK build and consumer checks and needs no publishing secrets.
 
 - `maven-central` The environment uses Sonatype Central Portal `io.github.smallsunsun1`, configuration `XRACK_MAVEN_USERNAME`, `XRACK_MAVEN_TOKEN`, `XRACK_MAVEN_SIGNING_KEY` and `XRACK_MAVEN_SIGNING_PASSPHRASE`. The signing key uses the imported ASCII-armored GPG private key to publish its public key for Central authentication. [Central Publish API](https://central.sonatype.org/publish/publish-portal-api/)
 - `swift-package` The environment is open [SwiftPM Distribution Repository](https://github.com/smallsunsun1/xrack-swift). Set the repository variable `XRACK_SWIFT_PACKAGE_REPOSITORY` to `smallsunsun1/xrack-swift` in the main repository. Add an SSH deploy key to the distribution warehouse to allow writing, and save private key in `swift-package` Environmental `XRACK_SWIFT_PACKAGE_DEPLOY_KEY`. Permission to this key is limited to the distribution warehouse. Distribution of a list of Swift source files, plugins and versions in the repository, with binary files left in GitHub Release in the XRack main repository. [GitHub deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)

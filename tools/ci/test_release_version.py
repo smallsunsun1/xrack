@@ -1,0 +1,74 @@
+"""Check release selection on a disposable set of real manifests."""
+
+import importlib
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/release"))
+release = importlib.import_module("version")
+
+
+class ReleaseVersionTest(unittest.TestCase):
+    def test_version_sync_and_stale_inputs(self) -> None:
+        current = release.workspace_version(ROOT)
+        self.assertEqual(release.updates(ROOT, current), {})
+        self.assertEqual(release.lock_errors(ROOT, current), [])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for source in [
+                *release.patterns(ROOT),
+                ROOT / "Cargo.lock",
+                ROOT / "Cargo.Bazel.lock",
+            ]:
+                path = root / source.relative_to(ROOT)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, path)
+            future = "99.88.77"
+            changes = release.updates(root, future)
+            expected = (
+                "Cargo.toml",
+                "MODULE.bazel",
+                "crates/xrack/BUILD.bazel",
+                "bindings/python/BUILD.bazel",
+                "site/starters/native/Cargo.toml",
+                "site/starters/python/requirements.txt",
+                "site/starters/rust/Cargo.toml",
+                "crates/xrack-lsp/vscode/package-lock.json",
+                "crates/xrack-lsp/vscode/templates/switchyard/Cargo.toml",
+            )
+            for relative in expected:
+                self.assertIn(root / relative, changes)
+            for path, contents in changes.items():
+                path.write_text(contents, encoding="utf-8")
+            self.assertIn(
+                'version = "0.1.0"',
+                (root / "site/starters/native/Cargo.toml").read_text(),
+            )
+            lock = json.loads(
+                (root / "crates/xrack-lsp/vscode/package-lock.json").read_text()
+            )
+            self.assertEqual(
+                (lock["version"], lock["packages"][""]["version"]), (future, future)
+            )
+            self.assertFalse(release.updates(root, future))
+            notes = (root / "docs/release.md").read_text(encoding="utf-8")
+            self.assertIn("## 0.13.0 release notes", notes)
+            self.assertIn(f"version.py check --tag v{future}", notes)
+            self.assertTrue(
+                any(
+                    s.startswith("Cargo.Bazel.lock")
+                    for s in release.lock_errors(root, future)
+                )
+            )
+            stale = root / "bindings/python/BUILD.bazel"
+            shutil.copyfile(ROOT / "bindings/python/BUILD.bazel", stale)
+            self.assertEqual(list(release.updates(root, future)), [stale])
+
+
+if __name__ == "__main__":
+    unittest.main()

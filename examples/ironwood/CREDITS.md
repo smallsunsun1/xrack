@@ -41,3 +41,7 @@ XRack 代码沿用仓库的 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICE
 ## 更新素材时
 
 先核对发布者和对应版本的许可，确认允许预定用途和分发方式，再登记文件及其改动。运行 `bazel test //examples/ironwood:asset_licenses_test` 检查是否有未登记的文件、缺少的许可或内容变化。哈希只能核对文件身份，授权范围仍以原始声明为准。
+
+## 程序生成的空中单位
+
+巡卫的机身、金色翼梁、羽片和尾翼由本项目的 Rust 代码在运行时生成，使用逐面法线与顶点颜色。参见 examples/ironwood/atlas.rs 中的 wing_mesh。受击火星、飞行高度和主堡附塔由本项目的界面与战斗逻辑驱动，附塔使用上表中的 KayKit 塔楼模型。

@@ -20,25 +20,34 @@ impl<'a> Generator<'a> {
         let id = element.attr("id")?;
         let kind = element.require_item_kind()?;
         let stores_checked = has_button_check_state(element);
+        let action = matches!(
+            kind,
+            ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+        )
+        .then(|| action_ref(element))
+        .flatten();
+        let radio_button = kind.is_push_button() && radio_group_ref(element).is_some();
+        let routes_click = stores_checked
+            || action.is_some()
+            || radio_button
+            || matches!(kind, ItemKind::Expander | ItemKind::GroupBox)
+            || is_toggle(kind);
         let mut local_handlers = TokenStream::new();
         for handler in element.children_of(OperationKind::Handler) {
             let event = handler.attr("name")?;
             if xrack_runtime::supports_untyped_dispatch(kind, event) {
                 let statements = self.statements(handler)?;
                 handlers.extend(quote!(([#(#path),*], #event) => { #statements true },));
-                // The checked-state arm handles named clicks before running their handler.
-                if event != "clicked" || id.is_empty() || !stores_checked {
+                // Routed clicks already have a named arm. Keep their handler in
+                // the path dispatch table for execution after the state change.
+                if event != "clicked" || id.is_empty() || !routes_click {
                     local_handlers.extend(
                         quote!((#id, #event) => self.__dispatch_handler(&[#(#path),*], event),),
                     );
                 }
             }
         }
-        if matches!(
-            element.require_item_kind(),
-            Ok(ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton)
-        ) && let Some(action) = action_ref(element)
-        {
+        if let Some(action) = action {
             let activate = action_activate_method(action);
             let receiver = quote!(self);
             let projection = TableProjection::new(ExpressionContext::new(&receiver));
@@ -53,7 +62,7 @@ impl<'a> Generator<'a> {
             if !id.is_empty() {
                 local.extend(quote!((#id, "clicked") => self.#activate(|| #available, None),));
             }
-        } else if kind.is_push_button() && radio_group_ref(element).is_some() {
+        } else if radio_button {
             paths.extend(quote!([#(#path),*] => self.__dispatch_handler(path, event),));
             if !id.is_empty() {
                 local.extend(quote!((#id, "clicked") => {

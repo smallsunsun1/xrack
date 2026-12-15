@@ -6,7 +6,7 @@ rust_proc_macro(
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     edition = "2024",
-    version = "0.13.0",
+    version = "0.14.0",
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True),
 )

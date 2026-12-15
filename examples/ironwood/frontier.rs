@@ -152,14 +152,14 @@ impl Battle {
         self.blue.vision.update(
             bodies,
             &self.sites,
-            self.blue.heroes.each_ref().map(|h| h.sight()),
+            std::array::from_fn(|i| self.sight_bonus(Side::West, i)),
             night,
         );
         self.red.vision.update_for(
             Side::East,
             bodies,
             &self.sites,
-            self.red.heroes.each_ref().map(|h| h.sight()),
+            std::array::from_fn(|i| self.sight_bonus(Side::East, i)),
             night,
         );
     }
@@ -193,10 +193,16 @@ impl Battle {
             let capturing = Side::ALL.into_iter().find(|&side| {
                 !site.controlled_by(side)
                     && bodies.iter().any(|b| {
-                        side.owns(b.kind) && b.kind.mobile() && b.pos.dist(site.pos) <= 2.2
+                        side.owns(b.kind)
+                            && b.kind.mobile()
+                            && !b.kind.air()
+                            && b.pos.dist(site.pos) <= 2.2
                     })
                     && !bodies.iter().any(|b| {
-                        !side.owns(b.kind) && !b.kind.resource() && b.pos.dist(site.pos) < 3.6
+                        !side.owns(b.kind)
+                            && !b.kind.air()
+                            && !b.kind.resource()
+                            && b.pos.dist(site.pos) < 3.6
                     })
             });
             if let Some(event) = site.control.advance(capturing, Site::CAPTURE) {

@@ -202,7 +202,7 @@ fn property(
             Type::Bool | Type::Int | Type::Float | Type::String | Type::CheckState
         )
     {
-        writeln!(out, "pub fn bind_{method}(self, state: &State<{native}>) -> Self {{
+        writeln!(out, "pub fn link_{method}(self, state: &State<{native}>) -> Self {{
             self.{method}(state).link({name:?},state,|v| match v {{ Value::{ty:?}(x) => Some(x), _ => None }})
         }}")?;
     }

@@ -126,6 +126,28 @@ class BindingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.program.create("Missing")
 
+    def test_migrated_sdk_modules_and_reactive_output(self) -> None:
+        source = """
+            import { GameMaze } from "xrack/ui/tile_level.xr";
+            import { ChunkWorldSaveCodec } from "xrack/ui/chunk_stream.xr";
+            export component Probe inherits Window {
+                in-out property <int> count: 9;
+                out property <int> initial: root.count * 2;
+                out property <int> doubled <- root.count * 2;
+                maze := GameMaze {}
+                store := ChunkWorldSaveCodec {}
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "modules.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Probe")
+            self.assertEqual(ui.get("initial"), 18)
+            self.assertEqual(ui.get("doubled"), 18)
+            ui.set("count", 15)
+            self.assertEqual(ui.get("initial"), 18)
+            self.assertEqual(ui.get("doubled"), 30)
+
     def test_packaged_chart_and_canvas_modules(self) -> None:
         source = """
             import { AnimationPlayer3D } from "xrack/ui/animation3d.xr";

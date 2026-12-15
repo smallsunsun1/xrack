@@ -9,10 +9,36 @@ mod bundled;
 /// The released crate uses its host compiler package by default. Set `XRACKC`
 /// to the path of an alternative compiler when working on XRack itself.
 pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
+    compile_into(input.as_ref(), "xrack_ui.rs", &[])
+}
+
+/// Compile selected roots and their dependencies to an independent AOT file.
+/// Include each group in its own Rust module with `xrack::include_modules!("group")`.
+/// Keep roots that exchange generated types in the same group.
+pub fn compile_group(input: impl AsRef<Path>, group: &str, roots: &[&str]) -> io::Result<()> {
+    if group.is_empty()
+        || !group
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || roots.is_empty()
+        || roots.iter().any(|root| root.trim().is_empty())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "use a nonempty ASCII group name (letters, digits, _) and at least one component",
+        ));
+    }
+    compile_into(input.as_ref(), &format!("xrack_group_{group}.rs"), roots)
+}
+
+fn compile_into(input: &Path, file: &str, roots: &[&str]) -> io::Result<()> {
     let (out, compiler) = build_tools()?;
     let mut command = Command::new(&compiler);
     command.args(["--cargo", "--cargo-facade"]);
-    if cfg!(feature = "live-reload") {
+    for root in roots {
+        command.arg("--rust-component").arg(root);
+    }
+    if cfg!(feature = "live-reload") && roots.is_empty() {
         let path = compiler
             .to_str()
             .ok_or_else(|| io::Error::other("xrackc path must be UTF-8"))?;
@@ -20,19 +46,17 @@ pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
             return Err(io::Error::other("invalid xrackc path for live reload"));
         }
         println!("cargo::rustc-env=XRACK_LIVE_COMPILER={path}");
-        command
-            .arg("--live-reload")
-            .arg(input.as_ref().canonicalize()?);
+        command.arg("--live-reload").arg(input.canonicalize()?);
     } else {
-        command.arg(input.as_ref());
+        command.arg(input);
     }
-    let status = command.arg("-o").arg(out.join("xrack_ui.rs")).status()?;
+    let status = command.arg("-o").arg(out.join(file)).status()?;
     if status.success() {
         Ok(())
     } else {
         Err(io::Error::other(format!(
             "xrackc failed to compile {} ({status})",
-            input.as_ref().display()
+            input.display()
         )))
     }
 }

@@ -1,0 +1,684 @@
+//! A trusted-LAN room has two armies, up to two independent commanders
+//! per army, and read-only observers. The host sequences input at 20 Hz.
+//! Reconnection replays missed batches, never serialized ECS handles.
+use crate::{
+    battle::Battle,
+    duel::{Duel, Seat},
+    link::Event,
+    realm::House,
+    skirmish::{Arena, Bot, Side},
+};
+use std::{
+    hash::{BuildHasher, RandomState},
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+const PROTOCOL: &[u8; 4] = b"IR01";
+const LIMIT: usize = 24;
+const HISTORY: usize = 64 * 1024 * 1024;
+const STEP: Duration = Duration::from_millis(50);
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+#[repr(u8)]
+pub enum Station {
+    West,
+    East,
+    WestSupport,
+    EastSupport,
+    Watch,
+}
+impl Station {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::West => "西堡主将",
+            Self::East => "东堡主将",
+            Self::WestSupport => "西堡副将",
+            Self::EastSupport => "东堡副将",
+            Self::Watch => "观战",
+        }
+    }
+}
+fn invalid(text: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text)
+}
+fn token() -> u64 {
+    RandomState::new().hash_one("ironwood-room").max(1)
+}
+fn read<const N: usize>(io: &mut impl Read) -> io::Result<[u8; N]> {
+    let mut data = [0; N];
+    io.read_exact(&mut data)?;
+    Ok(data)
+}
+fn setup(s: &TcpStream) -> io::Result<()> {
+    // On Darwin a connection accepted by the nonblocking listener inherits
+    // O_NONBLOCK. The peer thread uses read_exact with a bounded timeout.
+    s.set_nonblocking(false)?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(TIMEOUT))?;
+    s.set_write_timeout(Some(TIMEOUT))
+}
+fn inputs(r: &mut impl Read) -> io::Result<Vec<Event>> {
+    let n = read::<1>(r)?[0] as usize;
+    if n > LIMIT {
+        return Err(invalid("房间指令过多"));
+    }
+    (0..n)
+        .map(|_| {
+            Event::read(r).and_then(|e| {
+                if e.duel_input() {
+                    Ok(e)
+                } else {
+                    Err(invalid("非法房间指令"))
+                }
+            })
+        })
+        .collect()
+}
+type Commands = [Vec<Event>; 4];
+#[derive(Clone, Copy)]
+pub struct Rules {
+    pub seed: u64,
+    pub arena: Arena,
+    pub houses: [House; 2],
+}
+impl Rules {
+    fn encode(self, w: &mut impl Write) -> io::Result<()> {
+        w.write_all(&self.seed.to_le_bytes())?;
+        w.write_all(&[self.arena as u8, self.houses[0] as u8, self.houses[1] as u8])
+    }
+    fn decode(r: &mut impl Read) -> io::Result<Self> {
+        let seed = u64::from_le_bytes(read(r)?);
+        let [a, w, e] = read(r)?;
+        let house = |n| House::from_index(f64::from(n)).ok_or_else(|| invalid("无效阵营"));
+        let arena = *Arena::ALL
+            .get(usize::from(a))
+            .ok_or_else(|| invalid("无效地图"))?;
+        Ok(Self {
+            seed,
+            arena,
+            houses: [house(w)?, house(e)?],
+        })
+    }
+}
+
+struct Game {
+    duel: Duel,
+    support: [Seat; 2],
+}
+impl Game {
+    fn new(r: Rules) -> Self {
+        let mut battle = Battle::skirmish(r.seed, r.arena, Bot::Passive);
+        battle.set_houses(r.houses);
+        Self {
+            support: Side::ALL.map(|s| Seat::assistant(&battle, s)),
+            duel: Duel::new(battle, Side::West),
+        }
+    }
+    fn enter(&mut self, index: usize) {
+        let b = &mut self.duel.game;
+        if index % 2 == 1 {
+            self.duel.other.exchange(b);
+        }
+        if index >= 2 {
+            self.support[index % 2].controls(b);
+        }
+    }
+    fn leave(&mut self, index: usize) {
+        let b = &mut self.duel.game;
+        if index >= 2 {
+            self.support[index % 2].controls(b);
+        }
+        if index % 2 == 1 {
+            self.duel.other.exchange(b);
+        }
+    }
+    fn step(&mut self, orders: &Commands) -> u64 {
+        for (index, events) in orders.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+            self.enter(index);
+            for event in events {
+                event.apply(&mut self.duel.game);
+            }
+            self.leave(index);
+        }
+        let b = &mut self.duel.game;
+        b.step();
+        self.duel.other.observe(b);
+        for (seat, side) in self.support.iter_mut().zip(Side::ALL) {
+            seat.prune(b, side);
+        }
+        self.duel.digest()
+    }
+}
+
+#[derive(Default)]
+struct Player {
+    token: u64,
+    sequence: u64,
+    seen: Option<Instant>,
+}
+#[derive(Default)]
+struct Stream {
+    seats: [Player; 4],
+    pending: Commands,
+    history: Vec<Arc<[u8]>>,
+    bytes: usize,
+    ended: bool,
+}
+impl Stream {
+    fn players(&self) -> u8 {
+        self.seats.iter().enumerate().fold(0, |mask, (i, p)| {
+            if p.seen.is_some_and(|t| t.elapsed() < TIMEOUT) {
+                mask | (1 << i)
+            } else {
+                mask
+            }
+        })
+    }
+    fn claim(&mut self, seat: usize, key: u64) -> bool {
+        if seat == 4 {
+            return true;
+        }
+        let Some(p) = self.seats.get_mut(seat) else {
+            return false;
+        };
+        if key == 0 {
+            return false;
+        }
+        if p.token != key {
+            if p.seen
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+            {
+                return false;
+            }
+            *p = Player {
+                token: key,
+                ..Player::default()
+            };
+            self.pending[seat].clear();
+        }
+        p.seen = Some(Instant::now());
+        true
+    }
+    fn push(&mut self, seat: usize, key: u64, seq: u64, events: Vec<Event>) -> io::Result<()> {
+        if seat == 4 && events.is_empty() {
+            return Ok(());
+        }
+        let p = self
+            .seats
+            .get_mut(seat)
+            .filter(|p| p.token == key)
+            .ok_or_else(|| invalid("席位不可用"))?;
+        p.seen = Some(Instant::now());
+        if seq == p.sequence {
+            return Ok(());
+        }
+        if seq != p.sequence + 1 || self.pending[seat].len() + events.len() > LIMIT {
+            return Err(invalid("指令序号或数量错误"));
+        }
+        self.pending[seat].extend(events);
+        p.sequence = seq;
+        Ok(())
+    }
+}
+struct Hub {
+    rules: Rules,
+    id: u64,
+    stopped: AtomicBool,
+    connections: AtomicU8,
+    stream: Mutex<Stream>,
+}
+impl Hub {
+    fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, Stream>> {
+        self.stream
+            .lock()
+            .map_err(|_| io::Error::other("房间不可用"))
+    }
+    fn serve(&self, mut socket: TcpStream) -> io::Result<()> {
+        setup(&socket)?;
+        if &read::<4>(&mut socket)? != PROTOCOL {
+            return Err(invalid("房间版本不同"));
+        }
+        let seat = read::<1>(&mut socket)?[0] as usize;
+        let key = u64::from_le_bytes(read(&mut socket)?);
+        let id = u64::from_le_bytes(read(&mut socket)?);
+        if (id != 0 && id != self.id) || !self.lock()?.claim(seat, key) {
+            socket.write_all(&[0])?;
+            return Ok(());
+        }
+        socket.write_all(&[1])?;
+        socket.write_all(&self.id.to_le_bytes())?;
+        self.rules.encode(&mut socket)?;
+        while !self.stopped.load(Ordering::Relaxed) {
+            let offset = u32::from_le_bytes(read(&mut socket)?) as usize;
+            let seq = u64::from_le_bytes(read(&mut socket)?);
+            let events = inputs(&mut socket)?;
+            let (mask, end, rows) = {
+                let mut state = self.lock()?;
+                if offset > state.history.len() {
+                    return Err(invalid("无效进度"));
+                }
+                state.push(seat, key, seq, events)?;
+                let part = &state.history[offset..];
+                (
+                    state.players(),
+                    state.ended && part.is_empty(),
+                    part[..part.len().min(64)].to_vec(),
+                )
+            };
+            let mut data = vec![mask, end as u8, rows.len() as u8];
+            for row in rows {
+                data.extend_from_slice(&row);
+            }
+            socket.write_all(&data)?;
+        }
+        Ok(())
+    }
+    fn run(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
+        let mut game = Game::new(self.rules);
+        let mut next = Instant::now() + STEP;
+        while !self.stopped.load(Ordering::Relaxed) {
+            if let Ok((peer, _)) = listener.accept()
+                && self.connections.load(Ordering::Relaxed) < 12
+            {
+                let hub = self.clone();
+                self.connections.fetch_add(1, Ordering::Relaxed);
+                thread::Builder::new()
+                    .name("room-peer".into())
+                    .spawn(move || {
+                        let _ = hub.serve(peer);
+                        hub.connections.fetch_sub(1, Ordering::Relaxed);
+                    })?;
+            }
+            if Instant::now() >= next {
+                next = Instant::now() + STEP;
+                let mut stream = self.lock()?;
+                let mask = stream.players();
+                if !stream.ended && mask & 5 != 0 && mask & 10 != 0 {
+                    let commands = std::mem::take(&mut stream.pending);
+                    drop(stream);
+                    let digest = game.step(&commands);
+                    let mut row = digest.to_le_bytes().to_vec();
+                    for group in commands {
+                        row.push(group.len() as u8);
+                        for event in group {
+                            event.write(&mut row)?;
+                        }
+                    }
+                    let mut stream = self.lock()?;
+                    stream.bytes += row.len();
+                    stream.history.push(row.into());
+                    stream.ended = stream.bytes >= HISTORY || !game.duel.game.result.is_empty();
+                }
+            }
+            thread::sleep(Duration::from_millis(3));
+        }
+        Ok(())
+    }
+}
+struct Host(Arc<Hub>);
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.0.stopped.store(true, Ordering::Relaxed);
+    }
+}
+impl Host {
+    fn start(addr: SocketAddr, rules: Rules) -> io::Result<(Self, SocketAddr)> {
+        if rules.arena == Arena::Workshop {
+            return Err(invalid("房间仅支持内置地图"));
+        }
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let mut bound = listener.local_addr()?;
+        if bound.ip().is_unspecified() {
+            bound.set_ip(if bound.is_ipv4() {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            });
+        }
+        let hub = Arc::new(Hub {
+            rules,
+            id: token(),
+            stopped: AtomicBool::new(false),
+            connections: AtomicU8::new(0),
+            stream: Mutex::default(),
+        });
+        let task = hub.clone();
+        thread::Builder::new()
+            .name("room-authority".into())
+            .spawn(move || {
+                if let Err(e) = task.run(listener) {
+                    eprintln!("房间停止 · {e}");
+                }
+            })?;
+        Ok((Self(hub), bound))
+    }
+}
+
+struct Connection {
+    addr: SocketAddr,
+    key: u64,
+    id: u64,
+    station: Station,
+}
+impl Connection {
+    fn connect(&mut self) -> io::Result<(TcpStream, Rules)> {
+        let mut s = TcpStream::connect_timeout(&self.addr, TIMEOUT)?;
+        setup(&s)?;
+        let mut hello = PROTOCOL.to_vec();
+        hello.push(self.station as u8);
+        hello.extend(self.key.to_le_bytes());
+        hello.extend(self.id.to_le_bytes());
+        s.write_all(&hello)?;
+        if read::<1>(&mut s)? != [1] {
+            return Err(invalid("房间已更换或席位已占用"));
+        }
+        self.id = u64::from_le_bytes(read(&mut s)?);
+        let rules = Rules::decode(&mut s)?;
+        Ok((s, rules))
+    }
+}
+struct Update {
+    mask: u8,
+    ended: bool,
+    rows: Vec<(u64, Commands)>,
+}
+fn exchange(s: &mut TcpStream, offset: u32, seq: u64, pending: &[Event]) -> io::Result<Update> {
+    let mut out = offset.to_le_bytes().to_vec();
+    out.extend(seq.to_le_bytes());
+    out.push(pending.len() as u8);
+    for &e in pending {
+        e.write(&mut out)?;
+    }
+    s.write_all(&out)?;
+    let [mask, end, n] = read(s)?;
+    if n > 64 {
+        return Err(invalid("房间更新过长"));
+    }
+    let mut rows = Vec::new();
+    for _ in 0..n {
+        let digest = u64::from_le_bytes(read(s)?);
+        let mut groups = Commands::default();
+        for g in &mut groups {
+            *g = inputs(s)?;
+        }
+        rows.push((digest, groups));
+    }
+    Ok(Update {
+        mask,
+        ended: end != 0,
+        rows,
+    })
+}
+
+pub struct Room {
+    _host: Option<Host>,
+    game: Game,
+    station: Station,
+    view: usize,
+    send: mpsc::SyncSender<Event>,
+    receive: mpsc::Receiver<io::Result<Update>>,
+    stop: Arc<AtomicBool>,
+    retry: Arc<AtomicBool>,
+    mask: u8,
+}
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+impl Room {
+    pub fn open(addr: SocketAddr, station: Station, rules: Option<Rules>) -> io::Result<Self> {
+        let (host, addr) = if let Some(rules) = rules {
+            let (server, bound) = Host::start(addr, rules)?;
+            (Some(server), bound)
+        } else {
+            (None, addr)
+        };
+        let mut link = Connection {
+            addr,
+            station,
+            key: token(),
+            id: 0,
+        };
+        let (mut socket, rules) = link.connect()?;
+        let (send, inbox) = mpsc::sync_channel::<Event>(LIMIT);
+        let (updates, receive) = mpsc::sync_channel(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let retry = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let waiting = retry.clone();
+        thread::Builder::new()
+            .name("room-input".into())
+            .spawn(move || {
+                let (mut offset, mut seq) = (0, 0);
+                let mut pending = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    if pending.is_empty() {
+                        pending.extend(inbox.try_iter().take(LIMIT));
+                        if !pending.is_empty() {
+                            seq += 1;
+                        }
+                    }
+                    match exchange(&mut socket, offset, seq, &pending) {
+                        Ok(update) => {
+                            pending.clear();
+                            let n = update.rows.len();
+                            let end = update.ended;
+                            offset += n as u32;
+                            waiting.store(false, Ordering::Relaxed);
+                            if updates.send(Ok(update)).is_err() || end {
+                                return;
+                            }
+                            if n < 64 {
+                                thread::sleep(Duration::from_millis(50));
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                            let _ = updates.send(Err(e));
+                            return;
+                        }
+                        Err(_) => {
+                            waiting.store(true, Ordering::Relaxed);
+                            let since = Instant::now();
+                            loop {
+                                if done.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                thread::sleep(Duration::from_millis(350));
+                                match link.connect() {
+                                    Ok((new, _)) => {
+                                        socket = new;
+                                        break;
+                                    }
+                                    Err(e)
+                                        if since.elapsed() > Duration::from_secs(24)
+                                            || e.kind() == io::ErrorKind::InvalidData =>
+                                    {
+                                        let _ = updates.send(Err(e));
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            _host: host,
+            game: Game::new(rules),
+            station,
+            view: station as usize % 4,
+            send,
+            receive,
+            stop,
+            retry,
+            mask: 0,
+        })
+    }
+    pub fn input(&mut self, event: Event) -> bool {
+        if self.station == Station::Watch {
+            return false;
+        }
+        event.duel_input() && self.send.try_send(event).is_ok()
+    }
+    pub fn cycle(&mut self) {
+        if self.station == Station::Watch {
+            self.view = (self.view + 1) % 4;
+        }
+    }
+    pub fn view<T>(&mut self, render: impl FnOnce(&Battle) -> T) -> T {
+        self.game.enter(self.view);
+        let v = render(&self.game.duel.game);
+        self.game.leave(self.view);
+        v
+    }
+    #[allow(
+        dead_code,
+        reason = "only the headless match checker reports the digest"
+    )]
+    pub fn digest(&self) -> u64 {
+        self.game.duel.digest()
+    }
+    pub fn label(&self) -> String {
+        if self.station == Station::Watch {
+            format!("观战 · {}  F6", ["西主", "东主", "西副", "东副"][self.view])
+        } else {
+            format!("{} · {}人", self.station.name(), self.mask.count_ones())
+        }
+    }
+    pub fn notice(&self) -> Option<&'static str> {
+        if self.retry.load(Ordering::Relaxed) {
+            Some("连接中断，正在重连…")
+        } else if self.mask & 5 == 0 || self.mask & 10 == 0 {
+            Some("等待双方指挥官加入 · 每方可以有一位副将")
+        } else {
+            None
+        }
+    }
+    pub fn poll(&mut self) -> io::Result<bool> {
+        let mut changed = false;
+        for update in self.receive.try_iter().take(4) {
+            let update = update?;
+            changed |= self.mask != update.mask;
+            self.mask = update.mask;
+            for (expected, commands) in update.rows {
+                if self.game.step(&commands) != expected {
+                    return Err(invalid("房间不同步，已停止"));
+                }
+                changed = true;
+            }
+            if update.ended && self.game.duel.game.result.is_empty() {
+                return Err(invalid("房间历史记录已满"));
+            }
+        }
+        Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::battle::{Kind, Pos};
+    fn event(s: &str) -> Event {
+        Event::input(s, Pos::default(), Pos::default()).unwrap()
+    }
+    fn rules() -> Rules {
+        Rules {
+            seed: 5,
+            arena: Arena::Ford,
+            houses: [House::Grove, House::Ember],
+        }
+    }
+    #[test]
+    fn assistants_share_the_army_but_not_selection_camera_or_control_groups() {
+        let mut game = Game::new(rules());
+        let mut replica = Game::new(rules());
+        let orders = [
+            vec![event("home"), event("w")],
+            vec![event("home"), event("u")],
+            vec![event("f1"), event("t"), event("save3")],
+            vec![event("2"), event("save3")],
+        ];
+        assert_eq!(game.step(&orders), replica.step(&orders));
+        for i in [3, 2, 0, 1] {
+            let digest = game.duel.digest();
+            game.enter(i);
+            let b = &game.duel.game;
+            assert_eq!(b.blue.gold, if i % 2 == 0 { 160 } else { 90 });
+            assert_eq!(b.picked.len(), if i < 2 { 1 } else { 2 });
+            assert_eq!(b.groups[0].len(), if i < 2 { 0 } else { 2 });
+            assert_eq!(
+                b.focused(),
+                Some([Kind::Keep, Kind::Keep, Kind::Champion, Kind::Worker][i])
+            );
+            game.leave(i);
+            assert_eq!(game.duel.digest(), digest);
+        }
+        for _ in 0..100 {
+            assert_eq!(
+                game.step(&Commands::default()),
+                replica.step(&Commands::default())
+            );
+        }
+    }
+    #[test]
+    fn broken_stream_rejoins_from_last_complete_step_without_duplicate_payment() -> io::Result<()> {
+        let (_host, addr) = Host::start("127.0.0.1:0".parse().unwrap(), rules())?;
+        let mut west = Connection {
+            addr,
+            station: Station::West,
+            id: 0,
+            key: token(),
+        };
+        let mut east = Connection {
+            addr,
+            station: Station::East,
+            id: 0,
+            key: token(),
+        };
+        let (mut w, _) = west.connect()?;
+        let (_e, _) = east.connect()?;
+        let mut duplicate = Connection {
+            addr,
+            station: Station::West,
+            id: 0,
+            key: token(),
+        };
+        assert!(duplicate.connect().is_err());
+        let requests = [event("home"), event("w")];
+        exchange(&mut w, 0, 1, &requests)?;
+        drop(w);
+        thread::sleep(Duration::from_millis(220));
+        let (mut reconnected, _) = west.connect()?;
+        let replay = exchange(&mut reconnected, 0, 1, &requests)?;
+        assert!(replay.rows.len() >= 2);
+        let mut recovered = Game::new(rules());
+        for (digest, packet) in &replay.rows {
+            assert_eq!(recovered.step(packet), *digest);
+        }
+        assert_eq!(recovered.duel.game.blue.gold, 160);
+        let mut spectator = Connection {
+            addr,
+            station: Station::Watch,
+            id: 0,
+            key: token(),
+        };
+        let (mut s, _) = spectator.connect()?;
+        assert!(exchange(&mut s, 0, 1, &requests).is_err());
+        let (mut s, _) = spectator.connect()?;
+        let rows = exchange(&mut s, 0, 0, &[])?.rows;
+        assert!(rows.starts_with(&replay.rows));
+        assert!(inputs(&mut &[255][..]).is_err());
+        Ok(())
+    }
+}

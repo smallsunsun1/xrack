@@ -2,6 +2,19 @@
 
 [Back to the project README](../README.md)
 
+## 0.14.0 release candidate
+
+- [Pure Rust UI](cargo.md#write-a-native-view-entirely-in-rust) adds typed builders, state selections, property bindings and independently mounted subtrees. Generated SDK widgets use the same one-way setter and two-way link conventions.
+- The compiler and runtime share property effects and update plans. The runtime checks actual changes before reusing geometry. Large Cargo applications can generate separate [AOT groups](cargo.md#split-large-aot-outputs).
+- [Game development](game-development.md) adds optional ECS and game crates, a standalone map editor, deterministic simulation and Ironwood multiplayer. Native gameplay services run through both AOT and the interpreter.
+- The host SDKs cover more system services and typed events. [Mobile validation](mobile-validation.md) covers embedding, application state and platform integration.
+
+**Upgrade required.** Rebuild generated sources, migrate two imports and review callback and signal declarations. See the [0.13 to 0.14 migration guide](migration/0.13-to-0.14.md).
+
+## 0.13.0 release notes
+
+[0.13.0](https://github.com/smallsunsun1/xrack/releases/tag/v0.13.0) expanded the Android and iOS SDKs, game authoring and mobile services. The release includes C++ packages for five desktop hosts and archives for Android and iOS.
+
 ## 0.12.0 release notes
 
 - **Rendering and Canvas.** The desktop renderer uses XRack's wgpu backend. Canvas supports 2D drawing and pixel readback. This release improves viewport scaling, clipping, texture sampling, and updates when Canvas shares a texture with a 3D scene.
@@ -57,12 +70,23 @@ When staging a compiler package for macOS or Linux ARM64, use the ARM64 filter i
 
 The Linux x64 and Windows x64 and ARM64 compiler crates depend on a matching tail crate. Installation reads both compressed parts in order to extract the complete compiler. The Windows main package budget includes the existing MLIR tail. CI checks the size of each final `.crate`.
 
+### Check a candidate before tagging
+
+1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.14.0` when changing versions. This updates package manifests, templates, examples and lockfiles. Review both Cargo and Bazel locks for unrelated upgrades.
+2. Run the checks below with Python 3.11 or later. The package command shares `BOOTSTRAP_CRATES` with CI and the publisher, including `xrack-core`, `xrack-macros`, `xrack-ecs` and `xrack-game`. It compiles the archived sources. Use `--allow-dirty` only for a local rehearsal. Use `--no-verify` only for archive inventory.
+3. After merging, require successful **CI** and **Python wheels** push runs for the exact main commit. If a hosted runner never acquired a job, retry the failed jobs on that commit.
+4. Run [Release candidate checks](../.github/workflows/release-preflight.yml) manually on main. The read-only workflow verifies five compiler bundles, staged Cargo packages, C++ SDKs, VSIX files and wheels. It runs the same [Android and iOS build jobs](../.github/workflows/build-mobile-sdk.yml) as the mobile release. It does not publish packages or create tags. Repeat if the commit changes.
+5. Check mobile consumer results and the [device matrix](mobile-validation.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
+
 ```sh
-cargo package --locked -p xrack-syntax -p xrack-runtime -p xrack-assets \
- -p xrack-layout -p xrack-testing -p xrack-pdf -p xrack-painter -p xrack-renderer-wgpu
+python3 tools/release/version.py check --tag v0.14.0
+python3 tools/release/package_vscode.py check-tag v0.14.0
+python3 tools/release/version.py package
+python3 -m unittest discover -s tools/ci
+bazel test //tools:publish_crates_test //tests/mobile:package_sdk_test
 ```
 
-This command packages the same crates as CI. Cargo builds and verifies them together and checks the runtime against the current checkout's `xrack-syntax`. The Cargo desktop host uses upstream AccessKit. Bazel includes the macOS tri-state accessibility patch.
+The Cargo desktop host uses upstream AccessKit. Bazel includes the macOS tri-state accessibility patch.
 
 Bazel and Cargo build `xrack-painter` and `xrack-renderer-wgpu` from the workspace. Applications can import drawing primitives from `xrack::renderer::painter`. When publishing a tag from before the renderer migration, use the release tools preserved for those tags.
 

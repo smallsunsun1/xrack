@@ -19,7 +19,7 @@ mod view;
 
 pub use application::{App, WindowRoot, app};
 use binding::Bindings;
-pub use binding::{Binding, IntoBinding, binding};
+pub use binding::{Binding, Exact, IntoBinding, binding};
 pub use component_view::ComponentView;
 pub use state::{Selection, State};
 pub use view::{View, view};

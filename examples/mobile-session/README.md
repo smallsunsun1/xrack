@@ -77,7 +77,7 @@ To run the iOS gesture tests, install the Field Library app on the simulator and
 ```sh
 python3.11 tests/mobile/ios/make_ios_consumer.py \
   --source examples/mobile-session/library.xr --local-package /path/to/XRackMobile \
-  --version 0.13.0 --out /tmp/xrack-field-library
+  --version 0.14.0 --out /tmp/xrack-field-library
 xcodebuild -project /tmp/xrack-field-library/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination "id=$simulator_id" -parallel-testing-enabled NO -skipPackagePluginValidation \
   -only-testing:XRackConsumerUITests/ConsumerUITests/testStandaloneLibraryKeepsReadingPositions \

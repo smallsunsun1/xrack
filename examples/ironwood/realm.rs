@@ -32,9 +32,9 @@ impl House {
     }
     pub fn summary(self) -> &'static str {
         match self {
-            Self::Grove => "铁卫与建筑减伤 2，交木 +3",
-            Self::Gale => "远程移速 +12%，英雄回蓝加快",
-            Self::Ember => "近战部队攻击 +4，破阵训练加快",
+            Self::Grove => "铁卫减伤 · 交木 +3 · 青藤翼护盾",
+            Self::Gale => "远程移速 +12% · 疾风翼加速",
+            Self::Ember => "近战攻击 +4 · 赤焰翼攻城",
         }
     }
     pub fn from_index(n: f64) -> Option<Self> {
@@ -170,6 +170,7 @@ impl Battle {
             Self::from_layout(seed, arena, bot, self.scenario.clone()).legacy(self.classic);
         game.expanded = self.expanded;
         game.field_orders = self.field_orders;
+        game.expedition = self.expedition;
         game.set_houses(self.lineup);
         game
     }
@@ -562,7 +563,15 @@ mod tests {
         });
         b.edit(id).unwrap().hp = 100;
         b.use_slot(2, false);
-        assert_eq!(b.unit(id).unwrap().hp, 138);
+        assert_eq!(b.unit(id).unwrap().hp, 150);
         assert!(b.profile().bag[..3].iter().all(Option::is_some));
+        // Removing the veil restores the bell's standalone value.
+        b.blue.heroes[0].bag[0] = None;
+        b.blue.heroes[0].bag[1] = None;
+        b.blue.heroes[0].item_cd[1] = 0;
+        b.edit(id).unwrap().hp = 100;
+        b.use_slot(2, false);
+        assert_eq!(b.unit(id).unwrap().hp, 138);
+        assert!(b.profile().bag[2].is_some());
     }
 }

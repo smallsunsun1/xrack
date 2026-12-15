@@ -162,7 +162,7 @@ p > code { font-size: .93em; }
 .pipeline-arrow { align-self: center; color: var(--accent-dark); }
 .pipeline-outputs { display: grid; gap: 7px; }
 .start { padding: 57px 0; background: var(--surface); border-top: 1px solid var(--line); }
-.starter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
+.starter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
 .starter-card { display: flex; flex-direction: column; min-width: 0; gap: 15px; padding: clamp(14px, 2.2vw, 23px); background: var(--page); border: 1px solid var(--line); border-radius: 12px; }
 .starter-heading { flex: 1; }
 .starter-heading h3 { font-size: 1.25rem; line-height: 1.25; }
@@ -178,14 +178,27 @@ p > code { font-size: .93em; }
 .terminal-bar button:enabled:hover { background: #4a5b48; }
 .terminal pre { min-height: calc(3.5em + 32px); margin: 0; padding: 16px; overflow-x: auto; font-size: clamp(.76rem, 1.25vw, .88rem); line-height: 1.75; }
 .terminal .copy-status { padding: 0 16px 10px; }
+.starter-card .terminal pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 941px) {
+  .starter-card .terminal pre { min-height: calc(5.25em + 32px); }
+  .starter-actions { flex-direction: column; align-items: flex-start; }
+}
 .footer { min-height: 90px; display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1.3rem; font-size: .84rem; padding-block: 14px; }
 .license { color: var(--muted); margin-inline-end: auto; }
 
+.native-path, .game-path { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: clamp(20px, 5vw, 60px); padding-block: 52px; }
+.native-path .section-title > a, .game-path .section-title > a { display: inline-flex; margin-top: 18px; }
+.game-links { display: grid; border-top: 1px solid var(--line); }
+.game-links a { padding: 16px 0; border-bottom: 1px solid var(--line); color: var(--accent-dark); font-weight: 600; }
+.game-links a:hover { text-decoration: underline; }
+@media (max-width: 940px) {
+  .native-path, .game-path, .starter-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 760px) {
   .wrap { width: calc(100% - 36px); }
   .topbar-inner { gap: 14px; }
   .topbar nav, .topbar-actions { gap: 10px; }
-  .topbar nav a[href="#architecture"] { display: none; }
+  .topbar nav a[href="#games"], .topbar nav a[href="#architecture"] { display: none; }
   .hero { padding-block: 54px; }
   .components, .scene-showcase, .sdk-showcase, .workflow, .architecture, .start { padding-block: 45px; }
   .scene-heading { display: block; }

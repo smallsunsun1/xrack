@@ -1,0 +1,79 @@
+name: Release candidate checks
+
+# Run from main after the push workflows finish. This workflow cannot publish.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Resolve successful main builds of this exact commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          python3 tools/release/version.py check --tag "v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          for workflow in ci python; do
+            run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs" \
+              -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" \
+              --jq '.workflow_runs[0].id // empty')
+            if [[ -z "$run_id" ]]; then
+              echo "::error::Missing successful $workflow push run for $GITHUB_SHA"
+              exit 1
+            fi
+            echo "$workflow=$run_id" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.ci }}
+          pattern: xrackc-*
+          merge-multiple: true
+          path: .tools/check-compiler
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.ci }}
+          pattern: xrack-cpp-sdk-*
+          merge-multiple: true
+          path: .tools/check-cpp
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.ci }}
+          pattern: vscode-vsix-*
+          merge-multiple: true
+          path: .tools/check-vsix
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.python }}
+          pattern: xrack-python-*
+          merge-multiple: true
+          path: .tools/check-wheels
+      - name: Verify five compiler bundles, Cargo packages, C++ SDKs, VSIX files and wheels
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/package_cpp_sdk.py verify --tag "v$VERSION" --commit "$GITHUB_SHA" --artifacts .tools/check-cpp
+          python3 tools/release/package_vscode.py verify "v$VERSION" --packages .tools/check-vsix
+          python3 bindings/python/verify_wheel.py verify-release --tag "v$VERSION" --manifest Cargo.toml --artifacts .tools/check-wheels
+          python3 tools/release/publish_crates.py --archives .tools/check-compiler -- "$VERSION"
+
+  mobile:
+    needs: desktop
+    uses: ./.github/workflows/build-mobile-sdk.yml

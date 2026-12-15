@@ -155,6 +155,22 @@ fn ident(s: &str) -> Ident {
     }
 }
 
+// Binary expressions are grouped for use as operands. An if condition
+// already has its own boundary. Retain groups around struct literals.
+fn condition_tokens(expr: TokenStream) -> TokenStream {
+    use proc_macro2::{Delimiter, TokenTree};
+    let mut iter = expr.clone().into_iter();
+    if let (Some(TokenTree::Group(group)), None) = (iter.next(), iter.next())
+        && group.delimiter() == Delimiter::Parenthesis
+        && !group.stream().into_iter().any(
+            |token| matches!(token, TokenTree::Group(ref g) if g.delimiter() == Delimiter::Brace),
+        )
+    {
+        return group.stream();
+    }
+    expr
+}
+
 fn field_access<'a>(path: impl IntoIterator<Item = &'a str>) -> TokenStream {
     let fields = path.into_iter().map(ident);
     quote!(#(.#fields)*)
@@ -197,7 +213,7 @@ fn getter(owner: &str, name: &str, value_type: &Type) -> Ident {
             "__get_{}_{}_{}",
             owner.len(),
             rust_key(owner),
-            rust_name(name)
+            names::private_property_key(name)
         )
     }
 }
@@ -1155,6 +1171,11 @@ fn emit_record_type(
     variants: &[xrack_syntax::ast::EnumVariantSchema],
 ) -> Result<(), String> {
     let rust_name = ident(name);
+    // A selected SDK component can import an entire family of record types.
+    // Some are public solely as schema dependencies in a private user module.
+    let imported = name
+        .starts_with("XrImport")
+        .then(|| quote!(#[allow(dead_code)]));
     let restrict = |field: TokenStream, ty: &Type| match ty {
         Type::Record(_) => quote!(::xrack_runtime::ReadOnlyRecord::make_read_only(#field);),
         Type::RecordList(_) => quote!(*#field = (#field).read_only_records();),
@@ -1229,6 +1250,7 @@ fn emit_record_type(
             })
             .collect::<Result<Vec<_>, String>>()?;
         out.extend(quote! {
+            #imported
             #[allow(non_camel_case_types, non_snake_case)]
             #[derive(Clone, Debug, PartialEq)]
             pub enum #rust_name { #(#declarations),* }
@@ -1268,6 +1290,7 @@ fn emit_record_type(
             table_history_payload_size(quote!(&self.#name), &field.ty)
         });
         out.extend(quote! {
+            #imported
             #[allow(non_camel_case_types)]
             #[derive(Clone, Debug, Default, PartialEq)]
             pub struct #rust_name { #(pub #names: #types),* }

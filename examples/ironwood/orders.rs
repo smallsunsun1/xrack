@@ -97,7 +97,10 @@ impl Battle {
                     || b.kind.resource() && self.blue.vision.explored(b.pos)
             })
             .filter_map(|b| {
-                let foot = self.screen(b.pos);
+                let mut foot = self.screen(b.pos);
+                if b.kind.air() {
+                    foot.1 -= crate::expedition::FLIGHT * HEIGHT * self.zoom;
+                }
                 let dx = (at.0 - foot.0).abs();
                 let dy = (foot.1 - at.1).clamp(0., b.kind.height() * HEIGHT * self.zoom);
                 let d = dx.hypot(at.1 - foot.1 + dy);
@@ -142,7 +145,10 @@ impl Battle {
                 .iter()
                 .filter(|b| b.kind.mobile() && b.kind.friendly())
             {
-                let Pos(x, y) = self.screen(b.pos);
+                let Pos(x, mut y) = self.screen(b.pos);
+                if b.kind.air() {
+                    y -= crate::expedition::FLIGHT * HEIGHT * self.zoom;
+                }
                 if (a.0.min(p.0)..=a.0.max(p.0)).contains(&x)
                     && y >= a.1.min(p.1)
                     && y - b.kind.height() * HEIGHT * 0.5 * self.zoom <= a.1.max(p.1)
@@ -254,14 +260,19 @@ impl Battle {
         let goals = if follow.is_some() || target.is_some_and(|b| b.kind.hostile()) {
             vec![p; units.len()]
         } else {
-            formation(&units, p, &bodies, &self.surface)
+            formation(&units, p, &bodies, &self.surface, self.expedition)
         };
         if goals.is_empty() {
             self.hint = "附近无法展开队形，请换一处空地".into();
             return;
         }
         let mut rejected = 0;
+        let mut grounded = 0;
         for (body, goal) in units.iter().zip(goals) {
+            if target.is_some_and(|b| b.kind.hostile() && !body.kind.can_hit(b.kind)) {
+                grounded += 1;
+                continue;
+            }
             let Some(u) = self.edit(body.id) else {
                 continue;
             };
@@ -305,7 +316,11 @@ impl Battle {
                 u.command(order);
             }
         }
-        let accepted = units.len() - rejected;
+        let accepted = units.len() - rejected - grounded;
+        if grounded > 0 && accepted == 0 {
+            self.hint = "当前兵种无法对空，改用弓手、术师或巡卫".into();
+            return;
+        }
         if accepted > 0 {
             self.marker = Some((p, self.tick + 15));
         }
@@ -496,7 +511,7 @@ impl Battle {
                     self.hint = format!("当前分组 · {}  ·  Tab 切换", kind.name());
                 }
             }
-            "buy-veil" | "buy-bell" | "buy-red" | "buy-blue" | "buy-lens" | "buy-fang"
+            "hire" | "buy-veil" | "buy-bell" | "buy-red" | "buy-blue" | "buy-lens" | "buy-fang"
             | "buy-return" | "buy-drum" | "combine" | "sell" => self.trade(&code),
             "escape" => {
                 self.inspected = None;
@@ -566,6 +581,7 @@ impl Battle {
                                     | Breaker
                                     | Mender
                                     | Ranger
+                                    | Kite
                                     | Archer
                                     | Rider
                             )
@@ -859,18 +875,24 @@ mod command_tests {
 
     #[test]
     fn formations_cross_the_bridge_without_changing_banks_or_losing_orders() {
-        for n in [12, 18, 24] {
+        for n in [12, 18, 24, 30] {
             let mut b = Battle::seeded(77);
             b.picked.clear();
             for body in b.bodies().into_iter().filter(|v| v.kind.mobile()) {
                 b.world.despawn(body.id);
             }
             for i in 0..n {
-                let id = b.spawn(Guard, Pos(-7. + f64::from(i / 4), -1.5 + f64::from(i % 4)));
+                let id = b.spawn(
+                    Guard,
+                    Pos(
+                        if n == 30 { -9.5 } else { -7. } + f64::from(i / 4),
+                        -1.5 + f64::from(i % 4),
+                    ),
+                );
                 b.picked.push(id);
             }
             issue(&mut b, "map-order", Pos(5., 0.));
-            for _ in 0..200 {
+            for _ in 0..if n == 30 { 300 } else { 200 } {
                 b.step();
                 let units: Vec<_> = b
                     .bodies()

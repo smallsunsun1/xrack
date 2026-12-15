@@ -172,7 +172,10 @@ impl Battle {
     }
     pub fn recruit_block_for(&self, side: Side, kind: Kind) -> Option<&'static str> {
         let faction = self.faction(side);
-        if matches!(kind, Ranger | Archer | Rider) {
+        if kind == Kite && !self.expedition {
+            return Some("需要新规则");
+        }
+        if matches!(kind, Ranger | Archer | Rider | Kite) {
             if !self.expanded {
                 return Some("需要新规则");
             }
@@ -273,6 +276,9 @@ impl Kind {
         (power * scale + 50) / 100
     }
     pub fn matchup(self) -> &'static str {
+        if self.air() {
+            return "飞行  ·  可对空地";
+        }
         match self.arm() {
             Arm::Line => "步兵  ·  克制术师",
             Arm::Arcane => "术师  ·  克制重装",

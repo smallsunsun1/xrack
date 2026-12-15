@@ -198,7 +198,8 @@ impl<'a> Generator<'a> {
                     });
                 }
                 OperationKind::If => {
-                    let condition = expression(self.operand(statement, 0)?)?;
+                    let condition =
+                        crate::condition_tokens(expression(self.operand(statement, 0)?)?);
                     let mut branches = statement.regions().map(|region| {
                         self.statement_block(
                             &mut region.blocks().flat_map(|block| block.operations()),

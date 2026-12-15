@@ -13,7 +13,7 @@ For the Swift SDK example, generate a SwiftPM consumer with a locally built SDK.
 
 ```sh
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --contact-picker --local-package /path/to/XRackMobile --version 0.13.0 \
+  --contact-picker --local-package /path/to/XRackMobile --version 0.14.0 \
   --out /tmp/xrack-contact-picker
 ```
 

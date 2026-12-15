@@ -44,7 +44,7 @@ Generate the SwiftPM consumer with a built XRack iOS package.
 
 ```sh
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --share-inbox --local-package /path/to/XRackMobile --version 0.13.0 \
+  --share-inbox --local-package /path/to/XRackMobile --version 0.14.0 \
   --out /tmp/xrack-share-inbox
 ```
 

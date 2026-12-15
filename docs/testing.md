@@ -10,7 +10,7 @@ In existing ones. [Cargo Application](cargo.md) Adds the XRack version that matc
 
 ```toml
 [dev-dependencies]
-xrack-testing = "=0.13.0"
+xrack-testing = "=0.14.0"
 ```
 
 Place the code below `tests/ui_test.rs`. Example [Counter](../examples/cargo-consumer/ui/counter.xr) control ID `increment`, which generates components by `build.rs`. Run `cargo test`.
@@ -175,26 +175,28 @@ Run `bazel test //tests:ui_scenario_test //tests:mlir_pass_test //examples/rust-
 
 ## Headless planner benchmark
 
+Run `bazel test //examples/beacon-relay:planner_parity_test` for a deterministic check of all eleven workloads. The test runs both backends, verifies their results on every round and compares the steady-state checksums with fixed expectations. It belongs to `//tests:ci_games`. Timing differences do not cause this test to fail.
+
 Run `bazel run -c opt //examples/beacon-relay:planner_benchmark` on an idle machine. The [workloads](../examples/beacon-relay/planner-benchmark.xr) run through both AOT and the MLIR interpreter. The runner verifies checksums and prints CSV with microseconds per update, using one warm-up batch and the median of nine subsequent batches with alternating backend order.
 
 The crowd workload updates 48 actors, the circuit propagates a toggled input through 64 nodes and the map workloads use a 64 × 64 grid. The building case measures placing and removing a 2 × 2 footprint without protected routes. The drawing case detaches 32 commands. These are CPU update timings. Measure drawing, GPU completion and window presentation separately.
 
 ## Frame profiling
 
-Reverts Cardon in a primary window, and each window will generate a CSV when it closes. Both implementation models are sampled from the same location. The collection retains the most recent 240 frame. The largest extra-budget frame will retain the first 30 frames and the second 15 frames. The default budget of 16,667 microseconds can be adjusted by `FrameProfileOptions::frame_budget`.
+Set `XRACK_FRAME_PROFILE_DIR` to an absolute path, reproduce the slow interaction and close the window normally. Each window writes a CSV. Both execution paths use the same sampling points. The profile keeps the latest 240 frames and a window around the worst over-budget frame, with up to 30 preceding and 15 following frames. Configure the default 16,667 µs budget with `FrameProfileOptions::frame_budget`.
 
 ```sh
 XRACK_FRAME_PROFILE_DIR="$PWD/.tools/frame-profile" bazel run //examples/async_demo:async_demo
 python3 tools/profiling/ui_frame_report.py .tools/frame-profile/window-*.csv -o .tools/frame-profile/report.html
 ```
 
-Select the slowest frame in the report and compare it with the slider. The UI preparation phase consists of a sampled scene update and layout, with surface textures obtaining a separate timing. Command is time-consuming to record and submit a record of CPU. window sampling as of submission. Benchmarks are submitted separately and are time-consuming pending completion of GPUs. The P95 of the report is calculated on the basis of exported records and may contain the earlier slow frame retained. The following Metal is used to present feedback when the actual time is required.
+Compare the slowest frame with an adjacent ordinary frame. UI preparation includes scene updates and layout. Surface acquisition, command encoding and submission have separate timings. Window samples stop at submission. Offscreen measurements can include the GPU wait. Only report presentation latency when presentation feedback is available.
 
-Click to save the resulting operation record `.actions.csv` in the same name. The document is automatically read in the report. Select a frame to see how the button activates, components and elements, examples ID or virtual line keys, source ids and callbacks. The source path can be used to open a declaration or processor with a click line link when the current machine is readable. Click " Search " in the walk example with a real window, and wait for the result to return. Loads the state and result frame associated with the same operation ID.
+The report automatically reads the matching `.actions.csv` file. Select a frame to inspect the initiating action, instance or virtual row, source element and callback. Follow the source link to the declaration.
 
-The Future started through `spawn_local` in the Rust Retrieval returns the context every time you ask. Once the business results are written back to the current window, call `xrack::action_trace::mark_update()` to associate the results with the next submission. Multiple operations can be merged into the same frame. Operating logs have a fixed capacity.
+Tasks started through `spawn_local` retain the action context. After writing a background result back to the UI, call `xrack::action_trace::mark_update()` to associate it with the next submission. Multiple actions can contribute to the same frame.
 
-Filter `xrack::diagnostics` when applying installed `tracing` subscriber. By `window_id` and `frame` alignment `window_update`, `profile_frame_submitted` with CSV filenames and frame numbers. Search for updates of examples on a real-time basis span with associated requests ID.
+With a `tracing` subscriber, filter for `xrack::diagnostics` and correlate `window_update` and `profile_frame_submitted` with the CSV using `window_id` and `frame`.
 
 The `test.outputs` directory of Bazel contains `table-aot.csv` and `table-interpreter.csv` additionally after running the base of the rows of all tables below. You can pass two CSVs together to the report script and view two backends on the same page. Enter `--perfetto trace.json` to save a time stamped array.
 

@@ -27,6 +27,6 @@ bazel run --config=ios-sim //examples/mobile-authentication:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-On a test device, verify Face ID, Touch ID, or passcode authentication. Generate the Xcode consumer with the current SDK, for example `tests/mobile/ios/make_ios_consumer.py --device-authentication --version 0.13.0 --local-package <unpacked-sdk> --out <project-directory>`. Install the standalone example on the same simulator and run `DeviceAuthenticationUITests`. Both paths should stay locked after cancellation or unavailable authentication and allow retries.
+On a test device, verify Face ID, Touch ID, or passcode authentication. Generate the Xcode consumer with the current SDK, for example `tests/mobile/ios/make_ios_consumer.py --device-authentication --version 0.14.0 --local-package <unpacked-sdk> --out <project-directory>`. Install the standalone example on the same simulator and run `DeviceAuthenticationUITests`. Both paths should stay locked after cancellation or unavailable authentication and allow retries.
 
 On a simulator that supports Face ID, enable **Enrolled** under **Features → Face ID**. Click **Verify device owner** and choose **Matching Face**. Check for **Verified**, then click **Lock note** to lock it again. [Simulator Face ID testing](https://dipinkrishna.com/blog/2026/10/face-id-ios-simulator-command-line/)

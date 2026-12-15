@@ -70,6 +70,7 @@ impl Side {
         match self {
             Self::West => base.base(),
             Self::East => match base.base() {
+                Kite => EastKite,
                 Altar => EastAltar,
                 Ranger => Huntress,
                 Archer => Bowman,
@@ -102,6 +103,7 @@ impl Kind {
     // the same canonical unit type, including sight, cost and combat stats.
     pub fn base(self) -> Self {
         match self {
+            EastKite => Kite,
             EastAltar => Altar,
             Huntress => Ranger,
             Bowman => Archer,
@@ -155,6 +157,7 @@ impl Alert {
 
 pub(crate) struct Faction {
     pub alert: Option<Alert>,
+    pub hire_cd: u32,
     pub realm: crate::realm::Realm,
     pub missions: crate::tactics::Missions,
     pub stock: i32,
@@ -167,6 +170,7 @@ impl Default for Faction {
     fn default() -> Self {
         Self {
             alert: None,
+            hire_cd: 0,
             gold: 185,
             stock: 145,
             missions: Default::default(),
@@ -246,7 +250,7 @@ impl Battle {
     pub fn population_for(&self, side: Side) -> usize {
         self.units()
             .filter(|(_, n)| side.owns(n.kind))
-            .map(|(_, n)| usize::from(n.kind.mobile()) + n.queue.len())
+            .map(|(_, n)| usize::from(n.kind.mobile() && n.expires.is_none()) + n.queue.len())
             .sum()
     }
     pub fn capacity_for(&self, side: Side) -> usize {

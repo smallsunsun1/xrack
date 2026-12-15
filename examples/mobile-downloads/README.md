@@ -36,7 +36,7 @@ Open **XRack Offline** and tap **Start download**. You can switch to another app
 
 ```sh
 python3.11 tests/mobile/ios/make_ios_consumer.py --downloads \
-  --local-package /path/to/XRackMobile --version 0.13.0 --out /tmp/xrack-downloads-app
+  --local-package /path/to/XRackMobile --version 0.14.0 --out /tmp/xrack-downloads-app
 xcodebuild -project /tmp/xrack-downloads-app/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination 'platform=iOS Simulator,name=iPhone 16 Pro,OS=18.2' \
   -skipPackagePluginValidation CODE_SIGN_IDENTITY=- test

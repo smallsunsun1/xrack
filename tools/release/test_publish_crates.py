@@ -91,6 +91,19 @@ class RendererReleaseTests(unittest.TestCase):
         self.assertEqual(bundles, ["compiler-payload"])
         self.assertIn("xrack", sources)
 
+    def test_early_packages_cover_facade_and_game_dependencies(self) -> None:
+        early, _, later = self.publish_plan(existing=set())
+        self.assertEqual(set(early), set(release.BOOTSTRAP_CRATES))
+        self.assertEqual(len(set(release.CRATES)), len(release.CRATES))
+        for dep, consumer in [
+            ("xrack-core", "xrack-syntax"), ("xrack-syntax", "xrack-runtime"),
+            ("xrack-macros", "xrack-ecs"), ("xrack-ecs", "xrack-game"),
+            ("xrack-runtime", "xrack-game"),
+        ]:
+            self.assertLess(early.index(dep), early.index(consumer))
+        self.assertIn("xrack", later)
+        self.assertIn("xrack-build", later)
+
     def test_retry_skips_the_uploaded_painter(self) -> None:
         bootstrap, _, _ = self.publish_plan(existing={"xrack-painter"})
         self.assertNotIn("xrack-painter", bootstrap)

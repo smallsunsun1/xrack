@@ -214,6 +214,7 @@ impl Battle {
             let range = if camp.dormant { 1.8 } else { 3.6 };
             let valid = |b: &Body| {
                 !b.kind.neutral()
+                    && !b.kind.air()
                     && !b.kind.resource()
                     && b.pos.dist(camp.pos) <= 5.8
                     && self.blue.vision.line(camp.pos, b.pos, false)
@@ -261,6 +262,7 @@ impl Battle {
                         for body in bodies.iter().filter(|v| {
                             v.kind.side().is_some()
                                 && v.kind.mobile()
+                                && !v.kind.air()
                                 && v.pos.dist(camp.warning) <= 2.
                         }) {
                             let seen = self.blue.vision.sees(body.pos);
@@ -469,9 +471,12 @@ impl Battle {
                         self.hint = "装备冷却中或英雄被眩晕".into();
                         return;
                     }
+                    let paired = self.expedition
+                        && self.profile().count(Veil) > 0
+                        && self.profile().count(Bell) > 0;
                     if slot == 0 {
                         if let Some(s) = self.world.get_mut::<Status>(hero.id) {
-                            s.barrier = s.barrier.max(75);
+                            s.barrier = s.barrier.max(if paired { 95 } else { 75 });
                             s.ward_time = s.ward_time.max(140);
                         }
                     } else {
@@ -482,7 +487,7 @@ impl Battle {
                                 s.root = 0;
                                 s.stun = 0;
                                 s.chill = 0;
-                                u.hp = (u.hp + 38).min(u.kind.max_hp());
+                                u.hp = (u.hp + if paired { 50 } else { 38 }).min(u.kind.max_hp());
                             }
                         }
                     }
@@ -494,7 +499,19 @@ impl Battle {
                         frost: slot == 0,
                         ultimate: false,
                     });
-                    self.hint = format!("发动{} · {}", item.relic.name(), item.relic.effect());
+                    self.hint = if paired {
+                        format!(
+                            "共鸣 · {} · {}",
+                            item.relic.name(),
+                            if slot == 0 {
+                                "护盾 95"
+                            } else {
+                                "群疗 50 并净化"
+                            }
+                        )
+                    } else {
+                        format!("发动{} · {}", item.relic.name(), item.relic.effect())
+                    };
                     return;
                 }
                 Return => {
