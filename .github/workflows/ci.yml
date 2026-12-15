@@ -209,17 +209,18 @@ jobs:
       - name: Install software Vulkan for pixel regression tests
         if: matrix.os == 'ubuntu-24.04'
         run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
-      - name: Compare offscreen Canvas and rich-text pixels
+      - name: Check offscreen pixels and software Vulkan rendering
         if: matrix.os == 'ubuntu-24.04'
-        run: >-
-          bazel test --lockfile_mode=update --nocache_test_results
-          --test_env=WGPU_BACKEND=vulkan --test_env=XRACK_PEER_VERIFY_ONLY=1
-          //tests:ci_pixels
-      - name: Test GPU drawing and window damage on software Vulkan
-        if: matrix.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
-        run: >-
-          bazel test --lockfile_mode=update --test_output=errors
-          --test_env=WGPU_BACKEND=vulkan --local_test_jobs=1 //tests:ci_gpu
+        shell: bash
+        run: |
+          suites=( //tests:ci_pixels )
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            suites+=( //tests:ci_gpu )
+          fi
+          # Collect both suites' failures in one run. Serialize GPU access.
+          bazel test --lockfile_mode=update --test_output=errors --keep_going \
+            --nocache_test_results --test_env=WGPU_BACKEND=vulkan \
+            --test_env=XRACK_PEER_VERIFY_ONLY=1 --local_test_jobs=1 "${suites[@]}"
       - name: Verify generated source sizes and headless update budgets
         if: runner.os == 'macOS'
         run: |

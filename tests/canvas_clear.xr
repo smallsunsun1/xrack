@@ -1213,7 +1213,12 @@ export component CanvasViewportFontProbe inherits Window {
         content-width <- root.viewport-width + 32px; content-height: 50px;
         view-x <- root.location;
         canvas-background: #ffffff;
-        commands <- [Canvas2D.text(4px, 4px, root.sample-text, #225599, 22px)];
+        // Keep the retained command out of the live child's pixel oracle.
+        // A scaled Noto CJK font can extend below y=36 on Linux.
+        commands <- [Canvas2D.clipped(
+            Canvas2D.text(4px, 4px, root.sample-text, #225599, 22px),
+            0px, 0px, root.viewport-width, 34px
+        )];
         Text {
             visible <- root.show-live-text;
             x: 4px; y: 36px; z: 1; font-size: 10px;
