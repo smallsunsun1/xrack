@@ -8458,7 +8458,9 @@ fn row_reorder_insertion_line_spans_the_gutter_and_frozen_panes() {
     assert!(input.begin_scroll_gesture(&scene, &layout, start, now, ScrollGestureKind::Touch));
     assert!(input.advance_table_touch_hold(&scene, &layout, hold));
     let held = renderer.snapshot(&scene, 540, 380, 1.0, &input).unwrap();
-    let source = ((start.x + 35.0) as u32, start.y as u32);
+    // Row labels are clipped to a six-pixel inset. Sample the gutter padding
+    // so an opaque glyph in a different system font cannot hide the highlight.
+    let source = ((table.row_header.x + 3.0) as u32, start.y as u32);
     assert_ne!(
         baseline.pixel(source.0, source.1),
         held.pixel(source.0, source.1)
@@ -8470,6 +8472,10 @@ fn row_reorder_insertion_line_spans_the_gutter_and_frozen_panes() {
     let preview = renderer.snapshot(&scene, 540, 380, 1.0, &input).unwrap();
     assert!(input.cancel_table_touch_drag());
     let cancelled = renderer.snapshot(&scene, 540, 380, 1.0, &input).unwrap();
+    assert_eq!(
+        baseline.pixel(source.0, source.1),
+        cancelled.pixel(source.0, source.1)
+    );
     let y = (marker.y + 1.0) as u32;
     for x in [start.x, seam - 12.0, seam + 12.0] {
         assert_ne!(preview.pixel(x as u32, y), cancelled.pixel(x as u32, y));
