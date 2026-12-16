@@ -2,11 +2,39 @@
 //! Scene objects, signal connections and physics leases never enter the ECS.
 #![forbid(unsafe_code)]
 
+pub mod activity;
+pub mod animation;
+pub mod app;
+pub mod brain;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod collaboration;
+pub mod combat;
+pub mod physics;
+pub mod presentation;
+pub mod transform;
+pub mod transit;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod transport;
+pub mod view;
+pub use app::{
+    Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, Playback, Plugin,
+};
 pub mod authoring;
 pub mod gameplay;
+pub mod graph;
 pub mod map;
+pub mod motion;
 pub mod navigation;
+pub mod network;
 pub mod objectives;
+pub mod partition;
+pub mod replication;
+pub mod save;
+pub mod scenes;
+pub mod spatial;
+pub mod spawn;
+pub mod squad;
+pub mod surfaces;
 pub mod terrain;
 
 use std::{
@@ -139,16 +167,17 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
         self.nodes.get(&id)?.animation
     }
 
-    /// For a colocated simulation, skip unchanged worlds. On a stable
-    /// structure only changed rows need a graph lookup. A full projection
-    /// handles removals and the first sync after switching worlds.
+    /// For a colocated simulation, scan only the projection columns that
+    /// received writes. Reconcile membership changes and world replacement
+    /// with a complete projection.
     pub fn sync_world(&mut self, world: &World) -> SyncStats {
         let now = world.revision();
         if self.synced == Some(now) {
             return SyncStats::default();
         }
         let stats = if let Some(previous) = self.synced
-            && !world.structure_changed(previous)
+            && !world.membership_changed::<Instance3D<K>>(previous)
+            && !world.membership_changed::<AnimationState>(previous)
         {
             let mut stats = SyncStats::default();
             let animation = world.lookup::<AnimationState>();
@@ -180,10 +209,7 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
     }
     fn apply(&mut self, row: &SceneRow<K>, full: bool, stats: &mut SyncStats) {
         let id = row.entity;
-        let Instance3D {
-            prefab: key,
-            transform,
-        } = row.instance;
+        let key = row.instance.prefab;
         let Some(prefab) = self.prefabs.get(&key) else {
             stats.missing_prefabs += 1;
             if let Some(old) = self.nodes.remove(&id) {
@@ -209,10 +235,23 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
             stats.spawned += 1;
         }
         binding.seen = full;
-        if let Some(node) = self.graph.get_mut(binding.node)
-            && (node.local() != transform || binding.animation != row.animation)
-        {
-            node.set_local(Some(transform));
+        Self::update_node(&mut self.graph, binding, row, stats);
+    }
+
+    fn update_node(
+        graph: &mut GameWorld3D<T>,
+        binding: &mut Binding<K>,
+        row: &SceneRow<K>,
+        stats: &mut SyncStats,
+    ) {
+        let Some(node) = graph.get_mut(binding.node) else {
+            return;
+        };
+        let pose_changed = node.local() != row.instance.transform;
+        if pose_changed {
+            node.set_local(Some(row.instance.transform));
+        }
+        if pose_changed || binding.animation != row.animation {
             binding.animation = row.animation;
             stats.updated += 1;
         }
@@ -223,6 +262,22 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
     pub fn sync(&mut self, frame: &SceneFrame<K>) -> SyncStats {
         self.synced = None;
         let mut stats = SyncStats::default();
+        // SceneFrame uses creation order, also the order of the binding tree.
+        // Verify the entire identity/key sequence before touching any node.
+        // A stable population can then be applied linearly without re-resolving
+        // each prefab, searching by entity or marking nodes for removal.
+        if self.nodes.len() == frame.rows().len()
+            && self
+                .nodes
+                .iter()
+                .zip(frame.rows())
+                .all(|((&id, b), row)| id == row.entity && b.key == row.instance.prefab)
+        {
+            for (binding, row) in self.nodes.values_mut().zip(frame.rows()) {
+                Self::update_node(&mut self.graph, binding, row, &mut stats);
+            }
+            return stats;
+        }
         for row in frame.rows() {
             self.apply(row, true, &mut stats);
         }

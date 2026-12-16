@@ -105,6 +105,23 @@ impl NavGrid {
             })
     }
 
+    /// Share one reverse search across a crowd with the same footprint and goal.
+    pub fn flow_toward(
+        &self,
+        end: Point,
+        open: impl Fn(Point) -> bool,
+        cross: impl Fn(Point, Point) -> bool,
+    ) -> Option<FlowField<'_>> {
+        let goal = self.cell(end);
+        let pass = |i: usize| !self.blocked[i] && open(self.point(i));
+        if !self.is_open(end, &open) || !pass(goal) {
+            return None;
+        }
+        let next = Grid::new(self.size[0], self.blocked.len())
+            .flow_toward(goal, pass, |a, b| cross(self.point(a), self.point(b)));
+        Some(FlowField { grid: self, next })
+    }
+
     /// Find the connected area for diagnostics, including swept edge checks.
     /// Unlike a partial A* result this cannot approve an unreachable target.
     pub fn reachable(
@@ -157,5 +174,46 @@ impl Reachable<'_> {
                 self.visited[i] && (x - px).hypot(y - py) <= radius
             })
         })
+    }
+}
+
+pub struct FlowField<'a> {
+    grid: &'a NavGrid,
+    next: Vec<usize>,
+}
+impl FlowField<'_> {
+    /// Returns the next cell center. At the goal the current center is returned.
+    pub fn next(&self, from: Point) -> Option<Point> {
+        if !self.grid.is_open(from, |_| true) {
+            return None;
+        }
+        let next = self.next[self.grid.cell(from)];
+        (next != usize::MAX).then(|| self.grid.point(next))
+    }
+}
+
+#[test]
+fn shared_flow_obeys_one_way_edges_and_obstacles() {
+    let mut grid = NavGrid::new([0., 0.], [6, 5], 1.).unwrap();
+    grid.block_disc([2., 2.], 0.5);
+    let goal = [4., 2.];
+    let flow = grid
+        .flow_toward(goal, |_| true, |a, b| a[0] <= b[0])
+        .unwrap();
+    assert!(flow.next([5., 3.]).is_none());
+    assert!(flow.next([2., 2.]).is_none());
+    assert!(flow.next([-1., 0.]).is_none());
+    for mut at in [[0., 2.], [0., 4.], [1., 2.]] {
+        for _ in 0..10 {
+            let next = flow.next(at).unwrap();
+            if at[0] == 1. && at[1] == 2. {
+                assert_eq!(next[0], 1.);
+            }
+            at = next;
+            if at == goal {
+                break;
+            }
+        }
+        assert_eq!(at, goal);
     }
 }

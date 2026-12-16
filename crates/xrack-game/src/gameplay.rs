@@ -1,6 +1,53 @@
 //! Fixed-step gameplay primitives. No wall clock or scene dependencies.
 use std::collections::BTreeMap;
-use xrack_ecs::Component;
+use xrack_ecs::{Component, Entity, System, Write};
+
+/// Fixed-step countdown for temporary entities. Register Self::system once
+/// in the schedule that advances the simulation clock, never in a draw pass.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifetime {
+    remaining: u32,
+    despawn: bool,
+}
+
+/// Published once when the countdown reaches zero. For automatic despawn,
+/// the handle identifies the old entity and can already be stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expired(pub Entity);
+
+impl Lifetime {
+    /// Expire after this many steps (at least one), leaving cleanup to the game.
+    pub fn notify_after(ticks: u32) -> Self {
+        Self {
+            remaining: ticks.max(1),
+            despawn: false,
+        }
+    }
+    /// As above, also despawn at the end of the system's wave.
+    pub fn despawn_after(ticks: u32) -> Self {
+        Self {
+            despawn: true,
+            ..Self::notify_after(ticks)
+        }
+    }
+    pub fn remaining(self) -> u32 {
+        self.remaining
+    }
+    pub fn system() -> System {
+        System::each::<(Write<Self>,)>(|id, (mut life,), out| {
+            if life.remaining == 0 {
+                return;
+            }
+            life.remaining -= 1;
+            if life.remaining == 0 {
+                out.send(Expired(id));
+                if life.despawn {
+                    out.despawn(id);
+                }
+            }
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

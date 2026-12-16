@@ -749,7 +749,11 @@ impl WGPURenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.encode_pending_copies(&mut encoder);
         self.staging_belt.finish_and_recall_on_submit(&encoder);
-        self.queue.submit(Some(encoder.finish()));
+        super::graph::Submission::one(
+            &self.queue,
+            super::graph::Stage::Upload,
+            Some(encoder.finish()),
+        );
     }
 
     /// Copies the uploads staged since the last frame into their images, in
@@ -966,7 +970,7 @@ impl MipmapGenerator {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        queue.submit(Some(encoder.finish()));
+        super::graph::Submission::one(queue, super::graph::Stage::Transfer, Some(encoder.finish()));
     }
 }
 
@@ -1774,7 +1778,11 @@ impl FrameEncoder<'_> {
         // The first slice copies the image uploads staged while slicing was
         // off from the belt; its chunks come back once the slice has run.
         self.staging_belt.finish_and_recall_on_submit(&encoder);
-        self.queue.submit(Some(encoder.finish()));
+        super::graph::Submission::one(
+            &self.queue,
+            super::graph::Stage::Canvas,
+            Some(encoder.finish()),
+        );
         self.slices.push(self.passes);
         self.passes = 0;
     }

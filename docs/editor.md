@@ -20,14 +20,28 @@ Select the attribute to insert the binding template. Edit has been bound to comp
 
 When the rear processor can be determined by `@shader-url`, the LSP will compare the WGSL `EffectUniforms` with the.xr parameter. The type does not match the diagnostic mark on the.xr binding value, and the binding in the imported component will jump to the component source file. The editor rechecks the affected document after saving the referenced `.wgsl` file. [3D Reprocessing Parameters](controls.md#sceneview3d)
 
-Open the repository root and install the recommended Rust Analyzer and CodeLLDB extensions. Choose **Terminal → Run Task → Bazel: Generate rust-project.json** to generate the project graph. The task includes the manual Relay Outpost GPU tests because `//...` skips targets tagged `manual`. In a terminal the equivalent command is
+Open the repository root and install the recommended Rust Analyzer and CodeLLDB extensions. Choose **Terminal → Run Task → Bazel: Generate rust-project.json** to generate the project graph. The task explicitly includes manual engine, multiplayer, GPU and example targets because `//...` skips targets tagged `manual`. Run the same command from a terminal with the following labels.
 
 ```sh
 CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test \
+    //tests:engine_test //tests:custom_render_test \
+    //tests:world_gpu_bench //tests:city_gpu_bench //tests:xrg_world_gpu_bench \
+    //crates/xrack-game:room_bench //crates/xrack-game:room_load_test \
+    //crates/xrack-game:room_server //crates/xrack-game:secure_test \
+    //crates/xrack-game:world_bench //crates/xrack-renderer-wgpu:texture_budget_test \
+    //crates/xrack-renderer-wgpu:xrg_renderer_test //crates/xrack-renderer-wgpu:xrs_gpu_test \
+    //crates/xrack-renderer-wgpu:xrs_shader_test //examples/game-editor:gpu_test \
     //examples/relay-outpost:grid_level_gpu_test //examples/relay-outpost:outpost_play_test \
     //examples/relay-outpost:chain_drill_clock_test //examples/relay-outpost:orbit_lock_gpu_test \
     //examples/relay-outpost:vector_stride_gpu_test //examples/relay-outpost:stride_run_gpu_test \
-    //examples/relay-outpost:lane_shift_gpu_test //examples/relay-outpost:switchline_gpu_test
+    //examples/relay-outpost:lane_shift_gpu_test //examples/relay-outpost:switchline_gpu_test \
+    //examples/beacon-relay:play_prism_link //examples/beacon-relay:prism_link_gpu_test \
+    //examples/beacon-relay:play_orbit_yard //examples/beacon-relay:orbit_yard_gpu_test \
+    //examples/beacon-relay:play_twin_run //examples/beacon-relay:twin_run_gpu_test \
+    //examples/beacon-relay:play_step_deck //examples/beacon-relay:step_deck_gpu_test \
+    //examples/beacon-relay:play_pose_echo //examples/beacon-relay:pocket_port_gpu_test \
+    //examples/beacon-relay:prism_stage_gpu_test //examples/beacon-relay:sky_rings_gpu_test \
+    //examples/relay-outpost:crane_loop_gpu_test //examples/beacon-relay:pose_echo_gpu_test
 ```
 
 Rust Analyzer reads the source files, generated Rust code and procedural macros from this graph. The environment variable keeps the generator and its nested Bazel commands on the same Cargo isolation setting. The generated file contains local paths and is ignored by Git. Regenerate it after changing build rules, dependencies or toolchains. Use **Rust Analyzer: Reload Workspace** if the editor still shows the previous graph.

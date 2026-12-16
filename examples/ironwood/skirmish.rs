@@ -155,6 +155,7 @@ impl Alert {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Faction {
     pub alert: Option<Alert>,
     pub hire_cd: u32,
@@ -248,9 +249,10 @@ impl Battle {
         }
     }
     pub fn population_for(&self, side: Side) -> usize {
-        self.units()
+        self.world
+            .without::<crate::battle::Unit, xrack_game::gameplay::Lifetime>()
             .filter(|(_, n)| side.owns(n.kind))
-            .map(|(_, n)| usize::from(n.kind.mobile() && n.expires.is_none()) + n.queue.len())
+            .map(|(_, n)| usize::from(n.kind.mobile()) + n.queue.len())
             .sum()
     }
     pub fn capacity_for(&self, side: Side) -> usize {

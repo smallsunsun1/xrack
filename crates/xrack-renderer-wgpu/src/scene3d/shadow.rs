@@ -122,6 +122,7 @@ pub(super) struct ShadowAtlas {
 }
 
 struct CachedAtlas {
+    world_versions: Vec<u64>,
     path: Vec<usize>,
     lights: LightSlots,
     objects: Option<Arc<[SceneObject]>>,
@@ -598,6 +599,7 @@ impl Shadows {
         meshes: &mut MeshCache,
         geometry: GeometryBindings<'_>,
         request: Option<ShadowRequest<'_>>,
+        worlds: &[super::world::ShadowBatch],
     ) -> ShadowFrame<'_> {
         let Some(ShadowRequest {
             path,
@@ -620,6 +622,9 @@ impl Shadows {
             };
         };
 
+        // External batches do not implement scoped section cuts.
+        let worlds = if sections.is_empty() { worlds } else { &[] };
+        let world_versions: Vec<_> = worlds.iter().map(|batch| batch.revision).collect();
         let casters = objects.into_iter().flat_map(|objects| {
             objects.iter().enumerate().filter_map(|(index, object)| {
                 (object.casts_shadow
@@ -637,7 +642,8 @@ impl Shadows {
             CaptureRenderables::All,
         );
         if let Some(index) = self.cache.iter().position(|cached| {
-            cached.items == items
+            cached.world_versions == world_versions
+                && cached.items == items
                 && cached.shader_constants == *geometry.shader_constants
                 && cached.lights == lights
                 && cached.fog_receiver == fog_receiver
@@ -667,6 +673,7 @@ impl Shadows {
             (
                 objects.map_or(&[], |objects| objects.as_ref()),
                 model_batches,
+                worlds,
             ),
             layer_filter.map(Arc::as_ref),
             lights,
@@ -700,9 +707,9 @@ impl Shadows {
             } else {
                 None
             };
-            let same_particles = previous
-                .as_ref()
-                .is_some_and(|entry| entry.particles == particles);
+            let same_particles = previous.as_ref().is_some_and(|entry| {
+                entry.world_versions == world_versions && entry.particles == particles
+            });
             let previous = previous.and_then(|entry| entry.gpu);
             ShadowMemory::prepare(ctx.device, &plan, formats, previous, retain.is_some()).map(
                 |memory| {
@@ -710,7 +717,7 @@ impl Shadows {
                         ctx,
                         queue,
                         meshes,
-                        (geometry, model_batches),
+                        (geometry, model_batches, worlds),
                         plan,
                         memory,
                         same_particles,
@@ -722,6 +729,7 @@ impl Shadows {
             None
         };
         self.cache.push_front(CachedAtlas {
+            world_versions,
             path: path.to_vec(),
             lights,
             objects: objects.cloned(),
@@ -783,7 +791,11 @@ impl Shadows {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         meshes: &mut MeshCache,
-        (geometry, particles): (GeometryBindings<'_>, &[ModelParticleBatch]),
+        (geometry, particles, worlds): (
+            GeometryBindings<'_>,
+            &[ModelParticleBatch],
+            &[super::world::ShadowBatch],
+        ),
         plan: ShadowPlan<'_>,
         memory: ShadowMemory,
         same_particles: bool,
@@ -822,7 +834,8 @@ impl Shadows {
                 shadow
                     .particle_batches
                     .iter()
-                    .flat_map(|&batch| shadow_particle_meshes(&particles[batch])),
+                    .filter_map(|&batch| particles.get(batch))
+                    .flat_map(shadow_particle_meshes),
             );
             let items =
                 depth_item_versions(&meshes.materials.items, sources, CaptureRenderables::All);
@@ -834,7 +847,8 @@ impl Shadows {
             let particle_ranks = shadow
                 .particle_batches
                 .iter()
-                .flat_map(|&index| particles[index].shadow_ranks.iter().copied());
+                .filter_map(|&index| particles.get(index))
+                .flat_map(|p| p.shadow_ranks.iter().copied());
             let sections = plan
                 .sections
                 .for_caster_ranks(mesh_ranks.chain(particle_ranks));
@@ -929,6 +943,11 @@ impl Shadows {
                 &bytes,
                 wgpu::BufferUsages::UNIFORM,
             );
+            for &index in &shadow.particle_batches {
+                if index >= particles.len() {
+                    worlds[index - particles.len()].prepare_view(ctx.device, ctx.encoder, &camera);
+                }
+            }
             let globals = pipelines.camera_group(ctx.device, &camera, [tile.size; 2]);
             let mut pass = crate::viewport_gpu_timing::render_pass(
                 ctx.encoder,
@@ -988,7 +1007,11 @@ impl Shadows {
                     );
                 }
             }
-            for index in &shadow.particle_batches {
+            for index in shadow
+                .particle_batches
+                .iter()
+                .filter(|&&i| i < particles.len())
+            {
                 let batch = &particles[*index];
                 bind_instance_streams(&mut pass, &batch.instances, geometry.zero_data);
                 for mesh in shadow_particle_meshes(batch) {
@@ -1007,6 +1030,16 @@ impl Shadows {
                             },
                         ),
                         geometry.shader_constants,
+                    );
+                }
+            }
+            for &index in &shadow.particle_batches {
+                if index >= particles.len() {
+                    worlds[index - particles.len()].draw(
+                        ctx.device,
+                        &mut pass,
+                        &camera,
+                        depth_format(precision),
                     );
                 }
             }
@@ -1182,7 +1215,11 @@ impl Default for ShadowPlan<'_> {
 
 impl<'a> ShadowPlan<'a> {
     fn new(
-        (objects, models): (&'a [SceneObject], &[ModelParticleBatch]),
+        (objects, models, worlds): (
+            &'a [SceneObject],
+            &[ModelParticleBatch],
+            &[super::world::ShadowBatch],
+        ),
         layer_filter: Option<&SceneVisibility>,
         lights: LightSlots,
         sizes: [u32; MAX_SHADOW_MAPS],
@@ -1206,6 +1243,11 @@ impl<'a> ShadowPlan<'a> {
                     corners,
                 })
             })
+            .chain(worlds.iter().enumerate().map(|(i, world)| ParticleCaster {
+                batch: models.len() + i,
+                bounds: world.bounds,
+                corners: box_corners(world.bounds),
+            }))
             .collect();
         if particles.is_empty()
             && !included()

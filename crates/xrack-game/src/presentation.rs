@@ -1,0 +1,354 @@
+//! Bounded projections for a host camera and audio listener. A projection
+//! never removes authoritative entities, even when a proxy replaces them.
+use crate::{Instance3D, SceneFrame, SceneRow};
+use std::collections::{BTreeMap, BTreeSet};
+use xrack_ecs::Entity;
+use xrack_runtime::scene3d::{MAX_SCENE_LIGHTS, SceneLight, SceneLightSource};
+pub type Position = [f64; 3];
+fn distance(a: Position, b: Position) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+pub struct Cluster<K> {
+    /// A dedicated stable proxy, separate from all member entities.
+    pub proxy: Entity,
+    pub instance: Instance3D<K>,
+    pub members: Vec<Entity>,
+    pub near: f64,
+    pub far: f64,
+}
+#[derive(Default)]
+pub struct HierarchicalLod {
+    distant: BTreeSet<Entity>,
+}
+impl HierarchicalLod {
+    /// Use disjoint clusters. A pending proxy falls back to the original
+    /// members, including the frame in which a material is invalidated.
+    pub fn project<K: Copy + Send + Sync + 'static>(
+        &mut self,
+        frame: &SceneFrame<K>,
+        eye: Position,
+        groups: &[Cluster<K>],
+        mut ready: impl FnMut(K) -> bool,
+    ) -> SceneFrame<K> {
+        let present = frame
+            .rows()
+            .iter()
+            .map(|r| r.entity)
+            .collect::<BTreeSet<_>>();
+        let mut hide = BTreeSet::new();
+        let mut emit = Vec::new();
+        let mut next = BTreeSet::new();
+        for group in groups {
+            if group.near < 0.
+                || group.far <= group.near
+                || present.contains(&group.proxy)
+                || next.contains(&group.proxy)
+                || !group.members.iter().any(|e| present.contains(e))
+                || group.members.iter().any(|e| hide.contains(e))
+            {
+                continue;
+            }
+            let p = group.instance.transform.origin();
+            let d = distance([p.x, p.y, p.z], eye);
+            if d >= if self.distant.contains(&group.proxy) {
+                group.near
+            } else {
+                group.far
+            } && ready(group.instance.prefab)
+            {
+                hide.extend(group.members.iter().copied());
+                next.insert(group.proxy);
+                emit.push(SceneRow {
+                    entity: group.proxy,
+                    instance: group.instance,
+                    animation: None,
+                });
+            }
+        }
+        self.distant = next;
+        let mut rows = Vec::with_capacity(frame.rows().len());
+        rows.extend(
+            frame
+                .rows()
+                .iter()
+                .filter(|r| !hide.contains(&r.entity))
+                .copied(),
+        );
+        rows.extend(emit);
+        SceneFrame { rows }
+    }
+}
+/// Prioritize world lights before the fixed Forward+ mask is built.
+#[derive(Default)]
+pub struct LightBudget {
+    previous: BTreeSet<u64>,
+}
+impl LightBudget {
+    pub fn select(
+        &mut self,
+        eye: Position,
+        lights: impl IntoIterator<Item = (u64, SceneLight)>,
+        limit: usize,
+        mut shadows: usize,
+    ) -> Vec<(u64, SceneLight)> {
+        let mut scored = lights
+            .into_iter()
+            .filter_map(|(id, light)| {
+                let energy = light
+                    .radiance
+                    .into_iter()
+                    .chain(light.ambient)
+                    .map(f64::from)
+                    .sum::<f64>();
+                let score = match light.source {
+                    SceneLightSource::Directional { .. } => 1e12 + energy,
+                    SceneLightSource::Spot { position, .. }
+                    | SceneLightSource::Point { position, .. } => {
+                        let d = distance(eye, position.map(f64::from));
+                        energy / (1. + d * d)
+                    }
+                } * if self.previous.contains(&id) { 1.1 } else { 1. };
+                (score.is_finite() && score > 0.).then_some((score, id, light))
+            })
+            .collect::<Vec<_>>();
+        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.previous.clear();
+        scored
+            .into_iter()
+            .filter_map(|(_, id, mut light)| {
+                if !self.previous.insert(id) {
+                    return None;
+                }
+                light.casts_shadow &= shadows > 0;
+                shadows -= usize::from(light.casts_shadow);
+                Some((id, light))
+            })
+            .take(limit.min(MAX_SCENE_LIGHTS))
+            .collect()
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Weather {
+    pub rain: f64,
+    pub clouds: f64,
+    pub wind: [f64; 2],
+}
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Atmosphere {
+    pub sun: Position,
+    pub illuminance: f64,
+    pub wetness: f64,
+    pub outdoor: f64,
+    pub weather: Weather,
+}
+impl Atmosphere {
+    /// Day fraction wraps at midnight. Indoors attenuates the listener,
+    /// not the weather or the outdoor surface simulation.
+    pub fn advance(&mut self, day: f64, target: Weather, indoors: bool, seconds: f64) -> bool {
+        if seconds < 0.
+            || ![
+                day,
+                seconds,
+                target.rain,
+                target.clouds,
+                target.wind[0],
+                target.wind[1],
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let phi = (day.rem_euclid(1.) - 0.25) * std::f64::consts::TAU;
+        self.sun = [phi.cos(), phi.sin(), 0.];
+        let blend = |a: f64, b: f64, rate: f64| b + (a - b) * (-seconds * rate).exp();
+        self.weather.rain = blend(self.weather.rain, target.rain.clamp(0., 1.), 0.45);
+        self.weather.clouds = blend(self.weather.clouds, target.clouds.clamp(0., 1.), 0.25);
+        for (old, v) in self.weather.wind.iter_mut().zip(target.wind) {
+            *old = blend(*old, v, 0.5);
+        }
+        self.wetness = blend(
+            self.wetness,
+            self.weather.rain,
+            if self.weather.rain > self.wetness {
+                0.4
+            } else {
+                0.04
+            },
+        );
+        self.illuminance = phi.sin().max(0.) * (1. - 0.8 * self.weather.clouds);
+        self.outdoor = blend(self.outdoor, if indoors { 0. } else { 1. }, 4.);
+        true
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Voice {
+    pub key: u64,
+    pub room: u32,
+    pub at: Position,
+    pub gain: f64,
+    pub priority: u8,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Portal {
+    pub rooms: [u32; 2],
+    pub transmission: f64,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Mix {
+    pub key: u64,
+    pub gain: f64,
+    pub reverb_send: f64,
+}
+/// Calculate the strongest acoustic path through the currently open portals.
+/// Unselected sources remain virtual; playback time belongs to the game clock.
+pub fn audible(
+    listener: Position,
+    room: u32,
+    portals: &[Portal],
+    voices: &[Voice],
+    limit: usize,
+) -> Vec<Mix> {
+    let mut graph: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
+    for &Portal {
+        rooms: [a, b],
+        transmission: t,
+    } in portals
+    {
+        if !(0.0..=1.).contains(&t) || t == 0. {
+            continue;
+        }
+        graph.entry(a).or_default().push((b, t));
+        graph.entry(b).or_default().push((a, t));
+    }
+    let mut gain = BTreeMap::from([(room, 1f64)]);
+    // Positive finite f64 bit patterns have the same ordering as their values.
+    let mut q = std::collections::BinaryHeap::from([(1f64.to_bits(), room)]);
+    while let Some((bits, a)) = q.pop() {
+        let g = f64::from_bits(bits);
+        if g < gain[&a] {
+            continue;
+        }
+        for &(b, t) in graph.get(&a).into_iter().flatten() {
+            let next = g * t;
+            if gain.get(&b).copied().unwrap_or(0.) < next {
+                gain.insert(b, next);
+                q.push((next.to_bits(), b));
+            }
+        }
+    }
+    let mut scored = voices
+        .iter()
+        .filter_map(|v| {
+            let factor = *gain.get(&v.room)?;
+            let g = v.gain * factor / (1. + distance(v.at, listener).powi(2));
+            (g.is_finite() && g > 0.).then_some((
+                v.priority,
+                Mix {
+                    key: v.key,
+                    gain: g,
+                    reverb_send: g * (1. - factor),
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    scored.sort_unstable_by(|(p, x), (q, y)| {
+        q.cmp(p)
+            .then_with(|| y.gain.total_cmp(&x.gain))
+            .then(x.key.cmp(&y.key))
+    });
+    scored.into_iter().take(limit).map(|(_, mix)| mix).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lod_retains_originals_until_proxy_ready() {
+        use crate::transform::LocalTransform;
+        let mut w = xrack_ecs::World::new();
+        let object = Instance3D {
+            prefab: 1u32,
+            transform: LocalTransform::default().0,
+        };
+        let ids = [w.spawn((object,)), w.spawn((object,))];
+        let proxy = w.spawn((LocalTransform::default(),));
+        let frame = SceneFrame::extract(&w);
+        let group = [Cluster {
+            proxy,
+            instance: Instance3D {
+                prefab: 2,
+                ..object
+            },
+            members: ids.to_vec(),
+            near: 8.,
+            far: 10.,
+        }];
+        let mut lod = HierarchicalLod::default();
+        assert_eq!(
+            lod.project(&frame, [20.; 3], &group, |_| false)
+                .rows()
+                .len(),
+            2
+        );
+        assert_eq!(
+            lod.project(&frame, [20.; 3], &group, |_| true).rows()[0].entity,
+            proxy
+        );
+        assert_eq!(
+            lod.project(&frame, [9., 0., 0.], &group, |_| true)
+                .rows()
+                .len(),
+            1
+        );
+        assert_eq!(
+            lod.project(&frame, [0.; 3], &group, |_| true).rows().len(),
+            2
+        );
+    }
+    #[test]
+    fn weather_and_portals() {
+        let mut sky = Atmosphere::default();
+        assert!(sky.advance(
+            0.5,
+            Weather {
+                rain: 1.,
+                ..Default::default()
+            },
+            false,
+            30.
+        ));
+        assert!(sky.illuminance > 0.99 && sky.wetness > 0.95);
+        sky.advance(0., Weather::default(), true, 2.);
+        assert!(sky.wetness > 0.5 && sky.outdoor < 0.01 && sky.illuminance == 0.);
+        let voice = Voice {
+            key: 1,
+            room: 2,
+            at: [0.; 3],
+            gain: 1.,
+            priority: 1,
+        };
+        let door = |a, b, t| Portal {
+            rooms: [a, b],
+            transmission: t,
+        };
+        let mix = audible(
+            [0.; 3],
+            0,
+            &[door(0, 1, 0.5), door(1, 2, 0.5), door(0, 2, 0.1)],
+            &[
+                voice,
+                Voice {
+                    key: 2,
+                    room: 0,
+                    priority: 0,
+                    ..voice
+                },
+            ],
+            1,
+        );
+        assert_eq!(mix[0].gain, 0.25);
+        assert!(audible([0.; 3], 0, &[], &[voice], 1).is_empty());
+    }
+}

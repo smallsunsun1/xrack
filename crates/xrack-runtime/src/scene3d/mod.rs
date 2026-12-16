@@ -178,7 +178,7 @@ pub use crate::scene3d::sky_uniforms::{
 pub use crate::scene3d::surface::{SurfaceSample, corresponding_vertices};
 pub use crate::scene3d::visibility::{SceneVisibility, VisibilityIndex};
 #[doc(hidden)]
-pub use hierarchy::{SceneLoaderTransform, SceneMountPlacement, ScenePreparation};
+pub use hierarchy::{MAX_SCENE_NODES, SceneLoaderTransform, SceneMountPlacement, ScenePreparation};
 
 /// The default content layer for an authored model, light or camera.
 pub use crate::scene3d::lighting::{viewport_lighting, viewport_lighting_for_geometry};
@@ -1134,7 +1134,7 @@ impl SceneSurfaceIdentity {
             // outer source index. Only the inner address is stable across reorders.
             let inner = index
                 .filter(|_| source.nested)
-                .map(|index| index % hierarchy::MAX_NODES as u32);
+                .map(|index| index % MAX_MESH_INSTANCES as u32);
             (node, inner)
         });
         (placement, Some(key))

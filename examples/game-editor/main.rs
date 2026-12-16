@@ -3,6 +3,85 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Options {
+    /// Certificate to account mapping. Only editor accounts may commit.
+    #[arg(long, requires = "tls_dir", conflicts_with = "join")]
+    accounts: Option<PathBuf>,
+    /// Accept validated replacements of published files from authenticated editors.
+    #[arg(long,requires_all=["serve_project","accounts"])]
+    allow_uploads: bool,
+    /// Download an existing published input to a new --asset-file and exit.
+    #[arg(long,requires_all=["join","tls_dir","asset_file"],conflicts_with_all=["push_asset","scene","assets","map"])]
+    fetch_asset: Option<String>,
+    /// Replace a published input against an explicit local --base-file and exit.
+    #[arg(long,requires_all=["join","tls_dir","asset_file","base_file"],conflicts_with_all=["scene","assets","map"])]
+    push_asset: Option<String>,
+    #[arg(long, requires = "push_asset")]
+    base_file: Option<PathBuf>,
+    /// Merge disjoint fixed-size blocks against the remote version before publishing.
+    #[arg(long, requires = "push_asset")]
+    merge_blocks: bool,
+    #[arg(long,requires_all=["join","tls_dir"])]
+    asset_file: Option<PathBuf>,
+    /// Publish the validated scene catalog and its assets.
+    #[arg(long,requires="project",conflicts_with_all=["serve_map","join","check","play","export","cook","create"])]
+    serve_project: Option<std::net::SocketAddr>,
+    /// Choose a named scene on a shared project server.
+    #[arg(long, requires = "join")]
+    scene: Option<String>,
+    /// Require mutual TLS. Directory contains ca.pem, cert.pem and key.pem.
+    #[arg(long)]
+    tls_dir: Option<PathBuf>,
+    /// DNS server identity when the certificate does not use the socket IP.
+    #[arg(long,requires_all=["tls_dir","join"])]
+    server_name: Option<String>,
+    /// Serve an existing --map on a trusted interface. Accepted edits persist immediately.
+    #[arg(long,requires="map",conflicts_with_all=["join","export","assets","project","check","merge"])]
+    serve_map: Option<std::net::SocketAddr>,
+    /// Join an editor session. --map may specify a new path for local backups.
+    #[arg(long,conflicts_with_all=["serve_map","export","project","check","create","merge"])]
+    join: Option<std::net::SocketAddr>,
+    /// Merge independently moved points or components into a new Tiled file.
+    #[arg(long,requires_all=["ancestor","map","export"],conflicts_with_all=["project","assets","bundle","install"])]
+    merge: Option<PathBuf>,
+    /// Common authored scene before both revisions.
+    #[arg(long, requires = "merge")]
+    ancestor: Option<PathBuf>,
+    /// Publish full content or changed files against a previous bundle.
+    #[arg(long,requires="project",conflicts_with_all=["export","play","check","install","bundle"])]
+    cook: Option<PathBuf>,
+    /// Content profile and converter revision for this build.
+    #[arg(long, requires = "cook")]
+    profile: Option<String>,
+    /// Earlier published bundle for an incremental cook.
+    #[arg(long, requires = "cook")]
+    previous: Option<PathBuf>,
+    /// Install a bundle into a new --export directory.
+    #[arg(long,requires="export",conflicts_with_all=["project","map","assets","bundle","create"])]
+    install: Option<PathBuf>,
+    /// Previous installed content tree used by an incremental bundle.
+    #[arg(long, requires = "install")]
+    base: Option<PathBuf>,
+    /// Create a portable game project in a new directory and exit.
+    #[arg(long="new",conflicts_with_all=["project","map","assets","export","play","check"])]
+    create: Option<PathBuf>,
+    /// Choose a project template.
+    #[arg(long,requires="create",value_parser=["empty","patrol","arena"])]
+    template: Option<String>,
+    /// Open an exported project with its own declared assets.
+    #[arg(long, conflicts_with_all = ["map", "assets"])]
+    project: Option<PathBuf>,
+    /// Start the project in a disposable simulation world.
+    #[arg(long, requires = "project", conflicts_with = "export")]
+    play: bool,
+    /// Write a portable project to a new directory, then exit.
+    #[arg(long)]
+    export: Option<PathBuf>,
+    /// Include this native desktop executable as xrack-player.
+    #[arg(long, requires = "export")]
+    bundle: bool,
+    /// Run a packaged scene for this many ticks without opening a window.
+    #[arg(long, conflicts_with_all = ["play", "map", "assets", "export"])]
+    check: Option<u32>,
     /// A Tiled point map. A new file is created only on Save.
     #[arg(long)]
     map: Option<PathBuf>,
@@ -12,6 +91,151 @@ struct Options {
 }
 fn main() -> Result<(), String> {
     let options = Options::parse();
+    if options.tls_dir.is_some()
+        && options
+            .serve_map
+            .or(options.serve_project)
+            .or(options.join)
+            .is_none()
+    {
+        return Err("--tls-dir 需要配合 --serve-map、--serve-project 或 --join 使用".into());
+    }
+    if let Some(addr) = options.serve_map.or(options.serve_project).or(options.join) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        if options.serve_map.is_some() || options.serve_project.is_some() {
+            return runtime.block_on(async {
+                let mut server = if let Some(dir) = options.project {
+                    studio::Authority::project(addr, &dir).await
+                } else {
+                    studio::Authority::open(addr, &options.map.ok_or("请用 --map 指定现有地图")?)
+                        .await
+                }
+                .map_err(|e| e.to_string())?;
+                if let Some(dir) = options.tls_dir.as_deref() {
+                    server = server.require_tls(dir).map_err(|e| e.to_string())?;
+                }
+                if let Some(policy) = options.accounts.as_deref() {
+                    server = server.restrict(policy).map_err(|e| e.to_string())?;
+                }
+                if options.allow_uploads {
+                    server = server.allow_uploads().map_err(|e| e.to_string())?;
+                }
+                println!(
+                    "XRack map authority on {}",
+                    server.address().map_err(|e| e.to_string())?
+                );
+                let mut tick = tokio::time::interval(std::time::Duration::from_millis(15));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tick.tick().await;
+                    server.poll().map_err(|e| e.to_string())?;
+                }
+            });
+        }
+        if let Some(file) = options.asset_file.as_deref() {
+            let name = options
+                .fetch_asset
+                .as_deref()
+                .or(options.push_asset.as_deref())
+                .ok_or("--asset-file 需要配合 --fetch-asset 或 --push-asset")?;
+            let result = runtime
+                .block_on(studio::transfer_asset(
+                    addr,
+                    options.tls_dir.as_deref().ok_or("需要 --tls-dir")?,
+                    options.server_name.as_deref(),
+                    name,
+                    file,
+                    options.base_file.as_deref(),
+                    options.merge_blocks,
+                ))
+                .map_err(|e| e.to_string())?;
+            println!("{result}");
+            return Ok(());
+        }
+        let path = options.map.unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join(format!("xrack-local-{}.tmj", std::process::id()))
+        });
+        let (ui, _scope) = runtime
+            .block_on(studio::join_scene(
+                addr,
+                path,
+                &options.assets,
+                options
+                    .tls_dir
+                    .as_deref()
+                    .map(|dir| (dir, options.server_name.as_deref())),
+                options.scene.as_deref(),
+            ))
+            .map_err(|e| e.to_string())?;
+        return xrack_platform_winit::run(ui);
+    }
+    if let Some(other) = &options.merge {
+        return studio::merge(
+            options.ancestor.as_deref().ok_or("需要共同基线")?,
+            options.map.as_deref().ok_or("需要本地地图")?,
+            other,
+            options.export.as_deref().ok_or("需要输出路径")?,
+        )
+        .map_err(|e| e.to_string());
+    }
+    if let Some(dir) = options.create {
+        return studio::create_project(&dir, options.template.as_deref().unwrap_or("arena"))
+            .map_err(|e| e.to_string());
+    }
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let player = executable.file_stem().is_some_and(|s| s == "xrack-player");
+    let project = if player {
+        Some(executable.with_file_name("content.xrgame"))
+    } else {
+        options.project
+    };
+    if let Some(out) = options.cook {
+        let dir = project.ok_or("请用 --project 指定项目")?;
+        let n = studio::cook(
+            &dir,
+            options.profile.as_deref().unwrap_or("portable-1"),
+            options.previous.as_deref(),
+            &out,
+        )
+        .map_err(|e| e.to_string())?;
+        println!("packed {n} files");
+        return Ok(());
+    }
+    if let Some(input) = options.install {
+        let out = options.export.ok_or("请用 --export 指定新目录")?;
+        let n =
+            studio::install(&input, options.base.as_deref(), &out).map_err(|e| e.to_string())?;
+        println!("installed {n} files");
+        return Ok(());
+    }
+    if let Some(ticks) = options.check {
+        let root = project.ok_or("请用 --project 指定项目")?;
+        let completed = studio::check_project(&root, ticks).map_err(|e| e.to_string())?;
+        println!("simulated {completed} ticks");
+        return Ok(());
+    }
+    if let Some(dir) = project {
+        if !player && let Some(output) = &options.export {
+            return studio::build_project(&dir, output, options.bundle).map_err(|e| e.to_string());
+        }
+        let (mut ui, _scope) =
+            studio::open_project(&dir, player || options.play).map_err(|e| e.to_string())?;
+        ui.set_player(player);
+        return xrack_platform_winit::run(ui);
+    }
+    if options.export.is_some()
+        && let Some(path) = &options.map
+        && !path.is_file()
+    {
+        return Err("找不到需要导出的地图".into());
+    }
     let path = options.map.unwrap_or_else(|| {
         std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
@@ -19,6 +243,20 @@ fn main() -> Result<(), String> {
             .unwrap_or_default()
             .join("xrack-level.tmj")
     });
+    if let Some(dir) = options.export {
+        if !options.bundle {
+            return studio::export(&path, &options.assets, &dir).map_err(|e| e.to_string());
+        }
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
+        let result = studio::export(&path, &options.assets, &dir.join("content.xrgame"))
+            .and_then(|_| std::fs::copy(executable, target));
+        if let Err(e) = result {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e.to_string());
+        }
+        return Ok(());
+    }
     let (ui, _scope) = studio::open(&path, &options.assets).map_err(|e| e.to_string())?;
     xrack_platform_winit::run(ui)
 }

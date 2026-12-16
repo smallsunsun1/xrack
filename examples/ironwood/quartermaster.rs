@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Training {
     pub open: bool,
     pub selling: bool,

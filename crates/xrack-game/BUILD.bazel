@@ -12,7 +12,11 @@ rust_library(
         "//crates/xrack-runtime:xrack_runtime",
         "@crates//:serde",
         "@crates//:serde_json",
-    ],
+        "@crates//:tokio",
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": ["@crates//:sha2", "@crates//:tokio-rustls"],
+    }),
 )
 
 rust_test(
@@ -31,4 +35,75 @@ rust_binary(
         "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-runtime:xrack_runtime",
     ],
+)
+
+_WORLD_DEPS = [
+    ":xrack_game",
+    "//crates/xrack-assets:xrack_assets",
+    "//crates/xrack-ecs:xrack_ecs",
+    "@crates//:clap",
+]
+
+rust_binary(
+    name = "world_bench",
+    srcs = ["world_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = _WORLD_DEPS,
+)
+
+rust_test(
+    name = "world_test",
+    size = "small",
+    srcs = ["world_bench.rs"],
+    edition = "2024",
+    deps = _WORLD_DEPS,
+)
+
+rust_binary(
+    name = "room_server",
+    srcs = ["room_server.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xrack_game",
+        "@crates//:clap",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "secure_test",
+    size = "small",
+    srcs = ["secure_test.rs"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox"],
+    deps = [
+        ":xrack_game",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+    ],
+)
+
+_ROOM_BENCH_DEPS = [
+    ":xrack_game",
+    "@crates//:clap",
+    "@crates//:tokio",
+]
+
+rust_binary(
+    name = "room_bench",
+    srcs = ["room_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = _ROOM_BENCH_DEPS,
+)
+
+rust_test(
+    name = "room_load_test",
+    size = "small",
+    srcs = ["room_bench.rs"],
+    edition = "2024",
+    tags = ["manual", "local"],
+    deps = _ROOM_BENCH_DEPS,
 )

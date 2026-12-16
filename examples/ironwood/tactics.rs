@@ -18,6 +18,7 @@ pub enum Buff {
     Siege,
     Haste,
 }
+#[derive(Clone)]
 pub struct Missions {
     pub deliveries: Trigger,
     pub camps: Trigger,
@@ -132,9 +133,8 @@ impl Battle {
     }
     pub fn update_economy(&mut self) {
         let mut living = [0; 2];
-        for (_, u) in self.units() {
+        for (_, u) in self.world.without::<Unit, xrack_game::gameplay::Lifetime>() {
             if u.kind.mobile()
-                && u.expires.is_none()
                 && u.hp > 0
                 && let Some(side) = u.kind.side()
             {

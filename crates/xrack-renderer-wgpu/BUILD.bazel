@@ -6,11 +6,9 @@ preview_sdk_sources()
 
 exports_files(["src/items/LICENSE-X11-RGB"])
 
-rust_library(
-    name = "xrack_renderer_wgpu",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
-    aliases = aliases(),
-    compile_data = [
+filegroup(
+    name = "renderer_data",
+    srcs = [
         "src/items/canvas_x11_colors.txt",
         "src/scene3d/bloom.wgsl",
         "src/scene3d/capture_depth_resolve.wgsl",
@@ -21,6 +19,7 @@ rust_library(
         "src/scene3d/display_color.wgsl",
         "src/scene3d/fxaa.wgsl",
         "src/scene3d/grid.wgsl",
+        "src/scene3d/instance_compact.wgsl",
         "src/scene3d/lens_flare.wgsl",
         "src/scene3d/linked_capture.wgsl",
         "src/scene3d/linked_resolve.wgsl",
@@ -72,19 +71,56 @@ rust_library(
         "src/scene3d/volumetric_fog.wgsl",
         "src/scene3d/volumetric_fog_profile.wgsl",
         "src/scene3d/volumetric_fog_noise.wgsl",
+        "src/scene3d/world/caster.wgsl",
+        "src/scene3d/world/compact.wgsl",
+        "src/scene3d/world/draw.wgsl",
+        "src/scene3d/world/geometry.wgsl",
+        "src/scene3d/world/hiz.wgsl",
+        "src/scene3d/world/link.wgsl",
+        "src/scene3d/world/light_grid.wgsl",
+        "src/scene3d/world/resident.wgsl",
+        "src/scene3d/world/virtual.wgsl",
+        "src/scene3d/world/meshlet.wgsl",
+        "src/scene3d/world/pages.wgsl",
+        "src/scene3d/world/particle.wgsl",
+        "src/scene3d/world/pick.wgsl",
+        "src/scene3d/world/pose.wgsl",
+        "src/scene3d/world/radiance.wgsl",
+        "src/scene3d/world/shared.wgsl",
+        "src/scene3d/world/visibility.wgsl",
+        "src/scene3d/world/voxel.wgsl",
+        "src/scene3d/world/voxel_common.wgsl",
+        "src/scene3d/world/voxel_view.wgsl",
     ],
+)
+
+_RENDERER_DEPS = [
+    "//crates/xrack-painter:xrack_painter",
+    "//crates/xrack-pdf:xrack_pdf",
+    "//crates/xrack-runtime:xrack_runtime",
+    "//crates/xrack-layout:xrack_layout",
+    "//crates/xrack-assets:xrack_assets",
+] + all_crate_deps(normal = True)
+
+rust_library(
+    name = "xrack_renderer_wgpu",
+    srcs = glob(["src/**/*.rs"], exclude = [
+        "src/bin/**",
+        "src/frame/viewport_gpu_timing/profile.rs",
+        "src/scene3d/bloom/tiles.rs",
+        "src/scene3d/bloom/tiles/**",
+        "src/scene3d/world/graph/live.rs",
+        "src/scene3d/world/gpu/xrg.rs",
+        "src/scene3d/world/gpu/xrg/**",
+    ]),
+    aliases = aliases(),
+    compile_data = [":renderer_data"],
     crate_name = "xrack_renderer_wgpu",
     crate_root = "src/lib.rs",
     edition = "2024",
     version = "0.14.0",
     visibility = ["//visibility:public"],
-    deps = [
-        "//crates/xrack-painter:xrack_painter",
-        "//crates/xrack-pdf:xrack_pdf",
-        "//crates/xrack-runtime:xrack_runtime",
-        "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-assets:xrack_assets",
-    ] + all_crate_deps(normal = True),
+    deps = _RENDERER_DEPS,
 )
 
 
@@ -102,4 +138,100 @@ rust_binary(
     aliases = aliases(),
     deps = all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
+)
+
+_XRG_FLAGS = ["--cfg=xrg_experiment"] + select({
+    "//mlir/bindings/rust:live": ["--cfg=xrg_live"],
+    "//conditions:default": [],
+})
+
+# This sibling target is the only renderer that can execute XRG plans.
+rust_library(
+    name = "xrg_renderer",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
+    aliases = aliases(),
+    compile_data = [":renderer_data", "src/scene3d/world/gpu/xrg.wgsl"],
+    crate_name = "xrack_renderer_wgpu",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = _XRG_FLAGS,
+    tags = ["manual"],
+    version = "0.14.0",
+    visibility = ["//tests:__pkg__"],
+    deps = _RENDERER_DEPS + ["//mlir/xrg:xrg_plans"],
+)
+
+# Check the generated module independently of the much larger renderer build.
+rust_test(
+    name = "xrs_shader_test",
+    srcs = ["xrs_shader_test.rs"],
+    compile_data = [
+        "src/scene3d/world/radiance.wgsl",
+        "src/scene3d/world/shared.wgsl",
+        "src/scene3d/world/visibility.wgsl",
+    ],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//mlir/xrg:xrg_plans",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "xrs_gpu_test",
+    srcs = ["xrs_gpu_test.rs"],
+    compile_data = [
+        "src/scene3d/world/radiance.wgsl",
+        "src/scene3d/world/shared.wgsl",
+        "src/scene3d/world/visibility.wgsl",
+    ],
+    edition = "2024",
+    tags = ["local", "manual"],
+    deps = [
+        "//mlir/xrg:xrg_plans",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "xrg_renderer_test",
+    crate = ":xrg_renderer",
+    rustc_flags = _XRG_FLAGS,
+    tags = ["manual"],
+)
+
+# --define=xrg_live=true supplies the native pixel compiler.
+rust_test(
+    name = "xrs_pixels_test",
+    srcs = [
+        "xrs_pixels_test.rs",
+        "xrs_tiles_test.rs",
+        "xrs_window_test.rs",
+    ],
+    compile_data = [
+        "//mlir:examples/grade.wgsl",
+        "src/scene3d/bloom.wgsl",
+        "src/scene3d/display_color.wgsl",
+        "src/scene3d/occlusion.wgsl",
+        "src/scene3d/screen_depth.wgsl",
+        "src/scene3d/scene_common.wgsl",
+        "src/scene3d/tone_map.wgsl",
+    ],
+    crate_root = "xrs_pixels_test.rs",
+    edition = "2024",
+    rustc_flags = select({
+        "//mlir/bindings/rust:live": ["--cfg=xrg_live"],
+        "//conditions:default": [],
+    }),
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [
+        "//mlir/xrg:xrg_plans",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
 )

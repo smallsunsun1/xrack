@@ -54,35 +54,468 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 }
 ```
 
-Call `run` once per simulation tick. A game decides how to advance time, pause, queue input and record events. [Ironwood's step](../examples/ironwood/battle.rs) first processes faction decisions and camps. Its schedule advances effects, queued orders and navigation resets. Movement and targeting then run in creation order so later actors observe earlier movement. Impacts and visibility follow.
+Call `run` once per simulation tick. The game decides how to advance time, pause, queue input and record events. [Ironwood's step](../examples/ironwood/battle.rs) runs the lifetime and actor stages of a single schedule on either side of its economy and AI.
+
+## Game loop and plugins
+
+[GameApp](../crates/xrack-game/src/app.rs) owns the world, schedule, host and transform graph. Use `new` for a headless game, `with_host` for a physics host or `from_world` for a decoded map. Install a `Plugin` once per Rust type. Its `build` method adds resources and systems. To register several instances of the same system, use separate system names in one plugin.
+
+```rust
+use std::time::Duration;
+use xrack_ecs::{Component, Reflect, Registry, Schedule, World};
+use xrack_game::{FixedTime, GameApp, Plugin, transform::{LocalTransform, GlobalTransform}};
+
+#[derive(Component, Reflect, Clone, Default)]
+struct Motion {
+    #[inspect(min = -8, max = 8)]
+    speed: i32,
+    #[inspect(read_only)]
+    owner: u32,
+}
+
+struct Movement;
+impl Plugin for Movement {
+    fn build(self, _: &mut World, schedule: &mut Schedule) {
+        schedule.add("move", &[], |w, _| {
+            let Some(dt) = w.resource::<FixedTime>().map(|t| t.delta.as_secs_f64()) else { return };
+            let ids: Vec<_> = w.ordered::<Motion>().map(|(id, m)| (id, m.speed)).collect();
+            for (id, speed) in ids {
+                if let Some(t) = w.get_mut::<LocalTransform>(id) {
+                    let p = t.0.origin();
+                    *t = LocalTransform::at(p.x + f64::from(speed) * dt, p.y, p.z);
+                }
+            }
+        });
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = GameApp::new(Duration::from_millis(20))?;
+    app.add_plugin(Movement)?;
+    let actor = app.world.spawn((LocalTransform::default(), Motion::default()));
+    let mut registry = Registry::default();
+    registry.register::<Motion>("Motion")?;
+    registry.write(&mut app.world, actor, "Motion", "speed", "5")?;
+    let data = registry.capture(&app.world, actor);
+    assert_eq!(data["Motion"]["speed"], "5");
+    assert!(!data["Motion"].contains_key("owner"));
+    let frame = app.advance(Duration::from_millis(30))?;
+    assert_eq!(frame.steps, 1);
+    let pose = app.world.get::<GlobalTransform>(actor).ok_or("missing pose")?;
+    assert!((pose.sample(app.time().tick, frame.alpha).origin().x - 0.05).abs() < 1e-8);
+    Ok(())
+}
+```
+
+Use `advance` with elapsed time or `step` once per fixed clock event. Avoid feeding both sources into one world. The default catch-up limit is eight steps. Excess whole steps are reported as `Advance::dropped` and the fractional remainder supplies render interpolation. Pause skips elapsed time. Explicit single steps still run while paused. The schedule is validated before the first system. A host failure can occur after systems have run, so restart from a known snapshot before publishing more authoritative frames.
+
+The [transform graph](../crates/xrack-game/src/transform.rs) propagates parent changes to descendants, including through grouping nodes without a local transform. Use `reparent_preserving_world` to keep the world pose. A singular destination parent is rejected. `SceneFrame::interpolated` samples the last pair of committed poses. Rotation uses quaternion interpolation for decomposable transforms. Sheared matrices use coefficient interpolation.
+
+[PhysicsBridge](../crates/xrack-game/src/physics.rs) owns the host-local physics world. Attach `Body` and `LocalTransform` to the entity. Physics runs after the Physics stage and before PostUpdate. Dynamic bodies must be roots. Keep unit scale on rigid bodies and use visual children for model scale. The bridge supports spheres, boxes, fixed and spherical joints, kinematic targets, velocity writeback and contact enter/exit events. Removing a body or a referenced entity frees its bindings on the next step. Use `AnimationPlugin` with `Playback` and `AnimationState` to advance clips in PostUpdate.
+
+### Checked component fields
+
+Field reflection is optional. A system looks up a generic component column by `TypeId`. The world downcasts the type-erased column once, and the query then reads typed rows. The schedule also identifies read and write conflicts by type. A component can participate without any field metadata or registry entry.
+
+```rust
+use xrack_ecs::{Component, Schedule, World, Write};
+
+struct Counter(u32);
+impl Component for Counter {}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut world = World::new();
+    let id = world.spawn((Counter(0),));
+    let mut plan = Schedule::new();
+    plan.each::<(Write<Counter>,)>("increment", &[], |_, (mut count,), _| count.0 += 1);
+    plan.run(&mut world)?;
+    assert_eq!(world.get::<Counter>(id).map(|c| c.0), Some(1));
+    Ok(())
+}
+```
+
+Use `#[derive(Component)]` for automatic field descriptions. Add `#[derive(Reflect)]` when the host needs checked access to values by field name. Neither field strings nor `TypeId` are consulted for each row of the typed loop above.
+
+`Reflect` opts a component into field-level access. Register each type under a stable document name. `Registry::properties` lists fields, types and bounds. `#[inspect(skip)]` hides a field from reflection. Read-only fields can be inspected and are omitted from captures. Implement `PropertyValue` to parse additional scalar types. Direct Rust field writes remain under the game's control.
+
+Use `#[inspect(label = "Yaw", min = -360, max = 360, step = 15)]` to describe an integer field. `Registry::inspect_fields` reads a component document or starts at its defaults. `FieldEdit::Set` parses a string, while `FieldEdit::Adjust` invokes the type's checked adjustment. Both return the visible values and the replacement document together. Commit the replacement through the same undo history as a transform edit. Custom types default to a text editor and can implement `PropertyValue::adjusted` to support increments.
+
+`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../examples/game-editor/play.rs) for an example of converting authored world positions into local transforms.
+
+### Nested values, lists and component versions
+
+A nested type needs `Reflect` only. A type registered on the world also needs `Component + Default + Clone`. Derive reflection on named or tuple structs and on enums with unit, tuple or named variants. Each enum payload field must implement Default so a new branch can be initialized. Use `#[inspect(name = "...")]` for a stable storage key and `label` for the human-readable text. Changing a label does not change a document. Keep dots, brackets and a leading dollar sign out of field keys.
+
+```rust
+use xrack_ecs::{AssetRef, Component, EditError, FieldEdit, Fields, ListEdit, Reflect, Registry, World};
+
+#[derive(Default, Clone, Reflect)]
+struct Waypoint {
+    #[inspect(label = "X", min = -40, max = 40)]
+    x: i32,
+    z: i32,
+}
+
+#[derive(Default, Clone, Reflect)]
+enum Travel {
+    #[default]
+    #[inspect(name = "loop", label = "Loop")]
+    Loop,
+    #[inspect(name = "once", label = "Once")]
+    Once,
+}
+
+#[derive(Default, Clone, Component, Reflect)]
+struct Route {
+    mode: Travel,
+    points: Vec<Waypoint>,
+    offsets: [i32; 2],
+    mesh: AssetRef,
+}
+
+fn upgrade_v1(fields: &mut Fields) -> Result<(), EditError> {
+    if let Some(old) = fields.remove("model") {
+        if fields.insert("mesh".into(), old).is_some() {
+            return Err(EditError::InvalidValue);
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), EditError> {
+    let mut registry = Registry::default();
+    registry.register_versioned::<Route>("route", &[upgrade_v1])?;
+    let old = Fields::from([("model".into(), "oak.glb".into())]);
+    let edited = registry.edit_fields("route", Some(&old), &[
+        FieldEdit::List("points", ListEdit::Insert(0)),
+        FieldEdit::Set("points[0].x", "8"),
+        FieldEdit::Set("offsets[1]", "-2"),
+        FieldEdit::Set("mode", "once"),
+    ])?;
+    assert_eq!(edited.stored["$version"], "2");
+    let mut world = World::new();
+    let id = world.spawn(());
+    registry.apply(&mut world, id, &[("route".into(), edited.stored)].into())?;
+    registry.patch(&mut world, id, "route", &[FieldEdit::Adjust("points[0].x", 1)])?;
+    let saved = registry.capture_checked(&world, id)?;
+    assert_eq!(saved["route"]["points[0].x"], "9");
+    assert_eq!(saved["route"]["mesh"], "oak.glb");
+    Ok(())
+}
+```
+
+`Registry::properties` describes the top-level schema. Iterate `Inspection::iter` to obtain each concrete path, its metadata and the current text. A fixed array has a fixed number of indexed elements. A vector has a `.len` row followed by indexed children. It can hold up to 64 elements and supports insert, remove and move. A read-only ancestor locks the full subtree. `AssetRef` stores a logical key, with an empty key representing no override. Resolve it against the host asset database.
+
+Use `edit_fields` for a document and `patch` for an existing live component. Edits are evaluated in order on a temporary value. The first error aborts the entire batch. `apply` constructs replacement components from their defaults. `capture_checked` validates captured data through the registered decoders before returning it. Use it when gameplay can change members directly.
+
+Unversioned input starts at version 1. `register_versioned` accepts an ordered list of migrations from version 1 to 2, 2 to 3, and so on. The registry manages `$version` and rejects newer schemas. `WorldMap::upgrade_components` upgrades both placements and prefab definitions atomically. Unknown component records survive this operation for other plugins. Instantiation requires all component types to be registered.
+
+### Optional values, choices and stable entity references
+
+`Option<T>` stores a boolean at the field path and a child under `.value` only when enabled. The value `false` removes the entire child. A variant selector stores a stable key. Only the active variant contributes fields. For example, `action = follow` exposes `action.follow.0`. Named fields also work, such as `trigger.delay.ticks`. Branch changes use defaults for the new payload. Name the variants explicitly when a rename must preserve existing levels.
+
+```rust
+use xrack_ecs::{Component, EditError, EntityRef, FieldEdit, Reflect, Registry, World};
+
+#[derive(Default, Clone, Component, Reflect)]
+struct Speed(u32);
+
+#[derive(Default, Clone, Reflect)]
+enum Action {
+    #[default]
+    Idle,
+    #[inspect(name = "follow", label = "Follow")]
+    Follow(EntityRef),
+    Wait { ticks: u32 },
+}
+
+#[derive(Default, Clone, Component, Reflect)]
+struct Agent {
+    action: Action,
+    deadline: Option<u32>,
+}
+
+fn main() -> Result<(), EditError> {
+    let mut registry = Registry::default();
+    registry.register::<Speed>("Speed")?;
+    registry.register::<Agent>("Agent")?;
+    registry.require("Agent", "Speed")?;
+    assert_eq!(registry.search("deadline"), ["Agent"]);
+    let mut world = World::new();
+    let id = world.spawn(());
+    registry.attach(&mut world, id, "Agent")?;
+    registry.patch(&mut world, id, "Agent", &[
+        FieldEdit::Set("action", "follow"),
+        FieldEdit::Set("action.follow.0", "11"),
+        FieldEdit::Set("deadline", "true"),
+        FieldEdit::Set("deadline.value", "120"),
+    ])?;
+    let view = registry.inspect_live(&world, id, "Agent")?;
+    assert_eq!(view.stored["deadline.value"], "120");
+    assert!(world.has::<Speed>(id));
+    assert_eq!(registry.remove(&mut world, id, "Speed"), Err(EditError::RequiredComponent));
+    Ok(())
+}
+```
+
+`Registry::require` checks both names and rejects cycles. Attaching by name adds missing requirements without overwriting existing values. For documents use `attach_data` and `detach_data`. Direct low-level World operations remain the responsibility of the game. `search` matches component names and top-level field names, labels and types. `inspect_live` reads a live component including read-only fields.
+
+An `EntityRef` is a Tiled object ID. Zero means unassigned. Resolve it with `ObjectLayer::resolve` in the owning world. Nonzero references to missing objects fail before instantiation. Use `WorldMap::capture_registered` and `apply_registered` for prefabs containing these references. Internal links follow the corresponding member of each copy, while external links keep their original IDs. Use `resolved_defaults` to show the inherited values for the current instance.
 
 ## Storage and ordering
 
 - Every entity has a world identity, a slot and a generation. Despawn, clear and match restart invalidate old handles. `try_spawn` rejects duplicate types before allocating. Tuple bundles support zero through eight components. Use `insert` to attach additional types.
 - Each component type owns a sparse index and packed values. `query`, `join`, `without` and `join_mut` iterate packed rows. Removal can move the last row. Use `entities` or `ordered` for creation order. `lookup` resolves one column once for repeated reads.
 - Use `get_two_mut` for two different entities in one column. Use `get_pair_mut` for two different columns on one entity. Invalid or overlapping borrows return `None`. A mutable join of identical types yields no rows.
-- Save a cursor with `revision()`. `added` and `changed` report live rows since that cursor. Obtaining mutable access marks a row changed. `structure_changed` covers removals, additions and world replacement. Cursors track components and entity lifetimes only.
+- Save a cursor with `revision()`. `added` and `changed` report live rows since that cursor. The original mutable getters and iterators mark returned rows changed. `structure_changed` covers removals, additions and world replacement. For one component type, `membership_changed::<T>` checks additions and removals, and `component_changed::<T>` also checks writes. Both include world replacement. Cursors track components and entity lifetimes only.
 - Components and resources require `Send + Sync + 'static`. Keep UI signals, `Rc` handles, scene scopes and physics worlds on their host thread. `inspect` returns sorted component names and declared struct fields for tooling. `#[ecs(skip)]` omits a field from this metadata. Its value still lives in the component.
 
-## Systems and publication
+## Typed systems
 
-The [scheduler](../crates/xrack-ecs/src/schedule.rs) validates names, dependencies and cycles before running systems. It caches the dependency graph until registration changes. Systems ready together form a wave in registration order. Direct writes by an exclusive system are visible immediately. Deferred commands publish at the end of the wave, in registration order and then submission order. Add an explicit dependency when a consumer needs a producer's deferred changes.
+Use `Schedule::each` when a system visits the same combination of components on many entities. Use `Schedule::add` when it needs to change the world directly, or `Schedule::read` for a shared world and deferred commands. Exclusive systems can capture mutable state. A schedule and its captured state belong to the simulation that owns it.
 
-Serial execution is the default. With `Execution::Parallel`, consecutive read-only systems in one wave can use scoped worker threads. They receive a shared world and separate command buffers. Writers have exclusive access. Use commands for deterministic effects and keep external side effects out of parallel readers. Ironwood keeps its order-sensitive gameplay serial.
+This example runs two independent updates followed by an event subscriber. The movement and heat systems both read the speed. Their writes go to disjoint columns.
+
+```rust
+use xrack_ecs::{Component, Entity, Execution, Read, Schedule, System, World, Write};
+
+#[derive(Component)]
+struct Position(i32);
+#[derive(Component)]
+struct Speed(i32);
+#[derive(Component)]
+struct Heat(i32);
+#[derive(Component)]
+struct Stopped;
+
+struct Arrived(Entity);
+
+fn main() -> Result<(), xrack_ecs::ScheduleError> {
+    let mut world = World::new();
+    let actor = world.spawn((Position(3), Speed(2), Heat(0)));
+    let mut step = Schedule::new();
+    step.set_execution(Execution::Parallel);
+    step.each::<(Write<Position>, Read<Speed>)>(
+        "movement", &[], |id, (mut pos, speed), out| {
+            pos.0 += speed.0;
+            if pos.0 >= 5 {
+                out.send(Arrived(id));
+            }
+        },
+    );
+    step.each::<(Write<Heat>, Read<Speed>)>(
+        "engine", &[], |_, (mut heat, speed), _| heat.0 += speed.0,
+    );
+    step.system(
+        "stop", &["movement"],
+        System::on::<Arrived>(|_, event, out| {
+            out.insert(event.0, Stopped);
+            out.remove::<Speed>(event.0);
+        }).run_if(|w| !w.is_empty()),
+    );
+
+    assert_eq!(step.batches()?[0].systems, ["movement", "engine"]);
+    world.advance_events();
+    step.run(&mut world)?;
+    assert!(world.has::<Stopped>(actor));
+    assert_eq!(world.get::<Heat>(actor).map(|h| h.0), Some(2));
+    Ok(())
+}
+```
+
+[Queries](../crates/xrack-ecs/src/query.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>` or `Write<T>`. Its packed column drives iteration. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
+
+| Term | Row value | Match rule |
+| --- | --- | --- |
+| `Read<T>` | `&T` | T must be present |
+| `Write<T>` | `Mut<'_, T>` | T must be present |
+| `Optional<T>` | `Option<&T>` | All rows |
+| `With<T>` | `()` | T must be present |
+| `Without<T>` | `()` | T must be absent |
+
+`Mut` records a write on mutable dereference. Inspecting a value through a shared borrow leaves the row unchanged. For comparable components, `set_if_neq` replaces the value only when it differs. A write-capable query can advance the global revision even if no row changes. Use `component_changed::<T>` to check a particular column.
+
+## Scheduling and events
+
+The [scheduler](../crates/xrack-ecs/src/schedule.rs) validates names, dependencies, cycles and query access before invoking a system. Adding a system or changing execution mode invalidates the plan. `batches()` shows system names in execution order, grouped by zero-based wave number and eligibility for parallel execution.
+
+- Dependencies separate waves. Within a wave, direct writes are visible to later conflicting systems. Commands publish **only at the end of the wave**, in registration and then submission order. Use an explicit dependency to observe deferred changes.
+- Serial execution is the default. Parallel mode can run consecutive whole-world readers together. It can also run adjacent typed queries together when they share only read access. A writer excludes other accesses to its columns, including filters. A conflict starts a new batch in the same wave. The implementation borrows disjoint columns using safe Rust. Tokio workers handle parallel batches and the host participates in execution.
+- Systems with a whole-world writer, event cursor or `run_if` condition run individually. Chained predicates short-circuit in order. A skipped node still satisfies its graph dependencies. Use `System::read(...).run_if_changed::<Position>()` to refresh a cache on the first run, on world replacement and after position writes, additions or removals. Each system saves its own cursor after running. An additional false condition preserves pending changes. A panic can leave direct writes in place. Keep external side effects out of workers.
+
+[Events](../crates/xrack-ecs/src/events.rs) are typed Rust values local to one world. `world.send(event)` publishes immediately. `commands.send(event)` defers publication. Each `Schedule::on::<T>` subscriber has an independent reader. A subscriber may defer additional edits or events. Use `world.current_events::<T>()` for the current step's slice, such as the completed recruits in Ironwood.
+
+Call **`world.advance_events()` once per simulation step** before publishing that step's input. The world retains the current and previous steps. A schedule never rotates the streams itself, so multiple schedules can share a step. Without rotation, events accumulate. Use `EventReader::<T>::default()` for retained events or `EventReader::from_now(&world)` for future ones. `read` advances only over yielded items. Check `missed` before reading if a consumer can skip multiple steps. Switching worlds resets reader positions. A snapshot or command recording must separately describe any persistent state.
+
+## Stages, system sets and timing
+
+`Schedule::run` applies the ordered stages `Input`, `PreUpdate`, `Update`, `Physics`, `PostUpdate` and `Extract`. Systems without a stage or set belong to `Update`. Each stage publishes its commands before the next one starts. The host can use `run_stage` to interleave its own work. In that case the host runs prerequisite stages first. Even a single-stage call validates the entire graph before running any system.
+
+A `SystemSet` owns a stage, optional predecessor sets and an optional `run_if` predicate. Members inherit their set's stage. The last `in_set` or `in_stage` call determines membership. The set predicate is sampled once before its first member. Members still obey their individual predicates and system edges. An empty set passes through its predecessor edges. Duplicate names, unknown sets, cycles and dependencies on later stages fail validation.
+
+```rust
+use xrack_ecs::{Execution, Schedule, Stage, System, SystemSet, World};
+
+fn main() -> Result<(), xrack_ecs::ScheduleError> {
+    let mut sim = Schedule::new();
+    sim.set_execution(Execution::Parallel);
+    sim.configure_set(SystemSet::new("movement", Stage::Physics));
+    sim.configure_set(SystemSet::new("contacts", Stage::Physics).after("movement"));
+    sim.system("spawn", &[], System::read(|_, out| out.spawn(())).in_set("movement"));
+    sim.system("collide", &[], System::read(|world, _| {
+        assert_eq!(world.len(), 1);
+    }).in_set("contacts"));
+
+    let mut world = World::new();
+    sim.set_profiling(true);
+    sim.run_stage(Stage::Physics, &mut world)?;
+    assert_eq!(sim.dependencies("collide"), Some(["spawn"].as_slice()));
+    assert_eq!(sim.timings()[0].commands, 1);
+    Ok(())
+}
+```
+
+`batches()` exposes stages, waves and parallel groups. `dependencies(name)` returns the validated explicit and expanded set dependencies. Stage order is implicit. `set_profiling(true)` collects elapsed wall time, matching row count for typed queries, deferred command count and skip status. `run` replaces all timings. `run_stage` replaces only that stage's samples. Disabling profiling releases the samples and avoids per-system clock reads. Parallel durations can overlap. Commands applied after a wave and host rendering cost are outside those measurements.
+
+Try **F7** in a local Ironwood match or click the systems button in the workshop. The workshop runs one step on a fresh copy of the draft. The play view samples live simulation steps. Neither path writes profiler input into the match tape.
+
+### Tokio execution
+
+The parallel path uses the Tokio blocking pool on native platforms. The selection order is an explicit `schedule.set_runtime(Some(handle))`, the currently entered Tokio runtime, then one lazily initialized process-wide runtime for standalone games. Pass `None` to remove the override. The standalone runtime uses only its blocking pool, capped by the available parallelism with a 120-second idle timeout. It provides no background reactor for application futures. Serial schedules create no runtime. WebAssembly falls back to serial execution.
+
+`run` remains synchronous. The caller processes a chunk and can take pending work when workers are saturated or shutting down. Keep callbacks independent of other callbacks in the batch. For a responsive UI, move the owning simulation to a host worker and publish an immutable scene frame to the UI thread. Keep UI objects on their owning thread. Avoid blocking waits for work on the same runtime inside a system.
+
+Typed jobs transfer ownership of the matching column boxes without cloning component values. Readers may share a column. Whole-world readers share an immutable world for the batch. The coordinator recovers the original storage before propagating a callback panic and merges successful command buffers in registration order. Prefer serial execution for small batches and measure both modes using the same workload.
+
+
+### Temporary entities
+
+```rust
+use xrack_ecs::{Schedule, World};
+use xrack_game::gameplay::{Expired, Lifetime};
+
+fn main() -> Result<(), xrack_ecs::ScheduleError> {
+    let mut world = World::new();
+    let spark = world.spawn((Lifetime::despawn_after(2),));
+    let mut tick = Schedule::new();
+    tick.system("lifetimes", &[], Lifetime::system());
+    for _ in 0..2 {
+        world.advance_events();
+        tick.run(&mut world)?;
+    }
+    assert!(!world.contains(spark));
+    assert_eq!(world.current_events::<Expired>(), [Expired(spark)]);
+    Ok(())
+}
+```
+
+Use `Lifetime::notify_after` when the game has its own retirement path. An expired component stays at zero and fires only once. Replacing it starts a fresh countdown. Both policies clamp zero to one step. Automatic despawn can make the handle in `Expired` stale by the time subscribers run.
+
+Ironwood rotates streams after its pause check. It processes summon expiry before income and AI. Effects, queued orders, route resets and training run after camp decisions. The game then moves actors in creation order, sorts completed training events by producer ID and checks exit clearance using the final positions. This preserves ordering across packed-column removals.
+
+
+### Entity trees and reusable blueprints
+
+The [world hierarchy](../crates/xrack-ecs/src/hierarchy.rs) checks complete entity handles and rejects cycles. Use `spawn_child`, `set_parent`, `parent` and `children` to navigate or edit it. `set_parents` validates the target forest before changing any link. This permits swapping a root with a descendant in one edit. Direct children appear in creation order. Ordinary despawn makes children roots. `despawn_recursive` retires all descendants before their parents using an iterative traversal. These are ownership links. The host decides how to propagate transforms.
+
+```rust
+use xrack_ecs::{Component, EntityPrefab, World};
+
+#[derive(Clone, Component)]
+struct Health(u32);
+
+fn main() -> Result<(), xrack_ecs::DuplicateComponent> {
+    let tower = EntityPrefab::new((Health(300),))?
+        .with_child(EntityPrefab::new((Health(40),))?);
+    let mut world = World::new();
+    let first = tower.instantiate(&mut world);
+    let second = tower.instantiate(&mut world);
+    assert_eq!(world.despawn_recursive(first), 2);
+    let child = world.children(second)[0];
+    assert_eq!(world.get::<Health>(child).map(|v| v.0), Some(40));
+    Ok(())
+}
+```
+
+`EntityPrefab` clones a heterogeneous tree of Rust bundles. Application-defined entity references inside those bundles retain their original values. For an authored map, `ObjectLayer::sync` resolves all placement IDs before attaching parents, so replacing a parent's class preserves its surviving children. Inspect `MapChanges::reparented` alongside spawned, retired and moved objects.
+
+## Keyed state replication
+
+Use [StateFrame](../crates/xrack-game/src/replication.rs) for a projection that will travel over a stream. Attach a stable `NetId` to each replicated object and choose the component data visible to that receiver. Include parents of visible children. Each sender owns its stream ID, schema and tick sequence. Use a fresh stream ID for a new match, schema or timeline. Never assign a different state to an existing stream/tick pair or recycle a key within a stream.
+
+```rust
+use xrack_ecs::World;
+use xrack_game::{
+    map::Placement,
+    replication::{NetId, Replica, StateFrame},
+};
+
+fn main() -> std::io::Result<()> {
+    let mut server = World::new();
+    let id = server.spawn((NetId(7), Placement {
+        id: 7, kind: "tower".into(), at: [12, 8],
+    }));
+    let capture = |w: &World, tick| {
+        StateFrame::capture(w, 42, tick, |e| w.get::<Placement>(e).cloned())
+    };
+    let base = capture(&server, 10)?;
+    let mut wire = Vec::new();
+    base.write_to(&mut wire, None)?;
+    if let Some(p) = server.get_mut::<Placement>(id) {
+        p.at[0] += 3;
+    }
+    capture(&server, 11)?.write_to(&mut wire, Some(&base))?;
+
+    let mut input = wire.as_slice();
+    let mut state = StateFrame::<Placement>::read_from(&mut input)?;
+    let mut client = World::new();
+    let mut mirror = Replica::default();
+    mirror.sync(&mut client, &state)?;
+    let before = mirror.entity(NetId(7));
+    state.apply_delta(&mut input)?;
+    mirror.sync(&mut client, &state)?;
+    assert_eq!(mirror.entity(NetId(7)), before);
+    assert_eq!(state.get(NetId(7)).map(|v| v.at), Some([15, 8]));
+    Ok(())
+}
+```
+
+Frames use a little-endian byte length followed by versioned JSON. Each payload is capped at 4 MiB and a frame supports at most 65,536 entities. A delta contains changed or new rows and deleted keys. The receiver checks version, stream, base tick, ordering, duplicate edits and final parent links before applying a delta. On a gap, fetch a fresh full frame. The caller handles transport, timeouts, acknowledgements, authentication and game-specific validation. The standard Read/Write methods are synchronous. Use a blocking worker for a blocking socket. The loopback test transfers a real prefab tree, one detached child and a deletion over TCP.
+
+`Replica<T>` maintains a mapping into one destination world. Keep the mirror and world together, and call `clear` before moving to another world. Surviving keys keep their entities and other local components. Full capture and diff scan the projection. The wire data and component writes are incremental. Ironwood continues using its command-based protocol for deterministic gameplay.
+
+
+## Server inputs and client correction
+
+[AuthoritativeServer](../crates/xrack-game/src/network.rs) wraps a `GameApp`. Bind peer IDs to connections in the host. Submit at most one validated input batch per registered peer per tick. The server rejects old, duplicate, out-of-window and wrong-stream batches. Leaving clears that peer's future inputs. Each step makes `Inputs<I>` available in peer ID order, including an empty map on idle ticks. Select visible payloads with `snapshot` and send `StateFrame` packets over the host transport.
+
+`Prediction<S, I>` keeps a bounded history for one selected `NetId`. Use a complete frame to initialize, `predict` to save local steps and `reconcile` for an authoritative correction. A mismatch replaces the confirmed state and replays only newer inputs. On `HistoryExpired`, request a fresh authoritative snapshot and recreate the predictor. Keep the replay callback deterministic and free of external side effects. Include all state that affects the predicted object in `S`. The existing Ironwood room continues to use its own command protocol.
+
+### Recovering a deterministic room
+
+`VerifiedSteps<S, C>` stores an independent checkpoint and a bounded journal of confirmed commands. Provide a deterministic simulation function and an independent `Clone` of the state. Each tick compares the result to the supplied digest. A mismatch triggers one replay from the last checkpoint. Every intermediate result must agree. On another mismatch the caller must stop or fetch authoritative state. The journal does not supply authentication or network transport.
+
+The [Ironwood room](../examples/ironwood/room.rs) checkpoints every 32 steps. Its [battle copy](../examples/ironwood/battle.rs) creates a fresh ECS world in creation order and remaps orders, targeting, selections and control groups. The client applies unconfirmed input only to a short-lived copy for display. Acknowledgements contain the host tick assigned to an input batch. Until that tick is applied, the client retains that batch for display. Resent batches retain their original acknowledgement.
 
 ## Scene lifetime
 
 Use [SceneFrame](../crates/xrack-game/src/lib.rs) to transfer a complete projection. `extract` reads `Instance3D<K>` and optional `AnimationState`. `project` accepts a visibility predicate and a custom pose mapping. Ironwood consumes those rows directly in its presentation code.
 
-For native scene objects, register a `Prefab3D<T>` per key on a UI-owned `SceneBridge<K, T>`. Apply complete frames with `sync` or call `sync_world` next to the simulation. The latter skips an unchanged world, scans change ticks for stable structures and reconciles the full population after structural edits.
+For native scene objects, register a `Prefab3D<T>` per key on a UI-owned `SceneBridge<K, T>`. Apply complete frames with `sync` or call `sync_world` next to the simulation. The latter skips an unchanged world. Only membership changes to the projected instance or animation columns, world replacement or cache invalidation require a full projection. Writes to unrelated simulation columns do not trigger row scans. For a complete frame, `sync` compares the entire ordered sequence of entity handles and prefab keys before updating bindings in place. Equal counts alone cannot establish identity.
 
 Removing a projected entity, switching its prefab key or filtering it out retires its node and descendants. Keep authoritative gameplay physics separate from a visibility-filtered projection. Attach only scene-owned handles to `node_mut(id)` using `own_body` or `own_joint`. `read_dynamic_pose` copies a dynamic body's rigid transform into a matching entity after physics advances. Apply visual scale on the prefab child. Advance animation with a clip name on fixed steps, then convert frames to seconds for the presentation layer.
 
 ## Persistence and replay
 
-`World::snapshot` lets the application choose row data and translate entity references to snapshot-local `RowId` values. `Snapshot::restore` allocates a new world, then resolves references in a second pass, including cycles. A failed decoder leaves the live world untouched. The application owns resource persistence, validation, file encoding and versioning. A snapshot row number has meaning only within that snapshot.
+[SceneSave](../crates/xrack-game/src/save.rs) persists one fixed-step boundary of a map-backed world. Call `SceneSave::capture` with the unchanged authored map, object layer, live world, registry and `app.time()`. The document records a schema version, the authored source, fixed-step duration, tick, checked registered records, local transforms, linear and angular velocities. The encoded file is limited to 16 MiB. `read` and `restore` validate it before handing back an isolated world and layer. Use `GameApp::resume_world` with the restored time, then reinstall host services and systems.
 
-Ironwood prefixes new matches with the IW11 rules version and uses [IW07 for built-in maps, IW08 for custom points and IW09 for extended scenes](../examples/ironwood/link.rs). All three support replay, resume and local spectator playback. IW08 and IW09 embed a validated layout before the command stream. See [map editing and game development](game-development.md) for the workflow. Its loopback test checks equivalent components in independently allocated worlds. Cross-platform determinism, reconnect and multiplayer rollback remain unverified.
+For a changing roster use `SceneSave::capture_live`. The version 2 format stores both a source document for revision checks and the current scene layout with its own next object ID. The loader also accepts version 1 saves. `capture_resource` and `RestoredScene::restore_resource` opt named Rust resources into persistence. They require `Resource + Reflect + Default`. Restore those resources before scheduling the new world. The studio uses this for simulation counters.
+
+The [spawn pool](../crates/xrack-game/src/spawn.rs) issues a new map key and a new ECS generation for every checkout. It recycles placement storage and allows the ECS to retire its columns. A copy starts with reflected configuration. Initialize transient host-specific components separately. Register `Spawned` in the save registry to recover ownership. Unregistered types, entities outside the object layer, pending events, the free list and physics solver caches remain outside the file. Test continuation under the game's own physics and scheduling rules.
+
+`World::snapshot` lets the application choose row data and translate entity references to snapshot-local `RowId` values. `Snapshot::restore` allocates a new world, then resolves references in a second pass, including cycles. A failed decoder leaves the live world untouched. The application owns resource persistence, validation, file encoding and versioning. A snapshot row number has meaning only within that snapshot. Use `snapshot_tree` to include parent rows. Its restore path resolves forward parent links and rejects missing or cyclic links before calling any component decoder.
+
+Ironwood prefixes new matches with the IW13 rules version and uses [IW07 for built-in maps, IW08 for custom points and IW09 for extended scenes](../examples/ironwood/link.rs). All three support replay, resume and local spectator playback. IW08 and IW09 embed a validated layout before the command stream. See [map editing and game development](game-development.md) for the workflow. Its loopback test checks equivalent components in independently allocated worlds. The [shared room](../examples/ironwood/room.rs) includes loopback reconnection tests. Cross-platform determinism remains unverified. Room recovery covers local divergence that can be repaired from the verified journal.
 
 ## Verify
 
@@ -94,4 +527,4 @@ bazel run //examples/ironwood:simulate -- --replay /absolute/path/match.iw
 bazel run //crates/xrack-game:bench
 ```
 
-The [CPU benchmark](../crates/xrack-game/bench.rs) checks matching transforms and animation fields before reporting timings. It samples 41 batches after three warmups at 100, 1,000 and 10,000 entities. Each batch advances or projects 20,000 rows across repeated calls. The static case repeatedly checks an unchanged revision. The sparse case moves one percent of the entities and synchronizes the graph. Timings exclude rendering, pathfinding, AI and I/O.
+The [CPU benchmark](../crates/xrack-game/bench.rs) checks matching transforms and animation fields before reporting timings. It samples 41 batches after three warmups at 100, 1,000 and 10,000 entities. The primary batch advances or projects 20,000 rows across repeated calls. The two additional disjoint-column workloads use 2–20 runs per batch and verify all output values for both serial and parallel schedules. The scheduled movement case checks the same poses as the direct ECS join. The static case repeatedly checks an unchanged revision. Two unrelated-work cases change velocity or create and retire an invisible entity before each sync. The sparse case moves one percent of the entities and synchronizes the graph. Timings exclude rendering, pathfinding, AI and I/O. The view workload checks a 1% visible region at 1,000, 10,000 and 100,000 instances. It reports the full scan, constructing the spatial index, and querying a prepared index separately. The movement case includes updating 1% of poses and querying the updated view. Include construction time on world replacement or when instance or global transform membership changes.

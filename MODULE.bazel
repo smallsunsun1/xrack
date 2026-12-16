@@ -366,10 +366,10 @@ http_file(
 
 # Extend the document layer of the pinned upstream LSP without changing LLVM's
 # repository or the dialect's serialized representation.
-mlir_lsp_sources = use_repo_rule("//mlir:lsp_sources.bzl", "mlir_lsp_sources")
+mlir_lsp_sources = use_repo_rule("//mlir:tools/xrack-mlir-lsp-server/lsp_sources.bzl", "mlir_lsp_sources")
 mlir_lsp_sources(
     name = "xrack_mlir_lsp_upstream",
-    patch = "//mlir:llvm_lsp_document.patch",
+    patch = "//mlir:tools/xrack-mlir-lsp-server/llvm_lsp_document.patch",
     srcs = [
         "@llvm-project//mlir:lib/AsmParser/Lexer.h",
         "@llvm-project//mlir:lib/AsmParser/Token.h",

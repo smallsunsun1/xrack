@@ -12,4 +12,5 @@ default = ["derive"]
 derive = ["dep:xrack-macros"]
 
 [dependencies]
+tokio = { workspace = true, features = ["rt"] }
 xrack-macros = { workspace = true, optional = true }

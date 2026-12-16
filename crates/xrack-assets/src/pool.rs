@@ -45,6 +45,7 @@ pub struct AssetPool<K, T> {
     budget: usize,
     max_workers: usize,
     evictions: u64,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
@@ -54,9 +55,15 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
             budget,
             max_workers,
             evictions: 0,
+            runtime: None,
         }
     }
 
+    /// Use the game's Tokio handle, or inherit an entered runtime. A
+    /// standalone synchronous host shares a lazy blocking pool.
+    pub fn set_runtime(&mut self, handle: Option<tokio::runtime::Handle>) {
+        self.runtime = handle;
+    }
     pub fn usage(&self) -> AssetUsage {
         let mut usage = AssetUsage {
             resident_bytes: 0,
@@ -78,6 +85,18 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
         usage
     }
 
+    pub fn pending(&self, key: &K) -> bool {
+        self.entries
+            .iter()
+            .any(|item| &item.key == key && matches!(item.entry, Entry::Loading(..)))
+    }
+    pub fn worker_available(&self) -> bool {
+        self.entries
+            .iter()
+            .filter(|item| matches!(item.entry, Entry::Loading(..)))
+            .count()
+            < self.max_workers
+    }
     pub fn get(&mut self, key: &K) -> Option<Rc<T>> {
         let index = self.entries.iter().position(|item| &item.key == key)?;
         let Entry::Ready(value) = &self.entries[index].entry else {
@@ -149,29 +168,48 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
         if self.entries.iter().any(|item| item.key == key) {
             return Ok(Preload::Pending);
         }
-        if self
-            .entries
-            .iter()
-            .filter(|item| matches!(item.entry, Entry::Loading(..)))
-            .count()
-            >= self.max_workers
-        {
+        if !self.worker_available() {
             return Err("asset worker limit reached".into());
         }
         self.reserve(bytes)?;
         let (tx, rx) = mpsc::sync_channel(1);
         let token = owner.clone();
-        std::thread::Builder::new()
-            .name("xrack-asset".into())
-            .spawn(move || {
+        let run = move || {
+            if token.is_alive() {
+                let result = load(token.clone());
                 if token.is_alive() {
-                    let result = load(token.clone());
-                    if token.is_alive() {
-                        let _ = tx.send(result);
-                    }
+                    let _ = tx.send(result);
                 }
-            })
-            .map_err(|error| error.to_string())?;
+            }
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            static SHARED: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
+                std::sync::OnceLock::new();
+            let handle = self
+                .runtime
+                .clone()
+                .or_else(|| tokio::runtime::Handle::try_current().ok())
+                .or_else(|| {
+                    SHARED
+                        .get_or_init(|| {
+                            tokio::runtime::Builder::new_current_thread()
+                                .thread_name("xrack-asset")
+                                .thread_keep_alive(std::time::Duration::from_secs(120))
+                                .max_blocking_threads(
+                                    std::thread::available_parallelism().map_or(1, usize::from),
+                                )
+                                .build()
+                                .ok()
+                        })
+                        .as_ref()
+                        .map(|r| r.handle().clone())
+                })
+                .ok_or_else(|| "asset runtime unavailable".to_string())?;
+            drop(handle.spawn_blocking(run));
+        }
+        #[cfg(target_family = "wasm")]
+        run();
         self.entries.push_back(Item {
             key,
             bytes,

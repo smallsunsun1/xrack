@@ -1,0 +1,9 @@
+# Original XRack sample. MIT or Apache-2.0.
+newmtl slate
+Kd 0.09 0.16 0.25
+newmtl silver
+Kd 0.7 0.82 0.86
+newmtl glass
+Kd 0.11 0.72 0.93
+newmtl tip
+Kd 0.64 0.95 1.0

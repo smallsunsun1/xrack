@@ -31594,12 +31594,44 @@ fn exercise_hit_lists(renderer: &mut Renderer, fixture: &xrack_interpreter::Prog
     Ok(())
 }
 
+fn camera_record(row: &scene3d_model_ui::CameraRow) -> xrack_runtime::RecordValue {
+    use xrack_runtime::RecordValue;
+    RecordValue::new(
+        "CameraRow",
+        [
+            ("id", Value::String(row.id.clone())),
+            ("mesh", Value::String(row.mesh.clone())),
+            ("parent", Value::String(row.parent.clone())),
+            ("visible", Value::Bool(row.visible)),
+            ("x", Value::Float(row.x)),
+            ("y", Value::Float(row.y)),
+            ("z", Value::Float(row.z)),
+            ("scale-x", Value::Float(row.scale_x)),
+            ("scale-y", Value::Float(row.scale_y)),
+            ("scale-z", Value::Float(row.scale_z)),
+            ("yaw", Value::Float(row.yaw)),
+            ("pitch", Value::Float(row.pitch)),
+            ("roll", Value::Float(row.roll)),
+            ("color", Value::Color(row.color)),
+            ("camera-kind", Value::String(row.camera_kind.clone())),
+            ("camera-fov", Value::Float(row.camera_fov)),
+            ("camera-height", Value::Float(row.camera_height)),
+            ("camera-near", Value::Float(row.camera_near)),
+            ("camera-far", Value::Float(row.camera_far)),
+            ("camera-look-at", Value::String(row.camera_look_at.clone())),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.into(), value))
+        .collect(),
+    )
+}
+
 fn exercise_frustum_culling(
     renderer: &mut Renderer,
     fixture: &xrack_interpreter::Program,
 ) -> TestResult {
     use scene3d_model_ui::{CameraRow, CullScene};
-    use xrack_runtime::{Color, RecordList, RecordValue};
+    use xrack_runtime::{Color, RecordList};
 
     let camera = |x: f64| CameraRow {
         id: "view".into(),
@@ -31629,37 +31661,7 @@ fn exercise_frustum_culling(
         color: Color(0xff7020ff),
         ..Default::default()
     };
-    let record = |row: &CameraRow| {
-        RecordValue::new(
-            "CameraRow",
-            [
-                ("id", Value::String(row.id.clone())),
-                ("mesh", Value::String(row.mesh.clone())),
-                ("parent", Value::String(row.parent.clone())),
-                ("visible", Value::Bool(row.visible)),
-                ("x", Value::Float(row.x)),
-                ("y", Value::Float(row.y)),
-                ("z", Value::Float(row.z)),
-                ("scale-x", Value::Float(row.scale_x)),
-                ("scale-y", Value::Float(row.scale_y)),
-                ("scale-z", Value::Float(row.scale_z)),
-                ("yaw", Value::Float(row.yaw)),
-                ("pitch", Value::Float(row.pitch)),
-                ("roll", Value::Float(row.roll)),
-                ("color", Value::Color(row.color)),
-                ("camera-kind", Value::String(row.camera_kind.clone())),
-                ("camera-fov", Value::Float(row.camera_fov)),
-                ("camera-height", Value::Float(row.camera_height)),
-                ("camera-near", Value::Float(row.camera_near)),
-                ("camera-far", Value::Float(row.camera_far)),
-                ("camera-look-at", Value::String(row.camera_look_at.clone())),
-            ]
-            .into_iter()
-            .map(|(name, value)| (name.into(), value))
-            .collect(),
-        )
-    };
-
+    let record = camera_record;
     let mut scene = vec![camera(0.0)];
     for index in 0..512 {
         if index % 8 == 0 {
@@ -49404,5 +49406,331 @@ fn viewport_model_selection_routes_one_branch_without_reuploading_main_instances
         last.scene_capture_passes, unlinked.scene_capture_passes,
         "the viewport filter does not invalidate the capture texture"
     );
+    Ok(())
+}
+
+#[test]
+fn large_fragmented_instances_keep_pixels_and_order_on_gpu() -> TestResult {
+    use scene3d_model_ui::{CameraRow, CullScene};
+    use xrack_runtime::Color;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let limits = renderer.device.limits();
+    let supports_compute = renderer
+        .adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        && limits.max_compute_invocations_per_workgroup >= 32
+        && limits.max_compute_workgroup_size_x >= 32
+        && limits.max_storage_buffers_per_shader_stage >= 3
+        && limits.max_storage_buffer_binding_size >= 2051 * INSTANCE_BYTES
+        && limits.max_compute_workgroups_per_dimension >= 65;
+    let mut rows = vec![CameraRow {
+        id: "view".into(),
+        visible: true,
+        z: 8.,
+        scale_x: 1.,
+        scale_y: 1.,
+        scale_z: 1.,
+        camera_kind: "orthographic".into(),
+        camera_height: 8.,
+        camera_near: 0.1,
+        camera_far: 40.,
+        camera_fov: 45.,
+        ..Default::default()
+    }];
+    for i in 0..2051 {
+        let n = i / 2;
+        rows.push(CameraRow {
+            mesh: "primitive:box".into(),
+            visible: true,
+            x: if i % 2 == 0 {
+                (n % 32) as f64 * 0.2 - 3.1
+            } else {
+                40.
+            },
+            y: (n / 32) as f64 * 0.2 - 3.1,
+            z: 0.,
+            scale_x: 0.16,
+            scale_y: 0.16,
+            scale_z: 0.16,
+            color: if n % 3 == 0 {
+                Color(0x4488ddff)
+            } else {
+                Color(0xee8044ff)
+            },
+            ..Default::default()
+        });
+    }
+    let rows = VecModel::from(rows);
+    let mut generated = CullScene::new();
+    generated.bind_model_actors(rows.clone());
+    let weak = generated.as_weak();
+    let mut scene = PreviewScene::new(Box::new(generated));
+    let mut draw = |cull: bool| -> TestResult<_> {
+        weak.upgrade().ok_or("missing cull scene")?.set_cull(cull);
+        let pixels = scene.render(&mut renderer)?.to_vec();
+        Ok((pixels, renderer.scene_draw_stats()))
+    };
+    let (all, before) = draw(false)?;
+    let (culled, after) = draw(true)?;
+    assert_eq!(all, culled);
+    assert_eq!(after.color_draws - before.color_draws, 1);
+    assert_eq!(after.color_instances - before.color_instances, 1026);
+    if !supports_compute {
+        assert_eq!(
+            after.gpu_instance_compactions,
+            before.gpu_instance_compactions
+        );
+        assert_eq!(
+            after.color_compaction_uploads,
+            before.color_compaction_uploads + 1
+        );
+        return Ok(());
+    }
+    assert_eq!(
+        after.gpu_instance_compactions - before.gpu_instance_compactions,
+        1
+    );
+    assert_eq!(
+        after.gpu_compacted_instances - before.gpu_compacted_instances,
+        1026
+    );
+    assert_eq!(
+        after.gpu_compaction_mask_bytes - before.gpu_compaction_mask_bytes,
+        65 * 8
+    );
+    assert_eq!(after.instance_upload_bytes, before.instance_upload_bytes);
+    let mut changed = rows.row(33).ok_or("missing row")?;
+    changed.color = Color(0x44ff77ff);
+    rows.set_row(33, changed);
+    let (edited, new) = draw(true)?;
+    assert_ne!(edited, all);
+    assert_eq!(
+        new.gpu_instance_compactions,
+        after.gpu_instance_compactions + 1
+    );
+    assert_eq!(edited, draw(false)?.0);
+    Ok(())
+}
+
+#[test]
+fn native_gpu_visibility_preserves_order_motion_and_empty_frames_in_both_backends() -> TestResult {
+    exercise_native_gpu_visibility(false)
+}
+
+#[test]
+fn native_gpu_visibility_multi_material_runs_with_unaligned_boundaries() -> TestResult {
+    exercise_native_gpu_visibility(true)
+}
+
+fn exercise_native_gpu_visibility(multiple: bool) -> TestResult {
+    use scene3d_model_ui::{CameraRow, CullScene};
+    use xrack_runtime::{Color, RecordList};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    // The last tie and the unaligned final run must survive the historical
+    // 4096-node boundary in both the CPU reference and the GPU projection.
+    let count = if multiple { 8191u32 } else { 4095 };
+    let flags = renderer.adapter.get_downlevel_capabilities().flags;
+    let limits = renderer.device.limits();
+    let supported = flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION | wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        && limits.max_storage_buffer_binding_size >= u64::from(count) * INSTANCE_BYTES
+        && limits.max_storage_buffers_per_shader_stage >= 3
+        && limits.max_compute_invocations_per_workgroup >= 32
+        && limits.max_compute_workgroup_size_x >= 32
+        && limits.max_compute_workgroups_per_dimension >= count.div_ceil(32) + 5;
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("scene3d_model.xr"),
+        "tests/scene3d_model.xr",
+        Default::default(),
+    )?;
+    let (fixture, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        "tests/scene3d_model.xr",
+        None,
+    )?;
+    let camera = |x: f64| CameraRow {
+        id: "view".into(),
+        x,
+        z: 8.,
+        visible: true,
+        scale_x: 1.,
+        scale_y: 1.,
+        scale_z: 1.,
+        camera_kind: "orthographic".into(),
+        camera_height: 8.,
+        camera_near: 0.1,
+        camera_far: 40.,
+        camera_fov: 45.,
+        ..Default::default()
+    };
+    let mut generated = CullScene::new();
+    let dynamic = fixture.create("CullScene")?;
+    let material = generated.get_pbr_mesh();
+    let Value::String(live_material) = dynamic.get("pbr-mesh")? else {
+        return Err("missing PBR fixture".into());
+    };
+    let mut rows = vec![camera(0.)];
+    for i in 0..count {
+        rows.push(CameraRow {
+            // Three non-aligned splits. The same PBR mesh occurs in two
+            // separate runs with an intervening sphere. The tail ties row 0.
+            mesh: match i {
+                101..=148 | 2047..=2051 if multiple => material.clone(),
+                149..=2046 if multiple => "primitive:sphere".into(),
+                _ => "primitive:box".into(),
+            },
+            visible: true,
+            x: match i {
+                i if i == 0 || i == count - 1 => 0.,
+                1 => 4.03,
+                _ if i % 3 == 1 => 40.,
+                _ => (i % 50) as f64 * 0.13 - 3.1,
+            },
+            y: if i == 0 || i == count - 1 {
+                0.
+            } else {
+                (i / 50) as f64 * 0.08 - 3.
+            },
+            z: match i {
+                i if i == 0 || i == count - 1 => 1.,
+                2 => -50.,
+                3 => 10.,
+                _ => 0.,
+            },
+            scale_x: 0.13,
+            scale_y: 0.13,
+            scale_z: 0.13,
+            yaw: (i % 11) as f64 * 4.,
+            color: if i % 4 == 0 {
+                Color(0xee4422ff)
+            } else {
+                Color(0x33eeaaff)
+            },
+            ..Default::default()
+        });
+    }
+    let records = RecordList::new(
+        "CameraRow",
+        rows.iter()
+            .map(|row| {
+                if multiple && row.mesh == material {
+                    camera_record(&CameraRow {
+                        mesh: live_material.clone(),
+                        ..row.clone()
+                    })
+                } else {
+                    camera_record(row)
+                }
+            })
+            .collect(),
+    );
+    let model = VecModel::from(rows);
+    generated.bind_model_actors(model.clone());
+    let weak = generated.as_weak();
+    dynamic.set("actors", Value::RecordList(records.clone()))?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut last = None;
+    for x in [0., 40., 100., 0.] {
+        model.set_row(0, camera(x));
+        records.model().set_row(0, camera_record(&camera(x)));
+        let mut reference = None;
+        let mut direct_parts = 0;
+        for enabled in [false, true] {
+            weak.upgrade().ok_or("scene dropped")?.set_cull(enabled);
+            dynamic.set("cull", Value::Bool(enabled))?;
+            let before = renderer.scene_draw_stats();
+            let image = aot.render(&mut renderer)?.to_vec();
+            let after = renderer.scene_draw_stats();
+            assert!(
+                image == interpreter.render(&mut renderer)?,
+                "backend mismatch at {x}"
+            );
+            if enabled && supported {
+                assert_eq!(
+                    after.gpu_frustum_dispatches - before.gpu_frustum_dispatches,
+                    1,
+                    "{after:?}"
+                );
+                assert_eq!(
+                    after.gpu_frustum_candidates - before.gpu_frustum_candidates,
+                    u64::from(count)
+                );
+                let runs = if multiple { 5 } else { 1 };
+                assert_eq!(after.gpu_frustum_batches - before.gpu_frustum_batches, runs);
+                if multiple {
+                    assert!(direct_parts > runs, "PBR parts missing: {direct_parts}");
+                }
+                assert_eq!(
+                    after.gpu_indirect_draws - before.gpu_indirect_draws,
+                    direct_parts
+                );
+                assert_eq!(
+                    after.gpu_compaction_mask_bytes,
+                    before.gpu_compaction_mask_bytes
+                );
+            } else {
+                assert_eq!(before.gpu_indirect_draws, after.gpu_indirect_draws);
+                direct_parts = after.color_draws - before.color_draws;
+            }
+            if let Some(original) = &reference {
+                assert!(*original == image, "indirect mismatch at {x}");
+            } else {
+                assert!(last.as_ref() != Some(&image));
+                last = Some(image.clone());
+                reference = Some(image);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_hierarchy_last_rank_does_not_wrap_into_unscoped_objects() -> TestResult {
+    use scene3d_model_ui::{CameraRow, CullScene};
+    use xrack_runtime::scene3d::MAX_SCENE_NODES;
+    let mut rows = vec![
+        CameraRow {
+            visible: true,
+            scale_x: 1.,
+            scale_y: 1.,
+            scale_z: 1.,
+            ..Default::default()
+        };
+        MAX_SCENE_NODES + 1
+    ];
+    rows[0].id = "view".into();
+    rows[0].z = 8.;
+    rows[0].camera_kind = "perspective".into();
+    rows[0].camera_near = 0.1;
+    rows[0].camera_far = 40.;
+    rows[0].camera_fov = 45.;
+    rows[MAX_SCENE_NODES - 2].id = "parent".into();
+    rows[MAX_SCENE_NODES - 1].parent = "parent".into();
+    rows[MAX_SCENE_NODES - 1].id = "last".into();
+    rows[MAX_SCENE_NODES - 1].mesh = "primitive:box".into();
+    rows[MAX_SCENE_NODES - 1].color = xrack_runtime::Color(0xffffffff);
+    rows[MAX_SCENE_NODES].id = "overflow".into();
+    rows[MAX_SCENE_NODES].mesh = "primitive:sphere".into();
+    let mut app = CullScene::new();
+    app.bind_model_actors(VecModel::from(rows));
+    let root = app.render_shared();
+    let viewport = root.child_at(0).ok_or("viewport missing")?;
+    let Some(Value::SceneObjects(scene)) = viewport.properties.get("model") else {
+        return Err("missing model".into());
+    };
+    assert_eq!(scene.named_row("last"), Some((MAX_SCENE_NODES - 1) as i64));
+    assert_eq!(scene.named_row("overflow"), None);
+    assert_eq!(scene.objects().len(), 1);
+    assert_eq!(scene.objects()[0].lighting_index(), u16::MAX);
+    assert_eq!(scene.objects()[0].section_rank(), u16::MAX);
     Ok(())
 }

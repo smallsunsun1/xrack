@@ -13,12 +13,18 @@ use xrack_syntax::builtins::ItemKind;
 
 const MEDIA_SOURCE_FILE: &str = "xr.media_source_file";
 
+pub mod builder;
+
 struct Context(ffi::MlirContext);
 
 impl Context {
-    fn new() -> Self {
+    fn bare() -> Self {
         // Diagnostics are collected synchronously on the calling thread.
-        let context = Self(unsafe { ffi::mlirContextCreateWithThreading(false) });
+        Self(unsafe { ffi::mlirContextCreateWithThreading(false) })
+    }
+
+    fn new() -> Self {
+        let context = Self::bare();
         unsafe { ffi::mlirDialectHandleLoadDialect(ffi::mlirGetDialectHandle__xr__(), context.0) };
         context
     }

@@ -29,7 +29,7 @@ use ironwood_ui::{
     CampView, CardEntry, Effect, Figure, Guide, Ironwood, Landmark, Mark, PackSlot, Remnant,
     Treasure,
 };
-use ironwood_ui::{Squad, StudioRow, UnitSlot};
+use ironwood_ui::{Squad, StudioRow, SystemLine, UnitSlot};
 #[cfg(feature = "live-ui")]
 use ironwood_ui_live as ironwood_ui;
 use link::Event;
@@ -368,6 +368,69 @@ impl Battle {
                         ),
                         ratio: 1. - f64::from(t) / f64::from(self.training_ticks(kind)),
                         chosen: i == 0,
+                    }
+                })
+                .collect(),
+        );
+    }
+
+    fn publish_profile(&self, ui: &mut Ironwood, preview: bool) {
+        let samples = self.simulation.timings();
+        let peak = samples
+            .iter()
+            .map(|s| s.elapsed.as_secs_f64())
+            .fold(0.0, f64::max)
+            .max(0.0000001);
+        let measured = samples.iter().map(|s| s.elapsed.as_secs_f64()).sum::<f64>() * 1e6;
+        ui.set_system_summary(if samples.is_empty() {
+            "等待下一个模拟步".into()
+        } else {
+            format!(
+                "{}   ·   {} 个实体   ·   系统合计 {:.1} μs",
+                if preview {
+                    "草稿独立试算".to_owned()
+                } else {
+                    format!("模拟步 {}", self.tick)
+                },
+                self.world.len(),
+                measured
+            )
+        });
+        ui.set_system_lines(
+            samples
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let inputs = self.simulation.dependencies(s.name).unwrap_or_default();
+                    SystemLine {
+                        slot: i as i64,
+                        phase: format!(
+                            "{}  {:02}",
+                            if s.stage == xrack_ecs::Stage::PreUpdate {
+                                "预处理"
+                            } else {
+                                "更新"
+                            },
+                            s.wave + 1
+                        ),
+                        label: s.name.into(),
+                        needs: if inputs.is_empty() {
+                            "—".into()
+                        } else {
+                            inputs.join(" + ")
+                        },
+                        count: s.rows.map_or_else(|| "—".into(), |n| n.to_string()),
+                        queued: s.commands as i64,
+                        ratio: if s.skipped {
+                            0.
+                        } else {
+                            s.elapsed.as_secs_f64() / peak
+                        },
+                        cost: if s.skipped {
+                            "跳过".into()
+                        } else {
+                            format!("{:.2}", s.elapsed.as_secs_f64() * 1e6)
+                        },
                     }
                 })
                 .collect(),
@@ -1067,17 +1130,12 @@ impl Battle {
             Some(_) => format!("生命 {hp} / {max}    锻造 {}", self.blue.academy.forge),
             None => "拖动鼠标框选部队".into(),
         });
+        let lifetime =
+            lead.and_then(|(id, _)| self.world.get::<xrack_game::gameplay::Lifetime>(id));
         let (status, progress) = match primary {
-            Some(u) if u.expires.is_some() => (
-                format!(
-                    "召唤剩余 {} 秒",
-                    u.expires
-                        .unwrap_or(0)
-                        .saturating_sub(self.tick)
-                        .div_ceil(20)
-                ),
-                0.,
-            ),
+            Some(_) if let Some(life) = lifetime => {
+                (format!("召唤剩余 {} 秒", life.remaining().div_ceil(20)), 0.)
+            }
             Some(u) if u.remaining > 0 => (
                 format!("建造中  {}%", 100 - u.remaining),
                 1. - u.remaining as f64 / 100.,
@@ -1646,6 +1704,33 @@ fn launch_player(
                 None if workshop.active() => return,
                 None => Event::Step,
                 Some((code, a, p)) => {
+                    if code == "ecs-panel"
+                        || code == "ecs-refresh"
+                        || (ui.get_system_open() && code.eq_ignore_ascii_case("escape"))
+                    {
+                        if !ui.get_edit_allowed() {
+                            return;
+                        }
+                        let open = code == "ecs-refresh" || !ui.get_system_open();
+                        ui.set_system_open(open);
+                        game.simulation.set_profiling(open && !workshop.active());
+                        if open && workshop.active() {
+                            match workshop.sample_systems(&game) {
+                                Ok(sample) => sample.publish_profile(ui, true),
+                                Err(e) => {
+                                    ui.set_system_lines(vec![]);
+                                    ui.set_system_summary(e.to_string());
+                                }
+                            }
+                        } else if open {
+                            game.publish_profile(ui, false);
+                        }
+                        return;
+                    }
+                    if ui.get_system_open() && (workshop.active() || code == "configure") {
+                        ui.set_system_open(false);
+                        game.simulation.set_profiling(false);
+                    }
                     if workshop.handle(ui, &mut game, code, a, p) {
                         if !workshop.active() {
                             game.draw(ui);
@@ -1672,6 +1757,10 @@ fn launch_player(
                 eprintln!("Spectator disconnected. Continuing locally.");
             }
             event.apply(&mut game);
+            if ui.get_system_open() {
+                game.simulation.set_profiling(true);
+                game.publish_profile(ui, false);
+            }
             game.draw(ui);
             landscape.update(&game, ui);
         },
@@ -1830,10 +1919,15 @@ pub fn room_play(
                         });
                         ui.set_seat(session.label());
                     }
-                } else if let Some(e) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty))
-                    && !session.input(e)
-                {
-                    ui.set_hint("该指令不适用于房间，或输入队列已满".into());
+                } else if let Some(e) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty)) {
+                    if session.input(e) {
+                        session.view(|b| {
+                            landscape.update(b, ui);
+                            b.draw(ui);
+                        });
+                    } else {
+                        ui.set_hint("该指令不适用于房间，或输入队列已满".into());
+                    }
                 }
             }),
     );

@@ -20,12 +20,12 @@
 | --- | --- |
 | DSL、AST、内建函数 | `grammar/Xrack.g4`、`crates/xrack-parser/src/antlr.rs`、`crates/xrack-syntax/src/{ast,builtins}.rs` |
 | 类型检查、HIR、编译 CLI | `crates/xrack-ir/src/{semantic,debug_hir}.rs`、`crates/xrack-compiler/src/{lib,main}.rs` |
-| MLIR 降低与验证 | `crates/xrack-mlir/src/lowering.rs`、`mlir/Xrack.td`、`mlir/xrack_dialect.cc` |
-| MLIR 优化 | `mlir/XrackPasses.td`、`mlir/xrack_passes.cc`、`mlir/xrack_visual_cache.cc`、`mlir/xrack_scene_plan.cc` |
+| MLIR 降低与验证 | `crates/xrack-mlir/src/lowering.rs`、`mlir/include/xrack/Dialect/XR/IR/Xrack.td`、`mlir/lib/Dialect/XR/IR/XrackDialect.cc` |
+| MLIR 优化 | `mlir/include/xrack/Dialect/XR/Transforms/Passes.td`、`mlir/lib/Pass/XrackPipeline.cc`、`mlir/lib/Dialect/XR/Transforms/VisualCache.cc`、`mlir/lib/Dialect/XR/Transforms/ScenePlan.cc` |
 | Rust AOT、解释器 | `crates/xrack-codegen/src/lib.rs`、`crates/xrack-interpreter/src/{load,evaluate}.rs` |
 | 状态、布局、绘制、原生宿主 | `xrack-runtime`、`xrack-layout`、`xrack-renderer-wgpu`、`xrack-platform-winit` |
 | 原生平台、绑定与 SDK | [平台宿主](platforms/README.md)、[语言绑定和共享 C ABI](bindings/README.md)、[SDK 组装与发布](bindings/sdk/README.md)、[移动端验证工程](tests/mobile/README.md) |
-| `.xr` LSP、预览、MLIR LSP | `crates/xrack-lsp/`、`crates/xrack-preview/`、`mlir/xrack_lsp_document.cc`、`.vscode/` |
+| `.xr` LSP、预览、MLIR LSP | `crates/xrack-lsp/`、`crates/xrack-preview/`、`mlir/tools/xrack-mlir-lsp-server/Document.cc`、`.vscode/` |
 
 ## 构建与代码约定
 
@@ -43,7 +43,7 @@
 - MLIR、TableGen、clang/libclang 和 SDK 由 Bazel LLVM 模块提供。目标和执行阶段使用 `@llvm//toolchain:all`。增加 macOS framework 时检查 `MODULE.bazel` 的 framework 和 re-export 依赖。
 - 修改 ANTLR、ODS 或 C 接口时改源定义，由 Bazel 生成 Rust parser、TableGen 输出和 C bindings。Bazel Rust 目标依赖 `//grammar:xrack_antlr_rust` 与 `//mlir:xrack_mlir_bindings`。诊断保留源码位置，CLI 参数用 `clap` derive，编译错误用 `thiserror`。
 - 手写 Rust 模块通过 `mod` 和 crate 根的公开接口组织。手写模块禁止用 `#[path]` 或 `include!` 引入。生成代码可按构建系统的入口引入。保持 Bazel `srcs` 与模块路径同步。生成代码使用标准库和运行时绝对路径，以覆盖 DSL 声明与 Rust 类型同名的情况。
-- MLIR 通过 `mlir/c_api.h` 的 C ABI 暴露给 Rust，操作和 SSA 引用受拥有 context 的模块生命周期约束。用 `--emit mlir-raw`、`--emit mlir` 对照优化前后，用 `--emit hir` 检查前端结果。应用通过 `xr_ui_library` 声明 `sources` 和 `assets`。
+- MLIR 通过 `mlir/include/xrack-c/Xrack.h` 的 C ABI 暴露给 Rust，操作和 SSA 引用受拥有 context 的模块生命周期约束。用 `--emit mlir-raw`、`--emit mlir` 对照优化前后，用 `--emit hir` 检查前端结果。应用通过 `xr_ui_library` 声明 `sources` 和 `assets`。
 - 布局、命中测试、绘制和无障碍使用同一份准备好的场景，布局使用逻辑像素。组件状态和绘制留在 UI 线程。应用可用 Tokio 执行异步 I/O，再通过 `spawn_local` 等待或使用 `invoke_from_event_loop` 投递结果。
 - 保留 `.bazelrc` 的磁盘缓存并用 `bazel info bazel-bin` 定位产物。Cargo 作为依赖管理、打包或静态检查入口时沿用 `.tools/cargo-build/`，避免根目录 `target/`。Bazel 报告模块锁的隔离模式不一致时，核对记录并按需传 `--repo_env=CARGO_BAZEL_ISOLATED=false`。
 

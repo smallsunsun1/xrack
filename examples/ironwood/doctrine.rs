@@ -38,7 +38,7 @@ impl Study {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Academy {
     pub forge: i32,
     pub plates: bool,

@@ -1,5 +1,5 @@
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 _UI_MODULES = glob(["ui/**/*.xr"], allow_empty = False)
 
@@ -70,4 +70,11 @@ rust_library(
         "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
     ],
+)
+
+rust_test(
+    name = "streaming_test",
+    size = "small",
+    crate = ":xrack_with_game",
+    crate_features = ["ecs", "game"],
 )

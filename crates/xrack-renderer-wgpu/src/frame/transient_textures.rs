@@ -21,12 +21,26 @@ impl Entry {
     }
 }
 
+/// Logical attachment bytes in the shared transient pool. In-flight bytes
+/// include both reusable and uncached submissions until their fence retires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransientUsage {
+    pub cache_limit: u64,
+    pub cached_bytes: u64,
+    pub idle_bytes: u64,
+    pub in_flight_bytes: u64,
+    pub uncached_bytes: u64,
+    pub peak_bytes: u64,
+    pub evictions: u64,
+}
+
 struct Submitted {
+    uncached: u64,
     textures: Vec<Entry>,
     finished: Arc<AtomicBool>,
 }
 
-/// A single device's reusable RGBA render attachments. A texture can be
+/// A single device's reusable color and depth attachments. A texture can be
 /// sampled by the outer canvas after rendering a nested layer into it.
 #[derive(Default)]
 pub(crate) struct TransientTextures {
@@ -35,17 +49,57 @@ pub(crate) struct TransientTextures {
     submitted: VecDeque<Submitted>,
     resident_bytes: u64,
     resident_count: usize,
+    cache_limit: Option<u64>,
+    active_uncached: u64,
+    uncached: u64,
+    peak: u64,
+    evictions: u64,
     pub(crate) reuses: u64,
 }
 
 impl TransientTextures {
+    fn limit(&self) -> u64 {
+        self.cache_limit.unwrap_or(MAX_BYTES)
+    }
+    pub(crate) fn usage(&self) -> TransientUsage {
+        let idle = self.available.iter().map(Entry::bytes).sum::<u64>();
+        TransientUsage {
+            cache_limit: self.limit(),
+            cached_bytes: self.resident_bytes,
+            idle_bytes: idle,
+            in_flight_bytes: self.resident_bytes - idle + self.uncached,
+            uncached_bytes: self.uncached,
+            peak_bytes: self.peak,
+            evictions: self.evictions,
+        }
+    }
+    pub(crate) fn set_limit(&mut self, limit: u64) {
+        self.cache_limit = Some(limit.min(MAX_BYTES));
+        self.retire();
+        self.trim(0);
+    }
+    fn trim(&mut self, extra: u64) {
+        while (self.resident_count == MAX_TEXTURES && extra != 0
+            || self.resident_bytes.saturating_add(extra) > self.limit())
+            && let Some(evicted) = self.available.pop()
+        {
+            self.resident_count -= 1;
+            self.resident_bytes -= evicted.bytes();
+            self.evictions += 1;
+        }
+    }
     pub(crate) fn begin_frame(&mut self) {
+        self.retire();
+        self.trim(0);
+    }
+    fn retire(&mut self) {
         while self
             .submitted
             .front()
             .is_some_and(|batch| batch.finished.load(Ordering::Acquire))
         {
             if let Some(mut batch) = self.submitted.pop_front() {
+                self.uncached -= batch.uncached;
                 self.available.append(&mut batch.textures);
             }
         }
@@ -76,31 +130,33 @@ impl TransientTextures {
             self.reuses += 1;
             return (texture, true);
         }
-        let attachment =
-            create_render_texture(device, size, render_format, "XRack transient RGBA target");
         let bytes = render_bytes(size, render_format);
-        if bytes <= MAX_BYTES {
-            while (self.resident_count == MAX_TEXTURES || self.resident_bytes + bytes > MAX_BYTES)
-                && let Some(evicted) = self.available.pop()
-            {
-                self.resident_count -= 1;
-                self.resident_bytes -= evicted.bytes();
-            }
-            if self.resident_count < MAX_TEXTURES && self.resident_bytes + bytes <= MAX_BYTES {
-                self.resident_count += 1;
-                self.resident_bytes += bytes;
-                self.active.push(Entry {
-                    texture: attachment.clone(),
-                    size,
-                    render_format,
-                });
-            }
+        // Drop idle resources before allocating their replacement.
+        if bytes <= self.limit() {
+            self.trim(bytes);
         }
+        let attachment =
+            create_render_texture(device, size, render_format, "XRack transient attachment");
+        if self.resident_count < MAX_TEXTURES
+            && self.resident_bytes.saturating_add(bytes) <= self.limit()
+        {
+            self.resident_count += 1;
+            self.resident_bytes += bytes;
+            self.active.push(Entry {
+                texture: attachment.clone(),
+                size,
+                render_format,
+            });
+        } else {
+            self.active_uncached += bytes;
+            self.uncached += bytes;
+        }
+        self.peak = self.peak.max(self.resident_bytes + self.uncached);
         (attachment, false)
     }
 
     pub(crate) fn finish_frame(&mut self, queue: &wgpu::Queue) {
-        if self.active.is_empty() {
+        if self.active.is_empty() && self.active_uncached == 0 {
             return;
         }
         let finished = Arc::new(AtomicBool::new(false));
@@ -108,6 +164,7 @@ impl TransientTextures {
         queue.on_submitted_work_done(move || signal.store(true, Ordering::Release));
         self.submitted.push_back(Submitted {
             textures: std::mem::take(&mut self.active),
+            uncached: std::mem::take(&mut self.active_uncached),
             finished,
         });
     }

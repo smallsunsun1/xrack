@@ -10,11 +10,39 @@ Choose the smallest working game for the behavior you want to build.
 | Run a world with independent entities | [Ironwood](../examples/ironwood/README.md) | [ECS](ecs.md), continuous movement, map authoring, fixed ticks, AI and replay |
 | Validate the player outside a window | [Ironwood simulation](../examples/ironwood/headless.rs) | Headless tests, map validation, command recordings, deterministic seeds |
 
+For large authored worlds, see [streaming and simulation](open-world.md) for stable object keys, rate limits, checkpoint recovery, peer projections and the headless workload.
+
 ## Open the standalone game editor
 
-Run the [map editor](../examples/game-editor/README.md) to edit a Tiled point layout without loading a particular game. It supports nested parent links, linked subtree prefabs, local model imports and a 3D preview.
+Run the [map editor](../examples/game-editor/README.md) to edit a Tiled point layout without loading a particular game. It supports nested parent links, linked subtree prefabs, local model imports, 3D selection and dragging, checked motion fields, an isolated play session and desktop export.
+
+The [reflection example](ecs.md#nested-values-lists-and-component-versions) shows how to register nested values, migrate a component, edit a waypoint and validate a snapshot. The [editor](../examples/game-editor/README.md#author-a-patrol) uses these APIs for model references and waypoint editing. A list with changed length preserves the entire local list when that instance has diverged from the template. Otherwise matching fields inherit changes independently.
+
+The same editor supports [live inspection and checkpoint recovery](../examples/game-editor/README.md#debug-and-resume). The [typed behavior example](ecs.md#optional-values-choices-and-stable-entity-references) shows optional data and target references. A host can use the component registry independently of the editor.
+
+### Multi-scene projects and playable templates
+
+See [Create and play a project](../examples/game-editor/README.md#create-and-play-a-project) for template, export and standalone playback commands. The optional [scene catalog](../crates/xrack-game/src/scenes.rs) stores an ordered list of up to 32 distinct portable file stems and an entry index. Existing projects without `scenes.json` open `scene.tmj`. A switch prepares the destination before discarding the old preview. Scene-local world handles are never retained across that boundary.
+
+## Runtime services
+
+Use the [native GameRuntime](open-world.md#unified-native-game-runtime) to coordinate ECS steps, asynchronous cell lifetimes, lazy GPU batches and diagnostics. The [editor play session](../examples/game-editor/play.rs) uses the same host with a physics bridge. For native and GPU geometry queries see [world picking and shadows](gpu-world.md#shared-picking-and-shadow-casters).
+
+- Start with the [fixed-step game loop and plugins](ecs.md#game-loop-and-plugins). Use [server inputs and client correction](ecs.md#server-inputs-and-client-correction) when the game owns a network transport.
+- [SpatialGrid](../crates/xrack-game/src/spatial.rs) returns stable key order even as actors move between buckets. Ironwood updates moved actors immediately to preserve turn order. `SceneIndex` reuses a grid across XZ views and ticks. Pose changes refresh moved entries. Changes in instance or global transform membership trigger a rebuild. Expand view bounds by the largest visual radius. It filters object centers before rendering and does no GPU occlusion testing.
+- For multiple agents heading to the same target, `NavGrid::flow_toward` builds one reverse shortest-path field. The sweep callback uses the forward direction even on one-way edges. Agents share a field only when terrain and clearance agree. Rebuild after occupancy changes. `next` yields a cell center or `None` for unreachable starts.
+- [AssetDatabase](../crates/xrack-assets/src/database.rs) maps stable logical names to source files, dependencies and revisions. `AssetServer<T>` returns typed handles and supports invalidating all users of a changed input. Old leases remain valid until dropped. The host detects file changes and requests replacements. Manifest paths must be relative to a project root.
+- [TerrainStream::update_async](../crates/xrack-assets/src/terrain.rs) accepts a prioritized set of cells, a launch limit, a byte estimate and a loader. Poll again on subsequent frames, even with a zero launch limit. Removed cells cancel their scene tokens. In-flight bytes remain reserved until the job exits. Use `set_runtime` on the stream, asset server and ECS schedule to share the same native Tokio runtime. Standalone hosts can use automatic runtime selection. On WebAssembly preload runs inline.
+
+### GPU instance compaction
+
+[Automatic native rendering](gpu-world.md#automatic-native-instance-rendering) runs the entire visibility query, stable compaction and indirect color draw on the GPU for compatible opaque scenes from 3,072 instances across multiple material runs. The renderer keeps host visibility for other batches. For large fragmented color batches the GPU can gather visible rows from the resident vertex buffer. The host supplies one mask and one output offset per 32 source rows. A compute pass counts preceding set bits for a stable destination, preserving original draw order across workgroups. It never reads GPU counts back to the CPU.
+
+The host-mask gather thresholds are 1,024 source instances and 256 compacted instances. Contiguous visible ranges draw directly. Small batches, devices without suitable compute limits, retained offset views, custom instance data and packed lightmap streams keep the existing CPU path. `SceneDrawStats` reports `gpu_instance_compactions`, `gpu_compacted_instances` and `gpu_compaction_mask_bytes` separately from vertex upload bytes. These counters measure transfer volume and work submitted, without implying a frame time improvement.
 
 ## Author a continuous world
+
+The [streaming controller](open-world.md#coupled-streaming) coordinates asynchronous data loading, owner-thread mounts and delayed retirement with the ECS partition. For multiplayer hosts see [network checkpoint ownership](live-sessions.md#network-checkpoint-coordinator).
 
 The optional [xrack-game](../crates/xrack-game/src/lib.rs) library works with ordinary Rust games and XRack hosts. Its [map module](../crates/xrack-game/src/map.rs) uses a finite, orthogonal Tiled JSON map containing a single point object layer. A point has a positive ID, a class and pixel coordinates. Its class is taken from `class` or `type`. Positions round to integral pixels. The top left is the origin. Game code determines the conversion to world units and the meaning of each class.
 
@@ -61,6 +89,10 @@ Use one `ObjectLayer` for each map instance. The layer spawns a `Placement` comp
 
 ### Gameplay services
 
+Use [system sets and stages](ecs.md#stages-system-sets-and-timing) to define update order and inspect per-system elapsed time. The [entity tree](ecs.md#entity-trees-and-reusable-blueprints) preserves map hierarchy, and [keyed replication](ecs.md#keyed-state-replication) supports transferring selected component values and their relationships to a second world.
+
+The [typed systems and events guide](ecs.md#typed-systems) shows how to declare component access, schedule parallel work and observe a completed action from several systems. A [fixed-step lifetime](ecs.md#temporary-entities) can retire a projectile automatically or notify the game to clean up a summoned unit. Keep the event rotation and lifetime updates on the simulation clock so pause and playback follow the same rules.
+
 [NavGrid](../crates/xrack-game/src/navigation.rs) samples a continuous plane. Configure its origin, dimensions and step. Stamp circular obstacles with their radius plus agent clearance. Supply a terrain predicate and a swept edge test. `path_toward` uses the existing runtime Grid A* search and can return a partial path. Check the destination explicitly. `reachable` and `near` check connected areas and interaction distance around occupied goals. [Ironwood navigation](../examples/ironwood/routing.rs) also handles formation placement and local steering.
 
 [ControlPoint<T>](../crates/xrack-game/src/objectives.rs) is an ECS component usable independently of a particular team type. Each tick, supply the sole qualifying claimant or `None` to interrupt progress. The capture event gives the previous owner, new owner and a first-capture flag for one-time rewards. [Ironwood sites](../examples/ironwood/frontier.rs) supply the rules for territory, healing and resource delivery.
@@ -95,6 +127,22 @@ A map stores arbitrary-depth parent edges independently of prefab membership. Us
 The [gameplay module](../crates/xrack-game/src/gameplay.rs) exposes four fixed-step services. Use `Ability::check` for command feedback and `commit` after validating the caster and target. Store custom costs and cooldowns in `map.scene.abilities`, keyed by a stable game-defined name. The game must validate allowed keys and numeric ranges. `Effects<K>` supports replacement, strongest-wins refresh and capped addition, with ordered expiry. `Trigger` counts events or an uninterrupted condition and latches completion. A reactive `Behavior` tree evaluates guards in priority order on every decision step. Keep persistent observations in the game blackboard.
 
 [Ironwood](../examples/ironwood/tactics.rs) uses these services for unit tactics, timed buffs, maintenance and mission progress. Its [commander](../examples/ironwood/director.rs) uses a reactive selector for defence, scouting and attack waves. The [new recording header](../examples/ironwood/link.rs) distinguishes gameplay rules from map encoding. IW11 records the stronghold and campaign rules. The reader accepts IW10 and unprefixed layout recordings under their original rules. Two-player sessions use a separate bounded TCP input exchange. See [duel setup](../examples/ironwood/README.md#双人对战).
+
+### Component-driven actions and animation
+
+[CombatPlugin](../crates/xrack-game/src/combat.rs) initializes missing `Vitals` from `Attributes` and advances cooldowns, regeneration and timed effects before decisions. A cast validates the actors, range, mana and cooldown before consuming resources. Damage adds power and empowerment, subtracts armor and then consumes the shield. Healing is capped by maximum health. Shields stack up to maximum health. Empowerment retains the strongest value. Cast and defeat events carry world-local entity handles. Games can call `combat::cast` directly or queue `CastOrder` for the next simulation step.
+
+[BrainPlugin](../crates/xrack-game/src/brain.rs) evaluates ordered rules with the shared reactive `Behavior` selector and sequence implementation. It compiles a plan on first use and rebuilds it after rule edits. Conditions read the last committed global transforms. Tasks run in entity creation order. A manual cast takes precedence over AI for one step. The editor disallows competing autonomous movement controllers on the same object. Selection changes emit `RuleChanged`.
+
+[AnimatorPlugin](../crates/xrack-game/src/animation.rs) resolves the pose after movement and physics. Fallen, hurt, cast, travel and idle are checked in that priority order. `Player::sample` returns outgoing and incoming clip names, local times and a smooth blend weight for `Model3D`. `AnimationEvent` reports transitions, strides and per-action cues from fixed ticks. Register `Vitals`, `Decision`, `CastOrder` and `Player` in the save registry to continue an in-flight action. Cached behavior plans are rebuilt on demand.
+
+### Connected decisions, skill effects and formation movement
+
+Use [the graph API](../crates/xrack-game/src/graph.rs) to validate node identities, endpoints and ordering. `Graph::from_rules` and `Graph::from_animator` convert the built-in presets. The two graph components take precedence over their presets. Behavior plans evaluate subtrees in reverse topological order without recursive traversal. Animation machines may loop. When using a motion graph, sample its clip names and blending through `Player::sample_graph`. The editor offers a [node canvas](../examples/game-editor/README.md#connected-behavior-and-animation-graphs).
+
+Attach `StatSheet` and `EffectChain` to the caster for composable skills. Named values use the base plus bonus, scaled by one plus the percentage modifier. A lookup must resolve to a unique entry. All secondary effects are resolved before any resource debit. One `SkillActivation` event records the cast. The effect stream reports each outcome separately. Effects targeting an already defeated actor are skipped.
+
+[SquadNavigation](../crates/xrack-game/src/squad.rs) combines the native navigation mesh with the planar crowd solver. Bake the field for the level's XZ extents and passability mask, issue one order to the whole group and run `step` once per fixed tick. Register `SquadGoal` for save games. This planner handles planar actors with a shared clearance radius. Height and off-mesh traversal require an application-specific controller.
 
 ### Campaign objectives
 

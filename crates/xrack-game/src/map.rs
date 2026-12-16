@@ -11,7 +11,9 @@ use std::{
 pub const MAX_MAP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OBJECTS: usize = 8192;
 
-#[derive(xrack_ecs::Component, Debug, Clone, PartialEq, Eq)]
+#[derive(
+    xrack_ecs::Component, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub struct Placement {
     pub id: u32,
     pub kind: String,
@@ -261,8 +263,12 @@ impl MapFile {
         self.original = Some(bytes);
         Ok(map)
     }
+    /// Encode the unsaved document, retaining unrelated Tiled layers.
+    pub fn snapshot(&self, map: &WorldMap) -> io::Result<Vec<u8>> {
+        map.encode(self.original.as_deref())
+    }
     pub fn save(&mut self, map: &WorldMap) -> io::Result<()> {
-        let bytes = map.encode(self.original.as_deref())?;
+        let bytes = self.snapshot(map)?;
         let name = self
             .path
             .file_name()
@@ -365,7 +371,7 @@ impl<T: Clone + PartialEq> History<T> {
 /// level, and clear it before replacing the level with unrelated object IDs.
 #[derive(Default)]
 pub struct ObjectLayer {
-    ids: BTreeMap<u32, xrack_ecs::Entity>,
+    pub(crate) ids: BTreeMap<u32, xrack_ecs::Entity>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -373,8 +379,18 @@ pub struct MapChanges {
     pub spawned: Vec<xrack_ecs::Entity>,
     pub moved: Vec<xrack_ecs::Entity>,
     pub retired: Vec<xrack_ecs::Entity>,
+    pub reparented: Vec<xrack_ecs::Entity>,
 }
 impl ObjectLayer {
+    pub fn resolve(
+        &self,
+        world: &xrack_ecs::World,
+        reference: xrack_ecs::EntityRef,
+    ) -> Option<xrack_ecs::Entity> {
+        let key = reference.id()?;
+        let entity = self.entity(key)?;
+        (world.get::<Placement>(entity)?.id == key).then_some(entity)
+    }
     pub fn entity(&self, id: u32) -> Option<xrack_ecs::Entity> {
         self.ids.get(&id).copied()
     }
@@ -388,6 +404,13 @@ impl ObjectLayer {
     pub fn sync(&mut self, world: &mut xrack_ecs::World, map: &WorldMap) -> io::Result<MapChanges> {
         map.validate()?;
         let mut changes = MapChanges::default();
+        // Ordinary despawn orphans children immediately. Keep their old
+        // links for reporting removals, even if the parent disappears first.
+        let prior: BTreeMap<_, _> = self
+            .ids
+            .values()
+            .filter_map(|&id| Some((id, world.parent(id)?)))
+            .collect();
         let mut old = std::mem::take(&mut self.ids);
         for point in &map.objects {
             if let Some(id) = old.remove(&point.id) {
@@ -414,6 +437,140 @@ impl ObjectLayer {
                 changes.retired.push(id);
             }
         }
+        // All members now have live handles, even if a child came before
+        // its parent or a class change replaced the parent in this sync.
+        // The map validator already checked these links for cycles.
+        let links = map
+            .objects
+            .iter()
+            .filter_map(|point| {
+                let child = self.ids[&point.id];
+                let parent = map.scene.parent_id(point.id).map(|p| self.ids[&p]);
+                (prior.get(&child).copied() != parent || world.parent(child) != parent)
+                    .then_some((child, parent))
+            })
+            .collect::<Vec<_>>();
+        changes
+            .reparented
+            .extend(links.iter().map(|(child, _)| *child));
+        world
+            .set_parents(links)
+            .map_err(|e| invalid(e.to_string()))?;
         Ok(changes)
     }
+}
+
+/// Three-way merge for independently edited points and components on a
+/// shared layout. Structural changes must be reconciled by the author.
+impl WorldMap {
+    pub fn merge_edits(
+        &self,
+        local: &Self,
+        other: &Self,
+        registry: &xrack_ecs::Registry,
+    ) -> io::Result<Self> {
+        fn layout(map: &WorldMap) -> io::Result<WorldMap> {
+            map.validate()?;
+            let mut stripped = map.clone();
+            for (i, obj) in map.objects.iter().enumerate() {
+                stripped.objects[i].at = [0; 2];
+                stripped.set_components(obj.id, Default::default())?;
+            }
+            Ok(stripped)
+        }
+        let baseline = layout(self)?;
+        if layout(local)? != baseline || layout(other)? != baseline {
+            return Err(invalid(
+                "changed scene layout or topology needs manual reconciliation",
+            ));
+        }
+        let mut merged = local.clone();
+        let empty = BTreeMap::new();
+        for (i, obj) in self.objects.iter().enumerate() {
+            let id = obj.id;
+            let incoming = other.objects[i].at;
+            let current = local.objects[i].at;
+            if incoming != obj.at && current != incoming {
+                if current != obj.at {
+                    return Err(invalid(format!("conflicting positions on object {id}")));
+                }
+                merged.objects[i].at = incoming;
+            }
+            let original = self.scene.components(id).unwrap_or(&empty);
+            let incoming = other.scene.components(id).unwrap_or(&empty);
+            let mut data = local.scene.components(id).cloned().unwrap_or_default();
+            for k in original
+                .keys()
+                .chain(incoming.keys())
+                .collect::<BTreeSet<_>>()
+            {
+                if original.get(k) == incoming.get(k) || data.get(k) == incoming.get(k) {
+                    continue;
+                }
+                if data.get(k) != original.get(k) {
+                    return Err(invalid(format!("conflicting component {k} on object {id}")));
+                }
+                if let Some(fields) = incoming.get(k) {
+                    data.insert(k.clone(), fields.clone());
+                } else {
+                    data.remove(k);
+                }
+            }
+            merged.set_components(id, data)?;
+        }
+        merged.validate()?;
+        merged.instantiate_world(registry)?;
+        Ok(merged)
+    }
+}
+impl MapFile {
+    /// Preserve unrelated Tiled properties from the local file. Reject
+    /// incoming changes to unknown metadata instead of silently losing them.
+    pub fn merge_into(
+        base: &Path,
+        local: &Path,
+        other: &Path,
+        output: &Path,
+        registry: &xrack_ecs::Registry,
+        validate: impl FnOnce(&WorldMap) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut original = Self::new(base);
+        let mut mine = Self::new(local);
+        let mut theirs = Self::new(other);
+        let base = original.load(|_| Ok(()))?;
+        let local = mine.load(|_| Ok(()))?;
+        let incoming = theirs.load(|_| Ok(()))?;
+        if original.snapshot(&incoming)? != theirs.snapshot(&incoming)? {
+            return Err(invalid(
+                "unrecognized Tiled properties changed in incoming map",
+            ));
+        }
+        let merged = base.merge_edits(&local, &incoming, registry)?;
+        validate(&merged)?;
+        let bytes = mine.snapshot(&merged)?;
+        let mut file = File::create_new(output)?;
+        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        if result.is_err() {
+            let _ = fs::remove_file(output);
+        }
+        result
+    }
+}
+#[test]
+fn independent_edits_merge_and_conflicts_keep_inputs() -> io::Result<()> {
+    let mut base = WorldMap::new([16, 16], [16, 16])?;
+    let a = base.place("a", [0, 0])?;
+    let b = base.place("b", [1, 1])?;
+    let reg = xrack_ecs::Registry::default();
+    let mut ours = base.clone();
+    let mut theirs = base.clone();
+    ours.get_mut(a).unwrap().at = [7, 5];
+    theirs.get_mut(b).unwrap().at = [4, 9];
+    let result = base.merge_edits(&ours, &theirs, &reg)?;
+    assert_eq!(result.objects[0], ours.objects[0]);
+    assert_eq!(result.objects[1], theirs.objects[1]);
+    theirs.get_mut(a).unwrap().at = [9, 6];
+    assert!(base.merge_edits(&ours, &theirs, &reg).is_err());
+    assert_eq!(ours.objects[0].at, [7, 5]);
+    Ok(())
 }

@@ -151,6 +151,19 @@ fn custom_pass_and_shader_effect_share_the_aot_and_interpreter_frame()
     assert_eq!(inline.get(), 2);
     assert_eq!(offscreen.get(), 2);
     assert!(renderer.transient_target_reuses() >= 1);
+    let cached = renderer.transient_usage();
+    assert!(cached.cached_bytes > 0 && cached.uncached_bytes == 0);
+    renderer.set_transient_cache_limit(0);
+    let released = renderer.transient_usage();
+    assert_eq!(released.cached_bytes, 0);
+    assert!(released.evictions > 0);
+    let uncached = draw(&mut renderer, &aot)?;
+    assert!(uncached.rgba == compiled.rgba);
+    let usage = renderer.transient_usage();
+    assert_eq!(usage.cached_bytes, 0);
+    assert!(usage.uncached_bytes > 0 && usage.peak_bytes >= usage.uncached_bytes);
+    renderer.set_transient_cache_limit(u64::MAX);
+    assert_eq!(renderer.transient_usage().uncached_bytes, 0);
     drop(pass);
 
     let _shader = register_shader_effect(
@@ -3723,5 +3736,1934 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
     retained.snapshot(&scene, 160, 64, 1.0, &input)?;
     assert_eq!(retained.retained_row_geometry_reuses(), 1);
     assert_eq!(retained.retained_geometry_stats().1, 3 * 12 * 6 * 24);
+    Ok(())
+}
+
+#[test]
+fn world_gpu_feedback_radiance_and_indirect_crowd() -> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    use xrack_runtime::Value;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut dynamic = Renderer::with_device(device)?;
+    let mut app = SceneExtensionProbe::new();
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("SceneExtensionProbe")?;
+    let key = "test/opaque-world";
+    app.set_actor(false);
+    live.set("actor", Value::Bool(false))?;
+    app.set_extensions(vec![key.into()]);
+    live.set("extensions", Value::StringList(vec![key.into()]))?;
+    let verts = [
+        [-1., -1.],
+        [1., -1.],
+        [1., 1.],
+        [-1., -1.],
+        [1., 1.],
+        [-1., 1.],
+    ];
+    let vertices = verts
+        .into_iter()
+        .map(|[x, y]| Vertex {
+            position: [x, y, 0.],
+            normal: [0., 0., 1.],
+            uv: [0.5 * x + 0.5, 0.5 * y + 0.5],
+            bones: [0, 1, 0, 0, 0, 0, 0, 0],
+            weights: if y > 0. {
+                [0., 1., 0., 0., 0., 0., 0., 0.]
+            } else {
+                [1., 0., 0., 0., 0., 0., 0., 0.]
+            },
+        })
+        .collect();
+    let mut palette = vec![Joint::default(); 128];
+    palette[65].translation = [1.5, 0., 0.];
+    let batch = Batch {
+        vertices,
+        skin: Skin::Baked {
+            joints: 64,
+            palette,
+        },
+        capacity: 10000,
+        texture: VirtualTexture {
+            edge: 4,
+            side: 2,
+            slots: 5,
+            uploads_per_frame: 4,
+            root: [235, 12, 8, 255].repeat(16),
+        },
+        volume: Volume {
+            origin: [-4.; 3],
+            spacing: 0.5,
+            size: [17; 3],
+            bounces: 5,
+            reflectance: 0.9,
+        },
+    };
+    let ready = Rc::new(Cell::new(false));
+    let resident = ready.clone();
+    let gpu = GpuWorld::register(key, batch, move |tile| {
+        assert_eq!(tile.mip, 0);
+        assert!(tile.x < 2 && tile.y < 2);
+        resident.get().then(|| [6, 220, 20, 255].repeat(16))
+    })?;
+    let actor = Actor {
+        samples: 2,
+        fps: 1.,
+        radius: 3.,
+        ..Default::default()
+    };
+    let mut frame = Frame {
+        actors: vec![actor],
+        ambient: [0.8; 3],
+        ..Default::default()
+    };
+    frame.actors.resize(
+        10000,
+        Actor {
+            position: [500., 0., 0.],
+            ..actor
+        },
+    );
+    let input = Interaction::default();
+    let draw = |renderer: &mut Renderer, c: &dyn Component| {
+        renderer.snapshot(&c.render_shared(), 96, 80, 1., &input)
+    };
+    gpu.submit(frame.clone())?;
+    let coarse = draw(&mut aot, &app)?;
+    let center = pixel(&coarse, 48, 40);
+    assert!(
+        center[0] > center[1] + 60,
+        "{center:?} {:?}",
+        gpu.statistics()
+    );
+    for _ in 0..4 {
+        draw(&mut aot, &app)?;
+    }
+    assert_eq!(gpu.statistics().visible, 1);
+    assert_eq!(gpu.statistics().uploads, 0);
+    assert!(gpu.statistics().missing_pages > 0);
+    ready.set(true);
+    for _ in 0..6 {
+        draw(&mut aot, &app)?;
+    }
+    let fine = draw(&mut aot, &app)?;
+    assert_eq!(gpu.statistics().uploads, 4);
+    assert!(pixel(&fine, 48, 40)[1] > 150);
+    assert_eq!(fine.rgba, draw(&mut dynamic, &live)?.rgba);
+    let uploads = gpu.statistics().actor_uploads;
+    gpu.set_time(1.)?;
+    let pose = draw(&mut aot, &app)?;
+    assert_ne!(pose.rgba, fine.rgba);
+    assert_eq!(gpu.statistics().actor_uploads, uploads);
+    assert_eq!(pose.rgba, draw(&mut dynamic, &live)?.rgba);
+    frame.seconds = 0.;
+    frame.ambient = [0.; 3];
+    frame.indirect_gain = 1.;
+    frame.solids.push(Solid {
+        min: [-2., -2., 0.9],
+        max: [2., 2., 1.1],
+        emission: [1.5; 3],
+        albedo: [1.; 3],
+    });
+    gpu.submit(frame.clone())?;
+    let emissive = draw(&mut aot, &app)?;
+    frame.solids.push(Solid {
+        min: [-2., -2., 0.4],
+        max: [2., 2., 0.6],
+        albedo: [0.; 3],
+        emission: [0.; 3],
+    });
+    gpu.submit(frame.clone())?;
+    let blocked = draw(&mut aot, &app)?;
+    assert!(pixel(&emissive, 48, 40)[1] > pixel(&blocked, 48, 40)[1] + 10);
+    assert_eq!(blocked.rgba, draw(&mut dynamic, &live)?.rgba);
+    frame.solids.clear();
+    frame.lights.push(PointLight {
+        position: [0., 0., 3.],
+        radius: 6.,
+        power: [8.; 3],
+    });
+    frame.actors = (0..10000)
+        .map(|i| Actor {
+            scale: 0.018,
+            radius: 3.,
+            position: [
+                (i % 100) as f32 * 0.036 - 1.8,
+                (i / 100) as f32 * 0.036 - 1.8,
+                0.,
+            ],
+            ..actor
+        })
+        .collect();
+    gpu.submit(frame.clone())?;
+    for _ in 0..6 {
+        draw(&mut aot, &app)?;
+    }
+    assert_eq!(gpu.statistics().visible, 10000);
+    app.set_msaa(true);
+    live.set("msaa", Value::Bool(true))?;
+    let crowd = draw(&mut aot, &app)?;
+    assert_eq!(crowd.rgba, draw(&mut dynamic, &live)?.rgba);
+    assert_ne!(crowd.rgba, blocked.rgba);
+    frame.actors[0].samples = 200;
+    assert!(gpu.submit(frame).is_err());
+    assert_eq!(crowd.rgba, draw(&mut aot, &app)?.rgba);
+    // Equal-depth instances with different tints must keep source order
+    // even when other workgroups between them were culled.
+    let on = Actor {
+        tint: [1., 1., 1.],
+        ..actor
+    };
+    let off = Actor {
+        tint: [0.; 3],
+        ..actor
+    };
+    let mut overlap = Frame {
+        actors: vec![
+            Actor {
+                position: [300., 0., 0.],
+                ..actor
+            };
+            10000
+        ],
+        ambient: [1.; 3],
+        ..Default::default()
+    };
+    overlap.actors[0] = on;
+    overlap.actors[9999] = off;
+    gpu.submit(overlap.clone())?;
+    let dark = draw(&mut aot, &app)?;
+    assert!(pixel(&dark, 48, 40)[1] < 10);
+    overlap.actors.swap(0, 9999);
+    gpu.submit(overlap)?;
+    let lit = draw(&mut aot, &app)?;
+    assert!(pixel(&lit, 48, 40)[1] > 150);
+    for i in 1..=4 {
+        gpu.set_time(i as f32 * 2.)?;
+        assert_eq!(lit.rgba, draw(&mut aot, &app)?.rgba);
+    }
+    assert_eq!(gpu.statistics().visible, 2);
+    eprintln!("GPU world {:?}", gpu.statistics());
+    Ok(())
+}
+
+#[test]
+fn world_gpu_raw_gltf_tracks_and_parent_chain() -> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    use xrack_runtime::scene3d::MeshAsset;
+    let file = xrack_scene_import::load_mesh_file(
+        std::env::var_os("XRACK_SKIN").ok_or("missing skin")?,
+        Default::default(),
+    )?;
+    let Some(MeshAsset::Animated(model)) = file.asset.asset() else {
+        return Err("expected an imported skeletal model".into());
+    };
+    let node = model
+        .nodes()
+        .iter()
+        .position(|n| n.skin.is_some())
+        .ok_or("missing joints")?;
+    let batch = Batch::from_gltf(
+        model,
+        node,
+        0,
+        10000,
+        VirtualTexture {
+            edge: 4,
+            side: 1,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: [120, 230, 150, 255].repeat(16),
+        },
+        Volume {
+            origin: [-3.; 3],
+            spacing: 1.,
+            size: [7; 3],
+            bounces: 1,
+            reflectance: 0.8,
+        },
+    )?;
+    let key = "test/raw-gltf-animation";
+    let gpu = GpuWorld::register(key, batch, |_| None)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_extensions(vec![key.into()]);
+    app.set_actor(false);
+    let mut draw = |app: &SceneExtensionProbe| {
+        renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let frame = Frame {
+        actors: vec![Actor {
+            fps: 1.,
+            radius: 2.,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    };
+    gpu.submit(frame.clone())?;
+    let rest = draw(&app)?;
+    let duration = model.clips()[0].duration();
+    gpu.set_time(duration * 0.5)?;
+    let bent = draw(&app)?;
+    assert_ne!(rest.rgba, bent.rgba);
+    gpu.set_time(duration)?;
+    assert_eq!(rest.rgba, draw(&app)?.rgba);
+    assert_eq!(gpu.statistics().actor_uploads, 1);
+    let crowd = Frame {
+        actors: (0..10000)
+            .map(|i| Actor {
+                position: [
+                    (i % 100) as f32 * 0.036 - 1.8,
+                    (i / 100) as f32 * 0.036 - 1.8,
+                    0.,
+                ],
+                scale: 0.022,
+                phase: i as f32 * 0.01,
+                ..frame.actors[0]
+            })
+            .collect(),
+        ..frame
+    };
+    gpu.submit(crowd)?;
+    for i in 0..8 {
+        gpu.set_time(i as f32 * 0.05)?;
+        draw(&app)?;
+    }
+    assert_eq!(gpu.statistics().visible, 10000);
+    assert_eq!(gpu.statistics().actor_uploads, 2);
+    assert_eq!(gpu.statistics().probe_updates, 2);
+    eprintln!("GPU glTF {:?}", gpu.statistics());
+    Ok(())
+}
+
+#[test]
+fn world_gpu_feedback_keeps_four_filtered_neighbors_on_large_page_tables()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let batch = Batch {
+        vertices: [
+            [-1., -1.],
+            [1., -1.],
+            [1., 1.],
+            [-1., -1.],
+            [1., 1.],
+            [-1., 1.],
+        ]
+        .map(|[x, y]| Vertex {
+            position: [x, y, 0.],
+            normal: [0., 0., 1.],
+            uv: [0.5; 2],
+            bones: [0; 8],
+            weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+        })
+        .to_vec(),
+        capacity: 1,
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![Joint::default()],
+        },
+        texture: VirtualTexture {
+            edge: 2,
+            side: 128,
+            slots: 5,
+            uploads_per_frame: 2,
+            root: [0, 0, 0, 255].repeat(4),
+        },
+        volume: Volume {
+            size: [2; 3],
+            origin: [0.; 3],
+            spacing: 1.,
+            bounces: 1,
+            reflectance: 0.5,
+        },
+    };
+    let key = "verify/feedback-boundary";
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(std::collections::BTreeSet::new()));
+    let requests = seen.clone();
+    let gpu = GpuWorld::register(key, batch, move |tile| {
+        assert_eq!(tile.mip, 0);
+        requests.borrow_mut().insert((tile.x, tile.y));
+        let rgba = match (tile.x, tile.y) {
+            (63, 63) => [255, 0, 0, 255],
+            (64, 63) => [0, 255, 0, 255],
+            (63, 64) => [0, 0, 255, 255],
+            (64, 64) => [255; 4],
+            _ => panic!("unrelated page {tile:?}"),
+        };
+        Some(rgba.repeat(4))
+    })?;
+    gpu.submit(Frame {
+        actors: vec![Actor {
+            radius: 1.5,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    })?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    app.set_extensions(vec![key.into()]);
+    for _ in 0..12 {
+        let shot = renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        if gpu.statistics().uploads == 4 && gpu.statistics().missing_pages == 0 {
+            let rgb = pixel(&shot, 48, 40);
+            assert!(
+                rgb[..3].iter().all(|v| v.abs_diff(rgb[0]) < 3 && *v > 100),
+                "{rgb:?}"
+            );
+            assert_eq!(seen.borrow().len(), 4);
+            return Ok(());
+        }
+    }
+    Err(format!("texture requests did not converge {:?}", gpu.statistics()).into())
+}
+
+#[test]
+fn world_gpu_disk_tiles_evict_recover_and_never_sample_missing_pages()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    let dir = std::env::temp_dir().join(format!("xrack-vt-test-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let write = |name: &str, rgba: [u8; 4]| std::fs::write(dir.join(name), rgba.repeat(16));
+    write("1-0-0.rgba", [250, 10, 10, 255])?;
+    write("0-0-0.rgba", [10, 240, 10, 255])?;
+    let (texture, mut source) = TileDirectory::open(&dir, 4, 2, 2, 1)?;
+    let vertices = [(-4., 0.25), (4., 0.75)]
+        .into_iter()
+        .flat_map(|(x, u)| {
+            [
+                [-1., -1.],
+                [1., -1.],
+                [1., 1.],
+                [-1., -1.],
+                [1., 1.],
+                [-1., 1.],
+            ]
+            .map(|p| Vertex {
+                position: [x + p[0], p[1], 0.],
+                normal: [0., 0., 1.],
+                uv: [u, 0.25],
+                bones: [0; 8],
+                weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+            })
+        })
+        .collect();
+    let batch = Batch {
+        vertices,
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![Joint::default()],
+        },
+        capacity: 1,
+        texture,
+        volume: Volume {
+            size: [2; 3],
+            origin: [0.; 3],
+            spacing: 1.,
+            bounces: 1,
+            reflectance: 0.5,
+        },
+    };
+    let name = "test/gpu-page-eviction";
+    let gpu = GpuWorld::register_stream(name, batch, move |tile| source.request(tile))?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    app.set_extensions(vec![name.into()]);
+    let view = |x| Frame {
+        actors: vec![Actor {
+            position: [x, 0., 0.],
+            radius: 6.,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    };
+    let mut wait = |uploaded, failed| -> Result<Snapshot, Box<dyn std::error::Error>> {
+        for _ in 0..80 {
+            let shot =
+                renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+            let s = gpu.statistics();
+            if s.uploads >= uploaded && s.failed_tiles >= failed {
+                return Ok(shot);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        Err(format!("tile did not settle: {:?}", gpu.statistics()).into())
+    };
+    gpu.submit(view(4.))?;
+    let a = wait(1, 0)?;
+    assert!(pixel(&a, 48, 40)[1] > 170);
+    gpu.submit(view(-4.))?;
+    let fallback = wait(1, 1)?;
+    assert!(pixel(&fallback, 48, 40)[0] > 170);
+    assert!(gpu.statistics().last_error.is_some());
+    write("0-1-0.rgba", [10, 20, 220, 255])?;
+    gpu.reset_stream();
+    let b = wait(2, 1)?;
+    assert!(pixel(&b, 48, 40)[2] > 170);
+    gpu.submit(view(4.))?;
+    let a2 = wait(3, 1)?;
+    assert_eq!(a.rgba, a2.rgba);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// The same viewport exercises the complete world graph. All visible
+// assertions use the resolved GPU image, not the planning metadata alone.
+#[test]
+fn world_scene_lod_voxels_particles_and_sparse_updates() -> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    use xrack_runtime::Value;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut interpreter = Renderer::with_device(device)?;
+    let mut app = SceneExtensionProbe::new();
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("SceneExtensionProbe")?;
+    let key = "test/world-graph";
+    app.set_actor(false);
+    live.set("actor", Value::Bool(false))?;
+    app.set_extensions(vec![key.into()]);
+    live.set("extensions", Value::StringList(vec![key.into()]))?;
+    let make = |p| Vertex {
+        position: p,
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    };
+    let quad = |points: [[f32; 3]; 4]| {
+        [0, 1, 2, 0, 2, 3]
+            .into_iter()
+            .map(|i| make(points[i]))
+            .collect::<Vec<_>>()
+    };
+    let wall = quad([[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]]);
+    let coarse = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]
+        .map(make)
+        .to_vec();
+    let floor = quad([[-1., 0., -1.], [1., 0., -1.], [1., 0., 1.], [-1., 0., 1.]]);
+    let batch = Batch {
+        vertices: wall,
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![
+                Joint::default(),
+                Joint {
+                    translation: [0.5, 0., 0.],
+                    ..Default::default()
+                },
+            ],
+        },
+        capacity: 8,
+        texture: VirtualTexture {
+            edge: 1,
+            side: 1,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: vec![255; 4],
+        },
+        volume: Volume {
+            size: [33, 33, 33],
+            origin: [-4.; 3],
+            spacing: 0.25,
+            bounces: 4,
+            reflectance: 0.8,
+        },
+    };
+    let scene = GpuScene {
+        lods: vec![GeometryLod {
+            below_pixels: 16.,
+            vertices: coarse,
+        }],
+        meshes: vec![Geometry {
+            vertices: floor,
+            lods: vec![],
+        }],
+        particles: Some(ParticleSystem {
+            particles: vec![Particle {
+                position: [0., 1., 0.],
+                velocity: [0., -4., 0.],
+                radius: 0.16,
+                lifetime: 0.55,
+                color: [1., 0., 0.],
+            }],
+            gravity: [0.; 3],
+            drag: 0.,
+            restitution: 1.,
+        }),
+        ..Default::default()
+    };
+    let world = GpuWorld::register_scene(key, batch, scene, |_| Ok(None))?;
+    let full = Actor {
+        position: [1., 0., 0.],
+        scale: 0.7,
+        tint: [0., 0.8, 0.],
+        radius: 1.5,
+        ..Default::default()
+    };
+    let small = Actor {
+        position: [-1., 0., 0.],
+        scale: 0.16,
+        ..full
+    };
+    let ground = Actor {
+        radius: 1.5,
+        ..Default::default()
+    };
+    let mut frame = Frame {
+        actors: vec![full, small, ground],
+        ambient: [1.; 3],
+        ..Default::default()
+    };
+    let floor_binding = Instance {
+        mesh: 1,
+        ..Default::default()
+    };
+    let bindings = vec![Instance::default(), Instance::default(), floor_binding];
+    let draw = |r: &mut Renderer, c: &dyn Component| {
+        r.snapshot(&c.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let red_y = |s: &Snapshot| {
+        let rows = s
+            .rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(|(i, p)| (p[0] > 150 && p[1] < 35 && p[2] < 35).then_some(i / 96))
+            .collect::<Vec<_>>();
+        (!rows.is_empty()).then(|| rows.iter().sum::<usize>() as f32 / rows.len() as f32)
+    };
+    world.submit_scene(frame.clone(), bindings.clone())?;
+    let a = draw(&mut renderer, &app)?;
+    let stats = world.statistics();
+    assert!(stats.last_error.is_none(), "{stats:?}");
+    assert!(
+        stats.passes.contains(&WorldPass::Voxelize)
+            && stats.passes.contains(&WorldPass::ParticleDraw)
+    );
+    assert_eq!(a.rgba, draw(&mut interpreter, &live)?.rgba);
+    let y0 = red_y(&a).ok_or("missing seeded particle")?;
+    for _ in 0..5 {
+        draw(&mut renderer, &app)?;
+    }
+    let initial = world.statistics();
+    assert_eq!(
+        (
+            initial.visible,
+            initial.coarse_instances,
+            initial.live_particles
+        ),
+        (3, 1, 1),
+        "{initial:?}"
+    );
+    assert_eq!(
+        (initial.sampled_poses, initial.shared_poses),
+        (1, 2),
+        "{initial:?}"
+    );
+    assert!(initial.occupied_voxels > 40);
+    assert_eq!(initial.voxel_updates, 1);
+    assert_eq!(initial.actor_bytes, 240);
+    // The floor is almost edge-on. The particle must bounce before it would
+    // have crossed y=0, even though the floor contributes no screen area.
+    let mut ys = vec![];
+    for t in [0.1, 0.2, 0.3] {
+        world.set_time(t)?;
+        let shot = draw(&mut renderer, &app)?;
+        ys.push(red_y(&shot).ok_or("missing live particle")?);
+    }
+    assert!(ys[1] > ys[0] && ys[0] > y0 && ys[2] < ys[1], "{y0} {ys:?}");
+    assert_eq!(world.statistics().particle_steps, 36);
+    assert_eq!(
+        world.statistics().voxel_updates,
+        1,
+        "particle-only steps must reuse the static grid"
+    );
+    let bytes = world.statistics().actor_bytes;
+    let lowered = Actor {
+        position: [0., -2., 0.],
+        ..ground
+    };
+    world.update_actor(2, lowered, floor_binding)?;
+    assert!(
+        world
+            .update_actor(
+                0,
+                full,
+                Instance {
+                    mesh: 40,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    world.set_time(0.)?;
+    draw(&mut renderer, &app)?;
+    assert_eq!(world.statistics().actor_bytes, bytes + 80);
+    for t in [0.1, 0.2, 0.3] {
+        world.set_time(t)?;
+        draw(&mut renderer, &app)?;
+    }
+    let fall = draw(&mut renderer, &app)?;
+    assert!(red_y(&fall).is_some_and(|y| y > 40.));
+    for t in [0.4, 0.5, 0.6] {
+        world.set_time(t)?;
+        draw(&mut renderer, &app)?;
+    }
+    for _ in 0..4 {
+        draw(&mut renderer, &app)?;
+    }
+    assert_eq!(world.statistics().live_particles, 0);
+    // Removing a contributor must clear its old coverage. Once excluded,
+    // both clock-only animation and resubmission should reuse the grids.
+    let decoration = Instance {
+        voxelize: false,
+        ..Default::default()
+    };
+    let moving = Actor {
+        fps: 1.,
+        samples: 2,
+        radius: 2.,
+        ..full
+    };
+    let before = world.statistics();
+    world.update_actor(0, moving, decoration)?;
+    world.set_time(0.)?;
+    let rest = draw(&mut renderer, &app)?;
+    let clean = world.statistics();
+    assert_eq!(clean.voxel_updates, before.voxel_updates + 1);
+    world.set_time(1.)?;
+    let pose = draw(&mut renderer, &app)?;
+    assert_ne!(pose.rgba, rest.rgba);
+    assert_eq!(pose.rgba, draw(&mut interpreter, &live)?.rgba);
+    let mut changed = Frame {
+        actors: vec![moving, small, lowered],
+        seconds: 1.,
+        ..frame.clone()
+    };
+    changed.actors[0].position[0] -= 0.8;
+    let mut slots = vec![decoration, Instance::default(), floor_binding];
+    world.submit_scene(changed.clone(), slots.clone())?;
+    draw(&mut renderer, &app)?;
+    assert_eq!(world.statistics().voxel_updates, clean.voxel_updates);
+    assert_eq!(world.statistics().probe_updates, clean.probe_updates);
+    changed.lights.push(PointLight {
+        radius: 3.,
+        power: [1.; 3],
+        position: [0., 1., 1.],
+    });
+    world.submit_scene(changed.clone(), slots.clone())?;
+    draw(&mut renderer, &app)?;
+    assert_eq!(world.statistics().voxel_updates, clean.voxel_updates);
+    assert_eq!(world.statistics().probe_updates, clean.probe_updates + 1);
+    slots[0].voxelize = true;
+    world.submit_scene(changed, slots)?;
+    draw(&mut renderer, &app)?;
+    world.set_time(1.5)?;
+    draw(&mut renderer, &app)?;
+    assert_eq!(world.statistics().voxel_updates, clean.voxel_updates + 2);
+    // Distant non-voxelizing actors can advance on a coarser animation
+    // clock. Identical clips at different rates must not share poses.
+    let tiny = Actor {
+        samples: 2,
+        fps: 1.,
+        radius: 2.,
+        ..small
+    };
+    world.submit_scene(
+        Frame {
+            actors: vec![tiny],
+            ambient: [1.; 3],
+            seconds: 2.,
+            ..Default::default()
+        },
+        vec![decoration],
+    )?;
+    assert!(world.set_coarse_animation_hz(241).is_err());
+    world.set_coarse_animation_hz(1)?;
+    let coarse = draw(&mut renderer, &app)?;
+    world.set_time(2.75)?;
+    assert!(coarse.rgba == draw(&mut renderer, &app)?.rgba);
+    world.set_coarse_animation_hz(0)?;
+    assert!(coarse.rgba != draw(&mut renderer, &app)?.rgba);
+    world.submit_scene(
+        Frame {
+            actors: vec![moving, tiny],
+            ambient: [1.; 3],
+            seconds: 2.75,
+            ..Default::default()
+        },
+        vec![decoration; 2],
+    )?;
+    world.set_coarse_animation_hz(1)?;
+    for _ in 0..6 {
+        draw(&mut renderer, &app)?;
+    }
+    let mixed = world.statistics();
+    assert_eq!(
+        (mixed.sampled_poses, mixed.shared_poses),
+        (2, 0),
+        "{mixed:?}"
+    );
+    world.set_coarse_animation_hz(0)?;
+    for _ in 0..6 {
+        draw(&mut renderer, &app)?;
+    }
+    assert_eq!(world.statistics().shared_poses, 1);
+    // Move the contributor offscreen before testing removal of all roots.
+    world.update_actor(1, tiny, Instance::default())?;
+    draw(&mut renderer, &app)?;
+    // Truncation can remove the last contributing slot without a dirty span.
+    // Remove all geometry. No occupancy or previous indirect counts may survive.
+    frame.seconds = 0.6;
+    frame.actors.clear();
+    world.submit(frame)?;
+    for _ in 0..5 {
+        draw(&mut renderer, &app)?;
+    }
+    let end = world.statistics();
+    assert_eq!(
+        (end.visible, end.occupied_voxels, end.coarse_instances),
+        (0, 0, 0),
+        "{end:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn world_shadow_follows_offscreen_skin_and_view_geometry() -> Result<(), Box<dyn std::error::Error>>
+{
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    use xrack_runtime::Value;
+    let key = "test/world-shadow";
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    app.set_extensions(vec![key.to_string()]);
+    let module = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&module.module)?.create("SceneExtensionProbe")?;
+    live.set("actor", Value::Bool(false))?;
+    live.set("extensions", Value::StringList(vec![key.to_string()]))?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let vertices = [
+        [-1., -1.],
+        [1., -1.],
+        [1., 1.],
+        [-1., -1.],
+        [1., 1.],
+        [-1., 1.],
+    ]
+    .into_iter()
+    .map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    })
+    .collect();
+    let batch = Batch {
+        vertices,
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![
+                Joint::default(),
+                Joint {
+                    translation: [0., 5., 0.],
+                    ..Default::default()
+                },
+            ],
+        },
+        capacity: 3,
+        texture: VirtualTexture {
+            edge: 1,
+            side: 1,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: vec![255; 4],
+        },
+        volume: Volume {
+            size: [64, 32, 32],
+            spacing: 0.25,
+            origin: [-8., -4., -4.],
+            bounces: 3,
+            reflectance: 0.8,
+        },
+    };
+    let world = GpuWorld::register_scene(key, batch, GpuScene::default(), |_| Ok(None))?;
+    let receiver = Actor {
+        radius: 1.5,
+        ..Default::default()
+    };
+    let caster = Actor {
+        position: [3., 0., 1.5],
+        radius: 6.2,
+        scale: 0.32,
+        samples: 2,
+        fps: 1.,
+        ..Default::default()
+    };
+    let mut frame = Frame {
+        actors: vec![receiver, caster],
+        lights: vec![PointLight {
+            position: [6., 0., 3.],
+            radius: 50.,
+            power: [110.; 3],
+        }],
+        ..Default::default()
+    };
+    let draw = |r: &mut Renderer, c: &dyn Component| {
+        r.snapshot(&c.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let bindings = vec![
+        Instance {
+            voxelize: false,
+            ..Default::default()
+        },
+        Instance::default(),
+    ];
+    world.submit_scene(frame.clone(), bindings.clone())?;
+    let shadow = draw(&mut renderer, &app)?;
+    world.set_time(1.)?;
+    let lit = draw(&mut renderer, &app)?;
+    assert!(
+        pixel(&shadow, 48, 40)[0] < 35,
+        "{:?} {:?}",
+        pixel(&shadow, 48, 40),
+        world.statistics()
+    );
+    assert!(pixel(&lit, 48, 40)[0] > 165, "{:?}", pixel(&lit, 48, 40));
+    assert_eq!(world.statistics().actor_uploads, 1);
+    // A static blocker fully outside the frustum must still occupy the grid.
+    frame.actors[1] = Actor {
+        position: [4., 0., 2.],
+        scale: 0.45,
+        radius: 1.5,
+        ..Default::default()
+    };
+    world.submit_scene(frame, bindings)?;
+    let shadow2 = draw(&mut renderer, &app)?;
+    assert!(pixel(&shadow2, 48, 40)[0] < 35);
+    for _ in 0..4 {
+        draw(&mut renderer, &app)?;
+    }
+    assert_eq!(world.statistics().visible, 1);
+    assert!(world.statistics().occupied_voxels > 0);
+    world.submit(Frame::default())?;
+    app.set_actor(true);
+    live.set("actor", Value::Bool(true))?;
+    let native = draw(&mut renderer, &app)?;
+    let imported = world.statistics();
+    assert_eq!(imported.view_triangles, 12, "{imported:?}");
+    assert!(imported.passes.contains(&WorldPass::ViewGeometry));
+    assert_eq!(native.rgba, draw(&mut renderer, &live)?.rgba);
+    for _ in 0..4 {
+        draw(&mut renderer, &app)?;
+    }
+    assert!(world.statistics().occupied_voxels > 0);
+    let copies = world.statistics().view_geometry_uploads;
+    world.set_time(0.5)?;
+    draw(&mut renderer, &app)?;
+    assert_eq!(world.statistics().view_geometry_uploads, copies);
+    app.set_actor(false);
+    for _ in 0..5 {
+        draw(&mut renderer, &app)?;
+    }
+    let stats = world.statistics();
+    assert_eq!((stats.view_triangles, stats.occupied_voxels), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn world_meshlets_use_same_frame_depth_and_reveal_immediately()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    use xrack_runtime::Value;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut r = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let make = |x: f32, y: f32| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    };
+    let mut body = [make(-0.18, -0.18), make(0.18, -0.18), make(0., 0.18)].repeat(64);
+    // A partial final meshlet outside the blocker remains visible.
+    body.extend([make(1.4, -0.2), make(1.9, -0.2), make(1.6, 0.2)]);
+    let cover = vec![
+        make(-1., -1.),
+        make(1., -1.),
+        make(1., 1.),
+        make(-1., -1.),
+        make(1., 1.),
+        make(-1., 1.),
+    ];
+    let create = |name: &str, enabled: bool| -> Result<GpuWorld, String> {
+        let batch = Batch {
+            vertices: body.clone(),
+            capacity: 4,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![Joint::default()],
+            },
+            texture: VirtualTexture {
+                side: 1,
+                edge: 1,
+                slots: 2,
+                uploads_per_frame: 1,
+                root: vec![255; 4],
+            },
+            volume: Volume {
+                size: [8; 3],
+                spacing: 1.,
+                origin: [-4.; 3],
+                bounces: 1,
+                reflectance: 0.8,
+            },
+        };
+        let scene = GpuScene {
+            meshlets: enabled,
+            occluders: if enabled { vec![1] } else { vec![] },
+            voxelize: false,
+            meshes: vec![Geometry {
+                vertices: cover.clone(),
+                lods: vec![],
+            }],
+            ..Default::default()
+        };
+        GpuWorld::register_scene(name, batch, scene, |_| Ok(None))
+    };
+    let group = "verify/meshlet";
+    let reference = "verify/plain";
+    let culled = create(group, true)?;
+    let plain = create(reference, false)?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_extensions(vec![group.into()]);
+    app.set_actor(false);
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("SceneExtensionProbe")?;
+    live.set("actor", Value::Bool(false))?;
+    live.set("extensions", Value::StringList(vec![reference.into()]))?;
+    let back = Actor {
+        tint: [0., 1., 0.],
+        radius: 2.,
+        ..Default::default()
+    };
+    let front = Actor {
+        tint: [1., 0., 0.],
+        position: [0., 0., 1.],
+        radius: 1.5,
+        ..Default::default()
+    };
+    let binding = Instance {
+        mesh: 1,
+        ..Default::default()
+    };
+    for world in [&plain, &culled] {
+        world.submit_scene(
+            Frame {
+                ambient: [1.; 3],
+                actors: vec![back, front],
+                ..Default::default()
+            },
+            vec![Instance::default(), binding],
+        )?;
+    }
+    let draw = |r: &mut Renderer, c: &dyn Component| {
+        r.snapshot(&c.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let hidden = draw(&mut r, &app)?;
+    let original = draw(&mut other, &live)?;
+    assert!(
+        culled.statistics().last_error.is_none(),
+        "{:?}",
+        culled.statistics()
+    );
+    for _ in 0..5 {
+        draw(&mut r, &app)?;
+    }
+    let first = culled.statistics();
+    let different = original
+        .rgba
+        .chunks_exact(4)
+        .zip(hidden.rgba.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        different,
+        0,
+        "reference={:?} result={:?} {first:?}",
+        pixel(&original, 48, 40),
+        pixel(&hidden, 48, 40)
+    );
+    assert!(pixel(&hidden, 48, 40)[0] > 200);
+    assert_eq!(
+        (
+            first.tested_meshlets,
+            first.rejected_hiz,
+            first.visible_meshlets,
+            first.submitted_triangles
+        ),
+        (3, 1, 2, 3),
+        "{first:?}"
+    );
+    let away = Actor {
+        position: [-10., 0., 1.],
+        ..front
+    };
+    for world in [&plain, &culled] {
+        world.update_actor(1, away, binding)?;
+    }
+    let reveal = draw(&mut r, &app)?;
+    assert_eq!(reveal.rgba, draw(&mut other, &live)?.rgba);
+    assert!(pixel(&reveal, 48, 40)[1] > 200);
+    for _ in 0..5 {
+        draw(&mut r, &app)?;
+    }
+    let last = culled.statistics();
+    assert_eq!(
+        (last.rejected_hiz, last.submitted_triangles),
+        (0, 65),
+        "{last:?}"
+    );
+    assert_eq!(last.depth_builds, 2);
+    app.set_msaa(true);
+    live.set("msaa", Value::Bool(true))?;
+    for world in [&plain, &culled] {
+        world.update_actor(1, front, binding)?;
+    }
+    assert_eq!(draw(&mut r, &app)?.rgba, draw(&mut other, &live)?.rgba);
+    assert_eq!(culled.statistics().depth_builds, 2);
+    // Mesh order wins ties even when the actor array has the opposite order.
+    let same = Actor {
+        position: [0.; 3],
+        ..front
+    };
+    for world in [&plain, &culled] {
+        world.submit_scene(
+            Frame {
+                ambient: [1.; 3],
+                actors: vec![same, back],
+                ..Default::default()
+            },
+            vec![binding, Instance::default()],
+        )?;
+    }
+    let overlap = draw(&mut r, &app)?;
+    assert!(pixel(&overlap, 48, 40)[0] > 200);
+    assert!(overlap.rgba == draw(&mut other, &live)?.rgba);
+    // Empty refinement queue after an ambiguous frame must not reuse jobs.
+    app.set_msaa(false);
+    live.set("msaa", Value::Bool(false))?;
+    let tiny = Actor {
+        scale: 0.15,
+        ..back
+    };
+    let odd = |r: &mut Renderer, c: &dyn Component| {
+        r.snapshot(&c.render_shared(), 101, 85, 1.05, &Interaction::default())
+    };
+    for x in [0., 2.5, -2.6, 0.] {
+        for world in [&plain, &culled] {
+            world.submit(Frame {
+                actors: vec![Actor {
+                    position: [x, 0., 0.],
+                    ..tiny
+                }],
+                ambient: [1.; 3],
+                ..Default::default()
+            })?;
+        }
+        let output = odd(&mut r, &app)?;
+        assert!(
+            output.rgba == odd(&mut other, &live)?.rgba,
+            "edge mismatch at {x}"
+        );
+        for _ in 0..4 {
+            odd(&mut r, &app)?;
+        }
+        let stats = culled.statistics();
+        assert_eq!(stats.tested_meshlets, 2, "{stats:?}");
+        assert_eq!(
+            stats.refined_meshlets,
+            if x == 0. { 0 } else { 2 },
+            "{stats:?}"
+        );
+    }
+    culled.submit(Frame::default())?;
+    for _ in 0..5 {
+        draw(&mut r, &app)?;
+    }
+    assert_eq!(culled.statistics().visible_meshlets, 0);
+
+    Ok(())
+}
+
+#[test]
+fn world_light_grids_reuse_unmoved_levels_and_light_distant_receivers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    let mut app = SceneExtensionProbe::new();
+    let name = "verify/gi-levels";
+    app.set_extensions(vec![name.into()]);
+    app.set_actor(false);
+    let vertices = [
+        [-1., -1.],
+        [1., -1.],
+        [1., 1.],
+        [-1., -1.],
+        [1., 1.],
+        [-1., 1.],
+    ]
+    .map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    })
+    .to_vec();
+    let batch = Batch {
+        vertices,
+        capacity: 1,
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![Joint::default()],
+        },
+        texture: VirtualTexture {
+            side: 1,
+            edge: 1,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: vec![255; 4],
+        },
+        volume: Volume {
+            size: [9; 3],
+            origin: [-1.; 3],
+            spacing: 0.25,
+            bounces: 4,
+            reflectance: 0.95,
+        },
+    };
+    let world = GpuWorld::register_scene(
+        name,
+        batch,
+        GpuScene {
+            light_levels: 3,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+    let mut frame = Frame {
+        actors: vec![Actor {
+            radius: 1.5,
+            ..Default::default()
+        }],
+        indirect_gain: 1.,
+        solids: vec![Solid {
+            min: [-0.75, -0.75, 0.9],
+            max: [0.75, 0.75, 1.1],
+            albedo: [1.; 3],
+            emission: [2., 0., 0.],
+        }],
+        ..Default::default()
+    };
+    let bindings = vec![Instance {
+        voxelize: false,
+        ..Default::default()
+    }];
+    world.submit_scene(frame.clone(), bindings.clone())?;
+    let mut r = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut draw = || r.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default());
+    draw()?;
+    assert_eq!(world.statistics().level_updates, [1, 1, 1, 0]);
+    world.focus_lighting(Some([0.18, 0., 0.]))?;
+    draw()?;
+    assert_eq!(world.statistics().level_updates, [2, 1, 1, 0]);
+    world.focus_lighting(Some([0.21, 0., 0.]))?;
+    draw()?;
+    assert_eq!(world.statistics().level_updates, [2, 1, 1, 0]);
+    world.focus_lighting(Some([2.5, 0., 0.]))?;
+    let far = draw()?;
+    assert!(
+        pixel(&far, 48, 40)[0] > 30,
+        "{:?} {:?}",
+        pixel(&far, 48, 40),
+        world.statistics()
+    );
+    assert_eq!(world.statistics().level_updates, [3, 2, 2, 0]);
+    frame.solids.clear();
+    world.submit_scene(frame, bindings)?;
+    let off = draw()?;
+    assert_eq!(pixel(&off, 48, 40)[0], 0);
+    assert!(world.focus_lighting(Some([f32::NAN, 0., 0.])).is_err());
+    assert_eq!(world.statistics().level_updates, [4, 3, 3, 0]);
+    Ok(())
+}
+
+#[test]
+fn common_graph_orders_frame_dependencies_and_rejects_back_edges() {
+    use xrack_renderer_wgpu::render_graph::{PassGraph, Stage::*, submission_order};
+    assert_eq!(
+        submission_order(),
+        [
+            Upload,
+            Rounded,
+            OpacitySource,
+            Opacity,
+            Scene,
+            Coverage,
+            Canvas,
+            Transfer,
+            Readback
+        ]
+    );
+    let mut g = PassGraph::default();
+    g.add(0, &[]);
+    g.add(1, &[0]);
+    g.add(2, &[0]);
+    g.add(3, &[1, 2]);
+    g.add(4, &[4]);
+    assert_eq!(g.order(&[3, 2], |_| 0).unwrap(), [0, 1, 2, 3]);
+    assert!(g.order(&[4], |_| 0).is_err());
+    assert!(g.order(&[1], |p| u8::from(p == 0)).is_err());
+    assert!(g.order(&[9], |_| 0).is_err());
+}
+
+#[test]
+fn world_texture_budget_is_shared_clamps_uploads_and_releases_ownership()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut a = Renderer::with_device(device.clone())?;
+    let b = Renderer::with_device(device)?;
+    a.set_world_texture_limits(TextureLimits {
+        atlas_bytes: 96,
+        upload_bytes_per_frame: 16,
+    })?;
+    let create = |name: &str| {
+        GpuWorld::register(
+            name,
+            Batch {
+                capacity: 1,
+                vertices: [[-1., -1.], [1., -1.], [0., 1.]]
+                    .map(|[x, y]| Vertex {
+                        position: [x, y, 0.],
+                        normal: [0., 0., 1.],
+                        uv: [0.25, 0.25],
+                        bones: [0; 8],
+                        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+                    })
+                    .to_vec(),
+                skin: Skin::Baked {
+                    joints: 1,
+                    palette: vec![Joint::default()],
+                },
+                texture: VirtualTexture {
+                    side: 2,
+                    edge: 2,
+                    slots: 4,
+                    uploads_per_frame: 3,
+                    root: [255, 0, 0, 255].repeat(4),
+                },
+                volume: Volume {
+                    origin: [0.; 3],
+                    spacing: 1.,
+                    size: [2; 3],
+                    bounces: 1,
+                    reflectance: 0.5,
+                },
+            },
+            |_| Some([0, 200, 0, 255].repeat(4)),
+        )
+    };
+    let first = create("budget/first")?;
+    let second = create("budget/second")?;
+    for gpu in [&first, &second] {
+        gpu.submit(Frame {
+            actors: vec![Actor {
+                radius: 2.,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+    }
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    app.set_extensions(vec!["budget/first".into(), "budget/second".into()]);
+    for _ in 0..15 {
+        a.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        let usage = b.world_texture_usage();
+        assert!(
+            usage.uploaded_this_frame <= 16 && usage.resident_bytes <= 96,
+            "{usage:?}"
+        );
+        if first.statistics().uploads > 0 && second.statistics().uploads > 0 {
+            break;
+        }
+    }
+    let usage = b.world_texture_usage();
+    assert_eq!(
+        (usage.resident_bytes, usage.active_atlases),
+        (96, 2),
+        "{usage:?}"
+    );
+    assert!(usage.uploads_deferred > 0);
+    assert_eq!(first.statistics().uploads, 1);
+    assert_eq!(second.statistics().uploads, 1);
+    assert_eq!(
+        first.statistics().atlas_slots + second.statistics().atlas_slots,
+        6
+    );
+    first.reset_stream();
+    assert_eq!(b.world_texture_usage().resident_bytes, 96);
+    first.release_gpu();
+    assert_eq!(b.world_texture_usage().active_atlases, 1);
+    drop(second);
+    assert_eq!(b.world_texture_usage().resident_bytes, 0);
+    Ok(())
+}
+
+#[test]
+fn world_partial_probe_update_matches_full_relighting() -> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device)?;
+    let mut app = SceneExtensionProbe::new();
+    let key = "probe/partial";
+    app.set_actor(false);
+    app.set_extensions(vec![key.into()]);
+    let batch = Batch {
+        capacity: 1,
+        vertices: [[-2., -2.], [2., -2.], [0., 2.]]
+            .map(|[x, y]| Vertex {
+                position: [x, y, 0.],
+                normal: [0., 0., 1.],
+                uv: [0.5; 2],
+                bones: [0; 8],
+                weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+            })
+            .to_vec(),
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![Joint::default()],
+        },
+        volume: Volume {
+            origin: [-4.; 3],
+            spacing: 0.25,
+            size: [33; 3],
+            bounces: 3,
+            reflectance: 0.9,
+        },
+        texture: VirtualTexture {
+            edge: 1,
+            side: 1,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: vec![255; 4],
+        },
+    };
+    let world = GpuWorld::register_scene(
+        key,
+        batch,
+        GpuScene {
+            voxelize: false,
+            light_levels: 2,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+    let mut frame = Frame {
+        actors: vec![Actor {
+            radius: 3.,
+            ..Default::default()
+        }],
+        indirect_gain: 1.,
+        ..Default::default()
+    };
+    let mut draw = || renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default());
+    world.submit(frame.clone())?;
+    let unlit = draw()?;
+    let full = world.statistics().updated_probe_cells;
+    assert_eq!(full, 2 * 33_u64.pow(3));
+    for x in [-0.65, 0.65, 5.5] {
+        frame.lights = vec![PointLight {
+            position: [x, 0., 0.35],
+            radius: 0.7,
+            power: [3., 0.1, 0.2],
+        }];
+        let before = world.statistics().updated_probe_cells;
+        world.submit(frame.clone())?;
+        let local = draw()?;
+        let cells = world.statistics().updated_probe_cells - before;
+        assert!(cells > 0 && cells < full / 4, "{cells}");
+        if x < 1. {
+            assert!(unlit.rgba != local.rgba);
+        }
+        world.release_gpu();
+        let fresh = draw()?;
+        assert!(local.rgba == fresh.rgba, "local light mismatch at {x}");
+    }
+    frame.lights.clear();
+    world.submit(frame)?;
+    assert!(draw()?.rgba == unlit.rgba);
+    Ok(())
+}
+
+#[test]
+fn world_material_ranges_survive_meshlets_lod_and_sparse_edits()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    use xrack_runtime::Value;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let verts = [
+        [-1., -1.],
+        [1., -1.],
+        [1., 1.],
+        [-1., -1.],
+        [1., 1.],
+        [-1., 1.],
+    ]
+    .map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    });
+    let make = |key: &str, meshlets| {
+        GpuWorld::register_scene(
+            key,
+            Batch {
+                vertices: verts.to_vec(),
+                capacity: 3,
+                skin: Skin::Baked {
+                    joints: 1,
+                    palette: vec![Joint::default()],
+                },
+                volume: Volume {
+                    size: [5; 3],
+                    spacing: 1.,
+                    origin: [-2.; 3],
+                    bounces: 1,
+                    reflectance: 0.8,
+                },
+                texture: VirtualTexture {
+                    edge: 2,
+                    side: 1,
+                    slots: 2,
+                    uploads_per_frame: 1,
+                    root: [255, 0, 0, 255, 0, 255, 0, 255].repeat(2),
+                },
+            },
+            GpuScene {
+                voxelize: false,
+                meshlets,
+                meshes: vec![Geometry {
+                    vertices: verts.to_vec(),
+                    lods: vec![],
+                }],
+                lods: vec![GeometryLod {
+                    below_pixels: 12.,
+                    vertices: verts[..3].to_vec(),
+                }],
+                ..Default::default()
+            },
+            |_| Ok(None),
+        )
+    };
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    app.set_extensions(vec!["test/material-meshlet".into()]);
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("SceneExtensionProbe")?;
+    live.set("actor", Value::Bool(false))?;
+    live.set(
+        "extensions",
+        Value::StringList(vec!["test/material-direct".into()]),
+    )?;
+    let a = make("test/material-meshlet", true)?;
+    let b = make("test/material-direct", false)?;
+    let palette = vec![
+        WorldMaterial {
+            atlas: [0., 0., 0.5, 1.],
+            ..Default::default()
+        },
+        WorldMaterial {
+            atlas: [0.5, 0., 1., 1.],
+            ..Default::default()
+        },
+        WorldMaterial {
+            albedo: [0.; 3],
+            emission: [0., 0., 1.],
+            ..Default::default()
+        },
+    ];
+    let ranges = [
+        MaterialRange {
+            mesh: 0,
+            lod: 0,
+            triangles: 0..1,
+            material: 0,
+        },
+        MaterialRange {
+            mesh: 0,
+            lod: 0,
+            triangles: 1..2,
+            material: 1,
+        },
+        MaterialRange {
+            mesh: 0,
+            lod: 1,
+            triangles: 0..1,
+            material: 2,
+        },
+        MaterialRange {
+            mesh: 1,
+            lod: 0,
+            triangles: 0..2,
+            material: 2,
+        },
+    ];
+    let actor = |x, scale| Actor {
+        position: [x, 0., 0.],
+        radius: 1.5,
+        scale,
+        ..Default::default()
+    };
+    for gpu in [&a, &b] {
+        gpu.set_materials(palette.clone(), &ranges)?;
+        gpu.submit_scene(
+            Frame {
+                actors: vec![actor(-1., 0.85), actor(0.25, 0.2), actor(1.5, 0.6)],
+                ambient: [1.; 3],
+                ..Default::default()
+            },
+            vec![
+                Instance::default(),
+                Instance::default(),
+                Instance {
+                    mesh: 1,
+                    ..Default::default()
+                },
+            ],
+        )?;
+    }
+    let draw = |r: &mut Renderer, c: &dyn Component| {
+        r.snapshot(&c.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let first = draw(&mut renderer, &app)?;
+    assert!(first.rgba == draw(&mut renderer, &live)?.rgba);
+    for channel in 0..3 {
+        assert!(
+            first
+                .rgba
+                .chunks_exact(4)
+                .filter(|p| p[channel] > 230 && p[(channel + 1) % 3] < 20)
+                .count()
+                > 40,
+            "missing material {channel}"
+        );
+    }
+    assert!(
+        first
+            .rgba
+            .chunks_exact(4)
+            .enumerate()
+            .any(|(i, p)| (48..58).contains(&(i % 96)) && p[2] > 230),
+        "missing proxy material"
+    );
+    let before = a.statistics();
+    assert!(a.set_lod_scale(f32::NAN).is_err());
+    for gpu in [&a, &b] {
+        gpu.set_lod_scale(0.25)?;
+    }
+    let distant = draw(&mut renderer, &app)?;
+    assert!(distant.rgba != first.rgba && distant.rgba == draw(&mut renderer, &live)?.rgba);
+    for gpu in [&a, &b] {
+        gpu.set_lod_scale(1.)?;
+    }
+    assert!(first.rgba == draw(&mut renderer, &app)?.rgba);
+    assert!(first.rgba == draw(&mut renderer, &live)?.rgba);
+    assert_eq!(before.actor_uploads, a.statistics().actor_uploads);
+    let mut invalid = ranges.clone();
+    invalid[1].triangles = 0..2;
+    assert!(a.set_materials(palette.clone(), &invalid).is_err());
+    invalid[1].lod = 2;
+    assert!(a.set_materials(palette, &invalid).is_err());
+    assert!(
+        a.update_material(
+            1,
+            WorldMaterial {
+                atlas: [1., 0., 0., 1.],
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(first.rgba == draw(&mut renderer, &app)?.rgba);
+    for gpu in [&a, &b] {
+        gpu.update_material(
+            1,
+            WorldMaterial {
+                emission: [1.; 3],
+                ..Default::default()
+            },
+        )?;
+    }
+    let edited = draw(&mut renderer, &app)?;
+    assert!(edited.rgba != first.rgba && edited.rgba == draw(&mut renderer, &live)?.rgba);
+    let after = a.statistics();
+    assert_eq!(after.actor_uploads, before.actor_uploads);
+    assert_eq!(after.material_index_uploads, before.material_index_uploads);
+    assert_eq!(after.material_uploads, before.material_uploads + 1);
+    assert_eq!(after.material_bytes - before.material_bytes, 48);
+    Ok(())
+}
+
+#[test]
+fn world_moving_voxel_repair_matches_rebuild_for_overlapping_actors()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use xrack_renderer_wgpu::gpu_world::*;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let key = "test/voxel-bricks";
+    let mut app = SceneExtensionProbe::new();
+    app.set_extensions(vec![key.into()]);
+    app.set_actor(false);
+    let mut vertices = [
+        [-1., -1.],
+        [1., -1.],
+        [1., 1.],
+        [-1., -1.],
+        [1., 1.],
+        [-1., 1.],
+    ]
+    .map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [0.5; 2],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    })
+    .to_vec();
+    vertices.extend(vertices.clone());
+    let volume = Volume {
+        size: [65, 33, 25],
+        origin: [-8., -4., -3.],
+        spacing: 0.25,
+        bounces: 3,
+        reflectance: 0.9,
+    };
+    let world = GpuWorld::register_scene(
+        key,
+        Batch {
+            capacity: 4,
+            vertices,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![
+                    Joint::default(),
+                    Joint {
+                        translation: [0.5, 0., 0.],
+                        ..Default::default()
+                    },
+                ],
+            },
+            texture: VirtualTexture {
+                edge: 1,
+                side: 1,
+                slots: 2,
+                uploads_per_frame: 1,
+                root: vec![255; 4],
+            },
+            volume,
+        },
+        GpuScene {
+            light_levels: 2,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+    let make = |x| Actor {
+        position: [x, 0., 0.5],
+        radius: 2.,
+        scale: 0.34,
+        ..Default::default()
+    };
+    let mut frame = Frame {
+        actors: vec![
+            Actor {
+                scale: 2.,
+                radius: 2.,
+                ..Default::default()
+            },
+            make(-0.9),
+            make(-0.9),
+        ],
+        indirect_gain: 1.,
+        lights: vec![PointLight {
+            position: [-1., 0., 2.],
+            power: [4.; 3],
+            radius: 8.,
+        }],
+        ..Default::default()
+    };
+    let mut bindings = vec![
+        Instance {
+            voxelize: false,
+            ..Default::default()
+        },
+        Instance {
+            emission: [1., 0., 0.],
+            ..Default::default()
+        },
+        Instance {
+            emission: [0., 0., 1.],
+            ..Default::default()
+        },
+    ];
+    let mut draw = |app: &SceneExtensionProbe| {
+        renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    world.submit_scene(frame.clone(), bindings.clone())?;
+    for _ in 0..6 {
+        draw(&app)?;
+    }
+    let full = world.statistics().cleared_voxel_cells;
+    assert_eq!(full, 2 * 65 * 33 * 25);
+    for step in 0..7 {
+        let before = world.statistics();
+        match step {
+            0 => {
+                frame.actors[2] = make(1.);
+                world.update_actor(2, frame.actors[2], bindings[2])?;
+            }
+            1 => {
+                frame.actors[2] = Actor {
+                    fps: 1.,
+                    samples: 2,
+                    ..make(1.)
+                };
+                world.submit_scene(frame.clone(), bindings.clone())?;
+            }
+            2 => {
+                frame.seconds = 1.;
+                world.set_time(1.)?;
+            }
+            3 => {
+                frame.actors[2] = make(7.95);
+                world.update_actor(2, frame.actors[2], bindings[2])?;
+            }
+            4 => {
+                frame.actors.pop();
+                bindings.pop();
+                world.submit_scene(frame.clone(), bindings.clone())?;
+            }
+            5 => app.set_actor(true),
+            _ => app.set_actor(false),
+        }
+        let local = draw(&app)?;
+        for _ in 0..5 {
+            draw(&app)?;
+        }
+        let updated = world.statistics();
+        let cleared = updated.cleared_voxel_cells - before.cleared_voxel_cells;
+        assert!(
+            cleared > 0 && cleared < full / 2,
+            "step {step}: {updated:?}"
+        );
+        assert_eq!(
+            updated.partial_voxel_updates,
+            before.partial_voxel_updates + 1
+        );
+        world.release_gpu();
+        let reference = draw(&app)?;
+        for _ in 0..5 {
+            draw(&app)?;
+        }
+        assert!(
+            local.rgba == reference.rgba,
+            "full vs incremental mismatch at {step}"
+        );
+        assert_eq!(
+            updated.occupied_voxels,
+            world.statistics().occupied_voxels,
+            "occupancy at {step}"
+        );
+        eprintln!("repair step {step}: {cleared}/{full} cells");
+    }
     Ok(())
 }

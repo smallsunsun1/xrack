@@ -28,6 +28,7 @@ fn point(i: usize) -> Pos {
     )
 }
 
+#[derive(Clone)]
 pub(crate) struct Vision {
     heights: Vec<f64>,
     custom: Option<(crate::terrain::Ground, std::sync::OnceLock<Cartography>)>,
@@ -41,6 +42,7 @@ pub(crate) struct Vision {
 }
 
 // Immutable projection data shared by all matches. Never built by the simulator.
+#[derive(Clone)]
 struct Cartography {
     fog_index: Vec<usize>,
     terrain: Vec<([u8; 3], u8)>,

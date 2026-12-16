@@ -1,0 +1,50 @@
+struct CityNode {
+    id:string, parent:string, visible:bool, mesh:string, x:float, y:float, z:float,
+    scale-x:float, scale-y:float, scale-z:float, yaw:float, pitch:float, roll:float,
+    camera-kind:string, camera-fov:float, camera-near:float, camera-far:float,
+    camera-look-at:string, color:color, casts-shadow:bool, receives-shadow:bool,
+}
+
+// A moving camera, a receiver and three cascades in the same viewport as
+// the hardware crowds. There is no game state or input routing in this fixture.
+export component CityProbe inherits Window {
+    width: 960px; height: 540px;
+    in-out property <[string]> extensions: [];
+    in-out property <float> track: 0;
+    in-out property <float> pan: 0;
+    in-out property <bool> cast: true;
+    in-out property <int> atlas: 2048;
+    property <CityNode> base <- CityNode {
+        id:"", parent:"ground", visible:true, mesh:"primitive:box", x:0, y:-0.515, z:0,
+        scale-x:130, scale-y:1, scale-z:105, yaw:0, pitch:0, roll:0,
+        camera-kind:"", camera-fov:55, camera-near:0.15, camera-far:550,
+        camera-look-at:"", color:#40554c, casts-shadow:false, receives-shadow:true,
+    };
+    SceneView3D {
+        width: 960px; height: 540px;
+        model <- [
+            CityNode { id:"camera", parent:"", mesh:"", camera-kind:"perspective",
+                x:root.track, y:2.25, z:8, scale-x:1,scale-y:1,scale-z:1,
+                camera-look-at:"look", ..root.base },
+            CityNode { id:"look", parent:"", mesh:"", x:root.pan, y:2.05,z:-20,
+                scale-x:1,scale-y:1,scale-z:1, ..root.base },
+            CityNode { id:"ground", parent:"", mesh:"", y:0, z:-190, scale-x:4, scale-z:4, ..root.base },
+            CityNode { id:"park", ..root.base },
+            CityNode { id:"road", y:-0.5, scale-x:1.85, color:#868c98, ..root.base },
+            CityNode { id:"west", x:-0.955, y:-0.465, scale-x:0.06, color:#c3aa81, ..root.base },
+            CityNode { id:"east", x:0.955, y:-0.465, scale-x:0.06, color:#c3aa81, ..root.base },
+        ];
+        camera:"camera";
+        cache-rendering:true;
+        render-extensions <- root.extensions;
+        scene-background:#809db8;
+        ambient-intensity:0.48;
+        light-yaw:-52; light-elevation:38;
+        shadows <- root.cast;
+        shadow-map-size <- root.atlas;
+        shadow-cascades:3;
+        shadow-distance:155;
+        shadow-cascade-blend:0.15;
+        shadow-split-balance:0.65;
+    }
+}

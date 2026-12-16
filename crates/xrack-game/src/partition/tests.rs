@@ -1,0 +1,265 @@
+use super::*;
+use crate::{
+    GameApp,
+    replication::{NetId, StateFrame},
+};
+use xrack_ecs::Reflect;
+#[derive(Component, Clone, Default, Reflect)]
+struct Status {
+    n: u32,
+}
+const A: PersistentId = PersistentId(17);
+const B: PersistentId = PersistentId((1 << 32) + 17);
+fn catalog() -> io::Result<WorldPartition> {
+    let mut p = WorldPartition::new("regions-v1");
+    for (key, x) in [(A, 0), (B, 1)] {
+        p.insert(
+            key,
+            WorldPosition::new([x, 0], [1., 0., 0.])?,
+            Default::default(),
+        )?;
+    }
+    p.seal()?;
+    Ok(p)
+}
+fn only(x: i64) -> StreamingSource {
+    StreamingSource {
+        center: [x, 0],
+        full: 0,
+        reduced: 0,
+        background: 0,
+        retain: 0,
+    }
+}
+fn entity(p: &WorldPartition, id: PersistentId) -> Entity {
+    let Resolution::Active(e) = p.resolve(id) else {
+        panic!("object missing")
+    };
+    e
+}
+fn frame(
+    p: &mut WorldPartition,
+    w: &mut World,
+    reg: &Registry,
+    s: &[StreamingSource],
+) -> io::Result<FrameReport> {
+    p.collect(w)?;
+    let plan = p.plan(s)?;
+    p.advance(w, reg, p.tick + 1, &plan, Default::default(), |_| true)
+}
+
+#[test]
+fn migration_sleep_restore_tombstone_and_floating_origin() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut reg = Registry::default();
+    reg.register::<Status>("status")?;
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let mut p = catalog()?;
+    assert_eq!(
+        frame(&mut p, &mut app.world, &reg, &[only(0), only(0)])?
+            .woke
+            .len(),
+        1
+    );
+    let a = entity(&p, A);
+    app.world.insert(a, Status { n: 23 }).ok().unwrap();
+    let velocity = crate::physics::Velocity {
+        linear: xrack_runtime::Vector3D::new(1., 2., 3.),
+        ..Default::default()
+    };
+    app.world.insert(a, velocity).unwrap();
+    app.step()?;
+    app.world.get_mut::<LocalTransform>(a).unwrap().0 = LocalTransform::at(129.5, 3., 4.).0;
+    let r = frame(&mut p, &mut app.world, &reg, &[only(1)])?;
+    assert_eq!(r.woke.len(), 1);
+    assert_eq!(entity(&p, A), a);
+    assert_eq!(p.position(A).unwrap().cell, [1, 0]);
+    app.step()?;
+    p.rebase(&mut app.world, [1, 0])?;
+    app.propagate();
+    assert_eq!(
+        app.world
+            .get::<crate::transform::GlobalTransform>(a)
+            .unwrap()
+            .current
+            .origin()
+            .x,
+        1.5
+    );
+    let live = p.checkpoint(&mut app.world, &reg)?;
+    assert_eq!(catalog()?.restore(&reg, &live)?.position(A), p.position(A));
+    p.delete(&mut app.world, B)?;
+    assert_eq!(frame(&mut p, &mut app.world, &reg, &[])?.slept, [A]);
+    assert!(!app.world.contains(a));
+    assert_eq!(p.resolve(A), Resolution::Asleep);
+    let bytes = p.checkpoint(&mut app.world, &reg)?;
+    let mut restored = catalog()?.restore(&reg, &bytes)?;
+    assert_eq!(restored.resolve(B), Resolution::Deleted);
+    assert_eq!(restored.origin(), [1, 0]);
+    let mut w = World::new();
+    frame(&mut restored, &mut w, &reg, &[only(0)])?;
+    assert_eq!(w.len(), 0);
+    frame(&mut restored, &mut w, &reg, &[only(1)])?;
+    assert_eq!(w.len(), 1);
+    let e = entity(&restored, A);
+    assert_eq!(w.get::<crate::physics::Velocity>(e), Some(&velocity));
+    assert_eq!(w.get::<Status>(e).unwrap().n, 23);
+    assert_eq!(w.get::<SimStep>(e).unwrap().elapsed, 3);
+    assert!(catalog()?.restore(&reg, &bytes[..bytes.len() / 2]).is_err());
+    assert!(WorldPartition::new("other").restore(&reg, &bytes).is_err());
+    assert!(catalog()?.restore(&Registry::default(), &bytes).is_err());
+    assert_eq!(w.get::<Status>(e).unwrap().n, 23);
+    Ok(())
+}
+#[test]
+fn coordinates_and_windows() -> io::Result<()> {
+    let origin = [1 << 59, -(1 << 59)];
+    let pos = WorldPosition::new(origin, [-0.25, 4., 128.125])?;
+    assert_eq!(pos.relative_to(origin), [-0.25, 4., 128.125]);
+    assert!(WorldPosition::new([i64::MAX, 0], [128., 1., 0.]).is_err());
+    let s = StreamingSource::near([0, 0]);
+    let t = StreamingSource::near([3, 0]);
+    let left = CellPlan::build(&[s, t], [[7, 0]])?;
+    let right = CellPlan::build(&[t, s], [[7, 0]])?;
+    assert_eq!(left.cells(), right.cells());
+    assert_eq!(left.tier([3, 0]), Some(SimulationTier::Full));
+    assert_eq!(left.tier([7, 0]), Some(SimulationTier::Background));
+    assert_eq!(left.tier([8, 0]), None);
+    Ok(())
+}
+#[test]
+fn activation_rollback_and_budget_fairness() -> io::Result<()> {
+    let mut p = catalog()?;
+    let mut w = World::new();
+    let reg = Registry::default();
+    let plan = p.plan(&[StreamingSource::near([0, 0])])?;
+    let budget = SimulationBudget {
+        updates: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        p.advance(&mut w, &reg, 1, &plan, budget, |_| false)?
+            .waiting,
+        2
+    );
+    assert_eq!(
+        p.advance(&mut w, &reg, 2, &plan, budget, |_| true)?
+            .deferred,
+        1
+    );
+    assert_eq!(w.get::<SimStep>(entity(&p, A)).unwrap().tick, 2);
+    p.advance(&mut w, &reg, 3, &plan, budget, |_| true)?;
+    assert_eq!(w.get::<SimStep>(entity(&p, B)).unwrap().tick, 3);
+    let id = PersistentId(29);
+    p.insert(
+        id,
+        WorldPosition::new([8, 0], [0.; 3])?,
+        BTreeMap::from([("missing".into(), Default::default())]),
+    )?;
+    assert!(frame(&mut p, &mut w, &reg, &[only(8)]).is_err());
+    assert_eq!(p.tick(), 3);
+    assert_eq!(w.len(), 2);
+    assert_eq!(p.resolve(id), Resolution::Asleep);
+    Ok(())
+}
+#[test]
+fn per_peer_filter_and_delta_invalidate_immediately() -> io::Result<()> {
+    let reg = Registry::default();
+    let mut p = catalog()?;
+    let mut w = World::new();
+    let s = [StreamingSource::near([0, 0])];
+    frame(&mut p, &mut w, &reg, &s)?;
+    let mut peer = InterestSet::new(123);
+    let budget = InterestBudget {
+        radius: 1,
+        retain: 2,
+        entities: 2,
+        updates: 1,
+    };
+    let first = peer.project(&p, [0, 0], budget, |_| true, |_| 5)?;
+    assert_eq!(first.get(NetId(17)), Some(&5));
+    frame(&mut p, &mut w, &reg, &s)?;
+    let second = peer.project(&p, [0, 0], budget, |_| true, |_| 6)?;
+    assert_eq!(second.iter().len(), 2);
+    frame(&mut p, &mut w, &reg, &s)?;
+    let third = peer.project(&p, [0, 0], budget, |e| e != entity(&p, A), |_| 7)?;
+    let mut bytes = Vec::new();
+    second.write_to(&mut bytes, None)?;
+    let mut client = StateFrame::<i32>::read_from(bytes.as_slice())?;
+    bytes.clear();
+    third.write_to(&mut bytes, Some(&second))?;
+    client.apply_delta(bytes.as_slice())?;
+    assert_eq!(client, third);
+    assert!(client.get(NetId(A.0)).is_none());
+    assert_eq!(client.get(NetId(B.0)), Some(&7));
+    Ok(())
+}
+
+#[test]
+fn background_task_survives_sleep_with_its_global_facts() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::activity::{ActivityPlugin, Beat, Cue, Facts, Sequence};
+    let mut p = catalog()?;
+    let mut reg = Registry::default();
+    reg.register::<Sequence>("track")?;
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    app.add_plugin(ActivityPlugin)?;
+    frame(&mut p, &mut app.world, &reg, &[only(0)])?;
+    let task = Sequence {
+        beats: vec![
+            Beat {
+                duration: 2,
+                cue: Cue::Award {
+                    key: "visit".into(),
+                    amount: 1,
+                },
+                ..Default::default()
+            },
+            Beat {
+                duration: 1,
+                cue: Cue::Award {
+                    key: "end".into(),
+                    amount: 1,
+                },
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    app.world.insert(entity(&p, A), task).ok().unwrap();
+    app.step()?;
+    frame(&mut p, &mut app.world, &reg, &[])?;
+    app.step()?;
+    p.capture_resource::<Facts>(&app.world, "plot")?;
+    let bytes = p.checkpoint(&mut app.world, &reg)?;
+    let mut next = catalog()?.restore(&reg, &bytes)?;
+    let mut runtime = GameApp::resume_world(app.time(), (), World::new())?;
+    assert!(next.restore_resource::<Facts>(&mut runtime.world, "plot")?);
+    runtime.add_plugin(ActivityPlugin)?;
+    frame(&mut next, &mut runtime.world, &reg, &[only(0)])?;
+    runtime.step()?;
+    let facts = runtime.world.resource::<Facts>().unwrap();
+    assert_eq!(facts.value("visit"), 1);
+    assert_eq!(facts.value("end"), 1);
+    Ok(())
+}
+
+#[test]
+fn cell_handoff_waits_for_authoritative_data() -> io::Result<()> {
+    let mut p = catalog()?;
+    let mut w = World::new();
+    let reg = Registry::default();
+    frame(&mut p, &mut w, &reg, &[only(0)])?;
+    let e = entity(&p, A);
+    let move_to_next = |w: &mut World| {
+        w.insert(e, LocalTransform::at(143., 0., 0.)).unwrap();
+    };
+    move_to_next(&mut w);
+    let (accepted, blocked) = p.collect_ready(&mut w, |_, p| p.cell == [0, 0])?;
+    assert_eq!((accepted, blocked), (0, vec![A]));
+    assert_eq!(w.get::<LocalTransform>(e).unwrap().0.origin().x, 1.);
+    move_to_next(&mut w);
+    assert_eq!(p.collect_ready(&mut w, |_, _| true)?.0, 1);
+    assert_eq!(p.position(A).unwrap().cell, [1, 0]);
+    Ok(())
+}

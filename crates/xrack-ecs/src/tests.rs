@@ -226,3 +226,1063 @@ fn dense_relocation_and_slot_reuse_match_a_reference_model() {
         );
     }
 }
+
+#[derive(Component, Debug, PartialEq)]
+struct Life(i32);
+#[derive(Component)]
+struct Sleeping;
+
+#[test]
+fn typed_queries_track_real_writes_and_filter_before_borrowing() {
+    let mut w = World::new();
+    let removed = w.spawn((Speed(1),));
+    let a = w.spawn((Position(3), Speed(5), Life(10)));
+    let b = w.spawn((Position(2), Speed(4)));
+    let c = w.spawn((Position(5), Speed(1), Sleeping));
+    let d = w.spawn((Position(8), Life(8)));
+    w.despawn(removed); // displace the packed Speed row, not Position
+    let before = w.revision();
+    let mut rows = Vec::new();
+    let n = w
+        .for_each::<(
+            Write<Position>,
+            Read<Speed>,
+            Optional<Life>,
+            Without<Sleeping>,
+        )>(|id, (mut p, v, health, ())| {
+            rows.push(id);
+            if health.is_some() {
+                p.0 += v.0;
+            } else {
+                assert!(!p.set_if_neq(Position(2)));
+            }
+        })
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(rows, [a, b]);
+    assert_eq!(
+        w.changed::<Position>(before).collect::<Vec<_>>(),
+        [(a, &Position(8))]
+    );
+    assert_eq!(w.changed::<Speed>(before).count(), 0);
+    assert_eq!(w.get::<Position>(c), Some(&Position(5)));
+    let before = w.revision();
+    w.for_each::<(Read<Position>, With<Life>, Write<Speed>)>(|id, (p, (), mut v)| {
+        assert_eq!(id, a);
+        v.0 = p.0;
+    })
+    .unwrap();
+    assert_eq!(
+        w.changed::<Speed>(before)
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        [a]
+    );
+    assert_eq!(w.changed::<Position>(before).count(), 0);
+    w.remove::<Position>(a);
+    let mut visited = vec![];
+    w.for_each::<(Read<Position>, Optional<Speed>)>(|id, (_, v)| {
+        visited.push((id, v.map(|v| v.0)))
+    })
+    .unwrap();
+    assert_eq!(visited, [(d, None), (b, Some(4)), (c, Some(1))]);
+    w.clear();
+    assert_eq!(
+        w.for_each::<(Write<Position>, Read<Speed>)>(|_, _| panic!())
+            .unwrap(),
+        0
+    );
+    let id = w.spawn((Position(1),));
+    assert_eq!(
+        w.for_each::<(Write<Position>, Optional<Speed>, Without<Sleeping>)>(|e, (_, v, ())| {
+            assert_eq!(e, id);
+            assert!(v.is_none());
+        })
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn query_alias_errors_precede_all_edits() {
+    let mut w = World::new();
+    w.spawn((Position(7),));
+    let revision = w.revision();
+    assert!(
+        w.for_each::<(Write<Position>, Read<Position>)>(|_, _| panic!())
+            .is_err()
+    );
+    assert_eq!(w.revision(), revision);
+    let mut s = Schedule::new();
+    s.add("first", &[], |w, _| w.clear());
+    s.each::<(Write<Speed>, Write<Speed>)>("bad", &["first"], |_, _, _| panic!());
+    for mode in [Execution::Serial, Execution::Parallel] {
+        s.set_execution(mode);
+        assert_eq!(
+            s.run(&mut w),
+            Err(ScheduleError::DuplicateComponent {
+                system: "bad",
+                component: type_name::<Speed>()
+            })
+        );
+        assert_eq!(w.revision(), revision);
+        assert_eq!(w.len(), 1);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Note(i32);
+#[test]
+fn compiled_access_plan_separates_conflicts_without_publishing_early() {
+    let mut schedule = Schedule::new();
+    schedule.each::<(Write<Position>, Read<Speed>)>("move", &[], |_, (mut p, s), out| {
+        p.0 += s.0;
+        out.send(Note(p.0));
+    });
+    schedule.each::<(Write<Life>, Read<Speed>)>("damage", &[], |_, (mut hp, s), out| {
+        hp.0 -= s.0;
+        out.send(Note(hp.0));
+    });
+    schedule.each::<(Read<Position>, Write<Life>)>("gain", &[], |_, (p, mut hp), out| {
+        hp.0 += p.0;
+        out.send(Note(hp.0));
+    });
+    schedule.system(
+        "conditional",
+        &[],
+        System::read(|w, out| {
+            assert!(w.current_events::<Note>().is_empty());
+            out.send(Note(42));
+        })
+        .run_if(|w| w.query::<Life>().any(|(_, l)| l.0 == 13)),
+    );
+    schedule.read("after", &["conditional"], |w, _| {
+        assert_eq!(
+            w.current_events::<Note>(),
+            [Note(5), Note(8), Note(13), Note(42)]
+        );
+    });
+    let mut versions = vec![];
+    for mode in [Execution::Parallel, Execution::Serial, Execution::Parallel] {
+        schedule.set_execution(mode);
+        let plan = schedule.batches().unwrap();
+        assert_eq!(plan.len(), if mode == Execution::Parallel { 4 } else { 5 });
+        assert_eq!(plan.last().unwrap().wave, 1);
+        if mode == Execution::Parallel {
+            assert_eq!(plan[0].systems, ["move", "damage"]);
+            assert_eq!(plan[1].systems, ["gain"]);
+            assert_eq!(plan[1].wave, 0);
+        }
+        let mut w = World::new();
+        let id = w.spawn((Life(10), Position(3), Speed(2)));
+        let before = w.revision();
+        schedule.run(&mut w).unwrap();
+        assert_eq!(w.get::<Life>(id), Some(&Life(13)));
+        assert_eq!(w.changed::<Speed>(before).count(), 0);
+        versions.push(w.revision().value);
+    }
+    assert!(versions.iter().all(|n| *n == versions[0]));
+}
+
+#[test]
+fn missing_columns_and_skipped_systems_can_become_ready_without_recompiling() {
+    let mut w = World::new();
+    let id = w.spawn((Position(2),));
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    schedule.each::<(Write<Position>, Optional<Speed>)>("advance", &[], |_, (mut p, s), _| {
+        if let Some(speed) = s {
+            p.0 += speed.0;
+        }
+    });
+    schedule.each::<(Write<Life>, Read<Speed>)>("heal", &[], |_, (mut hp, s), _| hp.0 += s.0);
+    schedule.system(
+        "install",
+        &[],
+        System::write(move |_, commands| {
+            commands.insert(id, Speed(3));
+            commands.insert(id, Life(20));
+            commands.insert_resource(Count(1));
+        })
+        .run_if(|w| w.resource::<Count>().is_none())
+        .run_if(move |w| {
+            assert!(!w.has::<Speed>(id));
+            true
+        }),
+    );
+    schedule.read("observer", &["install"], move |w, _| {
+        assert_eq!(w.get::<Speed>(id), Some(&Speed(3)))
+    });
+    let before = w.revision();
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.changed::<Position>(before).count(), 0);
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.get::<Position>(id), Some(&Position(5)));
+    assert_eq!(w.get::<Life>(id), Some(&Life(23)));
+}
+
+#[test]
+fn event_readers_are_independent_and_report_expired_unread_events() {
+    let mut w = World::new();
+    let revision = w.revision();
+    let mut a = EventReader::<Note>::default();
+    let mut b = EventReader::<Note>::from_now(&w);
+    w.send(Note(1));
+    w.send(Note(2));
+    w.send(7u64);
+    assert_eq!(a.read(&w).next(), Some(&Note(1)));
+    let mut c = EventReader::<Note>::from_now(&w);
+    w.advance_events();
+    w.send(Note(3));
+    assert_eq!(a.read(&w).map(|n| n.0).collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(c.read(&w).map(|n| n.0).collect::<Vec<_>>(), [3]);
+    assert_eq!(b.missed(&w), 0);
+    w.advance_events();
+    assert_eq!(b.missed(&w), 2);
+    assert!(w.current_events::<Note>().is_empty());
+    assert_eq!(b.read(&w).next(), Some(&Note(3)));
+    assert_eq!(b.missed(&w), 0);
+    assert_eq!(w.revision(), revision);
+    w.clear();
+    w.send(Note(4));
+    assert_eq!(a.read(&w).next(), Some(&Note(4)));
+    assert_eq!(b.read(&w).next(), Some(&Note(4)));
+    assert_eq!(c.missed(&w), 0);
+}
+
+#[test]
+fn subscriber_cursors_survive_skips_and_reset_on_world_replacement() {
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    let mut sequence = 0i32;
+    schedule.add("producer", &[], move |_, out| {
+        sequence += 1;
+        out.send(Note(sequence));
+    });
+    schedule.system(
+        "delayed",
+        &["producer"],
+        System::on::<Note>(|_, note, out| out.send(note.0))
+            .run_if(|w| w.resource::<Count>().is_some()),
+    );
+    schedule.on::<Note>("immediate", &["producer"], |_, note, out| out.send(-note.0));
+    let mut w = World::new();
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.current_events::<i32>(), [-1]);
+    w.advance_events();
+    w.insert_resource(Count(1));
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.current_events::<i32>(), [1, 2, -2]);
+    w.advance_events();
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.current_events::<i32>(), [3, -3]);
+    w.clear();
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.current_events::<i32>(), [-4]);
+}
+
+#[test]
+fn column_cursors_distinguish_membership_from_writes_on_every_access_path() {
+    let mut w = World::new();
+    let a = w.spawn((Position(0), Speed(1)));
+    let b = w.spawn((Position(2), Speed(2)));
+    let tick = w.revision();
+    let spare = w.spawn((Life(5),));
+    w.despawn(spare);
+    assert!(w.structure_changed(tick));
+    assert!(w.membership_changed::<Life>(tick));
+    assert!(!w.component_changed::<Position>(tick));
+    assert!(w.get_pair_mut::<Position, Life>(a).is_none());
+    assert_eq!(w.join_mut::<Position, Life>().count(), 0);
+    w.query_mut::<Speed>().take(0).for_each(drop);
+    w.for_each::<(Write<Position>, Read<Speed>)>(|_, (p, v)| assert!(p.0 <= v.0))
+        .unwrap();
+    assert!(!w.component_changed::<Speed>(tick));
+    assert!(!w.component_changed::<Position>(tick));
+    assert_eq!(w.changed::<Position>(tick).count(), 0);
+
+    macro_rules! check {
+        ($op:expr,$($col:ty),+) => {{
+            let prev=w.revision();
+            $op;
+            $(
+                assert!(w.component_changed::<$col>(prev));
+                assert!(!w.membership_changed::<$col>(prev));
+                assert!(w.changed::<$col>(prev).next().is_some());
+                assert_eq!(w.added::<$col>(prev).count(),0);
+            )+
+        }};
+    }
+    check!(w.get_mut::<Position>(a).unwrap().0 += 1, Position);
+    check!(w.insert(b, Position(2)).unwrap(), Position);
+    check!(w.get_two_mut::<Position>(a, b).unwrap().1.0 += 1, Position);
+    check!(
+        w.get_pair_mut::<Position, Speed>(a).unwrap().0.0 += 1,
+        Position,
+        Speed
+    );
+    check!(w.query_mut::<Position>().next().unwrap().1.0 += 1, Position);
+    check!(
+        w.join_mut::<Position, Speed>().next().unwrap().1.0 += 1,
+        Position
+    );
+    check!(
+        w.for_each_pair_mut::<Position, Speed>(|_, p, s| p.0 += s.0),
+        Position,
+        Speed
+    );
+    check!(
+        w.for_each::<(Read<Position>, Write<Speed>)>(|_, (p, mut v)| v.0 = p.0)
+            .unwrap(),
+        Speed
+    );
+    let before = w.revision();
+    w.remove::<Position>(a);
+    assert!(w.membership_changed::<Position>(before));
+    assert!(w.component_changed::<Position>(before));
+    assert!(!w.membership_changed::<Speed>(before));
+    let before = w.revision();
+    w.despawn(b);
+    assert!(w.membership_changed::<Position>(before));
+    assert!(w.membership_changed::<Speed>(before));
+    assert_eq!(w.changed::<Speed>(before).count(), 0);
+    w.clear();
+    assert!(w.membership_changed::<Position>(before));
+    assert!(w.component_changed::<Life>(before));
+}
+
+#[test]
+fn shared_queries_and_parallel_readers_keep_generation_and_publication_order() {
+    let mut w = World::new();
+    let dead = w.spawn((Position(1), Life(1)));
+    let b = w.spawn((Speed(3), Position(2)));
+    w.despawn(dead);
+    w.spawn((Position(7), Sleeping));
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    for (name, offset) in [("one", 0), ("two", 3)] {
+        schedule.read(name, &[], move |w, commands| {
+            let n = w
+                .for_each_read::<(
+                    Read<Position>,
+                    With<Speed>,
+                    Without<Sleeping>,
+                    Optional<Life>,
+                )>(|id, (pos, (), (), life)| {
+                    assert_eq!(id, b);
+                    assert!(life.is_none());
+                    commands.send(Note(pos.0 + offset));
+                })
+                .unwrap();
+            assert_eq!(n, 1);
+        });
+    }
+    let before = w.revision();
+    schedule.run(&mut w).unwrap();
+    assert_eq!(w.revision(), before);
+    assert_eq!(w.current_events::<Note>(), [Note(2), Note(5)]);
+}
+
+#[test]
+fn worker_unwind_never_detaches_world_storage_or_commits_a_partial_wave() {
+    let mut w = World::new();
+    let id = w.spawn((Position(2), Speed(3), Life(7)));
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    schedule
+        .each::<(Write<Speed>, Read<Position>)>("first", &[], |id, (_, _), out| out.despawn(id));
+    schedule.each::<(Read<Position>, Write<Life>)>("second", &[], |_, (_, mut hp), _| {
+        hp.0 = 1;
+        panic!("failed system")
+    });
+    let before = w.revision();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| schedule.run(&mut w))).is_err()
+    );
+    assert_eq!(w.get::<Position>(id), Some(&Position(2)));
+    assert_eq!(w.get::<Speed>(id), Some(&Speed(3)));
+    assert_eq!(w.get::<Life>(id), Some(&Life(1)));
+    assert!(w.component_changed::<Life>(before));
+    assert!(!w.component_changed::<Speed>(before));
+}
+
+#[test]
+fn conditional_systems_keep_pending_changes_and_observe_deferred_writes_next_run() {
+    let mut w = World::new();
+    let id = w.spawn((Position(1),));
+    w.insert_resource(Count(0));
+    let mut s = Schedule::new();
+    s.set_execution(Execution::Parallel);
+    s.system(
+        "cache",
+        &[],
+        System::write(move |world, out| {
+            let runs = world.resource_mut::<Count>().unwrap();
+            runs.0 += 1;
+            if runs.0 == 2 {
+                out.insert(id, Position(6));
+            }
+            if let Some(p) = world.get_mut::<Position>(id) {
+                p.0 += 1;
+            }
+        })
+        .run_if_changed::<Position>()
+        .run_if(|w| w.query::<Sleeping>().next().is_none()),
+    );
+    s.run(&mut w).unwrap();
+    s.run(&mut w).unwrap();
+    assert_eq!(w.resource::<Count>().unwrap().0, 1);
+    assert!(w.insert(id, Sleeping).is_ok());
+    w.get_mut::<Position>(id).unwrap().0 = 2;
+    s.run(&mut w).unwrap();
+    assert_eq!(w.resource::<Count>().unwrap().0, 1);
+    w.remove::<Sleeping>(id);
+    s.run(&mut w).unwrap();
+    assert_eq!(w.get::<Position>(id), Some(&Position(6)));
+    s.run(&mut w).unwrap();
+    assert_eq!(w.get::<Position>(id), Some(&Position(7)));
+    w.despawn(id);
+    s.run(&mut w).unwrap();
+    assert_eq!(w.resource::<Count>().unwrap().0, 4);
+    w.clear();
+    w.insert_resource(Count(0));
+    s.run(&mut w).unwrap();
+    assert_eq!(w.resource::<Count>().unwrap().0, 1);
+}
+
+#[test]
+fn stages_sets_and_timing_preserve_command_boundaries() {
+    let mut w = World::new();
+    let mut s = Schedule::new();
+    s.set_profiling(true);
+    s.configure_set(SystemSet::new("movement", Stage::Physics).after("prepare"));
+    s.configure_set(SystemSet::new("prepare", Stage::Physics));
+    s.configure_set(
+        SystemSet::new("off", Stage::PostUpdate).run_if(|w| w.resource::<Count>().is_some()),
+    );
+    s.system(
+        "extract",
+        &[],
+        System::read(|w, c| c.send(Note(w.query::<Position>().next().unwrap().1.0)))
+            .in_stage(Stage::Extract),
+    );
+    s.system(
+        "physics",
+        &[],
+        System::each::<(Write<Position>, Read<Speed>)>(|_, (mut p, v), _| p.0 += v.0)
+            .in_set("movement"),
+    );
+    s.system("skipped", &[], System::read(|_, _| panic!()).in_set("off"));
+    s.system(
+        "prepare",
+        &[],
+        System::read(|w, c| {
+            let id = w.entities().next().unwrap();
+            c.insert(id, Speed(3));
+        })
+        .in_set("prepare"),
+    );
+    s.system(
+        "input",
+        &[],
+        System::write(|_, c| c.spawn((Position(2),))).in_stage(Stage::Input),
+    );
+    s.run(&mut w).unwrap();
+    assert_eq!(w.current_events::<Note>(), [Note(5)]);
+    assert_eq!(s.dependencies("physics"), Some(["prepare"].as_slice()));
+    let p = s.timings();
+    assert_eq!(
+        p.iter().map(|t| t.name).collect::<Vec<_>>(),
+        ["input", "prepare", "physics", "skipped", "extract"]
+    );
+    assert_eq!(p[1].commands, 1);
+    assert_eq!(p[2].rows, Some(1));
+    assert_eq!(p[2].stage, Stage::Physics);
+    assert!(p[3].skipped);
+    s.run_stage(Stage::Extract, &mut w).unwrap();
+    assert_eq!(s.timings().len(), 5);
+    assert_eq!(w.len(), 1);
+    s.set_profiling(false);
+    assert!(s.timings().is_empty());
+}
+
+#[test]
+fn invalid_sets_and_backward_edges_fail_before_input_runs() {
+    let mut w = World::new();
+    let mut s = Schedule::new();
+    s.system(
+        "input",
+        &[],
+        System::write(|w, _| {
+            w.spawn(());
+        })
+        .in_stage(Stage::Input),
+    );
+    s.configure_set(SystemSet::new("A", Stage::Update).after("B"));
+    assert_eq!(
+        s.run_stage(Stage::Input, &mut w),
+        Err(ScheduleError::MissingSet("B"))
+    );
+    s.configure_set(SystemSet::new("B", Stage::Update).after("A"));
+    assert!(matches!(s.run(&mut w), Err(ScheduleError::SetCycle(_))));
+    assert!(w.is_empty());
+    let mut s = Schedule::new();
+    s.add("late", &[], |_, _| panic!());
+    s.system(
+        "input",
+        &["late"],
+        System::read(|_, _| panic!()).in_stage(Stage::Input),
+    );
+    assert!(matches!(
+        s.run(&mut w),
+        Err(ScheduleError::BackwardDependency { .. })
+    ));
+}
+
+#[test]
+fn prefabs_support_nested_reparent_and_atomic_cycle_rejection() {
+    #[derive(Clone, Component, Debug)]
+    struct Label(String);
+    let leaf = EntityPrefab::new((Label("child".into()),)).unwrap();
+    let prefab = EntityPrefab::new(())
+        .unwrap()
+        .with_child(leaf.clone().with_child(leaf.clone()))
+        .with_child(leaf);
+    let mut w = World::new();
+    let a = prefab.instantiate(&mut w);
+    let b = prefab.instantiate(&mut w);
+    let child = w.children(a)[0];
+    let grandson = w.children(child)[0];
+    w.get_mut::<Label>(child).unwrap().0.clear();
+    assert_eq!(w.get::<Label>(w.children(b)[0]).unwrap().0, "child");
+    let revision = w.revision();
+    assert!(matches!(
+        w.set_parents([(a, Some(grandson)), (b, Some(child))]),
+        Err(HierarchyError::Cycle(_))
+    ));
+    assert_eq!(w.revision(), revision);
+    assert!(w.parent(b).is_none());
+    w.set_parents([(child, Some(grandson)), (grandson, Some(a))])
+        .unwrap();
+    assert_eq!(w.parent(child), Some(grandson));
+    let mut commands = Commands::default();
+    commands.despawn_recursive(a);
+    commands.apply(&mut w);
+    assert_eq!(w.len(), 4);
+    let replacement = w.spawn(());
+    assert!(w.set_parent(replacement, Some(a)).is_err());
+    let survivor = w.children(b)[0];
+    w.despawn(b);
+    assert_eq!(w.parent(survivor), None);
+    assert_eq!(w.despawn_recursive(survivor), 2);
+    assert_eq!(w.despawn_recursive(a), 0);
+    let other = World::new();
+    assert!(other.children(replacement).is_empty());
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn tokio_pool_reuses_the_host_and_recovers_after_shutdown() {
+    use std::sync::{Arc, Mutex};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let host = rt.handle().clone();
+    let visits = Arc::new(Mutex::new(vec![]));
+    let mut w = World::new();
+    let id = w.spawn((Position(1), Speed(1)));
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    schedule.set_profiling(true);
+    let expected = host.id();
+    let caller = std::thread::current().id();
+    let (signal, arrived) = std::sync::mpsc::channel();
+    let arrived = Mutex::new(arrived);
+    let multiple = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    schedule.each::<(Write<Position>,)>("lead", &[], move |_, (mut p,), _| {
+        assert_eq!(tokio::runtime::Handle::current().id(), expected);
+        if p.0 <= 2 && multiple {
+            arrived
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        p.0 += 1;
+    });
+    let log = visits.clone();
+    schedule.each::<(Write<Speed>,)>("second", &[], move |_, (mut v,), _| {
+        assert_eq!(tokio::runtime::Handle::current().id(), expected);
+        log.lock().unwrap().push(std::thread::current().id());
+        if v.0 <= 2 {
+            signal.send(()).unwrap();
+        }
+        v.0 += 1;
+    });
+    rt.block_on(async { schedule.run(&mut w).unwrap() });
+    schedule.set_runtime(Some(host.clone()));
+    schedule.run(&mut w).unwrap();
+    assert!(schedule.timings().iter().all(|s| s.rows == Some(1)));
+    // Occupy the only blocking slot. An unstarted sibling must be runnable
+    // by the caller, including inside the runtime itself.
+    let (mut schedule, mut w) = rt
+        .block_on(host.spawn_blocking(move || {
+            schedule.run(&mut w).unwrap();
+            (schedule, w)
+        }))
+        .unwrap();
+    drop(rt);
+    schedule.run(&mut w).unwrap();
+    let visits = visits.lock().unwrap();
+    assert_eq!(visits.len(), 4);
+    if multiple {
+        assert_ne!(visits[0], caller);
+        assert_eq!(visits[0], visits[1]);
+    }
+    assert_eq!(visits[3], caller);
+    assert_eq!(w.get::<Speed>(id), Some(&Speed(5)));
+    assert_eq!(w.get::<Position>(id), Some(&Position(5)));
+}
+
+#[test]
+fn reader_panic_restores_the_original_world_and_drops_deferred_edits() {
+    let mut w = World::new();
+    let id = w.spawn((Position(7),));
+    w.insert_resource(Count(99));
+    let mut s = Schedule::new();
+    s.set_execution(Execution::Parallel);
+    s.read("first", &[], move |_, out| out.despawn(id));
+    s.read("panic", &[], |_, _| panic!("reader failed"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(&mut w))).is_err());
+    assert_eq!(w.resource::<Count>(), Some(&Count(99)));
+    assert_eq!(w.get::<Position>(id), Some(&Position(7)));
+}
+
+#[test]
+fn tree_snapshots_resolve_later_parents_and_reject_malformed_links_before_decoding() {
+    let mut w = World::new();
+    let child = w.spawn((Position(1),));
+    let parent = w.spawn((Position(2),));
+    w.set_parent(child, Some(parent)).unwrap();
+    let mut saved = w.snapshot_tree(|id, _| w.get::<Position>(id).unwrap().0);
+    let restored = saved
+        .restore(|world, id, &x, _| world.insert(id, Position(x)).map(|_| ()))
+        .unwrap();
+    let ids: Vec<_> = restored.entities().collect();
+    assert_eq!(restored.children(ids[1]), [ids[0]]);
+    assert_eq!(restored.get::<Position>(ids[0]).unwrap().0, 1);
+    assert!(!restored.contains(child));
+    saved.rows[1].0 = Some(RowId(0));
+    let reject = |_: &mut World,
+                  _: Entity,
+                  _: &i32,
+                  _: &dyn Fn(RowId) -> Option<Entity>|
+     -> Result<(), ()> { panic!("decoder ran") };
+    assert!(matches!(
+        saved.restore(reject),
+        Err(RestoreError::Hierarchy(HierarchyError::Cycle(_)))
+    ));
+    saved.rows[1].0 = Some(RowId(99));
+    assert!(matches!(
+        saved.restore(reject),
+        Err(RestoreError::MissingParent(RowId(99)))
+    ));
+}
+
+#[test]
+fn staged_schedule_rejects_cross_set_cycles_and_runs_each_gate_once() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let gate = calls.clone();
+    let mut s = Schedule::new();
+    s.configure_set(SystemSet::new("early", Stage::Update).run_if(move |_| {
+        gate.fetch_add(1, Ordering::Relaxed);
+        true
+    }));
+    s.configure_set(SystemSet::new("empty", Stage::Update).after("early"));
+    s.configure_set(SystemSet::new("last", Stage::Update).after("empty"));
+    s.system(
+        "third",
+        &[],
+        System::read(|w, _| assert_eq!(w.len(), 2)).in_set("last"),
+    );
+    for name in ["first", "second"] {
+        s.system(
+            name,
+            &[],
+            System::read(|_, out| out.spawn(())).in_set("early"),
+        );
+    }
+    let mut w = World::new();
+    s.run(&mut w).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(s.dependencies("third").unwrap(), ["first", "second"]);
+    s.system(
+        "bad",
+        &["third"],
+        System::read(|_, _| panic!()).in_set("early"),
+    );
+    assert!(matches!(s.validate(), Err(ScheduleError::Cycle(_))));
+}
+
+#[test]
+fn reflection_obeys_permissions_and_commits_atomically() {
+    #[derive(Default, Clone, Component, Reflect)]
+    struct Settings {
+        #[inspect(min=-10,max=50)]
+        speed: i32,
+        enabled: bool,
+        scale: f32,
+        #[inspect(read_only)]
+        generation: u64,
+        #[ecs(skip)]
+        internal: Vec<u8>,
+    }
+    let mut w = World::new();
+    let id = w.spawn((Settings::default(),));
+    let mut registry = Registry::default();
+    registry.register::<Settings>("settings").unwrap();
+    assert_eq!(
+        registry.register::<Settings>("again"),
+        Err(EditError::DuplicateComponent)
+    );
+    assert_eq!(registry.properties("settings").unwrap().len(), 4);
+    let before = w.revision();
+    for (name, value, why) in [
+        ("generation", "1", EditError::ReadOnly),
+        ("scale", "NaN", EditError::InvalidValue),
+        ("speed", "100", EditError::InvalidValue),
+        ("internal", "1", EditError::UnknownField),
+    ] {
+        assert_eq!(
+            registry.write(&mut w, id, "settings", name, value),
+            Err(why)
+        );
+    }
+    assert_eq!(w.revision(), before);
+    registry
+        .write(&mut w, id, "settings", "speed", "32")
+        .unwrap();
+    assert_eq!(
+        registry.read(&w, id, "settings", "speed").as_deref(),
+        Some("32")
+    );
+    assert!(w.get::<Settings>(id).unwrap().internal.is_empty());
+    let saved = registry.capture(&w, id);
+    assert!(!saved["settings"].contains_key("generation"));
+    let other = w.spawn(());
+    let mut invalid = saved.clone();
+    invalid.insert("unknown".into(), Fields::new());
+    assert!(registry.apply(&mut w, other, &invalid).is_err());
+    assert!(!w.has::<Settings>(other));
+    registry.apply(&mut w, other, &saved).unwrap();
+    assert_eq!(w.get::<Settings>(other).unwrap().speed, 32);
+}
+
+#[test]
+fn ordinary_components_work_without_field_reflection() {
+    struct Opaque(u32);
+    impl Component for Opaque {}
+    let mut w = World::new();
+    let id = w.spawn((Opaque(4),));
+    let mut plan = Schedule::new();
+    plan.each::<(Write<Opaque>,)>("advance", &[], |_, (mut value,), _| value.0 += 1);
+    plan.run(&mut w).unwrap();
+    assert_eq!(w.get::<Opaque>(id).unwrap().0, 5);
+    assert!(Registry::default().capture(&w, id).is_empty());
+}
+#[test]
+fn inspector_edits_are_typed_and_leave_the_source_unchanged() {
+    #[derive(Clone, Component, Reflect, Default)]
+    struct Example {
+        #[inspect(label="角度",step=15,min=-15,max=15)]
+        angle: i32,
+        active: bool,
+        note: String,
+        #[inspect(read_only)]
+        locked: u64,
+    }
+    let mut registry = Registry::default();
+    registry.register::<Example>("example").unwrap();
+    let initial = registry.inspect_fields("example", None, None).unwrap();
+    assert_eq!(initial.values[0].0.label, "角度");
+    assert_eq!(initial.values[0].0.step, 15);
+    assert_eq!(initial.values[1].0.kind, FieldKind::Toggle);
+    let updated = registry
+        .inspect_fields(
+            "example",
+            Some(&initial.stored),
+            Some(FieldEdit::Adjust("angle", 1)),
+        )
+        .unwrap();
+    assert_eq!(updated.stored["angle"], "15");
+    assert_eq!(initial.stored["angle"], "0");
+    for edit in [
+        FieldEdit::Adjust("angle", 1),
+        FieldEdit::Adjust("locked", 1),
+        FieldEdit::Adjust("note", 1),
+        FieldEdit::Adjust("angle", i32::MAX),
+    ] {
+        assert!(
+            registry
+                .inspect_fields("example", Some(&updated.stored), Some(edit))
+                .is_err()
+        );
+    }
+    let changed = registry
+        .inspect_fields(
+            "example",
+            Some(&updated.stored),
+            Some(FieldEdit::Set("note", "text")),
+        )
+        .unwrap();
+    assert_eq!(changed.stored["note"], "text");
+    assert!(!changed.stored.contains_key("locked"));
+}
+
+#[test]
+fn nested_paths_collections_and_versioned_values_round_trip() -> Result<(), EditError> {
+    #[derive(Reflect, Clone, Default)]
+    struct Point {
+        #[inspect(min=-100,max=100,step=5)]
+        x: i32,
+        y: f64,
+    }
+    #[derive(Reflect, Clone, Default, Debug, PartialEq)]
+    enum Mode {
+        #[default]
+        #[inspect(name = "idle", label = "等待")]
+        Idle,
+        #[inspect(name = "patrol", label = "巡逻")]
+        Patrol,
+    }
+    #[derive(Clone, Default, Component, Reflect)]
+    struct Patrol {
+        #[inspect(name = "origin")]
+        home: Point,
+        route: Vec<Point>,
+        flags: [bool; 2],
+        matrix: Vec<[i32; 2]>,
+        #[inspect(read_only)]
+        internal: Point,
+        mode: Mode,
+        model: AssetRef,
+    }
+    let mut registry = Registry::default();
+    registry.register_versioned::<Patrol>(
+        "patrol",
+        &[
+            |f| {
+                if let Some(x) = f.remove("old_x") {
+                    f.insert("home".into(), x);
+                }
+                Ok(())
+            },
+            |f| {
+                if let Some(x) = f.remove("home") {
+                    f.insert("origin.x".into(), x);
+                }
+                Ok(())
+            },
+        ],
+    )?;
+    let legacy = Fields::from([("old_x".into(), "12".into())]);
+    let mut i = registry.inspect_fields("patrol", Some(&legacy), None)?;
+    assert_eq!(i.stored["$version"], "3");
+    assert_eq!(i.stored["origin.x"], "12");
+    assert!(!i.stored.contains_key("internal.x"));
+    assert!(
+        i.iter()
+            .any(|(key, p, _)| key == "internal.x" && p.read_only)
+    );
+    assert_eq!(registry.version("patrol"), Some(3));
+    for edit in [
+        FieldEdit::Set("route.len", "2"),
+        FieldEdit::Set("route[1].x", "95"),
+        FieldEdit::Adjust("route[1].x", 1),
+        FieldEdit::List("route", ListEdit::Move { from: 1, to: 0 }),
+        FieldEdit::List("route", ListEdit::Insert(1)),
+        FieldEdit::List("route", ListEdit::Remove(2)),
+        FieldEdit::Adjust("flags[1]", 1),
+        FieldEdit::Set("matrix.len", "1"),
+        FieldEdit::Set("matrix[0][1]", "21"),
+        FieldEdit::Adjust("mode", -1),
+        FieldEdit::Set("model", "models/tree.glb"),
+    ] {
+        i = registry.inspect_fields("patrol", Some(&i.stored), Some(edit))?;
+    }
+    assert_eq!(i.stored["route[0].x"], "100");
+    assert_eq!(i.stored["route.len"], "2");
+    assert_eq!(i.stored["flags[1]"], "true");
+    assert_eq!(i.stored["mode"], "patrol");
+    let mut w = World::new();
+    let id = w.spawn(());
+    let data = ComponentData::from([("patrol".into(), i.stored.clone())]);
+    registry.apply(&mut w, id, &data)?;
+    assert_eq!(registry.capture(&w, id), data);
+    let live = w.get::<Patrol>(id).unwrap();
+    assert_eq!(live.mode, Mode::Patrol);
+    assert_eq!(live.matrix, [[0, 21]]);
+    assert_eq!(live.model.key(), Some("models/tree.glb"));
+    let revision = w.revision();
+    for (key, bad) in [
+        ("route[02].x", "1"),
+        ("route.[0].x", "1"),
+        ("route[0].x", "101"),
+        ("route[0].y", "NaN"),
+        ("route[2].x", "8"),
+        ("route[0]x", "8"),
+        ("route.len", "999999999"),
+        ("flags[2]", "true"),
+        ("flags.len", "5"),
+        ("internal.x", "1"),
+        ("mode", "broken"),
+        ("mode.value", "idle"),
+        ("model", "../escape.obj"),
+        ("model", "/unchecked"),
+    ] {
+        assert!(
+            registry.write(&mut w, id, "patrol", key, bad).is_err(),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        registry.patch(
+            &mut w,
+            id,
+            "patrol",
+            &[
+                FieldEdit::List("route", ListEdit::Remove(1)),
+                FieldEdit::Set("route[1].x", "5")
+            ]
+        ),
+        Err(EditError::IndexOutOfBounds)
+    );
+    assert_eq!(registry.capture(&w, id), data);
+    assert_eq!(w.revision(), revision);
+    let mut mixed =
+        ComponentData::from([("patrol".into(), legacy), ("plugin".into(), Fields::new())]);
+    assert!(registry.upgrade(&mut mixed)?);
+    assert!(!registry.upgrade(&mut mixed)?);
+    assert!(mixed.contains_key("plugin"));
+    let future = ComponentData::from([(
+        "patrol".into(),
+        Fields::from([("$version".into(), "4".into())]),
+    )]);
+    assert_eq!(
+        registry.apply(&mut w, id, &future),
+        Err(EditError::FutureVersion)
+    );
+    assert_eq!(registry.capture(&w, id), data);
+    assert_eq!(registry.capture_checked(&w, id)?, data);
+    w.get_mut::<Patrol>(id).unwrap().home.x = 300;
+    assert_eq!(
+        registry.capture_checked(&w, id),
+        Err(EditError::InvalidValue)
+    );
+    w.get_mut::<Patrol>(id).unwrap().home.x = 10;
+    w.get_mut::<Patrol>(id)
+        .unwrap()
+        .route
+        .resize_with(MAX_LIST_ITEMS + 1, Default::default);
+    assert_eq!(
+        registry.capture_checked(&w, id),
+        Err(EditError::CollectionLimit)
+    );
+    Ok(())
+}
+
+#[test]
+fn enum_payloads_options_and_dynamic_dependencies() -> Result<(), EditError> {
+    #[derive(Reflect, Clone, Default, Component)]
+    enum Effect {
+        #[default]
+        Idle,
+        #[inspect(name = "trail", label = "路径")]
+        Trail {
+            #[inspect(min=-5,max=5)]
+            amount: i32,
+            targets: Vec<EntityRef>,
+        },
+        Pulse(Option<u32>, bool),
+    }
+    #[derive(Reflect, Component, Default, Clone)]
+    struct Agent {
+        action: Option<Effect>,
+        #[inspect(read_only)]
+        locked: Option<i32>,
+    }
+    let mut r = Registry::default();
+    r.register::<Agent>("Agent")?;
+    r.register::<Effect>("Effect")?;
+    r.require("Agent", "Effect")?;
+    assert_eq!(
+        r.require("Effect", "Agent"),
+        Err(EditError::DependencyCycle)
+    );
+    assert_eq!(r.search("action"), ["Agent"]);
+    let mut w = World::new();
+    let id = w.spawn(());
+    r.attach(&mut w, id, "Agent")?;
+    assert_eq!(
+        r.remove(&mut w, id, "Effect"),
+        Err(EditError::RequiredComponent)
+    );
+    r.patch(
+        &mut w,
+        id,
+        "Agent",
+        &[
+            FieldEdit::Set("action", "true"),
+            FieldEdit::Set("action.value", "trail"),
+            FieldEdit::Set("action.value.trail.amount", "4"),
+            FieldEdit::List("action.value.trail.targets", ListEdit::Insert(0)),
+            FieldEdit::Set("action.value.trail.targets[0]", "21"),
+        ],
+    )?;
+    let saved = r.capture_checked(&w, id)?;
+    assert_eq!(saved["Agent"]["action.value.trail.targets[0]"], "21");
+    assert_eq!(
+        r.write(&mut w, id, "Agent", "locked", "true"),
+        Err(EditError::ReadOnly)
+    );
+    let other = w.spawn(());
+    r.apply(&mut w, other, &saved)?;
+    assert_eq!(r.capture_checked(&w, other)?, saved);
+    r.patch(
+        &mut w,
+        id,
+        "Effect",
+        &[
+            FieldEdit::Set("value", "Pulse"),
+            FieldEdit::Set("Pulse.0", "true"),
+            FieldEdit::Set("Pulse.0.value", "32"),
+        ],
+    )?;
+    r.write(&mut w, id, "Agent", "action.value", "Idle")?;
+    assert!(
+        r.write(&mut w, id, "Agent", "action.value.trail.amount", "2")
+            .is_err()
+    );
+    r.write(&mut w, id, "Agent", "action", "false")?;
+    let data = r.capture_checked(&w, id)?;
+    assert_eq!(
+        data["Agent"],
+        Fields::from([("action".into(), "false".into())])
+    );
+    r.apply(&mut w, other, &data)?;
+    assert!(matches!(
+        w.get::<Effect>(other),
+        Some(Effect::Pulse(Some(32), false))
+    ));
+    assert!(
+        r.inspect_live(&w, other, "Agent")?
+            .iter()
+            .any(|(key, p, _)| key == "locked" && p.read_only)
+    );
+    Ok(())
+}

@@ -6165,7 +6165,10 @@ dependencies = [
  "naga",
  "png",
  "resvg",
+ "serde",
+ "serde_json",
  "svgtypes",
+ "tokio",
  "xrack-core",
  "xrack-runtime",
 ]
@@ -6225,6 +6228,7 @@ version = "0.14.0"
 name = "xrack-ecs"
 version = "0.14.0"
 dependencies = [
+ "tokio",
  "xrack-macros",
 ]
 
@@ -6234,6 +6238,9 @@ version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-rustls",
  "xrack-ecs",
  "xrack-runtime",
 ]

@@ -135,7 +135,7 @@ impl PhysicsCollider3D {
         Self::from_shapes(parts)
     }
 
-    pub(super) fn from_shapes(parts: Vec<PhysicsShape3D>) -> Self {
+    pub fn from_shapes(parts: Vec<PhysicsShape3D>) -> Self {
         if parts.len() <= 1 {
             return Self(parts);
         }

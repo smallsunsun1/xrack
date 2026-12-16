@@ -46,13 +46,29 @@ pub fn load_mesh_file(
     options: MeshImportOptions,
 ) -> Result<MeshFile, String> {
     let file = path.as_ref();
-    load(file, options).map_err(|error| format!("{}: {error}", file.display()))
+    load(file, options, None).map_err(|error| format!("{}: {error}", file.display()))
 }
 
-fn load(path: &Path, options: MeshImportOptions) -> Result<MeshFile, String> {
+/// Load a model using only the canonical files declared by the project.
+pub fn load_declared_mesh(
+    path: &Path,
+    options: MeshImportOptions,
+    declared: &BTreeSet<PathBuf>,
+) -> Result<MeshFile, String> {
+    load(path, options, Some(declared)).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn load(
+    path: &Path,
+    options: MeshImportOptions,
+    declared: Option<&BTreeSet<PathBuf>>,
+) -> Result<MeshFile, String> {
     let source = MeshSource::from_path(path)?;
     let path = path.canonicalize().map_err(|error| error.to_string())?;
-    let (mut asset, inputs) = source.load(&path, None)?;
+    if declared.is_some_and(|files| !files.contains(&path)) {
+        return Err("undeclared mesh".into());
+    }
+    let (mut asset, inputs) = source.load(&path, declared)?;
     if options.lightmap_uv {
         asset = asset.map_material_variants(|mesh| source.generate_lightmap_uv(mesh))?;
     }

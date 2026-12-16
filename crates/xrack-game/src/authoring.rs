@@ -9,12 +9,15 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
+use xrack_ecs::ComponentData;
 
 const KEY: &str = "xrack.scene.v1";
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    components: BTreeMap<u32, ComponentData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<Terrain>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -39,6 +42,10 @@ pub struct Prefab {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Part {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<(String, String, usize)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    components: ComponentData,
     kind: String,
     offset: [i64; 2],
 }
@@ -53,10 +60,47 @@ pub struct Instance {
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
-fn relative(point: &Placement, origin: [u32; 2]) -> Part {
+fn relative(scene: &Scene, point: &Placement, origin: [u32; 2]) -> Part {
     Part {
+        references: Vec::new(),
+        components: scene.components.get(&point.id).cloned().unwrap_or_default(),
         kind: point.kind.clone(),
         offset: std::array::from_fn(|i| i64::from(point.at[i]) - i64::from(origin[i])),
+    }
+}
+impl Part {
+    fn link(&mut self, members: &[u32], registry: &xrack_ecs::Registry) -> io::Result<()> {
+        let mut links = Vec::new();
+        for (name, fields) in &self.components {
+            if registry.version(name).is_none() {
+                continue;
+            }
+            let values = registry
+                .inspect_fields(name, Some(fields), None)
+                .map_err(io::Error::other)?;
+            for (path, p, value) in values.iter() {
+                if p.kind == xrack_ecs::FieldKind::Entity
+                    && fields.contains_key(path)
+                    && let Ok(target) = value.parse::<u32>()
+                    && let Some(slot) = members.iter().position(|&id| id == target)
+                {
+                    links.push((name.clone(), path.into(), slot));
+                }
+            }
+        }
+        self.references = links;
+        Ok(())
+    }
+    fn resolved(&self, members: &[u32]) -> ComponentData {
+        let mut data = self.components.clone();
+        for (component, path, slot) in &self.references {
+            if let Some(id) = members.get(*slot)
+                && let Some(field) = data.get_mut(component).and_then(|d| d.get_mut(path))
+            {
+                *field = id.to_string();
+            }
+        }
+        data
     }
 }
 fn absolute(origin: [u32; 2], delta: [i64; 2]) -> io::Result<[u32; 2]> {
@@ -87,7 +131,53 @@ impl Prefab {
         self.parts.is_empty()
     }
 }
+fn check_data(data: &ComponentData) -> io::Result<()> {
+    if data.len() > 64
+        || data.iter().any(|(name, fields)| {
+            name.trim().is_empty()
+                || name.len() > 128
+                || fields.len() > 512
+                || fields
+                    .iter()
+                    .any(|(k, v)| k.trim().is_empty() || k.len() > 128 || v.len() > 8192)
+        })
+    {
+        return Err(invalid("invalid scene component data"));
+    }
+    Ok(())
+}
 impl Scene {
+    /// The inherited record for a placement, including per-field defaults.
+    pub fn inherited_components(&self, id: u32) -> Option<&ComponentData> {
+        let group = self.parent(id)?;
+        let slot = group.members.iter().position(|&member| member == id)?;
+        self.prefabs
+            .get(group.prefab)?
+            .parts
+            .get(slot)
+            .map(|p| &p.components)
+    }
+    pub fn resolved_defaults(&self, id: u32) -> Option<ComponentData> {
+        let group = self.parent(id)?;
+        let slot = group.members.iter().position(|&m| m == id)?;
+        Some(
+            self.prefabs
+                .get(group.prefab)?
+                .parts
+                .get(slot)?
+                .resolved(&group.members),
+        )
+    }
+    pub fn components(&self, id: u32) -> Option<&ComponentData> {
+        self.components.get(&id)
+    }
+    fn assign(&mut self, id: u32, data: ComponentData) {
+        if data.is_empty() {
+            self.components.remove(&id);
+        } else {
+            self.components.insert(id, data);
+        }
+    }
     pub fn prefabs(&self) -> &[Prefab] {
         &self.prefabs
     }
@@ -109,7 +199,12 @@ impl Scene {
         self.prefabs
             .get(group.prefab)
             .and_then(|prefab| prefab.parts.get(index))
-            .is_some_and(|part| relative(point, group.origin) != *part)
+            .is_some_and(|part| {
+                let local = relative(self, point, group.origin);
+                local.offset != part.offset
+                    || local.kind != part.kind
+                    || local.components != part.resolved(&group.members)
+            })
     }
     pub fn detach(&mut self, id: u32) -> bool {
         let old = self.instances.len();
@@ -157,7 +252,10 @@ impl Scene {
                 || prefab.name.trim().is_empty()
                 || prefab.name.len() > 128
                 || prefab.parts.iter().any(|p| {
-                    p.kind.trim().is_empty()
+                    p.references.iter().any(|(name, key, slot)| {
+                        *slot >= prefab.len()
+                            || !p.components.get(name).is_some_and(|f| f.contains_key(key))
+                    }) || p.kind.trim().is_empty()
                         || p.kind.len() > 96
                         || (0..2).any(|i| p.offset[i].unsigned_abs() >= u64::from(extent[i]))
                 })
@@ -166,6 +264,15 @@ impl Scene {
             }
         }
         let mut free: BTreeSet<_> = map.objects.iter().map(|p| p.id).collect();
+        for (id, data) in &self.components {
+            if !free.contains(id) {
+                return Err(invalid("component references a missing point"));
+            }
+            check_data(data)?;
+        }
+        for part in self.prefabs.iter().flat_map(|p| &p.parts) {
+            check_data(&part.components)?;
+        }
         self.validate_links(&free)?;
         for group in &self.instances {
             if self
@@ -208,6 +315,7 @@ impl Scene {
             properties.retain(|p| p["name"] != KEY);
         }
         if self.terrain.is_none()
+            && self.components.is_empty()
             && self.prefabs.is_empty()
             && self.parents.is_empty()
             && self.abilities.is_empty()
@@ -229,8 +337,147 @@ impl Scene {
 }
 
 impl WorldMap {
+    /// Upgrade both authored objects and reusable templates in a private
+    /// draft. Nothing is published if a later record fails validation.
+    pub fn upgrade_components(&mut self, registry: &xrack_ecs::Registry) -> io::Result<usize> {
+        let mut draft = self.clone();
+        let mut changed = 0;
+        for (&id, data) in &mut draft.scene.components {
+            if registry
+                .upgrade(data)
+                .map_err(|e| invalid(&format!("object #{id}: {e}")))?
+            {
+                changed += 1;
+            }
+        }
+        for prefab in &mut draft.scene.prefabs {
+            for (i, part) in prefab.parts.iter_mut().enumerate() {
+                if registry
+                    .upgrade(&mut part.components)
+                    .map_err(|e| invalid(&format!("prefab {} part {i}: {e}", prefab.name)))?
+                {
+                    changed += 1;
+                }
+            }
+        }
+        draft.validate()?;
+        if changed != 0 {
+            *self = draft;
+        }
+        Ok(changed)
+    }
+    /// Check references in inactive templates as well as placed objects.
+    pub fn validate_assets(
+        &self,
+        registry: &xrack_ecs::Registry,
+        exists: impl Fn(&str) -> bool,
+    ) -> io::Result<()> {
+        let check = |data: &ComponentData, owner: &str| -> io::Result<()> {
+            for (component, fields) in data {
+                if registry.version(component).is_none() {
+                    continue;
+                }
+                let inspected = registry
+                    .inspect_fields(component, Some(fields), None)
+                    .map_err(io::Error::other)?;
+                for (path, p, key) in inspected.iter() {
+                    if p.kind == xrack_ecs::FieldKind::Asset && !key.is_empty() && !exists(key) {
+                        return Err(invalid(&format!(
+                            "{owner} · {component}.{path} · missing asset {key}"
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        };
+        for (&id, data) in &self.scene.components {
+            check(data, &format!("#{id}"))?;
+        }
+        for prefab in &self.scene.prefabs {
+            for part in &prefab.parts {
+                check(&part.components, &prefab.name)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn set_components(&mut self, id: u32, data: ComponentData) -> io::Result<()> {
+        if !self.objects.iter().any(|o| o.id == id) {
+            return Err(invalid("object not found"));
+        }
+        check_data(&data)?;
+        self.scene.assign(id, data);
+        Ok(())
+    }
+    pub fn validate_references(&self, registry: &xrack_ecs::Registry) -> io::Result<()> {
+        let ids: BTreeSet<_> = self.objects.iter().map(|o| o.id).collect();
+        for (&id, components) in &self.scene.components {
+            for (name, fields) in components {
+                let inspected = registry
+                    .inspect_fields(name, Some(fields), None)
+                    .map_err(io::Error::other)?;
+                for (path, property, value) in inspected.iter() {
+                    if property.kind == xrack_ecs::FieldKind::Entity
+                        && value != "0"
+                        && !value
+                            .parse::<u32>()
+                            .is_ok_and(|target| ids.contains(&target))
+                    {
+                        return Err(invalid(&format!(
+                            "#{id} · {name}.{path} · missing object #{value}"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Decode into a fresh world, so a failed component decoder never
+    /// replaces the live scene or mutates the editor's current document.
+    pub fn instantiate_world(
+        &self,
+        registry: &xrack_ecs::Registry,
+    ) -> io::Result<(xrack_ecs::World, crate::map::ObjectLayer)> {
+        self.validate_references(registry)?;
+        let mut w = xrack_ecs::World::new();
+        let mut layer = crate::map::ObjectLayer::default();
+        layer.sync(&mut w, self)?;
+        for (&id, data) in &self.scene.components {
+            let entity = layer
+                .entity(id)
+                .ok_or_else(|| invalid("unknown placement"))?;
+            registry
+                .apply(&mut w, entity, data)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        Ok((w, layer))
+    }
+
     /// Capture a reusable definition and link the original selection.
     pub fn capture_prefab(&mut self, name: String, ids: &[u32]) -> io::Result<usize> {
+        // A box selection follows object order. A user can parent an
+        // existing object to a newer one, so emit ancestors first while
+        // preserving already valid selection order and rejecting duplicates.
+        if ids.is_empty() || ids.len() > 256 {
+            return Err(invalid("invalid prefab selection size"));
+        }
+        let mut pending: BTreeSet<_> = ids.iter().copied().collect();
+        if pending.len() != ids.len() {
+            return Err(invalid("duplicate prefab member"));
+        }
+        let mut ordered = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let mut chain = vec![];
+            let mut at = id;
+            while pending.remove(&at) {
+                chain.push(at);
+                let Some(parent) = self.scene.parent_id(at) else {
+                    break;
+                };
+                at = parent;
+            }
+            ordered.extend(chain.into_iter().rev());
+        }
+        let ids = ordered.as_slice();
         let mut draft = self.clone();
         let by_id: BTreeMap<_, _> = draft.objects.iter().map(|o| (o.id, o)).collect();
         let points = ids
@@ -242,13 +489,13 @@ impl WorldMap {
                     .ok_or_else(|| invalid("missing object"))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        if points.is_empty() {
-            return Err(invalid("empty selection"));
-        }
         let origin = std::array::from_fn(|i| {
             (points.iter().map(|p| u64::from(p.at[i])).sum::<u64>() / points.len() as u64) as u32
         });
-        let parts = points.into_iter().map(|p| relative(p, origin)).collect();
+        let parts = points
+            .into_iter()
+            .map(|p| relative(&self.scene, p, origin))
+            .collect();
         let prefab = draft.scene.prefabs.len();
         let links = ids
             .iter()
@@ -268,6 +515,26 @@ impl WorldMap {
         *self = draft;
         Ok(prefab)
     }
+    pub fn capture_registered(
+        &mut self,
+        name: String,
+        ids: &[u32],
+        registry: &xrack_ecs::Registry,
+    ) -> io::Result<usize> {
+        let mut draft = self.clone();
+        let index = draft.capture_prefab(name, ids)?;
+        let members = &draft
+            .scene
+            .instances
+            .last()
+            .ok_or_else(|| invalid("missing instance"))?
+            .members;
+        for part in &mut draft.scene.prefabs[index].parts {
+            part.link(members, registry)?;
+        }
+        *self = draft;
+        Ok(index)
+    }
     pub fn instantiate(&mut self, prefab: usize, origin: [u32; 2]) -> io::Result<Vec<u32>> {
         let template = self
             .scene
@@ -277,7 +544,11 @@ impl WorldMap {
         let mut draft = self.clone();
         let mut members = Vec::new();
         for part in &template.parts {
-            members.push(draft.place(&part.kind, absolute(origin, part.offset)?)?);
+            let member = draft.place(&part.kind, absolute(origin, part.offset)?)?;
+            members.push(member);
+        }
+        for (part, &member) in template.parts.iter().zip(&members) {
+            draft.scene.assign(member, part.resolved(&members));
         }
         for &(child, parent) in &template.links {
             let (Some(&c), Some(&p)) = (members.get(child), members.get(parent)) else {
@@ -330,6 +601,7 @@ impl WorldMap {
                 .ok_or_else(|| invalid("missing member"))?;
             point.at = absolute(group.origin, part.offset)?;
             point.kind.clone_from(&part.kind);
+            draft.scene.assign(member, part.resolved(&group.members));
         }
         draft.validate()?;
         *self = draft;
@@ -338,6 +610,12 @@ impl WorldMap {
     /// Promote the selected instance to shared defaults. Only inherited
     /// fields in the other instances follow their corresponding defaults.
     pub fn apply_prefab(&mut self, id: u32) -> io::Result<()> {
+        self.promote(id, None)
+    }
+    pub fn apply_registered(&mut self, id: u32, registry: &xrack_ecs::Registry) -> io::Result<()> {
+        self.promote(id, Some(registry))
+    }
+    fn promote(&mut self, id: u32, registry: Option<&xrack_ecs::Registry>) -> io::Result<()> {
         self.validate()?;
         let group = self
             .scene
@@ -347,23 +625,51 @@ impl WorldMap {
         let index = group.prefab;
         let old = &self.scene.prefabs[index].parts;
         let points: BTreeMap<_, _> = self.objects.iter().map(|p| (p.id, p)).collect();
-        let new = group
+        let mut new = group
             .members
             .iter()
             .map(|key| {
                 points
                     .get(key)
-                    .map(|p| relative(p, group.origin))
+                    .map(|p| relative(&self.scene, p, group.origin))
                     .ok_or_else(|| invalid("missing prefab member"))
             })
             .collect::<io::Result<Vec<_>>>()?;
+        if let Some(registry) = registry {
+            for part in &mut new {
+                part.link(&group.members, registry)?;
+            }
+        } else if old.iter().any(|part| !part.references.is_empty()) {
+            return Err(invalid("use apply_registered for linked entity references"));
+        }
         let mut targets: BTreeMap<_, _> = draft.objects.iter_mut().map(|p| (p.id, p)).collect();
         for instance in self.scene.instances.iter().filter(|g| g.prefab == index) {
             for (i, member) in instance.members.iter().enumerate() {
                 let point = targets
                     .get_mut(member)
                     .ok_or_else(|| invalid("missing member"))?;
-                let local = relative(point, instance.origin);
+                let local = relative(&self.scene, point, instance.origin);
+                // Promote inherited fields only. Removing a component from
+                // one copy is itself an override.
+                let mut values = local.components;
+                let previous = old[i].resolved(&instance.members);
+                let promoted = new[i].resolved(&instance.members);
+                for (name, defaults) in &previous {
+                    let Some(fields) = values.get_mut(name) else {
+                        continue;
+                    };
+                    if let Some(next) = promoted.get(name) {
+                        merge_fields(fields, defaults, next);
+                    } else if fields == defaults {
+                        values.remove(name);
+                    }
+                }
+                for (name, fields) in &promoted {
+                    if !previous.contains_key(name) {
+                        values.entry(name.clone()).or_insert_with(|| fields.clone());
+                    }
+                }
+                draft.scene.assign(*member, values);
                 if local.offset == old[i].offset {
                     point.at = absolute(instance.origin, new[i].offset)?;
                 }
@@ -379,6 +685,80 @@ impl WorldMap {
     }
 }
 
+/// Scalar overrides are independent. A list whose structure changes is
+/// inherited as a single unit if there are no local edits to that list.
+fn merge_fields(
+    fields: &mut xrack_ecs::Fields,
+    defaults: &xrack_ecs::Fields,
+    next: &xrack_ecs::Fields,
+) {
+    let mut protected = Vec::new();
+    for key in defaults.keys().chain(next.keys()) {
+        let Some(base) = key.strip_suffix(".len") else {
+            continue;
+        };
+        if defaults.get(key) == next.get(key) && defaults.get(key) == fields.get(key) {
+            continue;
+        }
+        let prefix = format!("{base}[");
+        let inside = |name: &str| name == key || name.starts_with(&prefix);
+        let overridden = fields
+            .iter()
+            .any(|(k, v)| inside(k) && defaults.get(k) != Some(v))
+            || defaults
+                .iter()
+                .any(|(k, v)| inside(k) && fields.get(k) != Some(v));
+        if overridden {
+            protected.push((key, prefix));
+        }
+    }
+    // Enum and optional selectors own all descendants. A local selector
+    // change or a modified outgoing payload keeps that branch together.
+    for key in defaults.keys().chain(next.keys()) {
+        if defaults.get(key) == next.get(key) && defaults.get(key) == fields.get(key) {
+            continue;
+        }
+        let prefix = format!("{key}.");
+        if !defaults
+            .keys()
+            .chain(next.keys())
+            .chain(fields.keys())
+            .any(|k| k.starts_with(&prefix))
+        {
+            continue;
+        }
+        let inside = |name: &str| name == key || name.starts_with(&prefix);
+        if fields
+            .iter()
+            .any(|(k, v)| inside(k) && defaults.get(k) != Some(v))
+            || defaults
+                .iter()
+                .any(|(k, v)| inside(k) && fields.get(k) != Some(v))
+        {
+            protected.push((key, prefix));
+        }
+    }
+    let locked = |k: &String| {
+        protected
+            .iter()
+            .any(|(len, prefix)| *len == k || k.starts_with(prefix))
+    };
+    for (key, prior) in defaults {
+        if !locked(key) && fields.get(key) == Some(prior) {
+            if let Some(value) = next.get(key) {
+                fields.insert(key.clone(), value.clone());
+            } else {
+                fields.remove(key);
+            }
+        }
+    }
+    for (key, value) in next {
+        if !locked(key) && !defaults.contains_key(key) {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
 // Parent edges are independent of prefab membership. Points use world
 // coordinates in Tiled, so reparenting always preserves their world pose.
 impl Scene {
@@ -386,6 +766,7 @@ impl Scene {
         self.parents.get(&id).copied()
     }
     pub(crate) fn unlink(&mut self, id: u32) {
+        self.components.remove(&id);
         self.parents.remove(&id);
         self.parents.retain(|_, parent| *parent != id);
     }

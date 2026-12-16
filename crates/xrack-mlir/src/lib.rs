@@ -21,8 +21,8 @@ mod ffi {
     include!(concat!(env!("XRACK_MLIR_BINDINGS"), "/c_bindings.rs"));
 }
 pub use module::{
-    BlockRef, Module, OperationRef, PreparedModule, RegionRef, ValueRef, parse_float_literal,
-    process,
+    BlockRef, Module, OperationRef, PreparedModule, RegionRef, ValueRef, builder,
+    parse_float_literal, process,
 };
 
 mod visual;

@@ -7,6 +7,9 @@ use super::viewport_commands::{PassCommands, ViewportCommands};
 
 use crate::scene3d::RenderSampleTarget;
 
+#[cfg(xrg_experiment)]
+pub(crate) mod profile;
+
 const MAX_PASSES: usize = 512;
 const QUERY_COUNT: u32 = 2 * MAX_PASSES as u32;
 
@@ -39,6 +42,8 @@ struct Pending {
 }
 
 struct Passes {
+    #[cfg(xrg_experiment)]
+    spans: Vec<profile::Span>,
     queries: wgpu::QuerySet,
     viewports: Vec<Viewport>,
     entries: Vec<(usize, String)>,
@@ -149,6 +154,8 @@ impl ViewportGpuTimer {
                 slot: index,
                 frame,
                 passes: Rc::new(RefCell::new(Passes {
+                    #[cfg(xrg_experiment)]
+                    spans: Vec::new(),
                     queries: slot.queries.clone(),
                     viewports: Vec::new(),
                     entries: Vec::new(),
@@ -281,6 +288,10 @@ impl ViewportGpuTimer {
 }
 
 fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (ViewportGpuFrame, bool) {
+    #[cfg(xrg_experiment)]
+    for span in passes.spans {
+        span.resolve(bytes, period);
+    }
     let mut totals: Vec<BTreeMap<String, (u32, u64)>> = (0..passes.viewports.len())
         .map(|_| BTreeMap::new())
         .collect();
@@ -614,6 +625,12 @@ impl RecordedComputePass<'_> {
         self.pass.set_pipeline(pipeline);
     }
 
+    pub fn dispatch_workgroups_indirect(&mut self, buffer: &wgpu::Buffer, offset: u64) {
+        if let Some(counts) = &mut self.counts {
+            counts.dispatch();
+        }
+        self.pass.dispatch_workgroups_indirect(buffer, offset);
+    }
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
         if let Some(counts) = &mut self.counts {
             counts.dispatch();
@@ -631,6 +648,14 @@ pub(crate) fn render_pass<'a>(
         descriptor.label,
         descriptor.timestamp_writes.is_none(),
     );
+    #[cfg(xrg_experiment)]
+    let query = query.or_else(|| {
+        if descriptor.timestamp_writes.is_none() {
+            profile::next()
+        } else {
+            None
+        }
+    });
     let pass = if let Some((queries, begin)) = query {
         let mut descriptor = descriptor.clone();
         descriptor.timestamp_writes = Some(wgpu::RenderPassTimestampWrites {
@@ -658,6 +683,14 @@ pub(crate) fn compute_pass<'a>(
         descriptor.label,
         descriptor.timestamp_writes.is_none(),
     );
+    #[cfg(xrg_experiment)]
+    let query = query.or_else(|| {
+        if descriptor.timestamp_writes.is_none() {
+            profile::next()
+        } else {
+            None
+        }
+    });
     let pass = if let Some((queries, begin)) = query {
         let mut descriptor = descriptor.clone();
         descriptor.timestamp_writes = Some(wgpu::ComputePassTimestampWrites {

@@ -112,12 +112,32 @@ xr_ui_library(
 )
 
 rust_test(
+    name = "engine_test",
+    srcs = ["engine_test.rs"],
+    compile_data = ["custom_render.xr", "city/viewport.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":city_load",
+        ":city_ui",
+        ":custom_render_ui",
+        "//crates/xrack:xrack_with_game",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
     name = "custom_render_test",
     srcs = [
         "custom_render_test.rs",
         "gpu_readback.rs",
     ],
+    env = {"XRACK_SKIN": "$(rootpath //examples/puzzle3d:models/skinned-panel.glb)"},
     data = [
+        "//examples/puzzle3d:models/skinned-panel.glb",
         "//examples/puzzle3d:effects/native_capture_replay.wgsl",
         "capture_effect_combine.wgsl",
         "capture_effect_swizzle.wgsl",
@@ -145,6 +165,7 @@ rust_test(
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-scene-import:xrack_scene_import",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],
@@ -1862,3 +1883,71 @@ rust_test(
 )
 
 xrack_test_suites()
+
+rust_binary(
+    name = "world_gpu_bench",
+    srcs = ["world_gpu_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":custom_render_ui",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-scene-import:xrack_scene_import",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_binary(
+    name = "xrg_world_gpu_bench",
+    crate_root = "world_gpu_bench.rs",
+    srcs = ["world_gpu_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":custom_render_ui",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrg_renderer",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-scene-import:xrack_scene_import",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "city_ui",
+    src = "city/viewport.xr",
+)
+
+rust_library(
+    name = "city_load",
+    srcs = glob(["city/*.rs"]),
+    crate_root = "city/lib.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+    ],
+)
+
+rust_binary(
+    name = "city_gpu_bench",
+    srcs = ["city_gpu_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":city_load",
+        ":city_ui",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

@@ -8,6 +8,7 @@ use crate::{
     ImageSource, ImageStore, geometry::Position, paint::GlyphTexture,
 };
 
+pub mod graph;
 mod wgpu;
 pub use wgpu::{SubmissionSlicing, WGPURenderOutput, WGPURenderer};
 

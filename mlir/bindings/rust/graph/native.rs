@@ -1,0 +1,199 @@
+use super::*;
+use crate::xrg_ffi::{xrackXrgCompile, xrackXrgCreate, xrackXrgDestroy};
+use std::{
+    ffi::{CStr, c_void},
+    ptr::NonNull,
+};
+use xrack_mlir::builder::Session;
+
+struct Compiler {
+    context: Session,
+    passes: NonNull<c_void>,
+}
+impl Compiler {
+    fn new() -> Result<Self, String> {
+        let context = Session::new();
+        // SAFETY: the PassManagers borrow this thread's MLIR context, and
+        // register both dialects before any generated operation is created.
+        let passes = NonNull::new(unsafe { xrackXrgCreate(context.as_raw()) })
+            .ok_or("cannot initialize XRG pass managers")?;
+        Ok(Self { context, passes })
+    }
+}
+
+impl Drop for Compiler {
+    fn drop(&mut self) {
+        // SAFETY: one owned pipeline, destroyed before its context.
+        unsafe { xrackXrgDestroy(self.passes.as_ptr()) }
+    }
+}
+
+thread_local! {
+    static COMPILER:Result<Compiler,String>=Compiler::new();
+}
+
+pub(super) fn with_session<R>(f: impl FnOnce(&Session) -> Result<R, String>) -> Result<R, String> {
+    COMPILER.with(|c| f(&c.as_ref().map_err(Clone::clone)?.context))
+}
+
+pub(super) fn compile(
+    g: &RenderGraph,
+    dump: bool,
+    t: &mut Timing,
+) -> Result<ExecutionPlan, String> {
+    let start = Instant::now();
+    COMPILER.with(|c| {
+        let c = c.as_ref().map_err(Clone::clone)?;
+        t.setup_ns = start.elapsed().as_nanos() as u64;
+        compile_in(c, g, dump, t)
+    })
+}
+
+fn compile_in(
+    c: &Compiler,
+    g: &RenderGraph,
+    dump: bool,
+    t: &mut Timing,
+) -> Result<ExecutionPlan, String> {
+    let start = Instant::now();
+    let mut module = c.context.build(|block| {
+        let ops = crate::xrg_ops::Builder(block);
+        let mut tokens = Vec::with_capacity(g.nodes.len());
+        let mut deps = Vec::new();
+        for (index, node) in g.nodes.iter().enumerate() {
+            let (kind, parameter) = match node.op {
+                Op::Task | Op::Raster => (0, 0),
+                Op::Filter => (5, 0),
+                Op::Grid(n) => (1, u32::from(n)),
+                Op::Inject => (2, 0),
+                Op::Bounce(i) => (3, i),
+                Op::Accumulate => (4, 0),
+            };
+            deps.clear();
+            deps.extend(node.inputs.iter().map(|id| tokens[id.index()]));
+            let id = u32::try_from(index).map_err(|_| "too many render tasks")?;
+            tokens.push(ops.task(
+                &deps,
+                id,
+                u32::from(node.op == Op::Raster),
+                kind,
+                parameter,
+                &node.label,
+            )?);
+        }
+        deps.clear();
+        deps.extend(g.outputs.iter().map(|id| tokens[id.index()]));
+        ops.outputs(&deps)
+    })?;
+    let capacity = g
+        .nodes
+        .len()
+        .checked_mul(2)
+        .ok_or("graph capacity overflow")?;
+    let mut order = vec![0u32; capacity];
+    let mut code = vec![0u8; capacity];
+    let mut slots = vec![0u8; capacity];
+    let mut filters = g
+        .nodes
+        .iter()
+        .any(|n| n.op == Op::Filter)
+        .then(|| vec![0u8; capacity]);
+    t.build_ops_ns = start.elapsed().as_nanos() as u64;
+    // SAFETY: the pipeline and module share a context, no Rust SSA values
+    // outlive the build closure, and each writable buffer has capacity elements.
+    let raw = unsafe {
+        xrackXrgCompile(
+            c.passes.as_ptr(),
+            module.as_raw_mut(),
+            order.as_mut_ptr(),
+            code.as_mut_ptr(),
+            slots.as_mut_ptr(),
+            filters
+                .as_mut()
+                .map_or(std::ptr::null_mut(), Vec::as_mut_ptr),
+            capacity,
+            i32::from(dump),
+        )
+    };
+    let start = Instant::now();
+    t.verify_ns = raw.verify_ns;
+    t.optimize_ns = raw.optimize_ns;
+    t.export_ns = raw.export_ns;
+    // SAFETY: Strings are NUL-terminated and borrowed from this thread until
+    // the next call. Copy before any other native invocation.
+    unsafe {
+        if !raw.error.is_null() {
+            return Err(CStr::from_ptr(raw.error).to_string_lossy().into_owned());
+        }
+        if !raw.dump.is_null() {
+            t.dump = CStr::from_ptr(raw.dump).to_string_lossy().into_owned();
+        }
+    }
+    if raw.tasks > g.nodes.len() || raw.bytes > capacity || raw.slots > capacity {
+        return Err("invalid native lengths".into());
+    }
+    let mut ids = Vec::with_capacity(raw.tasks);
+    let mut seen = vec![false; g.nodes.len()];
+    let mut raster = false;
+    for id in order[..raw.tasks].iter().copied().map(Id) {
+        let node = g
+            .nodes
+            .get(id.index())
+            .ok_or("unknown task ID returned by MLIR")?;
+        if seen[id.index()]
+            || node.inputs.iter().any(|i| !seen[i.index()])
+            || (raster && node.op != Op::Raster)
+        {
+            return Err(format!("invalid schedule at {}", node.label));
+        }
+        seen[id.index()] = true;
+        raster = node.op == Op::Raster;
+        ids.push(id);
+    }
+    if g.outputs.iter().any(|i| !seen[i.index()]) {
+        return Err("MLIR dropped an output".into());
+    }
+    let mut layout = Vec::new();
+    let mut commands = Vec::new();
+    if let Some(shape) = g.region(&ids)? {
+        commands = shape.decode(&code[..raw.bytes])?;
+        let width = shape.bounces as usize - 1;
+        if raw.slots != width * shape.mask.count_ones() as usize {
+            return Err("incomplete live scratch allocation".into());
+        }
+        layout.extend(slots[..width].iter().copied().map(usize::from));
+        if width > 0
+            && (slots[..raw.slots]
+                .chunks_exact(width)
+                .any(|v| v != &slots[..width])
+                || layout.iter().any(|&i| i >= width.min(2))
+                || layout.windows(2).any(|p| p[0] == p[1]))
+        {
+            return Err("incompatible scratch lifetimes".into());
+        }
+    } else if raw.bytes != 0 || raw.slots != 0 {
+        return Err("unexpected native light region".into());
+    }
+    let mut runs = Vec::new();
+    if let Some(bytes) = filters {
+        for (start, &value) in bytes[..raw.tasks].iter().enumerate() {
+            if value != 0 {
+                runs.push(FilterRun {
+                    start,
+                    depth: (value & !8) as usize,
+                    keep_first: value & 8 != 0,
+                });
+            }
+        }
+        if runs != g.filter_runs(&ids) {
+            return Err("incompatible XRG filter schedule".into());
+        }
+    }
+    t.decode_ns = start.elapsed().as_nanos() as u64;
+    Ok(ExecutionPlan {
+        order: ids,
+        filters: runs,
+        commands,
+        slots: layout,
+    })
+}

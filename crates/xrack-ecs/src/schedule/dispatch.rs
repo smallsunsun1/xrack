@@ -1,0 +1,159 @@
+use super::*;
+use crate::{executor, query::Partition};
+
+enum Work {
+    Reader(Arc<Reader>, Arc<World>),
+    Query(Arc<Visit>, Partition),
+}
+struct Job {
+    work: Work,
+    commands: Commands,
+    sample: Option<SystemTiming>,
+}
+impl Job {
+    fn run(&mut self) {
+        let start = self.sample.as_ref().map(|_| Instant::now());
+        let rows = match &mut self.work {
+            Work::Reader(read, world) => {
+                read(world, &mut self.commands);
+                None
+            }
+            Work::Query(visit, part) => Some(visit(part.borrow(), &mut self.commands)),
+        };
+        if let (Some(sample), Some(start)) = (&mut self.sample, start) {
+            sample.elapsed = start.elapsed();
+            sample.rows = rows;
+            sample.commands = self.commands.0.len();
+        }
+    }
+}
+
+impl Schedule {
+    pub(super) fn execute(
+        &mut self,
+        world: &mut World,
+        stage: Option<Stage>,
+    ) -> Result<(), ScheduleError> {
+        self.validate()?;
+        self.enabled.fill(None);
+        if self.profiling {
+            self.timings.retain(|t| stage.is_some_and(|s| s != t.stage));
+        }
+        for (wave_id, wave) in self.plan.iter().flatten().enumerate() {
+            if stage.is_some_and(|s| s != wave.stage) {
+                continue;
+            }
+            let mut commands = Commands::default();
+            for (batch_id, batch) in wave.batches.iter().enumerate() {
+                let indices = &wave.order[batch.range.clone()];
+                let sample = |i: usize, name| {
+                    self.profiling.then(|| SystemTiming {
+                        name,
+                        stage: wave.stage,
+                        set: self.set_index[i].map(|k| self.sets[k].name),
+                        wave: wave_id,
+                        batch: batch_id,
+                        skipped: false,
+                        rows: None,
+                        commands: 0,
+                        elapsed: Duration::ZERO,
+                    })
+                };
+                if indices.len() > 1
+                    && let Some(handle) = executor::runtime(self.runtime.as_ref())
+                {
+                    let _entered = handle.enter();
+                    let make = |i: usize, work| Job {
+                        work,
+                        commands: Commands::default(),
+                        sample: sample(i, self.nodes[i].name),
+                    };
+                    let mut owner = None;
+                    let jobs = if let Some(split) = &batch.split {
+                        indices
+                            .iter()
+                            .zip(split.take(world))
+                            .map(|(&i, part)| {
+                                let Operation::Query { visit, .. } = &self.nodes[i].run.operation
+                                else {
+                                    unreachable!()
+                                };
+                                make(i, Work::Query(visit.clone(), part))
+                            })
+                            .collect()
+                    } else {
+                        let shared = Arc::new(std::mem::take(world));
+                        let jobs = indices
+                            .iter()
+                            .map(|&i| {
+                                let Operation::Read(read) = &self.nodes[i].run.operation else {
+                                    unreachable!()
+                                };
+                                make(i, Work::Reader(read.clone(), shared.clone()))
+                            })
+                            .collect();
+                        owner = Some(shared);
+                        jobs
+                    };
+                    let (jobs, failure) = executor::execute(&handle, jobs, Job::run);
+                    let mut parts = Vec::new();
+                    for Job {
+                        work,
+                        commands: mut buffer,
+                        sample,
+                    } in jobs
+                    {
+                        if let Work::Query(_, part) = work {
+                            parts.push(part);
+                        }
+                        if let Some(s) = sample {
+                            self.timings.push(s);
+                        }
+                        commands.0.append(&mut buffer.0);
+                    }
+                    if let Some(split) = &batch.split {
+                        split.restore(world, &mut parts);
+                    }
+                    if let Some(shared) = owner {
+                        *world = Arc::try_unwrap(shared)
+                            .unwrap_or_else(|_| unreachable!("all reader jobs joined"));
+                    }
+                    if let Some(failure) = failure {
+                        std::panic::resume_unwind(failure);
+                    }
+                    continue;
+                }
+                for &i in indices {
+                    let node = &mut self.nodes[i];
+                    let mut timing = sample(i, node.name);
+                    let start = timing.as_ref().map(|_| Instant::now());
+                    let before = commands.0.len();
+                    let enabled = self.set_index[i].is_none_or(|k| {
+                        *self.enabled[k].get_or_insert_with(|| {
+                            self.sets[k]
+                                .condition
+                                .as_ref()
+                                .is_none_or(|guard| guard(world))
+                        })
+                    });
+                    let outcome = if enabled {
+                        node.run.run(world, &mut commands)
+                    } else {
+                        Outcome::Skipped
+                    };
+                    if let (Some(mut t), Some(start)) = (timing.take(), start) {
+                        t.elapsed = start.elapsed();
+                        t.commands = commands.0.len().saturating_sub(before);
+                        match outcome {
+                            Outcome::Skipped => t.skipped = true,
+                            Outcome::Ran(rows) => t.rows = rows,
+                        }
+                        self.timings.push(t);
+                    }
+                }
+            }
+            commands.apply(world);
+        }
+        Ok(())
+    }
+}

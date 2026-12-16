@@ -29,3 +29,13 @@ mod terrain;
 pub use pool::{AssetPool, AssetUsage, Preload};
 #[cfg(feature = "render")]
 pub use terrain::{TerrainCell, TerrainStream};
+#[cfg(feature = "render")]
+mod database;
+#[cfg(feature = "render")]
+pub use database::{AssetDatabase, AssetHandle, AssetServer, AssetSource};
+
+#[cfg(feature = "render")]
+pub mod cook;
+
+#[cfg(feature = "render")]
+pub mod pages;

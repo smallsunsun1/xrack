@@ -606,6 +606,26 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     ui.click("atelier-tree");
     assert_eq!(ui.component().get_draft_tool(), 1);
     capture("workshop")?;
+    let before = ui.component().get_world_time();
+    let dirty = ui.component().get_can_undo();
+    ui.click("atelier-systems");
+    assert!(ui.component().get_system_open());
+    let rows = ui.component().get_system_lines();
+    assert_eq!(rows.len(), 6);
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "expire_units" && r.needs == "lifetimes")
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "orders" && r.needs == "effects")
+    );
+    ui.click("system-refresh");
+    capture("ecs-profile")?;
+    ui.click("system-close");
+    assert!(!ui.component().get_system_open());
+    assert_eq!(ui.component().get_world_time(), before);
+    assert_eq!(ui.component().get_can_undo(), dirty);
     ui.click("atelier-route");
     use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep};
     for (phase, at) in [

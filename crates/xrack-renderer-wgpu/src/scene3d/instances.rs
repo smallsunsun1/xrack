@@ -60,6 +60,7 @@ impl Upload {
 
 #[derive(Default)]
 struct VertexTransfers {
+    compute: bool,
     protected: HashSet<wgpu::Buffer>,
     bytes: u64,
     patches: u64,
@@ -148,7 +149,13 @@ impl VertexTransfers {
             return (previous.clone(), Upload::Rewritten);
         }
         self.allocations = self.allocations.saturating_add(1);
-        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        let mut usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        if self.compute
+            && T::STRIDE == INSTANCE_STRIDE
+            && super::instance_compact::eligible(device, bytes.len() as u64)
+        {
+            usage |= wgpu::BufferUsages::STORAGE;
+        }
         let output = if stage_uploads && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
         {
             let target = device.create_buffer(&wgpu::BufferDescriptor {
@@ -218,6 +225,8 @@ pub(super) struct InstanceBuffers {
     visibility: VecDeque<VisibilityQuery>,
     color_plans: VecDeque<Arc<ColorPlan>>,
     transfers: VertexTransfers,
+    compactor: super::instance_compact::Compactor,
+    frustum: super::instance_compact::Frustum,
     pub color_uploads: u64,
     pub empty: wgpu::Buffer,
     pub zero_data: wgpu::Buffer,
@@ -225,12 +234,17 @@ pub(super) struct InstanceBuffers {
 }
 
 impl InstanceBuffers {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         Self {
             sets: VecDeque::new(),
             visibility: VecDeque::new(),
             color_plans: VecDeque::new(),
-            transfers: VertexTransfers::default(),
+            transfers: VertexTransfers {
+                compute,
+                ..Default::default()
+            },
+            compactor: Default::default(),
+            frustum: Default::default(),
             color_uploads: 0,
             empty: buffer(
                 device,
@@ -249,6 +263,7 @@ impl InstanceBuffers {
     }
 
     pub fn begin_frame(&mut self) {
+        self.frustum.used = false;
         self.transfers.protected.clear();
     }
 
@@ -260,6 +275,9 @@ impl InstanceBuffers {
     }
 
     pub fn record_transfer_stats(&self, stats: &mut super::SceneDrawStats) {
+        stats.gpu_instance_compactions = self.compactor.dispatches;
+        stats.gpu_compacted_instances = self.compactor.rows;
+        stats.gpu_compaction_mask_bytes = self.compactor.bytes;
         stats.instance_upload_bytes = self.transfers.bytes;
         stats.partial_instance_uploads = self.transfers.patches;
         stats.instance_buffer_allocations = self.transfers.allocations;
@@ -327,6 +345,54 @@ impl InstanceBuffers {
         result
     }
 
+    pub fn frustum_plan(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        set: &Arc<InstanceSet>,
+        objects: &[SceneObject],
+        meshes: (&mut super::MeshCache, &wgpu::Queue),
+        camera: &SceneCamera,
+    ) -> Option<Arc<ColorPlan>> {
+        let count = set.vertices.len();
+        let mut batches = super::instance_compact::Batches::default();
+        for range in set.draw_ranges() {
+            let object = &objects[range.start as usize];
+            let mesh = meshes.0.get(device, meshes.1, &object.mesh);
+            batches.push(range, object, mesh)?;
+        }
+        let (compact, indirect) = self.frustum.encode(
+            device,
+            encoder,
+            &set.buffer,
+            count as u32,
+            camera.clip_rows(),
+            batches,
+        )?;
+        Some(Arc::new(ColorPlan {
+            source: Arc::downgrade(set),
+            visibility: Arc::new(SceneVisibility::all(count)),
+            include_blended: false,
+            allow_compaction: true,
+            probes: None,
+            lightmaps: false,
+            indirect: Some(indirect),
+            compact_lightmaps: None,
+            compact: Some(compact),
+            compact_data: None,
+            compact_rows: Vec::new(),
+            draws: set
+                .draw_ranges()
+                .iter()
+                .map(|range| ColorDraw {
+                    source: range.start,
+                    instances: range.clone(),
+                    compacted: true,
+                })
+                .collect(),
+        }))
+    }
+
     pub fn color_plan(
         &mut self,
         gpu: InstanceGpu<'_>,
@@ -360,7 +426,19 @@ impl InstanceBuffers {
                     objects,
                     (include_blended, allow_compaction),
                     (probes, lightmaps),
-                    |rows, data_rows| {
+                    |indices, rows, data_rows| {
+                        if set.view.is_none()
+                            && set.data.is_none()
+                            && !lightmaps
+                            && let Some(buffer) =
+                                self.compactor
+                                    .encode(gpu.0, &mut *gpu.2, &set.buffer, indices)
+                        {
+                            self.transfers.allocations =
+                                self.transfers.allocations.saturating_add(1);
+                            return (buffer, None);
+                        }
+                        rows.extend(indices.iter().map(|&i| set.vertices[i as usize]));
                         // The draw uses only the compacted rows in the prefix. The
                         // untouched capacity can serve a larger visible set later.
                         let reuse_capacity = SceneUploads::supported(gpu.0);
@@ -370,8 +448,9 @@ impl InstanceBuffers {
                             .iter()
                             .filter_map(|plan| plan.compact.as_ref().map(|buffer| (plan, buffer)))
                             .filter(|(plan, buffer)| {
-                                (plan.compact_rows.len() == rows.len()
-                                    || reuse_capacity && buffer.size() >= required)
+                                !plan.compact_rows.is_empty()
+                                    && (plan.compact_rows.len() == rows.len()
+                                        || reuse_capacity && buffer.size() >= required)
                                     && !self.transfers.protected.contains(*buffer)
                             })
                             .min_by_key(|(plan, buffer)| {
@@ -604,6 +683,7 @@ pub(super) struct ColorPlan {
     allow_compaction: bool,
     probes: Option<Arc<[u8]>>,
     lightmaps: bool,
+    pub indirect: Option<super::instance_compact::Indirect>,
     pub compact_lightmaps: Option<wgpu::Buffer>,
     pub compact: Option<wgpu::Buffer>,
     pub compact_data: Option<InstanceData>,
@@ -626,9 +706,14 @@ impl ColorPlan {
         objects: &[SceneObject],
         (include_blended, allow_compaction): (bool, bool),
         (probes, lightmaps): (Option<Arc<[u8]>>, bool),
-        upload: impl FnOnce(&[InstanceVertex], Vec<[f32; 4]>) -> (wgpu::Buffer, Option<InstanceData>),
+        upload: impl FnOnce(
+            &[u32],
+            &mut Vec<InstanceVertex>,
+            Vec<[f32; 4]>,
+        ) -> (wgpu::Buffer, Option<InstanceData>),
     ) -> Self {
         let mut compact_rows = Vec::new();
+        let mut indices = Vec::new();
         let mut data_rows = Vec::new();
         let mut packed_lightmaps = Vec::new();
         let lightmap_keys = set.lightmaps.as_deref().filter(|_| lightmaps);
@@ -671,9 +756,9 @@ impl ColorPlan {
             }
             // A fragmented run still needs one draw. Copy just its visible
             // instance rows into a separate buffer used by the color pass.
-            let start = compact_rows.len() as u32;
+            let start = indices.len() as u32;
             for index in [first, second].into_iter().chain(ranges).flatten() {
-                compact_rows.push(set.vertices[index as usize]);
+                indices.push(index);
                 if let Some(data) = &set.data {
                     data_rows.push(data.rows[index as usize]);
                 }
@@ -684,17 +769,17 @@ impl ColorPlan {
                     );
                 }
             }
-            let end = compact_rows.len() as u32;
+            let end = indices.len() as u32;
             draws.push(ColorDraw {
                 source: original.start,
                 instances: start..end,
                 compacted: true,
             });
         }
-        let (compact, compact_data) = if compact_rows.is_empty() {
+        let (compact, compact_data) = if indices.is_empty() {
             (None, None)
         } else {
-            let (buffer, data) = upload(&compact_rows, data_rows);
+            let (buffer, data) = upload(&indices, &mut compact_rows, data_rows);
             (Some(buffer), data)
         };
         Self {
@@ -704,6 +789,7 @@ impl ColorPlan {
             allow_compaction,
             probes,
             lightmaps,
+            indirect: None,
             compact_lightmaps: (!packed_lightmaps.is_empty()).then(|| {
                 buffer(
                     device,
@@ -982,6 +1068,20 @@ pub(super) fn mesh_transmission(
 }
 
 impl InstanceSet {
+    pub fn supports_gpu_frustum(&self) -> bool {
+        self.vertices.len() >= 3072
+            && self.plan.rigid
+            && !self.plan.draws.is_empty()
+            && self.view.is_none()
+            && self.data.is_none()
+            && self.lightmap_parameters.is_none()
+            && self.plan.transparent.is_empty()
+            && self.plan.transparent_tables.is_empty()
+            && self.plan.transmissive.is_empty()
+            && self.plan.sorted_blends.is_empty()
+            && self.buffer.usage().contains(wgpu::BufferUsages::STORAGE)
+    }
+
     pub fn draw_ranges(&self) -> &[Range<u32>] {
         &self.plan.draws
     }

@@ -29,7 +29,7 @@ bazel_bindings = ["ffmpeg"]
 [dependencies]
 libloading.workspace = true
 tempfile = { version = "3.27", optional = true }
-tokio = { version = "=1.54.1", features = ["sync"], optional = true }
+tokio = { workspace = true, features = ["sync"], optional = true }
 xrack-runtime.workspace = true
 
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"], optional = true }

@@ -189,7 +189,7 @@ pub fn formation(
     .collect()
 }
 
-#[derive(xrack_ecs::Component, Default)]
+#[derive(xrack_ecs::Component, Default, Clone)]
 pub(crate) struct Route {
     pub swept: bool,
     pub steer: bool,

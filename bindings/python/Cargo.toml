@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "=0.29.0", features = ["abi3-py311", "extension-module", "experimental-inspect"] }
 pyo3-async-runtimes = { version = "=0.29.0", features = ["tokio-runtime"] }
-tokio = { version = "=1.54.1", features = ["sync"] }
+tokio = { workspace = true, features = ["sync"] }
 xrack-compiler = { path = "../../crates/xrack-compiler" }
 xrack-assets.workspace = true
 xrack-interpreter = { workspace = true, features = ["live-reload"] }

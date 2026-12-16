@@ -2001,7 +2001,11 @@ impl Renderer {
             // Named 3D producers can record into the scene encoder before the
             // isolated Canvas frame starts and resets its recording state.
             if let Some(commands) = renderer.finish_scene_encoder() {
-                renderer.queue.submit([commands]);
+                crate::render_graph::Submission::one(
+                    &renderer.queue,
+                    crate::render_graph::Stage::Canvas,
+                    Some(commands),
+                );
             }
             let previous_origin = std::mem::replace(&mut renderer.canvas_text_origin, text_origin);
             let previous_gradient_origin =
@@ -3005,12 +3009,18 @@ impl Renderer {
                     xrack_layout::Size::new(bounds.width, bounds.height),
                     frame.input,
                 );
-                let (target, _) = renderer.transient_textures.acquire(&renderer.device, size);
+                let (target, _) = renderer
+                    .scene3d
+                    .transient_textures
+                    .acquire(&renderer.device, size);
                 let result =
                     renderer.paint_capture_target(&target, bounds, frame.scale, |renderer| {
                         renderer.paint_subtree(drawing, &layout, &mut Vec::new(), frame, false)
                     });
-                renderer.transient_textures.finish_frame(&renderer.queue);
+                renderer
+                    .scene3d
+                    .transient_textures
+                    .finish_frame(&renderer.queue);
                 result
             },
         )?;

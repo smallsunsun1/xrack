@@ -358,6 +358,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         app.set("editing", Value::Bool(true)).unwrap();
     });
     for (id, code) in [
+        ("atelier-systems", "ecs-panel"),
         ("atelier-tree", "atlas-wood"),
         ("atelier-mine", "atlas-mine"),
         ("atelier-undo", "atlas-undo"),
@@ -400,6 +401,40 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     }
     assert_eq!(live.take_error(), None);
     Ok(())
+}
+
+#[test]
+fn profiler_hotkey_samples_live_steps_and_never_advances_a_paused_match() {
+    let (game, _scope) = ironwood_game::launch(false);
+    let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+    let press = |driver: &mut UiDriver<Ironwood>, key: &str| {
+        driver.dispatch_focus_key(
+            &KeyEvent {
+                key: key.into(),
+                ..Default::default()
+            },
+            true,
+        );
+    };
+    assert!(ui.component().get_system_lines().is_empty());
+    press(&mut ui, "F7");
+    assert!(ui.component().get_system_open());
+    for _ in 0..4 {
+        ui.advance_frame(std::time::Duration::from_millis(50));
+    }
+    let records = ui.component().get_system_lines();
+    assert_eq!(records.len(), 6);
+    assert!(
+        records
+            .iter()
+            .any(|r| r.label == "effects" && r.count != "0")
+    );
+    ui.click("key-p");
+    let before = ui.component().get_world_time();
+    press(&mut ui, "Escape");
+    assert!(!ui.component().get_system_open());
+    ui.advance_frame(std::time::Duration::from_millis(150));
+    assert_eq!(ui.component().get_world_time(), before);
 }
 
 #[test]

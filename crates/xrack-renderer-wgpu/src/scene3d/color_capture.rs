@@ -2298,34 +2298,7 @@ pub(super) fn material_sources(
     sources
 }
 
-pub(super) fn capture_postorder(
-    len: usize,
-    dependency: impl Fn(usize, usize) -> Option<usize>,
-) -> Vec<usize> {
-    let mut order = Vec::with_capacity(len);
-    let mut visited = vec![false; len];
-    let mut stack = Vec::new();
-    for root in 0..len {
-        if visited[root] {
-            continue;
-        }
-        visited[root] = true;
-        stack.push((root, 0));
-        while let Some((stage, next)) = stack.last_mut() {
-            if let Some(dependency) = dependency(*stage, *next) {
-                *next += 1;
-                if !visited[dependency] {
-                    visited[dependency] = true;
-                    stack.push((dependency, 0));
-                }
-            } else {
-                order.push(*stage);
-                stack.pop();
-            }
-        }
-    }
-    order
-}
+pub(super) use crate::render_graph::postorder as capture_postorder;
 
 fn capture_order(stages: &mut [CaptureStage], roots: &[usize]) -> (Vec<usize>, u64) {
     let mut order = capture_postorder(stages.len(), |stage, next| {

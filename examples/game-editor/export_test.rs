@@ -1,0 +1,215 @@
+//! Relocation smoke test using the actual desktop CLI and the packaged binary.
+use std::{fs, io, path::PathBuf, process::Command};
+
+#[test]
+fn native_package_survives_relocation() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("xrack-player-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let dest = root.join("desktop");
+    let export = || {
+        Command::new(&editor)
+            .env("HOME", &root)
+            .arg("--export")
+            .arg(&dest)
+            .arg("--bundle")
+            .output()
+    };
+    let out = export()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!export()?.status.success());
+    let moved = root.join("moved game");
+    fs::rename(&dest, &moved)?;
+    let player = moved.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
+    let check = || {
+        Command::new(&player)
+            .current_dir(&root)
+            .args(["--check", "120"])
+            .output()
+    };
+    let out = check()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("simulated 120 ticks"));
+    fs::remove_file(moved.join("content.xrgame/scene.tmj"))?;
+    assert!(!check()?.status.success());
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn bundled_patrol_uses_declared_mesh_and_material() -> io::Result<()> {
+    let dest = std::env::temp_dir().join(format!("xrack-route-{}", std::process::id()));
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let out = Command::new(&editor)
+        .arg("--map")
+        .arg(std::env::var_os("XRACK_TEST_MAP").unwrap())
+        .arg("--asset")
+        .arg(std::env::var_os("XRACK_TEST_MODEL").unwrap())
+        .arg("--export")
+        .arg(&dest)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dest.join("assets/0000/beacon.mtl").is_file());
+    let check = Command::new(&editor)
+        .current_dir(&dest)
+        .args(["--project", ".", "--check", "700"])
+        .output()?;
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(String::from_utf8_lossy(&check.stdout).contains("simulated 700 ticks"));
+    std::fs::remove_dir_all(dest)?;
+    Ok(())
+}
+
+#[test]
+fn create_two_scenes_build_move_and_validate_every_level() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("new-game-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let project = dir.join("prism");
+    let bundle = dir.join("game");
+    let create = || {
+        Command::new(&editor)
+            .arg("--new")
+            .arg(&project)
+            .args(["--template", "arena"])
+            .output()
+    };
+    let made = create()?;
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    assert!(!create()?.status.success());
+    assert!(project.join("arena.tmj").is_file());
+    let packaged = Command::new(&editor)
+        .arg("--project")
+        .arg(&project)
+        .arg("--export")
+        .arg(&bundle)
+        .arg("--bundle")
+        .output()?;
+    assert!(
+        packaged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&packaged.stderr)
+    );
+    let full = dir.join("full");
+    let patch = dir.join("patch");
+    let base = dir.join("base");
+    let updated = dir.join("updated");
+    let run = |args: &[&str]| -> io::Result<String> {
+        let r = Command::new(&editor)
+            .current_dir(&dir)
+            .args(args)
+            .output()?;
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        Ok(String::from_utf8_lossy(&r.stdout).to_string())
+    };
+    run(&[
+        "--project",
+        project.to_str().unwrap(),
+        "--cook",
+        full.to_str().unwrap(),
+    ])?;
+    run(&[
+        "--install",
+        full.to_str().unwrap(),
+        "--export",
+        base.to_str().unwrap(),
+    ])?;
+    let mut changed = fs::read(project.join("scene.tmj"))?;
+    changed.push(b' ');
+    fs::write(project.join("scene.tmj"), &changed)?;
+    assert!(
+        run(&[
+            "--project",
+            project.to_str().unwrap(),
+            "--cook",
+            patch.to_str().unwrap(),
+            "--previous",
+            full.to_str().unwrap()
+        ])?
+        .contains("packed 1 files")
+    );
+    run(&[
+        "--install",
+        patch.to_str().unwrap(),
+        "--base",
+        base.to_str().unwrap(),
+        "--export",
+        updated.to_str().unwrap(),
+    ])?;
+    assert_eq!(fs::read(updated.join("scene.tmj"))?, changed);
+    run(&["--project", updated.to_str().unwrap(), "--check", "3"])?;
+    fs::remove_dir_all(project)?;
+    let moved = dir.join("moved");
+    fs::rename(bundle, &moved)?;
+    let run = || {
+        Command::new(moved.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX)))
+            .args(["--check", "240"])
+            .current_dir(&dir)
+            .output()
+    };
+    let ok = run()?;
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    fs::write(moved.join("content.xrgame/scene.tmj"), "bad")?;
+    assert!(!run()?.status.success());
+    fs::remove_dir_all(dir)
+}
+
+#[test]
+fn offline_merge_writes_a_new_validated_file() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("scene-merge-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| Command::new(&editor).current_dir(&root).args(args).output();
+    assert!(
+        run(&["--new", "base", "--template", "empty"])?
+            .status
+            .success()
+    );
+    let source = fs::read_to_string(root.join("base/scene.tmj"))?;
+    let edited = source.replace("\"x\": 512", "\"x\": 612");
+    assert_ne!(source, edited);
+    fs::write(root.join("their.tmj"), edited)?;
+    let args = [
+        "--ancestor",
+        "base/scene.tmj",
+        "--map",
+        "base/scene.tmj",
+        "--merge",
+        "their.tmj",
+        "--export",
+        "next.tmj",
+    ];
+    let output = run(&args)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fs::read_to_string(root.join("next.tmj"))?.contains("\"x\": 612"));
+    assert!(!run(&args)?.status.success());
+    assert_eq!(fs::read_to_string(root.join("base/scene.tmj"))?, source);
+    fs::remove_dir_all(root)
+}

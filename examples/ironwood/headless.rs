@@ -128,7 +128,7 @@ fn main() -> io::Result<()> {
         eprintln!("Room ready · {}", client.label());
         let mut started = false;
         loop {
-            client.poll()?;
+            client.poll_until(ticks)?;
             let (tick, over) = client.view(|g| (g.tick, !g.result.is_empty()));
             if tick >= ticks || over {
                 println!(

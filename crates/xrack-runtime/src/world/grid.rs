@@ -56,6 +56,41 @@ impl Grid {
         })
     }
 
+    /// Reverse Dijkstra for many starts sharing one goal. In a directed
+    /// graph the edge predicate still receives (source, destination).
+    /// Each entry is the next index on a shortest path, or usize::MAX.
+    pub fn flow_toward(
+        self,
+        goal: usize,
+        open: impl Fn(usize) -> bool,
+        cross: impl Fn(usize, usize) -> bool,
+    ) -> Vec<usize> {
+        let mut next = vec![usize::MAX; self.count];
+        if self.columns == 0 || goal >= self.count || !open(goal) {
+            return next;
+        }
+        next[goal] = goal;
+        let mut distance = vec![u64::MAX; self.count];
+        distance[goal] = 0;
+        let mut queue = BinaryHeap::from([Reverse((0u64, goal))]);
+        let pass = |[x, y]: [usize; 2]| open(y * self.columns + x);
+        while let Some(Reverse((cost, v))) = queue.pop() {
+            if distance[v] != cost {
+                continue;
+            }
+            for (u, step) in self.neighbors(v, true, &pass) {
+                let d = cost.saturating_add(step as u64);
+                if d >= distance[u] || !cross(u, v) {
+                    continue;
+                }
+                next[u] = v;
+                distance[u] = d;
+                queue.push(Reverse((d, u)));
+            }
+        }
+        next
+    }
+
     /// Connected area with the same corner and edge tests as path_toward.
     /// The caller validates the actual starting position before rounding it.
     pub fn reachable(

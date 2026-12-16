@@ -187,6 +187,18 @@ impl Workshop {
         editor.open = true;
         Ok(editor)
     }
+    /// Profile a single isolated tick, without changing editor history,
+    /// the suspended match, its RNG or the command tape.
+    pub fn sample_systems(&self, game: &Battle) -> io::Result<Battle> {
+        let history = self.draft.as_ref().ok_or_else(|| invalid("地图未载入"))?;
+        let map = Scenario::new(history.current().clone())?;
+        let mut sample =
+            Battle::from_layout(game.wilds.seed, Arena::Workshop, game.choice.1, Some(map));
+        sample.set_houses(game.lineup);
+        sample.simulation.set_profiling(true);
+        sample.step();
+        Ok(sample)
+    }
     pub fn active(&self) -> bool {
         self.open
     }

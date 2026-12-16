@@ -1,0 +1,161 @@
+# Streaming and simulation in XRack
+
+Use the [headless workload](../crates/xrack-game/world_bench.rs) for a complete path from two observers through cell loads, gameplay steps, per-peer delta packets and a checkpoint round trip. The public Rust entry point is `xrack::game` with the game feature. All modules also work through `xrack_game`.
+
+For GPU-driven virtual textures, light volumes and crowds use [hardware world batches](gpu-world.md). For networked simulation, revisioned shared scenes and conflict recovery see [live sessions](live-sessions.md).
+
+## Unified native game runtime
+
+Enable the `game` Cargo feature or depend on `//crates/xrack:xrack_with_game`. [GameRuntime](../crates/xrack/src/engine.rs) owns the fixed-step app, an optional streaming stage and the owner-thread [RenderWorld](../crates/xrack/src/engine/render.rs). It is available on native targets. A simulation server can still use `GameApp` alone.
+
+```rust
+use std::time::Duration;
+use xrack::{
+    engine::{GameRuntime, Model, RenderStyle},
+    game::{GameApp, transform::LocalTransform},
+    renderer::gpu_world::Volume,
+    scene3d::{Mesh3D, Transform3D},
+};
+
+let mut runtime = GameRuntime::new(GameApp::new(Duration::from_millis(20))?);
+runtime.render.register_rigid(7, "level/stone", Mesh3D::Box, 4096, Volume {
+    origin: [-8.; 3], spacing: 0.5, size: [33; 3],
+    bounces: 2, reflectance: 0.8,
+})?;
+let entity = runtime.app.world.spawn((
+    LocalTransform::at(0., 0., 0.),
+    Model { prefab: 7, transform: Transform3D::IDENTITY },
+    RenderStyle::default(),
+));
+runtime.set_profiling(true);
+let sample = runtime.advance(Duration::from_millis(20))?;
+let extension_names = runtime.render.extensions();
+```
+
+Bind `extension_names` to the existing `SceneView3D.render-extensions` input and refresh the list when batches mount or retire. A host owning a renderer can use `runtime.frame(elapsed, renderer, |renderer, names| ...)` to configure the texture budget, advance the simulation, pass the names to a viewport and collect graphics statistics. The callback runs once per display frame and returns a `Result`. See the [AOT and interpreter integration test](../tests/engine_test.rs) for a complete example with the same viewport and pixel comparisons.
+
+### Lifetime and extraction
+
+- `advance` uses the catch-up limit, pause state and interpolation fraction of the existing fixed-step clock. Each fixed step validates the schedule, admits cells before rotating events, then runs input, update, physics, post-update and extraction. The rendering projection is published once, including on zero-step interpolation frames. `step()` explicitly advances one tick even while paused. `shutdown()` retires the streamed roots, clears the physics host, drops registrations and rejects further frames.
+- `Model` aliases `Instance3D<u32>`. Its key selects a registered asset. Its transform is a local mesh offset under `GlobalTransform`, or a world pose when used alone. The projection rejects shear, reflections and non-uniform scale. `AnimationState` selects a named clip registered with `render.clip` and controls its sampled frame. Without it, the GPU clock drives `RenderStyle.clip`.
+- The renderer reconciles membership changes in creation order per asset, then uses ECS revisions for sparse transforms, visibility and playback. Recycled entity slots are distinct generations. An unchanged projection skips row writes. `RenderWorld::invalidate` requests a complete reconciliation. All new batches are validated before replacing the previous projection. On a render admission error the last projection survives, while already completed simulation ticks stay committed.
+- Each registered factory receives a zero-based batch index. Generate a unique extension name for each index. The first visible entity lazily creates a batch. Further entities fill successive batches at the declared capacity. Removing or hiding the final reference drops the registration and returns its atlas lease. `unregister` also drops the factory and any source handles it retained. Keep factories fast and load files in the streaming stage.
+- One authored tree accepts up to 65,535 nodes including cameras. Zero is reserved for unscoped objects in the packed lighting and section ranks. Imported mesh instance tables keep their separate 4,096-entry limit and their original nested placement addresses. ECS render batches are independent of that tree. The regression uses 100,000 live entities, four 25,000-instance GPU batches and a separate 100,000-record partition catalog. The test geometry is a two-triangle quad. Each batch owns its pose buffers, palette, atlas and light volume. Set conservative radii for the intended workload. Use [light groups](gpu-world.md#shared-voxel-lighting) to exchange occupancy across shards. `GameRuntime::frame` fits new batches to the renderer's storage binding and dispatch limits. If calling `advance` or `step` before the first render, call `runtime.render.configure_device(&renderer)` before projecting the initial population. Existing GPU rows retain their addresses.
+
+### Optional frame-time control
+
+A fixed `runtime.render.set_lod_scale(0.8)?` changes only the projected radius used to select authored geometry. It does not reduce resolution or shrink culling bounds. `runtime.set_lod_budget(Some(LodBudget::new(Duration::from_millis(12), 0.5)?))?` instead targets a 12 ms GPU viewport budget with a minimum scale of 0.5. Three consecutive over-budget samples reduce scale by 20%. Ninety consecutive samples below 65% of target restore 10% at a time. The controller ignores missing, truncated, stale, duplicate and empty GPU samples. It applies the next scale to live and newly created shards. The default is fixed detail. Call `set_lod_budget(None)` to return to unit scale. A batch without authored LODs keeps the same geometry.
+
+### Shared resource and streaming budgets
+
+Use `GameRuntime::with_stage(app, Regions::new(partition, registry, source, bytes, workers))` to couple cell lifetime to a fixed-step app. Implement [RegionSource](../crates/xrack/src/engine/regions.rs) with a byte estimate, a cancellable Tokio loader, an owner-thread mount and an optional wake hook to rebuild transient components. A `CellContent` can own terrain, a navigation grid, static visual and physics objects, and additional scene leases. Static placements are relative to the 128 m cell. Fixed boxes are axis-aligned and use unit body scale. Use the visual model offset for scaling. The navigation grid uses cell-local XZ coordinates. Supply `can_enter` for custom boundary policies. The default checks the destination only. Swept collision and intermediate route validation remain the movement system's responsibility.
+
+Set `runtime.stage.sources` from the observers before advancing. Set `runtime.stage.budget` to control starts, mounts and simulation activity. Use `runtime.stage.rebase(&mut runtime.app.world, origin)` to move static and dynamic roots together. Each live root pins its dependencies through the final sleep, even if retirement spans multiple ticks. `runtime.stage.report()` retains the last failure details. Failed mounts can retry on subsequent steps.
+
+`MemoryLimits` combines streamed allocations, outstanding jobs and resident render reservations. Its default CPU and GPU ceilings are 512 MiB and 1 GiB. GPU storage includes the requested atlas capacity, which also has a shared per-device texture and upload cap. Idle stream data can be evicted. Budget changes that cannot accommodate pinned payloads or live batches are rejected. The estimates cover declared asset payloads and major batch buffers. They exclude ECS storage, arbitrary captured factory data and allocator padding.
+
+After extraction, `GameRuntime::frame` caps the renderer's transient attachment cache at the lesser of 24 MiB and the unused GPU reservation. A zero allowance disables reuse. Idle textures are evicted immediately. Submitted textures remain charged until the queue signals completion. Required attachments that cannot be cached are tracked separately and may temporarily exceed the budget. This limit controls reusable memory, not every allocation on the device.
+
+`Renderer::transient_usage()` reports described texel bytes in the shared attachment pool. Cached bytes include idle and busy reusable textures. In-flight bytes include busy reusable textures and uncached submissions, so do not add those counters. The peak is the maximum of cached plus uncached bytes. Frame CSV exports these measurements and, where available, the resource sample frame and the backend allocator's device-wide allocated and reserved bytes. Missing counters have empty CSV fields. The world columns report explicit batch reservations, peak bytes, budget refusals, shared GI scratch bytes and savings. The last three columns sum history copies and compacted versus unbinned meshlet vertex slots across live shards. Backend totals can include unrelated renderers on the same device.
+
+### Diagnostics and verification
+
+The [frame sample](../crates/xrack/src/engine/diagnostics.rs) records fixed steps, dropped time, simulation and extraction durations, per-system timing for the last profiled step, scene changes, cell activity and memory reservations. Simulation includes the streaming interval. `Traffic` reports process-wide channel bytes before TLS overhead and framed packet counts since the last sample. Concurrent rooms and editor connections contribute to those totals. Renderer timestamps may arrive late. Preserve the GPU frame number when plotting them. `actor_upload_bytes` sums cumulative counters on the currently live batches. It can decrease when a batch retires. Blank GPU fields mean no complete sample was available.
+
+When profiling is enabled, `runtime.history` retains up to 120 owner-thread samples by default. Set a smaller limit with `set_capacity` or use zero to disable retention. `slowest_cpu()` selects the largest simulation plus extraction interval. `history.export(frames, systems, gpu)` accepts three Rust writers. It exports frame measurements, the last ECS stage samples per tick and GPU pass durations with duplicate GPU frames removed.
+
+For a single stream, call `FrameSample::csv_header` once and `sample.write_csv` for each frame. The existing editor uses the runtime in play mode. Its ECS panel combines fixed-step measurements with the most recent sampled 3D viewport. The simulation tick and viewport frame identify independent samples.
+
+```sh
+bazel test --config=fast-ui //crates/xrack:streaming_test //tests:engine_test
+out="$(mktemp -d)"
+bazel test --config=fast-ui //tests:engine_test --nocache_test_results \
+  --test_filter=render_projection_handles --test_env=XRACK_ENGINE_PROFILE="$out"
+```
+
+The optional benchmark records CPU extraction, host snapshot time including readback, GPU pass timings and the final image for each run. Full reconciliation and change-driven extraction use identical transforms, one mutable row per frame and the same GPU renderer. The baseline explicitly invalidates the projection every frame. GPU timings describe offscreen work. Window presentation requires its own measurement.
+
+
+### Platform validation
+
+The desktop core suite includes fixed-step streaming, multiplayer loopback and world lifecycle checks. Manual CI dispatch exposes `game-mobile` to cross-compile the game facade for iOS and Android arm64. The `spatial-gpu` option requires real GPU adapters and includes the 4K crowd workload. The CSV is published separately for each host target. Capture display timing on physical hardware before treating either build success or offscreen completion as evidence of presentation cadence.
+
+```sh
+bazel build --config=ios-device-check //crates/xrack:xrack_with_game
+bazel build --config=android //crates/xrack:xrack_with_game
+bazel test --config=fast-ui --define=xrg_live=true //tests:ci_gpu_compiler
+```
+
+## Choose the scope of an identity
+
+| Type | Lifetime | Use |
+| --- | --- | --- |
+| `Entity` | One live ECS generation | Query the current world |
+| `EntityRef` | One authored map | Resolve a local object through `ObjectLayer` |
+| `PersistentId` | One versioned world | Store and resolve long-lived references across unloading and reentry |
+| `NetId` | One replication stream | Identify a projected row on the wire |
+
+Use a permanent namespace for each authored map. `PersistentId::authored(namespace, object)` combines two 32-bit keys. Reserve a separate namespace for runtime spawns. Never reuse a deleted ID. The owner cell can change without changing either part of an ID. `resolve` returns `Active`, `Asleep`, `Deleted` or `Unknown`. Save the persistent key in durable relationships and resolve the live handle again on wake.
+
+## Run one step
+
+1. Construct a [WorldPartition](../crates/xrack-game/src/partition.rs) with a content revision string. Insert authored roots and their component records. Call `seal` once. Subsequent insertions and deletions are runtime changes. Register every persistent gameplay component with the same `Registry` used on restore.
+2. Before each unpaused fixed step, call `collect` to read back root transforms. Use `collect_ready` instead when a move may cross an unready physics or navigation boundary. Its predicate can check all crossed cells. A rejected handoff restores the previous pose and clears body velocity. Collect before saving or changing the origin.
+3. Pass all simulation sources to `plan`. Radii are Chebyshev distances in cells, ordered from full rate through reduced, background and retention. The smallest tier wins. Retention only applies to cells that already have live actors. `pin` adds the pinned actor's cell as a full-rate source.
+4. Map the ordered cells to [TerrainCell](../crates/xrack-assets/src/terrain.rs) keys. The benchmark uses synchronous fixture data for repeatability. For real I/O use `TerrainStream::update_async` with a byte estimate and a launch budget. Poll it even when the launch budget is zero. Keep activation on the owner thread. A cancelled request must never publish its result.
+5. Pass the plan, `app.time().tick + 1`, a `SimulationBudget` and a readiness predicate to `advance`. It stages component activation in a batch, preserves live actors if decoding fails and reports wakes, sleeps, waiting and deferred work. Recreate transient host bindings for newly woken entities. Then call `app.step()` once.
+6. Run rate-limited systems only when `SimStep.tick == FixedTime.tick`. Use `SimStep.elapsed` for elapsed-time calculations. Deadlines include sleep and deferred work. Apply bounded catch-up for collision-sensitive motion. Unrelated systems and the physics solver retain their normal schedule.
+7. Extract a view separately from authoritative simulation. A view change can retire a renderer proxy while the persistent object remains active.
+
+`WorldPosition` uses 128-meter XZ cells with signed integer coordinates and local meters. Subtract the integer origin before casting for rendering. `rebase` updates managed roots and invalidates their interpolation history. Shift external systems such as static collision geometry, roads, cameras and nonpartition entities in the same host transaction. Partition actors must be independent ECS roots. Keep visual children on scene-owned proxies. The current catalog and component records stay in memory. The launch and cache budgets cover the requested resources, independently of that catalog.
+
+## Coupled streaming
+
+With the `game` feature or Bazel `//crates/xrack:xrack_with_game`, use [`xrack::streaming::WorldStream<T,H>`](../crates/xrack/src/streaming.rs) on native targets. `T` is the CPU payload loaded on Tokio. `H` is an owning handle installed on the game thread. It can retain a GPU world, a navigation tile or a set of colliders. Use one stream per partition.
+
+```rust
+let report = stream.advance(
+    (&mut partition, &mut app.world, &registry),
+    (tick, &sources),
+    stream_budget,
+    |cell| index.estimated_bytes(cell),
+    move |cell, token| loader.read(cell, token),
+    |cell, bytes, token| host.install(cell, bytes, token),
+)?;
+app.step()?;
+```
+
+The byte estimate is the reservation for a payload. Include decoded storage in the estimate. Configure the renderer's separate [GPU atlas limits](gpu-world.md#physical-texture-budgets) before mounting. Call this interface once per fixed tick in place of the separate collect and advance calls. The cell plan drives loading in priority order. The stream checks readiness before accepting a boundary crossing or waking roots. A blocked actor returns to the last published pose. Keep a streaming source on the approach to a destination.
+
+Use `StreamBudget` to bound new jobs, owner-thread mounts and ECS activity separately. `StreamReport` includes blocked IDs, failures, pending cells, releases, byte usage and the simulation report. Failed cells can retry. The cell scope cancels stale callbacks before dropping its handle. A cell remains pinned while any of its roots is still awaiting retirement. Idle CPU data stays reusable until eviction or `trim()`. Canceled jobs remain charged until they finish.
+
+## Checkpoints and replication
+
+Use `capture_resource::<T>` for global resources immediately before `checkpoint` or `write`. The [world journal](../crates/xrack-game/src/partition/archive.rs) carries the origin, tick, pins, tombstones, changed actor records, affine bases, body velocities and captured resources. `write` stages the journal and refuses a destination from another world. The 64 MiB limit applies to this journal. Use a unique content revision string for each distinct baseline.
+
+Load the same sealed baseline, restore into a fresh catalog and call `restore_resource::<T>` on a fresh ECS world. Resume the host with the saved tick and the same fixed delta. Reinstall plugins and rebuild host-local physics and controller bindings before publishing. [Recovery tests](../crates/xrack-game/src/partition/tests.rs) cover invalid component schemas, migration, dormant timers and exactly-once rewards. Single-map projects can keep using `SceneSave`.
+
+Create one [InterestSet](../crates/xrack-game/src/partition/interest.rs) per peer and timeline. Its eligibility closure is authoritative. Excluded or retired roots leave the projection immediately. Within range it keeps bounded rows and refreshes older payloads first. Use `StateFrame::write_to` with the last acknowledged baseline or `None` on reconnect. The update budget limits row count. Measure encoded bytes separately. Transport, authentication and acknowledgements remain host responsibilities.
+
+## Optional gameplay plugins
+
+| Capability | Host contract |
+| --- | --- |
+| [Physical motion](../crates/xrack-game/src/physics/motors.rs) | Attach `CharacterMotor` to an independent root with a local transform. Read `Grounding` after physics. For a vehicle, attach `Vehicle` to a dynamic `Body` and read `WheelState`. Local forward is +Z. Steering and throttle are signed normalized inputs. Use `Colliders` for a shared slice of prepared compound or mesh shapes. |
+| [Routes and agents](../crates/xrack-game/src/transit.rs) | Author static `Junction` roots and outgoing `Lane` records. Bake the graph after assigning poses, insert it as a resource and add `TransitPlugin`. `Traveler` chooses road or foot links, observes schedules, closures, signal phases, conflict groups and parking capacity. The graph uses straight links, fixed-tick movement and at most one junction crossing per update. It owns the transform of a kinematic agent. |
+| [Interactions and missions](../crates/xrack-game/src/activity.rs) | `ControlDeck` grants exclusive, generation-checked slots for seats, interactions and temporary camera control. `ActivityPlugin` prunes expired leases and advances `Sequence` components. `Facts` and the cursor survive saves. Consumers of `Started` events supply actual dialogue, animation or camera assets. Skip preserves conditions and rewards. |
+| [Animation](../crates/xrack-game/src/motion.rs) | Search precomputed motion features with contact constraints, align a root to a contact, blend physical bone overrides and sample additive expression clips. `Fabric` solves pinned distance constraints on strands and cloth grids. The host supplies rig bindings, anchors and rendering. |
+| [Presentation](../crates/xrack-game/src/presentation.rs) | Supply disjoint HLOD proxy groups and a readiness predicate. Use the projected frame with `SceneBridge`. Select lights before the Forward+ mask. Use `Atmosphere` and `audible` to drive environment channels and active voices. Keep virtual voice clocks outside the mixer. |
+| [Surfaces](../crates/xrack-game/src/surfaces.rs) | `WavePatch` advances a height field and produces a mesh asset. `Probes` distributes injected energy across a CPU lattice. `scatter` places a repeatable vegetation subset on grass. These are local reference solvers. Refresh meshes at a bounded rate. |
+| [Virtual pages](../crates/xrack-assets/src/pages.rs) | Submit prioritized, versioned tile requests. `PageTable` caps physical slots and successfully uploaded bytes, returning resident mip fallbacks while pages load. Supply an atlas uploader and sample the resulting mappings in the host material. |
+
+## Regression and performance
+
+```sh
+bazel test --config=fast-ui //crates/xrack-game:game_test //crates/xrack-game:world_test //crates/xrack-assets:assets_test
+bazel run --config=fast-ui //crates/xrack-game:world_bench -- --cells 12500 --ticks 10000
+```
+
+Each cell has eight authored actors. The two sources follow a repeatable route. The first tick is reported separately. The measured loop includes cell planning, synthetic 4 KiB resource blocks, ECS work and network delta encoding and application. It excludes startup, the final archive check, UI rendering and GPU presentation. `cache_bytes` measures resource payloads only. Compare matching routes and machines. Use `--trace /absolute/new-file.csv` to keep completed tick records and `--p99-us N` to enforce a measured threshold on a reference machine. For native frame timings follow the [frame profiling guide](testing.md).
+
+For content production see the [editor workflows](../examples/game-editor/README.md#roads-packages-and-collaboration).

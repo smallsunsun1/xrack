@@ -1,0 +1,383 @@
+//! Couple asynchronous cell data, owner-thread resources and ECS residency.
+//! The active handle can own GPU registrations, navigation data or colliders.
+use crate::{
+    assets::{AssetPool, AssetUsage, Preload},
+    ecs::{Registry, World},
+    game::partition::{
+        Cell, FrameReport, PersistentId, SimulationBudget, StreamingSource, WorldPartition,
+    },
+    runtime::{SceneScope, SceneToken},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct StreamBudget {
+    pub launches: usize,
+    pub mounts: usize,
+    pub simulation: SimulationBudget,
+}
+impl Default for StreamBudget {
+    fn default() -> Self {
+        Self {
+            launches: 4,
+            mounts: 4,
+            simulation: SimulationBudget::default(),
+        }
+    }
+}
+#[derive(Debug)]
+pub struct StreamReport {
+    pub simulation: FrameReport,
+    pub blocked: Vec<PersistentId>,
+    pub mounted: Vec<Cell>,
+    pub released: Vec<Cell>,
+    pub waiting_cells: usize,
+    pub failures: Vec<(Cell, String)>,
+    pub usage: AssetUsage,
+}
+struct Live<T, H> {
+    // Cancel callbacks before dropping the native handle or its CPU data.
+    scope: SceneScope,
+    handle: H,
+    _data: Rc<T>,
+}
+pub struct WorldStream<T, H> {
+    live: BTreeMap<Cell, Live<T, H>>,
+    loading: BTreeMap<Cell, SceneScope>,
+    cache: AssetPool<Cell, T>,
+    bytes: usize,
+}
+impl<T: Send + 'static, H> WorldStream<T, H> {
+    pub fn new(bytes: usize, workers: usize) -> Self {
+        let workers = workers.max(1);
+        Self {
+            cache: AssetPool::new(bytes, workers),
+            bytes,
+            live: BTreeMap::new(),
+            loading: BTreeMap::new(),
+        }
+    }
+    pub fn get(&self, cell: Cell) -> Option<&H> {
+        self.live.get(&cell).map(|v| &v.handle)
+    }
+    pub fn token(&self, cell: Cell) -> Option<SceneToken> {
+        self.live.get(&cell).map(|v| v.scope.token())
+    }
+    pub fn usage(&self) -> AssetUsage {
+        self.cache.usage()
+    }
+    /// Cancel all scopes and drop owner-thread handles. In-flight loaders
+    /// retain their reservations until the final completion is collected.
+    pub fn clear(&mut self) {
+        self.live.clear();
+        self.loading.clear();
+        self.cache.poll();
+        self.cache.trim();
+    }
+    pub fn trim(&mut self) {
+        self.cache.trim();
+    }
+    /// Bound future admissions by the space left after render reservations.
+    /// Existing leases and running jobs remain charged until released.
+    pub fn set_admission_limit(&mut self, bytes: usize) {
+        self.bytes = bytes;
+        if self
+            .cache
+            .usage()
+            .resident_bytes
+            .saturating_add(self.cache.usage().loading_bytes)
+            > bytes
+        {
+            self.cache.trim();
+        }
+    }
+    pub fn cells(&self) -> impl Iterator<Item = (Cell, &H)> {
+        self.live.iter().map(|(&cell, live)| (cell, &live.handle))
+    }
+    /// Advance once before the fixed update. The load callback runs on Tokio.
+    /// Mount each result on the calling thread, returning an owning handle.
+    /// Budget exhaustion defers work. A failed load never wakes a root.
+    pub fn advance(
+        &mut self,
+        (partition, world, registry): (&mut WorldPartition, &mut World, &Registry),
+        (tick, sources): (u64, &[StreamingSource]),
+        budget: StreamBudget,
+        estimate: impl Fn(Cell) -> usize,
+        load: impl Fn(Cell, SceneToken) -> Result<T, String> + Clone + Send + 'static,
+        mount: impl FnMut(Cell, &T, SceneToken) -> Result<H, String>,
+    ) -> io::Result<StreamReport> {
+        self.advance_checked(
+            (partition, world, registry),
+            (tick, sources),
+            budget,
+            estimate,
+            load,
+            mount,
+            |_, _, _| true,
+        )
+    }
+
+    /// Also check the destination's installed navigation and collider data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance_checked(
+        &mut self,
+        (partition, world, registry): (&mut WorldPartition, &mut World, &Registry),
+        (tick, sources): (u64, &[StreamingSource]),
+        budget: StreamBudget,
+        estimate: impl Fn(Cell) -> usize,
+        load: impl Fn(Cell, SceneToken) -> Result<T, String> + Clone + Send + 'static,
+        mut mount: impl FnMut(Cell, &T, SceneToken) -> Result<H, String>,
+        mut enter: impl FnMut(PersistentId, crate::game::partition::WorldPosition, &H) -> bool,
+    ) -> io::Result<StreamReport> {
+        if tick <= partition.tick() || budget.simulation.periods.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid partition tick or period",
+            ));
+        }
+        // Validate the plan before consuming motion. Crossings require an
+        // already installed destination, including its collider/navigation data.
+        let mut plan = partition.plan(sources)?;
+        let (moved, blocked) = partition.collect_ready(world, |id, p| {
+            self.get(p.cell).is_some_and(|h| enter(id, p, h))
+        })?;
+        if moved != 0 {
+            plan = partition.plan(sources)?;
+        }
+        let mut released = vec![];
+        let mut release = |live: &mut BTreeMap<Cell, Live<T, H>>, p: &WorldPartition| {
+            let occupied = p.active_cells().collect::<BTreeSet<_>>();
+            live.retain(|cell, _| {
+                let keep = plan.tier(*cell).is_some() || occupied.contains(cell);
+                if !keep {
+                    released.push(*cell);
+                }
+                keep
+            });
+        };
+        release(&mut self.live, partition);
+        self.loading.retain(|cell, _| plan.tier(*cell).is_some());
+        let mut failures = self.cache.poll();
+        self.loading.retain(|cell, _| self.cache.pending(cell));
+        let mut mounted = vec![];
+        let mut candidates = Vec::new();
+        for &cell in plan.cells() {
+            if self.live.contains_key(&cell) {
+                continue;
+            }
+            if let Some(data) = self.cache.get(&cell) {
+                let scope = self.loading.remove(&cell).unwrap_or_default();
+                if mounted.len() >= budget.mounts {
+                    continue;
+                }
+                match mount(cell, &data, scope.token()) {
+                    Ok(handle) => {
+                        self.live.insert(
+                            cell,
+                            Live {
+                                scope,
+                                handle,
+                                _data: data,
+                            },
+                        );
+                        mounted.push(cell);
+                    }
+                    Err(e) => failures.push((cell, e)),
+                }
+            } else if !self.loading.contains_key(&cell) && !failures.iter().any(|(c, _)| *c == cell)
+            {
+                candidates.push(cell);
+            }
+        }
+        let mut launches = 0;
+        for cell in candidates {
+            if launches >= budget.launches || !self.cache.worker_available() {
+                break;
+            }
+            let bytes = estimate(cell);
+            if bytes == 0 || bytes > self.bytes {
+                failures.push((cell, "cell exceeds stream budget".into()));
+                continue;
+            }
+            let usage = self.cache.usage();
+            if bytes
+                > self
+                    .bytes
+                    .saturating_sub(usage.loading_bytes + usage.pinned_bytes)
+            {
+                continue;
+            }
+            let scope = SceneScope::new();
+            let run = load.clone();
+            match self
+                .cache
+                .preload(cell, bytes, scope.token(), move |token| run(cell, token))
+            {
+                Ok(Preload::Pending) => {
+                    self.loading.insert(cell, scope);
+                    launches += 1;
+                }
+                Ok(Preload::Ready(_)) => {}
+                Err(e) => failures.push((cell, e)),
+            }
+        }
+        let simulation =
+            partition.advance(world, registry, tick, &plan, budget.simulation, |cell| {
+                self.live.contains_key(&cell)
+            })?;
+        release(&mut self.live, partition);
+        Ok(StreamReport {
+            simulation,
+            blocked,
+            mounted,
+            released,
+            failures,
+            usage: self.cache.usage(),
+            waiting_cells: plan
+                .cells()
+                .iter()
+                .filter(|c| !self.live.contains_key(*c))
+                .count(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::partition::{Resolution, WorldPosition};
+    use std::{thread, time::Duration};
+    fn source(x: i64) -> StreamingSource {
+        StreamingSource {
+            center: [x, 0],
+            full: 0,
+            reduced: 0,
+            background: 0,
+            retain: 0,
+        }
+    }
+    #[test]
+    fn residency_follows_mount_and_final_sleep() -> io::Result<()> {
+        let mut p = WorldPartition::new("stream");
+        let mut world = World::default();
+        let registry = Registry::default();
+        for i in 1..=2 {
+            p.insert(
+                PersistentId(i),
+                WorldPosition::default(),
+                Default::default(),
+            )?;
+        }
+        p.seal()?;
+        let mut stream = WorldStream::<u32, u32>::new(4, 1);
+        let mut budget = StreamBudget::default();
+        budget.simulation.sleep = 1;
+        let mut rejected = false;
+        let mut advance = |stream: &mut WorldStream<u32, u32>, p: &mut WorldPartition, x| {
+            let tick = p.tick() + 1;
+            stream.advance(
+                (p, &mut world, &registry),
+                (tick, &[source(x)]),
+                budget,
+                |_| 4,
+                |[x, _], _| Ok(x as u32),
+                |_, &value, token| {
+                    assert!(token.is_alive());
+                    if !std::mem::replace(&mut rejected, true) {
+                        return Err("mount rejected".into());
+                    }
+                    Ok(value)
+                },
+            )
+        };
+        for _ in 0..200 {
+            let r = advance(&mut stream, &mut p, 0)?;
+            if !r.failures.is_empty() {
+                assert_eq!(p.active_len(), 0);
+            }
+            if p.active_len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(p.active_len(), 2);
+        let original = stream.token([0, 0]).unwrap();
+        let r = advance(&mut stream, &mut p, 1)?;
+        assert!(r.released.is_empty() && original.is_alive());
+        assert_eq!(r.usage.pinned_bytes, 4);
+        assert_eq!(p.active_len(), 1);
+        let r = advance(&mut stream, &mut p, 1)?;
+        assert!(!original.is_alive());
+        assert_eq!(r.released, [[0, 0]]);
+        assert_eq!(p.resolve(PersistentId(1)), Resolution::Asleep);
+        for _ in 0..200 {
+            let r = advance(&mut stream, &mut p, 1)?;
+            assert!(r.usage.loading_bytes + r.usage.resident_bytes <= 4);
+            if r.waiting_cells == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(stream.get([1, 0]), Some(&1));
+        Ok(())
+    }
+    #[test]
+    fn canceled_load_cannot_publish_after_a_rapid_return() -> io::Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        let mut p = WorldPartition::new("cancel");
+        let mut w = World::default();
+        let registry = Registry::default();
+        let mut stream = WorldStream::<u32, u32>::new(8, 2);
+        let attempts = Arc::new(AtomicU32::new(0));
+        let mut run = |sources: &[StreamingSource]| {
+            let tick = p.tick() + 1;
+            let attempts = attempts.clone();
+            stream.advance(
+                (&mut p, &mut w, &registry),
+                (tick, sources),
+                StreamBudget::default(),
+                |_| 4,
+                move |_, token| {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        for _ in 0..200 {
+                            if !token.is_alive() {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    Ok(n)
+                },
+                |_, &value, _| {
+                    assert!(value > 0);
+                    Ok(value)
+                },
+            )
+        };
+        run(&[source(0)])?;
+        for _ in 0..200 {
+            if attempts.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        run(&[])?;
+        for _ in 0..200 {
+            if run(&[source(0)])?.waiting_cells == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(stream.get([0, 0]), Some(&1));
+        Ok(())
+    }
+}

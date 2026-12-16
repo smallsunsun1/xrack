@@ -92,7 +92,7 @@ def initialize(
             shutil.copy(compiler, local / "xrackc")
         if mlir_bindings is not None:
             shutil.copyfile(mlir_bindings, local / "c_bindings.rs")
-            shutil.copyfile(SOURCE / "mlir/c_api.h", local / "c_api.h")
+            shutil.copyfile(SOURCE / "mlir/include/xrack-c/Xrack.h", local / "c_api.h")
             shutil.copyfile(SOURCE / "mlir/BUILD.bazel", local / "mlir-build.txt")
             llvm = [
                 line

@@ -56,6 +56,12 @@ export component BoxDemo inherits Window {
 - **2D and 3D synthesis**. A window can be used `render-mode: "underlay"` or `"overlay"` to select a drawing layer for a relatively ordinary content. It also uses the visual output as the texture of other elements.
 - **Physics and particles**. `Physics3D` Provides world, joints and space queries. `particle-emitters` and `particle-affectors` describe the launcher and the influencer, respectively, and can set tails, models and light for particles.
 
+## Hardware world batches
+
+The renderer automatically selects [native GPU visibility](gpu-world.md#automatic-native-instance-rendering) for large opaque scenes with multiple meshes and material runs with frustum culling enabled. A camera counts toward the 65,535-node scene limit. A single imported instance table still accepts up to 4,096 placements. For explicit crowd batches, see the [per-device atlas limits](gpu-world.md#physical-texture-budgets) and [animation reuse](gpu-world.md#animation-reuse) contracts.
+
+[GpuWorld](gpu-world.md) accepts raw skinned glTF clips or uniformly sampled palettes. It runs animation, visibility, virtual page feedback and dynamic radiance passes on the adapter before drawing into the viewport. The same native registration serves both generated and interpreted applications.
+
 ## Host objects and streaming
 
 [Ironwood](../examples/ironwood/README.md) runs a fixed-step battle with the [Rust ECS](ecs.md).

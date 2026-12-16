@@ -30,6 +30,9 @@ pub use embedded::{
     measure_embedded_component,
 };
 mod scene3d;
+#[cfg(not(target_family = "wasm"))]
+pub use frame::offscreen::{OffscreenPacer, OffscreenQueue};
+pub use frame::transient_textures::TransientUsage;
 pub use scene3d::SceneDrawStats;
 pub use scene3d::extensions::{
     SceneExtensionAttachment, SceneExtensionCapture, SceneExtensionCaptureInput,
@@ -41,6 +44,7 @@ pub use scene3d::item_textures::{
     SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
     SceneTextureRegistration, register_scene_texture,
 };
+pub use scene3d::world as gpu_world;
 mod theme;
 #[cfg(target_os = "android")]
 #[doc(hidden)]
@@ -51,6 +55,7 @@ use display_list::DisplayList;
 pub use entry::{PointerCaret, TouchSelectionDrag, TouchSelectionHandle};
 /// Low-level drawing and text types used by the renderer.
 pub use xrack_painter as painter;
+pub use xrack_painter::renderer::graph as render_graph;
 
 pub use items::canvas::CanvasCallbackScope;
 pub use items::canvas_images::{
@@ -413,7 +418,6 @@ pub struct Renderer {
     scene_generation: u64,
     inspect_scene: bool,
     scene_changes: xrack_runtime::SceneChanges,
-    transient_textures: transient_textures::TransientTextures,
     scene3d: Box<scene3d::SceneRenderer>,
     scene_extensions: scene3d::extensions::RegistrySnapshot,
     native_texture_revision: u64,
@@ -427,6 +431,7 @@ pub struct Renderer {
     viewport_blit: window_damage::ViewportBlit,
     allow_offscreen_alias: bool,
     offscreen_alias: Option<OffscreenFrame>,
+    offscreen_submission: Option<wgpu::SubmissionIndex>,
     geometry_row: Option<xrack_runtime::RowKey>,
     effect_mount: Option<xrack_runtime::RowKey>,
     display_batching: bool,
@@ -752,7 +757,8 @@ impl Renderer {
             queue,
             system_fonts,
         } = gpu;
-        let scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
+        let mut scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
+        scene3d.world_textures = gpu_world::budget::Pool::for_device(&device);
         let backend = adapter.get_info().backend;
         let overlap_viewports = backend == wgpu::Backend::Metal;
         let canvas = Canvas::new_with_text_context(
@@ -796,7 +802,6 @@ impl Renderer {
             geometry_cache: retained_geometry::GeometryCache::new(
                 std::env::var_os("XRACK_RETAINED_GEOMETRY").is_some_and(|value| value == "1"),
             ),
-            transient_textures: Default::default(),
             scene3d,
             scene_extensions: scene3d::extensions::RegistrySnapshot::current(),
             native_texture_revision: scene3d::item_textures::native_texture_revision(),
@@ -814,6 +819,7 @@ impl Renderer {
             viewport_blit: Default::default(),
             allow_offscreen_alias: false,
             offscreen_alias: None,
+            offscreen_submission: None,
             geometry_row: None,
             effect_mount: None,
             display_batching: true,
@@ -884,7 +890,7 @@ impl Renderer {
         self.glyph_masks.discard_texture(&mut self.canvas);
         self.geometry_cache.trim();
         self.row_layouts = Default::default();
-        self.transient_textures = Default::default();
+        self.scene3d.transient_textures = Default::default();
         self.window_damage.trim();
         self.offscreen_alias = None;
         // WGPU releases completed work without waiting on submissions.
@@ -1008,7 +1014,16 @@ impl Renderer {
 
     #[doc(hidden)]
     pub fn transient_target_reuses(&self) -> u64 {
-        self.transient_textures.reuses
+        self.scene3d.transient_textures.reuses
+    }
+
+    /// Limit reuse to the remaining GPU budget, with a 24 MiB ceiling.
+    /// In-flight attachments retire only after their queue fence completes.
+    pub fn set_transient_cache_limit(&mut self, bytes: u64) {
+        self.scene3d.transient_textures.set_limit(bytes);
+    }
+    pub fn transient_usage(&self) -> TransientUsage {
+        self.scene3d.transient_textures.usage()
     }
 
     /// Cumulative GPU uploads of resolved joint palettes.
@@ -1068,6 +1083,25 @@ impl Renderer {
     #[doc(hidden)]
     pub fn render_stats_pending(&self) -> bool {
         self.viewport_gpu_timing.sample_pending()
+    }
+
+    /// Limit the physical page caches across GPU worlds on this thread and device.
+    pub fn set_world_texture_limits(
+        &mut self,
+        limits: gpu_world::TextureLimits,
+    ) -> Result<(), String> {
+        self.scene3d.world_textures.configure(limits)
+    }
+
+    /// Shared by all GPU worlds using this render device on the owner thread.
+    pub fn set_world_memory_limit(&mut self, bytes: u64) -> Result<(), String> {
+        self.scene3d.world_textures.set_memory_limit(bytes)
+    }
+    pub fn world_memory_usage(&self) -> gpu_world::DeviceUsage {
+        self.scene3d.world_textures.memory()
+    }
+    pub fn world_texture_usage(&self) -> gpu_world::TextureUsage {
+        self.scene3d.world_textures.usage()
     }
 
     /// Color submissions and camera-frustum rejections since renderer creation.
@@ -1270,6 +1304,7 @@ impl Renderer {
         fallback: &wgpu::Texture,
         frame: PaintFrame<'_>,
     ) -> Result<OffscreenFrame, String> {
+        self.offscreen_submission = None;
         self.allow_offscreen_alias = true;
         let result = self.paint_frame(scene, layout, fallback, frame);
         self.allow_offscreen_alias = false;
@@ -1497,7 +1532,7 @@ impl Renderer {
             }
             self.canvas_font_context = Rc::new(());
         }
-        self.transient_textures.finish_frame(&self.queue);
+        self.scene3d.transient_textures.finish_frame(&self.queue);
         result
     }
 
@@ -1579,7 +1614,7 @@ impl Renderer {
         if self.geometry_cache.enabled || self.inspect_scene {
             self.scene_changes = self.render_scene.synchronize(scene, self.scene_generation);
         }
-        self.transient_textures.begin_frame();
+        self.scene3d.transient_textures.begin_frame();
         self.viewport_textures.begin_frame();
         let gpu_supported = self
             .device
@@ -1941,15 +1976,20 @@ impl Renderer {
         let canvas = self.canvas.flush_to_output(target);
         drop(encoding);
         let _submit = embedded_profile::span(embedded_profile::Phase::Submit);
-        self.queue.submit(
-            rounded
-                .into_iter()
-                .chain(opacity.into_iter().flatten())
-                .chain(commands)
-                .chain(image_coverage)
-                .chain(canvas)
-                .chain(transfer),
-        );
+        use render_graph::{Stage, Submission};
+        let [source, mask] = opacity;
+        let submitted = Submission::default()
+            .set(Stage::Rounded, rounded)
+            .set(Stage::OpacitySource, source)
+            .set(Stage::Opacity, mask)
+            .set(Stage::Scene, commands)
+            .set(Stage::Coverage, image_coverage)
+            .set(Stage::Canvas, canvas)
+            .set(Stage::Transfer, transfer)
+            .submit_indexed(&self.queue);
+        if self.allow_offscreen_alias {
+            self.offscreen_submission = Some(submitted);
+        }
     }
 
     fn paint(
@@ -4699,7 +4739,7 @@ impl PixelReadback {
             },
             texture.size(),
         );
-        queue.submit([encoder.finish()]);
+        render_graph::Submission::one(queue, render_graph::Stage::Readback, Some(encoder.finish()));
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         buffer
             .slice(..)

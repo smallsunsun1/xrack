@@ -1,10 +1,11 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_static_library.bzl", "cc_static_library")
-load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen", "rust_bindgen_toolchain")
 load("//bazel:xrack.bzl", "rust_generated_source")
+load(":build/render.bzl", "render_libraries")
+load(":build/xr.bzl", "xr_libraries")
 
 rust_bindgen_toolchain(
     name = "bindgen_impl",
@@ -20,141 +21,37 @@ toolchain(
     toolchain_type = "@rules_rust_bindgen//:toolchain_type",
 )
 
+# These graphs are independent. Only XR is part of the UI compiler and SDK.
+xr_libraries(name = "xrack_passes")
+
+render_libraries(name = "xrg_compiler")
+
+exports_files(
+    ["tools/xrs-shader/main.rs"],
+    visibility = ["//mlir/xrg:__pkg__"],
+)
+
+exports_files(
+    ["examples/grade.wgsl"],
+    visibility = ["//crates/xrack-renderer-wgpu:__pkg__"],
+)
+
 rust_test(
     name = "operation_schema_test",
     size = "small",
-    srcs = ["operation_schema_test.rs"],
-    compile_data = ["Xrack.td"],
+    srcs = ["test/Dialect/XR/operation_schema_test.rs"],
+    compile_data = ["include/xrack/Dialect/XR/IR/Xrack.td"],
     edition = "2024",
     deps = ["//crates/xrack-syntax:xrack_syntax"],
-)
-
-rust_binary(
-    name = "item_kind_tablegen",
-    srcs = ["item_kind_tablegen.rs"],
-    edition = "2024",
-    deps = ["//crates/xrack-syntax:xrack_syntax"],
-)
-
-rust_binary(
-    name = "native_calls",
-    srcs = ["native_calls.rs"],
-    edition = "2024",
-    deps = ["//crates/xrack-syntax:xrack_syntax"],
-)
-
-genrule(
-    name = "native_calls_inc",
-    outs = ["XrackNativeCalls.inc"],
-    cmd = "$(location :native_calls) > $@",
-    tools = [":native_calls"],
-)
-
-rust_binary(
-    name = "item_schema",
-    srcs = ["item_schema.rs"],
-    edition = "2024",
-    deps = [
-        "//crates/xrack-ir:xrack_ir",
-        "//crates/xrack-syntax:xrack_syntax",
-        "@crates//:serde_json",
-    ],
-)
-
-genrule(
-    name = "item_schema_inc",
-    outs = ["XrackItemSchema.inc"],
-    cmd = "$(location :item_schema) > $@",
-    tools = [":item_schema"],
-)
-
-genrule(
-    name = "item_kind_td",
-    outs = ["XrackItemKinds.td"],
-    cmd = "$(location :item_kind_tablegen) > $@",
-    tools = [":item_kind_tablegen"],
-)
-
-gentbl_cc_library(
-    name = "xrack_inc_gen",
-    tbl_outs = {
-        "XrackAttrs.cpp.inc": ["-gen-attrdef-defs", "-attrdefs-dialect=xr"],
-        "XrackAttrs.h.inc": ["-gen-attrdef-decls", "-attrdefs-dialect=xr"],
-        "XrackEnums.cpp.inc": ["-gen-enum-defs"],
-        "XrackEnums.h.inc": ["-gen-enum-decls"],
-        "XrackDialect.cpp.inc": [
-            "-gen-dialect-defs",
-            "-dialect=xr",
-        ],
-        "XrackDialect.h.inc": [
-            "-gen-dialect-decls",
-            "-dialect=xr",
-        ],
-        "XrackOps.cpp.inc": ["-gen-op-defs"],
-        "XrackOps.h.inc": ["-gen-op-decls"],
-        "XrackTypes.cpp.inc": [
-            "-gen-typedef-defs",
-            "-typedefs-dialect=xr",
-        ],
-        "XrackTypes.h.inc": [
-            "-gen-typedef-decls",
-            "-typedefs-dialect=xr",
-        ],
-    },
-    tblgen = "@llvm-project//mlir:mlir-tblgen",
-    td_file = "Xrack.td",
-    td_srcs = [
-        ":item_kind_td",
-        "@llvm-project//mlir:include/mlir/IR/EnumAttr.td",
-    ],
-    deps = [
-        "@llvm-project//mlir:OpBaseTdFiles",
-        "@llvm-project//mlir:SideEffectInterfacesTdFiles",
-    ],
-)
-
-cc_library(
-    name = "xrack_dialect",
-    srcs = [
-        "verify/actions.cc",
-        "verify/callbacks.cc",
-        "verify/controls.cc",
-        "verify/controls.h",
-        "verify/element.cc",
-        "verify/element.h",
-        "verify/element_bindings.cc",
-        "verify/element_controls.cc",
-        "verify/geometry.cc",
-        "verify/item_schema.cc",
-        ":item_schema_inc",
-        ":native_calls_inc",
-        "verify/literals.cc",
-        "verify/module.h",
-        "verify/physics.cc",
-        "verify/records.cc",
-        "verify/references.cc",
-        "xrack_dialect.cc",
-    ],
-    hdrs = [
-        "verify/item_schema.h",
-        "xrack_dialect.h",
-    ],
-    linkstatic = True,
-    deps = [
-        ":xrack_inc_gen",
-        "@llvm-project//llvm:Support",
-        "@llvm-project//mlir:IR",
-        "@llvm-project//mlir:SideEffectInterfaces",
-    ],
 )
 
 cc_binary(
     name = "xrack-mlir-lsp-server",
     srcs = [
-        "xrack_lsp_document.cc",
-        "xrack_lsp_document.h",
-        "xrack_lsp_lexer.inc",
-        "xrack_mlir_lsp_main.cc",
+        "tools/xrack-mlir-lsp-server/Document.cc",
+        "tools/xrack-mlir-lsp-server/Document.h",
+        "tools/xrack-mlir-lsp-server/Lexer.inc",
+        "tools/xrack-mlir-lsp-server/main.cc",
         "@llvm-project//mlir:include/mlir/Tools/mlir-lsp-server/MlirLspRegistryFunction.h",
         "@llvm-project//mlir:include/mlir/Tools/mlir-lsp-server/MlirLspServerMain.h",
         "@xrack_mlir_lsp_upstream//:LSPServer.cpp",
@@ -183,42 +80,10 @@ cc_binary(
 )
 
 cc_library(
-    name = "xrack_passes",
-    srcs = [
-        "xrack_analysis.cc",
-        "xrack_passes.cc",
-        "xrack_scene_plan.cc",
-        "xrack_visual_cache.cc",
-    ],
-    hdrs = ["xrack_analysis.h", "xrack_passes.h"],
-    linkstatic = True,
-    deps = [
-        ":xrack_dialect",
-        ":xrack_passes_inc_gen",
-        "@llvm-project//llvm:Support",
-        "@llvm-project//mlir:IR",
-        "@llvm-project//mlir:Pass",
-        "@llvm-project//mlir:SideEffectInterfaces",
-        "@llvm-project//mlir:TransformUtils",
-        "@llvm-project//mlir:Transforms",
-    ],
-)
-
-gentbl_cc_library(
-    name = "xrack_passes_inc_gen",
-    tbl_outs = {"XrackPasses.h.inc": [
-        "-gen-pass-decls",
-        "-name=Xrack",
-    ]},
-    tblgen = "@llvm-project//mlir:mlir-tblgen",
-    td_file = "XrackPasses.td",
-    deps = ["@llvm-project//mlir:PassBaseTdFiles"],
-)
-
-cc_library(
     name = "xrack_c_api",
-    srcs = ["bridge.cc"],
-    hdrs = ["c_api.h"],
+    srcs = ["lib/CAPI/Xrack.cc"],
+    hdrs = ["include/xrack-c/Xrack.h"],
+    includes = ["include"],
     linkstatic = True,
     deps = [
         ":xrack_dialect",
@@ -253,14 +118,14 @@ rust_bindgen(
         "@platforms//os:windows": ["-nostdlibinc"],
         "//conditions:default": [],
     }),
-    header = "c_api.h",
+    header = "include/xrack-c/Xrack.h",
     merge_cc_lib_objects_into_rlib = False,
 )
 
 cc_static_library(
     name = "xrack_mlir_native",
-    deps = [":xrack_c_api"],
     tags = ["manual"],
+    deps = [":xrack_c_api"],
 )
 
 filegroup(
@@ -297,7 +162,10 @@ genrule(
 
 filegroup(
     name = "mobile_binding_inputs",
-    srcs = ["c_api.h", "BUILD.bazel"],
+    srcs = [
+        "BUILD.bazel",
+        "include/xrack-c/Xrack.h",
+    ],
     visibility = ["//tools:__pkg__"],
 )
 

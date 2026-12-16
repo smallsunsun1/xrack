@@ -3,7 +3,7 @@ use crate::{
     battle::{
         Battle,
         Kind::{self, *},
-        Pos, Pulse, Status, Unit,
+        Pos, Pulse, Status,
     },
     frontier::Place,
     heroes::ROLES,
@@ -11,7 +11,7 @@ use crate::{
     skirmish::Side,
     tactics::Buff,
 };
-use xrack_game::gameplay::Stacking;
+use xrack_game::gameplay::{Expired, Lifetime, Stacking};
 
 pub const FLIGHT: f64 = 2.15;
 impl Kind {
@@ -86,14 +86,9 @@ impl Battle {
             }
     }
     pub fn expedition_tick(&mut self) {
-        let mut fallen = false;
-        for (_, u) in self.world.query_mut::<Unit>() {
-            if u.expires.is_some_and(|t| self.tick >= t) {
-                u.hp = 0;
-                fallen = true;
-            }
-        }
-        if fallen {
+        // Keep selection cleanup, order repair and XP rules in the game's
+        // normal retirement path. Only visit entities whose timer just fired.
+        if !self.world.current_events::<Expired>().is_empty() {
             self.retire();
         }
         for side in Side::ALL {
@@ -159,10 +154,8 @@ impl Battle {
         profile.mana -= 45;
         profile.summon_cd = 900;
         let id = self.spawn(Kite, pos);
-        let expires = self.tick + duration * 20;
-        if let Some(u) = self.edit(id) {
-            u.expires = Some(expires);
-        }
+        // id was just allocated by spawn, before any intervening command.
+        let _ = self.world.insert(id, Lifetime::notify_after(duration * 20));
         self.pulses.push(Pulse {
             at: pos,
             age: 0,

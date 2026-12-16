@@ -9,11 +9,35 @@ xr_ui_library(
 
 rust_library(
     name = "studio",
-    srcs = ["lib.rs"],
+    compile_data = [
+        "samples/arena.tmj",
+        "samples/beacon.mtl",
+        "samples/beacon.obj",
+        "samples/patrol.tmj",
+        "samples/prism.gltf",
+    ],
+    srcs = [
+        "district.rs",
+        "inspector.rs",
+        "lib.rs",
+        "levels.rs",
+        "nodes.rs",
+        "online.rs",
+        "panels.rs",
+        "play.rs",
+        "project.rs",
+        "watch.rs",
+    ],
     edition = "2024",
     deps = [
         ":studio_ui",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+        "//crates/xrack:xrack_with_game",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
+        "//crates/xrack-painter:xrack_painter",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-scene-import:xrack_scene_import",
     ],
@@ -27,6 +51,7 @@ rust_binary(
         ":studio",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "@crates//:clap",
+        "@crates//:tokio",
     ],
 )
 
@@ -39,22 +64,47 @@ rust_test(
         ":studio",
         ":studio_ui",
         "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+        "@crates//:tokio",
     ],
 )
+
+_SAMPLE = [
+    "samples/beacon.mtl",
+    "samples/beacon.obj",
+    "samples/patrol.tmj",
+]
+
+_SAMPLE_ENV = {
+    "XRACK_TEST_MAP": "$(rootpath samples/patrol.tmj)",
+    "XRACK_TEST_MODEL": "$(rootpath samples/beacon.obj)",
+}
 
 rust_test(
     name = "gpu_test",
     srcs = ["gpu_test.rs"],
+    data = _SAMPLE,
     edition = "2024",
+    env = _SAMPLE_ENV,
     tags = ["manual"],
     deps = [
         ":studio",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-assets:xrack_assets",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],
+)
+
+rust_test(
+    name = "export_test",
+    srcs = ["export_test.rs"],
+    data = [":editor"] + _SAMPLE,
+    edition = "2024",
+    env = _SAMPLE_ENV | {"XRACK_TEST_EDITOR": "$(rootpath :editor)"},
 )

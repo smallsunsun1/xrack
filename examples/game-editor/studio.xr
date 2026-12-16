@@ -1,5 +1,12 @@
+export struct PeerCursor { x: float, y: float, label: string }
 export struct Entry { slot: int, key: int, label: string, chosen: bool }
-export struct Marker { class-id: int, label: string, x: float, z: float, tint: color, chosen: bool, model: meshasset3d, file: bool, scale: float, ox: float, oz: float, oy: float }
+export struct Knot { x: float, y: float, label: string, active: bool }
+export struct InspectorField { modified: bool, choice: string, slot: int, index: int, object: int, component-name: string, key: string, label: string, value: string, number: bool, toggle: bool, locked: bool }
+export struct GraphCard { key: int, x: int, y: int, title: string, tag: string, chosen: bool, running: bool, output: bool }
+export struct GraphEdge { index: int, path: string, chosen: bool, lit: bool, label: string, x: int, y: int }
+export struct RuleCard { slot: int, index: int, condition: string, task: string, enabled: bool, chosen: bool, running: bool }
+export struct AxisArrow { dx: float, dy: float, letter: string, tint: color, line: string }
+export struct Marker { screen-x: float, screen-y: float, hx: float, hy: float, bx: float, by: float, bw: float, bh: float, pitch:float, roll:float, health: float, guard: int, clip: string, clip-time: float, looping: bool, target-clip: string, target-time: float, target-loop: bool, blend: float, custom-tint: bool, base-y: float, yaw: float, size-factor: float, collider-size: float, collider-y: float, round-body: bool, class-id: int, label: string, x: float, z: float, tint: color, chosen: bool, model: meshasset3d, file: bool, scale: float, ox: float, oz: float, oy: float }
 component Tool inherits Button {
     in property <string> title;
     in property <bool> active: false;
@@ -26,16 +33,165 @@ component RowItem inherits Rectangle {
     }
 }
 
+component FieldRow inherits Rectangle {
+    in property <InspectorField> entry;
+    in property <bool> running;
+    private property <string> draft: root.entry.value;
+    signal adjust(amount: float);
+    signal commit(value: string);
+    signal revert-value();
+    x: 11px; y <- 400px + root.entry.slot * 46px; width: 196px; height: 36px; background: #161f27;
+    field-reset := Tool { visible <- root.entry.modified && !root.running; width: 65px; title <- root.entry.label + " ↺"; active: true; run => { root.revert-value.emit(); } }
+    Text { visible <- !root.entry.modified || root.running; width: 67px; height: 36px; vertical-alignment: center; font-size: 12px; color: #ccdde6; text <- root.entry.label; }
+    Tool { visible <- root.entry.number && !root.entry.locked; x: 68px; width: 32px; title: "−"; run => {root.adjust.emit(-1);} }
+    field-more := Tool { visible <- root.entry.number && !root.entry.locked; x: 164px; width: 32px; title: "+"; run => {root.adjust.emit(1);} }
+    field-switch := Tool { visible <- root.entry.toggle && !root.entry.locked; x: 68px; width: 128px; title <- root.entry.choice != "" ? root.entry.choice + "  ›" : root.entry.value == "true" ? "开启" : "关闭"; active <- root.entry.choice != "" || root.entry.value == "true"; run => {root.adjust.emit(1);} }
+    Text { visible <- root.entry.locked; x: 68px; width: 128px; height: 36px; vertical-alignment: center; font-size: 12px; color: #9bb2c1; text <- root.entry.value; }
+    value-input := LineEdit { visible <- !root.entry.toggle && !root.entry.locked; x <- root.entry.number ? 104px : 68px; width <- root.entry.number ? 56px : 128px; height: 34px;
+        enabled <- !root.running; accessible-name <- root.entry.label; text <-> root.draft;
+        editing-finished(value,acceptable) => { if acceptable && value != root.entry.value {root.draft=root.entry.value;root.commit.emit(value);} }
+    }
+}
+
+component LogicRow inherits Rectangle {
+    in property <RuleCard> rule;
+    in property <bool> running;
+    signal change(action:string);
+    x: 119px; y <- 111px + root.rule.slot * 62px; width: 578px; height: 54px; border-radius: 7px;
+    background <- root.rule.running ? #14463f : root.rule.chosen ? #2b4052 : #1d2a35;
+    border-width: 1px; border-color <- root.rule.running ? #6ce3b7 : root.rule.chosen ? #668aaa : #314350;
+    rule-index := Tool { x: 10px; y: 10px; width: 57px; title <- (root.rule.running ? "▶ " : "#") + (root.rule.index + 1); active <- root.rule.chosen; run => {root.change.emit("rule");} }
+    rule-condition := Tool { x: 80px; y: 10px; width: 166px; title <- root.rule.condition; run => {root.change.emit(root.running ? "rule" : "condition");} }
+    Path { x: 255px; y: 19px; width: 30px; height: 16px; viewbox-width: 30; viewbox-height: 16; stroke: #81b5bc; stroke-width: 2px; fill: #00000000; commands: "M1 8 H28 M22 2 L28 8 22 14"; }
+    rule-task := Tool { x: 296px; y: 10px; width: 171px; title <- root.rule.task; active <- root.rule.running; run => {root.change.emit(root.running ? "rule" : "task");} }
+    rule-enable := Tool { x: 482px; y: 10px; width: 83px; title <- root.rule.enabled ? "已启用" : "已关闭"; active <- root.rule.enabled; run => {root.change.emit(root.running ? "rule" : "enable-rule");} }
+}
+component GraphBox inherits Rectangle {
+    in property <GraphCard> card;
+    in property <bool> edit;
+    in property <bool> linking;
+    signal change(action: string, dx: float, dy: float);
+    private property <length> sx;
+    private property <length> sy;
+    x <- root.card.x * 1px; y <- root.card.y * 1px; width: 112px; height: 50px;
+    background <- root.card.running ? #12483d : root.card.chosen ? #283d53 : #1d2d39;
+    border-width: 1px; border-radius: 6px; border-color <- root.linking ? #ffcb75 : root.card.running ? #78e0bb : root.card.chosen ? #7eafdc : #405363;
+    Rectangle { x: -4px; y: 21px; width: 8px; height: 8px; border-radius: 4px; background: #92b6cb; }
+    Text { x: 9px; y: 6px; font-size: 10px; color: #89b4cb; text <- root.card.tag; }
+    Text { x: 9px; y: 23px; width: 84px; font-size: 12px; font-weight: 650; color: #e2eff8; text <- root.card.title; }
+    grip := TouchArea { width: 91px; height: 50px; accessible-name <- root.card.title;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {root.sx=e.x;root.sy=e.y;}
+            if e.kind == PointerEventKind.up {root.change.emit("graph-node",(e.x - root.sx)/1px,(e.y - root.sy)/1px);}
+        }
+    }
+    output-pin := Tool { visible <- root.edit && root.card.output; x: 91px; y: 12px; width: 23px; height: 26px; title: "›"; active <- root.linking; run => {root.change.emit("graph-output",0,0);} }
+}
 export component Studio inherits Window {
-    width: 1200px; height: 740px; background: #0e151b; title: "XRack Game Editor";
+    width: 1200px; height: 740px; background: #0e151b; title <- root.player ? "XRack Player" : "XRack Game Editor";
     in property <string> file-name;
+    in property <[GraphCard]> graph-nodes;
+    in property <[GraphEdge]> graph-edges;
+    in property <string> base-lines;
+    in property <string> lit-lines;
+    in property <string> active-lines;
+    in property <int> link-from;
+    in property <bool> graph-attached;
+    in property <string> graph-info;
+    in property <string> pool-info;
+    in property <int> panel;
+    in property <string> scene-label;
+    in property <bool> many-scenes;
+    in property <string> scene-page;
+    in property <[Entry]> levels;
+    in property <string> browser-title;
+    in property <string> asset-details;
+    in property <meshasset3d> browser-model;
+    in property <float> browser-x;
+    in property <float> browser-y;
+    in property <float> browser-z;
+    in property <float> browser-scale;
+    in property <string> panel-actor;
+    in property <string> rule-status;
+    in property <[RuleCard]> rules;
+    in property <string> timings;
+    in property <int> sample-revision;
+    in property <string> frame-info;
+    in property <string> graphics-info;
+    out property <renderstats3d> view-sample <- view.render-stats();
+    in property <string> event-log;
+    in property <string> entity-info;
+    in property <[string]> clips;
+    in property <string> animation-status;
+    in property <string> pose;
+    in property <string> hero-info;
+    in property <string> result;
+    in property <bool> has-skill;
+    in property <string> recent;
+    signal import-models(paths: [string]);
+    function import-files(paths: [string]){ root.import-models.emit(paths); }
     in property <string> notice;
     in property <string> inspector;
+    in property <[InspectorField]> fields;
+    in property <string> component-name;
+    in property <bool> attached;
+    in property <int> tool;
+    in property <float> eye-x: 0;
+    in property <float> eye-y: 32;
+    in property <float> eye-z: 24;
+    in property <float> aim-x: 0;
+    in property <float> aim-y: 0;
+    in property <float> aim-z: 0;
+    in property <float> view-height: 26;
+    in property <bool> axis-visible;
+    in property <float> axis-x;
+    in property <float> axis-y;
+    in property <[AxisArrow]> axes;
+    private property <bool> camera-tools;
+    in property <bool> colliders;
+    in property <bool> districts;
+    in property <bool> connecting;
+    in property <string> cell-lines;
+    in property <string> lane-lines;
+    signal commit-field(object: int, component-name: string, key: string, value: string);
     in property <string> status;
     in property <string> pages;
     in property <string> tools-page;
     in property <bool> failed;
     in property <bool> preview;
+    in property <bool> player;
+    in property <bool> live;
+    in property <bool> watching;
+    in property <bool> online;
+    in property <bool> disconnected;
+    in property <bool> conflict;
+    in property <string> room;
+    in property <[PeerCursor]> peers;
+    sync-clock := GameClock { steps-per-second: 15; running <- root.online && !root.disconnected && !root.playing;
+        step(delta,elapsed,tick) => {root.issue.emit("sync-tick", board.mouse-x / 1px, board.mouse-y / 1px, (board.has-hover || board.contains-press) && root.panel == 0 ? 1 : 0,0);}
+    }
+    watch-clock := GameClock { steps-per-second: 2; running <- root.watching && !root.playing && !root.player;
+        step(delta,elapsed,tick) => {root.issue.emit("watch-tick",0,0,0,0);}
+    }
+    in property <bool> multi;
+    in property <int> selected-count;
+    in property <bool> catalog;
+    in-out property <string> filter-text;
+    in property <string> result-page;
+    in property <[Entry]> results;
+    in property <bool> empty-results;
+    in property <bool> playing;
+    in property <bool> paused;
+    in property <bool> properties;
+    in property <bool> has-pages;
+    in property <int> field-page;
+    in property <bool> patrol;
+    in property <bool> placing;
+    in property <string> route-path;
+    in property <[Knot]> knots;
+    clock := GameClock { steps-per-second: 50; running <- root.playing && !root.paused;
+        step(delta, elapsed, tick) => {root.action("tick");}
+    }
     in property <bool> linking;
     in property <bool> dirty;
     in property <[Entry]> tree;
@@ -48,9 +204,10 @@ export component Studio inherits Window {
     in property <float> ground-x: 1;
     in property <float> ground-z: 1;
     out property <string> command;
+    private property <bool> dragging;
     private property <length> start-x;
     private property <length> start-y;
-    private property <float> fit <- Math.min(root.content-width / 1200px,root.content-height / 740px);
+    private property <float> fit <- root.player ? Math.min(root.content-width / 720px,root.content-height / 480px) : Math.min(root.content-width / 1200px,root.content-height / 740px);
     signal issue(action: string, a: float, b: float, c: float, d: float);
     function send(action: string,a: float,b: float,c: float,d: float){
         root.command=action; root.issue.emit(action,a,b,c,d);
@@ -61,76 +218,336 @@ export component Studio inherits Window {
         capture-key-pressed(e) => {
             if e.modifiers.control || e.modifiers.meta {
                 if e.key == "z" || e.key == "Z" { root.action(e.modifiers.shift ? "redo" : "undo"); }
-                if e.key == "s" || e.key == "S" { root.action("save"); }
+                if e.key == "s" || e.key == "S" { root.action(root.playing ? "save-game" : "save"); }
             }
-            if e.key == "Escape" {root.action("cancel");}
-            accept
+            if !root.catalog && root.playing && (e.key == "p" || e.key == "P") {root.action("pause");}
+            if !root.catalog && root.playing && (e.key == "r" || e.key == "R") {root.action("restart");}
+            if root.playing && !e.repeat && (e.key == "F5" || e.key == "f5") {root.action("save-game");}
+            if root.playing && !e.repeat && (e.key == "F9" || e.key == "f9") {root.action("restore-game");}
+            if root.playing && !root.catalog && !root.live && !e.repeat && (e.key == "g" || e.key == "G") {root.action("ally");}
+            if root.playing && !root.catalog && !e.repeat && (e.key == "q" || e.key == "Q") {root.action("cast");}
+            if root.many-scenes && !e.repeat && (e.key == "F6" || e.key == "f6") {root.send("scene-change",1,0,0,0);}
+            if e.key == "Escape" {root.dragging=false;root.action(root.panel != 0 ? "close-panel" : "cancel");}
+            reject
         }
-        Rectangle { width: 1200px; height: 740px; background: #0e151b;
+        Rectangle { width <- root.player ? 720px : 1200px; height <- root.player ? 480px : 740px; clip: true; background: #0e151b;
             transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation(
-                (root.content-width - 1200px * root.fit)/2,(root.content-height - 740px * root.fit)/2));
+                (root.content-width - (root.player ? 720px : 1200px) * root.fit)/2,(root.content-height - (root.player ? 480px : 740px) * root.fit)/2));
+            Rectangle { x <- root.player ? -240px : 0px; y <- root.player ? -130px : 0px; width: 1200px; height: 740px;
             Rectangle { width: 1200px; height: 65px; background: #18222a; }
             Text { x: 22px; y: 17px; text: "XRack"; font-size: 23px; font-weight: 800; color: #88eed0; }
-            Text { x: 104px; y: 25px; text: "GAME EDITOR"; font-size: 12px; font-weight: 700; color: #c5d5de; }
-            Text { x: 263px; y: 22px; width: 428px; height: 24px; font-size: 15px; color: #f0f5f9; text <- (root.dirty ? "●   " : "") + root.file-name; }
-            undo := Tool { x: 715px; y: 16px; title: "撤销"; run => {root.action("undo");} }
-            redo := Tool { x: 822px; y: 16px; title: "重做"; run => {root.action("redo");} }
-            reload := Tool { x: 929px; y: 16px; title: "重新加载"; run => {root.action("load");} }
-            save := Tool { x: 1036px; y: 16px; width: 142px; title: "保存地图"; active: true; run => {root.action("save");} }
+            project-tab := Tool { x: 109px; y: 16px; width: 135px; title <- (root.dirty ? "● " : "") + root.scene-label + "  ▾"; active <- root.panel == 1; run => {root.send("panel",1,0,0,0);} }
+            logic-tab := Tool { x: 252px; y: 16px; width: 86px; title: "行为图"; active <- root.panel == 2 || root.panel == 4 || root.panel == 5 || root.panel == 6; run => {root.send("panel",root.panel == 4 ? 4 : 2,0,0,0);} }
+            debug-tab := Tool { x: 346px; y: 16px; width: 86px; title: "ECS 诊断"; active <- root.panel == 3 || root.panel == 7; run => {root.send("panel",3,0,0,0);} }
+            play := Tool { x: 450px; y: 16px; width: 78px; active: true; title <- root.playing ? (root.paused ? "继续" : "暂停") : "▶  试玩"; run => {root.action(root.playing ? "pause" : "play");} }
+            Text { visible <- root.online && !root.playing; x: 536px; y: 16px; width: 156px; height: 34px; horizontal-alignment: center; vertical-alignment: center; font-size: 14px; font-weight: 600; text <- root.room; color <- root.conflict || root.disconnected ? #ffb17a : #87f2cb; }
+            watch := Tool { visible <- !root.playing && !root.online; x: 536px; y: 16px; width: 156px; title <- root.watching ? "热重载  ·  已开启" : "开启热重载"; active <- root.watching; run => {root.action("watch");} }
+            step-one := Tool { x: 536px; y: 16px; width: 74px; title: "单步"; visible <- root.playing; run => {root.action("step");} }
+            stop := Tool { x: 618px; y: 16px; width: 74px; title: "停止"; visible <- root.playing; run => {root.action("stop");} }
+            live-edit := Tool { visible <- root.playing; x: 715px; y: 16px; title: "实时调试"; active <- root.live; run => {root.action("live");} }
+            restart-game := Tool { visible <- root.playing; x: 822px; y: 16px; title: "重新试玩"; run => {root.action("restart");} }
+            restore-game := Tool { visible <- root.playing; x: 929px; y: 16px; title: "读档"; run => {root.action("restore-game");} }
+            save-game := Tool { visible <- root.playing; x: 1036px; y: 16px; width: 142px; title: "保存进度"; active: true; run => {root.action("save-game");} }
+            undo := Tool { visible <- !root.playing; x: 715px; y: 16px; title: "撤销"; run => {root.action("undo");} }
+            redo := Tool { visible <- !root.playing; x: 822px; y: 16px; title: "重做"; run => {root.action("redo");} }
+            accept-remote := Tool { visible <- root.online && root.conflict && !root.disconnected && !root.playing; x: 929px; y: 16px; title: "接收远端"; run => {root.action("accept-remote");} }
+            reload := Tool { visible <- !root.playing && !root.online; x: 929px; y: 16px; title: "重新加载"; run => {root.action("load");} }
+            save := Tool { visible <- !root.playing; x: 1036px; y: 16px; width: 142px; title <- root.online ? "保存本地副本" : "保存地图"; active: true; run => {root.action(root.playing ? "save-game" : "save");} }
             Rectangle { x: 12px; y: 78px; width: 218px; height: 597px; background: #161f27; border-radius: 7px;
                 Text { x: 16px; y: 15px; text: "场景层级"; color: #e3edf5; font-weight: 680; font-size: 16px; }
+                multi := Tool { visible <- !root.playing; x: 123px; y: 9px; width: 83px; active <- root.multi; title <- root.multi ? "多选 " + root.selected-count : "多选"; run => {root.action("multi");} }
                 for node in root.tree : RowItem { entry <- node; pick(inside,dx,dy) => {if inside {root.send("select",node.key,0,0,0);}} }
                 prev := Tool { x: 12px; y: 548px; width: 52px; title: "‹"; run => {root.action("prev");} }
                 Text { x: 65px; y: 556px; width: 89px; text <- root.pages; font-size: 13px; horizontal-alignment: center; color: #aac0ce; }
                 next := Tool { x: 154px; y: 548px; width: 52px; title: "›"; run => {root.action("next");} }
             }
-            Text { x: 248px; y: 90px; width: 450px; height: 22px; text <- root.status; font-size: 14px; color: #aac0ce; }
+            move-tool := Tool { visible <- root.preview && !root.playing; x: 245px; y: 83px; width: 78px; title: "平移"; active <- root.tool == 0; run => {root.send("tool",0,0,0,0);} }
+            rotate-tool := Tool { visible <- root.preview && !root.playing; x: 331px; y: 83px; width: 78px; title: "旋转"; active <- root.tool == 1; run => {root.send("tool",1,0,0,0);} }
+            scale-tool := Tool { visible <- root.preview && !root.playing; x: 417px; y: 83px; width: 78px; title: "缩放"; active <- root.tool == 2; run => {root.send("tool",2,0,0,0);} }
+            camera-tools := Tool { visible <- root.preview && !root.playing; x: 503px; y: 83px; width: 102px; title: "视角与轴"; active <- root.camera-tools; run => {root.camera-tools=!root.camera-tools;} }
+            body-tool := Tool { visible <- root.preview; x: 613px; y: 83px; width: 108px; title: "显示碰撞体"; active <- root.colliders; run => {root.action("colliders");} }
+            Rectangle { visible <- !root.preview || root.playing; x: 248px; y: 90px; width <- root.playing ? 361px : 254px; clip: true; height: 22px; background: #00000000; Text { width: 100%; height: 22px; text <- root.status; font-size: 14px; color: #aac0ce; } }
+            districts-tool := Tool { visible <- !root.preview && !root.playing; x: 510px; y: 83px; width: 112px; title: "分区与路网"; active <- root.districts; run => {root.action("districts");} }
+            road-tool := Tool { visible <- !root.preview && !root.playing; x: 630px; y: 83px; width: 100px; title <- root.connecting ? "取消连路" : "连接车道"; active <- root.connecting; run => {root.action("road");} }
             flat := Tool { x: 740px; y: 83px; title: "2D 布局"; active <- !root.preview; run => {root.action("flat");} }
-            model := Tool { x: 848px; y: 83px; title: "3D 预览"; active <- root.preview; run => {root.action("model");} }
+            model := Tool { x: 848px; y: 83px; title: "3D 编辑"; active <- root.preview; run => {root.action("model");} }
             Rectangle { x: 240px; y: 130px; width: 720px; height: 480px; background: #111922; clip: true;
                 Rectangle { x <- (36 - root.span-x)*10px; y <- (24 - root.span-z)*10px;
                     width <- root.span-x * 20px; height <- root.span-z*20px; background: #1b3036; border-color: #577682; border-width: 1px; }
                 for i in 36 : Rectangle { x <- i * 20px; width: 1px; height: 480px; background: #a4c9d211; }
                 for i in 24 : Rectangle { y <- i * 20px; width: 720px; height: 1px; background: #a4c9d211; }
+                Path { visible <- root.cell-lines != ""; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
+                    commands <- root.cell-lines; fill: #00000000; stroke: #76b9ee91; stroke-width: 1px; }
+                Path { visible <- root.lane-lines != ""; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
+                    commands <- root.lane-lines; fill: #00000000; stroke: #ffca72; stroke-width: 2px; }
                 for m in root.points : Rectangle {
                     x <- (m.x+18)*20px - 7px; y <- (m.z+12)*20px - 7px;
                     width: 14px; height: 14px; border-radius: 7px; background <- m.tint;
                     border-width: 2px; border-color <- m.chosen ? #ffffff : #0d171f;
                 }
                 for m in root.points : Text { x <- (m.x+18)*20px+10px; y <- (m.z+12)*20px - 8px; width: 104px; height: 16px; font-size: 11px; color: #d6e6ef; text <- m.label; }
-                view := SceneView3D { width: 720px; height: 480px; visible <- root.preview;
+                view := SceneView3D { width: 720px; height: 480px; visible <- root.preview && root.panel == 0;
+                    render-stats-revision <- root.sample-revision;
                     camera: "eye"; scene-background: #1a2532; ambient-intensity: 0.78; shadows: true; multisampling: true;
-                    eye := Camera3D { position: Point3D.new(0,32,24); look-at-point: Point3D.new(0,0,0); orthographic-height: 26; }
+                    eye := Camera3D { position <- Point3D.new(root.eye-x,root.eye-y,root.eye-z); look-at-point <- Point3D.new(root.aim-x,root.aim-y,root.aim-z); orthographic-height <- root.view-height; }
                     Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
                         orientation: Quaternion3D.look-rotation(Vector3D.new(0.6,-1,0.5)); }
                     Model3D { visible <- !root.has-terrain; mesh: "primitive:box"; color: #374e50;
                         position: Point3D.new(0,-0.12,0); scale <- Vector3D.new(root.span-x,0.22,root.span-z); }
                     Model3D { visible <- root.has-terrain; mesh-asset <- root.terrain; scale <- Vector3D.new(root.ground-x,1,root.ground-z); }
                     for m in root.points : Model3D {
+                        animation <- m.clip; animation-time <- m.clip-time; animation-loop <- m.looping;
+                        animation-to <- m.target-clip; animation-to-time <- m.target-time; animation-to-loop <- m.target-loop; animation-blend <- m.blend;
                         mesh <- m.file ? "" : m.class-id == 2 ? "primitive:sphere" : "primitive:box"; mesh-asset <- m.model;
-                        color <- m.file ? #ffffff : m.class-id == 1 ? #765033 : m.tint;
+                        color <- m.file && !m.custom-tint ? #ffffff : m.class-id == 1 ? #765033 : m.tint;
                         position <- Point3D.new(m.x+m.ox,m.oy,m.z+m.oz);
-                        scale <- m.class-id == 1 ? Vector3D.new(0.24,1.25,0.24) : m.class-id == 4 ? Vector3D.new(2.4,1.4,1.9) : Vector3D.new(m.scale,m.scale,m.scale);
+                        orientation <- Quaternion3D.from-euler(Vector3D.new(m.pitch,m.yaw,m.roll));
+                        scale <- m.class-id == 1 ? Vector3D.new(0.24 * m.size-factor,1.25 * m.size-factor,0.24 * m.size-factor) : m.class-id == 4 ? Vector3D.new(2.4 * m.size-factor,1.4 * m.size-factor,1.9 * m.size-factor) : Vector3D.new(m.scale,m.scale,m.scale);
                     }
                     for m in root.points : Model3D {
                         visible <- m.class-id == 1 || m.class-id == 4;
                         mesh <- m.class-id == 1 ? "primitive:sphere" : "primitive:box"; color <- m.class-id == 1 ? m.tint : #b35239;
-                        position <- Point3D.new(m.x,m.oy+1.1,m.z);
-                        scale <- m.class-id == 1 ? Vector3D.new(1.4,1.9,1.4) : Vector3D.new(2.8,0.60,2.2);
+                        position <- Point3D.new(m.x,m.oy+1.1 * m.size-factor,m.z);
+                        orientation <- Quaternion3D.from-euler(Vector3D.new(m.pitch,m.yaw,m.roll));
+                        scale <- m.class-id == 1 ? Vector3D.new(1.4 * m.size-factor,1.9 * m.size-factor,1.4 * m.size-factor) : Vector3D.new(2.8 * m.size-factor,0.60 * m.size-factor,2.2 * m.size-factor);
+                    }
+                    for m in root.points : Model3D {
+                        visible <- root.colliders && !root.player && m.collider-size > 0;
+                        mesh <- m.round-body ? "primitive:sphere" : "primitive:box";
+                        position <- Point3D.new(m.x, m.collider-y, m.z);
+                        scale <- Vector3D.new(m.collider-size,m.collider-size,m.collider-size);
+                        color <- m.chosen ? #ffb64288 : #39ddff77;
                     }
                 }
-                board := TouchArea { width: 100%; height: 100%; enabled <- !root.preview;
+                for m in root.points : Rectangle {
+                    visible <- root.preview && !root.player && root.colliders && m.collider-size > 0;
+                    x <- (m.bx - m.bw) * 1px; y <- (m.by - m.bh) * 1px;
+                    width <- m.bw * 2px; height <- m.bh * 2px;
+                    border-radius <- m.round-body ? m.bw * 1px : 0px; background: #39ddff11;
+                    border-width: 1.5px; border-color <- m.chosen ? #ffcb64 : #62ecff;
+                }
+                for m in root.points : Path {
+                    visible <- root.preview && !root.playing && m.chosen && root.tool != 0;
+                    x <- (m.screen-x - 40) * 1px;
+                    y <- (m.screen-y - 40) * 1px;
+                    width: 80px; height: 80px; viewbox-width: 80; viewbox-height: 80;
+                    commands <- root.tool == 1 ? "M65 27 A30 23 0 1 0 69 45 M55 28 L65 27 L64 17" :
+                        root.tool == 2 ? "M17 22 H25 V30 H17 Z M55 50 H63 V58 H55 Z M25 30 L55 50" :
+                        "M14 40 H66 M40 19 V61 M14 40 L20 35 M14 40 L20 45 M66 40 L60 35 M66 40 L60 45 M40 19 L35 25 M40 19 L45 25 M40 61 L35 55 M40 61 L45 55";
+                    fill: #00000000; stroke: #ffce74; stroke-width: 2px;
+                }
+                for axis in root.axes : Path {
+                    visible <- root.axis-visible; x <- (root.axis-x - 40)*1px; y <- (root.axis-y - 40)*1px;
+                    width: 80px; height: 80px; viewbox-width: 80; viewbox-height: 80;
+                    commands <- axis.line; stroke <- axis.tint; stroke-width: 2px; fill: #00000000;
+                }
+                for axis in root.axes : Rectangle {
+                    visible <- root.axis-visible; x <- (root.axis-x + axis.dx - 9)*1px; y <- (root.axis-y + axis.dy - 9)*1px;
+                    width: 18px; height: 18px; background <- axis.tint; border-radius: 9px;
+                    Text { width: 18px; height: 18px; text <- axis.letter; color: #13202a; font-size: 11px; font-weight: 750; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Path { visible <- root.route-path != ""; x: 0px; y: 0px; width: 720px; height: 480px;
+                    viewbox-width: 720; viewbox-height: 480; commands <- root.route-path;
+                    fill: #00000000; stroke: #7bf0c9; stroke-width: 2px; }
+                for pt in root.knots : Rectangle {
+                    x <- pt.x * 1px - 11px; y <- pt.y * 1px - 11px; width: 22px; height: 22px; border-radius: 11px;
+                    background <- pt.active ? #ffce74 : #193933; border-width: 1px; border-color: #90efd4;
+                    Text { text <- pt.label; font-weight: 700; font-size: 12px; width: 22px; height: 22px;
+                        horizontal-alignment: center; vertical-alignment: center; color <- pt.active ? #10242a : #e2fff4; }
+                }
+                for m in root.points : Rectangle {
+                    visible <- root.playing && m.health >= 0;
+                    x <- (root.preview ? m.hx - 39 : 321 + m.x * 20) * 1px;
+                    y <- (root.preview ? m.hy - 12 : 219 + m.z * 20) * 1px;
+                    width: 78px; height: 8px; background: #0a141af5; border-radius: 3px;
+                    Rectangle { x: 2px; y: 2px; width <- m.health * 74px; height: 4px; border-radius: 2px;
+                        background <- m.guard > 0 ? #8fdfff : m.health < 0.35 ? #fe8369 : #7ce2a1; }
+                }
+                Rectangle { visible <- root.has-skill; x: 14px; y: 430px; width: 444px; height: 38px; background: #101b22e5; border-radius: 6px;
+                    Text { x: 12px; height: 38px; vertical-alignment: center; font-size: 13px; color: #dfefe7; text <- root.hero-info; }
+                }
+                Text { visible <- root.player && root.many-scenes; x: 402px; y: 20px; color: #bfe9dc; font-size: 12px; text <- root.scene-label + "   F6 切换场景"; }
+                Rectangle { visible <- root.player; x: 14px; y: 12px; width: 368px; height: 30px; border-radius: 5px; background: #0b111bce;
+                    Text { x: 10px; height: 30px; vertical-alignment: center; font-size: 12px; color: #bfebdf; text <- root.failed ? root.notice : root.paused ? "已暂停    P 继续    R 重来    F5 存档    F9 读档" : "点地移动   G 编队   P 暂停   R 重来   F5 存档   F9 读档"; }
+                }
+                for peer in root.peers : Rectangle {
+                    visible <- root.online && !root.playing && !root.disconnected && root.panel == 0;
+                    x <- (peer.x - 5) * 1px; y <- (peer.y - 5) * 1px;
+                    width: 11px; height: 11px; border-radius: 6px;
+                    border-color: #fff; border-width: 1px; background: #f48061;
+                    Rectangle { x: 12px; y: -2px; width: 47px; height: 21px; border-radius: 4px; background: #572a23;
+                        Text { text <- peer.label; color: #ffceba; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; font-size: 12px; }
+                    }
+                }
+                board := TouchArea { enabled <- root.panel == 0; width: 100%; height: 100%;
                     pointer-event(e) => {
-                        if e.kind == PointerEventKind.down { keys.focus();root.start-x=e.x;root.start-y=e.y; }
-                        if e.kind == PointerEventKind.up && e.inside {root.send("canvas",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);}
+                        if e.kind == PointerEventKind.down { keys.focus();root.dragging=true;root.start-x=e.x;root.start-y=e.y; }
+                        if e.kind == PointerEventKind.move && root.dragging && (root.preview || (root.patrol && root.properties)) && !root.playing && e.inside {
+                            root.send("drag",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);
+                        }
+                        if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                            if root.dragging && e.inside && e.kind == PointerEventKind.up {root.send("canvas",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);}
+                            else if root.dragging && (root.preview || (root.patrol && root.properties)) && !root.playing {root.action("cancel-drag");}
+                            root.dragging=false;
+                        }
                     }
                 }
+                Rectangle { visible <- root.camera-tools && root.preview && !root.playing && root.panel == 0; x: 10px; y: 8px; width: 700px; height: 46px; background: #101920eb; border-radius: 7px;
+                    orbit := Tool { x: 7px; y: 6px; width: 82px; title: "环绕"; active <- root.tool == 3; run => {root.send("tool",3,0,0,0);} }
+                    pan := Tool { x: 95px; y: 6px; width: 82px; title: "移镜"; active <- root.tool == 4; run => {root.send("tool",4,0,0,0);} }
+                    near := Tool { x: 183px; y: 6px; width: 44px; title: "＋"; run => {root.send("zoom",1,0,0,0);} }
+                    far := Tool { x: 233px; y: 6px; width: 44px; title: "−"; run => {root.send("zoom",-1,0,0,0);} }
+                    focus-actor := Tool { x: 283px; y: 6px; width: 84px; title: "聚焦"; run => {root.action("camera-focus");} }
+                    reset-view := Tool { x: 373px; y: 6px; width: 84px; title: "复位"; run => {root.action("camera-reset");} }
+                    axis-one := Tool { x: 477px; y: 6px; width: 65px; title: "沿 X"; active <- root.tool == 5; run => {root.send("tool",5,0,0,0);} }
+                    axis-two := Tool { x: 548px; y: 6px; width: 65px; title: "沿 Y"; active <- root.tool == 6; run => {root.send("tool",6,0,0,0);} }
+                    axis-three := Tool { x: 619px; y: 6px; width: 73px; title: "沿 Z"; active <- root.tool == 7; run => {root.send("tool",7,0,0,0);} }
+                }
+                Rectangle { visible <- root.panel != 0 && !root.player; width: 720px; height: 480px; background: #111b24;
+                    Rectangle { width: 720px; height: 58px; background: #1c2a35; }
+                    Text { x: 21px; y: 16px; text <- root.panel == 1 ? "项目资源" : (root.panel == 2 || root.panel == 5) ? "行为树" : root.panel == 3 ? "ECS 诊断" : root.panel == 7 ? "渲染提交图" : "动画状态机"; font-size: 19px; font-weight: 720; color: #e4eff3; }
+                    Text { x: 142px; y: 20px; width: 298px; text <- root.panel == 1 ? root.file-name : root.panel == 7 ? "当前线程 · 累计提交次数" : root.panel-actor; font-size: 13px; color: #90c8d2; }
+                    render-graph := Tool { visible <- root.panel == 3 || root.panel == 7; x: 515px; y: 12px; width: 120px; title <- root.panel == 3 ? "渲染提交图" : "返回 ECS"; run => {root.action("render-graph");} }
+                    open-graph := Tool { visible <- root.panel == 2 || root.panel == 4; x: 333px; y: 12px; width: 103px; title: "节点编辑"; run => {root.action("graph-open");} }
+                    logic-view := Tool { visible <- root.panel == 2 || root.panel == 4 || root.panel == 5 || root.panel == 6; x: 448px; y: 12px; width: 90px; title: "决策"; active <- root.panel == 2; run => {root.action("logic-view");} }
+                    motion-view := Tool { visible <- root.panel == 2 || root.panel == 4 || root.panel == 5 || root.panel == 6; x: 545px; y: 12px; width: 90px; title: "动画"; active <- root.panel == 4; run => {root.action("animation-view");} }
+                    close-panel := Tool { x: 656px; y: 12px; width: 47px; title: "×"; run => {root.action("close-panel");} }
+                    Rectangle { visible <- root.panel == 1; width: 720px; height: 480px; background: #00000000;
+                        Rectangle { x: 18px; y: 75px; width: 218px; height: 335px; background: #161f27; border-radius: 8px;
+                            Text { x: 12px; y: 14px; text: "场景"; color: #e6eff6; font-size: 15px; font-weight: 700; }
+                            Text { x: 72px; y: 16px; text <- root.scene-page; color: #a9c0cd; font-size: 12px; }
+                            scene-prev := Tool { x: 124px; y: 8px; width: 37px; title: "‹"; run => {root.send("scene-page",-1,0,0,0);} }
+                            scene-next := Tool { x: 168px; y: 8px; width: 37px; title: "›"; run => {root.send("scene-page",1,0,0,0);} }
+                            for level in root.levels : RowItem { entry <- level; pick(inside,dx,dy) => {if inside {root.send("open-scene",level.key,0,0,0);}} }
+                            start-level := Tool { visible <- !root.playing; x: 12px; y: 289px; width: 194px; title: "★  设当前场景为启动项"; run => {root.action("start-scene");} }
+                        }
+                        asset-back := Tool { x: 258px; y: 76px; width: 37px; title: "‹"; run => {root.send("browse-asset",-1,0,0,0);} }
+                        Text { x: 298px; y: 84px; width: 350px; horizontal-alignment: center; font-weight: 620; font-size: 14px; color: #96ead2; text <- root.browser-title; }
+                        asset-forward := Tool { x: 665px; y: 76px; width: 37px; title: "›"; run => {root.send("browse-asset",1,0,0,0);} }
+                        asset-preview := SceneView3D { visible <- root.panel == 1 && !root.player; x: 258px; y: 117px; width: 211px; height: 189px;
+                            camera: "asset-eye"; scene-background: #223340; ambient-intensity: 1.05;
+                            asset-eye := Camera3D { position: Point3D.new(1.5,1.2,4); look-at-point: Point3D.new(0,0,0); orthographic-height: 3.4; }
+                            Light3D { kind: "directional"; intensity: 1.9; orientation: Quaternion3D.look-rotation(Vector3D.new(0.6,-1,-0.3)); }
+                            Model3D { mesh: ""; mesh-asset <- root.browser-model; position <- Point3D.new(root.browser-x,root.browser-y,root.browser-z); scale <- Vector3D.new(root.browser-scale,root.browser-scale,root.browser-scale); }
+                        }
+                        Text { x: 482px; y: 125px; text: "文件依赖与动画"; font-size: 14px; color: #d6e3e7; font-weight: 700; }
+                        Text { x: 482px; y: 153px; width: 210px; height: 152px; font-size: 12px; color: #a7becb; text <- root.asset-details; wrap: word-wrap; }
+                        model-drop := DropArea { x: 258px; y: 319px; width: 444px; height: 83px; accept-files <- !root.playing;
+                            file-extensions: ["gltf","glb","obj","png"];
+                            files-dropped(paths) => { root.import-files(paths); }
+                            Rectangle { width: 100%; height: 100%; border-color: #4e8a88; border-width: 1px; border-radius: 7px; background: #1b343b;
+                                Text { width: 100%; y: 18px; horizontal-alignment: center; text <- root.playing ? "停止试玩后可导入" : "拖入本地模型   ↓"; font-size: 15px; color: #8fedcf; }
+                                Text { width: 100%; y: 46px; horizontal-alignment: center; text: "GLB    ·    glTF    ·    OBJ    ·    PNG 高度图"; font-size: 12px; color: #9cbac8; }
+                            }
+                        }
+                        new-level := Tool { visible <- !root.playing; x: 18px; y: 424px; width: 104px; title: "新场景"; run => {root.action("new-scene");} }
+                        clone-level := Tool { visible <- !root.playing; x: 132px; y: 424px; width: 104px; title: "复制场景"; run => {root.action("duplicate-scene");} }
+                        bind-asset := Tool { visible <- !root.playing; x: 258px; y: 424px; width: 211px; title: "应用到所选对象"; run => {root.action("bind-asset");} }
+                        bundle := Tool { visible <- !root.playing; x: 482px; y: 424px; width: 220px; title: "构建桌面游戏"; active: true; run => {root.action("bundle");} }
+                    }
+                    Rectangle { visible <- root.panel == 2; width: 720px; height: 480px; background: #00000000;
+                        Text { x: 20px; y: 77px; text: "优先选择"; color: #95eace; font-size: 14px; font-weight: 650; }
+                        Text { x: 205px; y: 77px; text: "条件"; color: #95b1c3; font-size: 13px; }
+                        Text { x: 420px; y: 77px; text: "行动"; color: #95b1c3; font-size: 13px; }
+                        Text { x: 527px; y: 77px; width: 167px; text <- root.rule-status; horizontal-alignment: right; color: #aec1cc; font-size: 13px; }
+                        for item in root.rules : LogicRow { rule <- item; running <- root.playing; change(name) => {root.send(name,item.index,0,0,0);} }
+                        for item in root.rules : Rectangle { x: 55px; y <- 136px + item.slot * 62px; width: 64px; height: 2px; background <- item.running ? #83e1be : #466572; }
+                        for item in root.rules : Rectangle { x: 54px; y <- item.slot == 0 ? 98px : 136px + (item.slot - 1) * 62px; width: 2px; height <- item.slot == 0 ? 40px : 63px; background: #466572; }
+                        Text { visible <- Model.count(root.rules)==0; x: 120px; y: 188px; width: 490px; height: 80px; text: "此对象还没有规则。添加一条规则，或在右侧挂载 Brain 组件。"; font-size: 15px; wrap: word-wrap; color: #98b4c2; }
+                        rule-prev := Tool { x: 18px; y: 371px; width: 38px; title: "‹"; run => {root.send("rule-page",-1,0,0,0);} }
+                        rule-next := Tool { x: 63px; y: 371px; width: 38px; title: "›"; run => {root.send("rule-page",1,0,0,0);} }
+                        add-rule := Tool { visible <- !root.playing; x: 119px; y: 371px; width: 130px; title: "＋  添加规则"; active: true; run => {root.action("add-rule");} }
+                        raise-rule := Tool { visible <- !root.playing; x: 261px; y: 371px; title: "上移"; run => {root.action("raise-rule");} }
+                        lower-rule := Tool { visible <- !root.playing; x: 371px; y: 371px; title: "下移"; run => {root.action("lower-rule");} }
+                        delete-rule := Tool { visible <- !root.playing; x: 481px; y: 371px; title: "删除"; run => {root.action("remove-rule");} }
+                        brain-edit := Tool { x: 18px; y: 420px; title: "行为树"; run => {root.send("tune",0,0,0,0);} }
+                        stats-edit := Tool { x: 128px; y: 420px; title: "属性"; run => {root.send("tune",1,0,0,0);} }
+                        skill-edit := Tool { x: 238px; y: 420px; title: "技能"; run => {root.send("tune",2,0,0,0);} }
+                        chain-edit := Tool { x: 348px; y: 420px; title: "组合效果"; run => {root.send("tune",5,0,0,0);} }
+                        sheet-edit := Tool { x: 458px; y: 420px; title: "属性表"; run => {root.send("tune",6,0,0,0);} }
+                        trigger-edit := Tool { x: 568px; y: 420px; width: 131px; title: "单条件行为"; run => {root.send("tune",3,0,0,0);} }
+                    }
+                    Rectangle { visible <- root.panel == 3; width: 720px; height: 480px; background: #00000000;
+                        Text { x: 20px; y: 77px; color: #95eace; text: "系统 CPU 耗时   /   最近一次执行"; font-weight: 670; font-size: 15px; }
+                        Text { x: 20px; y: 111px; width: 337px; height: 262px; color: #c9dce5; font-size: 13px; text <- root.timings; }
+                        Rectangle { x: 365px; y: 78px; width: 1px; height: 293px; background: #2e414d; }
+                        Text { x: 385px; y: 77px; color: #95eace; text: "当前实体"; font-size: 15px; font-weight: 670; }
+                        Text { x: 385px; y: 107px; width: 311px; height: 108px; color: #aec6d1; font-size: 13px; wrap: word-wrap; text <- root.entity-info; }
+                        Text { x: 385px; y: 234px; text: "最新事件"; color: #95eace; font-size: 15px; font-weight: 650; }
+                        Text { x: 385px; y: 266px; width: 311px; height: 105px; text <- root.event-log; color: #d9ceac; font-size: 13px; wrap: word-wrap; }
+                    }
+                    Rectangle { visible <- root.panel == 3; x: 17px; y: 376px; width: 686px; height: 1px; background: #314956; }
+                    Text { visible <- root.panel == 3; x: 20px; y: 388px; width: 680px; font-size: 12px; color: #e0edf1; text <- root.frame-info; }
+                    Text { visible <- root.panel == 3; x: 20px; y: 415px; width: 680px; font-size: 12px; color: #a5c7d5;
+                        text <- root.graphics-info; }
+                    Text { visible <- root.panel == 3; x: 20px; y: 445px; font-size: 12px; text <- root.pool-info; color: #90d9c1; }
+                    Rectangle { visible <- root.panel == 4; width: 720px; height: 480px; background: #00000000;
+                        Text { x: 22px; y: 82px; font-size: 14px; color: #aac6d5; text: "按状态优先级切换，选择节点编辑片段"; }
+                        Path { x: 0px; y: 0px; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
+                            commands: "M190 211 H284 M278 206 L284 211 L278 216 M190 230 H284 M196 225 L190 230 L196 235 M360 245 V300 H129 V330 M360 300 V330 M360 300 H590 V330";
+                            stroke: #5e8fa1; stroke-width: 2px; fill: #00000000; }
+                        idle-clip := Tool { x: 45px; y: 188px; width: 145px; height: 60px; active <- root.pose == "Idle"; title <- "待机   " + Model.at(root.clips,0,""); run => {root.send("tune",4,0,0,0);} }
+                        travel-clip := Tool { x: 284px; y: 188px; width: 151px; height: 60px; active <- root.pose == "Travel"; title <- "移动   " + Model.at(root.clips,1,""); run => {root.send("tune",4,1,0,0);} }
+                        cast-clip := Tool { x: 54px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Cast"; title <- "施放   " + Model.at(root.clips,2,""); run => {root.send("tune",4,2,0,0);} }
+                        hurt-clip := Tool { x: 285px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Hurt"; title <- "受击   " + Model.at(root.clips,3,""); run => {root.send("tune",4,3,0,0);} }
+                        fallen-clip := Tool { x: 515px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Fallen"; title <- "倒地   " + Model.at(root.clips,4,""); run => {root.send("tune",4,4,0,0);} }
+                        transitions := Tool { x: 493px; y: 197px; width: 168px; title: "过渡与事件参数"; run => {root.send("tune",4,6,0,0);} }
+                        Text { x: 38px; y: 421px; width: 654px; height: 30px; color: #8fe9cf; font-size: 14px; text <- root.animation-status; }
+                    }
+                    Rectangle { visible <- root.panel >= 5; x: 0px; y: 58px; width: 720px; height: 422px; background: #101a22;
+                        Text { x: 15px; y: 13px; font-size: 12px; color: #a5c7d5; text <- root.graph-info; }
+                        Text { visible <- root.panel == 7; x: 20px; y: 385px; width: 676px; height: 32px; text: "点击阶段查看直接依赖     绿色线为输入，金色线为输出     次数按命令缓冲区统计"; color: #a5c7d5; font-size: 12px; }
+                        enable-graph := Tool { visible <- root.panel != 7 && !root.graph-attached && !root.playing; x: 562px; y: 5px; height: 29px; width: 142px; active: true; title: "启用节点图"; run => {root.action("graph-enable");} }
+                        next-wire := Tool { visible <- root.graph-attached; x: 425px; y: 5px; height: 29px; width: 90px; title: "切换连线"; run => {root.action("graph-wire");} }
+                        promote-wire := Tool { visible <- root.graph-attached && !root.playing; x: 520px; y: 5px; height: 29px; width: 88px; title: "优先执行"; run => {root.action("graph-promote");} }
+                        unlink-wire := Tool { visible <- root.graph-attached && !root.playing; x: 613px; y: 5px; height: 29px; width: 91px; title: "断开"; run => {root.action("graph-unlink");} }
+                        Rectangle { x: 12px; y: 41px; width: 696px; height: 334px; background: #0e171e; clip: true;
+                            for i in 30 : Rectangle { x <- i * 24px; width: 1px; height: 334px; background: #7397bc12; }
+                            for i in 15 : Rectangle { y <- i * 24px; width: 696px; height: 1px; background: #7397bc12; }
+                            Path { width: 696px; height: 334px; viewbox-width: 696; viewbox-height: 334; visible <- root.base-lines != "";
+                                stroke-width: 2px; fill: #00000000; stroke: #4d8199; commands <- root.base-lines; }
+                            Path { width: 696px; height: 334px; viewbox-width: 696; viewbox-height: 334; visible <- root.lit-lines != "";
+                                stroke-width: 2px; fill: #00000000; stroke: #55d7bc; commands <- root.lit-lines; }
+                            Path { width: 696px; height: 334px; viewbox-width: 696; viewbox-height: 334; visible <- root.active-lines != "";
+                                stroke-width: 3px; fill: #00000000; stroke: #ffca71; commands <- root.active-lines; }
+                            for edge in root.graph-edges : Text { x <- edge.x*1px; y <- edge.y*1px; text <- edge.label; font-size: 10px; color: #99dace; }
+                            for row in root.graph-nodes : GraphBox { card <- row; edit <- root.graph-attached && !root.playing; linking <- root.link-from == row.key;
+                                change(action,dx,dy) => {root.send(root.panel == 7 ? "render-node" : action,row.key,0,dx,dy);} }
+                        }
+                        Rectangle { visible <- root.graph-attached && !root.playing; x: 12px; y: 381px; width: 696px; height: 38px; background: #00000000;
+                            graph-select := Tool { visible <- root.panel == 5; width: 87px; title: "＋ 选择"; run => {root.send("graph-new",0,0,0,0);} }
+                            graph-sequence := Tool { visible <- root.panel == 5; x: 92px; width: 87px; title: "＋ 顺序"; run => {root.send("graph-new",1,0,0,0);} }
+                            graph-condition := Tool { visible <- root.panel == 5; x: 184px; width: 87px; title: "＋ 条件"; run => {root.send("graph-new",2,0,0,0);} }
+                            graph-action := Tool { visible <- root.panel == 5; x: 276px; width: 87px; title: "＋ 行动"; run => {root.send("graph-new",3,0,0,0);} }
+                            graph-state := Tool { visible <- root.panel == 6; width: 146px; title: "＋ 动画状态"; run => {root.send("graph-new",0,0,0,0);} }
+                            graph-entry := Tool { x: 461px; width: 112px; title: "设为入口"; run => {root.action("graph-entry");} }
+                            graph-delete := Tool { x: 579px; width: 116px; title: "删除节点"; run => {root.action("graph-delete");} }
+                        }
+                    }
+                }
+                Rectangle { visible <- root.result != "" && root.panel == 0; x: 208px; y: 163px; width: 304px; height: 143px; background: #101c28f0; border-radius: 10px; border-width: 1px; border-color: #85c0af;
+                    Text { y: 28px; width: 100%; horizontal-alignment: center; font-size: 24px; font-weight: 730; color: #f5daa2; text <- root.result; }
+                    retry := Tool { x: 73px; y: 81px; width: 158px; active: true; title: "R   再来一次"; run => {root.action("restart");} }
+                }
+                cast := Tool { visible <- root.has-skill && root.panel == 0 && root.result == ""; x: 347px; y: 432px; width: 104px; active: true; title: "Q  施放"; run => {root.action("cast");} }
             }
-            prefab := Tool { x: 245px; y: 623px; width: 150px; title: "子树创建预制体"; run=>{root.action("prefab");} }
-            apply-group := Tool { x: 405px; y: 623px; title: "应用共享"; run=>{root.action("apply");} }
-            revert := Tool { x: 513px; y: 623px; title: "还原实例"; run=>{root.action("revert");} }
-            unlink := Tool { x: 621px; y: 623px; title: "解除关联"; run=>{root.action("unlink");} }
-            Text { x: 740px; y: 631px; width: 217px; text: "拖动子树  ·  Esc 取消"; color: #90abbc; font-size: 13px; }
+            next-level := Tool { visible <- root.many-scenes && root.panel == 0 && !root.player; x: 100px; y: 86px; width: 32px; title: "›"; run => {root.send("scene-change",1,0,0,0);} }
+            prefab := Tool { visible <- !root.properties && !root.playing; x: 245px; y: 623px; width: 150px; title: "子树创建预制体"; run=>{root.action("prefab");} }
+            apply-group := Tool { visible <- !root.properties && !root.playing; x: 405px; y: 623px; title: "应用共享"; run=>{root.action("apply");} }
+            revert := Tool { visible <- !root.properties && !root.playing; x: 513px; y: 623px; title: "还原实例"; run=>{root.action("revert");} }
+            unlink := Tool { visible <- !root.properties && !root.playing; x: 621px; y: 623px; title: "解除关联"; run=>{root.action("unlink");} }
+            copy-component := Tool { visible <- root.properties && !root.patrol && !root.playing; x: 245px; y: 623px; width: 118px; title: "复制组件"; run => {root.action("copy-component");} }
+            paste-component := Tool { visible <- root.properties && !root.patrol && !root.playing; x: 373px; y: 623px; width: 118px; title: "粘贴组件"; run => {root.action("paste-component");} }
+            reload-logic := Tool { visible <- root.playing; x: 612px; y: 623px; width: 113px; title: "刷新逻辑"; run => {root.action("reload-logic");} }
+            spawn-instance := Tool { visible <- root.playing; x: 733px; y: 623px; width: 104px; title: "生成副本"; run => {root.action("spawn");} }
+            retire-instance := Tool { visible <- root.playing; x: 845px; y: 623px; width: 104px; title: "回收副本"; run => {root.action("retire");} }
+            Text { visible <- root.playing; x: 245px; y: 632px; font-size: 14px; color: #9fe9d9; text <- root.recent != "" && !root.live ? root.recent : root.live ? "实时调试  ·  仅修改运行世界" : "试玩世界  ·  实时调试可暂停并修改组件"; }
+            refresh-assets := Tool { visible <- !root.playing; x: 729px; y: 623px; width: 108px; title: "刷新模型"; run => {root.action("refresh-assets");} }
+            waypoint := Tool { visible <- root.properties && root.patrol && !root.playing; x: 245px; y: 623px; width: 150px; active <- root.placing; title <- root.placing ? "结束添加  ·  Esc" : "点击添加路径点"; run => {root.action("waypoint");} }
+            earlier := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 405px; y: 623px; title: "向前移"; run => {root.action("earlier");} }
+            later := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 513px; y: 623px; title: "向后移"; run => {root.action("later");} }
+            drop-point := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 621px; y: 623px; title: "删除该点"; run => {root.action("drop-point");} }
+            export-project := Tool { visible <- !root.playing; x: 847px; y: 623px; width: 99px; title: "导出项目"; run => {root.action("export");} }
             Rectangle { x: 970px; y: 78px; width: 218px; height: 597px; background: #161f27; border-radius: 7px;
                 Text { x: 14px; y: 14px; font-size: 16px; font-weight: 680; text: "资源库"; color: #e3edf5; }
                 asset-prev := Tool { x: 96px; y: 10px; width: 36px; title: "‹"; run => {root.action("asset-prev");} }
@@ -140,21 +557,46 @@ export component Studio inherits Window {
                     if inside {root.send("asset",asset.key,0,0,0);}
                     else {root.send("drop",asset.key,0,742+dx,1+asset.slot*32+dy);}
                 } }
+                Rectangle { visible <- root.catalog; width: 218px; height: 286px; background: #16232c;
+                    filter := LineEdit { x: 12px; y: 10px; width: 135px; height: 33px; accessible-name: "搜索组件"; placeholder-text: "搜组件或字段"; text <-> root.filter-text;
+                        edited => {root.action("search");}
+                    }
+                    results-prev := Tool { x: 151px; y: 10px; width: 26px; title: "‹"; run => {root.action("results-prev");} }
+                    results-next := Tool { x: 180px; y: 10px; width: 26px; title: "›"; run => {root.action("results-next");} }
+                    for item in root.results : RowItem { entry <- item; pick(inside,dx,dy) => {if inside {root.send("pick-component",item.key,0,0,0);}} }
+                    Text { visible <- root.empty-results; x: 18px; y: 92px; text: "没有匹配的组件"; font-size: 13px; color: #94b4bd; }
+                }
                 Rectangle { x: 12px; y: 287px; width: 194px; height: 1px; background: #344653; }
-                Text { x: 14px; y: 301px; font-size: 16px; font-weight: 680; text: "属性"; color: #e3edf5; }
-                Text { x: 15px; y: 336px; width: 188px; height: 78px; wrap: word-wrap; font-size: 13px; text <- root.inspector; color: #93e5d0; }
-                left := Tool { x: 11px; y: 411px; width: 47px; title: "X −"; run => {root.send("move",-1,0,0,0);} }
-                right := Tool { x: 61px; y: 411px; width: 47px; title: "X +"; run => {root.send("move",1,0,0,0);} }
-                upward := Tool { x: 111px; y: 411px; width: 47px; title: "Z −"; run => {root.send("move",0,-1,0,0);} }
-                downward := Tool { x: 161px; y: 411px; width: 47px; title: "Z +"; run => {root.send("move",0,1,0,0);} }
-                attach := Tool { x: 11px; y: 456px; width: 94px; title: "设置父级"; active <- root.linking; run => {root.action("attach");} }
-                detach := Tool { x: 112px; y: 456px; width: 94px; title: "移到根级"; run => {root.action("detach");} }
-                copy-item := Tool { x: 11px; y: 502px; width: 94px; title: "复制"; run => {root.action("copy");} }
-                delete-item := Tool { x: 112px; y: 502px; width: 94px; title: "删除"; run => {root.action("delete");} }
-                cancel := Tool { x: 11px; y: 548px; width: 195px; title: "取消当前操作"; run => {root.action("cancel");} }
+                Text { visible <- !root.properties; x: 14px; y: 301px; font-size: 16px; font-weight: 680; text: "属性"; color: #e3edf5; }
+                Text { visible <- !root.properties; x: 15px; y: 336px; width: 188px; height: 78px; wrap: word-wrap; font-size: 13px; text <- root.inspector; color: #93e5d0; }
+                catalog := Tool { visible <- root.properties; x: 11px; y: 294px; width: 94px; active <- root.catalog; title <- root.catalog ? "目录 " + root.result-page : "查找组件"; run => {root.action("catalog");} }
+                inspect := Tool { x: 112px; y: 294px; width: 94px; active <- root.properties; title <- root.properties ? "返回变换" : "组件属性"; run => {root.action("properties");} }
+                prior-component := Tool { visible <- root.properties; x: 11px; y: 335px; width: 32px; title: "‹"; run => {root.send("component",-1,0,0,0);} }
+                Text { visible <- root.properties; x: 43px; y: 335px; width: 132px; height: 34px; vertical-alignment: center; horizontal-alignment: center; font-size: 13px; color: #93e5d0; text <- root.component-name; }
+                next-component := Tool { visible <- root.properties; x: 175px; y: 335px; width: 32px; title: "›"; run => {root.send("component",1,0,0,0);} }
+                Text { visible <- root.properties; x: 12px; y: 374px; width: 195px; height: 18px; font-size: 12px; color: #9bb2c1; text <- root.inspector; }
+                for f in root.fields : FieldRow {
+                    visible <- root.properties; entry <- f; running <- root.playing && !root.live;
+                    adjust(amount) => {root.send("adjust",f.index,amount,0,0);}
+                    revert-value => {root.send("reset-field",f.index,0,0,0);}
+                    commit(value) => {root.commit-field.emit(f.object,f.component-name,f.key,value);}
+                }
+                prev-fields := Tool { visible <- root.properties && root.has-pages; x: 11px; y: 548px; width: 40px; title: "↑"; run => {root.send("field-page",-1,0,0,0);} }
+                next-fields := Tool { visible <- root.properties && root.has-pages; x: 166px; y: 548px; width: 40px; title: "↓"; run => {root.send("field-page",1,0,0,0);} }
+                toggle-component := Tool { visible <- root.properties && !root.playing; x <- root.has-pages ? 57px : 11px; y: 548px; width <- root.has-pages ? 103px : 195px; title <- root.attached ? "移除组件" : "添加组件"; run => {root.action("toggle-component");} }
+                left := Tool { visible <- !root.properties; x: 11px; y: 411px; width: 47px; title: "X −"; run => {root.send("move",-1,0,0,0);} }
+                right := Tool { visible <- !root.properties; x: 61px; y: 411px; width: 47px; title: "X +"; run => {root.send("move",1,0,0,0);} }
+                upward := Tool { visible <- !root.properties; x: 111px; y: 411px; width: 47px; title: "Z −"; run => {root.send("move",0,-1,0,0);} }
+                downward := Tool { visible <- !root.properties; x: 161px; y: 411px; width: 47px; title: "Z +"; run => {root.send("move",0,1,0,0);} }
+                attach := Tool { visible <- !root.properties; x: 11px; y: 456px; width: 94px; title: "设置父级"; active <- root.linking; run => {root.action("attach");} }
+                detach := Tool { visible <- !root.properties; x: 112px; y: 456px; width: 94px; title: "移到根级"; run => {root.action("detach");} }
+                copy-item := Tool { visible <- !root.properties; x: 11px; y: 502px; width: 94px; title: "复制"; run => {root.action("copy");} }
+                delete-item := Tool { visible <- !root.properties; x: 112px; y: 502px; width: 94px; title: "删除"; run => {root.action("delete");} }
+                cancel := Tool { visible <- !root.properties || root.playing; x <- root.properties && root.has-pages ? 57px : 11px; y: 548px; width <- root.properties && root.has-pages ? 103px : 195px; title <- root.playing ? "停止试玩" : "取消当前操作"; run => {root.action("cancel");} }
             }
             Rectangle { x: 12px; y: 687px; width: 1176px; height: 41px; background: #18232b; border-radius: 6px;
                 Text { x: 16px; height: 41px; width: 1140px; vertical-alignment: center; font-size: 13px; color <- root.failed ? #ffa18a : #a0dcce; text <- root.notice; }
+            }
             }
         }
     }

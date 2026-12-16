@@ -1,0 +1,451 @@
+//! A mixed 4K workload. Treat missing GPU timestamps as missing data.
+//! No screenshot download or trace file IO in the measurement interval.
+use city_load::City;
+use city_ui::CityProbe;
+use clap::Parser;
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use xrack_layout::Interaction;
+use xrack_renderer_wgpu::Renderer;
+use xrack_runtime::Component;
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[derive(Parser)]
+struct Options {
+    #[arg(long,default_value_t=120,value_parser=clap::value_parser!(u32).range(1..=36000))]
+    frames: u32,
+    #[arg(long,default_value_t=24,value_parser=clap::value_parser!(u32).range(4..=240))]
+    warmup: u32,
+    #[arg(long)]
+    csv: Option<PathBuf>,
+    #[arg(long)]
+    png: Option<PathBuf>,
+    #[arg(long)]
+    no_shadows: bool,
+    #[arg(long)]
+    no_timing: bool,
+    /// Maximum submitted frames. One waits for every frame, two or three
+    /// allow bounded overlap. The queue is drained before timing ends.
+    #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=3))]
+    in_flight: u32,
+    /// Defer camera sampling using observed GPU completions (two slots).
+    #[arg(long)]
+    late_input: bool,
+    /// Simulate an independent, latest-state camera input stream.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..=8000))]
+    input_hz: Option<u32>,
+    /// Fail if any warmed interval is longer than this many microseconds.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    max_interval_us: Option<u32>,
+    /// Disable GPU spatial light selection for parity tests.
+    #[arg(long)]
+    all_lights: bool,
+    #[arg(long)]
+    shadow_proxy: bool,
+    /// Share per-probe point shadow checks on vegetation and building surfaces.
+    #[arg(long)]
+    probe_shadows: bool,
+    /// Choose lower authored LODs for supporting scenery, keeping all 12 foreground rigs.
+    #[arg(long, default_value_t = 1.)]
+    lod_scale: f32,
+    /// Diagnostic override. The full workload uses 128 moving lights.
+    #[arg(long,default_value_t=128,value_parser=clap::value_parser!(u32).range(0..=128))]
+    lights: u32,
+    /// Diagnostic pass isolation. Exclude one named group from the viewport.
+    #[arg(long)]
+    omit: Option<String>,
+    #[arg(long,default_value_t=2048,value_parser=clap::value_parser!(u32).range(256..=4096))]
+    shadow_size: u32,
+    /// Phase of the deterministic camera path, in seconds.
+    #[arg(long, default_value_t = 0.)]
+    offset: f32,
+}
+#[derive(Default)]
+struct Sample {
+    frame: u32,
+    update: u64,
+    encode: u64,
+    wait: u64,
+    completed: u64,
+    interval: u64,
+    pacing: u64,
+    input_tick: Option<u64>,
+    input_age: u64,
+    cascades: u64,
+    stamp: Option<u64>,
+    timing: [u64; 6],
+}
+fn ns(d: Duration) -> u64 {
+    d.as_nanos() as u64
+}
+fn main() -> Result {
+    let opt = Options::parse();
+    if opt.late_input && opt.in_flight != 2 {
+        return Err("--late-input requires --in-flight 2".into());
+    }
+    if !opt.offset.is_finite() {
+        return Err("non-finite phase".into());
+    }
+    let mut file = opt
+        .csv
+        .map(File::create_new)
+        .transpose()?
+        .map(BufWriter::new);
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    renderer.set_viewport_statistics_enabled(!opt.no_timing);
+    let mut city = City::new("city")?;
+    if opt.all_lights {
+        for group in &city.groups {
+            group.gpu.set_light_grid(false)?;
+        }
+    }
+    if opt.probe_shadows {
+        for g in &city.groups {
+            if !matches!(g.name, "pedestrians" | "crowd") {
+                g.gpu.set_probe_shadows(true)?;
+            }
+        }
+    }
+    if opt.shadow_proxy {
+        for g in &city.groups {
+            if g.triangles.len() > 1 {
+                g.gpu.set_shadow_lod((g.triangles.len() - 1) as u8)?;
+            }
+        }
+    }
+    let mut app = CityProbe::new();
+    if let Some(name) = &opt.omit {
+        let count = city.groups.len();
+        city.groups.retain(|g| g.name != name);
+        if city.groups.len() == count {
+            return Err("unknown group".into());
+        }
+    }
+    for g in &city.groups {
+        g.gpu.set_lod_scale(opt.lod_scale)?;
+    }
+    app.set_extensions(city.names());
+    app.set_cast(!opt.no_shadows);
+    app.set_atlas(opt.shadow_size.into());
+    let mut pipeline =
+        xrack_renderer_wgpu::OffscreenQueue::new(&renderer, [3840, 2160], opt.in_flight as usize)?;
+    let mut rows = Vec::with_capacity((opt.frames + opt.warmup) as usize);
+    let mut last_done = Instant::now();
+    let mut first_stamp = None;
+    let mut last = 0;
+    let mut measured = Instant::now();
+    let epoch = measured;
+    let mut pacer = xrack_renderer_wgpu::OffscreenPacer::default();
+    for i in 0..opt.frames + opt.warmup {
+        let before = renderer.scene_shadow_passes();
+        let ready = Instant::now();
+        if opt.late_input
+            && let Some(deadline) = pacer.input_deadline()
+        {
+            // Only the headless producer sleeps. On macOS a single long
+            // sleep may be coalesced by several ms. Recheck the absolute
+            // deadline after shorter waits, without spinning.
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                if left <= Duration::from_micros(150) {
+                    std::thread::sleep(left);
+                    break;
+                }
+                std::thread::sleep(left * 2 / 3);
+            }
+        }
+        let start = if opt.late_input {
+            Instant::now()
+        } else {
+            ready
+        };
+        let elapsed = ns(start - epoch);
+        // Sample the newest generated tick. Do not queue stale pointer moves
+        // or adjust the simulation time when the renderer falls behind.
+        let tick = opt
+            .input_hz
+            .map(|hz| elapsed * u64::from(hz) / 1_000_000_000);
+        let (input_age, motion) = match (tick, opt.input_hz) {
+            (Some(tick), Some(hz)) => (
+                elapsed - (tick * 1_000_000_000).div_ceil(u64::from(hz)),
+                0.75 * (tick as f64 * 2. / f64::from(hz)).sin(),
+            ),
+            _ => (0, 0.),
+        };
+        let t = opt.offset + i as f32 / 60.;
+        let (track, pan) = city.update_lit(t, opt.lights as usize)?;
+        app.set_track(track);
+        app.set_pan(pan + motion);
+        let scene = app.render_shared();
+        if i == 0 {
+            let view = scene.child_at(0).ok_or("no viewport")?;
+            if let Some(xrack_runtime::Value::SceneObjects(data)) = view.properties.get("model") {
+                eprintln!(
+                    "receivers={} draws={:?}",
+                    data.objects().len(),
+                    data.objects()
+                        .iter()
+                        .map(|o| o.id.clone())
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        let updated = Instant::now();
+        pipeline.submit(
+            &mut renderer,
+            &scene,
+            4.,
+            &Interaction::default(),
+            (i as usize, start),
+        )?;
+        let submitted = Instant::now();
+        if i == 0 {
+            first_stamp = renderer.viewport_statistics().map(|v| v.frame);
+        }
+        rows.push(Sample {
+            frame: i,
+            pacing: ns(start - ready),
+            input_tick: tick,
+            input_age,
+            update: ns(updated - start),
+            encode: ns(submitted - updated),
+            cascades: renderer.scene_shadow_passes() - before,
+            ..Default::default()
+        });
+        let drain = i + 1 == opt.warmup + opt.frames;
+        while !pipeline.is_empty() && (drain || pipeline.is_full()) {
+            let wait = Instant::now();
+            let ((index, started), size) = pipeline
+                .retire(Duration::from_secs(30), |tag, frame| {
+                    (tag, frame.texture().size())
+                })?
+                .ok_or("queue empty")?;
+            let done = Instant::now();
+            if opt.late_input && !pipeline.is_empty() {
+                pacer.observe(start, submitted, done);
+            }
+            if size.width != 3840 || size.height != 2160 {
+                return Err("resolution changed".into());
+            }
+            // Measure from the last warm-up completion, keeping the queue
+            // populated across the boundary. Never discard the slowest frame.
+            if index + 1 == opt.warmup as usize {
+                measured = done;
+            }
+            let row = &mut rows[index];
+            row.wait = ns(done - wait);
+            row.completed = ns(done - started);
+            row.interval = ns(done - last_done);
+            last_done = done;
+            if !opt.no_timing {
+                renderer.poll_viewport_gpu_timing();
+                if let Some(g) = renderer.viewport_statistics().and_then(|v| v.gpu.as_ref())
+                    && g.frame > last
+                    && !g.truncated
+                    && let Some(v) = g.views.first()
+                {
+                    last = g.frame;
+                    let Some(index) = first_stamp.and_then(|n| g.frame.checked_sub(n)) else {
+                        continue;
+                    };
+                    let Some(row) = rows.get_mut(index as usize) else {
+                        return Err("GPU sample has an invalid frame ID".into());
+                    };
+                    row.stamp = Some(last);
+                    row.timing[0] = v.gpu_nanos;
+                    for pass in &v.passes {
+                        let k = match pass.name.as_str() {
+                            "XRack 3D viewport" => 1,
+                            "XRack 3D shadow depth" | "cull_casters" => 2,
+                            "animate" | "animate_rig" | "assemble" | "classify" | "compact" => 3,
+                            "voxelize" | "voxelize_view" | "restore_owners" | "merge_occupants"
+                            | "select_occupants" | "clear_bricks" => 4,
+                            "cache_light_shadows"
+                            | "inject"
+                            | "accumulate"
+                            | "propagate"
+                            | "build_light_grid" => 5,
+                            _ => continue,
+                        };
+                        row.timing[k] += pass.gpu_nanos;
+                    }
+                    if row.frame == opt.warmup {
+                        eprintln!(
+                            "passes={:?}",
+                            v.passes
+                                .iter()
+                                .map(|p| (&p.name, p.count))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let rows = &rows[opt.warmup as usize..];
+    let seconds = (last_done - measured).as_secs_f64();
+    let lights = opt.lights;
+    let population = city
+        .groups
+        .iter()
+        .map(|g| g.frame.actors.len())
+        .sum::<usize>();
+    let mut visible = 0;
+    let mut casters = 0;
+    for g in &city.groups {
+        let s = g.gpu.statistics();
+        println!(
+            "{} count={} triangles={:?} visible={} coarse={} poses={} draws={} casters={} probes={} error={:?}",
+            g.name,
+            g.frame.actors.len(),
+            g.triangles,
+            s.visible,
+            s.coarse_instances,
+            s.sampled_poses,
+            s.draws,
+            s.native_shadow_casters,
+            s.probe_updates,
+            s.last_error
+        );
+        if s.last_error.is_some()
+            || s.draws != u64::from(opt.frames + opt.warmup)
+            || (g.name == "pedestrians" && s.sampled_poses != 12)
+            || (!opt.all_lights && lights > 8 && s.light_grid_updates != s.draws)
+            || (opt.probe_shadows
+                && s.rigid
+                && !opt.all_lights
+                && lights > 8
+                && s.shadow_grid_updates == 0)
+            || s.visible == 0
+            || s.light_peers != city.groups.len() - 1
+        {
+            return Err(format!("incomplete batch {s:?}").into());
+        }
+        println!(
+            "geometry={} visible_per_lod={:?} color_triangles={} light_grid_updates={} shadow_grid_updates={}",
+            g.name,
+            &s.visible_per_range[..g.triangles.len()],
+            s.color_triangles,
+            s.light_grid_updates,
+            s.shadow_grid_updates
+        );
+        if s.visible_per_range.iter().sum::<u32>() != s.visible || s.color_triangles == 0 {
+            return Err("missing geometry feedback".into());
+        }
+        visible += s.visible;
+        casters += s.native_shadow_casters;
+    }
+    let passes = rows.iter().map(|r| r.cascades).sum::<u64>();
+    if !opt.no_shadows && (casters as usize != population || rows.iter().any(|r| r.cascades != 3)) {
+        return Err("missing cascades or incomplete submission".into());
+    }
+    println!(
+        "in_flight={} late_input={} input_hz={:?} shadow_proxy={} probe_shadows={} lod_scale={}",
+        opt.in_flight,
+        opt.late_input,
+        opt.input_hz,
+        opt.shadow_proxy,
+        opt.probe_shadows,
+        opt.lod_scale
+    );
+    println!(
+        "adapter={:?} output=3840x2160 population={population} lights={lights} visible={visible} shadow_casters={casters} shadow_passes={passes} atlas_bytes={} memory={:?} frames={} fps={:.2}",
+        renderer.adapter.get_info().name,
+        renderer.scene_draw_stats().shadow_atlas_bytes,
+        renderer.world_memory_usage(),
+        rows.len(),
+        opt.frames as f64 / seconds
+    );
+    if let Some(out) = &mut file {
+        writeln!(
+            out,
+            "frame,update_ns,encode_ns,wait_ns,completed_ns,shadow_passes,gpu_frame,gpu_ns,viewport_ns,shadow_ns,pose_ns,voxel_ns,gi_ns,interval_ns,pacing_ns,input_tick,input_age_ns,input_to_done_ns"
+        )?;
+        for r in rows {
+            write!(
+                out,
+                "{},{},{},{},{},{},",
+                r.frame, r.update, r.encode, r.wait, r.completed, r.cascades
+            )?;
+            if let Some(id) = r.stamp {
+                write!(out, "{id}")?;
+                for n in r.timing {
+                    write!(out, ",{n}")?;
+                }
+            } else {
+                write!(out, ",,,,,,")?;
+            }
+            write!(out, ",{},{}", r.interval, r.pacing)?;
+            if let Some(tick) = r.input_tick {
+                writeln!(out, ",{tick},{},{}", r.input_age, r.input_age + r.completed)?;
+            } else {
+                writeln!(out, ",,,")?;
+            }
+        }
+        out.flush()?;
+    }
+    for (key, mut v) in [
+        (
+            "interval",
+            rows.iter().map(|r| r.interval).collect::<Vec<_>>(),
+        ),
+        (
+            "completed",
+            rows.iter().map(|r| r.completed).collect::<Vec<_>>(),
+        ),
+        (
+            "input_to_done",
+            rows.iter()
+                .filter(|r| r.input_tick.is_some())
+                .map(|r| r.input_age + r.completed)
+                .collect(),
+        ),
+        (
+            "gpu",
+            rows.iter()
+                .filter(|r| r.stamp.is_some())
+                .map(|r| r.timing[0])
+                .collect(),
+        ),
+    ] {
+        if v.is_empty() {
+            continue;
+        }
+        v.sort_unstable();
+        let pct = |p: usize| v[(v.len() * p).div_ceil(100) - 1] as f64 / 1e6;
+        println!(
+            "{key} frames={} p50={:.3} p95={:.3} p99={:.3} max={:.3} over_60hz={}",
+            v.len(),
+            pct(50),
+            pct(95),
+            pct(99),
+            pct(100),
+            v.iter().filter(|&&n| n > 16_666_666).count()
+        );
+    }
+    if let Some(p) = opt.png {
+        let image = renderer.snapshot(
+            &app.render_shared(),
+            3840,
+            2160,
+            4.,
+            &Interaction::default(),
+        )?;
+        image.write_png(File::create_new(p)?)?;
+    }
+    if let Some(limit) = opt.max_interval_us {
+        let over = rows
+            .iter()
+            .filter(|s| s.interval > u64::from(limit) * 1000)
+            .count();
+        if over > 0 {
+            return Err(format!("{over} completed frame intervals exceeded {limit} us").into());
+        }
+    }
+    Ok(())
+}

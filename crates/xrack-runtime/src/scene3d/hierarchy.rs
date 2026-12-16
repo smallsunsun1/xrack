@@ -62,7 +62,10 @@ use crate::{
     },
 };
 
-pub(super) const MAX_NODES: usize = 4096;
+/// Zero is the unscoped rank. Lighting and section ranks occupy independent
+/// 16-bit lanes in the instance record and the GPU light-scope bounds.
+pub const MAX_SCENE_NODES: usize = u16::MAX as usize;
+pub(super) use MAX_SCENE_NODES as MAX_NODES;
 const NODE_REFERENCE_PREFIX: &str = "@xrack-node/";
 
 pub(crate) fn format_node_reference(key: crate::RowKey, namespace: &str) -> String {
@@ -590,8 +593,12 @@ impl SceneNodeDefinition<'_> {
             None
         };
         let range = InstanceRange::new(self.instance_start_index, self.instance_count_override);
-        let placements =
-            InstancePlacements::new(self.instance_table, self.random_instances, range, MAX_NODES);
+        let placements = InstancePlacements::new(
+            self.instance_table,
+            self.random_instances,
+            range,
+            super::MAX_MESH_INSTANCES,
+        );
         // A separate table selects outer placements of the entire model.
         let imported_instances = if placements.is_some() {
             InstanceRange::default()
@@ -913,7 +920,9 @@ impl SceneNode {
                      (index, sample): (u32, InstancePlacement)| {
             let mut object = part.clone().with_parent_transform(sample.transform)?;
             let (node, inner) = part.imported_placement().unwrap_or((NO_MESH_NODE, None));
-            let ordinal = inner.map_or(index, |inner| index * MAX_NODES as u32 + inner);
+            let ordinal = inner.map_or(index, |inner| {
+                index * super::MAX_MESH_INSTANCES as u32 + inner
+            });
             object.imported_placement = Some((node, Some(ordinal)));
             object.surface_instances.clone_from(identity);
             object.instance_order = Some(InstanceOrder {

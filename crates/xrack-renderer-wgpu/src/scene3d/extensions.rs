@@ -167,6 +167,14 @@ pub struct SceneExtensionPrepare<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
+    pub(crate) single_sample: bool,
+    pub(crate) native_shadows: bool,
+    pub(crate) world_alpha: &'a mut bool,
+    pub(crate) allow_world_alpha: bool,
+    pub(crate) world_lighting: &'a mut Vec<super::world::Participant>,
+    pub(crate) world_casters: &'a mut Vec<super::world::ShadowBatch>,
+    pub(crate) world_textures: &'a super::world::budget::Pool,
+    pub(crate) targets: &'a mut crate::transient_textures::TransientTextures,
     stable_camera: SceneCamera,
     capture_models: bool,
     capture_mrt: bool,
@@ -594,6 +602,9 @@ fn wake_host() {
 pub struct SceneExtensionRegistration(Rc<Entry>);
 
 impl SceneExtensionRegistration {
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
     /// Mark the extension's GPU output dirty and wake the running UI host.
     /// A manually driven renderer sees the new revision on its next draw.
     pub fn invalidate(&self) {
@@ -811,10 +822,24 @@ impl ViewExtensions {
         (camera, stable_camera, size, region): (SceneCamera, SceneCamera, [u32; 2], CaptureRegion),
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
-        (redraw, captures, model): (
+        (
+            redraw,
+            captures,
+            model,
+            targets,
+            world_textures,
+            single_sample,
+            native_shadows,
+            allow_world_alpha,
+        ): (
             &'a Cell<bool>,
             Option<&'a CaptureViews>,
             Option<&'a SceneModel>,
+            &mut crate::transient_textures::TransientTextures,
+            &super::world::budget::Pool,
+            bool,
+            bool,
+            bool,
         ),
     ) -> Option<PreparedExtensions<'a>> {
         if self.is_empty() {
@@ -835,32 +860,61 @@ impl ViewExtensions {
         crate::viewport_gpu_timing::mark_untracked_commands();
         let mut takeovers = Vec::new();
         let mut mesh_draws = Vec::new();
-        let ready = self.0.iter().filter_map(|entry| {
+        let mut world_casters = Vec::new();
+        let mut world_lighting = Vec::new();
+        let mut alpha = Vec::new();
+        let mut ready = Vec::with_capacity(self.0.len());
+        for entry in &self.0 {
             let already_requested = redraw.get();
+            let pending = world_lighting.len();
+            let mut world_alpha = false;
             let mut requests = Vec::new();
             let mut draws = Vec::new();
             let result = entry.extension.prepare(SceneExtensionPrepare {
-                frame: SceneExtensionFrame { inputs: &entry.capture_inputs, ..frame },
-                device: ctx.device, queue, encoder: &mut *ctx.encoder,
-                stable_camera, capture_models: entry.capture_models, capture_mrt: entry.capture_mrt,
-                takeovers: &mut requests, mesh_draws: &mut draws,
+                frame: SceneExtensionFrame {
+                    inputs: &entry.capture_inputs,
+                    ..frame
+                },
+                device: ctx.device,
+                queue,
+                encoder: &mut *ctx.encoder,
+                world_alpha: &mut world_alpha,
+                allow_world_alpha,
+                targets: &mut *targets,
+                world_textures,
+                single_sample,
+                native_shadows,
+                stable_camera,
+                capture_models: entry.capture_models,
+                capture_mrt: entry.capture_mrt,
+                takeovers: &mut requests,
+                mesh_draws: &mut draws,
+                world_lighting: &mut world_lighting,
+                world_casters: &mut world_casters,
             });
             match result {
                 Ok(()) => {
                     takeovers.extend(requests);
                     mesh_draws.extend(draws);
-                    Some(entry.clone())
+                    if world_alpha {
+                        alpha.push(entry.clone());
+                    } else {
+                        ready.push(entry.clone());
+                    }
                 }
                 Err(error) => {
+                    world_lighting.truncate(pending);
                     redraw.set(already_requested);
                     tracing::warn!(extension = %entry.name, %error, "XRack scene render extension prepare failed");
-                    None
                 }
             }
-        }).collect();
+        }
+        super::world::finish_lighting(ctx.encoder, world_lighting);
         Some(PreparedExtensions {
             frame,
             ready,
+            alpha,
+            world_casters,
             takeovers,
             mesh_draws,
         })
@@ -868,8 +922,10 @@ impl ViewExtensions {
 }
 
 pub(super) struct PreparedExtensions<'a> {
+    pub world_casters: Vec<super::world::ShadowBatch>,
     frame: SceneExtensionFrame<'a>,
     ready: Vec<Rc<Entry>>,
+    alpha: Vec<Rc<Entry>>,
     takeovers: Vec<ModelTakeover>,
     mesh_draws: Vec<RequestedMeshDraw>,
 }
@@ -950,6 +1006,34 @@ impl PreparedExtensions<'_> {
         entry.stage == stage && (self.frame.capture_name.is_none() || !entry.capture_mrt)
     }
 
+    pub(super) fn has_world_alpha(&self) -> bool {
+        !self.alpha.is_empty()
+    }
+    pub(super) fn render_world_alpha(
+        &self,
+        pass: &mut crate::viewport_gpu_timing::RecordedRenderPass<'_>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output: super::pipeline::ColorOutput<'_>,
+    ) {
+        for entry in &self.alpha {
+            let result = entry.extension.render_pre_color(SceneExtensionPreColor {
+                frame: self.frame,
+                device,
+                queue,
+                pass: pass.untracked_mut(),
+                color_formats: &[
+                    super::transparency::ACCUMULATION,
+                    super::transparency::REVEALAGE,
+                ],
+                depth_format: output.depth_format(),
+                sample_count: output.samples(),
+            });
+            if let Err(error) = result {
+                tracing::warn!(extension=%entry.name,%error,"GPU world transparency recording failed");
+            }
+        }
+    }
     pub(super) fn render_pre_color(
         &self,
         pass: &mut crate::viewport_gpu_timing::RecordedRenderPass<'_>,

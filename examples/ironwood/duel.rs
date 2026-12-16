@@ -21,7 +21,7 @@ fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Seat {
     pan: Pos,
     zoom: f64,
@@ -68,6 +68,21 @@ fn result(s: &'static str) -> &'static str {
     }
 }
 impl Seat {
+    pub(crate) fn fork(&self, ids: &std::collections::BTreeMap<Entity, Entity>) -> Self {
+        let mut seat = self.clone();
+        let remap = |id: Entity| ids.get(&id).copied().unwrap_or(id);
+        for id in seat
+            .picked
+            .iter_mut()
+            .chain(seat.groups.iter_mut().flatten())
+        {
+            *id = remap(*id);
+        }
+        seat.inspected = seat.inspected.map(remap);
+        seat.idle = seat.idle.map(remap);
+        seat
+    }
+
     pub(crate) fn assistant(game: &Battle, side: Side) -> Self {
         Self {
             pan: side.position(game.pan),
@@ -284,7 +299,11 @@ impl Duel {
                 add(unit.hp as u64);
                 add(unit.remaining.into());
                 add(unit.cargo as u64);
-                add(unit.expires.unwrap_or(0).into());
+                // Preserve the existing wire digest's absolute deadline.
+                add(b
+                    .world
+                    .get::<xrack_game::gameplay::Lifetime>(u.id)
+                    .map_or(0, |life| u64::from(b.tick) + u64::from(life.remaining())));
                 add(unit.queue.len() as u64);
                 for (kind, delay) in &unit.queue {
                     add(*kind as u64);

@@ -1,0 +1,91 @@
+# Stable CLI, benchmark and renderer labels. The native libraries live in
+# //mlir and the Rust package lives in //mlir/bindings/rust.
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+cc_binary(
+    name = "xrg-opt",
+    srcs = ["//mlir:xrg_opt_sources"],
+    tags = ["manual"],
+    visibility = ["//mlir/bindings/rust:__pkg__"],
+    deps = [
+        "//mlir:render_targets",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Pass",
+    ],
+)
+
+rust_binary(
+    name = "xrs-shader",
+    srcs = ["//mlir:tools/xrs-shader/main.rs"],
+    crate_root = "//mlir:tools/xrs-shader/main.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xrg_plans",
+        "@crates//:clap",
+    ],
+)
+
+rust_binary(
+    name = "plan_bench",
+    srcs = ["//mlir:benchmarks/plan_bench.rs"],
+    crate_root = "//mlir:benchmarks/plan_bench.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xrg_plans",
+        "@crates//:clap",
+    ],
+)
+
+alias(
+    name = "xrg_plans",
+    actual = "//mlir/bindings/rust:xrg_plans",
+    tags = ["manual"],
+    visibility = ["//crates/xrack-renderer-wgpu:__pkg__"],
+)
+
+alias(
+    name = "xrg_compiler",
+    actual = "//mlir:xrg_compiler",
+    tags = ["manual"],
+)
+
+alias(
+    name = "rust-op-tblgen",
+    actual = "//mlir:rust-op-tblgen",
+    tags = ["manual"],
+)
+
+# The legacy builder targets still request all three generated files.
+filegroup(
+    name = "xrg_rust",
+    srcs = [
+        "//mlir:xrg_native_builders",
+        "//mlir/bindings/rust:xrg_rust",
+    ],
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "xrs_rust",
+    srcs = [
+        "//mlir:xrs_native_builders",
+        "//mlir/bindings/rust:xrs_rust",
+    ],
+    tags = ["manual"],
+)
+
+test_suite(
+    name = "plan_test",
+    tags = ["manual"],
+    tests = ["//mlir/bindings/rust:plan_test"],
+)
+
+test_suite(
+    name = "builder_types_test",
+    tags = ["manual"],
+    tests = ["//mlir/bindings/rust:builder_types_test"],
+)

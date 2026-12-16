@@ -3,9 +3,15 @@
 #![forbid(unsafe_code)]
 
 extern crate self as xrack_ecs;
+mod events;
+mod executor;
+mod hierarchy;
+mod query;
+mod reflect;
 mod schedule;
 mod snapshot;
 mod storage;
+pub mod value;
 
 use std::{
     any::{Any, TypeId, type_name},
@@ -14,10 +20,21 @@ use std::{
 };
 use storage::{Column, Erased};
 
-pub use schedule::{Commands, Execution, Schedule, ScheduleError};
-pub use snapshot::{RowId, Snapshot};
+pub use events::EventReader;
+pub use hierarchy::{EntityPrefab, HierarchyError};
+pub use query::{Mut, Optional, Query, Read, ReadOnlyQuery, With, Without, Write};
+pub use reflect::{
+    ComponentData, EditError, FieldEdit, FieldKind, Fields, Inspection, Migration, Property,
+    PropertyValue, Registry,
+};
+pub use schedule::{
+    Commands, Execution, Schedule, ScheduleError, Stage, System, SystemBatch, SystemSet,
+    SystemTiming,
+};
+pub use snapshot::{RestoreError, RowId, Snapshot, TreeSnapshot};
+pub use value::{AssetRef, EntityRef, ListEdit, MAX_LIST_ITEMS, Reflect, Variant};
 #[cfg(feature = "derive")]
-pub use xrack_macros::{Component, Resource};
+pub use xrack_macros::{Component, Reflect, Resource};
 
 pub trait Component: Send + Sync + 'static {
     const FIELDS: &'static [Field] = &[];
@@ -74,11 +91,13 @@ pub struct World {
     generation: u64,
     revision: u64,
     structure: u64,
+    hierarchy: hierarchy::Hierarchy,
     slots: Vec<Slot>,
     free: Vec<usize>,
     first: Option<usize>,
     last: Option<usize>,
     columns: HashMap<TypeId, Box<dyn Erased>>,
+    streams: HashMap<TypeId, Box<dyn events::Stream>>,
     resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
 }
 
@@ -93,11 +112,13 @@ impl Default for World {
             generation: 0,
             revision: 0,
             structure: 0,
+            hierarchy: Default::default(),
             slots: vec![],
             free: vec![],
             first: None,
             last: None,
             columns: HashMap::new(),
+            streams: HashMap::new(),
             resources: HashMap::new(),
         }
     }
@@ -137,6 +158,21 @@ impl World {
     /// or when comparing with a different world.
     pub fn structure_changed(&self, since: Revision) -> bool {
         since.world != self.id || self.structure > since.value
+    }
+    /// True when T was added to or removed from any entity, including by
+    /// despawn. A cursor from another world always requires reconciliation.
+    pub fn membership_changed<T: Component>(&self, since: Revision) -> bool {
+        since.world != self.id
+            || self
+                .column::<T>()
+                .is_some_and(|col| col.membership > since.value)
+    }
+    /// O(1) check covering writes and membership changes of T.
+    pub fn component_changed<T: Component>(&self, since: Revision) -> bool {
+        since.world != self.id
+            || self
+                .column::<T>()
+                .is_some_and(|col| col.membership.max(col.last_write) > since.value)
     }
     fn advance(&mut self) -> u64 {
         self.revision = self
@@ -183,6 +219,7 @@ impl World {
         if !self.contains(id) {
             return false;
         }
+        self.hierarchy.remove(id);
         let slot = std::mem::take(&mut self.slots[id.slot]);
         if let Some(i) = slot.prev {
             self.slots[i].next = slot.next
@@ -195,10 +232,10 @@ impl World {
             self.last = slot.prev
         }
         self.free.push(id.slot);
-        for column in self.columns.values_mut() {
-            column.erase(id)
-        }
         self.structure = self.advance();
+        for column in self.columns.values_mut() {
+            column.erase(id, self.structure)
+        }
         true
     }
     /// Drop entities and resources, invalidating all outstanding handles.
@@ -231,9 +268,10 @@ impl World {
         Ok(previous)
     }
     pub fn remove<T: Component>(&mut self, id: Entity) -> Option<T> {
-        let item = self.column_mut::<T>()?.remove(id)?;
-        self.structure = self.advance();
-        Some(item)
+        self.get::<T>(id)?;
+        let revision = self.advance();
+        self.structure = revision;
+        self.column_mut::<T>()?.remove(id, revision)
     }
     pub fn get<T: Component>(&self, id: Entity) -> Option<&T> {
         self.column::<T>()?.get(id)
@@ -265,6 +303,7 @@ impl World {
         let column = self.column_mut::<T>()?;
         let (i, j) = (column.index(first)?, column.index(second)?);
         let [a, b] = column.data.get_disjoint_mut([i, j]).ok()?;
+        column.last_write = revision;
         column.changed[i] = revision;
         column.changed[j] = revision;
         Some((a, b))
@@ -288,6 +327,8 @@ impl World {
         let revision = self.advance();
         let (a, b) = self.pair::<A, B>()?;
         let (i, j) = (a.index(id)?, b.index(id)?);
+        a.last_write = revision;
+        b.last_write = revision;
         a.changed[i] = revision;
         b.changed[j] = revision;
         Some((&mut a.data[i], &mut b.data[j]))
@@ -299,11 +340,8 @@ impl World {
         let revision = self.advance();
         self.column_mut::<T>()
             .into_iter()
-            .flat_map(Column::rows_mut)
-            .map(move |(id, (data, changed))| {
-                *changed = revision;
-                (id, data)
-            })
+            .flat_map(move |column| column.matching_mut(revision, |_| Some(())))
+            .map(|(id, data, ())| (id, data))
     }
     pub fn join<A: Component, B: Component>(&self) -> impl Iterator<Item = (Entity, &A, &B)> {
         let second = self.column::<B>();
@@ -320,11 +358,7 @@ impl World {
             .into_iter()
             .flat_map(move |(left, right)| {
                 let right = &*right;
-                left.rows_mut().filter_map(move |(id, (a, changed))| {
-                    let b = right.get(id)?;
-                    *changed = revision;
-                    Some((id, a, b))
-                })
+                left.matching_mut(revision, move |id| right.get(id))
             })
     }
     /// Visit matches in A's dense order. The callback cannot retain either
@@ -337,10 +371,11 @@ impl World {
         let Some((a, b)) = self.pair::<A, B>() else {
             return;
         };
-        for (id, (item, tick)) in a.rows_mut() {
+        for (i, &id) in a.ids.iter().enumerate() {
             if let Some(other) = b.get_mut(id, revision) {
-                *tick = revision;
-                visit(id, item, other);
+                a.last_write = revision;
+                a.changed[i] = revision;
+                visit(id, &mut a.data[i], other);
             }
         }
     }
@@ -359,12 +394,21 @@ impl World {
         } else {
             0
         };
-        self.column::<T>().into_iter().flat_map(move |col| {
-            let ticks = if added { &col.added } else { &col.changed };
-            col.iter()
-                .zip(ticks)
-                .filter_map(move |(row, &tick)| (tick > value).then_some(row))
-        })
+        self.column::<T>()
+            .filter(move |col| {
+                if added {
+                    col.membership > value
+                } else {
+                    col.last_write > value
+                }
+            })
+            .into_iter()
+            .flat_map(move |col| {
+                let ticks = if added { &col.added } else { &col.changed };
+                col.iter()
+                    .zip(ticks)
+                    .filter_map(move |(row, &tick)| (tick > value).then_some(row))
+            })
     }
     pub fn added<T: Component>(&self, since: Revision) -> impl Iterator<Item = (Entity, &T)> {
         self.since(since, true)

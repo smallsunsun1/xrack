@@ -1,6 +1,6 @@
 """Use matching portable bindgen output without shipping a libclang to a device."""
 
-_HEADER = Label("//mlir:c_api.h")
+_HEADER = Label("//mlir:include/xrack-c/Xrack.h")
 _BINDGEN = Label("//mlir:BUILD.bazel")
 _VERSIONS = Label("//:MODULE.bazel")
 _GENERATED = Label("//mlir:generated_mobile_bindings")

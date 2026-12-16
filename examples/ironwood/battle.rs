@@ -8,12 +8,33 @@ use crate::{
 };
 use Kind::*;
 use std::collections::{BTreeMap, VecDeque};
-use xrack_ecs::{Component, Entity as Id, Schedule, World};
+use xrack_ecs::{Component, Entity as Id, Read, Schedule, Stage, System, SystemSet, World, Write};
 use xrack_game::AnimationState;
+use xrack_game::gameplay::Lifetime;
 use xrack_runtime::scene3d::Transform3D;
 
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pos(pub f64, pub f64);
+struct TargetIndex {
+    grid: xrack_game::spatial::SpatialGrid<usize>,
+    max_radius: f64,
+    candidates: Vec<usize>,
+}
+impl TargetIndex {
+    fn new(bodies: &[Body]) -> Self {
+        let mut grid = xrack_game::spatial::SpatialGrid::new(5.);
+        let mut max_radius = 0_f64;
+        for (i, b) in bodies.iter().enumerate() {
+            grid.set(i, [b.pos.0, b.pos.1]);
+            max_radius = max_radius.max(b.radius);
+        }
+        Self {
+            grid,
+            max_radius,
+            candidates: Vec::new(),
+        }
+    }
+}
 impl Pos {
     pub fn dist(self, p: Self) -> f64 {
         (self.0 - p.0).hypot(self.1 - p.1)
@@ -337,7 +358,7 @@ impl Motion {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Component, Default, Clone)]
 pub(crate) struct Status {
     pub took_damage: bool,
     pub wounded: bool,
@@ -359,54 +380,110 @@ pub(crate) struct Status {
     stopped: bool,
 }
 
-// Run after spells and camp attacks, before the order-sensitive movement pass.
-// A stun with one tick left still prevents this tick's action.
+// A producer completes training before movement. Exit clearance must still
+// use the positions after movement, in building creation order.
+#[derive(Clone, Copy)]
+struct Recruit {
+    site: Id,
+    kind: Kind,
+    origin: Pos,
+    radius: f64,
+    rally: Option<Order>,
+}
+
+// The host advances two stages of one validated plan around the game-specific
+// economy and AI. A stun with one tick left still prevents this tick's action.
 fn simulation_schedule() -> Schedule {
     let mut schedule = Schedule::new();
     schedule
-        .add("effects", &[], |world, _| {
-            for (_, s) in world.query_mut::<Status>() {
-                s.buffs.advance(1, |_| {});
-                s.tactic_cd = s.tactic_cd.saturating_sub(1);
-                s.rescue = s.rescue.saturating_sub(1);
-                s.pressure = s.pressure.saturating_sub(1);
-                s.rest = s.rest.saturating_sub(1);
-                s.root = s.root.saturating_sub(1);
-                s.flash = s.flash.saturating_sub(1);
-                s.inspiration = s.inspiration.saturating_sub(1);
-                s.chill = s.chill.saturating_sub(1);
-                s.ward_time = s.ward_time.saturating_sub(1);
-                if s.ward_time == 0 {
-                    s.barrier = 0;
-                }
-                s.cooldown = s.cooldown.saturating_sub(1);
-                s.stopped = s.stun > 0;
-                s.stun = s.stun.saturating_sub(1);
+        .configure_set(SystemSet::new("timers", Stage::PreUpdate))
+        .configure_set(SystemSet::new("retirement", Stage::PreUpdate).after("timers"))
+        .system(
+            "lifetimes",
+            &[],
+            Lifetime::system()
+                .in_set("timers")
+                .run_if(|world| world.query::<Lifetime>().next().is_some()),
+        )
+        .system(
+            "expire_units",
+            &[],
+            System::on::<xrack_game::gameplay::Expired>(|_, event, out| {
+                let id = event.0;
+                out.defer(move |world| {
+                    if let Some(unit) = world.get_mut::<Unit>(id) {
+                        unit.hp = 0;
+                    }
+                });
+            })
+            .in_set("retirement"),
+        )
+        .each::<(Write<Status>,)>("effects", &[], |_, (mut s,), _| {
+            s.buffs.advance(1, |_| {});
+            s.tactic_cd = s.tactic_cd.saturating_sub(1);
+            s.rescue = s.rescue.saturating_sub(1);
+            s.pressure = s.pressure.saturating_sub(1);
+            s.rest = s.rest.saturating_sub(1);
+            s.root = s.root.saturating_sub(1);
+            s.flash = s.flash.saturating_sub(1);
+            s.inspiration = s.inspiration.saturating_sub(1);
+            s.chill = s.chill.saturating_sub(1);
+            s.ward_time = s.ward_time.saturating_sub(1);
+            if s.ward_time == 0 {
+                s.barrier = 0;
+            }
+            s.cooldown = s.cooldown.saturating_sub(1);
+            s.stopped = s.stun > 0;
+            s.stun = s.stun.saturating_sub(1);
+        })
+        .each::<(Write<Unit>, Read<Status>)>("orders", &["effects"], |_, (mut u, s), _| {
+            if !s.stopped
+                && u.remaining == 0
+                && u.hp > 0
+                && matches!(u.order, Order::Idle | Order::Hold | Order::Halt)
+                && !u.orders.is_empty()
+                && let Some(next) = u.orders.pop_front()
+            {
+                u.start(next);
             }
         })
-        .add("orders", &["effects"], |world, _| {
-            for (_, u, s) in world.join_mut::<Unit, Status>() {
-                if !s.stopped
-                    && u.remaining == 0
-                    && u.hp > 0
-                    && matches!(u.order, Order::Idle | Order::Hold | Order::Halt)
-                    && let Some(next) = u.orders.pop_front()
-                {
-                    u.start(next);
-                }
-            }
-        })
-        .add("routes", &["orders"], |world, _| {
-            world.for_each_pair_mut::<Route, Unit>(|_, route, unit| {
-                if std::mem::take(&mut unit.reset_route) {
+        .each::<(Write<Route>, Write<Unit>)>(
+            "routes",
+            &["orders"],
+            |_, (mut route, mut unit), _| {
+                if unit.reset_route {
+                    unit.reset_route = false;
                     *route = Route::default();
                 }
-            });
-        });
+            },
+        )
+        .each::<(Write<Unit>, Read<Status>, Read<Pos>)>(
+            "training",
+            &["effects"],
+            |site, (mut u, s, &origin), out| {
+                if u.remaining > 0 || u.hp <= 0 || s.stopped || u.queue.is_empty() {
+                    return;
+                }
+                if let Some((_, delay)) = u.queue.front_mut() {
+                    *delay -= 1;
+                    if *delay == 0
+                        && let Some((kind, _)) = u.queue.pop_front()
+                    {
+                        out.send(Recruit {
+                            site,
+                            kind,
+                            origin,
+                            radius: u.radius + 0.6,
+                            rally: u.rally,
+                        });
+                    }
+                }
+            },
+        );
     schedule
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct Unit {
     pub kind: Kind,
     pub hp: i32,
@@ -414,7 +491,6 @@ pub(crate) struct Unit {
     pub yaw: f64,
     pub order: Order,
     pub remaining: u32,
-    pub expires: Option<u32>,
     pub cargo: i32,
     pub den: Option<(usize, Pos)>,
     pub last_hit: Option<Side>,
@@ -436,7 +512,6 @@ impl Unit {
             yaw: if k.enemy() { -60. } else { 45. },
             order: Order::Idle,
             remaining: 0,
-            expires: None,
             cargo: 0,
             den: None,
             last_hit: None,
@@ -471,7 +546,14 @@ impl Unit {
         self.windup = None;
         self.working = 0;
     }
-    fn target(&self, body: Body, bodies: &[Body], vision: &Vision, expanded: bool) -> Option<Body> {
+    fn target(
+        &self,
+        body: Body,
+        bodies: &[Body],
+        vision: &Vision,
+        expanded: bool,
+        index: &mut TargetIndex,
+    ) -> Option<Body> {
         let known = |b: &Body| {
             !b.kind.resource()
                 && self.kind.can_hit(b.kind)
@@ -483,16 +565,24 @@ impl Unit {
             Order::Idle | Order::Hold | Order::Patrol(..) | Order::AttackMove(_)
                 if self.kind.power() > 0 && self.kind.base() != Worker =>
             {
-                bodies
+                let reach = if self.kind.mobile() && self.order != Order::Hold {
+                    3.4_f64.max(self.kind.reach())
+                } else {
+                    self.contact_reach(expanded)
+                };
+                let margin = reach + index.max_radius + 1e-7;
+                let center = [body.pos.0, body.pos.1];
+                index.grid.query(
+                    center.map(|v| v - margin),
+                    center.map(|v| v + margin),
+                    &mut index.candidates,
+                );
+                index
+                    .candidates
                     .iter()
+                    .map(|&i| &bodies[i])
                     .filter(|b| {
-                        body.pos.dist(b.pos)
-                            <= b.radius
-                                + if self.kind.mobile() && self.order != Order::Hold {
-                                    3.4_f64.max(self.kind.reach())
-                                } else {
-                                    self.contact_reach(expanded)
-                                }
+                        body.pos.dist(b.pos) <= b.radius + reach
                             && known(b)
                             && vision.line(
                                 body.pos,
@@ -631,12 +721,14 @@ pub(crate) struct Pulse {
     pub ultimate: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct CombatText {
     pub pos: Pos,
     pub amount: i32,
     pub age: u32,
 }
 
+#[derive(Clone)]
 pub(crate) struct Fallen {
     pub pos: Pos,
     pub kind: Kind,
@@ -682,7 +774,7 @@ pub(crate) struct Battle {
     pub groups: [Vec<Id>; 10],
     pub last_group: Option<(usize, u32)>,
     pub world: World,
-    simulation: Schedule,
+    pub simulation: Schedule,
     pub picked: Vec<Id>,
     pub tick: u32,
     pub result: &'static str,
@@ -695,6 +787,114 @@ pub(crate) struct Battle {
     pub pending: Option<Kind>,
     pub assault: bool,
 }
+impl Battle {
+    /// Fixed-step boundary only. Rebuild event readers and the schedule,
+    /// preserving creation order and translating references in two passes.
+    pub(crate) fn fork(&self) -> (Self, BTreeMap<Id, Id>) {
+        let mut world = World::new();
+        let ids: BTreeMap<_, _> = self
+            .world
+            .entities()
+            .map(|id| (id, world.spawn(())))
+            .collect();
+        // An expired attack source must stay stale. A foreign handle cannot
+        // resolve to another unit, even when the slot is reused.
+        let remap = |id: Id| ids.get(&id).copied().unwrap_or(id);
+        let order = |o: &mut Order| {
+            if let Order::Follow(target)
+            | Order::Focus(target)
+            | Order::Build(target)
+            | Order::Harvest(target) = o
+            {
+                *target = remap(*target);
+            }
+        };
+        for (&source, &target) in &ids {
+            if let Some(mut unit) = self.world.get::<Unit>(source).cloned() {
+                order(&mut unit.order);
+                for item in &mut unit.orders {
+                    order(item);
+                }
+                if let Some(rally) = &mut unit.rally {
+                    order(rally);
+                }
+                if let Some((id, _)) = &mut unit.windup {
+                    *id = remap(*id);
+                }
+                let _ = world.insert(target, unit);
+            }
+            macro_rules! copy_column{
+                ($($t:ty),+)=>{$(if let Some(item)=self.world.get::<$t>(source).cloned(){let _=world.insert(target,item);})+};
+            }
+            copy_column!(Status, Pos, Route, AnimationState, Lifetime);
+        }
+        let mut wilds = self.wilds.clone();
+        for camp in &mut wilds.camps {
+            camp.quarry = camp.quarry.map(remap);
+        }
+        let mut bolts = self.bolts.clone();
+        for projectile in &mut bolts {
+            projectile.target = remap(projectile.target);
+            projectile.source = remap(projectile.source);
+        }
+        let battle = Self {
+            expanded: self.expanded,
+            field_orders: self.field_orders,
+            expedition: self.expedition,
+            inspected: self.inspected.map(remap),
+            roster_page: self.roster_page,
+            lineup: self.lineup,
+            local: self.local,
+            multiplayer: self.multiplayer,
+            classic: self.classic,
+            journal: self.journal,
+            idle: self.idle.map(remap),
+            numbers: self.numbers.clone(),
+            fallen: self.fallen.clone(),
+            horn: self.horn,
+            blue: self.blue.clone(),
+            red: self.red.clone(),
+            bot: self.bot,
+            arena: self.arena,
+            surface: self.surface.clone(),
+            scenario: self.scenario.clone(),
+            setup: self.setup,
+            choice: self.choice,
+            wilds,
+            commander: self.commander.clone(),
+            training: self.training.clone(),
+            sites: self.sites,
+            next_site: self.next_site,
+            active: self.active,
+            page: self.page,
+            focus: self.focus,
+            intent: self.intent,
+            blast: self.blast,
+            bolts,
+            pulses: self.pulses.clone(),
+            groups: self
+                .groups
+                .each_ref()
+                .map(|group| group.iter().copied().map(remap).collect()),
+            last_group: self.last_group,
+            world,
+            simulation: simulation_schedule(),
+            picked: self.picked.iter().copied().map(remap).collect(),
+            tick: self.tick,
+            result: self.result,
+            hint: self.hint.clone(),
+            paused: self.paused,
+            debug: self.debug,
+            pan: self.pan,
+            zoom: self.zoom,
+            marker: self.marker,
+            pending: self.pending,
+            assault: self.assault,
+        };
+        (battle, ids)
+    }
+}
+
 impl Battle {
     pub fn new() -> Self {
         use std::hash::{BuildHasher, RandomState};
@@ -1551,7 +1751,7 @@ impl Battle {
                 continue;
             };
             let den = unit.den;
-            let credited = unit.last_hit.filter(|_| unit.expires.is_none());
+            let credited = unit.last_hit.filter(|_| !self.world.has::<Lifetime>(b.id));
             if b.kind.mobile() && !b.kind.air() && self.blue.vision.sees(b.pos) {
                 self.fallen.push(Fallen {
                     pos: b.pos,
@@ -1639,8 +1839,14 @@ impl Battle {
         if self.setup || self.paused || !self.result.is_empty() {
             return;
         }
+        self.world.advance_events();
         self.tick += 1;
         if self.expedition {
+            if let Err(error) = self.simulation.run_stage(Stage::PreUpdate, &mut self.world) {
+                self.paused = true;
+                self.hint = error.to_string();
+                return;
+            }
             self.expedition_tick();
         }
         self.horn = false;
@@ -1718,7 +1924,7 @@ impl Battle {
         let mut bodies = self.bodies();
         self.alert_camps(&bodies);
         self.camp_abilities(&bodies);
-        if let Err(error) = self.simulation.run(&mut self.world) {
+        if let Err(error) = self.simulation.run_stage(Stage::Update, &mut self.world) {
             self.paused = true;
             self.hint = error.to_string();
             return;
@@ -1730,7 +1936,7 @@ impl Battle {
                 bolt.to = b.pos;
             }
         }
-        let mut recruits = vec![];
+        let mut targets = TargetIndex::new(&bodies);
         for i in 0..bodies.len() {
             let body = bodies[i];
             let Some((u, effects)) = self.world.get_pair_mut::<Unit, Status>(body.id) else {
@@ -1741,13 +1947,6 @@ impl Battle {
                     anim.advance(Motion::Rest.clip());
                 }
                 continue;
-            }
-            if let Some((kind, delay)) = u.queue.front_mut() {
-                *delay -= 1;
-                if *delay == 0 {
-                    recruits.push((body.id, *kind, body.pos, body.radius + 0.6, u.rally));
-                    u.queue.pop_front();
-                }
             }
             let army = match u.kind.side().unwrap_or(Side::West) {
                 Side::West => &self.blue,
@@ -1799,7 +1998,9 @@ impl Battle {
                     }
                     (Motion::Rest, (body.pos.dist(home) > 0.18).then_some(home))
                 }
-            } else if let Some(target) = u.target(body, &bodies, &army.vision, self.expanded) {
+            } else if let Some(target) =
+                u.target(body, &bodies, &army.vision, self.expanded, &mut targets)
+            {
                 u.pursuit = Some(target.pos);
                 let bonus = if u.kind.mobile() {
                     army.academy.forge * 4
@@ -1888,6 +2089,7 @@ impl Battle {
                         motion = Motion::Run;
                         *pos = next;
                         bodies[i].pos = next;
+                        targets.grid.set(i, [next.0, next.1]);
                     }
                 }
             }
@@ -1895,7 +2097,18 @@ impl Battle {
                 anim.advance(motion.clip());
             }
         }
-        for (site, kind, origin, radius, rally) in recruits {
+        // Dense removal swaps the last component into a vacancy, so event
+        // publication order can differ from the order in which exits are used.
+        let mut recruits = self.world.current_events::<Recruit>().to_vec();
+        recruits.sort_unstable_by_key(|r| r.site);
+        for Recruit {
+            site,
+            kind,
+            origin,
+            radius,
+            rally,
+        } in recruits
+        {
             let Some(pos) = self.release_point(origin, radius, kind) else {
                 if let Some(u) = self.edit(site) {
                     u.queue.push_front((kind, 1));
@@ -2008,6 +2221,41 @@ mod tests {
         let at = b.screen(p);
         b.input(code, at, at);
     }
+    #[test]
+    fn training_events_keep_creation_order_after_dense_swap_and_pause() {
+        let mut b = Battle::skirmish(85, Arena::Ford, Bot::Passive);
+        let gone = b.spawn(Guard, Pos(-9., 1.));
+        let first = b.spawn(Hall, Pos(-10., -7.));
+        let second = b.spawn(Hall, Pos(-10., 7.));
+        b.world.despawn(gone);
+        b.edit(first).unwrap().queue.push_back((Guard, 1));
+        b.edit(second).unwrap().queue.push_back((Archer, 1));
+        let before = b.world.revision();
+        b.paused = true;
+        b.step();
+        assert_eq!(b.world.revision(), before);
+        assert!(b.world.current_events::<Recruit>().is_empty());
+        b.paused = false;
+        b.step();
+        // The two producers are physically in reverse order.
+        assert_eq!(
+            b.world
+                .current_events::<Recruit>()
+                .iter()
+                .map(|v| v.site)
+                .collect::<Vec<_>>(),
+            [second, first]
+        );
+        let created = b
+            .units()
+            .filter(|(id, _)| *id > second)
+            .map(|(_, u)| u.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(created, [Guard, Archer]);
+        b.step();
+        assert!(b.world.current_events::<Recruit>().is_empty());
+    }
+
     #[test]
     fn simulation_is_worker_safe_and_preserves_the_last_stun_tick() {
         fn worker_safe<T: Send + Sync>() {}

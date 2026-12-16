@@ -2,7 +2,7 @@ use super::{Component, ComponentInfo, Entity};
 use std::any::Any;
 
 pub(crate) trait Erased: Any + Send + Sync {
-    fn erase(&mut self, id: Entity);
+    fn erase(&mut self, id: Entity, revision: u64);
     fn info(&self, id: Entity) -> Option<ComponentInfo>;
 }
 
@@ -14,6 +14,10 @@ pub(crate) struct Column<T> {
     pub data: Vec<T>,
     pub added: Vec<u64>,
     pub changed: Vec<u64>,
+    // High water marks let readers skip unrelated simulation work. Empty
+    // columns retain membership so removing the last row stays observable.
+    pub membership: u64,
+    pub last_write: u64,
 }
 
 impl<T> Default for Column<T> {
@@ -24,6 +28,8 @@ impl<T> Default for Column<T> {
             data: vec![],
             added: vec![],
             changed: vec![],
+            membership: 0,
+            last_write: 0,
         }
     }
 }
@@ -38,6 +44,7 @@ impl<T> Column<T> {
     }
     pub fn get_mut(&mut self, id: Entity, revision: u64) -> Option<&mut T> {
         let i = self.index(id)?;
+        self.last_write = revision;
         self.changed[i] = revision;
         Some(&mut self.data[i])
     }
@@ -49,14 +56,17 @@ impl<T> Column<T> {
             self.sparse.resize(id.slot + 1, usize::MAX);
         }
         self.sparse[id.slot] = self.ids.len();
+        self.membership = revision;
+        self.last_write = revision;
         self.ids.push(id);
         self.data.push(value);
         self.added.push(revision);
         self.changed.push(revision);
         None
     }
-    pub fn remove(&mut self, id: Entity) -> Option<T> {
+    pub fn remove(&mut self, id: Entity, revision: u64) -> Option<T> {
         let i = self.index(id)?;
+        self.membership = revision;
         self.sparse[id.slot] = usize::MAX;
         self.ids.swap_remove(i);
         self.added.swap_remove(i);
@@ -69,17 +79,28 @@ impl<T> Column<T> {
     pub fn iter(&self) -> impl Iterator<Item = (Entity, &T)> {
         self.ids.iter().copied().zip(&self.data)
     }
-    pub fn rows_mut(&mut self) -> impl Iterator<Item = (Entity, (&mut T, &mut u64))> {
+    pub fn matching_mut<'a, U: 'a>(
+        &'a mut self,
+        revision: u64,
+        mut select: impl FnMut(Entity) -> Option<U> + 'a,
+    ) -> impl Iterator<Item = (Entity, &'a mut T, U)> + 'a {
+        let last = &mut self.last_write;
         self.ids
             .iter()
             .copied()
             .zip(self.data.iter_mut().zip(&mut self.changed))
+            .filter_map(move |(id, (item, tick))| {
+                let value = select(id)?;
+                *tick = revision;
+                *last = revision;
+                Some((id, item, value))
+            })
     }
 }
 
 impl<T: Component> Erased for Column<T> {
-    fn erase(&mut self, id: Entity) {
-        self.remove(id);
+    fn erase(&mut self, id: Entity, revision: u64) {
+        self.remove(id, revision);
     }
     fn info(&self, id: Entity) -> Option<ComponentInfo> {
         self.index(id).map(|_| ComponentInfo::of::<T>())

@@ -7,7 +7,7 @@ use crate::{
     skirmish::{Bot, Side::East},
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Commander {
     risk: [u16; 3],
     last_lane: Option<usize>,

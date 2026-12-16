@@ -74,6 +74,10 @@ pub fn run_desktop_with_frame_profile(
 pub use xrack_ecs as ecs;
 #[cfg(feature = "game")]
 pub use xrack_game as game;
+#[cfg(all(feature = "game", not(target_family = "wasm")))]
+pub mod engine;
+#[cfg(all(feature = "game", not(target_family = "wasm")))]
+pub mod streaming;
 pub use xrack_renderer_wgpu as renderer;
 pub use xrack_runtime as runtime;
 pub use xrack_runtime::*;

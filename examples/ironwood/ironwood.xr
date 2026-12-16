@@ -1,3 +1,7 @@
+export struct SystemLine {
+    slot: int, phase: string, label: string, needs: string, count: string, queued: int, ratio: float, cost: string,
+}
+
 export struct StudioRow { slot: int, key: int, caption: string, chosen: bool, group: bool }
 
 export struct Figure {
@@ -295,6 +299,9 @@ export component Ironwood inherits Window {
     in property <int> bot-choice: 2;
     in property <int> arena-choice: 0;
     in property <image> briefing;
+    in property <bool> system-open: false;
+    in property <string> system-summary: "";
+    in property <[SystemLine]> system-lines: [];
     in property <bool> editing: false;
     in property <bool> custom-ground: false;
     in property <meshasset3d> ground-mesh;
@@ -508,6 +515,8 @@ export component Ironwood inherits Window {
                     || event.key == "^" || event.key == "&" || event.key == "*" || event.key == "(") {
                     root.action("add" + (event.key == ")" ? "0" : event.key == "!" ? "1" : event.key == "@" ? "2" : event.key == "#" ? "3"
                         : event.key == "$" ? "4" : event.key == "%" ? "5" : event.key == "^" ? "6" : event.key == "&" ? "7" : event.key == "*" ? "8" : event.key == "(" ? "9" : event.key));
+                } else if (event.key == "F7" || event.key == "f7") && root.edit-allowed && (!root.setup || root.editing) {
+                    root.action("ecs-panel");
                 } else if event.key == "F8" || event.key == "f8" {
                     root.action("idle-worker");
                 } else if event.modifiers.alt && root.modern && root.hero-selected && (event.key == "1" || event.key == "2" || event.key == "3"
@@ -1279,9 +1288,11 @@ export component Ironwood inherits Window {
                 tab-campaign := CouncilKey { x: 835px; y: 16px; width: 104px; height: 37px;
                     label <- root.draft-tab == 5 ? "◆  战役任务" : "战役任务"; ready <- root.draft-tab == 5;
                     invoke => { root.send("atlas-tab",5,0,0,0); } }
-                atelier-route := CouncilKey { x: 955px; y: 16px; width: 121px; height: 37px;
+                atelier-systems := CouncilKey { x: 948px; y: 16px; width: 94px; height: 37px;
+                    label: "系统   F7"; invoke => { root.action("ecs-panel"); } }
+                atelier-route := CouncilKey { x: 1048px; y: 16px; width: 94px; height: 37px;
                     label <- root.draft-tool == 6 ? "◆ 路径检查" : "路径检查"; invoke => { root.action("atlas-route"); } }
-                atelier-back := CouncilKey { x: 1090px; y: 16px; width: 155px; height: 37px; label: "返回大厅    Esc"; invoke => { root.action("atelier-back"); } }
+                atelier-back := CouncilKey { x: 1148px; y: 16px; width: 97px; height: 37px; label: "返回  Esc"; invoke => { root.action("atelier-back"); } }
                 Rectangle { x: 32px; y: 86px; width: 916px; height: 556px; background: #101a1c; border-color: #a88d59; border-width: 2px; }
                 Rectangle { x: 40px; y: 94px; width: 900px; height: 540px; clip: true;
                     Image { width: 900px; height: 540px; source <- root.draft-image; image-fit: fill; }
@@ -1436,6 +1447,43 @@ export component Ironwood inherits Window {
                     ButtonContent { Text { width: 100%; height: 100%; font-size: 17px; color: #fff0bf; font-weight: 700; text: "试玩战场     Enter";
                         horizontal-alignment: center; vertical-alignment: center; } }
                 }
+            }
+            Rectangle {
+                visible <- root.system-open && root.edit-allowed;
+                x <- root.editing ? 252px : 476px; y <- root.editing ? 145px : 92px;
+                width: 772px; height: 421px; border-width: 2px; border-color: #b49862;
+                border-radius: 6px; background: @linear-gradient(145deg,#172427fc,#111619fc,#1c1a18fc);
+                system-shield := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary, middle]; }
+                Rectangle { x: 24px; y: 24px; width: 4px; height: 48px; background: #e3b768; }
+                Text { x: 42px; y: 17px; font-size: 23px; font-weight: 750; color: #ffe8b8; text: "ECS  系统分析"; }
+                Text { x: 42px; y: 53px; width: 454px; height: 23px; font-size: 14px; color: #a9d6cd; text <- root.system-summary; }
+                system-refresh := CouncilKey { visible <- root.editing; x: 508px; y: 24px; width: 120px; height: 36px;
+                    label: "重新试算"; invoke => {root.action("ecs-refresh");} }
+                system-close := CouncilKey { x: 638px; y: 24px; width: 108px; height: 36px; label: "关闭   F7"; invoke => {root.action("ecs-panel");} }
+                Rectangle { x: 24px; y: 89px; width: 724px; height: 32px; background: #344343;
+                    Text { x: 12px; y: 7px; font-size: 13px; color: #e5e2ce; text: "阶段 / 波次"; }
+                    Text { x: 117px; y: 7px; font-size: 13px; color: #e5e2ce; text: "系统"; }
+                    Text { x: 253px; y: 7px; font-size: 13px; color: #e5e2ce; text: "前置系统"; }
+                    Text { x: 389px; y: 7px; font-size: 13px; color: #e5e2ce; text: "匹配行"; }
+                    Text { x: 466px; y: 7px; font-size: 13px; color: #e5e2ce; text: "命令"; }
+                    Text { x: 543px; y: 7px; font-size: 13px; color: #e5e2ce; text: "耗时  /  μs"; }
+                }
+                for row in root.system-lines : Rectangle {
+                    x: 24px; y <- 122px + row.slot * 39px; width: 724px; height: 38px;
+                    background <- row.slot % 2 == 0 ? #2033359b : #11191c8a;
+                    Text { x: 12px; y: 10px; font-size: 13px; color: #b0c4c8; text <- row.phase; }
+                    Text { x: 117px; y: 9px; font-size: 15px; font-weight: 660; color: #fff0ce; text <- row.label; }
+                    Text { x: 253px; y: 10px; font-size: 14px; color: #b2d6d0; text <- row.needs; }
+                    Text { x: 390px; y: 10px; width: 39px; font-size: 14px; horizontal-alignment: right; color: #f3eddd; text <- row.count; }
+                    Text { x: 459px; y: 10px; width: 34px; font-size: 14px; horizontal-alignment: right; color: #f3eddd; text <- "" + row.queued; }
+                    Rectangle { x: 539px; y: 16px; width: 104px; height: 6px; background: #0c1315;
+                        Rectangle { width <- row.ratio * 104px; height: 6px; background <- row.ratio > 0.9 ? #efbb6b : #63c1b2; }
+                    }
+                    Text { x: 648px; y: 10px; width: 64px; font-size: 14px; horizontal-alignment: right; color: #f5daa8; text <- row.cost; }
+                }
+                Rectangle { x: 24px; y: 366px; width: 724px; height: 1px; background: #6e6449; }
+                Text { x: 36px; y: 381px; font-size: 13px; color: #bcb9a6;
+                    text <- root.editing ? "仅测量草稿首个模拟步的 ECS 系统，不推进当前对局。进入试玩后按 F7 查看实时数据。" : "随模拟步更新。条形以本步最耗时的系统为基准，不含渲染、网络和调度器外的游戏逻辑。"; }
             }
         }
     }

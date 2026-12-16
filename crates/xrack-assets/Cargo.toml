@@ -9,9 +9,12 @@ description = "Image and vector asset support for XRack UI"
 
 [features]
 default = ["render"]
-render = ["dep:png", "dep:resvg", "dep:svgtypes", "dep:xrack-runtime"]
+render = ["dep:serde", "dep:serde_json", "dep:tokio", "dep:png", "dep:resvg", "dep:svgtypes", "dep:xrack-runtime"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt"], optional = true }
 xrack-core.workspace = true
 naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in"] }
 png = { workspace = true, optional = true }

@@ -7,6 +7,9 @@ rust-version.workspace = true
 repository.workspace = true
 description = "wgpu rendering for XRack UI"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrg_experiment)', 'cfg(xrg_live)'] }
+
 [dependencies]
 flate2.workspace = true
 icns = { version = "=0.5.0", default-features = false }
@@ -26,7 +29,7 @@ rustybuzz.workspace = true
 self_cell = "=1.3.0"
 unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
-wgpu = { workspace = true, features = ["trace"] }
+wgpu = { workspace = true, features = ["trace", "naga-ir"] }
 wgpu-core = { version = "=30.0.1", features = ["trace"] }
 ron = "0.12"
 serde_json.workspace = true
@@ -42,7 +45,7 @@ rgb.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "net", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "=0.3.107"

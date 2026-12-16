@@ -1021,7 +1021,11 @@ impl RoundedAtlas {
     fn submit(&mut self, queue: &wgpu::Queue) {
         if let Some(commands) = self.take_commands() {
             xrack_runtime::update_profile::submit_gpu();
-            queue.submit([commands]);
+            crate::render_graph::Submission::one(
+                queue,
+                crate::render_graph::Stage::Rounded,
+                Some(commands),
+            );
         }
     }
 }

@@ -84,6 +84,7 @@ pub(crate) struct Camp {
     pub pair: u64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Wilds {
     pub camps: [Camp; 8],
     pub drops: Vec<Drop>,

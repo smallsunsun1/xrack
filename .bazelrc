@@ -3,6 +3,13 @@ startup:windows --windows_enable_symlinks
 build --compilation_mode=opt
 # Speed up UI iteration without changing the runtime, renderer or host profile.
 build:fast-ui --//bazel:fast_ui=true
+# Opt-in offline writer. Naga 30's dependency-free wgsl-out feature sets
+# cfg(wgsl_out) in build.rs. Keep it out of normal wgpu and SDK builds.
+build:xrs-wgsl --define=xrg_live=true
+build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=external/rules_rust++crate+crates__naga-30.0.1/src/lib.rs@--cfg=wgsl_out
+build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=//mlir/bindings/rust:@--cfg=xrs_wgsl
+build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=mlir/tools/xrs-shader/@--cfg=xrs_wgsl
+build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=crates/xrack-renderer-wgpu/xrs_pixels_test.rs@--cfg=xrs_wgsl
 # Generate Rust and asset companions without compiling or linking the examples.
 build:ui-sources --build_tag_filters=xrack-ui-codegen
 # Optional for local binaries. Keep symbols in ordinary builds and tests.

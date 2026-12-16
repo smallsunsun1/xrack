@@ -3172,7 +3172,11 @@ impl Renderer {
                     // upcoming atlas as the output for this flush.
                     canvas.set_render_target(RenderTarget::Screen);
                     xrack_runtime::update_profile::submit_gpu();
-                    renderer.queue.submit(canvas.flush_to_output(&output));
+                    crate::render_graph::Submission::one(
+                        &renderer.queue,
+                        crate::render_graph::Stage::Canvas,
+                        canvas.flush_to_output(&output),
+                    );
                 }
             }
             Ok(registered)
@@ -4536,8 +4540,13 @@ impl Renderer {
         if opacity.iter().any(Option::is_some) {
             xrack_runtime::update_profile::submit_gpu();
             let rounded = self.rectangle_batches.take_rounded_commands();
-            self.queue
-                .submit(rounded.into_iter().chain(opacity.into_iter().flatten()));
+            use crate::render_graph::{Stage, Submission};
+            let [source, mask] = opacity;
+            Submission::default()
+                .set(Stage::Rounded, rounded)
+                .set(Stage::OpacitySource, source)
+                .set(Stage::Opacity, mask)
+                .submit(&self.queue);
         }
     }
 

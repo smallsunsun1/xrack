@@ -1,0 +1,163 @@
+load("@llvm-project//mlir:tblgen.bzl", "gentbl_filegroup")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen")
+
+package(default_visibility = ["//mlir/xrg:__pkg__"])
+
+gentbl_filegroup(
+    name = "xrg_rust",
+    tags = ["manual"],
+    tbl_outs = {"xrg_ops.rs": ["-emit=rust"]},
+    tblgen = "//mlir:rust-op-tblgen",
+    td_file = "//mlir:include/xrack/Dialect/XRG/IR/XRG.td",
+    deps = ["@llvm-project//mlir:OpBaseTdFiles"],
+)
+
+gentbl_filegroup(
+    name = "xrs_rust",
+    tags = ["manual"],
+    tbl_outs = {"xrs_ops.rs": ["-emit=rust"]},
+    tblgen = "//mlir:rust-op-tblgen",
+    td_file = "//mlir:include/xrack/Dialect/XRS/IR/XRS.td",
+    deps = [
+        "@llvm-project//mlir:OpBaseTdFiles",
+        "@llvm-project//mlir:SideEffectInterfacesTdFiles",
+    ],
+)
+
+gentbl_filegroup(
+    name = "schedule_reader",
+    tags = ["manual"],
+    tbl_outs = {"schedule_ops.rs": ["-emit=schedule-rust"]},
+    tblgen = "//mlir:rust-op-tblgen",
+    td_file = "//mlir:include/xrack/Target/Naga/Schedule.td",
+)
+
+config_setting(
+    name = "live",
+    define_values = {"xrg_live": "true"},
+    visibility = [
+        "//crates/xrack-renderer-wgpu:__pkg__",
+        "//mlir/xrg:__pkg__",
+    ],
+)
+
+rust_bindgen(
+    name = "xrs_ir",
+    bindgen_flags = [
+        "--allowlist-type",
+        "Xrs.*",
+        "--no-prepend-enum-name",
+        "--no-include-path-detection",
+        "--no-layout-tests",
+        "--rust-edition",
+        "2024",
+    ],
+    cc_lib = "//mlir:xrs_instructions",
+    clang_flags = [
+        "-x",
+        "c",
+        "-std=c11",
+    ],
+    header = "//mlir:include/xrack-c/ShaderIR.h",
+    merge_cc_lib_objects_into_rlib = False,
+    tags = ["manual"],
+)
+
+rust_bindgen(
+    name = "xrg_ffi",
+    bindgen_flags = [
+        "--allowlist-function",
+        "xrackXrg.*",
+        "--allowlist-type",
+        "(Xrg|Xrs).*",
+        "--no-prepend-enum-name",
+        "--no-include-path-detection",
+        "--no-layout-tests",
+        "--rust-edition",
+        "2024",
+    ],
+    cc_lib = "//mlir:xrg_compiler",
+    clang_flags = [
+        "-x",
+        "c",
+        "-std=c11",
+    ],
+    header = "//mlir:include/xrack-c/Render.h",
+    merge_cc_lib_objects_into_rlib = False,
+    tags = ["manual"],
+)
+
+genrule(
+    name = "compile_plans",
+    outs = ["plans.rs"],
+    cmd = "$(execpath //mlir/xrg:xrg-opt) --emit > $@",
+    tags = ["manual"],
+    tools = ["//mlir/xrg:xrg-opt"],
+)
+
+rust_library(
+    name = "xrg_plans",
+    srcs = [
+        "lib.rs",
+        "model.rs",
+        "graph.rs",
+        "graph/tests.rs",
+        "graph/adaptive.rs",
+        "graph/bloom.rs",
+        "graph/pixels.rs",
+        "graph/shader.rs",
+        "graph/naga_ir.rs",
+        "graph/naga_ir/builder.rs",
+        "graph/naga_ir/probe.rs",
+        "graph/tiles.rs",
+        ":compile_plans",
+    ] + select({
+        ":live": [
+            ":xrg_ffi.rs",
+            ":xrg_ops.rs",
+            ":xrs_ops.rs",
+            ":schedule_ops.rs",
+            "graph/naga_ir/schedule.rs",
+            "graph/native.rs",
+            "graph/material.rs",
+            "graph/naga_ir/authored.rs",
+            "graph/naga_ir/pixel.rs",
+            "graph/naga_ir/tile.rs",
+            "graph/naga_ir/window.rs",
+        ],
+        "//conditions:default": [":xrs_ir.rs"],
+    }),
+    crate_root = "lib.rs",
+    edition = "2024",
+    link_deps = select({
+        ":live": [":xrg_ffi"],
+        "//conditions:default": [],
+    }),
+    rustc_flags = select({
+        ":live": ["--cfg=xrg_live"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = ["@crates//:naga"] + select({
+        ":live": ["//crates/xrack-mlir:xrack_mlir"],
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "plan_test",
+    crate = ":xrg_plans",
+    rustc_flags = select({
+        ":live": ["--cfg=xrg_live"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+)
+
+rust_doc_test(
+    name = "builder_types_test",
+    crate = ":xrg_plans",
+    rustdoc_flags = ["--cfg=xrg_live"],
+    tags = ["manual"],
+)

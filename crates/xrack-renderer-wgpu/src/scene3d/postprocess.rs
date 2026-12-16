@@ -194,6 +194,10 @@ impl<'a> PostSettings<'a> {
     }
 
     fn converts_color(&self) -> bool {
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if authored_grade().is_some() {
+            return true;
+        }
         self.uses_linear_intermediate()
             || self.composite_alpha
             || self.adjustments.is_some()
@@ -477,7 +481,7 @@ impl PostProcess {
             .map_or((source, ctx.size), |output| (&output.view, output.size));
         let glow = settings.bloom.and_then(|bloom| {
             self.bloom
-                .get_or_insert_with(|| Bloom::new(ctx.device))
+                .get_or_insert_with(|| Bloom::new(ctx.device, queue))
                 .render(
                     ctx.device,
                     ctx.encoder,
@@ -544,7 +548,7 @@ impl PostProcess {
             let texture = source.texture();
             let output = self
                 .bloom
-                .get_or_insert_with(|| Bloom::new(ctx.device))
+                .get_or_insert_with(|| Bloom::new(ctx.device, queue))
                 .render(
                     ctx.device,
                     ctx.encoder,
@@ -698,7 +702,12 @@ impl PostProcess {
         let texture = frame.color.texture();
         // A separate pipeline pays off in large opaque views. The general
         // pipeline handles small views and any display effects.
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let use_grade = authored_grade().is_some();
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        let use_grade = false;
         if !packed
+            && !use_grade
             && ctx.format == COLOR_FORMAT
             && settings.hdr
             && settings.tone_map == SceneToneMap::Reinhard
@@ -737,7 +746,7 @@ impl PostProcess {
             ToneMap::new(
                 ctx.device,
                 ctx.format,
-                DISPLAY_FRAGMENTS[mode],
+                Some(mode),
                 settings.composite_alpha,
                 packed,
             )
@@ -886,9 +895,9 @@ impl PostProcess {
         exposure: f32,
     ) -> PostStats {
         let display_pipeline_builds = u64::from(self.reinhard_map.is_none());
-        let tone_map = self.reinhard_map.get_or_insert_with(|| {
-            ToneMap::new(ctx.device, COLOR_FORMAT, "fragment_reinhard", false, false)
-        });
+        let tone_map = self
+            .reinhard_map
+            .get_or_insert_with(|| ToneMap::new(ctx.device, COLOR_FORMAT, None, false, false));
         let exposure = exposure.to_bits();
         let previous = self
             .reinhard_bindings
@@ -962,6 +971,142 @@ const DISPLAY_FRAGMENTS: [&str; 8] = [
     "fragment_bloom_flare_lut",
 ];
 
+const DISPLAY_LIBRARY: &str = concat!(
+    include_str!("display_color.wgsl"),
+    "\n",
+    include_str!("tone_map.wgsl")
+);
+
+#[cfg(all(xrg_experiment, xrg_live))]
+fn compile_grade(source: &str, functions: &str) -> Result<wgpu::naga::Module, String> {
+    use xrg_plans::graph::naga_ir::grade_library;
+    let names: Vec<_> = functions
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    let build = |names: &[&str]| {
+        grade_library(DISPLAY_LIBRARY, source, names, false).map(|(module, _)| module)
+    };
+    match build(&names) {
+        Err(error) if !names.is_empty() => {
+            let authored = build(&[])?;
+            tracing::warn!(%error, "XRS left grade functions in WGSL");
+            Ok(authored)
+        }
+        result => result,
+    }
+}
+
+#[cfg(all(xrg_experiment, xrg_live))]
+fn authored_grade() -> Option<&'static wgpu::naga::Module> {
+    static LIBRARY: std::sync::OnceLock<Option<wgpu::naga::Module>> = std::sync::OnceLock::new();
+    LIBRARY
+        .get_or_init(|| {
+            if std::env::var("XRACK_XRG_POST").as_deref() != Ok("mlir") {
+                return None;
+            }
+            let path = std::path::PathBuf::from(
+                std::env::var_os("XRACK_XRG_GRADE").filter(|s| !s.is_empty())?,
+            );
+            let functions = std::env::var("XRACK_XRG_FUNCTIONS").unwrap_or_default();
+            std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|source| compile_grade(&source, &functions))
+                .inspect_err(
+                    |error| tracing::warn!(%error,file=%path.display(),"XRS grade disabled"),
+                )
+                .ok()
+        })
+        .as_ref()
+}
+
+#[cfg(all(test, xrg_experiment, xrg_live))]
+#[test]
+fn grade_keeps_unimportable_wgsl_and_rejects_invalid_hooks() {
+    use xrg_plans::graph::pixels::{Pipeline, tone_map};
+    let grade = "fn adjust(x:f32)->f32{if x<0.0{return 0.0;}return x*x;}
+        fn xrs_grade(c:vec4f)->vec4f{return vec4f(adjust(c.r),c.gba);}";
+    let module = compile_grade(grade, "adjust").unwrap();
+    let program = tone_map(&module, 0, Pipeline::Fuse, true).unwrap();
+    assert!(program.after.contains("xrs.grade"));
+    program.validate_display(0).unwrap();
+    assert!(compile_grade("fn xrs_grade(x:f32)->f32{return x;}", "").is_err());
+    assert!(compile_grade("broken", "adjust").is_err());
+}
+
+fn display_shader(mode: Option<usize>) -> (wgpu::ShaderSource<'static>, &'static str) {
+    let Some(mode) = mode else {
+        return (
+            wgpu::ShaderSource::Wgsl(DISPLAY_LIBRARY.into()),
+            "fragment_reinhard",
+        );
+    };
+    #[cfg(all(xrg_experiment, xrg_live))]
+    if std::env::var("XRACK_XRG_POST").as_deref() == Ok("mlir") {
+        use std::sync::OnceLock;
+        use xrg_plans::graph::pixels::{Pipeline, tone_map};
+        type Module = wgpu::naga::Module;
+        static LIBRARY: OnceLock<Result<Module, String>> = OnceLock::new();
+        static PROGRAMS: [OnceLock<Option<Module>>; 8] = [const { OnceLock::new() }; 8];
+        let compiled = PROGRAMS[mode].get_or_init(|| {
+            let library = if let Some(grade) = authored_grade() {
+                Ok(grade)
+            } else {
+                LIBRARY
+                    .get_or_init(|| xrg_plans::graph::naga_ir::parse_wgsl(DISPLAY_LIBRARY))
+                    .as_ref()
+                    .map_err(Clone::clone)
+            };
+            library
+                .and_then(|library| tone_map(library, mode, Pipeline::Fuse, false))
+                .and_then(|p| {
+                    p.validate_display(mode)?;
+                    Ok(p.module)
+                })
+                .inspect_err(|error| tracing::warn!(%error,"XRS display fallback"))
+                .ok()
+        });
+        if let Some(module) = compiled {
+            return (
+                wgpu::ShaderSource::Naga(std::borrow::Cow::Borrowed(module)),
+                "xrs_pixel_0",
+            );
+        }
+    }
+    (
+        wgpu::ShaderSource::Wgsl(DISPLAY_LIBRARY.into()),
+        DISPLAY_FRAGMENTS[mode],
+    )
+}
+
+#[cfg(all(test, xrg_experiment))]
+#[test]
+fn display_shader_selection() {
+    let enabled = std::env::var("XRACK_XRG_POST").as_deref() == Ok("mlir") && cfg!(xrg_live);
+    for (mode, manual) in DISPLAY_FRAGMENTS.iter().enumerate() {
+        let (source, entry) = display_shader(Some(mode));
+        assert_eq!(entry, if enabled { "xrs_pixel_0" } else { *manual });
+        assert_eq!(matches!(source, wgpu::ShaderSource::Naga(_)), enabled);
+        if enabled {
+            let (wgpu::ShaderSource::Naga(a), wgpu::ShaderSource::Naga(b)) =
+                (source, display_shader(Some(mode)).0)
+            else {
+                panic!("missing Naga module")
+            };
+            assert!(std::ptr::eq(a.as_ref(), b.as_ref()));
+            #[cfg(xrg_live)]
+            assert_eq!(
+                a.functions
+                    .iter()
+                    .any(|(_, f)| f.name.as_deref() == Some("xrs_grade")),
+                authored_grade().is_some()
+            );
+        }
+    }
+    assert_eq!(display_shader(None).1, "fragment_reinhard");
+}
+
 struct ToneMap {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -971,22 +1116,16 @@ impl ToneMap {
     fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        fragment: &str,
+        mode: Option<usize>,
         composite_alpha: bool,
         packed: bool,
     ) -> Self {
         let linear_output =
             !packed && matches!(format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float);
+        let (source, fragment) = display_shader(mode);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D tone mapping"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("display_color.wgsl"),
-                    "\n",
-                    include_str!("tone_map.wgsl")
-                )
-                .into(),
-            ),
+            source,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack 3D tone mapping"),

@@ -991,6 +991,7 @@ export component HitListScene inherits Window {
 }
 
 export component CullScene inherits Window {
+    out property <string> pbr-mesh <- @mesh-url("scene3d_pbr.gltf");
     width <- 200px;
     height <- 200px;
     in-out property <bool> cull: true;

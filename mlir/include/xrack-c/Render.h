@@ -1,0 +1,66 @@
+#ifndef XRACK_XRG_LIVE_H
+#define XRACK_XRG_LIVE_H
+#include "xrack-c/ShaderIR.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "xrack-c/xrg_ops.h"
+#include "xrack-c/xrs_ops.h"
+
+// The caller owns the MLIR context and modules. Destroy the pipeline before
+// the context. Graph and shader compilers borrow their modules synchronously.
+// Result strings are valid until the next call on the same thread.
+void *xrackXrgCreate(void *context);
+void xrackXrgDestroy(void *pipeline);
+
+typedef struct XrgResult {
+  uint64_t verify_ns, optimize_ns, export_ns;
+  size_t tasks, bytes, slots;
+  const char *dump;
+  const char *error;
+} XrgResult;
+
+// filters[i] describes a possible chain starting at order[i]. Bits 0..2
+// give the maximum depth, bit 3 requests first-output writeback. Zero
+// denotes no candidate. The buffer can be null for graphs without filters.
+XrgResult xrackXrgCompile(void *pipeline, const void *module, uint32_t *order,
+                          uint8_t *code, uint8_t *slots, uint8_t *filters,
+                          size_t capacity, int dump);
+
+typedef struct XrsResult {
+  uint64_t verify_ns, optimize_ns, emit_ns;
+  const char *error;
+} XrsResult;
+
+typedef enum XrsPipeline {
+  XRS_FUNCTIONS,
+  XRS_TILE,
+  XRS_SEPARATE,
+  XRS_FUSE,
+  XRS_PROBES,
+  XRS_WINDOW,
+  XRS_UNROLL_WINDOW
+} XrsPipeline;
+typedef struct XrsStep {
+  uint32_t tag, args[3];
+} XrsStep;
+typedef struct XrsLowered {
+  const XrsStep *steps;
+  size_t step_count;
+  uint32_t shared_bytes;
+
+  const XrsInstruction *instructions;
+  size_t length;
+  uint32_t group[2], taps[2];
+} XrsLowered;
+// The instruction buffer is borrowed until the next call on this thread.
+XrsResult xrackXrgLower(const void *module, XrsPipeline pipeline,
+                        XrsLowered *out);
+#ifdef __cplusplus
+}
+#endif
+#endif

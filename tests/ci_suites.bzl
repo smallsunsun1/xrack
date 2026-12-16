@@ -13,6 +13,11 @@ def xrack_test_suites():
             "//crates/xrack-core:core_test",
             "//crates/xrack-ecs:ecs_test",
             "//crates/xrack-game:game_test",
+            "//crates/xrack-game:room_load_test",
+            "//crates/xrack-game:world_test",
+            "//crates/xrack:streaming_test",
+            "//crates/xrack-renderer-wgpu:xrs_shader_test",
+            "//mlir/bindings/rust:plan_test",
             "//crates/xrack-interpreter:interpreter_test",
             "//crates/xrack-layout:layout_test",
             "//crates/xrack-lsp:xrack_lsp_test",
@@ -324,6 +329,8 @@ def xrack_test_suites():
         tests = [
             "//tests/mobile:embedded_parity_test",
             "//crates/xrack-renderer-wgpu:texture_budget_test",
+            "//crates/xrack-renderer-wgpu:xrg_renderer_test",
+            "//crates/xrack-renderer-wgpu:xrs_gpu_test",
             "//examples/agent-workbench:workbench_render_test",
             "//examples/beacon-relay:camera_2d_test",
             "//examples/beacon-relay:cargo_lift_test",
@@ -369,10 +376,19 @@ def xrack_test_suites():
         ],
     )
     native.test_suite(
+        name = "ci_gpu_compiler",
+        tags = ["manual"],
+        tests = [
+            "//crates/xrack-renderer-wgpu:xrs_pixels_test",
+            "//mlir/bindings/rust:builder_types_test",
+        ],
+    )
+    native.test_suite(
         name = "ci_hardware",
         tags = ["manual"],
         tests = [
             "//tests:spatial_3d_test",
+            "//tests:engine_test",
         ],
     )
     native.test_suite(
@@ -423,7 +439,9 @@ def xrack_test_suites():
             "//crates/xrack-syntax:stage_route_test",
             "//crates/xrack-testing:lifecycle_test",
             "//tools/example_assets:pack_test",
+            "//crates/xrack-game:secure_test",
             "//examples/game-editor:studio_test",
+            "//examples/game-editor:export_test",
             "//examples/ironwood:asset_licenses_test",
             "//examples/ironwood:interaction_test",
             "//examples/ironwood:live_test",

@@ -1,6 +1,15 @@
-use super::{Bundle, Component, Entity, Resource, World};
-use std::collections::HashMap;
-use std::thread;
+use super::{
+    Bundle, Component, Entity, Query, Resource, Revision, World,
+    query::{self, Access, Columns, Split},
+};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::runtime::Handle;
+mod dispatch;
+mod plan;
 
 type Deferred = Box<dyn FnOnce(&mut World) + Send>;
 
@@ -49,19 +58,30 @@ impl Commands {
 pub enum Execution {
     #[default]
     Serial,
-    /// Read-only systems within a wave can run concurrently. All writers have
-    /// exclusive access. Command publication is identical in both modes.
+    /// Run consecutive whole-world readers or compatible column queries in
+    /// parallel. Whole-world writers remain exclusive. Publication is ordered.
     Parallel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleError {
     Duplicate(&'static str),
+    DuplicateSet(&'static str),
+    MissingSet(&'static str),
+    SetCycle(&'static str),
+    BackwardDependency {
+        system: &'static str,
+        dependency: &'static str,
+    },
     Missing {
         system: &'static str,
         dependency: &'static str,
     },
     Cycle(&'static str),
+    DuplicateComponent {
+        system: &'static str,
+        component: &'static str,
+    },
 }
 impl std::fmt::Display for ScheduleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,16 +90,231 @@ impl std::fmt::Display for ScheduleError {
 }
 impl std::error::Error for ScheduleError {}
 
-type Writer = dyn Fn(&mut World, &mut Commands) + Send + Sync;
+type Writer = dyn FnMut(&mut World, &mut Commands) + Send + Sync;
 type Reader = dyn Fn(&World, &mut Commands) + Send + Sync;
-enum System {
+type Visit = dyn Fn(Columns<'_>, &mut Commands) -> usize + Send + Sync;
+type Condition = dyn Fn(&World, Revision) -> bool + Send + Sync;
+
+enum Operation {
     Write(Box<Writer>),
-    Read(Box<Reader>),
+    Read(Arc<Reader>),
+    Query {
+        access: Vec<Access>,
+        visit: Arc<Visit>,
+    },
 }
+
+/// Ordered publication boundaries for a fixed simulation step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    Input,
+    PreUpdate,
+    #[default]
+    Update,
+    Physics,
+    PostUpdate,
+    Extract,
+}
+
+/// A named group within one stage. A dependency on a set waits for all its
+/// members. An optional predicate runs once before its first member.
+pub struct SystemSet {
+    name: &'static str,
+    stage: Stage,
+    after: Vec<&'static str>,
+    condition: Option<Box<SetCondition>>,
+}
+type SetCondition = dyn Fn(&World) -> bool + Send + Sync;
+impl SystemSet {
+    pub fn new(name: &'static str, stage: Stage) -> Self {
+        Self {
+            name,
+            stage,
+            after: vec![],
+            condition: None,
+        }
+    }
+    pub fn after(mut self, name: &'static str) -> Self {
+        self.after.push(name);
+        self
+    }
+    pub fn run_if(mut self, condition: impl Fn(&World) -> bool + Send + Sync + 'static) -> Self {
+        self.condition = Some(match self.condition {
+            Some(first) => Box::new(move |w| first(w) && condition(w)),
+            None => Box::new(condition),
+        });
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Location {
+    Single(Stage),
+    Set(&'static str),
+}
+impl Default for Location {
+    fn default() -> Self {
+        Self::Single(Stage::Update)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SystemTiming {
+    pub name: &'static str,
+    pub stage: Stage,
+    pub set: Option<&'static str>,
+    pub wave: usize,
+    pub batch: usize,
+    pub skipped: bool,
+    pub rows: Option<usize>,
+    pub commands: usize,
+    pub elapsed: Duration,
+}
+
+/// A reusable system definition. Use Schedule::system to register one with
+/// a predicate, or Schedule::add, read and each for unconditional systems.
+pub struct System {
+    location: Location,
+    operation: Operation,
+    condition: Option<Box<Condition>>,
+    last_run: Revision,
+}
+impl System {
+    pub fn in_stage(mut self, stage: Stage) -> Self {
+        self.location = Location::Single(stage);
+        self
+    }
+    pub fn in_set(mut self, name: &'static str) -> Self {
+        self.location = Location::Set(name);
+        self
+    }
+
+    pub fn write(run: impl FnMut(&mut World, &mut Commands) + Send + Sync + 'static) -> Self {
+        Self {
+            operation: Operation::Write(Box::new(run)),
+            condition: None,
+            last_run: Revision::default(),
+            location: Location::default(),
+        }
+    }
+    pub fn read(run: impl Fn(&World, &mut Commands) + Send + Sync + 'static) -> Self {
+        Self {
+            operation: Operation::Read(Arc::new(run)),
+            condition: None,
+            last_run: Revision::default(),
+            location: Location::default(),
+        }
+    }
+    /// Consume each retained event once with a cursor local to this system.
+    /// Handlers may hold state and enqueue edits. Multiple subscribers do not
+    /// consume one another's events.
+    pub fn on<T: Send + Sync + 'static>(
+        mut handler: impl FnMut(&World, &T, &mut Commands) + Send + Sync + 'static,
+    ) -> Self {
+        let mut reader = super::EventReader::<T>::default();
+        Self::write(move |world, cmd| {
+            for event in reader.read(world) {
+                handler(world, event, cmd);
+            }
+        })
+    }
+    pub fn each<Q: Query>(
+        run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            operation: Operation::Query {
+                access: Q::with_access(<[Access]>::to_vec),
+                visit: Arc::new(move |columns, commands| {
+                    Q::visit(columns, |id, row| run(id, row, commands))
+                }),
+            },
+            condition: None,
+            last_run: Revision::default(),
+            location: Location::default(),
+        }
+    }
+    /// Predicates see all previous direct writes and earlier waves' commands.
+    /// Chained conditions short-circuit. A skipped node still satisfies edges.
+    pub fn run_if(self, condition: impl Fn(&World) -> bool + Send + Sync + 'static) -> Self {
+        self.condition(move |w, _| condition(w))
+    }
+
+    /// Run on the first invocation, on world replacement, or after T was
+    /// written, added or removed since the last successful invocation.
+    /// Skipping a node keeps its cursor. Direct writes by this system are
+    /// included in its cursor, deferred commands publish later.
+    pub fn run_if_changed<T: Component>(self) -> Self {
+        self.condition(World::component_changed::<T>)
+    }
+
+    fn condition(
+        mut self,
+        condition: impl Fn(&World, Revision) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.condition = Some(match self.condition {
+            Some(first) => {
+                Box::new(move |world, last| first(world, last) && condition(world, last))
+            }
+            None => Box::new(condition),
+        });
+        self
+    }
+    fn run(&mut self, world: &mut World, cmd: &mut Commands) -> Outcome {
+        if self
+            .condition
+            .as_ref()
+            .is_some_and(|test| !test(world, self.last_run))
+        {
+            return Outcome::Skipped;
+        }
+        let rows = match &mut self.operation {
+            Operation::Write(f) => {
+                f(world, cmd);
+                None
+            }
+            Operation::Read(f) => {
+                f(world, cmd);
+                None
+            }
+            Operation::Query { access, visit } => Some(visit(
+                Columns::local(world, access.iter().any(Access::writes)),
+                cmd,
+            )),
+        };
+        if self.condition.is_some() {
+            self.last_run = world.revision();
+        }
+        Outcome::Ran(rows)
+    }
+}
+enum Outcome {
+    Skipped,
+    Ran(Option<usize>),
+}
+
 struct Node {
     name: &'static str,
     after: Vec<&'static str>,
     run: System,
+}
+
+struct Wave {
+    stage: Stage,
+    order: Vec<usize>,
+    batches: Vec<Batch>,
+}
+struct Batch {
+    range: std::ops::Range<usize>,
+    split: Option<Split>,
+}
+
+/// An ordered group of systems eligible to execute together. The zero-based
+/// wave number changes at a deferred command publication boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemBatch {
+    pub stage: Stage,
+    pub wave: usize,
+    pub systems: Vec<&'static str>,
 }
 
 /// Dependency waves are computed before the first edit and cached until a
@@ -87,7 +322,14 @@ struct Node {
 #[derive(Default)]
 pub struct Schedule {
     nodes: Vec<Node>,
-    plan: Option<Vec<Vec<usize>>>,
+    plan: Option<Vec<Wave>>,
+    sets: Vec<SystemSet>,
+    set_index: Vec<Option<usize>>,
+    dependencies: Vec<Vec<&'static str>>,
+    enabled: Vec<Option<bool>>,
+    runtime: Option<Handle>,
+    profiling: bool,
+    timings: Vec<SystemTiming>,
     execution: Execution,
 }
 
@@ -95,16 +337,49 @@ impl Schedule {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Prefer the supplied host runtime. Without one, use the currently
+    /// entered Tokio runtime or a lazily shared standalone blocking pool.
+    pub fn set_runtime(&mut self, handle: Option<Handle>) {
+        self.runtime = handle;
+    }
+    pub fn configure_set(&mut self, set: SystemSet) -> &mut Self {
+        self.invalidate();
+        self.sets.push(set);
+        self
+    }
+    fn invalidate(&mut self) {
+        self.plan = None;
+        self.timings.clear();
+    }
+    pub fn set_profiling(&mut self, enabled: bool) {
+        self.profiling = enabled;
+        if !enabled {
+            self.timings.clear();
+        }
+    }
+    /// One sample per system for its latest stage execution. Disabled by default.
+    pub fn timings(&self) -> &[SystemTiming] {
+        &self.timings
+    }
+    /// Direct system and expanded set edges in the validated plan.
+    pub fn dependencies(&self, name: &str) -> Option<&[&'static str]> {
+        self.plan.as_ref()?;
+        let index = self.nodes.iter().position(|n| n.name == name)?;
+        Some(&self.dependencies[index])
+    }
     pub fn set_execution(&mut self, execution: Execution) {
-        self.execution = execution
+        if self.execution != execution {
+            self.invalidate();
+            self.execution = execution;
+        }
     }
     pub fn add(
         &mut self,
         name: &'static str,
         after: &[&'static str],
-        system: impl Fn(&mut World, &mut Commands) + Send + Sync + 'static,
+        system: impl FnMut(&mut World, &mut Commands) + Send + Sync + 'static,
     ) -> &mut Self {
-        self.push(name, after, System::Write(Box::new(system)))
+        self.system(name, after, System::write(system))
     }
     pub fn read(
         &mut self,
@@ -112,10 +387,30 @@ impl Schedule {
         after: &[&'static str],
         system: impl Fn(&World, &mut Commands) + Send + Sync + 'static,
     ) -> &mut Self {
-        self.push(name, after, System::Read(Box::new(system)))
+        self.system(name, after, System::read(system))
     }
-    fn push(&mut self, name: &'static str, after: &[&'static str], run: System) -> &mut Self {
-        self.plan = None;
+    /// Register a stateful event reader. A dependency on the producer
+    /// makes deferred events available within the same run.
+    pub fn on<T: Send + Sync + 'static>(
+        &mut self,
+        name: &'static str,
+        after: &[&'static str],
+        handler: impl FnMut(&World, &T, &mut Commands) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.system(name, after, System::on(handler))
+    }
+
+    /// Run one callback per matched entity, in the first column's dense order.
+    pub fn each<Q: Query>(
+        &mut self,
+        name: &'static str,
+        after: &[&'static str],
+        run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.system(name, after, System::each::<Q>(run))
+    }
+    pub fn system(&mut self, name: &'static str, after: &[&'static str], run: System) -> &mut Self {
+        self.invalidate();
         self.nodes.push(Node {
             name,
             after: after.to_vec(),
@@ -123,103 +418,13 @@ impl Schedule {
         });
         self
     }
-    pub fn validate(&mut self) -> Result<(), ScheduleError> {
-        if self.plan.is_some() {
-            return Ok(());
-        }
-        let mut indices = HashMap::new();
-        for (i, node) in self.nodes.iter().enumerate() {
-            if indices.insert(node.name, i).is_some() {
-                return Err(ScheduleError::Duplicate(node.name));
-            }
-        }
-        let mut edges = vec![Vec::new(); self.nodes.len()];
-        let mut counts = vec![];
-        let mut ready = vec![];
-        for (i, node) in self.nodes.iter().enumerate() {
-            counts.push(node.after.len());
-            if node.after.is_empty() {
-                ready.push(i)
-            }
-            for &dependency in &node.after {
-                let Some(&prev) = indices.get(dependency) else {
-                    return Err(ScheduleError::Missing {
-                        system: node.name,
-                        dependency,
-                    });
-                };
-                edges[prev].push(i);
-            }
-        }
-        let mut waves = vec![];
-        while !ready.is_empty() {
-            let wave = std::mem::take(&mut ready);
-            for &i in &wave {
-                for &next in &edges[i] {
-                    counts[next] -= 1;
-                    if counts[next] == 0 {
-                        ready.push(next)
-                    }
-                }
-            }
-            ready.sort_unstable();
-            waves.push(wave);
-        }
-        if let Some(i) = counts.iter().position(|&n| n > 0) {
-            return Err(ScheduleError::Cycle(self.nodes[i].name));
-        }
-        self.plan = Some(waves);
-        Ok(())
-    }
+    /// Validate the complete plan, then run every stage in order.
     pub fn run(&mut self, world: &mut World) -> Result<(), ScheduleError> {
-        self.validate()?;
-        let mut commands = Commands::default();
-        for wave in self.plan.iter().flatten() {
-            let mut rest = &wave[..];
-            while let Some((&idx, tail)) = rest.split_first() {
-                match &self.nodes[idx].run {
-                    System::Write(f) => {
-                        f(world, &mut commands);
-                        rest = tail;
-                    }
-                    System::Read(f) => {
-                        let n = if self.execution == Execution::Parallel {
-                            rest.iter()
-                                .take_while(|&&i| matches!(self.nodes[i].run, System::Read(_)))
-                                .count()
-                        } else {
-                            1
-                        };
-                        if n == 1 {
-                            f(world, &mut commands)
-                        } else {
-                            self.run_readers(&rest[..n], world, &mut commands)
-                        }
-                        rest = &rest[n..];
-                    }
-                }
-            }
-            commands.apply(world);
-        }
-        Ok(())
+        self.execute(world, None)
     }
-    fn run_readers(&self, indices: &[usize], world: &World, commands: &mut Commands) {
-        let limit = thread::available_parallelism().map_or(1, usize::from);
-        let mut outputs: Vec<_> = indices.iter().map(|_| Commands::default()).collect();
-        let size = indices.len().div_ceil(limit);
-        thread::scope(|scope| {
-            for (batch, out) in indices.chunks(size).zip(outputs.chunks_mut(size)) {
-                scope.spawn(move || {
-                    for (&idx, buffer) in batch.iter().zip(out) {
-                        if let System::Read(f) = &self.nodes[idx].run {
-                            f(world, buffer)
-                        }
-                    }
-                });
-            }
-        });
-        for mut buffer in outputs {
-            commands.0.append(&mut buffer.0)
-        }
+    /// Run one stage, for hosts with ordered work between stages. The host
+    /// is responsible for running prerequisite stages first.
+    pub fn run_stage(&mut self, stage: Stage, world: &mut World) -> Result<(), ScheduleError> {
+        self.execute(world, Some(stage))
     }
 }

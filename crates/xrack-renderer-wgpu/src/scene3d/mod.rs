@@ -12,10 +12,12 @@ mod depth_of_field;
 pub(super) mod effect_history;
 pub(super) mod extensions;
 mod fxaa;
+pub mod world;
 pub(super) use custom_effect::{has_history as has_effect_history, uses_clock as has_effect_clock};
 mod environment;
 mod fog;
 mod grid;
+mod instance_compact;
 mod instances;
 pub(crate) mod item_textures;
 mod lens_flare;
@@ -296,6 +298,20 @@ pub struct SceneDrawStats {
     pub lod_objects: u64,
     /// Color-only instance buffer uploads needed to keep fragmented draws batched.
     pub color_compaction_uploads: u64,
+    /// Native viewport frustum queries whose count stays on the GPU.
+    pub gpu_frustum_dispatches: u64,
+    /// Contiguous mesh/material runs processed in the native GPU query.
+    pub gpu_frustum_batches: u64,
+    /// Candidate rows before GPU frustum tests. No visibility readback.
+    pub gpu_frustum_candidates: u64,
+    /// Native indirect part draws. Their unknown row counts are excluded from color_instances.
+    pub gpu_indirect_draws: u64,
+    /// Stable GPU gathers of large fragmented instance batches.
+    pub gpu_instance_compactions: u64,
+    /// Visible rows written by compute passes without host readback.
+    pub gpu_compacted_instances: u64,
+    /// Host visibility masks and offsets sent to the GPU.
+    pub gpu_compaction_mask_bytes: u64,
     /// Host bytes sent to direct or compacted vertex instance buffers.
     pub instance_upload_bytes: u64,
     /// Existing instance buffers updated with a bounded subset of rows.
@@ -507,6 +523,8 @@ impl SceneDrawStats {
 
 #[derive(Default)]
 pub(super) struct SceneRenderer {
+    pub(crate) world_textures: world::budget::Pool,
+    pub(crate) transient_textures: crate::transient_textures::TransientTextures,
     reflections: Reflections,
     probe_debug: probe_debug::ProbeDebug,
     grid: Option<grid::GridPass>,
@@ -526,6 +544,8 @@ pub(super) struct SceneRenderer {
     #[cfg(target_os = "macos")]
     pub(super) initial_indices_prepared: bool,
     native_anisotropy: bool,
+    compute_instances: bool,
+    indirect_instances: bool,
     linked_transparency_supported: bool,
     per_sample_shading: bool,
     sample_support: multisampling::SampleSupport,
@@ -1555,6 +1575,7 @@ impl SceneGpu {
         queue: &wgpu::Queue,
         item_textures: &Arc<ItemTextureViews>,
         textures: (material::SharedImages, SharedProjectionBuffers, bool),
+        compute_instances: bool,
     ) -> Self {
         let pipelines = Pipelines::new(device);
         let environment = EnvironmentGpu::new(
@@ -1610,7 +1631,7 @@ impl SceneGpu {
             }),
             environment,
             screen_sky: screen_sky::ScreenSky::default(),
-            instances: InstanceBuffers::new(device),
+            instances: InstanceBuffers::new(device, compute_instances),
             deformations: DeformationBuffers::new(pipelines.deformations.clone()),
             occlusion: AmbientOcclusion::new(device),
             material_depth: HashMap::new(),
@@ -2007,6 +2028,9 @@ impl SceneRenderer {
         // the large 3D caches out of both renderers' stack frames.
         let mut scene = Box::<Self>::default();
         scene.sample_support = multisampling::SampleSupport::new(adapter, features);
+        scene.compute_instances = capabilities.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
+        scene.indirect_instances = scene.compute_instances
+            && capabilities.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
         scene.native_anisotropy =
             capabilities.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
         scene.linked_transparency_supported = capabilities.contains(
@@ -2063,6 +2087,7 @@ impl SceneRenderer {
         gpu_supported: bool,
         now: std::time::Duration,
     ) {
+        self.world_textures.begin_frame();
         self.viewport_collector.begin_frame(gpu_supported);
         let budget = if matches!(
             root.kind,
@@ -2227,6 +2252,7 @@ impl SceneRenderer {
                     self.postprocess.effects.projections.clone(),
                     self.native_anisotropy,
                 ),
+                self.compute_instances,
             )
         });
         scene
@@ -3157,6 +3183,7 @@ impl SceneRenderer {
                     self.postprocess.effects.projections.clone(),
                     self.native_anisotropy,
                 ),
+                self.compute_instances,
             )
         });
         let fade = xrack_runtime::scene3d::SceneLodFade::from_node(node);
@@ -3777,7 +3804,16 @@ impl SceneRenderer {
                     (region.camera(camera), camera, ctx.size, region),
                     &mut ctx,
                     queue,
-                    (extension.redraw, captures, model.map(Arc::as_ref)),
+                    (
+                        extension.redraw,
+                        captures,
+                        model.map(Arc::as_ref),
+                        &mut self.transient_textures,
+                        &self.world_textures,
+                        false,
+                        false,
+                        false,
+                    ),
                 )
             }),
             _ => None,
@@ -4128,7 +4164,16 @@ impl SceneRenderer {
                 (raster_camera, camera, raster_size, region),
                 &mut ctx,
                 queue,
-                (redraw, captures, model.map(Arc::as_ref)),
+                (
+                    redraw,
+                    captures,
+                    model.map(Arc::as_ref),
+                    &mut self.transient_textures,
+                    &self.world_textures,
+                    !node.boolean("multisampling", false),
+                    node.boolean("shadows", false) && camera.sections().is_empty(),
+                    !depthless && node.text("oit-method") != Some("sorted"),
+                ),
             ),
             DrawTarget::ColorCapture { .. } => capture_extensions,
             _ => None,
@@ -4163,6 +4208,7 @@ impl SceneRenderer {
                     self.postprocess.effects.projections.clone(),
                     self.native_anisotropy,
                 ),
+                self.compute_instances,
             )
         });
         let augment = match kind {
@@ -4228,10 +4274,41 @@ impl SceneRenderer {
         } else {
             &eligibility
         };
+        // Preserve the original scene for picking, shadows and auxiliary
+        // passes. Each material run keeps its own stable output slice.
+        let gpu_plan = if self.indirect_instances
+            && !offscreen
+            && !depthless
+            && raster == RasterMode::Fill
+            && !lod_fade
+            && probes.is_none()
+            && extensions.is_none()
+            && culling_filter.is_none()
+            && culling_camera.sections().is_empty()
+            && culling_camera.frustum_culling(node)
+            && let Some((set, objects)) = instances.as_ref().zip(objects)
+            && set.supports_gpu_frustum()
+        {
+            scene.instances.frustum_plan(
+                ctx.device,
+                ctx.encoder,
+                set,
+                objects,
+                (&mut scene.meshes, queue),
+                &culling_camera,
+            )
+        } else {
+            None
+        };
+        if let Some(plan) = &gpu_plan {
+            self.stats.gpu_frustum_batches += plan.draws.len() as u64;
+            self.stats.gpu_frustum_dispatches += 1;
+            self.stats.gpu_frustum_candidates += object_count as u64;
+        }
         let culled = geometry
             .as_ref()
             .zip(instances.as_ref())
-            .filter(|_| culling_camera.frustum_culling(node))
+            .filter(|_| gpu_plan.is_none() && culling_camera.frustum_culling(node))
             .map(|(model, set)| {
                 scene
                     .instances
@@ -4313,8 +4390,10 @@ impl SceneRenderer {
             || node.boolean("order-independent-transparency", false),
             |mode| matches!(mode, "weighted" | "linked-list"),
         );
+        let world_alpha = extensions.as_ref().is_some_and(|e| e.has_world_alpha());
         let weighted = !force_direct
-            && (model_transparency
+            && (world_alpha
+                || model_transparency
                 || (wants_weighted
                     && (!ordered_material && visible_transparency
                         || (reflection || !ordered_material)
@@ -4570,6 +4649,7 @@ impl SceneRenderer {
         });
         let captured_depth = depth_snapshot.as_ref().filter(|_| needs_volume_depth);
         let linked = weighted
+            && !world_alpha
             && oit_method == Some("linked-list")
             && self.linked_transparency_supported
             && (!multisampling
@@ -4708,9 +4788,11 @@ impl SceneRenderer {
                     )
                 })
         };
-        let color_plan = (!depthless)
-            .then(|| color_plan_for(probe_slots.clone(), true))
-            .flatten();
+        let color_plan = gpu_plan.or_else(|| {
+            (!depthless)
+                .then(|| color_plan_for(probe_slots.clone(), true))
+                .flatten()
+        });
         let ao = OcclusionSettings::from_node(node).filter(|_| {
             if depthless
                 || !renderables.includes(false)
@@ -5121,9 +5203,16 @@ impl SceneRenderer {
                 material_override: None,
             });
         let sampler = scene.shadows.sampler.clone();
-        let shadow = scene
-            .shadows
-            .prepare(&mut ctx, queue, &mut scene.meshes, geometry, request);
+        let shadow = scene.shadows.prepare(
+            &mut ctx,
+            queue,
+            &mut scene.meshes,
+            geometry,
+            request,
+            extensions
+                .as_ref()
+                .map_or(&[], |e| e.world_casters.as_slice()),
+        );
         // Ambient, fog and shadows still use the full shader. The light
         // count and type can be specialized independently in that shader.
         let direct_lighting = directional
@@ -6399,6 +6488,10 @@ impl SceneRenderer {
                 );
             }
             draw_particles(&mut pass, true, soft_depth.as_ref());
+            if let Some(e) = extensions.as_ref().filter(|_| world_alpha) {
+                prepare_pass(&mut pass);
+                e.render_world_alpha(&mut pass, ctx.device, queue, output);
+            }
             drop(pass);
             transparency.composite(ctx.encoder, target);
             if let Some(capture) = capture_multisample {
@@ -6683,7 +6776,9 @@ impl MeshColorDraws<'_> {
         active: &mut Option<(bool, u32)>,
         draw: &instances::ColorDraw,
     ) {
-        let offset = if draw.compacted {
+        let offset = if self.plan.is_some_and(|plan| plan.indirect.is_some()) {
+            draw.instances.start
+        } else if draw.compacted {
             0
         } else {
             self.geometry.offset(draw.instances.start)
@@ -6700,7 +6795,12 @@ impl MeshColorDraws<'_> {
                 .compact_data
                 .as_ref()
                 .map_or(self.geometry.zero_data, |data| &data.buffer);
-            deform::bind_instance_streams(pass, instances, data);
+            if plan.indirect.is_some() {
+                pass.set_vertex_buffer(1, instances.slice(u64::from(offset) * INSTANCE_STRIDE..));
+                pass.set_vertex_buffer(4, data.slice(..));
+            } else {
+                deform::bind_instance_streams(pass, instances, data);
+            }
         } else {
             self.geometry.bind_instances(pass, offset);
         }
@@ -6744,10 +6844,11 @@ impl MeshColorDraws<'_> {
         let mut active = None;
         // Color compaction may omit wholly translucent batches. Depth-writing
         // translucent materials need the original visible ranges for this pass.
-        let raw = match stage {
-            DepthPass::Material { explicit, .. } => explicit,
-            _ => self.set.has_visible_blended_depth(self.visibility),
-        };
+        let raw = self.plan.is_some_and(|plan| plan.indirect.is_some())
+            || match stage {
+                DepthPass::Material { explicit, .. } => explicit,
+                _ => self.set.has_visible_blended_depth(self.visibility),
+            };
         let color_batches = (!raw)
             .then(|| self.set.color_draws(self.plan, self.visibility))
             .into_iter()
@@ -6996,7 +7097,7 @@ impl MeshColorDraws<'_> {
         let mut active = MeshDrawState::default();
         let mut active_environment = reflections.fallback.clone();
         let mut active_lightmap = None;
-        for draw in self.set.color_draws(self.plan, self.visibility) {
+        for (ordinal, draw) in self.set.color_draws(self.plan, self.visibility).enumerate() {
             let object = &self.objects[draw.source as usize];
             let kind = &object.mesh;
             let has_parts = match output.pass {
@@ -7065,7 +7166,16 @@ impl MeshColorDraws<'_> {
                         stats.custom_effect_surface_draws += 1;
                     }
                 }
-                if output.capture_geometry.is_none_or(GeometryOutput::combined) {
+                let indirect = self.plan.and_then(|p| p.indirect.as_ref()).map(|commands| {
+                    (
+                        &commands.args,
+                        commands.starts[ordinal] + part_index as u64 * 20,
+                    )
+                });
+                if indirect.is_some() {
+                    stats.color_draws += 1;
+                    stats.gpu_indirect_draws += 1;
+                } else if output.capture_geometry.is_none_or(GeometryOutput::combined) {
                     stats.submit(&draw.instances, vertices);
                 }
                 if lightmapped {
@@ -7087,6 +7197,7 @@ impl MeshColorDraws<'_> {
                     (
                         draw.instances.clone(),
                         self.geometry.deformation_for(draw.source, output.raster),
+                        indirect,
                     ),
                     ColorOutput {
                         lightmapped,
@@ -7299,7 +7410,7 @@ impl MeshColorDraws<'_> {
                     pass,
                     &mut active,
                     (mesh, part, None, None),
-                    (draw.instances, deformation),
+                    (draw.instances, deformation, None),
                     ColorOutput {
                         lightmapped,
                         reverse_winding: output.reverse_winding ^ draw.reflected,
@@ -7499,7 +7610,7 @@ fn draw_model_particles(
                     pass,
                     &mut active,
                     (mesh, part, None, None),
-                    (range, None),
+                    (range, None, None),
                     output,
                 );
             }
@@ -7564,7 +7675,11 @@ fn draw_part(
         Option<&GpuReplayMaterial>,
         Option<(&wgpu::Buffer, &Range<u32>)>,
     ),
-    (instances, deformation): (Range<u32>, Option<&DeformationBinding>),
+    (instances, deformation, indirect): (
+        Range<u32>,
+        Option<&DeformationBinding>,
+        Option<(&wgpu::Buffer, u64)>,
+    ),
     output: ColorOutput,
 ) {
     if !part.visible {
@@ -7636,7 +7751,16 @@ fn draw_part(
             &part.vertices,
         ),
     };
-    mesh.draw_elements(pass, index, vertices.clone(), instances);
+    if let Some((args, offset)) = indirect {
+        pass.observe_mesh(mesh.label, &mesh.vertices, index);
+        if index.is_some() {
+            pass.untracked_mut().draw_indexed_indirect(args, offset);
+        } else {
+            pass.untracked_mut().draw_indirect(args, offset);
+        }
+    } else {
+        mesh.draw_elements(pass, index, vertices.clone(), instances);
+    }
 }
 
 const SECTION_UNIFORM_BYTES: usize = 16 * (xrack_runtime::scene3d::MAX_SECTION_PLANES + 3);

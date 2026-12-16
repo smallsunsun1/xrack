@@ -162,7 +162,10 @@ impl Renderer {
             }
         }
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let (target, _) = self.transient_textures.acquire(&self.device, extent);
+        let (target, _) = self
+            .scene3d
+            .transient_textures
+            .acquire(&self.device, extent);
         let view = target.create_view(&Default::default());
         let info = ImageInfo::new(
             ImageFlags::PREMULTIPLIED | ImageFlags::NEAREST,

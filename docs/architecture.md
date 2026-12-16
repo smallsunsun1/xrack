@@ -26,7 +26,7 @@
 | `xrack-ecs` | Entities, typed storage, queries, scheduling and application-defined snapshots |
 | `xrack-game` | Authoring, simulation helpers and presentation adapters for ECS data |
 
-The native MLIR implementation lives in `mlir/`. `xrack-mlir` owns the module and context. References to operations and SSA values remain valid for the lifetime of the module.
+The [native MLIR implementation](../mlir/README.md) separates dialect definitions, transformations, pass pipelines and code generation. `xrack-mlir` owns the module and context. References to operations and SSA values remain valid for the lifetime of the module.
 
 ## Internal module boundaries
 
@@ -77,7 +77,7 @@ A change to an element binding usually crosses three stages. The following entry
 | Stage | Where to make a change |
 | --- | --- |
 | Source validation | `xrack-ir/src/semantic/element.rs` sets up the element scope. The `element/` modules check handlers, links, templates, and scene records. |
-| MLIR verification | `mlir/verify/element.cc` verifies placement and visits members in declaration order. `element_bindings.cc` and `element_controls.cc` validate individual bindings. Counts and conflicting targets belong to the current element. |
+| MLIR verification | `mlir/lib/Dialect/XR/IR/Verify/Element.cc` verifies placement and visits members in declaration order. `ElementBindings.cc` and `ElementControls.cc` validate individual bindings. Counts and conflicting targets belong to the current element. |
 | Execution | `xrack-codegen/src/component.rs` assembles the Rust component. `expressions/` emits operations. The interpreter decodes the same operations in `xrack-interpreter/src/load/`, with one cache for shared expression values. |
 
 For editor support, `xrack-lsp/src/completion/imports.rs` owns the workspace and module lookup. The modules in `imports/` share token context and row parsing. Use the workspace when resolving another file so unsaved buffers take precedence.
@@ -88,7 +88,7 @@ Scene and physics code stays in `xrack-runtime/src/scene3d/`. The hierarchy owns
 
 The language surface of a built-in item starts at `ItemKind` and its declaration in `xrack-syntax`. The compiler combines declarations with the semantic rules for shared capabilities and model-dependent properties. `xrack_ir::builtin_schema` builds a `BuiltinSpec` for each requested kind on demand. Completion, hover, signature help and the generated API reference all use these descriptors. The compiler can still validate a single binding without enumerating the entire catalog.
 
-`mlir/item_schema.rs` emits a table of shared fields and a sorted index for each built-in and delegate. The dialect checks handler signatures, access modes and binding types against that table. It also checks structural constraints before general binding diagnostics, so an invalid parent or model field points to the underlying error.
+`mlir/tools/xrack-tblgen/item_schema.rs` emits a table of shared fields and a sorted index for each built-in and delegate. The dialect checks handler signatures, access modes and binding types against that table. It also checks structural constraints before general binding diagnostics, so an invalid parent or model field points to the underlying error.
 
 MLIR stores names so files remain portable. The interpreter resolves visual binding names to process-local `PropertyId` values when loading a program. Rust code generation uses the same IDs when choosing the code for a binding. `NodeProperties` stores intrinsic keys by ID. The same key is used for a named lookup, an interpreted binding and a generated constant. Custom properties that have no intrinsic ID retain their original names. They stay local to the node. Layout and drawing can read intrinsic values by ID without hashing names. Regenerate Rust UI code after changing the runtime ABI. [How to add a built-in control](development.md#adding-a-built-in-control)
 
@@ -124,7 +124,9 @@ Generated Rust Live bindings retain the compiled host interface for the lifetime
 
 ## MLIR pipeline
 
-`OperationRef::kind()` maps the native MLIR identifier to `OperationKind` for analysis, asset resolution, Rust generation, and interpreter loading. Add operations to `mlir/Xrack.td` and `xrack-syntax/src/operation.rs` together. The dialect uses the expression trait on `XR_ExpressionOp` and `//mlir:operation_schema_test` checks both the operation names and the expression set.
+[The XR pipeline](../mlir/lib/Pass/XrackPipeline.cc) assembles the passes declared in [Passes.td](../mlir/include/xrack/Dialect/XR/Transforms/Passes.td). [Render graph and shader pipelines](../mlir/lib/Pass/RenderPipelines.cc) have a separate experimental entry point.
+
+`OperationRef::kind()` maps the native MLIR identifier to `OperationKind` for analysis, asset resolution, Rust generation, and interpreter loading. Add operations to `mlir/include/xrack/Dialect/XR/IR/Xrack.td` and `xrack-syntax/src/operation.rs` together. The dialect uses the expression trait on `XR_ExpressionOp` and `//mlir:operation_schema_test` checks both the operation names and the expression set.
 
 ```text
 .xr → ANTLR4 Rust parse tree → Rust AST
@@ -149,7 +151,7 @@ Generated Rust Live bindings retain the compiled host interface for the lifetime
 
 The parser calls ANTLR’s `document()` rule and builds the `ast::Document` defined in `xrack-syntax`. Inspect it with `--emit ast`. Semantic analysis resolves names, types and access permissions. Use `--emit hir` to inspect the result before lowering.
 
-The [TableGen definitions](../mlir/Xrack.td) describe the `xr` dialect. Bazel invokes `mlir-tblgen` to generate C++ operations, builders and types. Operations such as `xr.instance`, `xr.read` and `xr.assign` carry typed values such as `!xr.int`. Compare `--emit mlir-raw` with `--emit mlir` to see what optimization changed.
+The [TableGen definitions](../mlir/include/xrack/Dialect/XR/IR/Xrack.td) describe the `xr` dialect. Bazel invokes `mlir-tblgen` to generate C++ operations, builders and types. Operations such as `xr.instance`, `xr.read` and `xr.assign` carry typed values such as `!xr.int`. Compare `--emit mlir-raw` with `--emit mlir` to see what optimization changed.
 
 ### Expression semantics
 

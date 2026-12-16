@@ -12,6 +12,10 @@ on:
         description: Build and smoke-test the five VSIX packages
         type: boolean
         default: false
+      game-mobile:
+        description: Cross-compile the game runtime for iOS and Android arm64
+        type: boolean
+        default: false
       spatial-gpu:
         description: Run the spatial scene pixel and timing checks on hardware adapters
         type: boolean
@@ -221,6 +225,11 @@ jobs:
           bazel test --lockfile_mode=update --test_output=errors --keep_going \
             --nocache_test_results --test_env=WGPU_BACKEND=vulkan \
             --test_env=XRACK_PEER_VERIFY_ONLY=1 --local_test_jobs=1 "${suites[@]}"
+      - name: Verify generated GPU passes on Vulkan
+        if: matrix.os == 'ubuntu-24.04' && hashFiles('crates/xrack-renderer-wgpu/xrs_pixels_test.rs') != ''
+        run: >-
+          bazel test --define=xrg_live=true --lockfile_mode=update --test_output=errors
+          --test_env=WGPU_BACKEND=vulkan //tests:ci_gpu_compiler
       - name: Verify generated source sizes and headless update budgets
         if: runner.os == 'macOS'
         run: |
@@ -248,6 +257,32 @@ jobs:
           --test_arg=--nocapture
           --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 --test_env=XRACK_SPATIAL_BENCHMARK=1
           //tests:ci_hardware
+      - name: Measure hardware crowd rendering
+        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('tests/world_gpu_bench.rs') != ''
+        shell: bash
+        run: |
+          bazel run --lockfile_mode=update //tests:world_gpu_bench -- \
+            --uhd --actors 100000 --shard-size 25000 --frames 300 --unique-poses \
+            --materials --pbr --lod --distant --single-sided --voxelize --voxel-proxy \
+            --distant-voxels --levels 2 --completion --csv "$RUNNER_TEMP/world-completion.csv"
+      - name: Measure the mixed 4K city workload
+        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('tests/city_gpu_bench.rs') != ''
+        shell: bash
+        run: |
+          bazel run --lockfile_mode=update //tests:city_gpu_bench -- \
+            --frames 600 --warmup 36 --in-flight 2 --csv "$RUNNER_TEMP/city-full.csv"
+          bazel run --lockfile_mode=update //tests:city_gpu_bench -- \
+            --frames 600 --warmup 36 --in-flight 2 --shadow-proxy --probe-shadows \
+            --lod-scale 0.45 --csv "$RUNNER_TEMP/city-balanced.csv"
+      - name: Upload hardware frame samples
+        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: world-completion-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/world-completion.csv
+            ${{ runner.temp }}/city-full.csv
+            ${{ runner.temp }}/city-balanced.csv
       - name: Run Clippy through Bazel
         run: bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //tests:ui_frame_benchmark
       - name: Run Clippy on the media backend
@@ -353,6 +388,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+
+      - name: Check native game runtime for iOS and Android
+        if: github.event_name == 'workflow_dispatch' && inputs.game-mobile && matrix.os == 'macos-26'
+        run: |
+          bazel build --config=ios-device-check --lockfile_mode=update //crates/xrack:xrack_with_game
+          bazel build --config=android --lockfile_mode=update //crates/xrack:xrack_with_game
 
   nightly:
     if: github.event_name == 'schedule'

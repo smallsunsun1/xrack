@@ -998,6 +998,84 @@ fn material_cubemap_lod(index: u32, direction: vec3<f32>, lod: f32) -> vec4<f32>
     )
 }
 
+#[cfg(all(xrg_experiment, xrg_live))]
+fn use_material_ir() -> bool {
+    matches!(
+        std::env::var("XRACK_XRG_MATERIAL").as_deref(),
+        Ok("mlir" | "import")
+    )
+}
+
+// The host shader can still contain authored WGSL. Resolve its functions
+// after all mesh variants are assembled. Leave the original source intact
+// on an unsupported signature, parse error or validation failure.
+fn link_mesh(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
+    #[cfg(all(xrg_experiment, xrg_live))]
+    if use_material_ir()
+        && let wgpu::ShaderSource::Wgsl(text) = &source
+    {
+        use xrg_plans::graph::naga_ir;
+        static PBR: std::sync::OnceLock<Result<naga_ir::Material, String>> =
+            std::sync::OnceLock::new();
+        let linked = wgpu::naga::front::wgsl::parse_str(text)
+            .map_err(|error| error.emit_to_string(text))
+            .and_then(|m| {
+                if std::env::var("XRACK_XRG_MATERIAL").as_deref() == Ok("import") {
+                    let mut names = vec!["fresnel_edge", "ggx_scale"];
+                    if m.functions
+                        .iter()
+                        .any(|(_, f)| f.name.as_deref() == Some("sheen_scattering"))
+                    {
+                        names.push("sheen_scattering");
+                    }
+                    naga_ir::compile_wgsl(&m, &names, false)?.link(m)
+                } else {
+                    PBR.get_or_init(|| naga_ir::material(false))
+                        .as_ref()
+                        .map_err(Clone::clone)?
+                        .link(m)
+                }
+            });
+        match linked {
+            Ok(ir) => return wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(ir)),
+            Err(error) => tracing::warn!(%error,"XRS Naga material fallback"),
+        }
+    }
+    source
+}
+
+#[cfg(all(test, xrg_experiment, xrg_live))]
+#[test]
+fn naga_mesh_links_both_real_shader_variants() -> Result<(), Box<dyn std::error::Error>> {
+    if !use_material_ir() {
+        return Ok(());
+    }
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let _standard = standard_mesh_shader(&device);
+    let _compact = compact_mesh_shader(&device);
+    let original = "fn other() {}";
+    assert!(matches!(
+        link_mesh(wgpu::ShaderSource::Wgsl(original.into())),
+        wgpu::ShaderSource::Wgsl(_)
+    ));
+    Ok(())
+}
+
+fn mesh_input(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
+    let linked = link_mesh(source);
+    #[cfg(all(test, xrg_experiment, xrg_live))]
+    if use_material_ir() {
+        assert!(
+            matches!(linked, wgpu::ShaderSource::Naga(_)),
+            "unexpected material fallback"
+        );
+    }
+    linked
+}
+
 fn mesh_shader(
     device: &wgpu::Device,
     custom: &str,
@@ -1135,14 +1213,14 @@ fn mesh_shader(
     "#));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack 3D mesh shader"),
-        source: shader_source(&format!(
+        source: mesh_input(shader_source(&format!(
             "{directives}\n{custom}\n{augment}\n{uniform_access}\n{INTERFACE}\n{CAPTURE_POSITION}\n{CAPTURE_DEPTH_READ}\n{texture_sampling}\n{textures}\n{augment_textures}\n{VERTEX_APPLICATION}\n{sky_radiance}\n{sky_ray}\n{}\n{}\n{}\n{}\n{}",
             include_str!("screen_packing.wgsl"),
             include_str!("volumetric_fog.wgsl"),
             include_str!("volumetric_fog_profile.wgsl"),
             include_str!("volumetric_fog_noise.wgsl"),
             scene
-        )),
+        ))),
     })
 }
 
@@ -1172,7 +1250,7 @@ fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     );
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack untextured 3D mesh shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: mesh_input(wgpu::ShaderSource::Wgsl(source.into())),
     })
 }
 

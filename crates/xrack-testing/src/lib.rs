@@ -287,6 +287,13 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         if self.sync_direct_pointers() {
             self.prepare_and_settle();
         }
+        // Pointer and tab navigation can finish a text edit before the
+        // next key event. Deliver the same committed frame as a native host.
+        self.focus_observers
+            .publish_frame(&mut self.input, &mut self.component, &self.frame, true);
+        if self.component.scene_dirty() {
+            self.prepare_and_settle();
+        }
     }
 
     pub fn finish_loader_frame(&mut self) -> bool {
@@ -944,12 +951,11 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
                 }
             }
         }
-        if self
-            .input
-            .focus_next(self.frame.scene(), self.frame.layout(), backward)
-        {
-            self.refresh();
-        }
+        // focus_next reports scrolling. Focus changes also need delivery
+        // when both editors are already visible in the same viewport.
+        self.input
+            .focus_next(self.frame.scene(), self.frame.layout(), backward);
+        self.refresh();
     }
 
     pub fn group_key(&mut self, key: NavigationKey) -> bool {

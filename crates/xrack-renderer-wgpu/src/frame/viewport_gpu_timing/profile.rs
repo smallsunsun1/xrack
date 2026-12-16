@@ -1,0 +1,267 @@
+//! Sample a contiguous range of one or two real passes. Reuse viewport
+//! timestamps when present. Standalone probes never wait or submit work.
+use super::{ACTIVE, Passes};
+use std::{cell::RefCell, rc::Rc, sync::mpsc};
+
+type Reply = mpsc::SyncSender<Option<u64>>;
+
+pub(super) struct Span {
+    start: usize,
+    count: usize,
+    reply: Reply,
+}
+
+fn interval(bytes: &[u8], period: f32) -> Option<u64> {
+    if bytes.len() < 16 || !period.is_finite() || period <= 0. {
+        return None;
+    }
+    let first = u64::from_ne_bytes(bytes[..8].try_into().ok()?);
+    let last = u64::from_ne_bytes(bytes[bytes.len() - 8..].try_into().ok()?);
+    // A GPU can start the next pass's vertex processing before the
+    // preceding pass finishes fragment work. Validate each pair separately.
+    for pair in bytes.as_chunks::<16>().0 {
+        let start = u64::from_ne_bytes(pair[..8].try_into().ok()?);
+        let end = u64::from_ne_bytes(pair[8..].try_into().ok()?);
+        if start == 0 || end < start {
+            return None;
+        }
+    }
+    let ns = ((last.checked_sub(first)? as f64) * f64::from(period)).round() as u64;
+    (ns != 0).then_some(ns)
+}
+
+impl Span {
+    pub(super) fn resolve(self, bytes: &[u8], period: f32) {
+        let range = self.start * 16..(self.start + self.count) * 16;
+        let _ = self
+            .reply
+            .try_send(bytes.get(range).and_then(|b| interval(b, period)));
+    }
+}
+
+#[derive(Clone)]
+struct Buffers {
+    query: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+}
+impl Buffers {
+    fn new(device: &wgpu::Device) -> Self {
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("XRS adaptive timing"),
+                size: 32,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            query: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("XRS adaptive timing"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 4,
+            }),
+            resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+        }
+    }
+}
+
+struct Pending {
+    ticket: u64,
+    receiver: mpsc::Receiver<Option<u64>>,
+    age: u16,
+}
+#[derive(Default)]
+struct Slot {
+    buffers: Option<Buffers>,
+    pending: Option<Pending>,
+}
+
+#[derive(Default)]
+pub(crate) struct Meter {
+    slots: [Slot; 3],
+}
+
+struct Target {
+    query: wgpu::QuerySet,
+    used: u32,
+    capacity: u32,
+}
+
+thread_local! {
+    static TARGET: RefCell<Option<Target>> = const { RefCell::new(None) };
+}
+
+pub(super) fn next() -> Option<(wgpu::QuerySet, u32)> {
+    TARGET.with(|target| {
+        let mut binding = target.borrow_mut();
+        let t = binding.as_mut()?;
+        if t.used == t.capacity {
+            return None;
+        }
+        let index = t.used;
+        t.used += 2;
+        Some((t.query.clone(), index))
+    })
+}
+
+enum Source {
+    Viewport(Rc<RefCell<Passes>>, usize),
+    Private(Buffers, f32),
+}
+
+pub(crate) struct Probe {
+    source: Source,
+    count: usize,
+    reply: Reply,
+}
+
+impl Meter {
+    pub fn available(&self) -> bool {
+        self.slots.iter().any(|s| s.pending.is_none())
+    }
+
+    pub fn poll(&mut self, device: &wgpu::Device, mut record: impl FnMut(u64, Option<u64>)) {
+        if !self.slots.iter().any(|s| s.pending.is_some()) {
+            return;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        for slot in &mut self.slots {
+            let Some(p) = slot.pending.as_mut() else {
+                continue;
+            };
+            let value = match p.receiver.try_recv() {
+                Ok(ns) => ns,
+                Err(mpsc::TryRecvError::Empty) if p.age < 120 => {
+                    p.age += 1;
+                    continue;
+                }
+                Err(_) => {
+                    // The encoder may have been dropped or never submitted.
+                    // A delayed map must not alias any new measurement.
+                    slot.buffers = None;
+                    None
+                }
+            };
+            record(p.ticket, value);
+            slot.pending = None;
+        }
+    }
+
+    pub fn begin(
+        &mut self,
+        device: &wgpu::Device,
+        period: f32,
+        ticket: u64,
+        count: usize,
+    ) -> Option<Probe> {
+        if !(1..=2).contains(&count) || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            return None;
+        }
+        let slot = self.slots.iter_mut().find(|s| s.pending.is_none())?;
+        let active = ACTIVE.with(|active| {
+            let active = active.borrow();
+            let timing = active.as_ref()?.timing.as_ref()?;
+            let start = timing.passes.borrow().entries.len();
+            Some(Source::Viewport(timing.passes.clone(), start))
+        });
+        let source = if let Some(view) = active {
+            view
+        } else {
+            if TARGET.with(|target| target.borrow().is_some()) {
+                return None;
+            }
+            let buffers = slot
+                .buffers
+                .get_or_insert_with(|| Buffers::new(device))
+                .clone();
+            TARGET.with(|target| {
+                target.replace(Some(Target {
+                    query: buffers.query.clone(),
+                    used: 0,
+                    capacity: 2 * count as u32,
+                }))
+            });
+            Source::Private(buffers, period)
+        };
+        let (reply, receiver) = mpsc::sync_channel(1);
+        slot.pending = Some(Pending {
+            ticket,
+            receiver,
+            age: 0,
+        });
+        Some(Probe {
+            source,
+            count,
+            reply,
+        })
+    }
+}
+
+impl Probe {
+    pub fn finish(self, encoder: &mut wgpu::CommandEncoder) {
+        let reply = self.reply.clone();
+        match &self.source {
+            Source::Viewport(passes, start) => {
+                let mut passes = passes.borrow_mut();
+                if passes.entries.len() >= start + self.count {
+                    passes.spans.push(Span {
+                        start: *start,
+                        count: self.count,
+                        reply,
+                    });
+                }
+            }
+            Source::Private(buffers, period) => {
+                let used = TARGET.with(|target| target.borrow().as_ref().map_or(0, |t| t.used));
+                if used != 2 * self.count as u32 {
+                    return;
+                }
+                let size = u64::from(used) * 8;
+                encoder.resolve_query_set(&buffers.query, 0..used, &buffers.resolve, 0);
+                encoder.copy_buffer_to_buffer(&buffers.resolve, 0, &buffers.read, 0, size);
+                let read = buffers.read.clone();
+                let period = *period;
+                encoder.map_buffer_on_submit(
+                    &buffers.read,
+                    wgpu::MapMode::Read,
+                    0..size,
+                    move |status| {
+                        let ns = if status.is_ok() {
+                            let elapsed = read
+                                .slice(0..size)
+                                .get_mapped_range()
+                                .ok()
+                                .and_then(|v| interval(&v, period));
+                            read.unmap();
+                            elapsed
+                        } else {
+                            None
+                        };
+                        let _ = reply.try_send(ns);
+                    },
+                );
+            }
+        }
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if matches!(self.source, Source::Private(..)) {
+            TARGET.with(|t| t.replace(None));
+        }
+    }
+}
+
+#[test]
+fn span_times_include_gaps_and_reject_invalid_ticks() {
+    let bytes = |v: [u64; 4]| v.into_iter().flat_map(u64::to_ne_bytes).collect::<Vec<_>>();
+    assert_eq!(interval(&bytes([1, 4, 8, 12]), 2.), Some(22));
+    assert_eq!(interval(&bytes([1, 6, 5, 12]), 1.), Some(11));
+    assert_eq!(interval(&bytes([1, 6, 13, 12]), 1.), None);
+    assert_eq!(interval(&bytes([0, 1, 2, 3]), 1.), None);
+    assert_eq!(interval(&bytes([1, 1, 1, 1]), 1.), None);
+}

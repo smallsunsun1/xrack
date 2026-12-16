@@ -61,7 +61,9 @@ struct ExtensionActor {
 }
 
 export component SceneExtensionProbe inherits Window {
-    width: 96px; height: 80px;
+    in-out property <bool> world-shadows: false;
+    in-out property <length> view-height: 80px;
+    width: 96px; height <- root.view-height;
     in-out property <int> extension-revision: 0;
     in-out property <bool> msaa: false;
     in-out property <bool> prepass: false;
@@ -71,11 +73,13 @@ export component SceneExtensionProbe inherits Window {
         "custom-render-test/scene", "custom-render-test/observer", "custom-render-test/scene",
     ];
     view := SceneView3D {
-        width: 96px; height: 80px;
+        width: 96px; height <- root.view-height;
         cache-rendering: true;
         camera-yaw: 0; camera-pitch: 0; camera-distance: 5;
         scene-background: #112233;
-        shadows: false;
+        shadows <- root.world-shadows;
+        light-yaw <- root.world-shadows ? 45 : 35;
+        light-elevation <- root.world-shadows ? 0 : 55;
         multisampling <- root.msaa;
         depth-prepass <- root.prepass;
         screen-space-global-illumination <- root.indirect;

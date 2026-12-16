@@ -1,6 +1,6 @@
 //! Matched CPU workloads. Times exclude scene creation, rendering and I/O.
 use std::{hint::black_box, rc::Rc, time::Instant};
-use xrack_ecs::{Component, World};
+use xrack_ecs::{Component, Execution, Read, Schedule, World, Write};
 use xrack_game::{AnimationState, Instance3D, SceneBridge, SceneFrame};
 use xrack_runtime::scene3d::{GameWorld3D, Prefab3D, Transform3D};
 
@@ -27,6 +27,39 @@ fn sample(mut run: impl FnMut(), batch: usize) -> (f64, f64) {
     }
     times.sort_by(f64::total_cmp);
     (times[20], times[38])
+}
+
+// Compare the complete dispatch path at identical row counts. Both systems
+// write independent columns and share a third read-only column.
+fn systems(count: usize, mode: Execution) -> (f64, f64) {
+    #[derive(Component)]
+    struct Distance(u64);
+    #[derive(Component)]
+    struct Heat(u64);
+    #[derive(Component)]
+    struct Speed(u64);
+    let mut w = World::new();
+    for i in 0..count {
+        w.spawn((Distance(0), Heat(0), Speed(i as u64 + 1)));
+    }
+    let mut s = Schedule::new();
+    s.set_execution(mode);
+    s.each::<(Write<Distance>, Read<Speed>)>("move", &[], |_, (mut d, v), _| d.0 += v.0);
+    s.each::<(Write<Heat>, Read<Speed>)>("work", &[], |_, (mut h, v), _| h.0 += v.0 * 2);
+    let mut runs = 0;
+    let result = sample(
+        || {
+            assert!(s.run(&mut w).is_ok());
+            runs += 1;
+            black_box(&w);
+        },
+        (20000 / count).clamp(2, 20),
+    );
+    for (i, (_, d, h)) in w.join::<Distance, Heat>().enumerate() {
+        assert_eq!(d.0, (i as u64 + 1) * runs);
+        assert_eq!(h.0, d.0 * 2);
+    }
+    result
 }
 
 fn bench(count: usize) {
@@ -126,6 +159,26 @@ fn bench(count: usize) {
         },
         batch * 100,
     );
+    // The renderer should not need to visit actors when only simulation
+    // state changes, including the creation of short-lived invisible entities.
+    let first_id = first.rows()[0].entity;
+    let unrelated = sample(
+        || {
+            if let Some(v) = world.get_mut::<Velocity>(first_id) {
+                v.0 = -v.0;
+            }
+            assert_eq!(bridge.sync_world(&world), Default::default());
+        },
+        batch * 2,
+    );
+    let churn = sample(
+        || {
+            let invisible = world.spawn((Velocity(0.),));
+            world.despawn(invisible);
+            assert_eq!(bridge.sync_world(&world), Default::default());
+        },
+        batch,
+    );
     let mut few = Vec::new();
     few.extend(world.entities().take(count / 100));
     let partial = sample(
@@ -139,21 +192,131 @@ fn bench(count: usize) {
         },
         batch,
     );
+    // Reuse the same world after measuring the bridge. Reset positions and
+    // velocities, then check the scheduled updates against the direct join.
+    for (i, row) in first.rows().iter().enumerate() {
+        if let Some((pose, velocity)) = world.get_pair_mut::<Instance3D<u8>, Velocity>(row.entity) {
+            pose.transform = translate(Transform3D::IDENTITY, i as f64);
+            velocity.0 = (i % 5 + 1) as f64 / 8.;
+        }
+    }
+    let mut plan = Schedule::new();
+    plan.each::<(Write<Instance3D<u8>>, Read<Velocity>)>(
+        "movement",
+        &[],
+        |_, (mut pose, velocity), _| {
+            pose.transform = translate(pose.transform, velocity.0);
+        },
+    );
+    let scheduled = sample(
+        || {
+            assert!(plan.run(&mut world).is_ok());
+            black_box(&world);
+        },
+        batch,
+    );
+    assert!(
+        first
+            .rows()
+            .iter()
+            .map(|r| &r.instance)
+            .eq(world.query::<Instance3D<u8>>().map(|(_, p)| p))
+    );
     for (label, (p50, p95)) in [
         ("classic.tick", scene_tick),
         ("ecs.tick", ecs_tick),
+        ("ecs.scheduled_tick", scheduled),
+        ("ecs.disjoint_serial", systems(count, Execution::Serial)),
+        ("ecs.disjoint_parallel", systems(count, Execution::Parallel)),
         ("classic.extract", scene_extract),
         ("ecs.extract", ecs_extract),
         ("bridge.apply", sync),
         ("bridge.static", unchanged),
+        ("bridge.unrelated_write", unrelated),
+        ("bridge.unrelated_churn", churn),
         ("bridge.move_one_percent", partial),
     ] {
         println!("{count},{label},{p50:.3},{p95:.3}");
     }
 }
+// The index can span several camera queries while the world is borrowed.
+// Report construction separately so the cost of a single view stays visible.
+fn views(count: usize) {
+    use xrack_game::{spatial::SceneIndex, transform::LocalTransform};
+    let mut world = World::new();
+    for i in 0..count {
+        world.spawn((
+            Instance3D {
+                prefab: 1u8,
+                transform: LocalTransform::at((i % 100) as f64, 0., (i / 100) as f64).0,
+            },
+            AnimationState::new("idle"),
+        ));
+    }
+    let (min, max) = ([0., 0.], [9., (count / 1000).max(1) as f64 - 1.]);
+    let full = || {
+        let instance = world.lookup::<Instance3D<u8>>();
+        SceneFrame::<u8>::project(&world, |id| {
+            let obj = instance(id)?;
+            let p = obj.transform.origin();
+            (p.x >= min[0] && p.x <= max[0] && p.z >= min[1] && p.z <= max[1]).then_some(*obj)
+        })
+    };
+    let build = || SceneIndex::<u8>::new(&world, 5.);
+    let mut index = build();
+    let visible = index.view(&world, min, max);
+    assert_eq!(visible.rows(), full().rows());
+    assert_eq!(visible.rows().len(), count / 100);
+    let batch = (20_000 / count).max(1);
+    let scan = sample(
+        || {
+            black_box(full());
+        },
+        batch,
+    );
+    let init = sample(
+        || {
+            black_box(build());
+        },
+        batch,
+    );
+    let view = sample(
+        || {
+            black_box(index.view(&world, min, max));
+        },
+        batch * 10,
+    );
+    let moving: Vec<_> = world.entities().take(count / 100).collect();
+    let mut dx = 1.;
+    let movement = sample(
+        || {
+            for id in &moving {
+                if let Some(instance) = world.get_mut::<Instance3D<u8>>(*id) {
+                    instance.transform = translate(instance.transform, dx);
+                }
+            }
+            dx = -dx;
+            black_box(index.view(&world, min, max));
+        },
+        batch,
+    );
+    assert_eq!(index.view(&world, min, max).rows(), visible.rows());
+    for (label, (p50, p95)) in [
+        ("view.move_one_percent", movement),
+        ("view.scan", scan),
+        ("view.build", init),
+        ("view.indexed", view),
+    ] {
+        println!("{count},{label},{p50:.3},{p95:.3}");
+    }
+}
+
 fn main() {
     println!("entities,operation,p50_us,p95_us");
     for n in [100, 1_000, 10_000] {
         bench(n)
+    }
+    for n in [1_000, 10_000, 100_000] {
+        views(n);
     }
 }

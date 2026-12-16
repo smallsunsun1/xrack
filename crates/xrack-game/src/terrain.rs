@@ -353,34 +353,40 @@ impl Terrain {
                 vertices.extend([0, 2, 1, 1, 2, 3].map(|i| corners[i]));
             }
         }
-        let part = MeshPart {
-            lighting: Default::default(),
-            topology: MeshTopology::Triangles,
-            vertices: 0..vertices.len(),
-            material: 0,
-            volume_inverse: None,
-        };
-        let material = MeshMaterial {
-            point_size: 1.,
-            line_width: 1.,
-            opacity: 1.,
-            opacity_texture: None,
-            invert_opacity_map_value: false,
-            shader: None,
-            channels: Default::default(),
-            vertex_colors: true,
-            vertex_masks: Default::default(),
-            cull_mode: Default::default(),
-            depth_draw_mode: Default::default(),
-            blend_mode: Default::default(),
-            base_color: [1.; 4],
-            alpha_mode: MeshAlphaMode::Opaque,
-            base_texture: texture,
-            base_item: None,
-            pbr: None,
-        };
-        let mesh =
-            Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)?;
-        Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
+        surface_mesh(vertices, texture)
     }
+}
+pub(crate) fn surface_mesh(
+    vertices: Vec<MeshVertex>,
+    texture: Option<xrack_runtime::scene3d::MeshTexture>,
+) -> io::Result<MeshAsset3D> {
+    let part = MeshPart {
+        lighting: Default::default(),
+        topology: MeshTopology::Triangles,
+        vertices: 0..vertices.len(),
+        material: 0,
+        volume_inverse: None,
+    };
+    let material = MeshMaterial {
+        point_size: 1.,
+        line_width: 1.,
+        opacity: 1.,
+        opacity_texture: None,
+        invert_opacity_map_value: false,
+        shader: None,
+        channels: Default::default(),
+        vertex_colors: true,
+        vertex_masks: Default::default(),
+        cull_mode: Default::default(),
+        depth_draw_mode: Default::default(),
+        blend_mode: Default::default(),
+        base_color: [1.; 4],
+        alpha_mode: MeshAlphaMode::Opaque,
+        base_texture: texture,
+        base_item: None,
+        pbr: None,
+    };
+    let mesh =
+        Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)?;
+    Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
 }

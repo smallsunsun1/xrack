@@ -3526,7 +3526,11 @@ impl WindowDamageState {
             }
             xrack_runtime::update_profile::submit_gpu();
             xrack_runtime::update_profile::transfer_window_image();
-            renderer.queue.submit([transfer]);
+            crate::render_graph::Submission::one(
+                &renderer.queue,
+                crate::render_graph::Stage::Transfer,
+                Some(transfer),
+            );
         } else {
             let damage = repaint.filter(|_| valid);
             let replay = damage.and_then(|regions| current.geometry.damaged_children(regions));

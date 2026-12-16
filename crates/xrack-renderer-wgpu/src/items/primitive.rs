@@ -991,7 +991,11 @@ impl Renderer {
             if submit_early && let Some(encoder) = self.custom_encoder.take() {
                 self.scene3d.finish_uploads(&encoder);
                 xrack_runtime::update_profile::submit_gpu();
-                self.queue.submit([encoder.finish()]);
+                crate::render_graph::Submission::one(
+                    &self.queue,
+                    crate::render_graph::Stage::Scene,
+                    Some(encoder.finish()),
+                );
                 self.viewport_submitted_early = true;
             }
             let retain_image = output.revision != 0 && !self.using_capture_canvas();
@@ -1236,7 +1240,7 @@ impl Renderer {
             }
             None if export => return Ok(None),
             None => {
-                let (texture, _) = self.transient_textures.acquire_render_view(
+                let (texture, _) = self.scene3d.transient_textures.acquire_render_view(
                     &self.device,
                     size.pixels,
                     size.format,
@@ -1292,7 +1296,7 @@ impl Renderer {
             .display_target(&self.device, &source)
             .unwrap_or_else(|| {
                 let size = [source.width(), source.height()];
-                let (texture, _) = self.transient_textures.acquire(&self.device, size);
+                let (texture, _) = self.scene3d.transient_textures.acquire(&self.device, size);
                 (texture, true)
             });
         if refresh {
@@ -1342,7 +1346,8 @@ impl Renderer {
         let limit = self.device.limits().max_texture_dimension_2d;
         crate::validate_extent(size[0], size[1], scale, limit)?;
         let (texture, reused) =
-            self.transient_textures
+            self.scene3d
+                .transient_textures
                 .acquire_render_view(&self.device, size, format);
         self.draw_native_texture(
             bounds,
@@ -1462,7 +1467,11 @@ impl Renderer {
                 source,
             )?;
             xrack_runtime::update_profile::submit_gpu();
-            self.queue.submit([encoder.finish()]);
+            crate::render_graph::Submission::one(
+                &self.queue,
+                crate::render_graph::Stage::Scene,
+                Some(encoder.finish()),
+            );
             return Ok(());
         }
         self.draw_native(bounds, context, wgpu::TextureFormat::Rgba8Unorm, &|ctx| {

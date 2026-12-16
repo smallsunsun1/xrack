@@ -97,7 +97,8 @@ class MobileProjectTest(TestCase):
             tools = app / ".xrack-tools"
             self.assertEqual((tools / "c_bindings.rs").read_text(), "// fixture")
             self.assertEqual(
-                (tools / "c_api.h").read_bytes(), (SOURCE / "mlir/c_api.h").read_bytes()
+                (tools / "c_api.h").read_bytes(),
+                (SOURCE / "mlir/include/xrack-c/Xrack.h").read_bytes(),
             )
             self.assertEqual(
                 (tools / "mlir-build.txt").read_bytes(),
