@@ -1,6 +1,6 @@
 //! Use the renderer's unmodified authored SSAO shader as the reference.
 //! No simulated CPU result and no change to its buffer or uniform ABI.
-use super::{Gpu, Result, gpu, measure_three};
+use super::{Gpu, Result, gpu, measure_ordered};
 use gpu::util::DeviceExt;
 use std::{borrow::Cow, time::Instant};
 use xrg_plans::graph::naga_ir::{self, WindowPass, specialize_window};
@@ -16,6 +16,9 @@ fn window_shape_and_rejections() -> Result<()> {
     for r in [1, 2] {
         let fixed = specialize_window(&m, "soften", r, WindowPass::Fixed, true)?;
         let flat = specialize_window(&m, "soften", r, WindowPass::Unroll, true)?;
+        let interior = specialize_window(&m, "soften", r, WindowPass::Interior, true)?;
+        assert!(interior.after.contains("xrs.interior"));
+        assert!(interior.after.matches("scf.if").count() < flat.after.matches("scf.if").count());
         assert_eq!(fixed.before, flat.before);
         assert_eq!(fixed.after.matches("scf.for").count(), 2);
         assert!(fixed.after.contains("scf.if"));
@@ -30,6 +33,12 @@ fn window_shape_and_rejections() -> Result<()> {
         if let Some(dir) = std::env::var_os("XRACK_WINDOW_DUMP") {
             let dir = std::path::PathBuf::from(dir);
             std::fs::write(dir.join(format!("input-{r}.mlir")), fixed.before)?;
+            std::fs::write(dir.join(format!("interior-{r}.mlir")), interior.after)?;
+            #[cfg(xrs_wgsl)]
+            std::fs::write(
+                dir.join(format!("interior-{r}.wgsl")),
+                naga_ir::write_wgsl(&interior.module)?.source,
+            )?;
             std::fs::write(dir.join(format!("fixed-{r}.mlir")), fixed.after)?;
             std::fs::write(dir.join(format!("unroll-{r}.mlir")), flat.after)?;
             #[cfg(xrs_wgsl)]
@@ -229,10 +238,10 @@ fn window_gpu_matches_dynamic_wgsl() -> Result<()> {
     let direct = pipeline(&g, gpu::ShaderSource::Wgsl(AO.into()));
     for r in [1, 2] {
         let mut variants = vec![direct.clone()];
-        for pass in [WindowPass::Fixed, WindowPass::Unroll] {
+        for pass in [WindowPass::Fixed, WindowPass::Unroll, WindowPass::Interior] {
             let code = specialize_window(&m, "soften", r, pass, false)?;
             #[cfg(xrs_wgsl)]
-            if pass == WindowPass::Unroll {
+            if pass != WindowPass::Fixed {
                 let wgsl = naga_ir::write_wgsl(&code.module)?;
                 variants.push(pipeline(&g, gpu::ShaderSource::Wgsl(wgsl.source.into())));
             }
@@ -264,24 +273,25 @@ fn benchmark_window() -> Result<()> {
     let start = Instant::now();
     let m = naga_ir::parse_wgsl(AO)?;
     println!("parse_ns={}", start.elapsed().as_nanos());
+    let start = Instant::now();
     let direct = pipeline(&g, gpu::ShaderSource::Wgsl(AO.into()));
+    println!("direct_pipeline_ns={}", start.elapsed().as_nanos());
+    // A balanced Latin square and its reverse balance position and predecessor.
+    let orders: [[usize; 5]; 10] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| ([0, 1, 4, 2, 3][if i < 5 { j } else { 4 - j }] + i) % 5)
+    });
     for (r, amount) in [(1, 0.25), (2, 0.8)] {
         let mut variants = vec![direct.clone()];
-        let literal = std::env::var_os("XRACK_WINDOW_LITERAL").is_some();
-        if literal {
-            // Strong control: the same authored WGSL with only the radius
-            // frozen, so the driver is free to unroll it without XRS.
-            let source = AO.replace(
-                "let radius = i32(ceil(support)) - 1;",
-                &format!("let radius = {r}i;"),
-            );
-            assert_ne!(source, AO);
-            variants.push(pipeline(&g, gpu::ShaderSource::Wgsl(source.into())));
-        }
-        for pass in [WindowPass::Fixed, WindowPass::Unroll] {
-            if literal && pass == WindowPass::Fixed {
-                continue;
-            }
+        // Only this test control freezes the radius in the authored text.
+        let source = AO.replace(
+            "let radius = i32(ceil(support)) - 1;",
+            &format!("let radius = {r}i;"),
+        );
+        assert_ne!(source, AO);
+        let start = Instant::now();
+        variants.push(pipeline(&g, gpu::ShaderSource::Wgsl(source.into())));
+        println!("literal_pipeline,{r},{}", start.elapsed().as_nanos());
+        for pass in [WindowPass::Fixed, WindowPass::Unroll, WindowPass::Interior] {
             let start = Instant::now();
             let program = specialize_window(&m, "soften", r, pass, false)?;
             let first = start.elapsed().as_nanos();
@@ -314,13 +324,15 @@ fn benchmark_window() -> Result<()> {
             let inputs = Inputs::new(&g, size, amount, sparse);
             let groups = check(&inputs, &g, &variants)?;
             let [w, h] = size;
-            measure_three(
+            measure_ordered(
                 &g,
+                &orders,
+                4,
                 |i, enc, q| inputs.encode(enc, &variants[i], &groups[i], Some(q)),
                 |i, round, cpu, ns| {
                     println!(
                         "window,{r},{w},{h},{sparse},{round},{},{cpu},{ns}",
-                        ["hand", if literal { "literal" } else { "fixed" }, "unroll"][i]
+                        ["hand", "literal", "fixed", "unroll", "interior"][i]
                     );
                 },
             )?;

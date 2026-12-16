@@ -10,6 +10,7 @@ use xrack_mlir::builder::Value;
 pub enum WindowPass {
     Fixed,
     Unroll,
+    Interior,
 }
 
 pub struct Window {
@@ -171,6 +172,179 @@ fn operands(e: &mut E, mut visit: impl FnMut(&mut Val)) -> Result<&'static str, 
         _ => return Err(format!("unsupported window expression: {e:?}")),
     };
     Ok(kind)
+}
+
+// Naga short-circuits "any(tap < 0) || any(vec2u(tap) >= extent)"
+// through a temporary. Only match the exact address expression, the same
+// temporary and a dominating extent. No instruction is identified by name.
+struct Bounds {
+    at: usize,
+    base: Val,
+    extent: Val,
+}
+fn bounds(f: &Function, outer: usize, x: &Axis<'_>, y: &Axis<'_>) -> Option<Bounds> {
+    use naga::{RelationalFunction::Any, ScalarKind, SwizzleComponent as Lane, VectorSize::Bi};
+    let e = &f.expressions;
+    let at = x.body.iter().position(|s| !matches!(s, S::Emit(_)))?;
+    let [
+        S::If {
+            condition,
+            accept,
+            reject,
+        },
+        S::Emit(load),
+        S::If {
+            condition: skip,
+            accept: exit,
+            reject: other,
+        },
+        ..,
+    ] = &x.body[at..]
+    else {
+        return None;
+    };
+    if !matches!(&exit[..], [S::Continue]) || !other.is_empty() || load.clone().ne([*skip]) {
+        return None;
+    }
+    let [
+        S::Emit(compute),
+        S::Store {
+            pointer,
+            value: upper,
+        },
+    ] = &accept[..]
+    else {
+        return None;
+    };
+    let [
+        S::Store {
+            pointer: alt,
+            value: yes,
+        },
+    ] = &reject[..]
+    else {
+        return None;
+    };
+    let E::LocalVariable(tmp) = e[*pointer] else {
+        return None;
+    };
+    let E::Load { pointer: p } = e[*skip] else {
+        return None;
+    };
+    if f.local_variables[tmp].name.is_some() || pointer!=alt || !matches!(e[*yes],E::Literal(Literal::Bool(true)))
+        || !matches!(e[p],E::LocalVariable(id) if id==tmp) ||
+        f.expressions.iter().any(|(h,expr)|h!=*skip && matches!(*expr,E::Load{pointer:q} if matches!(e[q],E::LocalVariable(id) if id==tmp))) {return None;}
+    let E::Unary {
+        op: UnaryOperator::LogicalNot,
+        expr: lower,
+    } = e[*condition]
+    else {
+        return None;
+    };
+    let E::Relational {
+        fun: Any,
+        argument: negative,
+    } = e[lower]
+    else {
+        return None;
+    };
+    let E::Binary {
+        op: Bin::Less,
+        left: tap,
+        right: z,
+    } = e[negative]
+    else {
+        return None;
+    };
+    let E::Splat {
+        size: Bi,
+        value: zero,
+    } = e[z]
+    else {
+        return None;
+    };
+    if !matches!(e[zero], E::Literal(Literal::I32(0))) {
+        return None;
+    }
+    let E::Relational {
+        fun: Any,
+        argument: overflow,
+    } = e[*upper]
+    else {
+        return None;
+    };
+    let E::Binary {
+        op: Bin::GreaterEqual,
+        left: cast,
+        right: extent,
+    } = e[overflow]
+    else {
+        return None;
+    };
+    let E::As {
+        expr: again,
+        kind: ScalarKind::Uint,
+        convert: Some(4),
+    } = e[cast]
+    else {
+        return None;
+    };
+    if again != tap
+        || compute.clone().ne([cast, overflow, *upper])
+        || !f.body[..outer]
+            .iter()
+            .any(|s| matches!(s,S::Emit(r) if r.clone().any(|h|h==extent)))
+    {
+        return None;
+    }
+    let E::Binary {
+        op: Bin::Add,
+        left: origin,
+        right: offset,
+    } = e[tap]
+    else {
+        return None;
+    };
+    let E::As {
+        expr: xy,
+        kind: ScalarKind::Sint,
+        convert: Some(4),
+    } = e[origin]
+    else {
+        return None;
+    };
+    let E::Swizzle {
+        vector: base,
+        size: Bi,
+        pattern: [Lane::X, Lane::Y, ..],
+    } = e[xy]
+    else {
+        return None;
+    };
+    let E::FunctionArgument(index) = e[base] else {
+        return None;
+    };
+    if !matches!(
+        f.arguments.get(index as usize)?.binding,
+        Some(naga::Binding::BuiltIn(naga::BuiltIn::GlobalInvocationId))
+    ) {
+        return None;
+    }
+    let E::Compose { ref components, .. } = e[offset] else {
+        return None;
+    };
+    let [dx, dy] = components[..] else {
+        return None;
+    };
+    for (v, counter) in [(dx, x.var), (dy, y.var)] {
+        let E::Load { pointer } = e[v] else {
+            return None;
+        };
+        if !matches!(e[pointer],E::LocalVariable(id) if id==counter) {
+            return None;
+        }
+    }
+    Some(Bounds { at, base, extent })
 }
 
 struct Import<'a, 'ir> {
@@ -442,18 +616,34 @@ pub fn specialize_window(
     }
     let pipeline = match pass {
         WindowPass::Fixed => ffi::XRS_WINDOW,
-        WindowPass::Unroll => ffi::XRS_UNROLL_WINDOW,
+        WindowPass::Unroll | WindowPass::Interior => ffi::XRS_UNROLL_WINDOW,
     };
     let code = lower(pipeline, dump, |root| {
         let b = xrs_ops::Builder(root);
         b.window(radius)?;
-        Import {
+        let mut import = Import {
             b,
             f,
             axes: [x.var, y.var],
             ids: vec![None; f.expressions.len()],
+        };
+        if pass == WindowPass::Interior {
+            let guard = bounds(f, at, &x, &y).ok_or("unsupported signed window bounds guard")?;
+            import.block(&x.body[..guard.at], 0)?;
+            let b = &import.b;
+            let outside = b.outside(
+                b.axis(0)?,
+                b.axis(1)?,
+                guard.base.index() as u32,
+                guard.extent.index() as u32,
+            )?;
+            b.begin_if(outside)?;
+            b.otherwise()?;
+            import.block(&x.body[guard.at + 3..], 0)?;
+            import.b.end_if()
+        } else {
+            import.block(x.body, 0)
         }
-        .block(x.body, 0)
     })?;
     let mut module = original.clone();
     let int = ty(&mut module, TypeInner::Scalar(Scalar::I32));
@@ -468,7 +658,42 @@ pub fn specialize_window(
     let target = &mut module.entry_points[index].function;
     let mut body = std::mem::take(&mut target.body);
     let b = Builder::new(std::mem::take(target));
-    let condition = b.binary(Bin::Equal, y.bound, b.i(radius as i32));
+    let mut condition = b.binary(Bin::Equal, y.bound, b.i(radius as i32));
+    if pass == WindowPass::Interior {
+        let first = code.steps.first().ok_or("missing interior proof")?;
+        let Step::Interior {
+            base,
+            extent,
+            radius: r,
+        } = Step::<Val>::read(first, |_| Err("invalid proof".into()))?
+        else {
+            return Err("missing interior proof".into());
+        };
+        if r != radius {
+            return Err("incorrect neighborhood extent".into());
+        }
+        reader.pos = 1;
+        let v = |slot: u32| {
+            reader
+                .original
+                .get(slot as usize)
+                .copied()
+                .ok_or("invalid guard capture")
+        };
+        let xy = b.swizzle(naga::VectorSize::Bi, v(base)?);
+        let pair = |x| b.splat(naga::VectorSize::Bi, b.u(x));
+        // Test x+r in u32, while also proving that both endpoints fit in
+        // the signed coordinates used by the original WGSL. No size-r wrap.
+        let signed_limit = pair(1 << 31);
+        let limit = b.math(Math::Min, v(extent)?, Some(signed_limit), None);
+        for predicate in [
+            b.binary(Bin::GreaterEqual, xy, pair(r)),
+            b.binary(Bin::Less, xy, signed_limit),
+            b.binary(Bin::Less, b.add(xy, pair(r)), limit),
+        ] {
+            condition = b.binary(Bin::LogicalAnd, condition, b.all(predicate));
+        }
+    }
     let accept = b.try_block(|| {
         reader.end(&b, 0)?;
         // Preserve the observable exit values even if a counter is reused.

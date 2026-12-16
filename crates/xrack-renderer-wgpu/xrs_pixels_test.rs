@@ -650,6 +650,25 @@ fn benchmark_pixels() -> Result<()> {
 
 fn measure_three(
     gpu: &Gpu,
+    encode: impl FnMut(usize, &mut gpu::CommandEncoder, &gpu::QuerySet),
+    record: impl FnMut(usize, usize, u128, u64),
+) -> Result<()> {
+    // Six warmup rounds. Balance the order across all permutations.
+    let orders = [
+        [0, 1, 2],
+        [2, 1, 0],
+        [1, 2, 0],
+        [0, 2, 1],
+        [2, 0, 1],
+        [1, 0, 2],
+    ];
+    measure_ordered(gpu, &orders, 6, encode, record)
+}
+
+fn measure_ordered<const N: usize>(
+    gpu: &Gpu,
+    orders: &[[usize; N]],
+    repetitions: usize,
     mut encode: impl FnMut(usize, &mut gpu::CommandEncoder, &gpu::QuerySet),
     mut record: impl FnMut(usize, usize, u128, u64),
 ) -> Result<()> {
@@ -667,17 +686,8 @@ fn measure_three(
         gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
     );
     let period = f64::from(gpu.queue.get_timestamp_period());
-    // Six warmup rounds. Balance the order across all permutations.
-    let orders = [
-        [0, 1, 2],
-        [2, 1, 0],
-        [1, 2, 0],
-        [0, 2, 1],
-        [2, 0, 1],
-        [1, 0, 2],
-    ];
-    for round in 0..42 {
-        for i in orders[round % 6] {
+    for round in 0..(repetitions + 1) * orders.len() {
+        for i in orders[round % orders.len()] {
             let start = Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             encode(i, &mut encoder, &query);
@@ -692,8 +702,8 @@ fn measure_three(
                 .ok_or("invalid GPU timestamp")?;
             let gpu_ns = (ticks as f64 * period).round() as u64;
             assert!(gpu_ns > 0);
-            if round >= 6 {
-                record(i, round - 6, encode_ns, gpu_ns);
+            if round >= orders.len() {
+                record(i, round - orders.len(), encode_ns, gpu_ns);
             }
         }
     }
